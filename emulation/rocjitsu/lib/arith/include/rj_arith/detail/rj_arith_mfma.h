@@ -19,8 +19,7 @@ extern "C" {
 // D is the tied accumulator; D may overlap A, B or index. Errors leave all operands unchanged.
 int rj_internal_arith_v_smfmac_i32_32x32x64_i8_w64(uint64_t flags, uint64_t controls,
                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *index);
+                                                   const uint32_t *const *b, const uint32_t *index);
 
 // Sparse signed-byte MFMA: A/B/D use 4/8/4 VGPRs, index one Wave64 VGPR.
 // CBSZ/ABID select metadata; wide forms ignore them. Accumulation wraps by default.
@@ -30,7 +29,7 @@ int rj_internal_arith_v_smfmac_i32_32x32x64_i8_w64(uint64_t flags, uint64_t cont
 int rj_internal_arith_v_smfmac_i32_16x16x128_i8_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 // Sparse signed-byte MFMA: A/B/D use 2/4/16 VGPRs, index one Wave64 VGPR.
 // CBSZ/ABID select metadata; wide forms ignore them. Accumulation wraps by default.
@@ -39,13 +38,12 @@ int rj_internal_arith_v_smfmac_i32_16x16x128_i8_w64(uint64_t flags, uint64_t con
 // D is the tied accumulator; D may overlap A, B or index. Errors leave all operands unchanged.
 int rj_internal_arith_v_smfmac_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls,
                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *index);
+                                                   const uint32_t *const *b, const uint32_t *index);
 int rj_internal_arith_v_smfmac_i32_32x32x32_i8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
                                                           const uint32_t *const *b,
-                                                          const uint32_t *const *index);
+                                                          const uint32_t *index);
 
 // Sparse signed-byte MFMA: A/B/D use 2/4/4 VGPRs, index one Wave64 VGPR.
 // CBSZ/ABID select metadata; wide forms ignore them. Accumulation wraps by default.
@@ -54,13 +52,12 @@ int rj_internal_arith_v_smfmac_i32_32x32x32_i8_w64_gfx950(uint64_t flags, uint64
 // D is the tied accumulator; D may overlap A, B or index. Errors leave all operands unchanged.
 int rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64(uint64_t flags, uint64_t controls,
                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *index);
+                                                   const uint32_t *const *b, const uint32_t *index);
 int rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
                                                           const uint32_t *const *b,
-                                                          const uint32_t *const *index);
+                                                          const uint32_t *index);
 
 // Encoded A broadcast block size/source and B lane permutation, matching CBSZ/ABID/BLGP.
 constexpr uint64_t RJ_INTERNAL_ARITH_MFMA_CBSZ_MASK = 7ULL;
@@ -129,52 +126,42 @@ static inline uint32_t rj_internal_arith_mfma_b_source_lane(uint32_t lane, uint3
 // controls and EXEC are ignored.
 // D may overlap any source; errors leave storage unchanged.
 int rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                       uint32_t *const *d, const uint32_t *const *a,
-                                                       const uint32_t *const *b,
-                                                       const uint32_t *const *c);
+                                                       uint32_t *const *d, const uint32_t *a,
+                                                       const uint32_t *b, const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                       uint32_t *const *d, const uint32_t *const *a,
-                                                       const uint32_t *const *b,
-                                                       const uint32_t *const *c);
+                                                       uint32_t *const *d, const uint32_t *a,
+                                                       const uint32_t *b, const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 
 // Older BF16 and gfx90a FP16 MFMA: A/B use M*K*batch/128 VGPRs; C/D use M*M*batch/64.
@@ -185,29 +172,24 @@ int rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t
 // qualified. D may overlap any source. Errors leave storage unchanged.
 
 int rj_internal_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x4_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                            uint32_t *const *d,
@@ -235,29 +217,24 @@ int rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx90a(uint64_t flags, uint64_
                                                          const uint32_t *const *b,
                                                          const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x4_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
                                                             uint32_t *const *d,
@@ -292,82 +269,67 @@ int rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64_gfx90a(uint64_t flags, uint64
 // any source; errors leave storage unchanged. These are inherited, unqualified FP models.
 
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 
 // FP32 factors use M*K*batch/64 VGPRs each; outputs use M*M*batch/64.
 // Controls, semantics and overlap follow the dense MFMA contract below.
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c);
+                                                    uint32_t *const *d, const uint32_t *a,
+                                                    const uint32_t *b, const uint32_t *const *c);
 
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c);
+                                                    uint32_t *const *d, const uint32_t *a,
+                                                    const uint32_t *b, const uint32_t *const *c);
 
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64(uint64_t flags, uint64_t controls,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c);
+                                                   uint32_t *const *d, const uint32_t *a,
+                                                   const uint32_t *b, const uint32_t *const *c);
 
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64(uint64_t flags, uint64_t controls,
-                                                 uint32_t *const *d, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c);
+                                                 uint32_t *const *d, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *const *c);
 
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t controls,
-                                                 uint32_t *const *d, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c);
+                                                 uint32_t *const *d, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *const *c);
 
 // MI350X (gfx950) FP32 MFMA: Loose retains fast SIMD reduction (ignoring
 // RJ_INTERNAL_ARITH_FP16_OVFL and applying CDNA4 adjacent-block CBSZ/ABID broadcast with lane % 16
@@ -375,29 +337,24 @@ int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t contro
 // FP32 input and output denormal flushing at each accumulation step and MI350X NaN/0*Inf
 // priority; CBSZ >= 5 returns UNSUPPORTED_SEMANTICS in strict modes and falls back when allowed.
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 
 // FP64 MFMA: A/B use two VGPRs each, C/D eight (16x16) or two (4x4 batches). At zero controls this
@@ -438,17 +395,14 @@ int rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(uint64_t flags, uint64_
 // All semantics share exact integer arithmetic.
 // All 64 lanes participate, EXEC is ignored, and operands may overlap D.
 int rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64(uint64_t flags, uint64_t controls,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c);
+                                                   uint32_t *const *d, const uint32_t *a,
+                                                   const uint32_t *b, const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64(uint64_t flags, uint64_t controls,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c);
+                                                   uint32_t *const *d, const uint32_t *a,
+                                                   const uint32_t *b, const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64(uint64_t flags, uint64_t controls,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint32_t *const *d, const uint32_t *a,
+                                                  const uint32_t *b, const uint32_t *const *c);
 int rj_internal_arith_v_mfma_i32_32x32x16_i8_w64(uint64_t flags, uint64_t controls,
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
@@ -719,175 +673,175 @@ int rj_internal_arith_v_mfma_scale_f32_32x32x64_f8f6f4_w64(
 int rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64_gfx950(uint64_t flags, uint64_t controls,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
                                                            const uint32_t *const *b,
-                                                           const uint32_t *const *index);
+                                                           const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index);
+                                                     const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64_gfx950(uint64_t flags, uint64_t controls,
                                                             uint32_t *const *d,
                                                             const uint32_t *const *a,
                                                             const uint32_t *const *b,
-                                                            const uint32_t *const *index);
+                                                            const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x16_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x16_f16_w64_gfx950(uint64_t flags, uint64_t controls,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
                                                            const uint32_t *const *b,
-                                                           const uint32_t *const *index);
+                                                           const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x16_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index);
+                                                     const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x16_bf16_w64_gfx950(uint64_t flags, uint64_t controls,
                                                             uint32_t *const *d,
                                                             const uint32_t *const *a,
                                                             const uint32_t *const *b,
-                                                            const uint32_t *const *index);
+                                                            const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index);
+                                                     const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index);
+                                                     const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index);
+                                                               const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x128_fp8_fp8_w64(uint64_t flags, uint64_t controls,
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index);
+                                                         const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x128_fp8_bf8_w64(uint64_t flags, uint64_t controls,
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index);
+                                                         const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x128_bf8_fp8_w64(uint64_t flags, uint64_t controls,
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index);
+                                                         const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_16x16x128_bf8_bf8_w64(uint64_t flags, uint64_t controls,
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index);
+                                                         const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x64_fp8_fp8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x64_fp8_bf8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x64_bf8_fp8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 int rj_internal_arith_v_smfmac_f32_32x32x64_bf8_bf8_w64(uint64_t flags, uint64_t controls,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 // gfx950 variants of the shared half/XF32 mnemonics retain approximate arithmetic.
 // They do not inherit gfx942's empirical qualification.

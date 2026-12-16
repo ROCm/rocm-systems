@@ -183,7 +183,7 @@ TEST(ConversionCvtPkF32Bf8W64Gfx950, Arithmetic) {
 
 // The tiny format domain also checks the inherited model for every byte encoding.
 TEST(ConversionCdnaFp8, AllCodes) {
-  using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *);
+  using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *);
   const Call calls[] = {
       rj_internal_arith_v_cvt_f32_fp8_w64_gfx942, rj_internal_arith_v_cvt_f32_bf8_w64_gfx942,
       rj_internal_arith_v_cvt_f32_fp8_w64_gfx950, rj_internal_arith_v_cvt_f32_bf8_w64_gfx950,
@@ -199,7 +199,7 @@ TEST(ConversionCdnaFp8, AllCodes) {
         const uint32_t *a = source;
         uint64_t mode = operation == 4 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
         ASSERT_EQ(calls[operation](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, ~0ULL,
-                                   mode, &d, &a),
+                                   mode, d, a),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           uint8_t code = uint8_t(start + lane);
@@ -262,17 +262,17 @@ TEST(ConversionGfx1250WidenLooseOnly, Bf8NanCode0x7dAndPackedStrictRejection) {
     for (uint64_t strict : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       reset_dst();
-      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf8_w32_gfx1250(cpu | strict, ~0U, 0, d, &a),
+      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf8_w32_gfx1250(cpu | strict, ~0U, 0, d[0], a),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf8_w64_gfx1250(cpu | strict, ~0ULL, 0, d, &a),
+      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf8_w64_gfx1250(cpu | strict, ~0ULL, 0, d[0], a),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx1250(cpu | strict, ~0U, 0, d, &a),
+      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx1250(cpu | strict, ~0U, 0, d, a),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx1250(cpu | strict, ~0ULL, 0, d, &a),
+      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx1250(cpu | strict, ~0ULL, 0, d, a),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx1250(cpu | strict, ~0U, 0, d, &a),
+      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx1250(cpu | strict, ~0U, 0, d, a),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx1250(cpu | strict, ~0ULL, 0, d, &a),
+      EXPECT_EQ(rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx1250(cpu | strict, ~0ULL, 0, d, a),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(d0[lane], 0xdeadbeefU);
@@ -281,17 +281,17 @@ TEST(ConversionGfx1250WidenLooseOnly, Bf8NanCode0x7dAndPackedStrictRejection) {
     }
     const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
     reset_dst();
-    ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf8_w64_gfx1250(flags, ~0ULL, 0, d, &a),
+    ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf8_w64_gfx1250(flags, ~0ULL, 0, d[0], a),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d0[0], 0xffc00000U);
     EXPECT_EQ(d0[63], 0xffc00000U);
     reset_dst();
-    ASSERT_EQ(rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx1250(flags, ~0ULL, 0, d, &a),
+    ASSERT_EQ(rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx1250(flags, ~0ULL, 0, d, a),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d0[0], 0xffc00000U);
     EXPECT_EQ(d1[0], 0xffc00000U);
     reset_dst();
-    ASSERT_EQ(rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx1250(flags, ~0ULL, 0, d, &a),
+    ASSERT_EQ(rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx1250(flags, ~0ULL, 0, d, a),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d0[0], 0x43d00000U);
     EXPECT_EQ(d1[0], 0x43d00000U);
@@ -351,7 +351,7 @@ TEST(ConversionGfx1250Fp8Widen, Mi455xWitnesses) {
         for (uint32_t &value : d_lanes) {
           value = 0xdead0000U;
         }
-        ASSERT_EQ(call(flags, mask, 0, &d, &a), RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags, mask, 0, d, a), RJ_INTERNAL_ARITH_SUCCESS);
       };
       // FP8 0x7f/0xff and BF8 0x7d/0xfd/0x7f/0xff.
       run(rj_internal_arith_v_cvt_f16_fp8_w64, 0x3);
@@ -396,13 +396,13 @@ TEST(ConversionCvtF16Fp8Gfx1250, E5M3RefusedInStrictModes) {
         uint32_t *d = result;
         const uint32_t *a = source;
         const int status = rj_internal_arith_v_cvt_f16_fp8_w64(cpu | semantics | flush, ~0ULL,
-                                                               RJ_INTERNAL_ARITH_ALU_CLAMP, &d, &a);
+                                                               RJ_INTERNAL_ARITH_ALU_CLAMP, d, a);
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << flush);
         if (strict) {
           EXPECT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           EXPECT_EQ(result[0], 0xdeadbeefU);
           EXPECT_EQ(rj_internal_arith_v_cvt_f16_fp8_w64(cpu | semantics | flush, 0,
-                                                        RJ_INTERNAL_ARITH_ALU_CLAMP, &d, &a),
+                                                        RJ_INTERNAL_ARITH_ALU_CLAMP, d, a),
                     RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
 
         } else {

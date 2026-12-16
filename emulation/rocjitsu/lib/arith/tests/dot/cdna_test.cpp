@@ -41,9 +41,9 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
                                    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                    RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP16_OVFL;
             ASSERT_EQ((invoke_dot<Accumulate, true>(
-                          call, flags, exec_mask, mode, exec_mask ? regs.v + destination : nullptr,
-                          exec_mask ? regs.v : nullptr, exec_mask ? regs.v + 1 : nullptr,
-                          exec_mask ? regs.v + 2 : nullptr, &status)),
+                          call, flags, exec_mask, mode, exec_mask ? regs.v[destination] : nullptr,
+                          exec_mask ? regs.v[0] : nullptr, exec_mask ? regs.v[1] : nullptr,
+                          exec_mask ? regs.v[2] : nullptr, &status)),
                       expected_error);
             EXPECT_EQ(status, 0x123U);
             if (expected_error) {
@@ -181,8 +181,8 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
             const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                    RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP16_OVFL;
-            ASSERT_EQ((invoke_dot<Accumulate, true>(call, flags, ~Mask(0), mode, regs.v + 3, regs.v,
-                                                    regs.v + 1, regs.v + 2, &status)),
+            ASSERT_EQ((invoke_dot<Accumulate, true>(call, flags, ~Mask(0), mode, regs.v[3],
+                                                    regs.v[0], regs.v[1], regs.v[2], &status)),
                       expected_error);
             EXPECT_EQ(status, init_status);
             if (expected_error) {

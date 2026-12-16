@@ -19,6 +19,9 @@ class RuntimeIntegration(unittest.TestCase):
                 ('atomic_u32_count', None),
                 ('atomic_u32_read', None),
                 ('flat_load_overlap', None),
+                ('publication', 'gfx1100'),
+                ('publication_no_release', 'gfx1100'),
+                ('publication_wrong_token', 'gfx1100'),
                 ('publication', 'gfx1201'),
             )
             if wave == 64:

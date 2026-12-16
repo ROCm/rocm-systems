@@ -104,33 +104,39 @@ TEST(FpMaxF64W64, Arithmetic) {
 // Guest policy affects numeric-vs-NaN selection, clamping and input flushing,
 // even though loose semantics does not fix NaN payloads or signed-zero ties.
 TEST(FpSelection, GuestControls) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
   struct Case {
-    decltype(&rj_internal_arith_v_min_f32_w32) call;
+    CaseCall32 call;
     int width;
     uint64_t a, b, fp, mode, expected;
     bool nan;
   };
   const Case cases[] = {
       // Inherited selection policy preserves subnormal results under output-only flushing.
-      {rj_internal_arith_v_min_f32_w32, 32, 1, 0x3f800000,
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 1, 0x3f800000,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, 1, false},
-      {rj_internal_arith_v_min_num_f32_w32, 32, 1, 0x3f800000,
+      {register_case<CaseCall32, rj_internal_arith_v_min_num_f32_w32>, 32, 1, 0x3f800000,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, 1, false},
-      {rj_internal_arith_v_minimum_f32_w32, 32, 1, 0x3f800000,
+      {register_case<CaseCall32, rj_internal_arith_v_minimum_f32_w32>, 32, 1, 0x3f800000,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, 1, false},
-      {rj_internal_arith_v_min_f64_w32, 64, 1, 0x3ff0000000000000ULL,
+      {register_case<CaseCall32, rj_internal_arith_v_min_f64_w32>, 64, 1, 0x3ff0000000000000ULL,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, 1, false},
-      {rj_internal_arith_v_min_f32_w32, 32, 0x7f800001, 0x3f800000, 0, 0, 0x3f800000, false},
-      {rj_internal_arith_v_min_f32_w32, 32, 0x7f800001, 0x3f800000, RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-       0, 0, true},
-      {rj_internal_arith_v_min_f32_w32, 32, 0x7fc00001, 0x7fc00002,
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 0x7f800001, 0x3f800000, 0, 0,
+       0x3f800000, false},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 0x7f800001, 0x3f800000,
+       RJ_INTERNAL_ARITH_FP_IEEE_MODE, 0, 0, true},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 0x7fc00001, 0x7fc00002,
        RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, RJ_INTERNAL_ARITH_ALU_CLAMP, 0, true},
-      {rj_internal_arith_v_min_f32_w32, 32, 1, 0x3f800000,
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 1, 0x3f800000,
        RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, 0, false},
-      {rj_internal_arith_v_min_f16_w32, 16, 1, 0x3c00, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
-       0, 0, false},
-      {rj_internal_arith_v_min_f64_w32, 64, 1, 0x3ff0000000000000ULL,
+      {register_case<CaseCall32, rj_internal_arith_v_min_f16_w32>, 16, 1, 0x3c00,
+       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, 0, false},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f64_w32>, 64, 1, 0x3ff0000000000000ULL,
        RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, 0, false},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -176,20 +182,21 @@ TEST(FpSelection, HalfSignalingNan) {
       r.v[1][0] = 0x3c003c00;
       r.v[2][0] = 0x40004000;
       uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
-      ASSERT_EQ(rj_internal_arith_v_min_f16_w32(flags, 1, 0, r.v + 3, r.v, r.v + 1, nullptr),
+      ASSERT_EQ(rj_internal_arith_v_min_f16_w32(flags, 1, 0, r.v[3], r.v[0], r.v[1], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_TRUE(std::isnan(f16_value(uint16_t(r.v[3][0]))));
       ASSERT_EQ(
-          rj_internal_arith_v_min3_f16_w32(flags, 1, 0, r.v + 3, r.v + 1, r.v + 2, r.v, nullptr),
+          rj_internal_arith_v_min3_f16_w32(flags, 1, 0, r.v[3], r.v[1], r.v[2], r.v[0], nullptr),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_TRUE(std::isnan(f16_value(uint16_t(r.v[3][0]))));
-      ASSERT_EQ(rj_internal_arith_v_pk_min_f16_w32(flags, 1, 0, r.v + 3, r.v, r.v + 1, nullptr),
+      ASSERT_EQ(rj_internal_arith_v_pk_min_f16_w32(flags, 1, 0, r.v[3], r.v[0], r.v[1], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int shift : {0, 16}) {
         EXPECT_TRUE(std::isnan(f16_value(uint16_t(r.v[3][0] >> shift))));
       }
-      ASSERT_EQ(rj_internal_arith_v_pk_min_num_f16_w32(flags, 1, 0, r.v + 3, r.v, r.v + 1, nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          rj_internal_arith_v_pk_min_num_f16_w32(flags, 1, 0, r.v[3], r.v[0], r.v[1], nullptr),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], 0x3c003c00U);
     }
   }
@@ -208,39 +215,54 @@ TEST(FpSelection, OmodNan) {
 // Directed gfx1100/gfx1201 Wave32 probes distinguish source priority, zero ties,
 // and OMOD's treatment of negative tiny results. No broad hardware coverage is implied.
 TEST(FpSelection, ExactDirectedBits) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
-  using Call = decltype(&rj_internal_arith_v_min_f32_w32);
+  using Call = CaseCall32;
   struct Case {
     Call call;
     int width;
     uint64_t a, b, expected, flags, instruction_flags;
   };
   const Case cases[] = {
-      {rj_internal_arith_v_min_f32_w32, 32, 0x7fc00001, 0x7fc00002, 0x7fc00001, 0, 0},
-      {rj_internal_arith_v_min_f32_w32, 32, 0x7f800001, 0x7f800002, 0x7f800001, 0, 0},
-      {rj_internal_arith_v_min_f32_w32, 32, 0x7f800001, 0x7f800002, 0x7fc00001,
-       RJ_INTERNAL_ARITH_FP_IEEE_MODE, 0},
-      {rj_internal_arith_v_min_f64_w32, 64, 0, 0x8000000000000000ULL, 0x8000000000000000ULL, 0, 0},
-      {rj_internal_arith_v_max_f64_w32, 64, 0x8000000000000000ULL, 0, 0, 0, 0},
-      {rj_internal_arith_v_min_num_f64_w32, 64, 0, 0x8000000000000000ULL, 0x8000000000000000ULL, 0,
-       0},
-      {rj_internal_arith_v_max_num_f64_w32, 64, 0x8000000000000000ULL, 0, 0, 0, 0},
-      {rj_internal_arith_v_min_f64_w32, 64, 0x8000000000000000ULL, 0, 0x8000000000000000ULL, 0, 0},
-      {rj_internal_arith_v_max_f64_w32, 64, 0, 0x8000000000000000ULL, 0, 0, 0},
-      {rj_internal_arith_v_min_num_f64_w32, 64, 0x8000000000000000ULL, 0, 0x8000000000000000ULL, 0,
-       0},
-      {rj_internal_arith_v_max_num_f64_w32, 64, 0, 0x8000000000000000ULL, 0, 0, 0},
-      {rj_internal_arith_v_min_f16_w32, 16, 0x8001, 0x3c00, 0,
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 0x7fc00001, 0x7fc00002,
+       0x7fc00001, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 0x7f800001, 0x7f800002,
+       0x7f800001, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 0x7f800001, 0x7f800002,
+       0x7fc00001, RJ_INTERNAL_ARITH_FP_IEEE_MODE, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f64_w32>, 64, 0, 0x8000000000000000ULL,
+       0x8000000000000000ULL, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_max_f64_w32>, 64, 0x8000000000000000ULL, 0, 0,
+       0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_min_num_f64_w32>, 64, 0, 0x8000000000000000ULL,
+       0x8000000000000000ULL, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_max_num_f64_w32>, 64, 0x8000000000000000ULL, 0,
+       0, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f64_w32>, 64, 0x8000000000000000ULL, 0,
+       0x8000000000000000ULL, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_max_f64_w32>, 64, 0, 0x8000000000000000ULL, 0,
+       0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_min_num_f64_w32>, 64, 0x8000000000000000ULL, 0,
+       0x8000000000000000ULL, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_max_num_f64_w32>, 64, 0, 0x8000000000000000ULL,
+       0, 0, 0},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f16_w32>, 16, 0x8001, 0x3c00, 0,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_min_num_f16_w32, 16, 0x8001, 0x3c00, 0, 0, RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_min_f64_w32, 64, 0x8000000000000001ULL, 0x3ff0000000000000ULL, 0,
-       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_min_num_f64_w32, 64, 0x8000000000000001ULL, 0x3ff0000000000000ULL, 0, 0,
+      {register_case<CaseCall32, rj_internal_arith_v_min_num_f16_w32>, 16, 0x8001, 0x3c00, 0, 0,
        RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_min_f32_w32, 32, 0x80000001, 0x3f800000, 0,
+      {register_case<CaseCall32, rj_internal_arith_v_min_f64_w32>, 64, 0x8000000000000001ULL,
+       0x3ff0000000000000ULL, 0, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+       RJ_INTERNAL_ARITH_ALU_OMOD_2},
+      {register_case<CaseCall32, rj_internal_arith_v_min_num_f64_w32>, 64, 0x8000000000000001ULL,
+       0x3ff0000000000000ULL, 0, 0, RJ_INTERNAL_ARITH_ALU_OMOD_2},
+      {register_case<CaseCall32, rj_internal_arith_v_min_f32_w32>, 32, 0x80000001, 0x3f800000, 0,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_min_num_f32_w32, 32, 0x80000001, 0x3f800000, 0, 0,
-       RJ_INTERNAL_ARITH_ALU_OMOD_2}};
+      {register_case<CaseCall32, rj_internal_arith_v_min_num_f32_w32>, 32, 0x80000001, 0x3f800000,
+       0, 0, RJ_INTERNAL_ARITH_ALU_OMOD_2}};
   for (uint64_t cpu : supported_cpu_levels()) {
     {
       for (const auto &c : cases) {
@@ -266,7 +288,7 @@ TEST(FpSelection, HalfOverflowControl) {
       ASSERT_EQ(rj_internal_arith_v_min3_num_f16_w32(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                         (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0),
-                    1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                    1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], saturate ? 0xdead7bffU : 0xdead7c00U);
     }
@@ -291,7 +313,7 @@ TEST(FpSelection, TernaryDppUpperRow) {
                                          (8ULL << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) |
                                          RJ_INTERNAL_ARITH_DPP_BANK_MASK;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                     (1ULL << 16) | (1ULL << 48), instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2,
+                     (1ULL << 16) | (1ULL << 48), instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2],
                      nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][16], 0xdeadbeefU);
@@ -303,32 +325,43 @@ TEST(FpSelection, TernaryDppUpperRow) {
 // Check native SIMD comparisons/min/max with bitwise NaN selection and quieting against the scalar
 // model.
 TEST(FpSelection, NativeNanSelection) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
-  using Call = decltype(&rj_internal_arith_v_min_num_f32_w32);
+  using CaseCall32 = CaseCall32;
   struct Family {
     int width;
     uint64_t infinity, quiet, sign;
-    Call calls[4];
+    CaseCall32 calls[4];
   };
   const Family families[] = {
       {16,
        0x7c00,
        0x0200,
        0x8000,
-       {rj_internal_arith_v_min_num_f16_w32, rj_internal_arith_v_max_num_f16_w32,
-        rj_internal_arith_v_minimum_f16_w32, rj_internal_arith_v_maximum_f16_w32}},
+       {register_case<CaseCall32, rj_internal_arith_v_min_num_f16_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_max_num_f16_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_minimum_f16_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_maximum_f16_w32>}},
       {32,
        0x7f800000,
        0x00400000,
        0x80000000,
-       {rj_internal_arith_v_min_num_f32_w32, rj_internal_arith_v_max_num_f32_w32,
-        rj_internal_arith_v_minimum_f32_w32, rj_internal_arith_v_maximum_f32_w32}},
+       {register_case<CaseCall32, rj_internal_arith_v_min_num_f32_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_max_num_f32_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_minimum_f32_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_maximum_f32_w32>}},
       {64,
        0x7ff0000000000000ULL,
        0x0008000000000000ULL,
        0x8000000000000000ULL,
-       {rj_internal_arith_v_min_num_f64_w32, rj_internal_arith_v_max_num_f64_w32,
-        rj_internal_arith_v_minimum_f64_w32, rj_internal_arith_v_maximum_f64_w32}},
+       {register_case<CaseCall32, rj_internal_arith_v_min_num_f64_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_max_num_f64_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_minimum_f64_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_maximum_f64_w32>}},
   };
   const auto levels = supported_cpu_levels();
   for (const auto &family : families) {
@@ -349,7 +382,7 @@ TEST(FpSelection, NativeNanSelection) {
     constexpr int value_count = std::size(values);
     for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE}) {
       SCOPED_TRACE(semantics);
-      for (Call call : family.calls) {
+      for (CaseCall32 call : family.calls) {
         for (uint64_t a : values) {
           Registers<8, 32> r;
           for (int lane = 0; lane < 32; ++lane) {
@@ -399,8 +432,8 @@ void check_sdwa(Call call, bool maximum, bool reports) {
                         : 0U);
         const Mask exec_mask = Mask(1) | (Mask(1) << (Lanes - 1));
         uint32_t status = 0x100;
-        const int result = call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v,
-                                actual.v + 1, &status);
+        const int result = call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0],
+                                actual.v[1], &status);
         EXPECT_EQ(status, 0x100U);
         if (!reports && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
@@ -490,8 +523,8 @@ TEST(FpLegacySelection, SdwaRounding) {
                                (uint64_t(rounding) << 24);
         const uint64_t mode = RJ_INTERNAL_ARITH_ALU_SDWA | (uint64_t(sample.omod) << 6);
         const uint32_t *source = data.v[0];
-        ASSERT_EQ(rj_internal_arith_v_min_f32_w32(flags, 0xaaaaaaaaU, mode, data.v, &source,
-                                                  &source, &state),
+        ASSERT_EQ(rj_internal_arith_v_min_f32_w32(flags, 0xaaaaaaaaU, mode, data.v[0], source,
+                                                  source, &state),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(state, 0x80000000U);
         for (int lane = 0; lane < 32; ++lane) {
@@ -504,24 +537,30 @@ TEST(FpLegacySelection, SdwaRounding) {
 
 // Selected output-stage literals retain tiny-value and modifier-order boundaries.
 TEST(FpMinMax, OutputBoundaries) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
   const struct {
-    decltype(&rj_internal_arith_v_min_num_f32_w32) call;
+    CaseCall32 call;
     int width;
     uint64_t a, b, expected;
     uint32_t modifiers;
   } cases[] = {
-      {rj_internal_arith_v_max_num_f16_w32, 16, 1, 0, 0, RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_max_num_f32_w32, 32, 0x80000000, 0x80000000, 0,
+      {register_case<CaseCall32, rj_internal_arith_v_max_num_f16_w32>, 16, 1, 0, 0,
        RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_max_num_f16_w32, 16, 0x8400, 0xbc00, 0x8000,
+      {register_case<CaseCall32, rj_internal_arith_v_max_num_f32_w32>, 32, 0x80000000, 0x80000000,
+       0, RJ_INTERNAL_ARITH_ALU_OMOD_2},
+      {register_case<CaseCall32, rj_internal_arith_v_max_num_f16_w32>, 16, 0x8400, 0xbc00, 0x8000,
        RJ_INTERNAL_ARITH_ALU_OMOD_HALF},
-      {rj_internal_arith_v_max_num_f32_w32, 32, 0x80800000, 0xbf800000, 0x80000000,
-       RJ_INTERNAL_ARITH_ALU_OMOD_HALF},
-      {rj_internal_arith_v_max_num_f64_w32, 64, 0x8010000000000000ULL, 0xbff0000000000000ULL,
-       0x8000000000000000ULL, RJ_INTERNAL_ARITH_ALU_OMOD_HALF},
+      {register_case<CaseCall32, rj_internal_arith_v_max_num_f32_w32>, 32, 0x80800000, 0xbf800000,
+       0x80000000, RJ_INTERNAL_ARITH_ALU_OMOD_HALF},
+      {register_case<CaseCall32, rj_internal_arith_v_max_num_f64_w32>, 64, 0x8010000000000000ULL,
+       0xbff0000000000000ULL, 0x8000000000000000ULL, RJ_INTERNAL_ARITH_ALU_OMOD_HALF},
       // ABS -> selection -> scaling -> clamp. Clamping before scaling would give 1.5.
-      {rj_internal_arith_v_min_num_f16_w32, 16, 0xba00, 0x4000, 0x3c00,
+      {register_case<CaseCall32, rj_internal_arith_v_min_num_f16_w32>, 16, 0xba00, 0x4000, 0x3c00,
        RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_CLAMP},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
