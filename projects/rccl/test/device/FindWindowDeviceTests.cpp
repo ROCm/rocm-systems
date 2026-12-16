@@ -34,8 +34,13 @@ constexpr int kLookupSlots[] = {0, 15, 16, 31, kEntriesPerTable, kEntriesPerTabl
 // In the overlap layout this entry also covers slot 0, so two lanes of one coop find slot 0's address.
 constexpr int kOverlapEntry = 2;
 
-uintptr_t windowBase(int slot) {
+__host__ __device__ uintptr_t windowBase(int slot) {
   return kFirstWindowBase + uintptr_t(slot) * kWindowBytes;
+}
+
+// The last word of the window, so a lookup does not depend on hitting the base address.
+__host__ __device__ const void* lookupAddress(int slot) {
+  return reinterpret_cast<const void*>(windowBase(slot) + kWindowBytes - sizeof(uint64_t));
 }
 
 // ncclFindWindow returns the handle without dereferencing it, so any distinct non-null value works.
@@ -96,12 +101,39 @@ __global__ void kernelFindWindow(ncclDevComm_t comm, void const* ptr, ncclWindow
   if (Case::participates(lane, WARP_SIZE)) out[lane] = Case::find(comm, ptr);
 }
 
+// Slots looked up by 16-lane tiles 0-3 at once. Tiles 1 and 3 find theirs in table 1 while tiles 0 and 2 hit in table
+// 0, so a ballot that is not limited to the tile's own lanes hands tiles 1 and 3 a table 0 window.
+struct TileSlots {
+  int slot[4];
+};
+constexpr TileSlots kTileSlots = {{5, kEntriesPerTable + 3, 31, kEntriesPerTable + kFilledInLastTable - 1}};
+
+__global__ void kernelFindWindowPerTile(ncclDevComm_t comm, TileSlots slots, ncclWindow_t* out) {
+  const int lane = threadIdx.x;
+  out[lane] = ncclFindWindow(ncclCoopTile<16>(), comm, lookupAddress(slots.slot[lane / 16]));
+}
+
 int deviceWaveSize() {
   int device = 0;
   int waveSize = 0;
   if (hipGetDevice(&device) != hipSuccess) return 0;
   if (hipDeviceGetAttribute(&waveSize, hipDeviceAttributeWarpSize, device) != hipSuccess) return 0;
   return waveSize;
+}
+
+// Two chained tables, the second partly filled. With overlap, entry kOverlapEntry also covers slot 0.
+void uploadTables(DeviceBuffer<ncclDevCommWindowTable>& tables, bool overlap) {
+  std::vector<ncclDevCommWindowTable> hostTables(kTables);
+  for (int t = 0; t < kTables; ++t) {
+    const bool last = t == kTables - 1;
+    for (int e = 0; e < (last ? kFilledInLastTable : kEntriesPerTable); ++e) {
+      const int slot = t * kEntriesPerTable + e;
+      hostTables[t].entries[e] = {windowBase(slot), kWindowBytes, fakeWindow(slot)};
+    }
+    hostTables[t].next = last ? nullptr : tables.ptr + t + 1;
+  }
+  if (overlap) hostTables[0].entries[kOverlapEntry].base = windowBase(0);
+  ASSERT_NO_FATAL_FAILURE(tables.copyFrom(hostTables));
 }
 
 // A miss walks off the end of the table list and faults, so each case runs in its own process.
@@ -115,18 +147,7 @@ void runFindWindowCase(const std::string& name, bool overlap = false) {
             ASSERT_TRUE(waveSize == 32 || waveSize == 64) << waveSize;
 
             DeviceBuffer<ncclDevCommWindowTable> tables(kTables);
-            std::vector<ncclDevCommWindowTable> hostTables(kTables);
-            for (int t = 0; t < kTables; ++t) {
-              const bool last = t == kTables - 1;
-              for (int e = 0; e < (last ? kFilledInLastTable : kEntriesPerTable); ++e) {
-                const int slot = t * kEntriesPerTable + e;
-                hostTables[t].entries[e] = {windowBase(slot), kWindowBytes, fakeWindow(slot)};
-              }
-              hostTables[t].next = last ? nullptr : tables.ptr + t + 1;
-            }
-            if (overlap) hostTables[0].entries[kOverlapEntry].base = windowBase(0);
-            ASSERT_NO_FATAL_FAILURE(tables.copyFrom(hostTables));
-
+            ASSERT_NO_FATAL_FAILURE(uploadTables(tables, overlap));
             ncclDevComm_t comm{};
             comm.windowTable = tables.ptr;
 
@@ -137,9 +158,7 @@ void runFindWindowCase(const std::string& name, bool overlap = false) {
             DeviceBuffer<ncclWindow_t> out(waveSize);
             for (const int slot : slots) {
               ASSERT_NO_FATAL_FAILURE(out.copyFrom(std::vector<ncclWindow_t>(waveSize, unsetWindow())));
-              // The last word of the window, so the lookup does not depend on hitting the base address.
-              const void* ptr = reinterpret_cast<const void*>(windowBase(slot) + kWindowBytes - sizeof(uint64_t));
-              kernelFindWindow<Case><<<1, waveSize>>>(comm, ptr, out.ptr);
+              kernelFindWindow<Case><<<1, waveSize>>>(comm, lookupAddress(slot), out.ptr);
               ASSERT_EQ(hipGetLastError(), hipSuccess) << "slot " << slot;
               ASSERT_EQ(hipDeviceSynchronize(), hipSuccess) << "slot " << slot;
 
@@ -170,6 +189,31 @@ TEST_F(FindWindowDeviceTest, UpperHalfTile) {
 
 TEST_F(FindWindowDeviceTest, EveryTile16) {
   runFindWindowCase<EveryTile16Case>("FindWindowDeviceTest.EveryTile16");
+}
+
+TEST_F(FindWindowDeviceTest, Tile16sLookUpDifferentWindows) {
+  RUN_ISOLATED_TESTS(ProcessIsolatedTestRunner::TestConfig("FindWindowDeviceTest.Tile16sLookUpDifferentWindows", []() {
+                       const int waveSize = deviceWaveSize();
+                       ASSERT_TRUE(waveSize == 32 || waveSize == 64) << waveSize;
+
+                       DeviceBuffer<ncclDevCommWindowTable> tables(kTables);
+                       ASSERT_NO_FATAL_FAILURE(uploadTables(tables, false));
+                       ncclDevComm_t comm{};
+                       comm.windowTable = tables.ptr;
+
+                       DeviceBuffer<ncclWindow_t> out(waveSize);
+                       ASSERT_NO_FATAL_FAILURE(out.copyFrom(std::vector<ncclWindow_t>(waveSize, unsetWindow())));
+                       kernelFindWindowPerTile<<<1, waveSize>>>(comm, kTileSlots, out.ptr);
+                       ASSERT_EQ(hipGetLastError(), hipSuccess);
+                       ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+                       const std::vector<ncclWindow_t> found = out.copyTo();
+                       for (int lane = 0; lane < waveSize; ++lane) {
+                         EXPECT_EQ(found[lane], fakeWindow(kTileSlots.slot[lane / 16])) << "lane " << lane;
+                       }
+                     })
+                       .withTimeout(std::chrono::seconds(60))
+                       .withNumGpus(1));
 }
 
 TEST_F(FindWindowDeviceTest, OverlapWholeWave) {
