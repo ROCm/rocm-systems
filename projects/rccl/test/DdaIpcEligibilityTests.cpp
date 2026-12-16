@@ -216,10 +216,11 @@ TEST_F(DdaIpcEligibilityTest, ReduceScatter_PerRankUnaligned)
         mockComm_.get(), sendbuff_, recvbuff_, 2, ncclFloat32, ncclSum));
 }
 
-TEST_F(DdaIpcEligibilityTest, ReduceScatter_MisalignedSendbuff)
+// Eligibility reads no buffer pointer, so every rank decides alike; the launch picks the unaligned kernel.
+TEST_F(DdaIpcEligibilityTest, ReduceScatter_MisalignedSendbuffStaysEligible)
 {
     void* misaligned = reinterpret_cast<void*>(0x14);
-    EXPECT_FALSE(ncclReduceScatterDdaIpcEligible(
+    EXPECT_TRUE(ncclReduceScatterDdaIpcEligible(
         mockComm_.get(), misaligned, recvbuff_, 4, ncclFloat32, ncclSum));
 }
 
