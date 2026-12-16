@@ -71,30 +71,48 @@ public:
   /// in, or null. Empty when none is declared.
   /// @param cus_per_shader_array The advertised number of compute units in
   /// each shader array of @p cus, or zero when unknown.
-  /// @details WGP-mode workgroups run on pairs of compute units that share
-  /// their LDS. Two adjacent compute units pair when the topology declares
-  /// them in the same WGP, or, for compute units it places directly in the
-  /// shader engine, as consecutive pairs that restart at each shader array,
-  /// so an inferred pair never spans two arrays. A pair never spans a declared
-  /// WGP boundary, and a WGP of one compute unit has no pair.
+  /// @details WGP-mode workgroups run on the pairs wgp_pair_starts() forms.
   explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus,
                                 std::vector<const WorkgroupProcessor *> declared_wgps = {},
                                 uint32_t cus_per_shader_array = 0)
       : cus_(std::move(cus)) {
-    declared_wgps.resize(cus_.size(), nullptr);
     cu_to_wgp_.assign(cus_.size(), std::numeric_limits<size_t>::max());
-    for (size_t i = 0; i + 1 < cus_.size();) {
+    for (const size_t first : wgp_pair_starts(cus_.size(), declared_wgps, cus_per_shader_array)) {
+      cu_to_wgp_[first] = wgps_.size();
+      cu_to_wgp_[first + 1] = wgps_.size();
+      wgps_.push_back(std::make_unique<WgpResource>(cus_[first], cus_[first + 1]));
+    }
+  }
+
+  /// @brief The pairs of compute units that share their LDS for WGP-mode
+  /// workgroups, among @p num_cus compute units in shader-engine order.
+  /// @param declared_wgps For each compute unit, the WGP the topology declares
+  /// it in, or null. Compute units past its end are declared in none.
+  /// @param cus_per_shader_array The advertised number of compute units in
+  /// each shader array, or zero when unknown.
+  /// @details Two adjacent compute units pair when the topology declares them
+  /// in the same WGP, or, for compute units it places directly in the shader
+  /// engine, as consecutive pairs that restart at each shader array, so an
+  /// inferred pair never spans two arrays. A pair never spans a declared WGP
+  /// boundary, and a WGP of one compute unit has no pair.
+  /// @returns The index of the first compute unit of each pair, in order.
+  static std::vector<size_t>
+  wgp_pair_starts(size_t num_cus, std::span<const WorkgroupProcessor *const> declared_wgps,
+                  uint32_t cus_per_shader_array) {
+    const auto declared = [&](size_t i) -> const WorkgroupProcessor * {
+      return i < declared_wgps.size() ? declared_wgps[i] : nullptr;
+    };
+    std::vector<size_t> starts;
+    for (size_t i = 0; i + 1 < num_cus;) {
       const bool array_end = cus_per_shader_array != 0 && (i + 1) % cus_per_shader_array == 0;
-      if (declared_wgps[i] != declared_wgps[i + 1] || (!declared_wgps[i] && array_end)) {
+      if (declared(i) != declared(i + 1) || (!declared(i) && array_end)) {
         ++i;
         continue;
       }
-      auto wgp = std::make_unique<WgpResource>(cus_[i], cus_[i + 1]);
-      cu_to_wgp_[i] = wgps_.size();
-      cu_to_wgp_[i + 1] = wgps_.size();
-      wgps_.push_back(std::move(wgp));
+      starts.push_back(i);
       i += 2;
     }
+    return starts;
   }
 
   void set_apertures(uint64_t shared_base, uint64_t shared_limit, uint64_t private_base,

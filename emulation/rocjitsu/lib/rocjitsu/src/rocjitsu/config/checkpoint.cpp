@@ -12,6 +12,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/spi.h"
 #include "rocjitsu/vm/amdgpu/cu/workgroup_key.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/workgroup_processor.h"
@@ -328,6 +330,16 @@ util::Result restore_vgpr_block_into_zeroed_storage(amdgpu::ComputeUnitCore &cu,
   return util::Result::success();
 }
 
+/// @brief The shader-array width a checkpoint stores, and restore gives every
+/// shader engine and compute unit: the first compute unit's HW_ID1 width.
+uint32_t checkpoint_cus_per_shader_array(const SoC &soc) {
+  if (soc.num_xcds() == 0 || soc.xcd(0)->num_shader_engines() == 0) {
+    return 0;
+  }
+  const auto *se = soc.xcd(0)->shader_engine(0);
+  return se->num_compute_units() ? se->compute_unit(0)->cus_per_shader_array() : 0;
+}
+
 /// @brief Serialize the SoC configuration into a FlatBuffer SimulationConfig.
 flatbuffers::Offset<fb::SimulationConfig>
 serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
@@ -344,7 +356,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
   uint32_t num_iods = soc.num_iods();
   uint32_t num_ses = 0;
   uint32_t num_cus = 0;
-  uint32_t cus_per_shader_array = 0;
+  const uint32_t cus_per_shader_array = checkpoint_cus_per_shader_array(soc);
   flatbuffers::Offset<fb::ComputeUnitConfig> fb_cu;
 
   if (num_xcds > 0) {
@@ -354,7 +366,6 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
       auto *se = xcd->shader_engine(0);
       num_cus = se->num_compute_units();
       if (num_cus > 0) {
-        cus_per_shader_array = se->compute_unit(0)->cus_per_shader_array();
         const auto &cu_cfg = se->compute_unit(0)->config();
         // Store an explicit zero even though it is the stable wire default. It
         // means unbounded for a new checkpoint, while field absence remains the
@@ -496,6 +507,25 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
       for (const auto *se : xcd->shader_engines()) {
         if (se->num_compute_units() != num_cus) {
           return emit_error.emit() << "Cannot checkpoint nonuniform compute-unit topology";
+        }
+      }
+    }
+  }
+  // Restore pairs each engine's compute units for WGP mode within shader
+  // arrays of the stored HW_ID1 width, which is unknown when the topology
+  // disagrees with the advertised geometry. Refuse a save that would restore
+  // different pairs than the live SPIs, which use the advertised width.
+  if (isa_properties(soc.arch()).supports_wgp_mode) {
+    const uint32_t restored_width = checkpoint_cus_per_shader_array(soc);
+    for (const auto *xcd : soc.xcds()) {
+      for (const auto *se : xcd->shader_engines()) {
+        const size_t num_cus = se->num_compute_units();
+        if (amdgpu::ShaderProcessorInput::wgp_pair_starts(num_cus, {}, restored_width) !=
+            amdgpu::ShaderProcessorInput::wgp_pair_starts(num_cus, {},
+                                                          se->cus_per_shader_array())) {
+          return emit_error.emit()
+                 << "Cannot checkpoint a topology whose WGP pairs restore would change: "
+                 << se->full_path();
         }
       }
     }

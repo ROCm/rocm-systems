@@ -10124,6 +10124,120 @@ TEST(ConfigLoaderTest, CheckpointRejectsATopologyThatDeclaresWgps) {
   EXPECT_FALSE(std::filesystem::exists(path));
 }
 
+using VmHandle = std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)>;
+
+/// An idle gfx1201 VM whose one shader engine holds @p num_cus identical
+/// compute units directly, on a device that advertises two shader arrays of
+/// three compute units.
+VmHandle two_array_rdna4_vm(uint32_t num_cus) {
+  const std::string json =
+      R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4","gpu":{"device":{
+        "gfx_target_version":120001,"num_sdma_engines":0,"num_shader_engines":1,
+        "num_shader_arrays_per_engine":2,"num_cu_per_sh":3}}},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[)" +
+      wgp_test_cu("cu[0:" + std::to_string(num_cus) + "]") + "]}]}]}}}";
+  rj_vm_t *raw = nullptr;
+  EXPECT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &raw),
+            ROCJITSU_STATUS_SUCCESS);
+  return VmHandle(raw, &rj_vm_destroy);
+}
+
+/// For each compute unit of @p vm's first shader engine, the index of the
+/// compute unit its SPI pairs it with for WGP mode, or -1 for none.
+std::vector<int> wgp_partners(rj_vm_t &vm) {
+  amdgpu::ShaderEngine *se = vm.soc->xcd(0)->shader_engine(0);
+  const std::vector<amdgpu::ComputeUnitCore *> &cus = se->compute_units();
+  std::vector<int> partners;
+  for (const amdgpu::ComputeUnitCore *cu : cus) {
+    const amdgpu::ComputeUnitCore *partner = se->spi().wgp_partner(cu);
+    partners.push_back(partner ? static_cast<int>(std::ranges::find(cus, partner) - cus.begin())
+                               : -1);
+  }
+  return partners;
+}
+
+/// The compute units, by index, that @p vm's first SPI places WGP-mode
+/// workgroups of 64 KiB of LDS on, in order, until it has no room for more.
+std::vector<int> wgp_mode_placements(rj_vm_t &vm) {
+  amdgpu::ShaderEngine *se = vm.soc->xcd(0)->shader_engine(0);
+  const std::vector<amdgpu::ComputeUnitCore *> &cus = se->compute_units();
+  amdgpu::DispatchEntry entry{};
+  entry.dispatch_id = 1;
+  entry.wgp_mode = true;
+  entry.group_segment_fixed_size = 64 * 1024;
+  std::vector<int> placements;
+  for (uint32_t workgroup = 0; workgroup <= cus.size(); ++workgroup) {
+    const std::optional<amdgpu::ShaderProcessorInput::WorkgroupPlacement> placement =
+        se->spi().allocate_workgroup(entry, workgroup);
+    if (!placement) {
+      break;
+    }
+    placements.push_back(static_cast<int>(std::ranges::find(cus, placement->cu) - cus.begin()));
+  }
+  for (uint32_t workgroup = 0; workgroup < placements.size(); ++workgroup) {
+    EXPECT_TRUE(se->spi().release_wgp_workgroup(entry.dispatch_id, workgroup));
+  }
+  return placements;
+}
+
+TEST(ConfigLoaderTest, CheckpointRefusesASaveWhoseRestoreWouldChangeWgpPairs) {
+  // Fewer compute units than the two advertised arrays of three leave the
+  // HW_ID1 shader-array width unknown, and restore pairs compute units within
+  // arrays of that stored width. The live SPI pairs within the advertised
+  // arrays: with four compute units only 0-1, where restore would add 2-3
+  // across the array boundary; with five, 0-1 and 3-4, where restore would
+  // pair 2-3 instead of 3-4. Save refuses before writing anything.
+  const std::pair<uint32_t, std::vector<int>> cases[] = {
+      {4, {1, 0, -1, -1}},
+      {5, {1, 0, -1, 4, 3}},
+  };
+  for (const auto &[num_cus, partners] : cases) {
+    SCOPED_TRACE(num_cus);
+    testing::internal::CaptureStderr();
+    VmHandle vm = two_array_rdna4_vm(num_cus);
+    (void)testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(vm);
+    ASSERT_EQ(vm->soc->xcd(0)->shader_engine(0)->num_compute_units(), num_cus);
+    EXPECT_EQ(wgp_partners(*vm), partners);
+    test::ScopedTempDirectory output;
+    ASSERT_TRUE(output.initialize("rocjitsu-wgp-pair-checkpoint-"));
+    const auto path = std::filesystem::path(output.path()) / "checkpoint.bin";
+    testing::internal::CaptureStderr();
+    const rj_status_t status = rj_vm_save_checkpoint(vm.get(), path.c_str(), 0);
+    const std::string warning = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(status, ROCJITSU_STATUS_ERROR);
+    EXPECT_THAT(warning, testing::HasSubstr("Cannot checkpoint a topology whose WGP pairs "
+                                            "restore would change: soc.xcd0.se0"));
+    EXPECT_FALSE(std::filesystem::exists(path));
+  }
+}
+
+TEST(ConfigLoaderTest, CheckpointKeepsTheWgpPairsOfFullShaderArrays) {
+  // Six compute units fill both advertised arrays of three, so HW_ID1 stores
+  // the width and restore pairs 0-1 and 3-4, as the live SPI does, and places
+  // unmasked WGP-mode work on the same compute units.
+  VmHandle vm = two_array_rdna4_vm(6);
+  ASSERT_TRUE(vm);
+  const std::vector<int> partners{1, 0, -1, 4, 3, -1};
+  EXPECT_EQ(wgp_partners(*vm), partners);
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu-wgp-pair-checkpoint-"));
+  ASSERT_EQ(rj_vm_save_checkpoint(vm.get(), file.path().c_str(), 0), ROCJITSU_STATUS_SUCCESS);
+  rj_vm_t *raw = nullptr;
+  ASSERT_EQ(rj_vm_restore_checkpoint(file.path().c_str(), &raw), ROCJITSU_STATUS_SUCCESS);
+  VmHandle restored(raw, &rj_vm_destroy);
+  EXPECT_EQ(wgp_partners(*restored), partners);
+  // Each pair's 128 KiB of LDS holds two of these workgroups.
+  const std::vector<int> placements = wgp_mode_placements(*vm);
+  EXPECT_EQ(placements.size(), 4u);
+  EXPECT_EQ(wgp_mode_placements(*restored), placements);
+}
+
 TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardDispatchCapacity) {
   // Four CUs, directly in the shader engine or paired in two WGPs, support the
   // same CP dispatch width.

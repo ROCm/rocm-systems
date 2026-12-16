@@ -67,7 +67,10 @@ width unknown and WGP_ID reads are unsupported across the device.
 Checkpoints cannot represent a WGP, so a topology with an explicit
 `wgp` cannot be saved, even when the VM is idle. If you need
 checkpoints, leave compute units directly in the shader engine. Choose
-the layout before starting a long run.
+the layout before starting a long run. A checkpoint keeps the
+shader-array width only when the topology matches the advertised
+geometry, and without it restore pairs compute units across array
+boundaries. On RDNA, a save fails if restore would change the pairs.
 
 The JSON configuration defines this hierarchy declaratively. Range
 expansion syntax (for example, `xcd[0:8]`) creates multiple instances,

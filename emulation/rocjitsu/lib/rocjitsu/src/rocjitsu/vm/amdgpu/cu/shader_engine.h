@@ -74,6 +74,10 @@ public:
     cus_per_shader_array_ = cus_per_shader_array;
   }
 
+  /// @brief The advertised shader-array width the SPI pairs compute units
+  /// within, or zero when unknown.
+  uint32_t cus_per_shader_array() const { return cus_per_shader_array_; }
+
   /// @brief Set the execution plugin group on all CUs (shared ownership).
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
     for (auto *cu : cus_) {
