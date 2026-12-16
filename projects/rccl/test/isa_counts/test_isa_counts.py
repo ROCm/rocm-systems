@@ -974,6 +974,32 @@ class GoldenLogicTest(unittest.TestCase):
         os.remove(tree.flags_file)
         self.assertEqual(tree.problem()[0], "skip")
 
+    def test_device_ir_is_codegened_to_asm(self):
+        # ROCm 7's clang writes IR for the -fgpu-rdc -S compile; codegen it as the build does.
+        _, cxx = self.fake_rocm("7.2.0")
+        with open(cxx, "w") as f:
+            f.write(textwrap.dedent("""\
+                #!/bin/sh
+                prev=
+                for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+                case " $* " in
+                  *" --offload-device-only "*) echo "; ModuleID = 'k.cpp'" > "$out" ;;
+                  *) echo "k: ; $*" > "$out" ;;
+                esac
+                """))
+        flags = ["-fgpu-rdc", "-O3", "-mllvm", "-amdgpu-internalize-symbols", "-DX"]
+        tree = self.configured_tree(flags)
+        tc = isa_counts.Toolchain("default", cxx, None)
+        tmp = self.tmpdir()
+        runner = isa_counts.Runner(tree, tmp, 1, (tc, tc))
+        rc, asm, log = runner._compile((tc, "gfx950", os.path.join(tmp, "k.cpp")))
+        self.assertEqual(rc, 0, log)
+        codegen = "k: ; -target amdgcn-amd-amdhsa -mcpu=gfx950 -x ir -w -O3 -mllvm"
+        self.assertTrue(asm.startswith(codegen), asm)
+        self.assertIn("-amdgpu-internalize-symbols -Xclang -disable-llvm-passes", asm)
+        self.assertNotIn("-DX", asm)
+        self.assertEqual(log.count(cxx), 2)
+
     def test_stale_nccl_device_header_copy(self):
         tree = isa_counts.Tree(self.tmpdir())
         hipify, copy = tree.headers
