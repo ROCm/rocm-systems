@@ -26,6 +26,8 @@
 #define LIBRARY_SRC_ATOMIC_HPP
 
 #include <hip/hip_runtime.h>
+#include <hip/hip_bf16.h>
+#include <hip/hip_fp16.h>
 #include <type_traits>
 
 namespace rocshmem {
@@ -90,6 +92,17 @@ struct atomic_storage<double> {
   using type = uint64_t;
 };
 #endif
+
+// __half and __hip_bfloat16 are class types, which no compiler accepts as a
+// __scoped_atomic_* operand; always go through same-size integer storage.
+template <>
+struct atomic_storage<__half> {
+  using type = uint16_t;
+};
+template <>
+struct atomic_storage<__hip_bfloat16> {
+  using type = uint16_t;
+};
 
 template <typename T>
 using atomic_storage_t = typename atomic_storage<T>::type;
