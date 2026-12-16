@@ -856,8 +856,9 @@ inline void report_issued_tensor_dma(const Instruction &inst, Wavefront &wf,
   if (!wf.cu().observes_tensor_dma_issue()) {
     return;
   }
-  // The payload can be dense even when padding splits the LDS writes.
-  if (state.dense_lds_base && !state.desc.pad) {
+  // Use one range when the tile has neither padding nor zero-filled rows.
+  if (state.dense_lds_base && !state.desc.pad &&
+      state.desc.tile_dims[1] <= state.desc.tensor_dims[1]) {
     const TensorDmaLdsRange range{
         .address = *state.dense_lds_base,
         .bytes = static_cast<uint32_t>(state.payload.size()),
@@ -865,6 +866,7 @@ inline void report_issued_tensor_dma(const Instruction &inst, Wavefront &wf,
     wf.cu().report_tensor_dma_issue({
         .is_load = !state.store_from_lds,
         .lds_ranges = std::span(&range, 1),
+        .instruction = &inst,
     });
     return;
   }

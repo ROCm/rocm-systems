@@ -795,9 +795,16 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
   constexpr uint32_t kPid = 81253;
   alignas(4096) std::array<uint8_t, 3 * 4096> backing{};
   KfdProcess process(kPid);
+  const std::array<uint32_t, 3> words = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decode_gfx1250(words, "tensor_load_to_lds");
+  ASSERT_NE(load, nullptr);
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   TensorDmaIssuePlugin &issue_observer = install_tensor_dma_issue_observer(sim);
+  issue_observer.inspect = [&](const amdgpu::TensorDmaIssueObservation &issue,
+                               const amdgpu::Wavefront &) {
+    EXPECT_EQ(issue.instruction, load.get());
+  };
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -844,7 +851,7 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
       const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, bytes}};
       EXPECT_EQ(tensor_dma_lds_ranges(state), ranges);
       issue_observer.issues.clear();
-      report_issued_tensor_dma(*wf, state);
+      report_issued_tensor_dma(*load, *wf, state);
       ASSERT_EQ(issue_observer.issues.size(), 1u);
       EXPECT_TRUE(issue_observer.issues.front().is_load);
       EXPECT_EQ(issue_observer.issues.front().lds_ranges, ranges);
@@ -891,6 +898,18 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
   desc.tile_dims = {3, 3};
   desc.global_base = kMapping;
   desc.global_strides[0] = 5;
+  {
+    TensorDmaState unpadded(desc, false);
+    ASSERT_TRUE(prepare_tensor(unpadded, *wf).succeeded());
+    ASSERT_TRUE(unpadded.dense_lds_base);
+    issue_observer.issues.clear();
+    report_issued_tensor_dma(*load, *wf, unpadded);
+    ASSERT_EQ(issue_observer.issues.size(), 1u);
+    EXPECT_EQ(issue_observer.issues.front().lds_ranges,
+              (std::vector<amdgpu::TensorDmaLdsRange>{
+                  {.address = wf->lds_base(), .bytes = 24},
+                  {.address = wf->lds_base() + 24, .bytes = 12, .zero_fill = true}}));
+  }
   desc.pad = true;
   desc.pad_interval = 4;
   desc.pad_amount = 2;
