@@ -188,7 +188,7 @@ jobs:
           python3 ./tools/run-ci.py \
             --name "ROCm/rocprofiler-compute-${GITHUB_REF_NAME}-ubuntu-24.04-${{ matrix.sanitizer.name }}" \
             --actor "${GITHUB_ACTOR}" \
-            --site ${GFX950_RUNNER} \
+            --site "${GFX950_RUNNER}" \
             --mode Continuous \
             --build-jobs 16 \
             --repeat-until-pass 1 \

@@ -91,20 +91,21 @@ jobs:
         id: setup_vars
         env:
           MATRIX_GPU: ${{ matrix.gpu }}
+          MATRIX_DISTRO: ${{ matrix.system.distro }}
         run: |
-          if [ ${{ matrix.system.distro }} = "opensuse" ]; then
+          if [ "${MATRIX_DISTRO}" = "opensuse" ]; then
             DISTRO_IMAGE="opensuse/leap"
-          elif [ ${{ matrix.system.distro }} = "rhel" ]; then
+          elif [ "${MATRIX_DISTRO}" = "rhel" ]; then
             DISTRO_IMAGE="rockylinux/rockylinux"
           else
-            DISTRO_IMAGE=${{ matrix.system.distro }}
+            DISTRO_IMAGE="${MATRIX_DISTRO}"
           fi
           echo "distro_image=${DISTRO_IMAGE}" >> $GITHUB_OUTPUT
 
-          if [ ${{ matrix.system.distro }} = "debian" ]; then
+          if [ "${MATRIX_DISTRO}" = "debian" ]; then
             DOCKER_FILE=Dockerfile.ubuntu.ci
           else
-            DOCKER_FILE=Dockerfile.${{ matrix.system.distro }}.ci
+            DOCKER_FILE="Dockerfile.${MATRIX_DISTRO}.ci"
           fi
           echo "docker_file=${DOCKER_FILE}" >> $GITHUB_OUTPUT
 

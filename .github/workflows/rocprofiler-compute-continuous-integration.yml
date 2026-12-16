@@ -235,8 +235,11 @@ jobs:
 
       - name: Setup Environment
         id: setup_env
+        env:
+          PREPARE_MATRIX_MODE: ${{ needs.prepare_matrix.outputs.mode }}
+          MATRIX_OS_RELEASE: ${{ matrix.system.os-release }}
         run: |
-          if [ '${{ needs.prepare_matrix.outputs.mode }}' = 'nightly' ]; then
+          if [ "${PREPARE_MATRIX_MODE}" = 'nightly' ]; then
             MODE=Nightly
             ADD_COVERAGE="--coverage"
           else
@@ -246,7 +249,7 @@ jobs:
           echo "mode=${MODE}" >> $GITHUB_OUTPUT
           echo "add_coverage=${ADD_COVERAGE}" >> $GITHUB_OUTPUT
 
-          if [ '${{ matrix.system.os-release }}' = '24.04' ]; then
+          if [ "${MATRIX_OS_RELEASE}" = '24.04' ]; then
             CODE_NAME=noble
           else
             CODE_NAME=jammy
@@ -336,14 +339,18 @@ jobs:
         env:
           CI_MODE: ${{ steps.setup_env.outputs.mode }}
           ADD_COVERAGE: ${{ steps.setup_env.outputs.add_coverage }}
+          MATRIX_OS_RELEASE: ${{ matrix.system.os-release }}
+          MATRIX_GPU: ${{ matrix.system.gpu }}
+          MATRIX_RUNNER: ${{ matrix.system.runner }}
+          MATRIX_TEST_LABEL: ${{ matrix.system.test-label }}
         run: |
           set -e
           git config --global --add safe.directory ${GITHUB_WORKSPACE}
           git config --global --add safe.directory ${PWD}
           python3 ./tools/run-ci.py \
-            --name "ROCm/rocprofiler-compute-${GITHUB_REF_NAME}-ubuntu-${{ matrix.system.os-release }}-${{ matrix.system.gpu }}" \
+            --name "ROCm/rocprofiler-compute-${GITHUB_REF_NAME}-ubuntu-${MATRIX_OS_RELEASE}-${MATRIX_GPU}" \
             --actor "${GITHUB_ACTOR}" \
-            --site ${{ matrix.system.runner }} \
+            --site "${MATRIX_RUNNER}" \
             --mode "${CI_MODE}" \
             --build-jobs 16 \
             ${ADD_COVERAGE:+"${ADD_COVERAGE}"} \
@@ -354,8 +361,8 @@ jobs:
             -DINSTALL_TESTS=ON \
             -DPYTEST_NUMPROCS=8 \
             -- \
-            -L ${{ matrix.system.test-label }} \
-            -LE ${{ matrix.system.test-label }}_rocprofiler_compute_ci_exclude
+            -L "${MATRIX_TEST_LABEL}" \
+            -LE "${MATRIX_TEST_LABEL}_rocprofiler_compute_ci_exclude"
 
       - name: Upload Test Logs (on failure)
         if: steps.test.outcome == 'failure'
