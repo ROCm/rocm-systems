@@ -17,6 +17,7 @@ Documentation for rocJPEG is available at
 * Fixed `rocJpegDestroy` sometimes crashing on the handle from a `rocJpegCreate` call that failed to initialize the hardware JPEG decoder.
 * Fixed the YUV planar output of 4:2:0 and 4:2:2 images writing the V channel with the pitch of the U channel. When the two pitches differed, the V rows were written in the wrong place, and with a V pitch smaller than the U pitch, past the end of the V channel.
 * Fixed a race between `rocJpegDestroy` on the last handle and a concurrent `rocJpegCreate` that could leave the new handle without the runtime-loaded VA library, so its next VA call crashed.
+* Fixed decoding into memory of another GPU that the decoder's GPU can't access, for example to `ROCJPEG_OUTPUT_RGB` or `ROCJPEG_OUTPUT_RGB_PLANAR`, which could cause a GPU page fault that lost the HIP context, a hang, or output that was never written. For memory that the application allocated with `hipMalloc()`, from a memory pool, or with `hipMemCreate()` and `hipMemMap()`, such a decode now fails with `ROCJPEG_STATUS_INVALID_PARAMETER`, which `rocJpegDecodeSync()` or `rocJpegDecodeBatchedSync()` returns for the asynchronous decode functions. To decode into memory of another GPU, give the decoder's GPU access to it: with `hipDeviceEnablePeerAccess()` for memory from `hipMalloc()`, with `hipMemPoolSetAccess()` for memory from a memory pool, or with `hipMemSetAccess()` for memory mapped with `hipMemMap()`.
 
 ## rocJPEG 1.14.0 for ROCm 10.3.0
 
