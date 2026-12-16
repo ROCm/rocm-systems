@@ -22,11 +22,21 @@
 
 #include "hsakmt/hsakmt_virtio.h"
 #include "hsakmt_virtio_device.h"
+#include <limits.h>
 #include <stddef.h>
 #include <unistd.h>
 #include <xf86drm.h>
 
 #define VHSA_GL_METADATA_MAX_SIZE (0x50)
+
+/* Parameters for the SVM/userptr blob registration path. */
+struct vhsakmt_svm_map_params {
+  void* addr;
+  size_t size;
+  bool use_svm;
+  bool read_only;
+  HsaMemFlags mem_flags;
+};
 
 vhsakmt_bo_handle vhsakmt_entry_to_bo_handle(bo_entry e) { return (vhsakmt_bo_handle)e; }
 bo_entry vhsakmt_bo_handle_to_entry(vhsakmt_bo_handle bo) { return &bo->rbtn; }
@@ -103,6 +113,18 @@ static void vhsakmt_insert_userptr(vhsakmt_device_handle dev, vhsakmt_bo_handle 
 
   pthread_mutex_lock(&dev->bo_handles_mutex);
   hsakmt_interval_tree_insert(&dev->userptr_tree, &userptr->itn);
+  userptr->in_itree = true;
+  pthread_mutex_unlock(&dev->bo_handles_mutex);
+}
+
+/* Freeing a BO that is still linked here leaves a dangling node and the next
+ * tree walk spins forever. */
+static void vhsakmt_unlink_userptr(vhsakmt_device_handle dev, vhsakmt_bo_handle bo) {
+  pthread_mutex_lock(&dev->bo_handles_mutex);
+  if (bo->in_itree) {
+    hsakmt_interval_tree_remove(&dev->userptr_tree, &bo->itn);
+    bo->in_itree = false;
+  }
   pthread_mutex_unlock(&dev->bo_handles_mutex);
 }
 
@@ -130,6 +152,9 @@ static vhsakmt_bo_handle vhsakmt_find_userptr(vhsakmt_device_handle dev, unsigne
 }
 
 static void vhsakmt_destroy_userptr(vhsakmt_device_handle dev, vhsakmt_bo_handle bo) {
+  if (__atomic_load_n(&dev->vgdev->transport_error, __ATOMIC_ACQUIRE)) return;
+  vhsakmt_unlink_userptr(dev, bo);
+  vhsakmt_remove_bo(dev, bo);
   pthread_mutex_destroy(&bo->map_mutex);
   pthread_mutex_destroy(&bo->amdgpu_bo.lock);
 
@@ -145,9 +170,13 @@ void* vhsakmt_gpu_va(vhsakmt_device_handle dev, void* va) {
 
   bo_entry entry = vhsakmt_find_entry_by_addr(dev, va);
 
-  if (!entry) return NULL;
+  if (entry) return vhsakmt_entry_to_bo_handle(entry)->host_addr;
 
-  return vhsakmt_entry_to_bo_handle(entry)->host_addr;
+  /* Registered userptrs live in the interval tree, not the rbtree. */
+  vhsakmt_bo_handle bo = vhsakmt_find_userptr(dev, (unsigned long)va, (unsigned long)va);
+  if (bo) return (char*)bo->host_addr + ((char*)va - (char*)bo->cpu_addr);
+
+  return NULL;
 }
 
 int vhsakmt_bo_cpu_map(vhsakmt_bo_handle bo, void** cpu, void* fixed_cpu) {
@@ -237,15 +266,19 @@ int vhsakmt_init_host_blob(vhsakmt_device_handle dev, size_t size, uint32_t blob
   return 0;
 }
 
-static int vhsakmt_init_userptr_blob(vhsakmt_device_handle dev, void* addr, size_t size,
+static int vhsakmt_init_userptr_blob(vhsakmt_device_handle dev,
+                                     const struct vhsakmt_svm_map_params* p,
+                                     void* addr, size_t size,
                                      vhsakmt_bo_handle* bo_handle, uint64_t* offset) {
   int r;
+  if (p->read_only && !dev->vgdev->blob_readonly)
+    return -EOPNOTSUPP;
+
   struct drm_virtgpu_resource_create_blob args = {
-      .blob_mem = VIRTGPU_BLOB_MEM_HOST3D_GUEST,
-      .blob_flags = VIRTGPU_BLOB_FLAG_USE_USERPTR,
+      .blob_mem = VIRTGPU_BLOB_MEM_GUEST,
+      .blob_flags = p->read_only ? VIRTGPU_BLOB_FLAG_USE_READONLY : 0,
       .size = size,
-      .blob_id = vhsakmt_atomic_inc_return(&dev->next_blob_id),
-      .blob_userptr = (uint64_t)addr,
+      .userptr = (uint64_t)addr,
   };
 
   r = virtio_gpu_create_blob(dev->vgdev, &args);
@@ -262,6 +295,7 @@ static int vhsakmt_init_userptr_blob(vhsakmt_device_handle dev, void* addr, size
   userptr->real.alloc_size = size;
   userptr->bo_type = VHSA_BO_USERPTR;
   userptr->cpu_addr = addr;
+  userptr->flags = p->mem_flags;
   pthread_mutex_init(&userptr->map_mutex, NULL);
   pthread_mutex_init(&userptr->amdgpu_bo.lock, NULL);
   atomic_store(&userptr->real.map_count, 0);
@@ -271,7 +305,7 @@ static int vhsakmt_init_userptr_blob(vhsakmt_device_handle dev, void* addr, size
   virtio_gpu_res_id(dev->vgdev, userptr->real.handle, &userptr->real.res_id);
 
   *bo_handle = userptr;
-  *offset = args.offset;
+  *offset = 0;
   return r;
 }
 
@@ -434,9 +468,19 @@ int vhsakmt_bo_free(vhsakmt_device_handle dev, vhsakmt_bo_handle bo) {
   return r;
 }
 
-/* Only remove bo in rbtree */
 static void vhsakmt_remove_userptr_bo(vhsakmt_device_handle dev, vhsakmt_bo_handle bo) {
+  if (__atomic_load_n(&dev->vgdev->transport_error, __ATOMIC_ACQUIRE)) return;
+  vhsakmt_unlink_userptr(dev, bo);
   vhsakmt_remove_bo(dev, bo);
+  free(bo);
+}
+
+static void vhsakmt_discard_userptr(vhsakmt_device_handle dev, vhsakmt_bo_handle bo) {
+  if (__atomic_load_n(&dev->vgdev->transport_error, __ATOMIC_ACQUIRE)) return;
+  vhsakmt_unlink_userptr(dev, bo);
+  virtio_gpu_destroy_handle(dev->vgdev, bo->real.handle);
+  pthread_mutex_destroy(&bo->map_mutex);
+  pthread_mutex_destroy(&bo->amdgpu_bo.lock);
   free(bo);
 }
 
@@ -673,59 +717,50 @@ static int vhsakmt_map_userptr(vhsakmt_device_handle dev, void* addr, size_t siz
   return rsp->ret;
 }
 
-static vhsakmt_bo_handle vhsakmt_map_to_gpu(void* addr, size_t size, bool use_svm) {
+static vhsakmt_bo_handle vhsakmt_map_to_gpu(const struct vhsakmt_svm_map_params* p) {
   vhsakmt_device_handle dev = vhsakmt_dev();
+  void* addr = p->addr;
+  size_t size = p->size;
   size_t page_size = getpagesize();
   size_t addr_offset = (uint64_t)addr % page_size;
   void* blob_addr;
   size_t blob_size;
   uint64_t userptr_offset = 0, userptr_handle = 0;
   vhsakmt_bo_handle userptr;
+  int r_init;
   int r;
 
-  if (use_svm) {
-    blob_addr = addr;
-    blob_size = size;
-  } else {
-    blob_addr = (void*)((uint64_t)addr - addr_offset);
-    blob_size = VHSA_ALIGN_UP(size + addr_offset, page_size);
-  }
+  /* The kernel rejects a userptr whose base or size is not page aligned. */
+  blob_addr = (void*)((uint64_t)addr - addr_offset);
+  blob_size = VHSA_ALIGN_UP(size + addr_offset, page_size);
 
-  vhsa_debug("%s: addr: %p, size: 0x%lx, offset: 0x%lx, blob_addr: %p, blob_size: 0x%lx, svm: %d\n",
-             __FUNCTION__, addr, size, addr_offset, blob_addr, blob_size, use_svm);
+  vhsa_debug("%s: addr: %p, size: 0x%lx, offset: 0x%lx, blob_addr: %p, blob_size: 0x%lx\n",
+             __FUNCTION__, addr, size, addr_offset, blob_addr, blob_size);
 
-  r = vhsakmt_init_userptr_blob(dev, blob_addr, blob_size, &userptr, &userptr_offset);
-  if (r < 0) {
-    vhsa_debug("%s: userptr create failed at address: %p, ret = %d\n", __FUNCTION__, addr, r);
+  r_init = vhsakmt_init_userptr_blob(dev, p, blob_addr, blob_size, &userptr, &userptr_offset);
+  if (r_init < 0) {
+    vhsa_debug("%s: userptr create failed at address: %p, ret = %d\n", __FUNCTION__, addr, r_init);
     return NULL;
   }
 
   r = vhsakmt_map_userptr(dev, addr, size, userptr->real.res_id, &userptr_handle);
-  if (!userptr_handle) {
+  if (r || !userptr_handle) {
     vhsa_debug("%s: map userptr failed at address: %p, ret = %d\n", __FUNCTION__, addr, r);
-    vhsakmt_destroy_handle(dev, userptr);
-    vhsakmt_remove_userptr_bo(dev, userptr);
+    vhsakmt_discard_userptr(dev, userptr);
     return NULL;
   }
 
-  if (use_svm) {
-    userptr->host_addr = VHSA_UINT64_TO_VPTR(VHSA_VPTR_TO_UINT64(userptr_handle) + addr_offset);
-  } else {
-    userptr->host_addr = VHSA_UINT64_TO_VPTR(userptr_handle);
-  }
+  userptr->host_addr =
+      VHSA_UINT64_TO_VPTR(VHSA_VPTR_TO_UINT64(userptr_handle) + addr_offset);
 
-  if (r > 0) {
+  if (r_init > 0) {
     vhsa_debug("%s: userptr: %p already registered, offset: %lx\n", __FUNCTION__, addr,
                userptr_offset);
     userptr->host_addr =
         VHSA_UINT64_TO_VPTR(VHSA_VPTR_TO_UINT64(userptr->host_addr) + userptr_offset);
   }
 
-  if (use_svm) {
-    vhsakmt_insert_bo(dev, userptr, userptr->cpu_addr, userptr->size);
-  } else {
-    vhsakmt_insert_userptr(dev, userptr);
-  }
+  vhsakmt_insert_userptr(dev, userptr);
 
   vhsa_debug("%s: gva: %p, cpu_addr: %p, hva: %p, size: %lx, offset: %lx, blob_size: 0x%lx\n",
              __FUNCTION__, addr, userptr->cpu_addr, userptr->host_addr, size, addr_offset,
@@ -754,10 +789,21 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterMemoryWithFlags(void* MemoryAddress,
   /* no need to register memory from lihsakmt / not a userptr */
   if (!vhsakmt_is_userptr(dev, MemoryAddress)) return HSAKMT_STATUS_SUCCESS;
 
-  if (!dev->use_svm) {
+  /* Reject before the ioctl: the kernel would otherwise pin every page and
+   * round-trip to the host before anything could decline. */
+  if (!dev->userptr_enabled) return HSAKMT_STATUS_ERROR;
+  int ret = vhsakmt_require_wire_features(dev, VHSAKMT_WIRE_FEATURE_USERPTR_LIFETIME);
+  if (ret)
+    return ret == -EOPNOTSUPP ? HSAKMT_STATUS_NOT_SUPPORTED : HSAKMT_STATUS_ERROR;
+  if (MemFlags.ui32.ReadOnly && !dev->vgdev->blob_readonly)
+    return HSAKMT_STATUS_NOT_SUPPORTED;
+
+  {
     vhsakmt_bo_handle bo = vhsakmt_find_userptr(dev, (uint64_t)MemoryAddress,
                                                 (uint64_t)MemoryAddress + MemorySizeInBytes - 1UL);
     if (bo) {
+      if (bo->flags.ui32.ReadOnly != MemFlags.ui32.ReadOnly)
+        return HSAKMT_STATUS_MEMORY_ALREADY_REGISTERED;
       vhsa_debug(
           "%s: memory already registered, MemoryAddress:%p, bo address: %p, size: %x, "
           "res_id: %d, count: %d\n",
@@ -767,7 +813,14 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterMemoryWithFlags(void* MemoryAddress,
     }
   }
 
-  userptr = vhsakmt_map_to_gpu(MemoryAddress, MemorySizeInBytes, dev->use_svm);
+  struct vhsakmt_svm_map_params map_params = {
+      .addr = MemoryAddress,
+      .size = MemorySizeInBytes,
+      .use_svm = dev->use_svm,
+      .read_only = MemFlags.ui32.ReadOnly,
+      .mem_flags = MemFlags,
+  };
+  userptr = vhsakmt_map_to_gpu(&map_params);
 
   if (!userptr) {
     vhsa_debug(
@@ -780,10 +833,16 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterMemoryWithFlags(void* MemoryAddress,
   req.res_id = userptr->real.res_id;
 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
-  if (!rsp) return -ENOMEM;
+  if (!rsp) {
+    vhsakmt_discard_userptr(dev, userptr);
+    return HSAKMT_STATUS_NO_MEMORY;
+  }
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-  return rsp->ret;
+  HSAKMT_STATUS status = rsp->ret;
+  if (status != HSAKMT_STATUS_SUCCESS)
+    vhsakmt_discard_userptr(dev, userptr);
+  return status;
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterMemory(void* MemoryAddress, HSAuint64 MemorySizeInBytes) {
@@ -818,85 +877,53 @@ static int vhsakmt_remove_clgl_bo(vhsakmt_device_handle dev, vhsakmt_bo_handle b
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-  if (rsp->ret) vhsa_err("%s: deregister failed clgl memory gva: %p\n", __FUNCTION__, bo->cpu_addr);
+  int ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  if (!ret) ret = rsp->ret;
+  if (ret) {
+    vhsa_err("%s: deregister failed clgl memory gva: %p\n", __FUNCTION__, bo->cpu_addr);
+    return ret;
+  }
 
-  vhsakmt_bo_free(dev, bo);
-
-  vhsa_debug("%s: deregister clgl memory gva: %p, ret: %d\n", __FUNCTION__, bo->cpu_addr, rsp->ret);
-  return rsp->ret;
+  vhsa_debug("%s: deregister clgl memory gva: %p\n", __FUNCTION__, bo->cpu_addr);
+  return vhsakmt_bo_free(dev, bo);
 }
 
-static int vhsakmt_deregister_userptr_non_svm(vhsakmt_device_handle dev, void* MemoryAddress) {
+static int vhsakmt_deregister_userptr(vhsakmt_device_handle dev, void* MemoryAddress) {
+  int ret = __atomic_load_n(&dev->vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (ret) return ret;
   size_t page_size = getpagesize();
   unsigned long aligned_addr = ((uint64_t)MemoryAddress / page_size) * page_size;
+  vhsakmt_bo_handle to_free = NULL;
   interval_tree_node_t* n;
-  vhsakmt_bo_handle* bos_to_free = NULL;
-  int free_count = 0;
-  int free_capacity = 0;
 
   pthread_mutex_lock(&dev->bo_handles_mutex);
 
-  /* First pass: Decrement refcounts and check if all can be freed */
-  bool can_free_all = true;
+  /* Registration bumps the refcount of the bo CONTAINING the range, so match
+   * the same bo here rather than requiring an exact base address. */
   n = hsakmt_interval_tree_iter_first(&dev->userptr_tree, aligned_addr, aligned_addr);
   while (n) {
     vhsakmt_bo_handle bo = (vhsakmt_bo_handle)((char*)n - offsetof(struct vhsakmt_bo, itn));
-    if (bo->cpu_addr == (void*)aligned_addr) {
+    if ((unsigned long)bo->cpu_addr <= aligned_addr &&
+        (unsigned long)bo->cpu_addr + bo->size - 1UL >= aligned_addr) {
       vhsa_debug("%s: found userptr: %p, size: %x, res_id: %d, count: %d\n", __FUNCTION__,
                  bo->cpu_addr, bo->size, bo->real.res_id, bo->refcount);
 
-      if (vhsakmt_atomic_dec_return(&bo->refcount) > 0) {
-        can_free_all = false;
+      if (vhsakmt_atomic_dec_return(&bo->refcount) <= 0) {
+        vhsa_debug("%s: destroying userptr: %p, size: %x, res_id: %d\n", __FUNCTION__,
+                   bo->cpu_addr, bo->size, bo->real.res_id);
+
+        hsakmt_interval_tree_remove(&dev->userptr_tree, &bo->itn);
+        bo->in_itree = false;
+        to_free = bo;
       }
+      break;
     }
     n = hsakmt_interval_tree_iter_next(&dev->userptr_tree, n, aligned_addr, aligned_addr);
   }
 
-  /* Second pass: Collect BOs to free and remove from tree */
-  if (can_free_all) {
-    n = hsakmt_interval_tree_iter_first(&dev->userptr_tree, aligned_addr, aligned_addr);
-    while (n) {
-      vhsakmt_bo_handle bo = (vhsakmt_bo_handle)((char*)n - offsetof(struct vhsakmt_bo, itn));
-      interval_tree_node_t* next =
-          hsakmt_interval_tree_iter_next(&dev->userptr_tree, n, aligned_addr, aligned_addr);
-
-      if (bo->cpu_addr == (void*)aligned_addr) {
-        vhsa_debug("%s: destroying userptr: %p, size: %x, res_id: %d\n", __FUNCTION__, bo->cpu_addr,
-                   bo->size, bo->real.res_id);
-
-        hsakmt_interval_tree_remove(&dev->userptr_tree, &bo->itn);
-
-        if (free_count >= free_capacity) {
-          int new_capacity = free_capacity == 0 ? 32 : free_capacity * 2;
-          vhsakmt_bo_handle* new_array = realloc(bos_to_free, new_capacity * sizeof(vhsakmt_bo_handle));
-          if (!new_array) {
-            vhsa_err("%s: failed to allocate memory for BO array, freeing %d BOs\n", __FUNCTION__, free_count);
-            pthread_mutex_unlock(&dev->bo_handles_mutex);
-            goto cleanup;
-          }
-          bos_to_free = new_array;
-          free_capacity = new_capacity;
-        }
-
-        bos_to_free[free_count++] = bo;
-      }
-
-      n = next;
-    }
-  }
-
   pthread_mutex_unlock(&dev->bo_handles_mutex);
 
-cleanup:
-  for (int i = 0; i < free_count; i++) {
-    vhsakmt_bo_handle bo = bos_to_free[i];
-    vhsakmt_destroy_userptr(dev, bo);
-  }
-
-  if (bos_to_free) {
-    free(bos_to_free);
-  }
+  if (to_free) vhsakmt_destroy_userptr(dev, to_free);
 
   return 0;
 }
@@ -909,11 +936,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtDeregisterMemory(void* MemoryAddress) {
 
   if (bo && (bo->bo_type & VHSA_BO_AMDGPU)) return vhsakmt_remove_clgl_bo(dev, bo);
 
-  if (!dev->use_svm) {
-    return vhsakmt_deregister_userptr_non_svm(dev, MemoryAddress);
-  }
-
-  return 0;
+  return vhsakmt_deregister_userptr(dev, MemoryAddress);
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtQueryPointerInfo(const void* Pointer, HsaPointerInfo* PointerInfo) {

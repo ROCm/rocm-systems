@@ -94,7 +94,8 @@ static vhsakmt_device_handle vhsakmt_device_init(void) {
   pthread_mutex_init(&dev->vhsakmt_mutex, NULL);
   dev_list = dev;
 
-  dev->use_svm = false;
+  dev->use_svm = true;
+  dev->userptr_enabled = false;
 
   pthread_mutex_unlock(&dev_mutex);
   return dev;
@@ -111,7 +112,11 @@ static void vhsakmt_init_vars_from_env(void) {
   char* env_val = NULL;
 
   env_val = getenv("VHSAKMT_USE_SVM");
-  if (env_val && hsakmt_safe_env_to_int(env_val, 0)) vhsakmt_dev()->use_svm = true;
+  if (env_val) vhsakmt_dev()->use_svm = (hsakmt_safe_env_to_int(env_val, 0) != 0);
+
+  /* External host-pointer registration is opt-in. */
+  env_val = getenv("VHSAKMT_USERPTR");
+  if (env_val) vhsakmt_dev()->userptr_enabled = (hsakmt_safe_env_to_int(env_val, 0) != 0);
 
   env_val = getenv("VHSAKMT_DEBUG_LEVEL");
   if (env_val) vhsakmt_debug_level = hsakmt_safe_env_to_int(env_val, 0);
