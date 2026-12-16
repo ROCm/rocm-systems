@@ -16,6 +16,7 @@ enum AllocDomain {
   kLocal,         ///< Local GPU memory (VRAM)
   kUserMemory,    ///< User-space memory mapping
   kUserQueue,     ///< User queue allocation
+  kGart,          ///< Lockable GART memory (KMD-owned pages, CPU-mappable)
   kDomainCount,   ///< Total number of allocation domains
 };
 
@@ -350,7 +351,9 @@ void FillinHwQueuePrivData(void* priv_data,              ///< Pointer to HW queu
                            uint64_t rptr = 0,            ///< Initial read pointer value (for AQL queues)
                            D3DKMT_HANDLE aql_queue_desc = 0, ///< Handle to AQL queue descriptor (for AQL queues)
                            uint32_t** doorbell_ptr = nullptr, ///< [out] Pointer to receive doorbell offset address (for AQL queues)
-                           D3DKMT_HANDLE cwsr_mem_handle = 0); ///< Allocation handle of CWSR region (UMDKMDIF_CREATEHWQUEUE_PRIVATE_DATA::CwsrMemHandle)
+                           D3DKMT_HANDLE cwsr_mem_handle = 0, ///< Allocation handle of CWSR region (UMDKMDIF_CREATEHWQUEUE_PRIVATE_DATA::CwsrMemHandle)
+                           D3DKMT_HANDLE user_queue_handle = 0, ///< Allocation handle backing queue_va (UMDKMDIF_CREATEHWQUEUE_PRIVATE_DATA::hUserQueue). Must be set whenever queue_va is.
+                           uint32_t metadata_ring_size = 0); ///< Bytes of AQL metadata prefetch ring following the AQL ring at queue_va + queue_size (UMDKMDIF_CREATEHWQUEUE_PRIVATE_DATA::MetadataRingSizeInBytes). 0 means no metadata ring.
 
 // ============================================================================
 // Context Management Functions

@@ -4,9 +4,9 @@
 //! SDMA packet encoders for the qualified GPU target dialects.
 
 use super::{
-    COMMAND_BYTES, COPY_PACKET_BYTES, FILL_COMMAND_BYTES, FILL_PACKET_BYTES, GCR_INVALIDATE,
-    GCR_PACKET_BYTES, GCR_WRITEBACK, GFX1250_GCR_PACKET_BYTES, GpuCopyOptions,
-    GpuCopySignalOperation, SDMA_CONST_FILL_DWORD, SDMA_COPY_LINEAR, SDMA_COPY_SWAP,
+    COPY_PACKET_BYTES, FILL_COMMAND_BYTES, FILL_PACKET_BYTES, GCR_INVALIDATE, GCR_PACKET_BYTES,
+    GCR_WRITEBACK, GFX1250_GCR_PACKET_BYTES, GpuCopyOptions, GpuCopySignalOperation,
+    MAX_COPY_PACKET_BYTES, SDMA_CONST_FILL_DWORD, SDMA_COPY_LINEAR, SDMA_COPY_SWAP,
     SDMA_SIGNAL_ADD64, SDMA_SIGNAL_SUB64, SDMA_SIGNAL_WRITE64, SDMA_TIMESTAMP_GET_GLOBAL_GFX9,
     SDMA_TIMESTAMP_GET_GLOBAL_SYS, SDMA_USER_GCR, SWAP_PACKET_BYTES, SdmaProtocol,
     TIMESTAMP_PACKET_BYTES,
@@ -18,13 +18,6 @@ fn encode_cache_envelope(command: &mut [u32], trailing_gcr: usize) {
     command[2] = GCR_WRITEBACK | GCR_INVALIDATE;
     command[trailing_gcr] = SDMA_USER_GCR;
     command[trailing_gcr + 2] = GCR_WRITEBACK;
-}
-
-fn encode_copy(command: &mut [u32], destination: u64, source: u64, size: u32) {
-    // The command allocation is reused only after native retirement. Every
-    // word is written, including reserved fields, before the release fence.
-    encode_cache_envelope(command, 12);
-    encode_copy_packet(command, 5, destination, source, size);
 }
 
 #[allow(
@@ -291,29 +284,50 @@ fn encode_gfx9_transfer(
     (offset * 4) as u64
 }
 
-fn encode_timed_copy(
+// One cache envelope covers a contiguous, non-overlapping range. Only
+// GFX12.0 submissions can contain more than one COPY_LINEAR packet.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the packet limit fits u32 and a command has at most 16 packets"
+)]
+fn encode_copy(
     command: &mut [u32],
     destination: u64,
     source: u64,
     size: u32,
-    timing: TimingAddresses,
+    timing: Option<TimingAddresses>,
 ) -> u64 {
-    let copy_offset = 5 + usize::from(timing.start.is_some()) * TIMESTAMP_PACKET_BYTES / 4;
-    let end_offset = copy_offset + COPY_PACKET_BYTES / 4;
-    let trailing_gcr = end_offset + TIMESTAMP_PACKET_BYTES / 4;
+    let start = timing.and_then(|timing| timing.start);
+    let copy_offset =
+        GCR_PACKET_BYTES / 4 + usize::from(start.is_some()) * TIMESTAMP_PACKET_BYTES / 4;
+    let packets = size.div_ceil(MAX_COPY_PACKET_BYTES as u32) as usize;
+    let end_offset = copy_offset + packets * COPY_PACKET_BYTES / 4;
+    let trailing_gcr = end_offset + usize::from(timing.is_some()) * TIMESTAMP_PACKET_BYTES / 4;
+    let words = trailing_gcr + GCR_PACKET_BYTES / 4;
     encode_cache_envelope(command, trailing_gcr);
     // GFX10 through GFX12.0 use the OSS5 timestamp layout without a scope
     // field. System scope is part of the GFX12.5 packet dialect.
-    let timestamp = encode_legacy_timestamp;
-    if let Some(start) = timing.start {
-        timestamp(command, 5, start);
+    if let Some(start) = start {
+        encode_legacy_timestamp(command, GCR_PACKET_BYTES / 4, start);
     }
-    encode_copy_packet(command, copy_offset, destination, source, size);
-    timestamp(command, end_offset, timing.end);
-    ((trailing_gcr + GCR_PACKET_BYTES / 4) * 4) as u64
+    for index in 0..packets {
+        let offset = index as u64 * MAX_COPY_PACKET_BYTES;
+        let bytes = (u64::from(size) - offset).min(MAX_COPY_PACKET_BYTES) as u32;
+        encode_copy_packet(
+            command,
+            copy_offset + index * COPY_PACKET_BYTES / 4,
+            destination + offset,
+            source + offset,
+            bytes,
+        );
+    }
+    if let Some(timing) = timing {
+        encode_legacy_timestamp(command, end_offset, timing.end);
+    }
+    (words * 4) as u64
 }
 
-/// Native SDMA operation encoded into the shared indirect buffer.
+/// Native SDMA operation encoded for either queue transport.
 #[derive(Clone, Copy)]
 pub(super) enum SdmaCommand {
     /// Copies bytes from source to destination.
@@ -362,12 +376,7 @@ impl SdmaCommand {
                 }
                 SdmaProtocol::Gfx10 | SdmaProtocol::Gfx11 | SdmaProtocol::Gfx12_0 => {
                     debug_assert!(options.is_plain());
-                    if let Some(timing) = timing {
-                        encode_timed_copy(words, destination, source, size, timing)
-                    } else {
-                        encode_copy(words, destination, source, size);
-                        COMMAND_BYTES as u64
-                    }
+                    encode_copy(words, destination, source, size, timing)
                 }
                 SdmaProtocol::Gfx12_5 => {
                     if options.is_plain() {
@@ -431,7 +440,7 @@ impl SdmaCommand {
 
 #[cfg(test)]
 mod tests {
-    use super::super::TIMED_COMMAND_BYTES;
+    use super::super::{COMMAND_BYTES, TIMED_COMMAND_BYTES};
     use super::*;
 
     #[test]
@@ -477,6 +486,7 @@ mod tests {
             0x1234_5678_9abc_def0,
             0xfeed_face_cafe_babe,
             4096,
+            None,
         );
         assert_eq!(command[0], SDMA_USER_GCR);
         assert_eq!(command[2], GCR_WRITEBACK | GCR_INVALIDATE);
@@ -677,13 +687,13 @@ mod rdna_tests {
 #[allow(clippy::unwrap_used)]
 mod packet_contracts {
     use super::super::{
-        GFX1250_CONTROLLED_COMMAND_BYTES, GpuCopySignal, GpuCopyWait, MAX_COPY_PACKET_BYTES,
-        MAX_INDIRECT_PACKET_BYTES,
+        GFX12_0_COPY_BYTES_PER_BATCH, GFX1250_CONTROLLED_COMMAND_BYTES, GpuCopySignal, GpuCopyWait,
+        MAX_COMMAND_BYTES, MAX_INDIRECT_PACKET_BYTES,
     };
     use super::*;
 
     // Consume the wire stream in order, independently of the encoder's
-    // offsets. The field layouts are the GFX125PLUS records in
+    // offsets. The GFX12.5 checks follow the GFX125PLUS records in
     // api-headers/include/abce/sdma_packets.h. The provider implements HSA
     // atomic WRITE by GL2 exchange, which has its own opcode.
     struct Stream<'a>(&'a [u32]);
@@ -707,6 +717,57 @@ mod packet_contracts {
         fn timestamp(&mut self, expected: u64) {
             assert_eq!(self.word(), 0x0300_020d);
             assert_eq!(self.pair(), expected);
+        }
+    }
+
+    #[test]
+    fn gfx1201_batch_covers_the_range_inside_one_cache_and_timing_envelope() {
+        for (size, timed) in [
+            (MAX_COPY_PACKET_BYTES + 1, false),
+            (GFX12_0_COPY_BYTES_PER_BATCH, true),
+        ] {
+            let mut words = [u32::MAX; MAX_COMMAND_BYTES / 4];
+            let source = 0x1_ffff_ffe0;
+            let destination = 0x3_ffff_fff0;
+            let bytes = SdmaCommand::Copy {
+                source,
+                destination,
+                size: size.try_into().unwrap(),
+                options: GpuCopyOptions::default(),
+            }
+            .encode(
+                &mut words,
+                timed.then_some(TimingAddresses {
+                    start: Some(0x1000),
+                    end: 0x1008,
+                }),
+                SdmaProtocol::Gfx12_0,
+            );
+            let mut stream = Stream(&words[..usize::try_from(bytes / 4).unwrap()]);
+            assert_eq!(
+                &stream.0[..5],
+                &[SDMA_USER_GCR, 0, GCR_WRITEBACK | GCR_INVALIDATE, 0, 0]
+            );
+            stream.0 = &stream.0[5..];
+            if timed {
+                assert_eq!(stream.word(), 0x20d);
+                assert_eq!(stream.pair(), 0x1000);
+            }
+            let mut copied = 0;
+            while copied < size {
+                let chunk = (size - copied).min(MAX_COPY_PACKET_BYTES);
+                assert_eq!(stream.word(), SDMA_COPY_LINEAR);
+                assert_eq!(u64::from(stream.word()) + 1, chunk);
+                assert_eq!(stream.word(), 0);
+                assert_eq!(stream.pair(), source + copied);
+                assert_eq!(stream.pair(), destination + copied);
+                copied += chunk;
+            }
+            if timed {
+                assert_eq!(stream.word(), 0x20d);
+                assert_eq!(stream.pair(), 0x1008);
+            }
+            assert_eq!(stream.0, &[SDMA_USER_GCR, 0, GCR_WRITEBACK, 0, 0]);
         }
     }
 

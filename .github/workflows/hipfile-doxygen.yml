@@ -1,4 +1,4 @@
-name: hipfile-doxygen
+name: "hipFile Doxygen"
 run-name: Build the hipFile API documentation with Doxygen
 
 env:
@@ -20,7 +20,7 @@ permissions:
 jobs:
   doxygen:
     name: Doxygen
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     steps:
       - name: Set AIS CI container name
         # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.

@@ -30,8 +30,11 @@
 #include <cstdint>
 #include "gda/gda_enums.hpp"
 #include "rocshmem/rocshmem_common.hpp"
+#include "log.hpp"
 
 namespace rocshmem {
+
+class Backend;
 
 struct constmem_t {
   BackendType backend_type;
@@ -40,7 +43,7 @@ struct constmem_t {
   int my_pe;
   int num_pes;
   int ipc_first_pe;
-  int ipc_stride;    // 0 = pattern invalid (use fallback linear scan)
+  int ipc_stride;  // 0 = pattern invalid (use fallback linear scan)
   int ipc_shm_size;
   uint32_t lds_stage_tile_bytes;
   size_t lds_stage_put_threshold;  // put transfers smaller than this skip the LDS-staged path
@@ -50,9 +53,16 @@ struct constmem_t {
                                    // SDMA_THRESHOLD_DISABLED = tiles never use SDMA
   uintptr_t heap_base;  // Local symmetric heap base
   size_t heap_size;     // Local symmetric heap size in bytes
-} __attribute__ ((aligned (16)));
+
+  Backend* backend_proxy;
+  logd_constants logd;
+} __attribute__((aligned(16)));
 
 extern __constant__ constmem_t constmem;
+
+__device__ inline int logd_pe_number() {
+  return constmem.logd.pe_number;
+}
 void init_constant_memory(void);
 
 }  // namespace rocshmem

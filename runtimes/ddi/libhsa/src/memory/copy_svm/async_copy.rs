@@ -50,9 +50,7 @@ pub(crate) fn enqueue_copy_job(
     let Some(handle_count) = dependency_slice.len().checked_add(tasks.len()) else {
         return OUT_OF_RESOURCES;
     };
-    if handles.try_reserve_exact(handle_count).is_err()
-        || runtime.memory_state.workers.try_reserve(1).is_err()
-    {
+    if handles.try_reserve_exact(handle_count).is_err() {
         return OUT_OF_RESOURCES;
     }
     handles.extend_from_slice(dependency_slice);
@@ -87,51 +85,51 @@ pub(crate) fn enqueue_copy_job(
     let worker_handles = pending.handles.clone();
     let health = pending.memory.health.clone();
     let dependency_len = dependency_slice.len();
-    let worker = match thread::Builder::new()
-        .name("rocddi-hsa-copy".into())
-        .spawn(move || {
-            with_copy_worker_lease(&inflight, cleanup, |admitted| {
-                let mut execute = admitted
-                    && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        wait_async_dependencies(&worker_handles[..dependency_len], &stop)
+    let job = Box::new(move || {
+        with_copy_worker_lease(&inflight, cleanup, |admitted| {
+            let mut execute = admitted
+                && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    wait_async_dependencies(&worker_handles[..dependency_len], &stop)
+                }))
+                .unwrap_or(false);
+            for task in tasks {
+                let result = if execute {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        execute_copy_route(task.route, task.sdma_engine, profile_enabled, &stop)
                     }))
-                    .unwrap_or(false);
-                for task in tasks {
-                    let result = if execute {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            execute_copy_route(task.route, task.sdma_engine, profile_enabled, &stop)
-                        }))
-                        .unwrap_or(Err(CopyRouteFailure {
-                            status: ERROR,
-                            operands_may_be_live: true,
-                        }))
-                    } else {
-                        Err(CopyRouteFailure::retired(ERROR))
-                    };
-                    let (success, may_be_live, profile) = match result {
-                        Ok(profile) => (true, false, profile),
-                        Err(failure) => (false, failure.operands_may_be_live, None),
-                    };
-                    if may_be_live {
-                        health.quarantine();
-                    }
-                    // Release only this operation's backing before publishing its
-                    // completion. Later operations keep their own borrows.
-                    release_async_resources(&[], &task.borrowed_memory, may_be_live);
-                    finish_async_copy_signal(task.completion, success, profile);
-                    execute = success;
+                    .unwrap_or(Err(CopyRouteFailure {
+                        status: ERROR,
+                        operands_may_be_live: true,
+                    }))
+                } else {
+                    Err(CopyRouteFailure::retired(ERROR))
+                };
+                let (success, may_be_live, profile) = match result {
+                    Ok(profile) => (true, false, profile),
+                    Err(failure) => (false, failure.operands_may_be_live, None),
+                };
+                if may_be_live {
+                    health.quarantine();
                 }
-                release_async_resources(&worker_handles, &[], false);
-            });
-        }) {
-        Ok(worker) => worker,
-        Err(_) => return OUT_OF_RESOURCES,
-    };
+                // Release only this operation's backing before publishing its
+                // completion. Later operations keep their own borrows.
+                release_async_resources(&[], &task.borrowed_memory, may_be_live);
+                finish_async_copy_signal(task.completion, success, profile);
+                execute = success;
+            }
+            release_async_resources(&worker_handles, &[], false);
+        });
+    });
+    if let Err(status) = pending
+        .memory
+        .submit_copy(job, &runtime.control.stop_workers)
+    {
+        return status;
+    }
     for completion in pending.handles.iter().skip(dependency_len) {
         pending.signals.set_copy_profile(*completion, None);
     }
     pending.transfer_to_worker();
-    pending.memory.workers.push(worker);
     SUCCESS
 }
 

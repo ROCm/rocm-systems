@@ -12,10 +12,12 @@
 namespace rocjitsu::amdgpu::arith {
 
 // Acquire all paired inputs before publication, preserving source/destination aliases.
-inline void execute_packed_fma32(Wavefront &wave, FloatTernaryWave32Function wave32,
-                                 FloatTernaryWave64Function wave64, uint64_t flags,
-                                 uint64_t modifiers, const Operand &destination, const Operand &lhs,
-                                 const Operand &rhs, const Operand &third, bool old_cdna) {
+inline void execute_packed_fma32(Wavefront &wave,
+                                 decltype(&rj_internal_arith_v_pk_fma_f32_w32_gfx942) wave32,
+                                 decltype(&rj_internal_arith_v_pk_fma_f32_w64_gfx942) wave64,
+                                 uint64_t flags, uint64_t modifiers, const Operand &destination,
+                                 const Operand &lhs, const Operand &rhs, const Operand &third,
+                                 bool old_cdna) {
   if (!wave.exec()) {
     return;
   }
@@ -42,9 +44,10 @@ inline void execute_packed_fma32(Wavefront &wave, FloatTernaryWave32Function wav
 }
 
 // Execute two independent FP32 binary operations with the same pair-source policy.
-inline void execute_packed_binary32(Wavefront &wave, FloatBinary32Function wave32,
-                                    FloatBinary64Function wave64, uint64_t flags,
-                                    uint64_t modifiers, const Operand &destination,
+inline void execute_packed_binary32(Wavefront &wave,
+                                    decltype(&rj_internal_arith_v_pk_add_f32_w32_gfx942) wave32,
+                                    decltype(&rj_internal_arith_v_pk_add_f32_w64_gfx942) wave64,
+                                    uint64_t flags, uint64_t modifiers, const Operand &destination,
                                     const Operand &lhs, const Operand &rhs, bool old_cdna) {
   if (!wave.exec()) {
     return;

@@ -39,9 +39,6 @@ pub(super) fn device_counter_frequency_hz(info: drm::DeviceInfoPrefix) -> Option
 }
 
 pub(super) fn populate_endpoint(endpoint: &mut Endpoint) {
-    let Some(pci) = endpoint.pci else {
-        return;
-    };
     let Some(native) = crate::topology::platform::linux::kfd_drm_info(endpoint) else {
         return;
     };
@@ -49,10 +46,24 @@ pub(super) fn populate_endpoint(endpoint: &mut Endpoint) {
         .render_minor
         .and_then(|minor| sysfs::open_render(minor).ok())
         .and_then(|render| matching_device_info(endpoint, &render));
-    if let (Some(device_info), crate::topology::EndpointKind::Gpu { info }) =
-        (device_info, &mut endpoint.kind)
-    {
-        info.counter_frequency_hz = device_counter_frequency_hz(device_info);
+    populate_optional_facts(endpoint, device_info.and_then(device_counter_frequency_hz));
+}
+
+impl DeviceState {
+    pub(crate) fn populate_endpoint(&self, endpoint: &mut Endpoint) {
+        populate_optional_facts(
+            endpoint,
+            (self.gpu_counter_frequency_hz != 0).then_some(self.gpu_counter_frequency_hz),
+        );
+    }
+}
+
+fn populate_optional_facts(endpoint: &mut Endpoint, frequency: Option<u64>) {
+    let Some(pci) = endpoint.pci else {
+        return;
+    };
+    if let crate::topology::EndpointKind::Gpu { info } = &mut endpoint.kind {
+        info.counter_frequency_hz = frequency;
     }
     endpoint.product_name = std::fs::metadata("/usr/share/libdrm/amdgpu.ids")
         .ok()

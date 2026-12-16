@@ -69,7 +69,8 @@ extern rocDecStatus ROCDECAPI rocDecGetBitstreamBitDepth(RocdecBitstreamReader b
 //! Read one unit of picture data from the bitstream. The unit can be a frame or field for AVC/HEVC, 
 //! a temporal unit for AV1, or a frame (including superframe) for VP9. The picture data unit is pointed
 //! by pic_data. The size of the unit is specified by pic_size. The presentation time stamp, if available,
-//! is given by pts.
+//! is given by pts: for IVF input it is the time stamp from the IVF frame header; elementary streams
+//! (AVC/HEVC Annex B, AV1 OBU) carry no time stamps, so pts is 0 for them.
 /************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecGetBitstreamPicData(RocdecBitstreamReader bs_reader_handle, uint8_t **pic_data, int *pic_size, int64_t *pts);
 

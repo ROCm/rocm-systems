@@ -1801,8 +1801,8 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_BatchBoundary_WorkArgsAbove4K_C
   for (int n : batchSizes) EXPECT_LE(symkMaxDevWorkArgsSize(nCh, n, false), kSymkArgBytes);
 }
 
-// The per-launch channel bound: at least ncclSymkRsHierMaxBlocks (96), else min(nChannels, maxCTAs).
-TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAt96_ElseMinOfNChannelsAndMaxCtas) {
+// The per-launch channel bound: at least ncclSymkHierRows() (96) and ncclSymkMaxBlocks, else min(nChannels, maxCTAs).
+TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAtTheHierRows_ElseMinOfNChannelsAndMaxCtas) {
   std::unique_ptr<ncclComm> comm(new ncclComm{});
   struct Case {
     int nChannels, maxCTAs, expected;
@@ -1812,6 +1812,16 @@ TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAt96_ElseMinOfNChannelsAnd
     comm->config.maxCTAs = c.maxCTAs;
     EXPECT_EQ(symkMaxLaunchChannels(comm.get()), c.expected) << "nChannels=" << c.nChannels << " maxCTAs=" << c.maxCTAs;
   }
+}
+
+// A small NCCL_SYM_HIER_CTAS shrinks the hierarchical rows but not the flat kernels' launches, so the bound keeps
+// ncclSymkMaxBlocks.
+TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_SmallHierCtas_KeepsTheFlatKernelsBlocks) {
+  std::unique_ptr<ncclComm> comm(new ncclComm{});
+  comm->nChannels = 16;
+  comm->config.maxCTAs = 16;
+  g_symkHierCtas = 32;
+  EXPECT_EQ(symkMaxLaunchChannels(comm.get()), ncclSymkMaxBlocks);
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_BasicScalarFieldsWiring) {
@@ -2525,9 +2535,8 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FinalAssignmentLoop_StopsAtIsSy
   EXPECT_EQ(first->next->next->next, nullptr);
 }
 
-// Known bug reproduction, not correct-behavior coverage: the fallback loop at symmetric_sched.cc:259-270 never
-// sets remainTasksTail->next = nullptr, so the remainder list's tail keeps its stale classification-time ->next.
-TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_KnownBug_FallbackTailNextNotNulled_AliasesNextBatchHead) {
+// AICOMRCCL-2682: no task may be reachable from both the returned remainder list and collSymTaskQueue.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_FallbackTail_IsNullTerminated_NotAliasingNextBatchHead) {
   MakeSymmetricTaskList_Scene scene;
   g_symRegType = ncclSymSendRegRecvReg;
   // Room for exactly 2 works per batch, not 3: same split as ...ArgsSizeBudgetExhausted_SplitsIntoTwoBatches.
@@ -2563,20 +2572,28 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_KnownBug_FallbackTailNextNotNul
   EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &taskThird, nullptr, &remainTasksHead, &scene.needGenkDevComm), ncclSuccess);
   EXPECT_EQ(tuningHook.calls, 2);
 
-  // The remainder list looks right at a glance: taskFirst -> taskSecond.
+  // The remainder list is batch 1 only: taskFirst -> taskSecond.
   EXPECT_EQ(remainTasksHead, &taskFirst);
   ASSERT_NE(taskFirst.next, nullptr);
   EXPECT_EQ(taskFirst.next, &taskSecond);
 
-  // The bug: taskSecond is the remainder list's tail, so taskSecond.next should be nullptr. It is instead
-  // still the stale classification-time pointer to taskThird, aliasing a node also live in collSymTaskQueue.
-  EXPECT_EQ(taskSecond.next, &taskThird);
+  // taskSecond is the remainder list's tail, so its ->next must not still name batch 2's head.
+  EXPECT_EQ(taskSecond.next, nullptr);
 
   // taskThird is genuinely enqueued by batch 2's success path, not merely dangling off taskSecond.
   ncclTaskColl* queued = ncclIntruQueueHead(&scene.comm->planner.collSymTaskQueue);
   ASSERT_NE(queued, nullptr);
   EXPECT_EQ(queued, &taskThird);
   EXPECT_EQ(taskThird.next, nullptr);  // ncclIntruQueueEnqueue correctly nulled this end
+
+  // What the stale tail costs: enqueue.cc walks the remainder to nullptr and bins every node it reaches.
+  std::vector<struct ncclTaskColl*> remainder;
+  for (struct ncclTaskColl* t = remainTasksHead; t != nullptr && remainder.size() < 3; t = t->next) {
+    remainder.push_back(t);
+  }
+  EXPECT_EQ(remainder, (std::vector<struct ncclTaskColl*>{&taskFirst, &taskSecond}));
+  EXPECT_EQ(std::find(remainder.begin(), remainder.end(), &taskThird), remainder.end())
+    << "task is scheduled on both the legacy and the symmetric path";
 }
 
 // ncclSymmetricTaskScheduler setup + work-counting loop (symmetric_sched.cc:299-352); packing's own fields unasserted.
@@ -2812,6 +2829,36 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_TmaKernel_ShippingGeometry_Thr
   auto* argsBuf = static_cast<struct ncclSymkDevWorkArgs*>(scene.plan->kernelSymArgs);
   ASSERT_NE(argsBuf, nullptr);
   EXPECT_EQ(argsBuf->maxDynamicSmem, kSymTmaGrantBytes);
+}
+
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_HierKernel_LaunchTuningReachesKernelArgs) {
+  SymmetricTaskScheduler_Scene scene;
+  scene.comm->symkState.kcomm.hierChunkSize = 128 << 10;
+  ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+  task.func = ncclFuncAllReduce;
+  task.devFuncId = ncclSymkKernelId_AllReduce_HierLsaLDST;
+  task.datatype = ncclFloat32;
+  task.count = 1024;
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  size_t seenBytes = 0;
+  int seenBlocks = 0;
+  ScopedHook tuning(g_symkHierLaunchTuning, [&](struct ncclComm*, enum ncclSymkKernelId kernelId, size_t nBytes,
+                                                int nBlocks, struct ncclSymkHierTuning* tuned) {
+    EXPECT_EQ(kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST);
+    seenBytes = nBytes;
+    seenBlocks = nBlocks;
+    *tuned = ncclSymkHierTuning{nBlocks, 512, true, 32 << 10};
+    return true;
+  });
+
+  EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclSuccess);
+  auto* argsBuf = static_cast<struct ncclSymkDevWorkArgs*>(scene.plan->kernelSymArgs);
+  ASSERT_NE(argsBuf, nullptr);
+  EXPECT_EQ(seenBytes, size_t(1024 * sizeof(float)));
+  EXPECT_GT(seenBlocks, 0);
+  EXPECT_EQ(argsBuf->kcomm.hierChunkSize, 32u << 10);
+  EXPECT_TRUE(argsBuf->kcomm.hierPipeline);
+  EXPECT_EQ(scene.comm->symkState.kcomm.hierChunkSize, 128u << 10);
 }
 
 // The tuned width's windows, one byte short: the plan has to fail rather than launch an overrun

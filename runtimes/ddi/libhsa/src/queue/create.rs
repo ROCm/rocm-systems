@@ -395,7 +395,7 @@ pub(crate) unsafe fn create_hardware_queue(
             cooperative_refs: u32::from(cooperative),
             ring_memory,
             inactivated: false,
-            terminal_error: false,
+            terminal_error: None,
             cu_mask: saved_cu_mask,
             callback,
             control_memory,

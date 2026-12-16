@@ -67,6 +67,7 @@ target_sources(
     anvil_engine_map_gtest.cpp
     sdma_agreement_gtest.cpp
     sdma_tile_plan_gtest.cpp
+    constmem_init_gtest.cpp
 )
 
 if (USE_IPC)
@@ -137,6 +138,8 @@ target_link_libraries(
     MPI::MPI_CXX
     roc::rocshmem
 )
+
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMakeConstmemMock.cmake)
 
 ###############################################################################
 # GTEST DEPENDENCY

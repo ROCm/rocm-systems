@@ -1,4 +1,4 @@
-name: hipfile-iwyu
+name: "hipFile include-what-you-use"
 run-name: Check that hipFile still builds with include-what-you-use
 
 # Builds with HIPFILE_USE_IWYU to check that include-what-you-use still

@@ -339,7 +339,8 @@ foreach(_dda_param
     "RCCL_PARAM(DdaLLOneShotThreshold, \"DDA_LL_ONESHOT_THRESHOLD\", (size_t)(1) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128OneShotThreshold, \"DDA_LL128_ONESHOT_THRESHOLD\", (size_t)(4) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128AsyncWire, \"DDA_LL128_ASYNC_WIRE\", 0)"
-    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)")
+    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)"
+    "RCCL_PARAM(DdaAgHier, \"DDA_AG_HIER\", 0)")
   rccl_assert_source_line("${_rccl_src_root}/rccl_wrap.cc" "${_dda_param}" "algorithms/dda/dda-coll-seams.cc")
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/dda-coll-seams.cc" "${_dda_param}"
     "the rccl_wrap.cc DDA param")
@@ -437,6 +438,7 @@ function(rccl_define_micro_source_lists)
     fakes/channel_fakes.cc
     fakes/nccl_fakes.cc
     fakes/hip_fakes.cc
+    fakes/hier_host_fakes.cc
     # Shared per-production-TU fakes (see MICROTEST_README.md for the map).
     fakes/amdsmi_fakes.cc
     fakes/api_trace_fakes.cc
@@ -1206,6 +1208,7 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroWrap wrap-test.cc ${_MICRO_ROOT_TE
     fakes/dev_runtime_micro_fakes.cc
     fakes/env_fakes.cc
     fakes/hip_fakes.cc
+    fakes/hier_host_fakes.cc
     fakes/nccl_fakes.cc
     fakes/rccl_arch_thresholds_fakes.cc
     fakes/strongstream_stubs.cc
@@ -1239,11 +1242,13 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollectives collectives-test.cc
     fakes/enqueue_fakes.cc
     fakes/group_fakes.cc
     fakes/hip_fakes.cc
+    fakes/hier_host_fakes.cc
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/profiler_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
+    fakes/sched_stubs.cc
     fakes/strongstream_stubs.cc
     fakes/sym_kernels_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
@@ -1256,6 +1261,22 @@ target_compile_options(rccl-UnitTestsMicroCollectives PRIVATE
   "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
 
 include("${CMAKE_CURRENT_LIST_DIR}/device/host_tests.cmake")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroHierHost -- src/hier_host.cc
+# ---------------------------------------------------------------------------
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroHierHost hier-host-test.cc
+  OBJECT_PREFIX rccl-root-obj
+  SOURCES
+    fakes/bootstrap_stubs.cc
+    fakes/comm_fakes.cc
+    fakes/hip_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/nccl_stubs.cc
+    fakes/recorder_fakes.cc
+    fakes/utils_fakes.cc)
+target_compile_definitions(rccl-UnitTestsMicroHierHost PRIVATE
+  HIER_HOST_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/hier_host.cc")
 
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroCollSizes -- src/include/coll_sizes.h and src/channel.cc's ncclCollTrafficPerChannel
@@ -1458,6 +1479,17 @@ if(_MICRO_BUILD_SYM_KERNELS)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/tuning/host_tests.cmake")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroProfilerExampleCe -- plugins/profiler/example/profiler_plugin_ce.cc
+# ---------------------------------------------------------------------------
+# The unit is the example plugin compiled unhipified, so the binary links no RCCL fakes.
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroProfilerExampleCe profiler-example-ce-test.cc
+  OBJECT_PREFIX rccl-root-obj)
+# -iquote resolves the plugin's quoted "profiler.h" and "err.h" to its own nccl/ headers ahead
+# of RCCL's; fakes/profiler_example_cuda/ supplies the cuda_runtime.h it includes.
+set_source_files_properties(profiler-example-ce-test.cc PROPERTIES COMPILE_OPTIONS
+  "-iquote;${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/profiler/example/nccl;-I${CMAKE_CURRENT_SOURCE_DIR}/fakes/profiler_example_cuda")
 
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroProxy -- src/proxy.cc

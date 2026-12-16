@@ -19,6 +19,7 @@ on:
       - 'shared/cuid/**'
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
+      - '.github/scripts/gpu-state-lock.sh'
   push:
     branches: [develop]
     paths:
@@ -26,6 +27,7 @@ on:
       - 'shared/cuid/**'
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
+      - '.github/scripts/gpu-state-lock.sh'
   workflow_dispatch:
 
 permissions:
@@ -58,6 +60,10 @@ jobs:
     # Privileged self-hosted runner (SYS_MODULE + host /lib/modules): never
     # auto-run untrusted fork-PR code on it. Mirrors the guard other CI jobs use.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
+    # 90 minutes for the whole job. The two locked steps are limited to 30 and 35 minutes
+    # each, and a wait of up to 25 minutes for the host GPU lock counts inside that limit.
+    # The rest is the build, install and result steps.
+    timeout-minutes: 90
     runs-on:
       - self-hosted
       - ${{ vars.RUNNER_TYPE }}
@@ -84,7 +90,11 @@ jobs:
           - { os: AzureLinux3, package_format: rpm, arch_suffix: .rpm }
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root
+      # -v /var/lock/lstt-ci: the host's GPU lock directory. The test steps take a flock on
+      # files in it (.github/scripts/gpu-state-lock.sh), so jobs from different runners on
+      # one host do not use the GPU at the same time. Without the directory, the helper does
+      # nothing.
+      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
 
     steps:
       # An empty container image does not fail the job: it runs on the bare
@@ -114,6 +124,7 @@ jobs:
             shared/cuid
             shared/sha256
             .github/workflows
+            .github/scripts
 
       - name: Mark workspace safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -144,6 +155,15 @@ jobs:
             --project-dir "${{ env.PROJECT_DIR }}" \
             --os-label "${{ matrix.os }}" \
             --test-results-dir "/tmp/test-results-${{ matrix.os }}"
+
+      # Report the compiler warnings in the build logs (logs/amdsmi, relative to
+      # the workspace). Report only: this step never fails the job.
+      - name: Build warnings
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        run: |
+          python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/summarize_build_warnings.py" \
+            --log-dir logs/amdsmi \
+            --os-label "${{ matrix.os }}"
 
       # The previous step exits non-zero if any build/install/wheel-verify
       # stage failed; on failure we dump the per-stage result files for
@@ -180,8 +200,13 @@ jobs:
       # in one does not hide the results of the other.
       - name: AMDSMI Command Tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
         run: |
           set -euo pipefail
+          # Only read commands: share the host GPU lock with other readers. It is freed
+          # when this step ends. Several runners share one GPU.
+          . .github/scripts/gpu-state-lock.sh
+          gpu_lock shared 1500
           mkdir -p /tmp/test-results-${{ matrix.os }}
           commands=(
             "amd-smi version"
@@ -229,6 +254,7 @@ jobs:
 
       - name: Run AMDSMI, Python, and Example Tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 35
         run: |
           set -euo pipefail
           RESULTS_DIR=/tmp/test-results-${{ matrix.os }}
@@ -236,10 +262,12 @@ jobs:
           # Every suite runs even after one fails, so one run reports them all. A
           # failed run gets an 'Exit code:' line that the summary step reports.
           failed=()
+          suite_times=()
           run() {
-            local log=$1 rc=0
+            local log=$1 rc=0 began=$SECONDS
             shift
             "$@" > "$log" 2>&1 || rc=$?
+            suite_times+=("$(basename "$log"): $((SECONDS - began)) s")
             if [ "$rc" -ne 0 ]; then
               # On its own line even when the output lacks a final newline.
               printf '\nExit code: %s\n' "$rc" >> "$log"
@@ -252,6 +280,12 @@ jobs:
           # were never written as a pass.
           finished=0
           trap '[ "$finished" = 1 ] || echo "FAILED: stopped at: $BASH_COMMAND" > "$RESULTS_DIR/test_step_result.txt"' EXIT
+
+          # This step changes GPU settings (test_set, the GpuFunctionalReadWrite gtests), and
+          # several runners share one GPU: take the host GPU lock exclusively. It is freed
+          # when this step ends; a failed or timed-out lock fails the step.
+          . .github/scripts/gpu-state-lock.sh
+          gpu_lock exclusive 1500
 
           cd /opt/rocm/share/amd_smi/tests
           source amdsmitst.exclude
@@ -279,6 +313,11 @@ jobs:
           run "$RESULTS_DIR/amd_smi_drm_ex.log" ./amd_smi_drm_ex
           run "$RESULTS_DIR/amd_smi_nodrm_ex.log" ./amd_smi_nodrm_ex
           finished=1
+
+          # How long each suite took, to see what a narrower lock could free.
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            { echo "### Test step timings (${{ matrix.os }})"; printf -- '- %s\n' "${suite_times[@]}"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           if [ "${#failed[@]}" -gt 0 ]; then
             echo "::error::Failed: ${failed[*]}"
