@@ -15,15 +15,14 @@ namespace rocjitsu::arith {
 // Add 32-bit products to 64-bit accumulators. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls.
 template <bool Signed>
-uint32_t mad64_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
-                         const uint32_t *const *a, const uint32_t *const *b,
-                         const uint32_t *const *c) {
+uint32_t mad64_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d, const uint32_t *a,
+                         const uint32_t *b, const uint32_t *const *c) {
   uint32_t output_carry = 0;
   for (int lane = 0; lane < 32; lane += 8) {
     auto av =
-        _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[0] + lane)));
+        _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)));
     auto bv =
-        _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b[0] + lane)));
+        _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane)));
     auto low =
         _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(c[0] + lane)));
     auto high =
@@ -65,11 +64,9 @@ uint32_t mad64_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   return output_carry & exec_mask;
 }
 
-template uint32_t mad64_x86_64_v4<false>(uint32_t, uint32_t, uint32_t *const *,
-                                         const uint32_t *const *, const uint32_t *const *,
-                                         const uint32_t *const *);
-template uint32_t mad64_x86_64_v4<true>(uint32_t, uint32_t, uint32_t *const *,
-                                        const uint32_t *const *, const uint32_t *const *,
-                                        const uint32_t *const *);
+template uint32_t mad64_x86_64_v4<false>(uint32_t, uint32_t, uint32_t *const *, const uint32_t *,
+                                         const uint32_t *, const uint32_t *const *);
+template uint32_t mad64_x86_64_v4<true>(uint32_t, uint32_t, uint32_t *const *, const uint32_t *,
+                                        const uint32_t *, const uint32_t *const *);
 
 } // namespace rocjitsu::arith

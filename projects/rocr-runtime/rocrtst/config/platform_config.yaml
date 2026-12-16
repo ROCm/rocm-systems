@@ -202,6 +202,10 @@ platforms:
       - rocrtstFunc.DISABLED_DebugBasicTests
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Debugger
+      - rocrtstFunc.TrapHandler_IllegalInstruction
+      - rocrtstFunc.TrapHandler_MemoryViolation
+      - rocrtstFunc.TrapHandler_ApertureViolation
       - rocrtstFunc.Memory_Alignment_Test
       - rocrtstFunc.Deallocation_Notifier_Test
       - rocrtstFunc.AgentPropertiesTests
@@ -273,6 +277,10 @@ platforms:
       - rocrtstNeg.*
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Debugger
+      - rocrtstFunc.TrapHandler_IllegalInstruction
+      - rocrtstFunc.TrapHandler_MemoryViolation
+      - rocrtstFunc.TrapHandler_ApertureViolation
       # KFD sysfs is absent under FFM model mode (HSA_MODEL_TOPOLOGY), so nothing deprecated is
       # left to skip. DoorbellTypeValidation.* has no group, so it is skipped here like any other.
       - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest

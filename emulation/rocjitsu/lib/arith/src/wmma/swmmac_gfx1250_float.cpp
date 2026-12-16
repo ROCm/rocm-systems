@@ -55,37 +55,37 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 int rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
-  return evaluate<16, false, false, 0>(flags, controls, d, a, b, index);
+                                                    const uint32_t *index) {
+  return evaluate<16, false, false, 0>(flags, controls, d, a, b, &index);
 }
 // Accumulate selected sparse products and pack the result once.
 int rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index) {
-  return evaluate<16, true, true, 0>(flags, controls, d, a, b, index);
+                                                     const uint32_t *index) {
+  return evaluate<16, true, true, 0>(flags, controls, d, a, b, &index);
 }
 // Accumulate selected sparse products and pack the result once.
 int rj_internal_arith_v_swmmac_f16_16x16x64_f16_w32(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
-  return evaluate<16, false, false, 1>(flags, controls, d, a, b, index);
+                                                    const uint32_t *index) {
+  return evaluate<16, false, false, 1>(flags, controls, d, a, b, &index);
 }
 // Accumulate selected sparse products and pack the result once.
 int rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32(uint64_t flags, uint64_t controls,
                                                       uint32_t *const *d, const uint32_t *const *a,
                                                       const uint32_t *const *b,
-                                                      const uint32_t *const *index) {
-  return evaluate<16, true, true, 2>(flags, controls, d, a, b, index);
+                                                      const uint32_t *index) {
+  return evaluate<16, true, true, 2>(flags, controls, d, a, b, &index);
 }
 // Accumulate selected sparse products and pack the result once.
 int rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(uint64_t flags, uint64_t controls,
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index) {
-  return evaluate<16, true, true, 3>(flags, controls, d, a, b, index);
+                                                         const uint32_t *index) {
+  return evaluate<16, true, true, 3>(flags, controls, d, a, b, &index);
 }
 // Accumulate selected sparse products and pack the result once.
 int rj_internal_arith_v_swmmac_f32_16x16x128_fp8_fp8_w32(uint64_t flags, uint64_t controls,

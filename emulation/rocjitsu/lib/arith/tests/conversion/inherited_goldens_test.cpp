@@ -5,75 +5,84 @@
 // Public entry points preserve rounding, tininess, payload and seeded-rounding contracts.
 
 #include "common/cpu.h"
+#include "common/registers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
 
 #include <cstdint>
 #include <gtest/gtest.h>
 
 namespace {
-using Unary = decltype(&rj_internal_arith_v_cvt_f16_f32_w32_gfx12);
 
 // Check inherited literal results through each supported scalar/SIMD dispatch path.
 TEST(ConversionInheritedGoldens, FloatingDestinations) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t *);
   struct Case {
-    Unary call;
+    CaseCall32 call;
     uint64_t input, expected, flags = 0, modifiers = 0;
   };
   const Case cases[] = {
-      {rj_internal_arith_v_cvt_f16_i16_w32, 0x12348000U, 0xf800},
-      {rj_internal_arith_v_cvt_f16_i16_w32, 0xffffffffU, 0xbc00},
-      {rj_internal_arith_v_cvt_f16_u16_w32, 0xffff0001U, 0x3c00},
-      {rj_internal_arith_v_cvt_f16_u16_w32, 0x0000fff0U, 0x7c00},
-      {rj_internal_arith_v_cvt_f32_i32_w32, 0x80000001U, 0xceffffffU,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_i16_w32>, 0x12348000U, 0xf800},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_i16_w32>, 0xffffffffU, 0xbc00},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_u16_w32>, 0xffff0001U, 0x3c00},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_u16_w32>, 0x0000fff0U, 0x7c00},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_i32_w32>, 0x80000001U, 0xceffffffU,
        RJ_INTERNAL_ARITH_FP_ROUND_ZERO},
-      {rj_internal_arith_v_cvt_f32_u32_w32, 0xffffffffU, 0x4fffffffU,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_u32_w32>, 0xffffffffU, 0x4fffffffU,
        RJ_INTERNAL_ARITH_FP_ROUND_ZERO | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
        RJ_INTERNAL_ARITH_ALU_OMOD_2},
-      {rj_internal_arith_v_cvt_f16_i16_w32, 0x7fff, 0x3c00, 0, RJ_INTERNAL_ARITH_ALU_CLAMP},
-      {rj_internal_arith_v_cvt_f16_i16_w32, 0xffff, 0, 0, RJ_INTERNAL_ARITH_ALU_CLAMP},
-      {rj_internal_arith_v_cvt_f64_f32_w32, 1, 0xb6a0000000000000ULL, 0,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_i16_w32>, 0x7fff, 0x3c00, 0,
+       RJ_INTERNAL_ARITH_ALU_CLAMP},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_i16_w32>, 0xffff, 0, 0,
+       RJ_INTERNAL_ARITH_ALU_CLAMP},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f64_f32_w32>, 1, 0xb6a0000000000000ULL, 0,
        RJ_INTERNAL_ARITH_ALU_NEG_A},
-      {rj_internal_arith_v_cvt_f64_f32_w32, 1, 0x8000000000000000ULL,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f64_f32_w32>, 1, 0x8000000000000000ULL,
        RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, RJ_INTERNAL_ARITH_ALU_NEG_A},
-      {rj_internal_arith_v_cvt_f32_f64_w32, 0xbff0000000000000ULL, 0x3f800000, 0,
-       RJ_INTERNAL_ARITH_ALU_ABS_A},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32>, 0xbff0000000000000ULL,
+       0x3f800000, 0, RJ_INTERNAL_ARITH_ALU_ABS_A},
       // Tininess is judged after rounding, before denormal encoding.
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x387ff000U, 0x0400,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x387ff000U, 0x0400,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0xb87ff000U, 0x8400,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0xb87ff000U, 0x8400,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x387fe000U, 0,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x387fe000U, 0,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0xb87fe000U, 0x8000,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0xb87fe000U, 0x8000,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x387fe000U, 0x0400},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x387ff000U, 0,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x387fe000U, 0x0400},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x387ff000U, 0,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_ZERO},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x387fe001U, 0x0400,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x387fe001U, 0x0400,
        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_UP},
-      {rj_internal_arith_v_cvt_f32_f64_w32_gfx12, 0x380fffffe0000000ULL, 0,
-       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
-      {rj_internal_arith_v_cvt_f32_f64_w32_gfx12, 0x380ffffff0000000ULL, 0x00800000,
-       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32_gfx12>, 0x380fffffe0000000ULL,
+       0, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32_gfx12>, 0x380ffffff0000000ULL,
+       0x00800000, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
       // Directed tininess boundary: equality stays tiny; one source ULP above rounds normal.
-      {rj_internal_arith_v_cvt_f32_f64_w32_gfx12, 0x380fffffe0000000ULL, 0,
-       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_UP},
-      {rj_internal_arith_v_cvt_f32_f64_w32_gfx12, 0x380fffffe0000001ULL, 0x00800000,
-       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_UP},
-      {rj_internal_arith_v_cvt_f32_f64_w32_gfx12, 0xb80fffffe0000001ULL, 0x80800000,
-       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_DOWN},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x47800000U, 0x7c00},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x47800000U, 0x7bff,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32_gfx12>, 0x380fffffe0000000ULL,
+       0, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_UP},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32_gfx12>, 0x380fffffe0000001ULL,
+       0x00800000, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_UP},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32_gfx12>, 0xb80fffffe0000001ULL,
+       0x80800000, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_DOWN},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x47800000U, 0x7c00},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x47800000U, 0x7bff,
        RJ_INTERNAL_ARITH_FP_ROUND_ZERO},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0xc7800000U, 0xfbff,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0xc7800000U, 0xfbff,
        RJ_INTERNAL_ARITH_FP_ROUND_UP},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0xc7800000U, 0xfc00,
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0xc7800000U, 0xfc00,
        RJ_INTERNAL_ARITH_FP_ROUND_DOWN},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x47800000U, 0x7bff, RJ_INTERNAL_ARITH_FP16_OVFL},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0xff800000U, 0xfc00, RJ_INTERNAL_ARITH_FP16_OVFL},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0x7f800001U, 0x7e00},
-      {rj_internal_arith_v_cvt_f16_f32_w32_gfx12, 0xffa12345U, 0xff09},
-      {rj_internal_arith_v_cvt_f32_f64_w32_gfx12, 0x7ff0000000000001ULL, 0x7fc00000},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x47800000U, 0x7bff,
+       RJ_INTERNAL_ARITH_FP16_OVFL},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0xff800000U, 0xfc00,
+       RJ_INTERNAL_ARITH_FP16_OVFL},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0x7f800001U, 0x7e00},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>, 0xffa12345U, 0xff09},
+      {register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32_gfx12>, 0x7ff0000000000001ULL,
+       0x7fc00000},
   };
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (const auto &test : cases) {
@@ -123,7 +132,7 @@ TEST(ConversionInheritedGoldens, Fp8Narrowing) {
       uint32_t *d = result;
       uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                        (test.saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
-      ASSERT_EQ(test.call(flags, 1, 0, &d, &a, &b, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(test.call(flags, 1, 0, d, a, b, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result[0], test.expected) << "input=" << test.input << " cpu=" << cpu;
     }
   }
@@ -148,7 +157,7 @@ TEST(ConversionInheritedGoldens, Fp8Widening) {
       source[0] = test.input;
       const uint32_t *a = source;
       uint32_t *d = result;
-      ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, &d, &a),
+      ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, d, a),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result[0], test.expected) << "input=" << test.input << " cpu=" << cpu;
     }
