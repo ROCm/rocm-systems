@@ -509,3 +509,13 @@ Apache-2.0 in the NCCL contrib drop, inherited from the parent `nccl/nccl`
 `LICENSE.txt`. The third-party license for the `nlohmann/json`
 dependency is in [`external/nlohmann_json/LICENSE.MIT`](../../external/nlohmann_json/LICENSE.MIT).
 © NVIDIA Corporation.
+
+### PIPE communicator setup
+
+For DEVICE transfers with replicated destinations, PIPE can use the parent
+communicator when the source and destination each span one configured node
+and cover the parent in that order. This avoids creating split communicators
+on first use. The large-parent threshold and explicit split, load balancing
+or single-replica injection settings take precedence. Set
+`NCCL_RESHARD_SPLIT_COMM=1` on all ranks to request the previous split policy.
+HOST_RMA and PACK retain their existing defaults.
