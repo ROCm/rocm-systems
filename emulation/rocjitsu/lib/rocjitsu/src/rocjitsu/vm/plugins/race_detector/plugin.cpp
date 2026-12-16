@@ -2022,7 +2022,8 @@ bool RaceDetectorPlugin::publishNamedRelease(const amdgpu::Wavefront &wf, WaveRa
     return false;
   }
   if (const auto *inst = current_instruction(*get_state(wf), wf)) {
-    race.getDetector()->namedReleaseAt({wf.wave_in_group(), inst->pc(), barrier_id});
+    race.getDetector()->namedReleaseAt(race.getWaveId(),
+                                       {wf.wave_in_group(), inst->pc(), barrier_id});
   }
   return true;
 }
@@ -2130,7 +2131,8 @@ void RaceDetectorPlugin::onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf,
   }
   if (round.kind == BarrierKind::Named && race->getDetector()->hasNamedBarrierPlan()) {
     if (auto *inst = current_instruction(*get_state(wf), wf)) {
-      race->getDetector()->namedWaitAt({wf.wave_in_group(), inst->pc(), round.named_id});
+      race->getDetector()->namedWaitAt(race->getWaveId(),
+                                       {wf.wave_in_group(), inst->pc(), round.named_id});
     }
     return;
   }

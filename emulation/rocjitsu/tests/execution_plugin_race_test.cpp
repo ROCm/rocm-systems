@@ -3085,10 +3085,12 @@ protected:
     }
   }
 
-  /// Give the workgroup a plan in which wave 1's wait requires `releases`.
-  void plan_wait_releases(std::vector<NamedBarrierSite> releases) {
+  /// Give the workgroup a plan in which the wait of the wave at `waiting_position`
+  /// requires `releases`.
+  void plan_wait_releases(std::vector<NamedBarrierSite> releases, unsigned waiting_position = 1) {
     auto plan = std::make_shared<NamedBarrierPlan>();
-    plan->waits.push_back({.site = {1, kWaitPc, 1}, .releases = std::move(releases)});
+    plan->waits.push_back(
+        {.site = {waiting_position, kWaitPc, 1}, .releases = std::move(releases)});
     fixture.plugin_group_->onAmdgpuNamedBarrierPlan(plan, waves);
   }
 
@@ -3144,6 +3146,21 @@ TEST_F(NamedBarrierPlanRaceTest, StoreCompletedAfterTheLeaveRaces) {
   signal_named(1);
   wait_named(1);
   EXPECT_TRUE(ds_read(1, 64));
+}
+
+// Plans name waves by workgroup position; the detector orders its own wave
+// IDs. With the positions swapped, wave 0's LEAVE still orders its store
+// before wave 1's read.
+TEST_F(NamedBarrierPlanRaceTest, PlanPositionsAreIndependentOfDetectorWaves) {
+  waves[0]->set_wave_in_group(1);
+  waves[1]->set_wave_in_group(0);
+  plan_wait_releases({{1, kLeavePc, 1}}, /*waiting_position=*/0);
+  EXPECT_FALSE(ds_write(0, 64));
+  wait_dscnt(0);
+  leave_named(0);
+  signal_named(1);
+  wait_named(1);
+  EXPECT_FALSE(ds_read(1, 64));
 }
 
 // With a plan, a named wait acquires the releases the plan requires rather
