@@ -364,6 +364,25 @@ bool RdcCacheManagerImpl::set_summary(const FieldSummaryStats& stats, rdc_stats_
 
 // Marks every statistic of `info` as without samples (see rdc_stats_summary_t), as
 // set_summary() also leaves a field without samples.
+// A job counts the PCIe errors that a counter adds between the job's start and a read, or its
+// stop. A counter without a value at the start has no start (kNoPcieStart) and counts nothing,
+// as does one without a value at the read or stop, or one that went back.
+static constexpr uint32_t kNoPcieStart = UINT32_MAX;
+
+static uint32_t pcie_start(const rdc_gpu_gauges_t& gauges, uint32_t gpu, rdc_field_t field) {
+  const auto value = gauges.find({gpu, field});
+  return value == gauges.end() ? kNoPcieStart : static_cast<uint32_t>(value->second);
+}
+
+static uint32_t pcie_count(const rdc_gpu_gauges_t& gauges, uint32_t gpu, rdc_field_t field,
+                           uint32_t start) {
+  const auto value = gauges.find({gpu, field});
+  if (start == kNoPcieStart || value == gauges.end() || value->second < start) {
+    return 0;
+  }
+  return static_cast<uint32_t>(value->second - start);
+}
+
 static void mark_unsampled(rdc_gpu_usage_info_t& info) {
   const rdc_stats_summary_t no_samples = {0, std::numeric_limits<uint64_t>::max(), 0, 0};
   for (auto* stats : {&info.power_usage, &info.gpu_clock, &info.memory_clock, &info.gpu_utilization,
@@ -452,45 +471,22 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
       gpu_info.ecc_uncorrect = 0;
     }
 
-    if (is_job_stopped) {
-      gpu_info.pcie_lc_perf_other_end_recovery_count =
-          gpus->second.pcie_lc_perf_other_end_recovery_count_init;
-      summary_info.pcie_lc_perf_other_end_recovery_count +=
-          gpu_info.pcie_lc_perf_other_end_recovery_count;
-    } else if (gpu_gauges.find({gpus->first, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}) !=
-               gpu_gauges.end()) {
-      gpu_info.pcie_lc_perf_other_end_recovery_count =
-          gpu_gauges.at({gpus->first, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}) -
-          gpus->second.pcie_lc_perf_other_end_recovery_count_init;
-      summary_info.pcie_lc_perf_other_end_recovery_count +=
-          gpu_info.pcie_lc_perf_other_end_recovery_count;
-    } else {
-      gpu_info.pcie_lc_perf_other_end_recovery_count = 0;
-    }
-
-    if (is_job_stopped) {
-      gpu_info.pcie_nak_sent_count_acc = gpus->second.pcie_nak_sent_count_acc_init;
-      summary_info.pcie_nak_sent_count_acc += gpu_info.pcie_nak_sent_count_acc;
-    } else if (gpu_gauges.find({gpus->first, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}) != gpu_gauges.end()) {
-      gpu_info.pcie_nak_sent_count_acc =
-          gpu_gauges.at({gpus->first, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}) -
-          gpus->second.pcie_nak_sent_count_acc_init;
-      summary_info.pcie_nak_sent_count_acc += gpu_info.pcie_nak_sent_count_acc;
-    } else {
-      gpu_info.pcie_nak_sent_count_acc = 0;
-    }
-
-    if (is_job_stopped) {
-      gpu_info.pcie_nak_rcvd_count_acc = gpus->second.pcie_nak_rcvd_count_acc_init;
-      summary_info.pcie_nak_rcvd_count_acc += gpu_info.pcie_nak_rcvd_count_acc;
-    } else if (gpu_gauges.find({gpus->first, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}) != gpu_gauges.end()) {
-      gpu_info.pcie_nak_rcvd_count_acc =
-          gpu_gauges.at({gpus->first, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}) -
-          gpus->second.pcie_nak_rcvd_count_acc_init;
-      summary_info.pcie_nak_rcvd_count_acc += gpu_info.pcie_nak_rcvd_count_acc;
-    } else {
-      gpu_info.pcie_nak_rcvd_count_acc = 0;
-    }
+    gpu_info.pcie_lc_perf_other_end_recovery_count =
+        is_job_stopped ? gpus->second.pcie_lc_perf_other_end_recovery_count_init
+                       : pcie_count(gpu_gauges, gpus->first, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY,
+                                    gpus->second.pcie_lc_perf_other_end_recovery_count_init);
+    summary_info.pcie_lc_perf_other_end_recovery_count +=
+        gpu_info.pcie_lc_perf_other_end_recovery_count;
+    gpu_info.pcie_nak_sent_count_acc =
+        is_job_stopped ? gpus->second.pcie_nak_sent_count_acc_init
+                       : pcie_count(gpu_gauges, gpus->first, RDC_FI_PCIE_NAK_SENT_COUNT_ACC,
+                                    gpus->second.pcie_nak_sent_count_acc_init);
+    summary_info.pcie_nak_sent_count_acc += gpu_info.pcie_nak_sent_count_acc;
+    gpu_info.pcie_nak_rcvd_count_acc =
+        is_job_stopped ? gpus->second.pcie_nak_rcvd_count_acc_init
+                       : pcie_count(gpu_gauges, gpus->first, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC,
+                                    gpus->second.pcie_nak_rcvd_count_acc_init);
+    summary_info.pcie_nak_rcvd_count_acc += gpu_info.pcie_nak_rcvd_count_acc;
 
     // Total memory is known for the GPUs rdc_device_get_all() lists, not for
     // partition entities; without it, memory utilization is not available.
@@ -597,26 +593,14 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_start_stats(const char job_id[64],
       gstats.ecc_uncorrect_init = gpu_gauges.at({ginfo.entity_ids[i], RDC_FI_ECC_UNCORRECT_TOTAL});
     }
 
-    gstats.pcie_lc_perf_other_end_recovery_count_init = 0;
-    if (gpu_gauges.find({ginfo.entity_ids[i], RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}) !=
-        gpu_gauges.end()) {
-      gstats.pcie_lc_perf_other_end_recovery_count_init =
-          gpu_gauges.at({ginfo.entity_ids[i], RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY});
-    }
+    gstats.pcie_lc_perf_other_end_recovery_count_init =
+        pcie_start(gpu_gauges, ginfo.entity_ids[i], RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY);
 
-    gstats.pcie_nak_sent_count_acc_init = 0;
-    if (gpu_gauges.find({ginfo.entity_ids[i], RDC_FI_PCIE_NAK_SENT_COUNT_ACC}) !=
-        gpu_gauges.end()) {
-      gstats.pcie_nak_sent_count_acc_init =
-          gpu_gauges.at({ginfo.entity_ids[i], RDC_FI_PCIE_NAK_SENT_COUNT_ACC});
-    }
+    gstats.pcie_nak_sent_count_acc_init =
+        pcie_start(gpu_gauges, ginfo.entity_ids[i], RDC_FI_PCIE_NAK_SENT_COUNT_ACC);
 
-    gstats.pcie_nak_rcvd_count_acc_init = 0;
-    if (gpu_gauges.find({ginfo.entity_ids[i], RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}) !=
-        gpu_gauges.end()) {
-      gstats.pcie_nak_rcvd_count_acc_init =
-          gpu_gauges.at({ginfo.entity_ids[i], RDC_FI_PCIE_NAK_RCVD_COUNT_ACC});
-    }
+    gstats.pcie_nak_rcvd_count_acc_init =
+        pcie_start(gpu_gauges, ginfo.entity_ids[i], RDC_FI_PCIE_NAK_RCVD_COUNT_ACC);
 
     cacheEntry.gpu_stats.insert({ginfo.entity_ids[i], gstats});
   }
@@ -695,24 +679,17 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_stop_stats(const char job_id[64],
                                         gpus->second.ecc_uncorrect_init;
     }
 
-    if (gpu_gauges.find({gpus->first, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}) !=
-        gpu_gauges.end()) {
-      gpus->second.pcie_lc_perf_other_end_recovery_count_init =
-          gpu_gauges.at({gpus->first, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}) -
-          gpus->second.pcie_lc_perf_other_end_recovery_count_init;
-    }
+    gpus->second.pcie_lc_perf_other_end_recovery_count_init =
+        pcie_count(gpu_gauges, gpus->first, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY,
+                   gpus->second.pcie_lc_perf_other_end_recovery_count_init);
 
-    if (gpu_gauges.find({gpus->first, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}) != gpu_gauges.end()) {
-      gpus->second.pcie_nak_sent_count_acc_init =
-          gpu_gauges.at({gpus->first, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}) -
-          gpus->second.pcie_nak_sent_count_acc_init;
-    }
+    gpus->second.pcie_nak_sent_count_acc_init =
+        pcie_count(gpu_gauges, gpus->first, RDC_FI_PCIE_NAK_SENT_COUNT_ACC,
+                   gpus->second.pcie_nak_sent_count_acc_init);
 
-    if (gpu_gauges.find({gpus->first, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}) != gpu_gauges.end()) {
-      gpus->second.pcie_nak_rcvd_count_acc_init =
-          gpu_gauges.at({gpus->first, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}) -
-          gpus->second.pcie_nak_rcvd_count_acc_init;
-    }
+    gpus->second.pcie_nak_rcvd_count_acc_init =
+        pcie_count(gpu_gauges, gpus->first, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC,
+                   gpus->second.pcie_nak_rcvd_count_acc_init);
   }
 
   return RDC_ST_OK;

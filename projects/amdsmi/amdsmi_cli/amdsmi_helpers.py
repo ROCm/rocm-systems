@@ -2266,6 +2266,19 @@ class AMDSMIHelpers:
             print("Confirmation not given. Exiting without setting value")
             sys.exit(int(amdsmi_cli_exceptions.AmdSmiExitCode.USER_ABORTED))
 
+    def confirm_gpu_reset_warning(self, message, auto_respond=False):
+        """Warn which GPUs a reset will take down and exit unless the user answers yes.
+
+        @param message: Which GPUs will be reset
+        @param auto_respond: Response to automatically provide for all prompts
+        """
+        print(f"\n******WARNING******\n{message}\n")
+        user_input = self._read_confirmation("Do you want to proceed? [y/n] ", auto_respond)
+        if user_input.strip().lower() in ["y", "yes"]:
+            return
+        print("Confirmation not given. Exiting without resetting GPU", file=sys.stderr)
+        sys.exit(int(amdsmi_cli_exceptions.AmdSmiExitCode.USER_ABORTED))
+
     def is_valid_profile(self, profile):
         profile_presets = (
             amdsmi_interface.amdsmi_wrapper.amdsmi_power_profile_preset_masks_t__enumvalues

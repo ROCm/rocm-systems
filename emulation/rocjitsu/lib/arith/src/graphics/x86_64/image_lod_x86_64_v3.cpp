@@ -8,8 +8,9 @@
 #include "graphics/x86_64/image_lod_simd.h"
 namespace rocjitsu::arith {
 // Evaluate a validated batch using the named CPU features.
-void image_get_lod_x86_64_v3(bool gfx10, int count, const rj_arith_image_gradients *input,
-                             const rj_arith_image_lod_controls &controls, uint32_t *output) {
+void image_get_lod_x86_64_v3(bool gfx10, int count, const rj_internal_arith_image_gradients *input,
+                             const rj_internal_arith_image_lod_controls &controls,
+                             uint32_t *output) {
   ImageLodAxes footprints[16];
   image_lod_simd::footprints(count, input, controls.extents, int(controls.dimensions), footprints);
   for (int quad = 0; quad < count; ++quad) {
@@ -24,9 +25,9 @@ void image_get_lod_x86_64_v3(bool gfx10, int count, const rj_arith_image_gradien
   }
 }
 // Keep native single-sample lowering when sampling cannot batch independent quads.
-void image_footprint_single_x86_64_v3(const rj_arith_image_gradients *input,
+void image_footprint_single_x86_64_v3(const rj_internal_arith_image_gradients *input,
                                       const uint32_t *extents, int dimensions,
-                                      rj_arith_image_footprint *output) {
+                                      rj_internal_arith_image_footprint *output) {
   *output = image_lod::footprint(*input, extents, dimensions);
 }
 } // namespace rocjitsu::arith
