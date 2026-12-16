@@ -110,6 +110,26 @@ static inline size_t AllGatherLL128MaxBytes() {
   return g_agLL128Ready ? g_agLL128MaxBytes : 0;
 }
 
+// 1 when the device code has the LL128 line store (the cooperative-atomic builtins);
+// the host pass always sees RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS as 0.
+__global__ void AllGatherLL128ProbeKernel(int* out) { *out = RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS; }
+
+// Runs the probe once per process on the current device; false if it cannot run.
+static bool AllGatherLL128DeviceHasLineStore() {
+  static std::once_flag once;
+  static bool has = false;
+  std::call_once(once, [] {
+    int* d = nullptr;
+    if (cudaMalloc(&d, sizeof(int)) != cudaSuccess) return;
+    int h = 0;
+    AllGatherLL128ProbeKernel<<<1, 1>>>(d);
+    has = cudaGetLastError() == cudaSuccess && cudaMemcpy(&h, d, sizeof(int), cudaMemcpyDeviceToHost) == cudaSuccess &&
+          h == 1;
+    (void)cudaFree(d);
+  });
+  return has;
+}
+
 // LL128 geometry for one chunk, with the NCCL_GIN_ANVIL_ALLGATHER_LL128_{CTAS,THREADS}
 // pins read once per process.
 static inline gin_sdma_allgather::AllGatherLL128Config AllGatherResolveLL128Config(int nRanks, size_t chunkBytes) {
@@ -118,8 +138,7 @@ static inline gin_sdma_allgather::AllGatherLL128Config AllGatherResolveLL128Conf
 #else
   static const size_t ctas = gin_sdma_allgather::parseCtasEnv(gin_sdma_allgather::kAllGatherLL128CtasEnv);
   static const size_t threads = gin_sdma_allgather::parseCtasEnv(gin_sdma_allgather::kAllGatherLL128ThreadsEnv);
-  return gin_sdma_allgather::allGatherLL128Config(nRanks, chunkBytes,
-                                                  gin_sdma_allgather::allGatherMinCtas(ctas, g_agMaxCtas), threads);
+  return gin_sdma_allgather::allGatherLL128Config(nRanks, chunkBytes, ctas, threads, g_agMaxCtas);
 #endif
 }
 #else
@@ -138,14 +157,14 @@ testResult_t AllGatherGetDevCommRequirements(int deviceImpl, ncclDevCommRequirem
   bool withLL128 = false;
 #ifdef AG_HAVE_LL128
   // LL128 overtakes LL at small sizes, so its cap comes first. Two banks of nRanks
-  // staging slots, (cap / 1920) * 2 KiB each, plus the epoch cells: 273 MiB of devComm
-  // memory at 16 ranks and the 8 MiB gfx1250 default.
+  // staging slots, (cap / 1920) * 2 KiB each, plus the epoch cells.
   int nRanks = 0;
   NCCLCHECK(ncclCommCount(comm, &nRanks));
   g_agLL128Ready = false;
   g_agLL128Buf = 0;
   g_agLL128MaxBytes = gin_sdma_allgather::allGatherLL128Capable(nRanks, lsaRanks)
-                          ? gin_sdma_allgather::resolveLL128MaxBytesFromEnv(ginSdmaGcnArchName())
+                          ? gin_sdma_allgather::resolveLL128MaxBytesFromEnv(ginSdmaGcnArchName(),
+                                                                            AllGatherLL128DeviceHasLineStore())
                           : 0;
   if (g_agLL128MaxBytes > 0) {
     g_agLL128Req = {};
@@ -198,12 +217,13 @@ static inline size_t AllGatherResolveSdmaThreshold() {
 // barrier/signal pools.
 static inline int AllGatherLaunchCtas(size_t chunkBytes, size_t sdmaThreshold, size_t llMaxBytes,
                                       size_t sendoffset, size_t recvoffset, int lsaRanks) {
-  const int ctas =
-      gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, sendoffset, recvoffset) ==
-              gin_sdma_allgather::AllGatherTier::LL
-          ? gin_sdma_allgather::allGatherLLCtas(chunkBytes, ginSdmaResolveCtasEnv<AllGatherSdmaColl>(), lsaRanks)
-          : ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(chunkBytes, sdmaThreshold);
-  return (int)gin_sdma_allgather::allGatherMinCtas((size_t)ctas, g_agMaxCtas);
+  const gin_sdma_allgather::AllGatherTier tier =
+      gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, sendoffset, recvoffset);
+  const int otherCtas = tier == gin_sdma_allgather::AllGatherTier::LL
+                            ? 0
+                            : ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(chunkBytes, sdmaThreshold);
+  return gin_sdma_allgather::allGatherLaunchCtas(tier, chunkBytes, ginSdmaResolveCtasEnv<AllGatherSdmaColl>(), lsaRanks,
+                                                 otherCtas, g_agMaxCtas);
 }
 
 template <typename T>
@@ -367,6 +387,21 @@ __global__ void GinAllGatherLL128Kernel(ncclWindow_t sendwin, size_t sendoffset,
                                         struct ncclDevComm devComm, ncclDevResourceHandle buf) {
   ag_ll128::allGatherBody(sendwin, sendoffset, recvwin, recvoffset, chunkBytes, slotBytes, devComm, buf);
 }
+
+// Lowest and highest epoch cell of the staging buffer. Only GinAllGatherLL128Kernel writes
+// the cells, each launch every cell, so both equal the LL128 launches so far.
+__global__ void AllGatherLL128EpochsKernel(struct ncclDevComm devComm, ncclDevResourceHandle buf, size_t slotBytes,
+                                           uint32_t* out) {
+  const uint32_t* epochs = (const uint32_t*)((const char*)ncclGetResourceBufferLocalPointer(devComm, buf) +
+                                             2 * (size_t)devComm.nRanks * slotBytes);
+  uint32_t lo = UINT32_MAX, hi = 0;
+  for (int e = 0; e < gin_sdma_allgather::kAllGatherLL128CtasMax; e++) {
+    lo = epochs[e] < lo ? epochs[e] : lo;
+    hi = epochs[e] > hi ? epochs[e] : hi;
+  }
+  out[0] = lo;
+  out[1] = hi;
+}
 #endif
 
 #endif
@@ -429,6 +464,36 @@ testResult_t AllGatherRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
 // threading the host-resolved per-collective sdmaThreshold so the timed tier matches
 // the launched cfg.
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
+#ifdef AG_HAVE_LL128
+// Seconds per production launch over `loop` launches after `skip`, on the host clock like
+// the host loop, the MAX across threads and ranks.
+static testResult_t AllGatherHostTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t op, int root,
+                                      int in_place, size_t count, int skip, int loop, double* outSec) {
+  auto launchAll = [&]() -> testResult_t {
+    for (int i = 0; i < args->nGpus; i++) {
+      CUDACHECK(cudaSetDevice(args->gpus[i]));
+      ncclDevComm* devComm = testDevComms(args, i);
+      void* sendwin = in_place ? args->recvRegHandles[i] : args->sendRegHandles[i];
+      const size_t sendoff = in_place ? args->sendInplaceOffset * (size_t)devComm->rank : 0;
+      const size_t recvoff = in_place ? args->recvInplaceOffset * (size_t)devComm->rank : 0;
+      TESTCHECK(AllGatherRunColl(sendwin, sendoff, args->recvRegHandles[i], recvoff, count, type, op, root,
+                                 (ncclComm_t)devComm, args->streams[i], deviceImpl));
+    }
+    return testSuccess;
+  };
+  for (int it = 0; it < skip; it++) TESTCHECK(launchAll());
+  TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  Barrier(args);
+  timer tim;
+  for (int it = 0; it < loop; it++) TESTCHECK(launchAll());
+  TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  double sec = tim.elapsed() / loop;
+  Allreduce(args, &sec, /*max*/3);
+  *outSec = sec;
+  return testSuccess;
+}
+#endif
+
 testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t op, int root, int in_place, double* outDeltaSec) {
   if (!deviceTimingMode) return testSuccess;
 
@@ -453,11 +518,15 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
   // both placements resolve the same tier and grid as out-of-place (offsets 0).
   const gin_sdma_allgather::AllGatherTier tier =
       gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0, AllGatherLL128MaxBytes());
-  // The timed kernel has no LL128 tier; such sizes keep the host-side timing.
+  // The timed kernel has no LL128 tier, so such sizes keep the host timing: the row's own
+  // under --device_timing=1, and under =2, which skips the host loop, a host-timed run here.
+#ifdef AG_HAVE_LL128
   if (tier == gin_sdma_allgather::AllGatherTier::LL128) {
-    if (outDeltaSec != nullptr) *outDeltaSec = -1.0;
+    if (outDeltaSec != nullptr)
+      TESTCHECK(AllGatherHostTime(args, type, op, root, in_place, count, skip, loop, outDeltaSec));
     return testSuccess;
   }
+#endif
   const int gridCtas = AllGatherLaunchCtas(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0, testDevComms(args, 0)->lsaSize);
   double devUs = 0.0;
   TESTCHECK(gin_devtime::measure(args, gridCtas, loop,
@@ -544,6 +613,24 @@ void AllGatherGetBuffSize(size_t *sendcount, size_t *recvcount, size_t count, in
   size_t paramcount, sendInplaceOffset, recvInplaceOffset;
   AllGatherGetCollByteCount(sendcount, recvcount, &paramcount, &sendInplaceOffset, &recvInplaceOffset, count, /*eltSize=*/1, nranks);
 }
+
+#ifdef AG_HAVE_LL128
+// Prints the epoch cells of GPU 0's LL128 staging buffer: the LL128 launches of the run.
+static testResult_t AllGatherReportLL128Epochs(struct threadArgs* args) {
+  if (args->proc != 0 || args->thread != 0 || AllGatherLL128MaxBytes() == 0) return testSuccess;
+  CUDACHECK(cudaSetDevice(args->gpus[0]));
+  uint32_t* d = nullptr;
+  CUDACHECK(cudaMalloc(&d, 2 * sizeof(uint32_t)));
+  AllGatherLL128EpochsKernel<<<1, 1>>>(*testDevComms(args, 0), g_agLL128Buf,
+                                       gin_sdma_allgather::allGatherLL128SlotBytes(g_agLL128MaxBytes), d);
+  CUDACHECK(cudaGetLastError());
+  uint32_t h[2] = {};
+  CUDACHECK(cudaMemcpy(h, d, sizeof(h), cudaMemcpyDeviceToHost));
+  CUDACHECK(cudaFree(d));
+  printf("#[ag-ll128] epoch cells min %u max %u\n", h[0], h[1]);
+  return testSuccess;
+}
+#endif
 
 testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t type, const char* typeName, ncclRedOp_t op, const char* opName) {
   args->collTest = &allGatherTest;
@@ -644,6 +731,9 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
   for (int i=0; i<type_count; i++) {
     TESTCHECK(TimeTest(args, run_types[i], run_typenames[i], (ncclRedOp_t)0, "none", -1));
   }
+#ifdef AG_HAVE_LL128
+  if (deviceImpl == 3) TESTCHECK(AllGatherReportLL128Epochs(args));
+#endif
   return testSuccess;
 }
 

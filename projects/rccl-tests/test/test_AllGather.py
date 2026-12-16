@@ -159,11 +159,13 @@ _AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LL|LSA|SDMA)", re.I)
 
 
 def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, device_timing=False,
-                        ll_max_bytes=None, ll128_max_bytes=None, max_ctas=None, nthreads=1):
+                        ll_max_bytes=None, ll128_max_bytes=None, max_ctas=None, nthreads=1,
+                        min_total_bytes=None):
     """Launch all_gather_perf -D 3 once at a fixed TOTAL gathered size.
 
     nthreads > 1 runs AG_NP / nthreads processes of nthreads host threads (-t), without
-    -p 1, so only host thread 0 of each process creates the devComms."""
+    -p 1, so only host thread 0 of each process creates the devComms. min_total_bytes
+    sweeps from that size up to total_bytes, doubling."""
     size = str(int(total_bytes))
     gin_kv = ["NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7"] + AG_XENV
     if force_sdma_tier:
@@ -186,6 +188,8 @@ def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, devic
         + gin_env_xflags(gin_kv)
         + gin_perf_argv(AG_EXE, size, dtype, AG_CTAS, extra=extra)
     )
+    if min_total_bytes is not None:
+        args[args.index("-b") + 1] = str(int(min_total_bytes))
     if device_timing:
         args += ["-B", "1"]
     cmd = " ".join(shlex.quote(a) for a in args)
@@ -295,12 +299,27 @@ def _on_gfx1250():
 
 
 # The LL128 tier stores its lines with the gfx1250 cooperative atomic access.
-_ll128_skip = pytest.mark.skipif(not _on_gfx1250(), reason="AllGather LL128 tier runs only on gfx1250")
+_ll128_skip = pytest.mark.skipif(not (_ag_enabled and _on_gfx1250()),
+                                 reason="AllGather LL128 tier runs only on gfx1250, with the GIN AG tests on")
+
+# Epoch cells of the LL128 staging buffer at the end of a run. Only the LL128 kernel
+# writes them, every cell each launch, so both equal the run's LL128 launches.
+_AG_LL128_EPOCHS_RE = re.compile(r"#\[ag-ll128\] epoch cells min (\d+) max (\d+)")
+
+
+def _check_ll128_epochs(out, launched, what):
+    m = _AG_LL128_EPOCHS_RE.search(out or "")
+    assert m, "missing #[ag-ll128] epoch line {}".format(what)
+    lo, hi = int(m.group(1)), int(m.group(2))
+    if launched:
+        assert 0 < lo == hi, "LL128 epoch cells min {} max {} {}: expected equal and above 0".format(lo, hi, what)
+    else:
+        assert hi == 0, "LL128 epoch cells reached {} {}: expected no LL128 launch".format(hi, what)
 
 
 # LL128 tier with a 1 MiB/rank cap set through the env, read from the -A 1 proto
 # column: up to the LL cap -> LL, then LL128 up to its cap (ahead of the LSA tier),
-# then GIN puts. With -t 2 (no -p 1) the other host threads must take thread 0's LL128
+# then GIN puts. The epoch cells show whether the LL128 kernel itself ran. With -t 2 (no -p 1) the other host threads must take thread 0's LL128
 # staging buffer and cap, or every rank drops out of LL128. That case stops below the
 # GIN-put tier, which -D 3 -t 2 breaks independently of LL128.
 @_ag_skip
@@ -325,6 +344,7 @@ def test_AllGatherGinSdmaLL128Tier(request, nthreads):
         assert protos.get(total) == expect, (
             "expected proto {} at total={} bytes, got {} in:\n{}".format(
                 expect, total, protos.get(total), (out or "")[-1500:]))
+        _check_ll128_epochs(out, expect == "LL128", "at total={} bytes".format(total))
 
 
 # LL128 data check with LL off: a chunk below one 1920-byte slice, a partial last
@@ -337,6 +357,19 @@ def test_AllGatherGinSdmaLL128DataCheck(request, per_rank_bytes, dtype):
     rc, _ = _run_ag_gin_sdma(request, per_rank_bytes * AG_NP, dtype, force_sdma_tier=False,
                              ll_max_bytes=0, ll128_max_bytes=8 * MiB)
     assert rc == 0, "AllGather LL128 data check failed at {} B/rank, dtype={}".format(per_rank_bytes, dtype)
+
+
+# LL128 data check over a 16 B to 8 MiB/rank sweep with LL off, so the grid shrinks
+# after the warmup at the largest size and then grows with every size: every epoch cell
+# must carry the last launch's epoch whatever the next grid.
+@_ag_skip
+@_ll128_skip
+@pytest.mark.parametrize("dtype", ["int32", "uint8"])
+def test_AllGatherGinSdmaLL128SweepDataCheck(request, dtype):
+    rc, out = _run_ag_gin_sdma(request, 8 * MiB * AG_NP, dtype, force_sdma_tier=False, ll_max_bytes=0,
+                               ll128_max_bytes=8 * MiB, min_total_bytes=16 * AG_NP)
+    assert rc == 0, "AllGather LL128 sweep data check failed, dtype={}".format(dtype)
+    _check_ll128_epochs(out, True, "after the sweep")
 
 
 # CTA budget data check: every tier the defaults pick (LL, LL128 on gfx1250, then the

@@ -193,16 +193,12 @@ static constexpr const char* kAllGatherLLMaxBytesEnv = "NCCL_GIN_ANVIL_ALLGATHER
 static constexpr int kAllGatherLLThreads = 512;
 static constexpr int kAllGatherCtasLLMax = 64;
 // Most packs per rank each LL CTA moves. A CTA's remote-store rate bounds LL, so the
-// grid grows with the chunk (measured on 4x and 8x MI455X).
+// grid grows with the chunk.
 static constexpr int kAllGatherLLPacksPerCta = 64;
 // Lines each LL CTA broadcasts (its packs times the LSA ranks) in the default grid, so
-// the packs per CTA shrink as the ranks grow. On 16x MI455X (4 hosts) 64 packs per CTA
-// ran 1.2-1.5x the host-initiated AllGather from 512 B to 16 KiB per rank and 8 packs
-// per CTA 0.86-1.15x; 16 packs per CTA beat 64 by up to a fifth from 1 to 4 KiB per
-// rank on 8x, and 32 matched or beat 64 on 4x.
+// the packs per CTA shrink as the ranks grow.
 static constexpr int kAllGatherLLLinesPerCta = 128;
-// Chunks of at most this many packs run on one CTA whatever the ranks: on 16x MI455X one
-// CTA beat 2-4 by 1-1.5 us up to 256 B per rank, and 8 CTAs beat one from 512 B.
+// Chunks of at most this many packs run on one CTA whatever the ranks.
 static constexpr int kAllGatherLLOneCtaPacks = 32;
 // Most packs per rank one CTA moves per epoch, sized for the default grid at the cap. A
 // pin to fewer CTAs runs more epochs per launch.
@@ -222,8 +218,7 @@ inline size_t allGatherArchLLMaxBytes(const char* gcnArchName) {
 }
 
 // With the LL128 tier on, LL keeps at most this many bytes gathered, and only up to
-// kAllGatherLLMaxRanksWithLL128 ranks: LL128 matched LL at 32 KiB per rank on 4x and
-// 16 KiB on 8x MI455X, and on 16x beat it at every size from 128 bytes per rank.
+// kAllGatherLLMaxRanksWithLL128 ranks; above those LL128 is as fast or faster.
 static constexpr size_t kAllGatherLLMaxGatherBytesWithLL128 = 128u << 10;
 static constexpr int kAllGatherLLMaxRanksWithLL128 = 8;
 
@@ -240,13 +235,13 @@ inline size_t allGatherLLRankCap(size_t archMaxBytes, int lsaRanks, bool withLL1
 // every peer's devComm buffer as 128-byte lines of 120 data bytes and an epoch flag, and
 // every rank unpacks its slots into its receive window. It uses the gfx1250 layout of
 // RCCL's fabric LL128 (8 lanes store one line in a single cooperative atomic access), so
-// it runs only on gfx1250. The flag travels with the data: no ready or done round trips.
+// it runs only on gfx1250 builds with those builtins. The flag travels with the data: no
+// ready or done round trips.
 //
 // Per-rank chunk cap: NCCL_GIN_ANVIL_ALLGATHER_LL128_MAX_BYTES (0 disables), else the
-// architecture default, clamped to kAllGatherLL128MaxBytes and rounded down to 16. On 4x,
-// 8x and 16x MI455X an 8 MiB cap ran 0.95-1.04x the host-initiated AllGather at 4 and 8
-// MiB per rank, where the LSA and GIN-put tiers ran 1.1-2.0x. The staging buffer holds
-// two banks of one slot per rank sized for the cap: 273 MiB at 16 ranks and 8 MiB.
+// architecture default, clamped to kAllGatherLL128MaxBytes and rounded down to 16. The
+// staging buffer holds two banks of one slot per rank sized for the cap
+// (allGatherLL128BufferBytes).
 static constexpr size_t kAllGatherLL128MaxBytes = 16u << 20;
 static constexpr const char* kAllGatherLL128MaxBytesEnv = "NCCL_GIN_ANVIL_ALLGATHER_LL128_MAX_BYTES";
 static constexpr size_t kAllGatherLL128AlignBytes = 16;
@@ -265,7 +260,7 @@ static constexpr ArchSdmaThreshold kAllGatherLL128MaxBytesByArch[] = {
 };
 
 inline bool allGatherLL128ArchSupported(const char* gcnArchName) {
-  return gcnArchName != nullptr && strncmp(gcnArchName, "gfx1250", 7) == 0;
+  return gcnArchMatches(gcnArchName, "gfx1250");
 }
 
 inline size_t allGatherArchLL128MaxBytes(const char* gcnArchName) {
@@ -316,18 +311,20 @@ struct AllGatherLL128Config {
 };
 
 // One warp per slice of the chunk on peerCtas columns of blocksPerPeer CTAs, at most
-// envCtas (default and ceiling kAllGatherLL128CtasMax) CTAs in all: one column per peer
-// when the CTAs allow, else every column serves several peers. envThreads pins the
-// block size, a multiple of the warp in [32, 1024].
+// envCtas (default and ceiling kAllGatherLL128CtasMax) and the CTA budget maxCtas in all:
+// one column per peer when the CTAs allow, else every column serves several peers.
+// envThreads pins the block size, a multiple of the warp in [32, 1024].
 GIN_SDMA_AG_HD inline AllGatherLL128Config allGatherLL128Config(int nRanks, size_t chunkBytes_,
                                                                 size_t envCtas = kAllGatherCtasUnset,
-                                                                size_t envThreads = kAllGatherCtasUnset) {
+                                                                size_t envThreads = kAllGatherCtasUnset,
+                                                                size_t maxCtas = kAllGatherCtasUnset) {
   int threads = kAllGatherLL128Threads;
   if (envThreads != kAllGatherCtasUnset && envThreads > 0)
     threads = envThreads > 1024 ? 1024 : (int)envThreads;
   threads = threads < kAllGatherLL128Warp ? kAllGatherLL128Warp : threads / kAllGatherLL128Warp * kAllGatherLL128Warp;
+  const size_t limit = allGatherMinCtas(envCtas, maxCtas);
   size_t ctas = kAllGatherLL128CtasMax;
-  if (envCtas != kAllGatherCtasUnset && envCtas > 0 && envCtas < ctas) ctas = envCtas;
+  if (limit != kAllGatherCtasUnset && limit < ctas) ctas = limit;
   const int peers = nRanks > 1 ? nRanks - 1 : 1;
   const int peerCtas = ctas < (size_t)peers ? (int)ctas : peers;
   const size_t share = ctas / (size_t)peerCtas;
@@ -375,6 +372,14 @@ GIN_SDMA_AG_HD inline int allGatherLLCtas(size_t chunkBytes_, size_t envCtas, in
   size_t ctas = (packs + perCta - 1) / perCta;
   if (ctas < 1) ctas = 1;
   return (ctas > (size_t)kAllGatherCtasLLMax) ? kAllGatherCtasLLMax : (int)ctas;
+}
+
+// Grid of an LL, LSA or GIN-put launch: allGatherLLCtas for the LL tier, else otherCtas
+// (the LSA or GIN-put grid), lowered to the CTA budget maxCtas.
+GIN_SDMA_AG_HD inline int allGatherLaunchCtas(AllGatherTier tier, size_t chunkBytes_, size_t envCtas,
+                                              int lsaRanks, int otherCtas, size_t maxCtas) {
+  const int ctas = tier == AllGatherTier::LL ? allGatherLLCtas(chunkBytes_, envCtas, lsaRanks) : otherCtas;
+  return (int)allGatherMinCtas((size_t)ctas, maxCtas);
 }
 
 // LL slots per CTA: kAllGatherLLPacksPerEpoch 8-byte packs from each of nRanks ranks.
@@ -548,10 +553,11 @@ inline size_t resolveLLMaxBytesFromEnv(size_t archDefault) {
 }
 
 // LL128 per-rank chunk cap from NCCL_GIN_ANVIL_ALLGATHER_LL128_MAX_BYTES ("1M", "65536";
-// 0 disables), else archDefault; 0 where the architecture lacks the LL128 line store.
-// Clamped to kAllGatherLL128MaxBytes, rounded down to 16.
-inline size_t resolveLL128MaxBytesFromEnv(const char* gcnArchName) {
-  if (!allGatherLL128ArchSupported(gcnArchName)) return 0;
+// 0 disables), else the architecture default; 0 where the architecture lacks the LL128
+// line store or the device code was built without it (deviceHasLineStore, probed on the
+// device). Clamped to kAllGatherLL128MaxBytes, rounded down to 16.
+inline size_t resolveLL128MaxBytesFromEnv(const char* gcnArchName, bool deviceHasLineStore) {
+  if (!deviceHasLineStore || !allGatherLL128ArchSupported(gcnArchName)) return 0;
   const size_t cap = gin_sdma::resolveLLCap(gin_sdma::parseSize(getenv(kAllGatherLL128MaxBytesEnv)),
                                             allGatherArchLL128MaxBytes(gcnArchName), kAllGatherLL128MaxBytes);
   return cap / kAllGatherLL128AlignBytes * kAllGatherLL128AlignBytes;

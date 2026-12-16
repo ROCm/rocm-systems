@@ -9,7 +9,8 @@
 // (algorithms/dda/device/CollCommon_ll128.h): a 32-lane warp moves a 2 KiB slice of
 // sixteen 128-byte lines, each 15 data words and a flag word, and 8 lanes store or load
 // a line in one cooperative atomic access, so a line whose flag matches holds its data.
-// gfx1250 only: elsewhere the body traps, and the host never selects the tier.
+// gfx1250 only: without the builtins the body traps, and the host, which probes the
+// device code for them, never selects the tier.
 // Include after nccl_device.h and nccl_device/rccl_ptr.h.
 
 #ifndef RCCL_TESTS_ALLGATHER_LL128_H_
@@ -112,10 +113,11 @@ __device__ __forceinline__ void storeRegs(char* dst, uint64_t (&r)[kWords], int 
 // nRanks for p = c, c + peerCtas, ... < nRanks - 1: it pushes this rank's chunk into this
 // rank's slot in each of those peers' staging buffers, then unpacks each peer's slot in
 // the local buffer into the receive window, a warp a slice. Every push precedes every
-// poll, so a column serving several peers never waits on a peer that waits on it. One epoch, kept per CTA in the buffer's cells, flags every line of a launch and
-// picks its bank. Every rank runs the same LL128 launches, so the epochs agree, and the
-// two banks are reuse-safe: a rank reaches launch N + 2 only after receiving launch N + 1
-// from every peer, which each peer sends only after finishing launch N.
+// poll, so a column serving several peers never waits on a peer that waits on it. One
+// epoch, kept per CTA in the buffer's cells, flags every line of a launch and picks its
+// bank. Every rank runs the same LL128 launches, so the epochs agree, and the two banks
+// are reuse-safe: a rank reaches launch N + 2 only after receiving launch N + 1 from
+// every peer, which each peer sends only after finishing launch N.
 __device__ __forceinline__ void allGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin,
                                               size_t recvoffset, size_t chunkBytes, size_t slotBytes,
                                               const ncclDevComm& devComm, ncclDevResourceHandle buf) {
