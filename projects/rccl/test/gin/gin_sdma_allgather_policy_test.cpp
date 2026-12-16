@@ -811,6 +811,27 @@ TEST(AllGatherPolicyLL128, LLKeeps128KiBGatheredUpTo8RanksWithLL128On) {
     EXPECT_EQ(allGatherLLRankCap(arch, ranks, false), arch) << ranks;      // LL128 off: unchanged
 }
 
+TEST(AllGatherPolicyLL128, LLShrinksOnlyWhereLL128TakesOver) {
+  const size_t arch = allGatherArchLLMaxBytes("gfx1250");
+  for (int ranks : {4, 8, 16}) {
+    const size_t with = allGatherLLRankCap(arch, ranks, true);
+    EXPECT_EQ(allGatherLLCapWithLL128(arch, with, 8u << 20), with) << ranks;  // default LL128 cap
+    EXPECT_EQ(allGatherLLCapWithLL128(arch, with, arch), with) << ranks;
+    EXPECT_EQ(allGatherLLCapWithLL128(arch, with, 16u << 10), arch) << ranks;  // a 16K LL128 cap
+    EXPECT_EQ(allGatherLLCapWithLL128(arch, with, arch - 16), arch) << ranks;
+    EXPECT_EQ(allGatherLLCapWithLL128(arch, with, 0), arch) << ranks;          // LL128 off
+    // No size from the LL cap up to the cap without LL128 falls through to LSA or GIN put.
+    for (size_t ll128 : {(size_t)0, (size_t)16 << 10, arch, (size_t)8 << 20})
+      for (size_t bytes = 16; bytes <= arch; bytes += 16) {
+        const AllGatherTier t = allGatherTier(bytes, kAllGatherSdmaThresholdDefault,
+                                              allGatherLLCapWithLL128(arch, with, ll128), 0, 0, ll128);
+        EXPECT_TRUE(t == AllGatherTier::LL || t == AllGatherTier::LL128) << ranks << " " << ll128 << " " << bytes;
+      }
+  }
+  EXPECT_EQ(allGatherLLCapWithLL128(16u << 10, 16u << 10, 8u << 20), 16u << 10);  // an LL env cap holds
+  EXPECT_EQ(allGatherLLCapWithLL128(0, 0, 0), 0u);                                  // LL off stays off
+}
+
 TEST(AllGatherPolicyLL128, EnvCapOverridesTheDefaultOnlyWithTheLineStore) {
   EXPECT_STREQ(kAllGatherLL128MaxBytesEnv, "NCCL_GIN_ANVIL_ALLGATHER_LL128_MAX_BYTES");
   unsetenv(kAllGatherLL128MaxBytesEnv);

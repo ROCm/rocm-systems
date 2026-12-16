@@ -231,6 +231,14 @@ inline size_t allGatherLLRankCap(size_t archMaxBytes, int lsaRanks, bool withLL1
   return byRanks < archMaxBytes ? byRanks : archMaxBytes;
 }
 
+// LL cap given the agreed LL128 cap: the cap with LL128 on (withLL128MaxBytes) only when
+// LL128 takes every size LL gives up, up to the cap without it (withoutMaxBytes); else
+// the cap without it, so no size LL gives up falls through to the LSA or GIN-put tier.
+GIN_SDMA_AG_HD inline size_t allGatherLLCapWithLL128(size_t withoutMaxBytes, size_t withLL128MaxBytes,
+                                                     size_t ll128MaxBytes) {
+  return ll128MaxBytes >= withoutMaxBytes ? withLL128MaxBytes : withoutMaxBytes;
+}
+
 // LL128 tier, above the LL cap: every rank pushes its chunk into a staging slot in
 // every peer's devComm buffer as 128-byte lines of 120 data bytes and an epoch flag, and
 // every rank unpacks its slots into its receive window. It uses the gfx1250 layout of

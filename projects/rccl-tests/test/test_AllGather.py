@@ -155,7 +155,9 @@ _ag_skip = pytest.mark.skipif(
            "a GIN-SDMA-capable (e.g. 8x MI355X) node to enable.")
 
 
-_AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LL|LSA|SDMA)", re.I)
+_AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LL128|LL|LSA|SDMA)\b", re.I)
+# The tier and launched grid of each --device_timing=1 line (LL128 lines are host-timed).
+_AG_DEVTIME_CTAS_RE = re.compile(r"#\[ag-devtime\].*tier\s+(\S+)\s+ctas\s+(\d+)")
 
 
 def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, device_timing=False,
@@ -347,6 +349,33 @@ def test_AllGatherGinSdmaLL128Tier(request, nthreads):
         _check_ll128_epochs(out, expect == "LL128", "at total={} bytes".format(total))
 
 
+# An LL128 cap below the LL cap without LL128 (64 KiB per rank on gfx1250) leaves the LL
+# cap whole, so no size LL would give up falls through to the GIN-put tier; with -t 2 the
+# other host threads must take thread 0's two LL caps.
+@_ag_skip
+@_ll128_skip
+@pytest.mark.parametrize("nthreads", [1, 2])
+def test_AllGatherGinSdmaLL128LowCapKeepsLL(request, nthreads):
+    cases = [
+        (AG_NP * 48 * 1024, "LL"),
+        (AG_NP * 64 * 1024, "LL"),
+        (AG_NP * 128 * 1024, "GIN"),
+    ]
+    if nthreads > 1:
+        if AG_NP % nthreads:
+            pytest.skip("-t {} needs a rank count divisible by {}".format(nthreads, nthreads))
+        cases = cases[:-1]
+    for total, expect in cases:
+        rc, out = _run_ag_gin_sdma(request, total, "int8", force_sdma_tier=False, ll128_max_bytes=16 * 1024,
+                                   nthreads=nthreads)
+        assert rc == 0, "AllGather low LL128 cap probe failed at total={} bytes".format(total)
+        protos = {int(s): p for s, p in _AG_PROTO_ROW_RE.findall(out or "")}
+        assert protos.get(total) == expect, (
+            "expected proto {} at total={} bytes, got {} in:\n{}".format(
+                expect, total, protos.get(total), (out or "")[-1500:]))
+        _check_ll128_epochs(out, False, "at total={} bytes".format(total))
+
+
 # LL128 data check with LL off: a chunk below one 1920-byte slice, a partial last
 # slice, and the 8 MiB default cap, exact-integer types.
 @_ag_skip
@@ -373,13 +402,19 @@ def test_AllGatherGinSdmaLL128SweepDataCheck(request, dtype):
 
 
 # CTA budget data check: every tier the defaults pick (LL, LL128 on gfx1250, then the
-# LSA or GIN-put tier) on 1 CTA and on fewer CTAs than ranks.
+# LSA or GIN-put tier) on 1 CTA and on fewer CTAs than ranks. The --device_timing=1 line
+# reports the grid each tier launched.
 @_ag_skip
 @pytest.mark.parametrize("per_rank_bytes", [4096, MiB + 16, 32 * MiB])
 @pytest.mark.parametrize("max_ctas", [1, 3])
 def test_AllGatherGinSdmaMaxCtasDataCheck(request, per_rank_bytes, max_ctas):
-    rc, _ = _run_ag_gin_sdma(request, per_rank_bytes * AG_NP, "int32", force_sdma_tier=False, max_ctas=max_ctas)
+    rc, out = _run_ag_gin_sdma(request, per_rank_bytes * AG_NP, "int32", force_sdma_tier=False,
+                               device_timing=True, max_ctas=max_ctas)
     assert rc == 0, "AllGather data check failed at {} B/rank with at most {} CTAs".format(per_rank_bytes, max_ctas)
+    m = _AG_DEVTIME_CTAS_RE.search(out or "")
+    assert m, "missing #[ag-devtime] line at {} B/rank".format(per_rank_bytes)
+    assert int(m.group(2)) <= max_ctas, "tier {} launched {} CTAs at {} B/rank with at most {}".format(
+        m.group(1), m.group(2), per_rank_bytes, max_ctas)
 
 
 @pytest.mark.parametrize("nthreads, nprocs, ngpus_mpi, byte_range, op, step_factor, datatype",

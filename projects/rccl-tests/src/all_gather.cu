@@ -105,6 +105,10 @@ thread_local size_t g_agLL128MaxBytes = 0;
 thread_local bool g_agLL128Ready = false;
 thread_local ncclDevResourceHandle_t g_agLL128Buf = 0;
 thread_local ncclDevResourceRequirements g_agLL128Req = {};
+// The LL cap without and with the LL128 tier; AllGatherRunTest picks one from the agreed
+// LL128 cap (allGatherLLCapWithLL128).
+thread_local size_t g_agLLMaxBytesWithout = 0;
+thread_local size_t g_agLLMaxBytesWith = 0;
 
 static inline size_t AllGatherLL128MaxBytes() {
   return g_agLL128Ready ? g_agLL128MaxBytes : 0;
@@ -154,7 +158,6 @@ testResult_t AllGatherGetDevCommRequirements(int deviceImpl, ncclDevCommRequirem
 #if defined(AG_HAVE_LL) && !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
   g_agLLHandle = {};
   const int lsaRanks = ncclTeamLsa(comm).nRanks;
-  bool withLL128 = false;
 #ifdef AG_HAVE_LL128
   // LL128 overtakes LL at small sizes, so its cap comes first. Two banks of nRanks
   // staging slots, (cap / 1920) * 2 KiB each, plus the epoch cells.
@@ -175,11 +178,20 @@ testResult_t AllGatherGetDevCommRequirements(int deviceImpl, ncclDevCommRequirem
     reqs->resourceRequirementsList = &g_agLL128Req;
     g_agLL128Ready = true;
   }
-  withLL128 = g_agLL128Ready;
 #endif
-  g_agLLMaxBytes = gin_sdma_allgather::resolveLLMaxBytesFromEnv(gin_sdma_allgather::allGatherLLRankCap(
-      gin_sdma_allgather::allGatherArchLLMaxBytes(ginSdmaGcnArchName()), lsaRanks, withLL128));
-  if (g_agLLMaxBytes > 0) {
+  // The LL buffer follows the cap without LL128, which AllGatherRunTest falls back to when
+  // the agreed LL128 cap does not take every size the cap with LL128 gives up.
+  const size_t archLLMaxBytes = gin_sdma_allgather::allGatherArchLLMaxBytes(ginSdmaGcnArchName());
+  const size_t llWithout = gin_sdma_allgather::resolveLLMaxBytesFromEnv(archLLMaxBytes);
+#ifdef AG_HAVE_LL128
+  g_agLLMaxBytesWithout = llWithout;
+  g_agLLMaxBytesWith = gin_sdma_allgather::resolveLLMaxBytesFromEnv(
+      gin_sdma_allgather::allGatherLLRankCap(archLLMaxBytes, lsaRanks, /*withLL128=*/true));
+  g_agLLMaxBytes = gin_sdma_allgather::allGatherLLCapWithLL128(llWithout, g_agLLMaxBytesWith, AllGatherLL128MaxBytes());
+#else
+  g_agLLMaxBytes = llWithout;
+#endif
+  if (llWithout > 0) {
     const int nSlots = ncclLLA2ACalcSlots(gin_sdma_allgather::allGatherLLSlots(lsaRanks),
                                           /*maxEltSize=*/8);
     NCCLCHECK(ncclLLA2ACreateRequirement(gin_sdma_allgather::kAllGatherCtasLLMax, nSlots, &g_agLLHandle, &g_agLLReq));
@@ -494,6 +506,19 @@ static testResult_t AllGatherHostTime(struct threadArgs* args, ncclDataType_t ty
 }
 #endif
 
+// The --device_timing=1 line, from proc 0 thread 0. `clock` names how `us` was timed.
+static void AllGatherAugmentLine(struct threadArgs* args, size_t count, ncclDataType_t type, const char* tierName,
+                                 int ctas, int loop, int skip, const char* clock, double us) {
+  if (args->proc != 0 || args->thread != 0 || us <= 0.0) return;
+  const int nRanksGlobal = args->nProcs * args->nThreads * args->nGpus;
+  const size_t totalBytes = count * (size_t)wordSize(type) * (size_t)nRanksGlobal;
+  double algBw = 0.0, busBw = 0.0;
+  gin_sdma_allgather::bandwidthGBps(count, (size_t)wordSize(type), us * 1.0e-6, nRanksGlobal, &algBw, &busBw);
+  snprintf(args->devtimeAugmentLine, sizeof(args->devtimeAugmentLine),
+           "#[ag-devtime] size %12zu B  tier %-4s  ctas %2d  loop %2d skip %2d  %s %10.2f us  algbw %8.2f GB/s  busbw %8.2f GB/s\n",
+           totalBytes, tierName, ctas, loop, skip, clock, us, algBw, busBw);
+}
+
 testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t op, int root, int in_place, double* outDeltaSec) {
   if (!deviceTimingMode) return testSuccess;
 
@@ -518,12 +543,21 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
   // both placements resolve the same tier and grid as out-of-place (offsets 0).
   const gin_sdma_allgather::AllGatherTier tier =
       gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0, AllGatherLL128MaxBytes());
-  // The timed kernel has no LL128 tier, so such sizes keep the host timing: the row's own
-  // under --device_timing=1, and under =2, which skips the host loop, a host-timed run here.
+  // The timed kernel has no LL128 tier, so LL128 sizes time the production launches on the
+  // host clock: the metric under --device_timing=2, which skips the host loop, and a
+  // "hosttime" line under =1.
 #ifdef AG_HAVE_LL128
   if (tier == gin_sdma_allgather::AllGatherTier::LL128) {
-    if (outDeltaSec != nullptr)
-      TESTCHECK(AllGatherHostTime(args, type, op, root, in_place, count, skip, loop, outDeltaSec));
+    double sec = -1.0;
+    TESTCHECK(AllGatherHostTime(args, type, op, root, in_place, count, skip, loop, &sec));
+    if (outDeltaSec != nullptr) {
+      *outDeltaSec = sec;
+      return testSuccess;
+    }
+    const gin_sdma_allgather::AllGatherLL128Config ll128 =
+        AllGatherResolveLL128Config(testDevComms(args, 0)->nRanks, chunkBytes);
+    AllGatherAugmentLine(args, count, type, "LL128", ll128.peerCtas * ll128.blocksPerPeer, loop, skip, "hosttime",
+                         sec * 1.0e6);
     return testSuccess;
   }
 #endif
@@ -546,19 +580,10 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
     return testSuccess;
   }
 
-  if (args->proc == 0 && args->thread == 0 && devUs > 0.0) {
-    int nRanksGlobal = args->nProcs * args->nThreads * args->nGpus;
-    const size_t totalBytes = chunkBytes * (size_t)nRanksGlobal;
-    double sec = devUs * 1.0e-6;
-    double algBw = 0.0, busBw = 0.0;
-    gin_sdma_allgather::bandwidthGBps(count, (size_t)wordSize(type), sec, nRanksGlobal, &algBw, &busBw);
-    const char* tierName = tier == gin_sdma_allgather::AllGatherTier::LL    ? "LL"
-                           : tier == gin_sdma_allgather::AllGatherTier::Lsa ? "LSA"
-                                                                            : "SDMA";
-    snprintf(args->devtimeAugmentLine, sizeof(args->devtimeAugmentLine),
-             "#[ag-devtime] size %12zu B  tier %-4s  ctas %2d  loop %2d skip %2d  devtime %10.2f us  algbw %8.2f GB/s  busbw %8.2f GB/s\n",
-             totalBytes, tierName, gridCtas, loop, skip, devUs, algBw, busBw);
-  }
+  const char* tierName = tier == gin_sdma_allgather::AllGatherTier::LL    ? "LL"
+                         : tier == gin_sdma_allgather::AllGatherTier::Lsa ? "LSA"
+                                                                          : "SDMA";
+  AllGatherAugmentLine(args, count, type, tierName, gridCtas, loop, skip, "devtime", devUs);
   return testSuccess;
 }
 #else
@@ -666,6 +691,8 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
       ncclLLA2AHandle llHandle;
       size_t llMaxBytes;
 #ifdef AG_HAVE_LL128
+      size_t llMaxBytesWithout;
+      size_t llMaxBytesWith;
       bool ll128Ready;
       ncclDevResourceHandle_t ll128Buf;
       size_t ll128MaxBytes;
@@ -678,6 +705,8 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
       shared.llHandle = g_agLLHandle;
       shared.llMaxBytes = g_agLLMaxBytes;
 #ifdef AG_HAVE_LL128
+      shared.llMaxBytesWithout = g_agLLMaxBytesWithout;
+      shared.llMaxBytesWith = g_agLLMaxBytesWith;
       shared.ll128Ready = g_agLL128Ready;
       shared.ll128Buf = g_agLL128Buf;
       shared.ll128MaxBytes = g_agLL128MaxBytes;
@@ -689,6 +718,10 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
       if (g_agLLHandle.nSlots == 0) {
         g_agLLHandle = shared.llHandle;
         g_agLLMaxBytes = shared.llMaxBytes;
+#ifdef AG_HAVE_LL128
+        g_agLLMaxBytesWithout = shared.llMaxBytesWithout;
+        g_agLLMaxBytesWith = shared.llMaxBytesWith;
+#endif
       }
 #ifdef AG_HAVE_LL128
       if (!g_agLL128Ready) {
@@ -698,9 +731,6 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
       }
 #endif
     }
-    long long llMax = (long long)AllGatherLLMaxBytes();
-    Allreduce(args, &llMax, /*min*/2);
-    g_agLLMaxBytes = (size_t)llMax;
 #ifdef AG_HAVE_LL128
     // Peers address this rank's staging buffer with the slot size of the agreed cap, so
     // every rank provisioned at least that much.
@@ -711,7 +741,13 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
     }
     Allreduce(args, &ll128Max, /*min*/2);
     g_agLL128MaxBytes = (size_t)ll128Max;
+    // The LL cap shrinks only where the agreed LL128 cap takes over.
+    g_agLLMaxBytes = gin_sdma_allgather::allGatherLLCapWithLL128(g_agLLMaxBytesWithout, g_agLLMaxBytesWith,
+                                                                 AllGatherLL128MaxBytes());
 #endif
+    long long llMax = (long long)AllGatherLLMaxBytes();
+    Allreduce(args, &llMax, /*min*/2);
+    g_agLLMaxBytes = (size_t)llMax;
   }
 #endif
   ncclDataType_t *run_types;
