@@ -130,6 +130,8 @@ option(ENABLE_TDM_PRIM_LL128                   "Build the experimental gfx1250 T
 option(ENABLE_STORE_FREE_STEP_BARRIER          "gfx1250 LL and LL128 step barriers skip waiting for remote stores" ON)
 option(ENABLE_SIMPLE_STORE_FREE_STEP_START     "gfx1250 Simple's start-of-step barrier orders LDS only" ON)
 option(ENABLE_SIMPLE_BUFFER_STORE              "gfx1250 reduceCopy issues 16-byte stores as buffer stores" ON)
+# gfx1250 does not support gfx1251's packed 64-bit VALU ops, so OFF lets gfx1251 builds run on gfx1250 for testing.
+option(ENABLE_GFX1251_PACKED_64BIT_OPS         "Let the compiler emit gfx1251 packed 64-bit VALU ops (v_pk_*_f64, v_pk_*_u64)" OFF)
 option(INSTALL_DEPENDENCIES                    "Force install dependencies"                    OFF)
 option(REPORT_KERNEL_RESOURCE_USE              "Append -Rpass-analysis=kernel to CXX flags"    OFF)
 option(ROCTX                                   "Enable ROCTX"                                  ${RCCL_DEFAULT_ROCTX})
