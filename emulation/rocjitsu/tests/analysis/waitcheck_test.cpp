@@ -8754,6 +8754,46 @@ TEST(WaitcheckTest, Gfx942RepeatedTestsPreserveProofWhenSearchRunsOutOfStates) {
   EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
 }
 
+TEST(WaitcheckTest, Gfx942RepeatedTestsKeepHazardWhenSearchRunsOutOfStates) {
+  // The producer always issues. With s4 == 1 the younger load is skipped,
+  // and with s18 != 1 the use follows a partial wait that is too weak.
+  std::vector<uint32_t> program{
+      0xe05c1000u,
+      0x80000402u, // buffer_load_dwordx4 v[4:7], v2, s[0:3], 0 offen
+      0xbf068104u, // s_cmp_eq_u32 s4, 1
+      0xbf850002u, // s_cbranch_scc1 +2
+      0xe05c1000u,
+      0x80000802u, // buffer_load_dwordx4 v[8:11], v2, s[0:3], 0 offen
+  };
+  // Repeating these independent tests exhausts the search with the added
+  // predicates.
+  constexpr unsigned flag_count = 13;
+  for (unsigned test_index = 0; test_index < 2 * flag_count; ++test_index) {
+    const unsigned sgpr = 5 + test_index % flag_count;
+    program.insert(program.end(), {0xbf068100u | sgpr, // s_cmp_eq_u32 s[sgpr], 1
+                                   0xbf850001u,        // s_cbranch_scc1 +1
+                                   0x7e3c031fu});      // v_mov_b32 v30, v31
+  }
+  program.insert(program.end(), {0xbf068112u,   // s_cmp_eq_u32 s18, 1
+                                 0xbf850002u}); // s_cbranch_scc1 +2
+  const uint64_t use_offset = 4 * (program.size() + 1);
+  program.insert(program.end(), {0xbf8c0f71u,   // s_waitcnt vmcnt(1)
+                                 0x02280904u,   // v_add_f32 v20, v4, v4
+                                 0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                 0xbf810000u}); // s_endpgm
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  const auto &diagnostic = report.diagnostics.front();
+  EXPECT_EQ(diagnostic.access, WaitcheckAccessKind::Use);
+  EXPECT_EQ(diagnostic.reg.cls, RegClass::VGPR);
+  EXPECT_EQ(diagnostic.reg.index, 4u);
+  EXPECT_EQ(diagnostic.producer_section_offset, 0u);
+  EXPECT_EQ(diagnostic.section_offset, use_offset);
+}
+
 TEST(WaitcheckTest, Gfx942FullDrainRetryDoesNotCorrelatePendingScalarLoad) {
   // If the first test sees the old s4 and the scalar load returns 1, the
   // wave issues the global load and branches past vmcnt(0) to the use.
