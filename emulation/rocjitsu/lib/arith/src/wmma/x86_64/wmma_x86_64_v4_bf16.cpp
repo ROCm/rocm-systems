@@ -20,11 +20,11 @@ template <int Lanes, bool Rdna3, bool Packed>
 void wmma_x86_64_v4_bf16(uint32_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
                          const uint32_t *const *b, const uint32_t *const *c) {
   const __m512i a_sign =
-      _mm512_set1_epi32((instruction_flags & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
-                        (instruction_flags & RJ_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
+      _mm512_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
+                        (instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
   const __m512i b_sign =
-      _mm512_set1_epi32((instruction_flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0) |
-                        (instruction_flags & RJ_ARITH_WMMA_NEG_HI_B ? INT32_MIN : 0));
+      _mm512_set1_epi32((instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0) |
+                        (instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? INT32_MIN : 0));
 
   constexpr int Groups = wmma_groups<Lanes, Rdna3>();
   constexpr int GroupRows = 16 / Groups;

@@ -124,6 +124,15 @@ ParserResult RocVideoParser::OutputDecodedPictures(bool no_delay) {
     return PARSER_OK;
 }
 
+void RocVideoParser::NotifyEndOfStream() {
+    FunctionEntryLogWithArgs(g_rocdec_logger, "");
+    // The return value is not checked, the same as for the picture display calls in OutputDecodedPictures().
+    if (pfn_display_picture_cb_) {
+        pfn_display_picture_cb_(parser_params_.user_data, nullptr);
+    }
+    FunctionExitLog(g_rocdec_logger);
+}
+
 ParserResult RocVideoParser::GetNalUnit() {
     bool start_code_found = false;
 

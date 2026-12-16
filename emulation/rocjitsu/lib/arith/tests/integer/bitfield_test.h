@@ -31,9 +31,10 @@ void check_bitfield(Call call, Bitfield operation) {
       call,
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, uint32_t mode, [[maybe_unused]] int lane) {
-        return bitfield_reference(operation, a, b, (mode & RJ_ARITH_ALU_HIGH_C) ? c >> 16 : c);
+        return bitfield_reference(operation, a, b,
+                                  (mode & RJ_INTERNAL_ARITH_ALU_HIGH_C) ? c >> 16 : c);
       },
-      RJ_ARITH_ALU_CLAMP | (is_align ? RJ_ARITH_ALU_HIGH_C : 0u), false, input);
+      RJ_INTERNAL_ARITH_ALU_CLAMP | (is_align ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0u), false, input);
 }
 
 } // namespace rocjitsu::arith::test

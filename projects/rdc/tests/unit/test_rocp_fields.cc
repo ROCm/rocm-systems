@@ -53,7 +53,7 @@ THE SOFTWARE.
 #include "rdc_modules/rdc_rocp/RdcRocpCounterSampler.h"
 
 // The telemetry library's profiler, which rdc_module_init() creates.
-extern std::unique_ptr<amd::rdc::RdcRocpBase> rocp_p;
+extern std::shared_ptr<amd::rdc::RdcRocpBase> rocp_p;
 
 namespace {
 

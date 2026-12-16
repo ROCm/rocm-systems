@@ -109,10 +109,10 @@ void permlane_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const ui
     auto high = _mm256_permutevar8x32_epi32(
         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + base + 8)), index);
     auto value = _mm256_blendv_epi8(low, high, _mm256_cmpgt_epi32(index, _mm256_set1_epi32(7)));
-    if (!(mode & RJ_ARITH_PERMLANE_FI)) {
+    if (!(mode & RJ_INTERNAL_ARITH_PERMLANE_FI)) {
       auto lane_exec_mask = _mm256_and_si256(
           _mm256_srlv_epi32(_mm256_set1_epi32(int(exec_mask >> base)), index), ones);
-      auto fallback = mode & RJ_ARITH_PERMLANE_BOUND_CTRL
+      auto fallback = mode & RJ_INTERNAL_ARITH_PERMLANE_BOUND_CTRL
                           ? _mm256_setzero_si256()
                           : _mm256_loadu_si256(reinterpret_cast<const __m256i *>(d + lane));
       value = _mm256_blendv_epi8(fallback, value,
