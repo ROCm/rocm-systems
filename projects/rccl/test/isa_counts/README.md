@@ -8,8 +8,8 @@ its compiler and ROCm to `<build>/device_build/fat_object_toolchain.txt`, and it
 flags (HIP, defines, include path, with Release optimization and no coverage
 instrumentation) to `fat_object_flags.txt`, so the script adds only `-x hip`, the
 arch, `--offload-device-only`, `-S` and the files. ROCm 7's clang writes IR
-instead of asm for those flags (`-fgpu-rdc`); the script then codegens the IR as
-`rccl-device-compile --ir-codegen` does. The asm is counted in text order.
+instead of asm for those flags (`-fgpu-rdc`); the script then codegens the IR,
+as newer clang does for `-S`. The asm is counted in text order.
 Nothing here counts executed instructions.
 
 | File | What |

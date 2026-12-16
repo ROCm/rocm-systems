@@ -368,8 +368,8 @@ endfunction()
 dl_tu_flags(DL_TU_FLAGS)
 
 # Flags of both halves of every fat object, and those only the device half adds. The device half
-# is self-contained, so it internalizes; codegen is a separate step, see ir_codegen_cmd. Without
-# -fno-offload-lto, a -fgpu-rdc device-only compile writes LLVM IR, not an object or assembly.
+# is self-contained, so it internalizes; LTO and codegen are a separate step, see ir_codegen_cmd.
+# Without -fno-offload-lto, a -fgpu-rdc device-only compile writes LLVM IR, not an object or assembly.
 set(DL_FAT_OBJECT_FLAGS ${DL_HIP_COMPILER_FLAGS} --offload-new-driver -fgpu-rdc)
 set(DL_FAT_OBJECT_DEVICE_FLAGS -fno-offload-lto -mllvm -amdgpu-internalize-symbols)
 
