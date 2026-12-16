@@ -18,12 +18,15 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
+using SingleFactorEntry = decltype(&rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx950);
 using Entry = decltype(&rj_internal_arith_v_mfma_f32_16x16x16_f16_w64);
 
 // Compare a full instruction against the established approximate reduction,
 // including batched layouts and sources that overlap the destination.
-template <int M, int K, int Batch, bool Bf16, bool FullF32 = false, int ABlockLanes = 0>
-void arithmetic(Entry entry, uint32_t factor_mask = UINT32_MAX, Entry gfx942 = nullptr) {
+template <int M, int K, int Batch, bool Bf16, bool FullF32 = false, int ABlockLanes = 0,
+          typename Function>
+void arithmetic(Function entry, uint32_t factor_mask = UINT32_MAX,
+                std::type_identity_t<Function> gfx942 = nullptr) {
   constexpr int InputRegs = M * K * Batch / (FullF32 ? 64 : 128);
   constexpr int OutputRegs = M * M * Batch / 64;
   constexpr int Count = 2 * InputRegs + 2 * OutputRegs;
@@ -98,7 +101,7 @@ void arithmetic(Entry entry, uint32_t factor_mask = UINT32_MAX, Entry gfx942 = n
         }
       }
     }
-    for (Entry target : {entry, gfx942}) {
+    for (auto target : {entry, gfx942}) {
       if (!target) {
         continue;
       }
@@ -120,7 +123,8 @@ void arithmetic(Entry entry, uint32_t factor_mask = UINT32_MAX, Entry gfx942 = n
               c[r] = storage[2 * InputRegs + r].data();
               d[r] = storage[aliasing_offset + r].data();
             }
-            int status = target(cpu | semantics, controls, d, a, b, c);
+            int status =
+                target(cpu | semantics, controls, d, RegisterOperand{a}, RegisterOperand{b}, c);
             if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -150,7 +154,7 @@ void arithmetic(Entry entry, uint32_t factor_mask = UINT32_MAX, Entry gfx942 = n
 // A single nonzero product must cancel before intermediate FP32 overflow.
 TEST(MfmaFloating, OlderFusedCancellation) {
   struct Case {
-    Entry entry;
+    SingleFactorEntry entry;
     bool bf16;
   };
   for (const Case test : {
@@ -178,7 +182,7 @@ TEST(MfmaFloating, OlderFusedCancellation) {
         for (auto &reg : result) {
           reg.fill(expected | 0x80000000U);
         }
-        ASSERT_EQ(test.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, d, a, b, c),
+        ASSERT_EQ(test.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, d, a[0], b[0], c),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (const auto &reg : result) {
           for (uint32_t value : reg) {
@@ -198,8 +202,6 @@ TEST(MfmaFloating, OlderFusedCancellation) {
 TEST(MfmaF32, F32ClampsFiniteOverflowAndPreservesInfinities) {
   std::array<uint32_t, 64> a, b;
   std::array<std::array<uint32_t, 64>, 4> result;
-  const uint32_t *sources_a[] = {a.data()};
-  const uint32_t *sources_b[] = {b.data()};
   uint32_t *dest[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
   const uint32_t *acc[] = {dest[0], dest[1], dest[2], dest[3]};
 
@@ -223,9 +225,9 @@ TEST(MfmaF32, F32ClampsFiniteOverflowAndPreservesInfinities) {
         }
         const uint64_t flags =
             cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | (clamp ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
-        ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64(flags, 0, dest, sources_a,
-                                                                 sources_b, acc),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(
+            rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64(flags, 0, dest, a.data(), b.data(), acc),
+            RJ_INTERNAL_ARITH_SUCCESS);
         for (const auto &reg : result) {
           for (uint32_t value : reg) {
             EXPECT_EQ(value, clamp ? test.clamped : test.unclamped);
@@ -496,7 +498,7 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   // Verify all 5 gfx950 F32 MFMA entry points succeed in exact and loose modes,
   // ignore MODE.FP16_OVFL, flush subnormals symmetrically when FP_DENORM_32=0,
   // and return canonical 0xffc00000 when 0 * Inf overrides qNaN(C).
-  const Entry entries[] = {
+  const SingleFactorEntry entries[] = {
       rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950,
       rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950,
       rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950,
@@ -507,8 +509,8 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   for (int idx = 0; idx < 5; ++idx) {
     std::array<uint32_t, 64> a{}, b{};
     std::array<std::array<uint32_t, 64>, 32> c{}, d{};
-    const uint32_t *ap[] = {a.data()};
-    const uint32_t *bp[] = {b.data()};
+    const uint32_t *ap = a.data();
+    const uint32_t *bp = b.data();
     const uint32_t *cp[32];
     uint32_t *dp[32];
     for (int r = 0; r < out_counts[idx]; ++r) {
@@ -581,8 +583,8 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   for (uint64_t cpu : levels) {
     std::array<uint32_t, 64> a{}, b{};
     std::array<std::array<uint32_t, 64>, 4> c{}, d{};
-    const uint32_t *ap[] = {a.data()};
-    const uint32_t *bp[] = {b.data()};
+    const uint32_t *ap = a.data();
+    const uint32_t *bp = b.data();
     const uint32_t *cp[] = {c[0].data(), c[1].data(), c[2].data(), c[3].data()};
     uint32_t *dp[] = {d[0].data(), d[1].data(), d[2].data(), d[3].data()};
     const uint32_t a_w2[4] = {0x01020304U, 0x00010001U, 0x36a00000U, 0x01020304U};
@@ -686,9 +688,10 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   c[1][0] = 0x0046078cU;
   for (uint64_t cpu : levels) {
     for (uint64_t ovfl : {uint64_t{0}, RJ_INTERNAL_ARITH_FP16_OVFL}) {
-      ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ovfl, 0, dp, ap, bp, cp),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
+              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ovfl, 0, dp, ap[0], bp[0], cp),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0][0], 0x7f800000U);
       EXPECT_EQ(d[1][0], 0x3fc087aaU);
     }
@@ -696,7 +699,7 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  0, dp, ap, bp, cp),
+                  0, dp, ap[0], bp[0], cp),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0][0], 0x7f800000U);
     EXPECT_EQ(d[1][0], 0x00000000U);
@@ -706,14 +709,14 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   c[0].fill(0x80000000U);
   for (uint64_t cpu : levels) {
     ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap, bp, cp),
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap[0], bp[0], cp),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0][0], 0x80000001U);
     ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  0, dp, ap, bp, cp),
+                  0, dp, ap[0], bp[0], cp),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0][0], 0x80000000U);
   }
@@ -722,12 +725,12 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   b.fill(0x7f800000U);
   c[0].fill(0x7fc00123U);
   ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap, bp, cp),
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap[0], bp[0], cp),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(d[0][0], 0xffc00000U);
   a.fill(0x7f800055U);
   ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap, bp, cp),
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap[0], bp[0], cp),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(d[0][0], 0x7fc00055U);
 
@@ -745,11 +748,11 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   for (uint64_t cpu : levels) {
     for (uint64_t sem : semantics_modes()) {
       ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950(
-                    cpu | sem, 1ULL | (1ULL << 3), dp, ap, bp, cp),
+                    cpu | sem, 1ULL | (1ULL << 3), dp, ap[0], bp[0], cp),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0][0], std::bit_cast<uint32_t>(17.0f)) << "cpu=" << cpu << " sem=" << sem;
       ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950(
-                    cpu | sem, 4ULL | (9ULL << 3), dp, ap, bp, cp),
+                    cpu | sem, 4ULL | (9ULL << 3), dp, ap[0], bp[0], cp),
                 RJ_INTERNAL_ARITH_SUCCESS);
       // Batch 3 (lanes 48..63, d[12..15]) clamps to block 0 (lane 0 -> 1.0f).
       EXPECT_EQ(d[12][0], std::bit_cast<uint32_t>(1.0f)) << "cpu=" << cpu << " sem=" << sem;
@@ -801,7 +804,7 @@ TEST(MfmaF32, Gfx950FlushOutputUsesTininessAfterRounding) {
       {0xa1118e4bU, 0x1ee11f8cU, {0x80800000U, 0x80800000U, 0x80800000U}, 0x80000000U, 3},
   };
   // K=1 shapes first.
-  const Entry entries[] = {
+  const SingleFactorEntry entries[] = {
       rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950,
       rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950,
       rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950,
@@ -811,8 +814,6 @@ TEST(MfmaF32, Gfx950FlushOutputUsesTininessAfterRounding) {
   const int out_counts[] = {32, 16, 4, 16, 4};
   std::array<uint32_t, 64> a{}, b{};
   std::array<std::array<uint32_t, 64>, 32> c{}, d{};
-  const uint32_t *ap[] = {a.data()};
-  const uint32_t *bp[] = {b.data()};
   const uint32_t *cp[32];
   uint32_t *dp[32];
   for (int r = 0; r < 32; ++r) {
@@ -834,7 +835,7 @@ TEST(MfmaF32, Gfx950FlushOutputUsesTininessAfterRounding) {
             const uint32_t expected = (denorm & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)
                                           ? test.flushed
                                           : test.kept[idx];
-            ASSERT_EQ(entries[idx](cpu | sem | denorm, 0, dp, ap, bp, cp),
+            ASSERT_EQ(entries[idx](cpu | sem | denorm, 0, dp, a.data(), b.data(), cp),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (int r = 0; r < out_counts[idx]; ++r) {
               for (int lane = 0; lane < 64; ++lane) {
@@ -928,8 +929,8 @@ TEST(MfmaF32, OlderDenormalPoliciesAndIgnoredOverflowMode) {
             for (auto &reg : output) {
               reg.fill(0xdeadbeefU);
             }
-            int status =
-                entry(cpu | semantics | flush | RJ_INTERNAL_ARITH_FP16_OVFL, 0, d, pa, pb, pc);
+            int status = entry(cpu | semantics | flush | RJ_INTERNAL_ARITH_FP16_OVFL, 0, d, pa[0],
+                               pb[0], pc);
             bool strict =
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
@@ -1025,10 +1026,6 @@ TEST(MfmaHalf, OlderFixedDenormalPolicies) {
   };
   for (const auto &test : cases) {
     for (bool gfx90a : {false, true}) {
-      Entry entry = test.bf16 ? (gfx90a ? rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx90a
-                                        : rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx908)
-                              : (gfx90a ? rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx90a
-                                        : rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx908);
       std::array<std::array<uint32_t, 64>, 2> a, b;
       std::array<std::array<uint32_t, 64>, 4> output;
       std::array<uint32_t, 64> initial;
@@ -1047,7 +1044,15 @@ TEST(MfmaHalf, OlderFixedDenormalPolicies) {
           for (uint64_t controls : std::array<uint64_t, 2>{
                    0, RJ_INTERNAL_ARITH_FP16_OVFL | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
-            const int status = entry(cpu | semantics | controls, 0, d, pa, pb, pc);
+            auto run = [&](auto entry) {
+              return entry(cpu | semantics | controls, 0, d, RegisterOperand{pa},
+                           RegisterOperand{pb}, pc);
+            };
+            const int status =
+                test.bf16 ? (gfx90a ? run(rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx90a)
+                                    : run(rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx908))
+                          : (gfx90a ? run(rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx90a)
+                                    : run(rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx908));
             if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);

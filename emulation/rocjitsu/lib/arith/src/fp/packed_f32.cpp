@@ -120,20 +120,20 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
       } else
 #endif
           if constexpr (Op == Operation::Fma) {
-        error = OldCdna ? rj_internal_arith_v_fma_f32_w32(flags, block_exec_mask, arithmetic, out,
-                                                          x, y, &z, nullptr)
+        error = OldCdna ? rj_internal_arith_v_fma_f32_w32(flags, block_exec_mask, arithmetic,
+                                                          out[0], x[0], y[0], z, nullptr)
                         : rj_internal_arith_v_fma_f32_w32_gfx12(flags, block_exec_mask, arithmetic,
-                                                                out, x, y, &z, nullptr);
+                                                                out[0], x[0], y[0], z, nullptr);
       } else if constexpr (Op == Operation::Add) {
-        error = OldCdna ? rj_internal_arith_v_add_f32_w32(flags, block_exec_mask, arithmetic, out,
-                                                          x, y, nullptr)
+        error = OldCdna ? rj_internal_arith_v_add_f32_w32(flags, block_exec_mask, arithmetic,
+                                                          out[0], x[0], y[0], nullptr)
                         : rj_internal_arith_v_add_f32_w32_gfx12(flags, block_exec_mask, arithmetic,
-                                                                out, x, y, nullptr);
+                                                                out[0], x[0], y[0], nullptr);
       } else {
-        error = OldCdna ? rj_internal_arith_v_mul_f32_w32(flags, block_exec_mask, arithmetic, out,
-                                                          x, y, nullptr)
+        error = OldCdna ? rj_internal_arith_v_mul_f32_w32(flags, block_exec_mask, arithmetic,
+                                                          out[0], x[0], y[0], nullptr)
                         : rj_internal_arith_v_mul_f32_w32_gfx12(flags, block_exec_mask, arithmetic,
-                                                                out, x, y, nullptr);
+                                                                out[0], x[0], y[0], nullptr);
       }
       if (error) {
         return error;

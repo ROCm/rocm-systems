@@ -18,11 +18,11 @@ namespace {
 // Select between two sources by lane condition for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <bool Half>
-int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b, uint32_t condition) {
+int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+        const uint32_t *b, uint32_t condition) {
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return run<Half>(flags, exec_mask, uint32_t(mode), d, source, b, condition);
         });
   }
@@ -40,13 +40,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::cndmask_x86_64_v4<Half>(exec_mask, mode, d[0], a[0], b[0], condition);
+    rocjitsu::arith::cndmask_x86_64_v4<Half>(exec_mask, mode, d, a, b, condition);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::cndmask_x86_64_v3<Half>(exec_mask, mode, d[0], a[0], b[0], condition);
+    rocjitsu::arith::cndmask_x86_64_v3<Half>(exec_mask, mode, d, a, b, condition);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -61,17 +61,17 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   uint32_t flip_b = mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? sign : 0;
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
-    uint32_t x = ((a[0][lane] >> sa) & clear_a) ^ flip_a;
-    uint32_t y = ((b[0][lane] >> sb) & clear_b) ^ flip_b;
+    uint32_t x = ((a[lane] >> sa) & clear_a) ^ flip_a;
+    uint32_t y = ((b[lane] >> sb) & clear_b) ^ flip_b;
     uint32_t value = ((condition >> lane) & 1) ? y : x;
     if constexpr (Half) {
-      value = (d[0][lane] & ~(65535u << sd)) | ((value & 65535) << sd);
+      value = (d[lane] & ~(65535u << sd)) | ((value & 65535) << sd);
     }
     result[lane] = value;
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -80,8 +80,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 // Select between two sources by lane condition for Wave64. Reject invalid controls before
 // changing outputs.
 template <bool Half>
-int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b, uint64_t condition) {
+int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+               const uint32_t *b, uint64_t condition) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = run<Half>(flags, 0, mode, nullptr, nullptr, nullptr, 0)) {
     return error;
@@ -94,15 +94,13 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   if (!(mode >> 32)) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-      rocjitsu::arith::cndmask_x86_64_v4<Half, 64>(exec_mask, uint32_t(mode), d[0], a[0], b[0],
-                                                   condition);
+      rocjitsu::arith::cndmask_x86_64_v4<Half, 64>(exec_mask, uint32_t(mode), d, a, b, condition);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-      rocjitsu::arith::cndmask_x86_64_v3<Half, 64>(exec_mask, uint32_t(mode), d[0], a[0], b[0],
-                                                   condition);
+      rocjitsu::arith::cndmask_x86_64_v3<Half, 64>(exec_mask, uint32_t(mode), d, a, b, condition);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
@@ -117,11 +115,11 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
       half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
                                (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source_a = a[0] + half * 32;
-    const uint32_t *source_b = b[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source_a = a + half * 32;
+    const uint32_t *source_b = b + half * 32;
     if (int error = run<Half>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                              &dest, &source_a, &source_b, uint32_t(condition >> (half * 32)))) {
+                              dest, source_a, source_b, uint32_t(condition >> (half * 32)))) {
       return error;
     }
   }
@@ -160,9 +158,8 @@ int rj_internal_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t la
 // Select between A and B using the per-lane condition for selected lanes.
 // Return errors before changing outputs.
 int rj_internal_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t condition) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b, uint32_t condition) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -172,9 +169,8 @@ int rj_internal_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Select between A and B using the per-lane condition for selected lanes.
 // Return errors before changing outputs.
 int rj_internal_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t condition) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b, uint32_t condition) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -184,9 +180,8 @@ int rj_internal_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask,
 // Select between A and B using the per-lane condition for selected lanes.
 // Return errors before changing outputs.
 int rj_internal_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint64_t condition) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b, uint64_t condition) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -196,9 +191,8 @@ int rj_internal_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask,
 // Select between A and B using the per-lane condition for selected lanes.
 // Return errors before changing outputs.
 int rj_internal_arith_v_cndmask_b16_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint64_t condition) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b, uint64_t condition) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
