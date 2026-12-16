@@ -768,16 +768,16 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
   auto *state = get_state(wf);
   assert(state && state->race_state);
   auto &pending = hazard.write ? state->register_writes : state->register_reads;
-  // An instruction can read the same pending register through two operands.
-  const auto same = [&](const amdgpu::RegisterHazardObservation &other) {
-    return other.producer_pc == hazard.producer_pc && other.reg.cls == hazard.reg.cls &&
-           other.reg.index == hazard.reg.index && other.counter == hazard.counter;
-  };
+  if (!pending.empty() && pending.front().consumer_pc != hazard.consumer_pc) {
+    flushRegisterHazards(wf, pending);
+  }
   {
     std::lock_guard lock(report_mutex_);
+    // Repeated operands can produce identical hazards. Repeated executions of
+    // the producer can have different waits and overlap masks at the same PC.
     if (dispatch_reports_[wf.dispatch_id()].register_sites.contains(
             RegisterSite{hazard.consumer_pc, hazard.write}) ||
-        std::ranges::any_of(pending, same)) {
+        std::ranges::find(pending, hazard) != pending.end()) {
       ++observations_suppressed_;
       return;
     }
@@ -1972,10 +1972,11 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   }
   auto *s = get_state(wf);
   assert(s && s->race_state);
-  // Any hazards still pending belong to the previous instruction.
-  if (!s->register_reads.empty() || !s->register_writes.empty()) [[unlikely]] {
-    flushRegisterHazards(wf, s->register_reads);
-    flushRegisterHazards(wf, s->register_writes);
+  // The scoreboard may already have checked operands of this instruction.
+  for (auto *pending : {&s->register_reads, &s->register_writes}) {
+    if (!pending->empty() && pending->front().consumer_pc != pc) [[unlikely]] {
+      flushRegisterHazards(wf, *pending);
+    }
   }
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
