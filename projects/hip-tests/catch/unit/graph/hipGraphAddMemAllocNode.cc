@@ -1431,6 +1431,9 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph) {
  *   memory after each iteration, to race the worker thread's VA remap (no direct dispatch)
  *   against command creation for the next launch. The second launch may be rejected with
  *   hipErrorInvalidValue; every other launch must succeed.
+ * - The race only exists without direct dispatch (AMD_DIRECT_DISPATCH=0), which is the
+ *   default on Windows/PAL. With direct dispatch (the Linux default) the test still runs
+ *   but does not exercise the race.
  * Test source
  * ------------------------
  * - /unit/graph/hipGraphAddMemAllocNode.cc
@@ -1463,7 +1466,12 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Positive_BackToBackLaunchAfterTrim) {
   HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
 
   for (int i = 0; i < kIterations; ++i) {
+    // A stuck alloc count from a failed launch would make this launch fail.
     HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    // The second launch can legitimately be rejected by the repeat-launch guard in
+    // GraphExec*::Run: without direct dispatch, the worker thread may have submitted the
+    // first launch's alloc node (alloc count > 0) but not yet its free node. Whether that
+    // happens depends on timing, so hipErrorInvalidValue must be accepted here.
     const hipError_t second = hipGraphLaunch(graph_exec, stream);
     INFO("iteration " << i);
     REQUIRE((second == hipSuccess || second == hipErrorInvalidValue));
