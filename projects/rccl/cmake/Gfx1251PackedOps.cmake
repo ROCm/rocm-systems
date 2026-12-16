@@ -1,7 +1,8 @@
 # cmake/Gfx1251PackedOps.cmake
 #
 # Compiler flags for ENABLE_GFX1251_PACKED_64BIT_OPS. projects/rccl and projects/rccl-tests both declare that option and
-# include this file, so both builds disable the same ops.
+# include this file, so both builds disable the same ops. rccl-tests' src/Makefile declares it too and reads the
+# RCCL_GFX1251_PACKED_64BIT_FEATURES line below, so keep that set() on one line.
 #
 # The compiler uses gfx1251's packed 64-bit ops (v_pk_add_f64, v_pk_fma_f64, v_pk_add_nc_u64, ...) throughout the
 # device code. gfx1250 does not support them: gfx1251 code run on gfx1250 under HSA_OVERRIDE_GFX_VERSION=12.5.1 takes
@@ -19,6 +20,7 @@
 #   RCCL_GFX1251_COMPILE_OPTIONS: target_compile_options() form for targets built for all of GPU_TARGETS, empty unless
 #   GPU_TARGETS includes gfx1251. SHELL: keeps CMake from de-duplicating the repeated -Xclang.
 
+set(RCCL_GFX1251_PACKED_64BIT_FEATURES packed-fp64-single-sgpr-ops packed-u64-single-sgpr-ops)
 set(RCCL_GFX1251_FLAGS "")
 set(RCCL_GFX1251_COMPILE_OPTIONS "")
 if(NOT ENABLE_GFX1251_PACKED_64BIT_OPS)
@@ -28,7 +30,7 @@ if(NOT ENABLE_GFX1251_PACKED_64BIT_OPS)
       set(_rccl_builds_gfx1251 ON)
     endif()
   endforeach()
-  foreach(_feat packed-fp64-single-sgpr-ops packed-u64-single-sgpr-ops)
+  foreach(_feat IN LISTS RCCL_GFX1251_PACKED_64BIT_FEATURES)
     list(APPEND RCCL_GFX1251_FLAGS -Xclang -target-feature -Xclang -${_feat})
     if(_rccl_builds_gfx1251)
       list(APPEND RCCL_GFX1251_COMPILE_OPTIONS "SHELL:-Xclang -target-feature -Xclang -${_feat}")

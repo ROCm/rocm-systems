@@ -26,7 +26,7 @@ option(BUILD_LOCAL_GPU_TARGET_ONLY "Build only for GPUs detected on this machine
 option(BUILD_RCCL_TESTS_HOST_UNIT_TESTS
        "Build CPU-only host unit tests under test/ (standalone builds only)"   ON)
 # gfx1250 does not support gfx1251's packed 64-bit VALU ops, so OFF lets gfx1251 builds run on gfx1250 for testing.
-# projects/rccl declares this option too; both projects get its flags from RCCL's cmake/Gfx1251PackedOps.cmake.
+# projects/rccl and src/Makefile declare this option too; all take its flags from RCCL's cmake/Gfx1251PackedOps.cmake.
 option(ENABLE_GFX1251_PACKED_64BIT_OPS
        "Let the compiler emit gfx1251 packed 64-bit VALU ops (v_pk_*_f64, v_pk_*_u64)" OFF)
 
@@ -86,8 +86,10 @@ set(GPU_TARGETS "${SUPPORTED_GPUS}")
 message(STATUS "Compiling for ${GPU_TARGETS}")
 
 # In the monorepo, projects/rccl sits beside projects/rccl-tests. Other checkouts can set RCCL_SOURCE_DIR.
-get_filename_component(_mono_root "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
-if (NOT RCCL_SOURCE_DIR AND EXISTS "${_mono_root}/projects/rccl/CMakeLists.txt")
+get_filename_component(_mono_root "${CMAKE_SOURCE_DIR}/../.." REALPATH)
+get_filename_component(_rccl_tests_dir "${CMAKE_SOURCE_DIR}" REALPATH)
+if (NOT RCCL_SOURCE_DIR AND _rccl_tests_dir STREQUAL "${_mono_root}/projects/rccl-tests"
+    AND EXISTS "${_mono_root}/projects/rccl/CMakeLists.txt")
     set(RCCL_SOURCE_DIR "${_mono_root}/projects/rccl")
 endif()
 

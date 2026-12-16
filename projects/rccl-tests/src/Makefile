@@ -30,6 +30,10 @@ DEVICE_LIB_PATH := $(if $(wildcard $(ROCM_PATH)/amdgcn/bitcode),,$(if $(wildcard
 MPI ?= 0
 # Set to 1 to enable device API builds (requires NCCL >= 2.28)
 ENABLE_DEVICE_API ?= 0
+# gfx1250 does not support gfx1251's packed 64-bit VALU ops, so 0 lets gfx1251 builds run on gfx1250 for testing.
+# The CMake builds of rccl-tests and RCCL declare this option too; all three take the ops to disable from RCCL's
+# cmake/Gfx1251PackedOps.cmake. Set RCCL_SOURCE_DIR outside the monorepo.
+ENABLE_GFX1251_PACKED_64BIT_OPS ?= 0
 # e.g. Set to _mpi when using MPI=1
 NAME_SUFFIX ?=
 # Set to 1 to create and use libverifiable.so to reduce binary size
@@ -136,6 +140,24 @@ endif
 
 HIPCUFLAGS += -I$(ROCM_PATH)/include
 HIPCUFLAGS += -x hip -D__HIP_PLATFORM_AMD__ -D__HIPCC__ $(DEVICE_LIB_PATH) $(GPU_TARGETS_FLAGS)
+
+# install.sh passes GPU_TARGETS comma-separated.
+_comma := ,
+ifeq ($(ENABLE_GFX1251_PACKED_64BIT_OPS),0)
+ifneq ($(filter gfx1251 gfx1251:%,$(subst $(_comma), ,$(GPU_TARGETS))),)
+  # In the monorepo, projects/rccl sits beside projects/rccl-tests.
+  ifeq ($(realpath $(CURDIR)/..),$(realpath $(CURDIR)/../../rccl-tests))
+    RCCL_SOURCE_DIR ?= $(realpath $(CURDIR)/../../rccl)
+  endif
+  GFX1251_PACKED_64BIT_FEATURES := $(shell sed -n 's/^set(RCCL_GFX1251_PACKED_64BIT_FEATURES \(.*\))$$/\1/p' \
+    $(RCCL_SOURCE_DIR)/cmake/Gfx1251PackedOps.cmake 2>/dev/null)
+  ifeq ($(GFX1251_PACKED_64BIT_FEATURES),)
+    $(warning ENABLE_GFX1251_PACKED_64BIT_OPS=0 takes its flags from RCCL's cmake/Gfx1251PackedOps.cmake, which was not found; set RCCL_SOURCE_DIR. Until then gfx1251 code may use packed 64-bit ops that gfx1250 cannot run.)
+  endif
+  # Clang cannot pass -Xclang to a single offload arch, so every arch gets these; other arches lack the features.
+  HIPCUFLAGS += $(foreach f,$(GFX1251_PACKED_64BIT_FEATURES),-Xclang -target-feature -Xclang -$(f))
+endif
+endif
 
 # HIP VMM features used by --buffer_layout; the same probes as the CMake build.
 hip_probe = $(shell printf '%s\n' '$(_hash)include <hip/hip_runtime_api.h>' 'int main() { $(2) return 0; }' | \
