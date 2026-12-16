@@ -11,6 +11,7 @@
 #include "configuration.h"
 #include "context.h"
 #include "../hipfile-data-ops.h"
+#include "io-data-modification-kernel.h"
 #include "hipfile-literals.h"
 #include "hipfile-warnings.h"
 #include "hipfile.h"
@@ -28,6 +29,7 @@
 #include <future>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <hsa/hsa.h>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -148,6 +150,11 @@ public:
         ASSERT_EQ(hipStreamWaitValue64(stream, gate, 1, hipStreamWaitValueGte), hipSuccess);
     }
 
+    const std::vector<hipStream_t> &owned() const
+    {
+        return streams;
+    }
+
     void release()
     {
         if (gate != nullptr) {
@@ -189,6 +196,7 @@ enum class CopyStream {
     Normal,           // Non-blocking, default priority
     GreatestPriority, // Non-blocking, at the priority hipFile's bounce streams use
     CuMask,           // Created with a full CU mask, which CLR gives a hardware queue outside its pool
+    Rocr,             // No stream: ROCr's hsa_memory_copy(), which goes around CLR and its queues
 };
 
 std::string
@@ -201,6 +209,8 @@ copyStreamName(CopyStream kind)
             return "GreatestPriority";
         case CopyStream::CuMask:
             return "CuMask";
+        case CopyStream::Rocr:
+            return "Rocr";
         default:
             return "Unknown";
     }
@@ -233,15 +243,48 @@ createCopyStream(CopyStream kind, hipStream_t *stream)
                       hipSuccess);
             break;
         }
+        case CopyStream::Rocr:
+            *stream = nullptr;
+            break;
         default:
             FAIL() << "Unsupported CopyStream";
     }
 }
 
-// A host-to-device then device-to-host copy of pageable memory on a stream, as a fallback IO does.
+// HIP has already initialized ROCr; this takes another reference for the test's own calls.
+struct RocrSession {
+    RocrSession()
+    {
+        EXPECT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    }
+    RocrSession(const RocrSession &)            = delete;
+    RocrSession &operator=(const RocrSession &) = delete;
+    RocrSession(RocrSession &&)                 = delete;
+    RocrSession &operator=(RocrSession &&)      = delete;
+    ~RocrSession()
+    {
+        EXPECT_EQ(hsa_shut_down(), HSA_STATUS_SUCCESS);
+    }
+};
+
+hsa_status_t
+rocrCopyBothWays(void *device, std::vector<uint8_t> &host)
+{
+    const hsa_status_t status = hsa_memory_copy(device, host.data(), host.size());
+    if (status != HSA_STATUS_SUCCESS) {
+        return status;
+    }
+    return hsa_memory_copy(host.data(), device, host.size());
+}
+
+// A host-to-device then device-to-host copy of pageable memory, as a fallback IO does: on the stream, or
+// with ROCr if there is none.
 hipError_t
 copyBothWays(hipStream_t stream, void *device, std::vector<uint8_t> &host)
 {
+    if (stream == nullptr) {
+        return rocrCopyBothWays(device, host) == HSA_STATUS_SUCCESS ? hipSuccess : hipErrorUnknown;
+    }
     hipError_t err = hipMemcpyWithStream(device, host.data(), host.size(), hipMemcpyHostToDevice, stream);
     if (err != hipSuccess) {
         return err;
@@ -294,6 +337,7 @@ TEST_P(HipCopyWithParkedQueues, copyFinishesWhileStreamsAreParked)
     DeviceMemory         device{size};
     std::vector<uint8_t> host(size, 0x5a);
     hipStream_t          copy_stream{};
+    RocrSession          rocr;
     ASSERT_NO_FATAL_FAILURE(createCopyStream(stream_kind, &copy_stream));
 
     ParkedStreams parked;
@@ -305,13 +349,15 @@ TEST_P(HipCopyWithParkedQueues, copyFinishesWhileStreamsAreParked)
 
     EXPECT_EQ(copy.get(), hipSuccess);
     EXPECT_TRUE(finished) << "The copy waited for the parked streams";
-    EXPECT_EQ(hipStreamDestroy(copy_stream), hipSuccess);
+    if (copy_stream != nullptr) {
+        EXPECT_EQ(hipStreamDestroy(copy_stream), hipSuccess);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(QueueSharing, HipCopyWithParkedQueues,
                          ::testing::Combine(::testing::Values(CopyStream::Normal,
                                                               CopyStream::GreatestPriority,
-                                                              CopyStream::CuMask),
+                                                              CopyStream::CuMask, CopyStream::Rocr),
                                             ::testing::Values(ParkKind::WaitValue, ParkKind::HostFunction),
                                             ::testing::Values(4_KiB, 16_MiB)),
                          [](const testing::TestParamInfo<HipCopyWithParkedQueues::ParamType> &param_info) {
@@ -345,6 +391,7 @@ TEST_P(HipCopyBehindNullStream, copyFinishesWhileNullStreamWaitsOnParkedBlocking
     std::vector<uint8_t>           host(size, 0x5a);
     std::vector<uint8_t>           null_stream_host(size, 0xa5);
     hipStream_t                    copy_stream{};
+    RocrSession                    rocr;
     ASSERT_NO_FATAL_FAILURE(createCopyStream(GetParam(), &copy_stream));
 
     ParkedStreams parked;
@@ -362,14 +409,125 @@ TEST_P(HipCopyBehindNullStream, copyFinishesWhileNullStreamWaitsOnParkedBlocking
     EXPECT_EQ(copy.get(), hipSuccess);
     EXPECT_EQ(null_stream_copy.get(), hipSuccess);
     EXPECT_TRUE(finished) << "The copy waited for the null stream";
-    EXPECT_EQ(hipStreamDestroy(copy_stream), hipSuccess);
+    if (copy_stream != nullptr) {
+        EXPECT_EQ(hipStreamDestroy(copy_stream), hipSuccess);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(QueueSharing, HipCopyBehindNullStream,
-                         ::testing::Values(CopyStream::Normal, CopyStream::CuMask),
+                         ::testing::Values(CopyStream::Normal, CopyStream::CuMask, CopyStream::Rocr),
                          [](const testing::TestParamInfo<HipCopyBehindNullStream::ParamType> &param_info) {
                              return copyStreamName(param_info.param);
                          });
+
+// CLR copies above its blit threshold with SDMA, queued behind the stream's earlier work. Does a ROCr copy
+// still finish while every parked stream has such a copy waiting?
+TEST(QueueSharingRocrCopy, copyFinishesWhileParkedStreamsHoldQueuedCopies)
+{
+    logRuntimeSettings();
+    if (!deviceHasStreamWaitValue()) {
+        GTEST_SKIP() << "Device doesn't support stream wait values";
+    }
+    constexpr size_t     size{16_MiB};
+    const size_t         stream_count = parkedStreamCount();
+    RocrSession          rocr;
+    DeviceMemory         device{size};
+    std::vector<uint8_t> host(size, 0x5a);
+    void                *pinned{nullptr};
+    ASSERT_EQ(hipHostMalloc(&pinned, size), hipSuccess);
+    std::vector<std::unique_ptr<DeviceMemory>> queued_destinations;
+    for (size_t i = 0; i < stream_count; ++i) {
+        queued_destinations.push_back(std::make_unique<DeviceMemory>(size));
+    }
+
+    ParkedStreams parked;
+    ASSERT_NO_FATAL_FAILURE(parked.park(stream_count, hipStreamNonBlocking, ParkKind::WaitValue));
+
+    auto                      queue_copies = std::async(std::launch::async, [&]() {
+        for (size_t i = 0; i < stream_count; ++i) {
+            const hipError_t err = hipMemcpyAsync(queued_destinations.at(i)->ptr, pinned, size,
+                                                                       hipMemcpyHostToDevice, parked.owned().at(i));
+            if (err != hipSuccess) {
+                return err;
+            }
+        }
+        return hipSuccess;
+    });
+    const bool                queued       = finishesBeforeDeadline(queue_copies);
+    bool                      finished{false};
+    std::future<hsa_status_t> copy;
+    if (queued) {
+        copy     = std::async(std::launch::async, [&]() { return rocrCopyBothWays(device.ptr, host); });
+        finished = finishesBeforeDeadline(copy);
+    }
+    parked.release();
+
+    EXPECT_EQ(queue_copies.get(), hipSuccess);
+    EXPECT_TRUE(queued) << "hipMemcpyAsync blocked behind the parked stream";
+    if (copy.valid()) {
+        EXPECT_EQ(copy.get(), HSA_STATUS_SUCCESS);
+        EXPECT_TRUE(finished) << "The ROCr copy waited for the parked streams";
+    }
+    for (hipStream_t stream : parked.owned()) {
+        EXPECT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    }
+    EXPECT_EQ(hipHostFree(pinned), hipSuccess);
+}
+
+// CLR tracks what its own copies and kernels wrote; a ROCr copy goes around that. Alternates kernels and
+// ROCr copies on one buffer and checks that each sees what the other last wrote.
+class RocrCopyCoherence : public ::testing::TestWithParam<size_t> {
+public:
+    static void setFlag(const DeviceMemory &flag)
+    {
+        const int32_t unset{-1};
+        ASSERT_EQ(hipMemcpy(flag.ptr, &unset, sizeof(unset), hipMemcpyHostToDevice), hipSuccess);
+    }
+
+    static void expectFlagUnset(const DeviceMemory &flag)
+    {
+        int32_t value{0};
+        ASSERT_EQ(hipMemcpy(&value, flag.ptr, sizeof(value), hipMemcpyDeviceToHost), hipSuccess);
+        EXPECT_EQ(value, -1) << "The kernel read a byte the ROCr copy didn't write";
+    }
+};
+
+TEST_P(RocrCopyCoherence, kernelsAndRocrCopiesSeeEachOthersWrites)
+{
+    constexpr unsigned   rounds{8};
+    constexpr unsigned   workgroup_size{256};
+    constexpr unsigned   workgroups{64};
+    const size_t         size = GetParam();
+    RocrSession          rocr;
+    DeviceMemory         device{size};
+    DeviceMemory         bad{sizeof(int32_t)};
+    DeviceMemory         bad_slack{sizeof(int32_t)};
+    std::vector<uint8_t> host(size);
+
+    for (unsigned round = 0; round < rounds; ++round) {
+        const auto entry    = static_cast<uint8_t>(2 * round + 1);
+        const auto modified = static_cast<uint8_t>(2 * round + 2);
+        ASSERT_NO_FATAL_FAILURE(setFlag(bad));
+        ASSERT_NO_FATAL_FAILURE(setFlag(bad_slack));
+
+        std::ranges::fill(host, entry);
+        ASSERT_EQ(hsa_memory_copy(device.ptr, host.data(), size), HSA_STATUS_SUCCESS);
+
+        ASSERT_EQ(hipFileTest::launchVerifyAndModifyBytes(static_cast<uint8_t *>(device.ptr), size, 0, size,
+                                                          entry, modified, static_cast<int32_t *>(bad.ptr), 0,
+                                                          static_cast<int32_t *>(bad_slack.ptr),
+                                                          dim3(workgroups), dim3(workgroup_size), 1),
+                  hipSuccess);
+        ASSERT_NO_FATAL_FAILURE(expectFlagUnset(bad));
+
+        std::ranges::fill(host, uint8_t{0});
+        ASSERT_EQ(hsa_memory_copy(host.data(), device.ptr, size), HSA_STATUS_SUCCESS);
+        EXPECT_TRUE(std::ranges::all_of(host, [modified](uint8_t byte) { return byte == modified; }))
+            << "The ROCr copy read a byte the kernel didn't write, in round " << round;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(QueueSharing, RocrCopyCoherence, ::testing::Values(4_KiB, 16_MiB));
 
 enum class IoDirection {
     Read,

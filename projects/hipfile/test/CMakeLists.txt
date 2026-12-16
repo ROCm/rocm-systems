@@ -93,6 +93,10 @@ hipfile_add_test_executable(
 )
 target_link_libraries(hipfile_system_tests PRIVATE GTest::gtest)
 target_link_libraries(hipfile_system_tests PRIVATE GTest::gmock)
+if(NOT HIPFILE_BUILD_NVIDIA_DETAIL)
+    # system/amd/queue-sharing.cpp calls ROCr directly.
+    target_link_libraries(hipfile_system_tests PRIVATE hsa-runtime64::hsa-runtime64)
+endif()
 # -pthread is critical for sanitizer builds via TheRock
 # NEVER REMOVE IT
 target_compile_options(hipfile_system_tests PRIVATE -pthread)
