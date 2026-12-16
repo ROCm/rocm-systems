@@ -10,7 +10,9 @@ import importlib.util
 import io
 import os
 import re
+import tempfile
 import unittest
+from unittest import mock
 
 RCCL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -55,8 +57,15 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(flagged_lines("# __gfx1250__\nx = '__gfx1250__'\n", rel="src/device/gen.py"), [2])
 
     def test_inc_and_hip_are_scanned(self):
-        for rel in ("test/host/enqueue/enqueue-test.d/x.inc", "test/device/x.hip"):
-            self.assertEqual(flagged_lines("#if defined(__gfx1251__)\n", rel=rel), [1], rel)
+        # Through main(): the extension filter is there, not in check(). The .txt case shows the filter is live.
+        for name, expected in (("x.inc", 1), ("x.hip", 1), ("x.txt", 0)):
+            with tempfile.TemporaryDirectory() as root:
+                with open(os.path.join(root, name), "w") as f:
+                    f.write("#if defined(__gfx1251__)\n")
+                out = io.StringIO()
+                with mock.patch.object(guards, "RCCL_ROOT", root), contextlib.redirect_stdout(out):
+                    self.assertEqual(guards.main(["check-gfx125x-guards.py"]), expected, name)
+                self.assertEqual(name in out.getvalue(), bool(expected), name)
 
 
 class HostDeviceListTest(unittest.TestCase):
