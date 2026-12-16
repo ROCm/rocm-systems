@@ -170,7 +170,8 @@ int vhsakmt_bo_cpu_map(vhsakmt_bo_handle bo, void** cpu, void* fixed_cpu) {
 }
 
 int vhsakmt_bo_cpu_unmap(vhsakmt_bo_handle bo) {
-  int r = 0;
+  int r = __atomic_load_n(&bo->dev->vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (r) return r;
 
   pthread_mutex_lock(&bo->map_mutex);
 
@@ -365,6 +366,8 @@ int vhsakmt_bo_free(vhsakmt_device_handle dev, vhsakmt_bo_handle bo) {
   bo_entry entry;
   int r;
 
+  r = __atomic_load_n(&dev->vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (r) return r;
   if (vhsakmt_atomic_dec_return(&bo->refcount) > 0) return 0;
 
   entry = vhsakmt_bo_handle_to_entry(bo);

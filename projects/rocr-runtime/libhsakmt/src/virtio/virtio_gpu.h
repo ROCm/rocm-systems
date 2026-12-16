@@ -24,12 +24,13 @@
 #define VIRTIO_GPU_H
 
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <xf86drm.h>
 
 #include "virtgpu_drm.h"
 
-#define VIRGL_RENDERER_CAPSET_HSAKMT 8
+#define VIRGL_RENDERER_CAPSET_HSAKMT 10
 #define VIRTGPU_DRM_CONTEXT_AMDGPU 1
 #define VHSA_MAX_DEVICES 10
 
@@ -84,6 +85,9 @@ struct virtio_gpu_shmem {
 
 struct virtio_gpu_device {
   int fd;
+  bool blob_readonly;
+  int transport_error;
+  int retained_fence;
 
   struct virtio_gpu_shmem* shmem;
   uint32_t shmem_handle;

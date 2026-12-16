@@ -24,6 +24,7 @@
 #include <libsync.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <fcntl.h>
@@ -32,6 +33,8 @@
 #include "libhsakmt.h"
 
 #define SHMEM_SZ (80 * 0x1000)
+
+static int transport_failure;
 
 static int set_context(int fd) {
   struct drm_virtgpu_context_set_param params[] = {
@@ -48,6 +51,8 @@ static int set_context(int fd) {
 
 int virtio_gpu_map_handle(struct virtio_gpu_device* vgdev, uint32_t handle, uint64_t size,
                           void** addr, void* fixed_map) {
+  int error = __atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (error) return error;
   struct drm_virtgpu_map args = {
       .handle = handle,
   };
@@ -104,6 +109,7 @@ struct virtio_gpu_device* virtio_gpu_init(int fd, uint32_t context_id) {
   struct virtio_gpu_device* vgdev;
   int r;
 
+  if (__atomic_load_n(&transport_failure, __ATOMIC_ACQUIRE)) return NULL;
   r = set_context(fd);
 
   if (r) return NULL;
@@ -112,6 +118,15 @@ struct virtio_gpu_device* virtio_gpu_init(int fd, uint32_t context_id) {
   if (!vgdev) return NULL;
 
   vgdev->fd = fd;
+  vgdev->retained_fence = -1;
+
+  int readonly = 0;
+  struct drm_virtgpu_getparam param = {
+      .param = VIRTGPU_PARAM_BLOB_READONLY,
+      .value = (uintptr_t)&readonly,
+  };
+  if (!virtio_gpu_ioctl(fd, VIRTGPU_GETPARAM, &param))
+    vgdev->blob_readonly = readonly != 0;
 
   vgdev->reqbuf = calloc(1, SHMEM_SZ);
   if (!vgdev->reqbuf) {
@@ -132,6 +147,7 @@ struct virtio_gpu_device* virtio_gpu_init(int fd, uint32_t context_id) {
 }
 
 void virtio_gpu_close(struct virtio_gpu_device* vgdev) {
+  if (__atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE)) return;
   virtio_gpu_unmap(vgdev->shmem, SHMEM_SZ);
   virtio_gpu_bo_close(vgdev, vgdev->shmem_handle);
 
@@ -147,6 +163,7 @@ void* virtio_gpu_alloc_rsp(struct virtio_gpu_device* vgdev, struct virtio_gpu_cc
                            uint32_t size) {
   uint32_t off;
 
+  if (__atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE)) return NULL;
   pthread_mutex_lock(&vgdev->rsp_lock);
 
   size = VHSA_ALIGN_UP(size, 8);
@@ -179,7 +196,7 @@ static int virtio_gpu_execbuffer_locked(struct virtio_gpu_device* vgdev, void* c
       .command = (uintptr_t)cmd,
       .bo_handles = (uintptr_t)handles,
       .num_bo_handles = num_handles,
-      .fence_fd = *fence_fd,
+      .fence_fd = fence_fd ? *fence_fd : -1,
       .ring_idx = ring_idx,
       .syncobj_stride = sizeof(struct drm_virtgpu_execbuffer_syncobj),
       .num_in_syncobjs = num_in_syncobjs,
@@ -214,7 +231,8 @@ static int virtio_gpu_add_cmd(struct virtio_gpu_device* vgdev, struct virtio_gpu
   req->seqno = ++vgdev->next_seqno;
   int r;
 
-  if (vgdev->reqbuf_len + req->len > sizeof(vgdev->reqbuf)) {
+  if (req->len < sizeof(*req) || req->len > SHMEM_SZ) return -EINVAL;
+  if (vgdev->reqbuf_len > SHMEM_SZ || req->len > SHMEM_SZ - vgdev->reqbuf_len) {
     r = virtio_gpu_flush_locked(vgdev, NULL);
     if (r) return r;
   }
@@ -228,43 +246,69 @@ static int virtio_gpu_add_cmd(struct virtio_gpu_device* vgdev, struct virtio_gpu
 
 static inline bool fence_before(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 
-static void virtio_gpu_seqno_sync(struct virtio_gpu_device* vgdev,
-                                  struct virtio_gpu_ccmd_req* req) {
-  while (fence_before(vgdev->shmem->base.seqno, req->seqno)) sched_yield();
-}
-
 int virtio_gpu_exec_cmd(struct virtio_gpu_device* vgdev, struct virtio_gpu_ccmd_req* req,
                         bool sync) {
   int r = 0;
-  int fence;
+  int fence = -1;
+
+  if (!sync) return -EOPNOTSUPP;
+  if (!req || req->len < sizeof(*req) || req->len > SHMEM_SZ) return -EINVAL;
 
   pthread_mutex_lock(&vgdev->eb_lock);
+  r = __atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (r) goto out;
 
   r = virtio_gpu_add_cmd(vgdev, req);
-
-  if (r || !sync) goto out;
+  if (r) goto failed;
 
   r = virtio_gpu_flush_locked(vgdev, &fence);
-
-out:
-  pthread_mutex_unlock(&vgdev->eb_lock);
-  if (r) return r;
-
-  if (sync) {
-    sync_wait(fence, -1);
-    close(fence);
-    virtio_gpu_seqno_sync(vgdev, req);
+  if (r) {
+    r = errno ? -errno : -EIO;
+    goto failed;
+  }
+  if (fence < 0) {
+    r = -EPROTO;
+    goto failed;
   }
 
+  do {
+    r = sync_wait(fence, -1);
+  } while (r < 0 && (errno == EINTR || errno == EAGAIN));
+  if (r < 0) {
+    r = errno ? -errno : -EIO;
+    goto failed;
+  }
+  close(fence);
+  fence = -1;
+
+  if (fence_before(__atomic_load_n(&vgdev->shmem->base.seqno, __ATOMIC_ACQUIRE), req->seqno)) {
+    r = -EPROTO;
+    goto failed;
+  }
+  goto out;
+
+failed:
+  vgdev->retained_fence = fence;
+  __atomic_store_n(&vgdev->transport_error, r, __ATOMIC_RELEASE);
+  __atomic_store_n(&transport_failure, r, __ATOMIC_RELEASE);
+  fprintf(stderr, "virtio ROCm: completion failed (%d); transport retained until process exit\n", r);
+  vgdev->reqbuf_len = 0;
+  vgdev->reqbuf_cnt = 0;
+out:
+  pthread_mutex_unlock(&vgdev->eb_lock);
   return r;
 }
 
 int virtio_gpu_create_blob(struct virtio_gpu_device* vgdev,
                            struct drm_virtgpu_resource_create_blob* args) {
+  int error = __atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (error) return error;
   return virtio_gpu_ioctl(vgdev->fd, VIRTGPU_RESOURCE_CREATE_BLOB, args);
 }
 
 int virtio_gpu_destroy_handle(struct virtio_gpu_device* vgdev, uint32_t bo_handle) {
+  int error = __atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (error) return error;
   struct drm_gem_close args = {
       .handle = bo_handle,
   };
@@ -273,6 +317,8 @@ int virtio_gpu_destroy_handle(struct virtio_gpu_device* vgdev, uint32_t bo_handl
 }
 
 int virtio_gpu_res_id(struct virtio_gpu_device* vgdev, uint32_t handle, uint32_t* res_id) {
+  int error = __atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE);
+  if (error) return error;
   struct drm_virtgpu_resource_info args = {
       .bo_handle = handle,
   };
@@ -301,6 +347,8 @@ int virtio_gpu_kfd_open(void) {
   int num_devices = 0;
   int i, fd, ret;
 
+  ret = __atomic_load_n(&transport_failure, __ATOMIC_ACQUIRE);
+  if (ret) return ret;
   num_devices = drmGetDevices2(0, devices, ARRAY_SIZE(devices));
   if (num_devices <= 0) return -1;
 
