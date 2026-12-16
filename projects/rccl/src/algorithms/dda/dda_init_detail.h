@@ -45,14 +45,22 @@ enum DdaFabricRegion { kDdaRegionSimple = 0, kDdaRegionLL, kDdaRegionLL128, kDda
 // Region granule: keeps every region base 128B-aligned for LL128 lines.
 constexpr size_t kDdaFabricRegionAlign = 4096;
 
+// Unused bytes in front of every non-empty region that does not start the allocation. Packed back to back, the default
+// sizes start LL at 512 MiB and LL128 at 768 MiB, and on gfx1250 DPX at 8 ranks that costs AllReduce LL two-shot at
+// 2 MiB 39.4 us instead of 35.7 and ReduceScatter LL128 at 2 MiB 11.8 us instead of 11.0. Moving either region 2-8 MiB
+// off its 64 MiB boundary recovers it; changing only the slot stride does not, so the cost follows where the region
+// starts in the allocation.
+constexpr size_t kDdaFabricRegionGap = size_t{4} << 20;
+
 struct DdaFabricRegionLayout {
   size_t offset[kDdaRegionCount];
   size_t bytes[kDdaRegionCount]; // rounded up to kDdaFabricRegionAlign; 0 = region (and its tiers) disabled
   size_t total;
 };
 
-// Lays the regions out in enum order. A negative request is treated as 0. Sizes whose rounding or sum would overflow
-// size_t give an empty layout, so the fabric path is skipped instead of allocating less than the regions advertise.
+// Lays the regions out in enum order, kDdaFabricRegionGap apart. A negative request is treated as 0. Sizes whose
+// rounding or sum would overflow size_t give an empty layout, so the fabric path is skipped instead of allocating less
+// than the regions advertise.
 inline DdaFabricRegionLayout ddaFabricRegionLayout(const int64_t (&requested)[kDdaRegionCount]) {
   DdaFabricRegionLayout layout{};
   size_t offset = 0;
@@ -62,6 +70,12 @@ inline DdaFabricRegionLayout ddaFabricRegionLayout(const int64_t (&requested)[kD
       return DdaFabricRegionLayout{};
     }
     const size_t bytes = (want + kDdaFabricRegionAlign - 1) / kDdaFabricRegionAlign * kDdaFabricRegionAlign;
+    if (bytes > 0 && offset > 0) {
+      if (kDdaFabricRegionGap > SIZE_MAX - offset) {
+        return DdaFabricRegionLayout{};
+      }
+      offset += kDdaFabricRegionGap;
+    }
     if (bytes > SIZE_MAX - offset) {
       return DdaFabricRegionLayout{};
     }

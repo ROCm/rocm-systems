@@ -494,22 +494,23 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_GathersOverTheCommsBoots
   for (void* state : gatherStates_) EXPECT_EQ(state, kBootstrap);
 }
 
-// Every region at its CVAR size, packed in protocol order at the same offsets on every rank; each region's peer
-// table points at that offset in each rank's mapping of the one scratch allocation.
+// Every region at its CVAR size, in protocol order kDdaFabricRegionGap apart at the same offsets on every rank; each
+// region's peer table points at that offset in each rank's mapping of the one scratch allocation.
 TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_SitAtTheirOffsetsInOneAllocation) {
   bufferSize_ = 2 * kPage;
   llBytes_ = kPage + 100;  // rounds up to the region granule
   ll128Bytes_ = 4 * kPage;
   ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
 
+  constexpr size_t kGap = nccl_dda_detail::kDdaFabricRegionGap;
   char* const base = static_cast<char*>(comm_->ddaFabricScratchBase);
   ASSERT_NE(base, nullptr);
-  EXPECT_EQ(comm_->ddaFabricScratchTotalBytes, 8 * kPage);
+  EXPECT_EQ(comm_->ddaFabricScratchTotalBytes, 8 * kPage + 2 * kGap);
   EXPECT_EQ(comm_->ddaScratch, base);
   EXPECT_EQ(comm_->ddaScratchBytes, 2 * kPage);
-  EXPECT_EQ(comm_->ddaRegionLL.self, base + 2 * kPage);
+  EXPECT_EQ(comm_->ddaRegionLL.self, base + 2 * kPage + kGap);
   EXPECT_EQ(comm_->ddaRegionLL.bytes, 2 * kPage);
-  EXPECT_EQ(comm_->ddaRegionLL128.self, base + 4 * kPage);
+  EXPECT_EQ(comm_->ddaRegionLL128.self, base + 4 * kPage + 2 * kGap);
   EXPECT_EQ(comm_->ddaRegionLL128.bytes, 4 * kPage);
 
   auto* handler = comm_->ddaFabricMemHandler;
@@ -519,8 +520,8 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_SitAtTheirOffsetsInOneAlloc
     void* const* peersHost;
     size_t offset;
   } regions[] = {{"Simple", comm_->ddaPeerPtrsDev, comm_->ddaPeerPtrsHost, 0},
-                 {"LL", comm_->ddaRegionLL.peersDev, comm_->ddaRegionLL.peersHost, 2 * kPage},
-                 {"LL128", comm_->ddaRegionLL128.peersDev, comm_->ddaRegionLL128.peersHost, 4 * kPage}};
+                 {"LL", comm_->ddaRegionLL.peersDev, comm_->ddaRegionLL.peersHost, 2 * kPage + kGap},
+                 {"LL128", comm_->ddaRegionLL128.peersDev, comm_->ddaRegionLL128.peersHost, 4 * kPage + 2 * kGap}};
   for (const auto& region : regions) {
     auto* const* dev = static_cast<void* const*>(region.peersDev);  // host stand-in
     ASSERT_NE(dev, nullptr) << region.name;
@@ -544,7 +545,8 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_ZeroSizedRegionStaysEmpty) 
   EXPECT_EQ(comm_->ddaRegionLL.peersDev, nullptr);
   EXPECT_EQ(comm_->ddaRegionLL.peersHost, nullptr);
   EXPECT_NE(comm_->ddaRegionLL128.peersDev, nullptr);
-  EXPECT_EQ(comm_->ddaFabricScratchTotalBytes, static_cast<size_t>(kScratchBytes) + kPage);
+  EXPECT_EQ(comm_->ddaFabricScratchTotalBytes,
+            static_cast<size_t>(kScratchBytes) + nccl_dda_detail::kDdaFabricRegionGap + kPage);
 }
 
 // Only the Simple region empty: the LL and LL128 tiers keep their regions and fabric DDA still comes up.

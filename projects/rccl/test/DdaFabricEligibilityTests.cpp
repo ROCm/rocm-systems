@@ -171,6 +171,7 @@ namespace
 using nccl_dda_detail::ddaFabricRegionLayout;
 using nccl_dda_detail::DdaFabricRegionLayout;
 using nccl_dda_detail::kDdaFabricRegionAlign;
+using nccl_dda_detail::kDdaFabricRegionGap;
 using nccl_dda_detail::kDdaRegionCount;
 using nccl_dda_detail::kDdaRegionLL;
 using nccl_dda_detail::kDdaRegionLL128;
@@ -183,11 +184,23 @@ TEST(DdaFabricRegionLayoutTest, DefaultSizesPackInProtocolOrder)
     const int64_t requested[kDdaRegionCount] = {256 * kMiB, 8 * kMiB, 64 * kMiB};
     const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
     EXPECT_EQ(layout.offset[kDdaRegionSimple], 0u);
-    EXPECT_EQ(layout.offset[kDdaRegionLL], (size_t)(256 * kMiB));
-    EXPECT_EQ(layout.offset[kDdaRegionLL128], (size_t)(264 * kMiB));
+    EXPECT_EQ(layout.offset[kDdaRegionLL], (size_t)(260 * kMiB));
+    EXPECT_EQ(layout.offset[kDdaRegionLL128], (size_t)(272 * kMiB));
     EXPECT_EQ(layout.bytes[kDdaRegionLL], (size_t)(8 * kMiB));
     EXPECT_EQ(layout.bytes[kDdaRegionLL128], (size_t)(64 * kMiB));
-    EXPECT_EQ(layout.total, (size_t)(328 * kMiB));
+    EXPECT_EQ(layout.total, (size_t)(336 * kMiB));
+}
+
+// The CVAR defaults packed back to back would start LL and LL128 on 64 MiB boundaries, which is slower on gfx1250.
+TEST(DdaFabricRegionLayoutTest, DefaultCvarSizesStartOff64MiBBoundaries)
+{
+    const int64_t requested[kDdaRegionCount] = {512 * kMiB, 256 * kMiB, 576 * kMiB};
+    const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
+    EXPECT_EQ(layout.offset[kDdaRegionLL], (size_t)(516 * kMiB));
+    EXPECT_EQ(layout.offset[kDdaRegionLL128], (size_t)(776 * kMiB));
+    EXPECT_EQ(layout.total, (size_t)(1352 * kMiB));
+    EXPECT_NE(layout.offset[kDdaRegionLL] % (64 * kMiB), 0u);
+    EXPECT_NE(layout.offset[kDdaRegionLL128] % (64 * kMiB), 0u);
 }
 
 TEST(DdaFabricRegionLayoutTest, SizesRoundUpToRegionAlign)
@@ -196,7 +209,8 @@ TEST(DdaFabricRegionLayoutTest, SizesRoundUpToRegionAlign)
     const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
     EXPECT_EQ(layout.bytes[kDdaRegionSimple], kDdaFabricRegionAlign);
     EXPECT_EQ(layout.bytes[kDdaRegionLL], 2 * kDdaFabricRegionAlign);
-    EXPECT_EQ(layout.offset[kDdaRegionLL128], 3 * kDdaFabricRegionAlign);
+    // The empty LL128 region takes no gap of its own.
+    EXPECT_EQ(layout.offset[kDdaRegionLL128], 3 * kDdaFabricRegionAlign + kDdaFabricRegionGap);
     // Every region base stays 128B-aligned for LL128 lines.
     for (int i = 0; i < kDdaRegionCount; ++i)
         EXPECT_EQ(layout.offset[i] % 128, 0u) << "region " << i;
