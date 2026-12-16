@@ -363,6 +363,23 @@ hip_add_exe_to_target(NAME GraphsTest2
                       TEST_SRC ${TEST_SRC}
                       TEST_TARGET_NAME build_tests)
 
+if(WIN32 AND HIP_PLATFORM STREQUAL "amd")
+  # AIRUNTIME-2892: CI selects ROCr at test time. CLR reads the API, initialization
+  # and memory pool logging settings before the graph test body runs.
+  set(_graph_free_trace "${CMAKE_CURRENT_BINARY_DIR}/graph_free_trace.cmake")
+  file(
+    WRITE "${_graph_free_trace}"
+    [=[
+if("$ENV{GPU_ENABLE_PAL}" STREQUAL "0")
+  set_tests_properties(Unit_hipGraphAddMemAllocNode_Negative_Free_Alloc_Memory_Again
+    PROPERTIES ENVIRONMENT "AMD_LOG_LEVEL=5;AMD_LOG_MASK=264193")
+endif()
+]=]
+  )
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_graph_free_trace}")
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_CTEST_INCLUDE_FILES "${_graph_free_trace}")
+endif()
+
 # Wire kernel artifacts to the consuming test exes so `make GraphsTest1` /
 # `make GraphsTest2` builds all their dependencies. The kernels are loaded at
 # runtime by tests in either binary, so wire to both.
