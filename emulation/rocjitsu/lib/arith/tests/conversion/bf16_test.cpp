@@ -173,10 +173,6 @@ TEST(ConversionBf16PackW32, Arithmetic) { check<32, 1>(rj_arith_v_cvt_pk_bf16_f3
 
 TEST(ConversionBf16PackW64, Arithmetic) { check<64, 1>(rj_arith_v_cvt_pk_bf16_f32_w64); }
 
-TEST(ConversionBf16StochasticW32, Arithmetic) { check<32, 2>(rj_arith_v_cvt_sr_bf16_f32_w32); }
-
-TEST(ConversionBf16StochasticW64, Arithmetic) { check<64, 2>(rj_arith_v_cvt_sr_bf16_f32_w64); }
-
 TEST(ConversionBf16StochasticPackW32, Arithmetic) {
   check<32, 3>(rj_arith_v_cvt_sr_pk_bf16_f32_w32);
 }
@@ -283,12 +279,36 @@ TEST(ConversionBf16PackW64Gfx950, Arithmetic) {
   check<64, 1, true>(rj_arith_v_cvt_pk_bf16_f32_w64_gfx950);
 }
 
-TEST(ConversionBf16StochasticW32Gfx950, Arithmetic) {
-  check<32, 2, true>(rj_arith_v_cvt_sr_bf16_f32_w32_gfx950);
+// v_cvt_sr_bf16_f32 exists only on gfx950, so its MI350X model is the unsuffixed entry.
+TEST(ConversionBf16StochasticW32, Arithmetic) {
+  check<32, 2, true>(rj_arith_v_cvt_sr_bf16_f32_w32);
 }
 
-TEST(ConversionBf16StochasticW64Gfx950, Arithmetic) {
-  check<64, 2, true>(rj_arith_v_cvt_sr_bf16_f32_w64_gfx950);
+TEST(ConversionBf16StochasticW64, Arithmetic) {
+  check<64, 2, true>(rj_arith_v_cvt_sr_bf16_f32_w64);
+}
+
+// MI350X witnesses (mi355x FP-status captures, `v_cvt_sr_bf16_f32 v230, v220, v221`, MODE 0x2f0
+// and 0x8002f0), each {A, seed, old D, FP16_OVFL, D}. sNaNs are quieted keeping the upper payload
+// (rows 4 and 5: 0x7fc0 / 0xffc0, not the inherited 0x7fff / 0xffff), and FP16_OVFL saturates +Inf
+// to 0x7f7f (row 15).
+TEST(ConversionBf16Stochastic, Mi350xWitnesses) {
+  const struct {
+    uint32_t a, seed, d;
+    bool ovfl;
+    uint32_t expected;
+  } rows[] = {
+      {0x7f800001U, 0x3f800000U, 0, false, 0x00007fc0U},
+      {0xff800005U, 0x3f800000U, 0, true, 0x0000ffc0U},
+      {0x7f800000U, 0x7f800000U, 0xff800000U, false, 0xff807f80U},
+      {0x7f800000U, 0x7f800000U, 0xff800000U, true, 0xff807f7fU},
+  };
+  for (const auto &row : rows) {
+    const uint64_t flags = row.ovfl ? RJ_ARITH_FP16_OVFL : 0;
+    // The entry takes no IEEE control, so the lane helper is called without it.
+    expect_captured_conversion_lane<2, 1>(rj_arith_v_cvt_sr_bf16_f32_w32, flags, 0, row.a, row.seed,
+                                          0, row.d, row.expected);
+  }
 }
 
 // MI350X Wave 4B captures (w4b_kuhar_sdwa_dpp_legacy.bin, 81,920 lanes across all 10 MODE presets

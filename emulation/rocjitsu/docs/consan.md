@@ -572,7 +572,8 @@ LDS absence certificate in its image facts. Selected LDS entries may use
 different no-synchronization, barrier, and barrier-loop scopes in one image.
 Mixing selected LDS and execution trace scopes is rejected before publication.
 The shared contract retains LDS scopes 1 (no synchronization), 2 (workgroup
-barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4.
+barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4
+and device publication assigned scope 5.
 Readers interpret each scope's row fields independently. Trace counters do not
 record barrier completions.
 
@@ -609,6 +610,74 @@ This observation contributes no ordering edge. Other atomic and barrier forms
 require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
+
+On gfx1250 wave32, the device-publication profile admits one returning
+`global_atomic_add_u32` of one at device scope in the entry block, within
+the original release writeback, LDS drain, return-ready wait and acquire
+invalidate sequence. A single `[64, 1, 1]` workgroup runs in one dispatch.
+Preparation requires a maximum workgroup size of at least 64 and accepts
+an absent required shape or `[64, 1, 1]`. This profile records native LDS
+accesses. Each wave must execute the atomic with only lane 0 active
+(`EXEC_LO == 1`).
+The probe records the runtime mask. A mask such as `3` can pass preparation.
+Replay marks the recorded outcome invalid when the mask differs from `1`.
+
+Each wave has one outcome slot independent of LDS sampling. Replay reports
+the lane-zero address and old value copied by the probe, the wave-local
+sequence, and possible global store sites. If an earlier memory result can
+write either address word or the return VGPR after the atomic issues, the
+report marks the saved values unusable for ordering. Only original waits
+before issue can establish readiness. Replay reports `new: null` when the
+saved values are unusable or the addend is unproven. It also checks that
+retained pre-atomic accesses have sequence numbers at or below the saved
+boundary and that post-atomic accesses have higher sequence numbers. A
+contradiction invalidates that wave's outcome. Use `--sampling-preset=max`
+to record the LDS accesses.
+The default preset skips workgroup 0 on dispatch serial 1, so a default
+capture of this profile can show both counter transitions and no LDS pair.
+
+For a lane-zero write and peer lane-zero read, replay checks their
+original program order and observed sequences against the two returning
+operations. An aligned four-byte token with unique transitions 0→1 and 1→2
+can order the pair when every possible modifier is accounted for and the
+original addend move is safe from outstanding memory results and overlapping
+WMMA operands. An earlier load that could overwrite the addend needs an
+original completion wait before the move. For the admitted gfx1250 F16 WMMA,
+preparation credits four adjacent canonical `v_nop` instructions after the
+WMMA as proof of spacing for an overlapping move. If either check fails, replay retains
+the capture and leaves the dependent pair unresolved. An
+acquire-only control replaces the three-dword device writeback and one-dword
+LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
+With complete evidence the overlapping pair remains a confirmed conflict
+when no earlier guest wait could have drained the LDS write. An earlier
+standalone or combined DS wait can participate in a workgroup release with
+the retained waits. In that case, replay leaves a dependent same-token pair
+unresolved. Replay applies the same rule to older captures whose weakened
+profile did not check for earlier waits.
+A second control uses two distinct four-byte tokens initialized to 0 and 1.
+It reaches the same consumer branch and retains the peer conflict.
+
+For this profile, preparation can bound B32 global stores whose scalar base
+is an ordinary SGPR pair from a completed B64 load of a naturally aligned kernarg
+pointer slot. The vector byte offset is either
+zero or the initial workitem X shifted right by three under lane-zero EXEC.
+Replay checks the aggregate byte range against both observed token addresses
+using the saved pointer argument. An unknown or overlapping range leaves
+the affected cross-phase pair unresolved. Checked nonzero bounds cover at
+least the four-byte store width. Older captures and dispatches using an older
+prepared artifact still report the saved values and possible stores, with no
+cross-phase ordering proof when the newer operand checks are absent.
+
+The controlled caller can set
+`RJ_CONSAN_PUBLICATION_ISOLATION=exclusive-unaliased-dispatch` before
+dispatch only when it owns the storage and guarantees that the original
+pointer arguments and their address bindings stay immutable, allocations
+have no alias mappings, and no CPU, other kernel, DMA or foreign agent
+modifies guest memory during execution. The runtime saves this assertion
+with the dispatch. Its default is unknown. Older captures, missing outcomes,
+uncovered lanes and absent isolation leave dependent pairs unresolved.
+Independent same-side conflicts and instruction collisions retain their
+usual verdicts.
 
 Entries in one image must have disjoint, closed scopes and the same target/wave
 mode. Shared code, cross-entry control flow, calls and unknown ownership reject
@@ -844,6 +913,17 @@ block before its next memory operation, synchronization or block exit.
 That wait completes the DMA. A kernel that prepares store input with a DS
 producer must separately ensure the input is ready at issue, for example
 with a guest DS drain after a same-wave write.
+
+For a three-wave pipeline, wave 0 can load a dword into LDS at byte 32 and
+wait for TENSORcnt. After all three waves complete a workgroup barrier,
+wave 1 can read that dword, add to it and write the result at byte 64.
+A second workgroup barrier, with its original zero DS drain before the
+signal, publishes that write to wave 2's tensor store. The store's own
+TENSORcnt wait completes its transfer to global memory. Removing either
+barrier leaves the corresponding sampled pair unordered when the remaining
+journal is complete. A missing completion on any required wave leaves a
+pair unresolved when that barrier is its only ordering witness. Both the
+DMA and the barrier completion callback operate with empty guest EXEC.
 
 The callback runs at issue even with empty guest EXEC. It reads the element
 width (1, 2, 4 or 8 bytes), tile dimensions and LDS base from the guest descriptor.
@@ -1189,8 +1269,17 @@ not establish that unobserved accesses were safe.
 
 This example runs a **gfx1250 wave32** assembly fixture with 64 threads in one
 workgroup through the rocjitsu simulator; no physical gfx1250 GPU is required.
-The AMDHSA code-object-v5 image, entry, target, and wave mode must match the
+The AMDHSA code-object image, entry, target, and wave mode must match the
 simulator configuration. A runner option does not change an image's wave mode.
+
+ConSan preserves code-object V3 through V6 images with their corresponding
+metadata versions (1.0 for V3, 1.1 for V4, 1.2 for V5/V6), matching shared BI's
+modern kernel-descriptor family. V3 resolves its target from the ELF machine;
+an explicit metadata target must still agree. These use the same concrete target
+profiles and entry/resource checks. V6 selected entries support no cluster
+requirement or unit clusters; nonunit cluster requirements remain native-only.
+Generic processor targets require target resolution that is not provided by
+the concrete profiles. Legacy V2 and unknown versions remain unsupported.
 
 The [controlled HSA runner](../tests/patch/consan/consan_hsa_runner.cpp) supplies this
 fixture's argument bindings, controlled queue, nonoverlapping bounded 1D

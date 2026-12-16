@@ -591,6 +591,8 @@ static ncclResult_t IbMsegRmaIbProxyCommitWrs(struct IbMsegRmaIbProxyCtx* ctx, i
   return ncclSuccess;
 }
 
+ncclResult_t IbMsegRmaIbProxyDestroyContext(void* rmaCtx);
+
 ncclResult_t IbMsegRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* config, void** rmaCtx) {
   ncclResult_t ret = ncclSuccess;
   struct IbMsegGinIbCollComm* cComm = (struct IbMsegGinIbCollComm*)collComm;
@@ -677,6 +679,8 @@ end:
   free(handles);
   if (lComm) ncclNetIbMseg.closeListen(lComm);
   if (ret != ncclSuccess) {
+    // Close the connections already made; the caller never sees this context.
+    IbMsegRmaIbProxyDestroyContext(rmaProxyCtx);
     for (int c = 0; c < config->nContexts; c++) rcclRmaRoundQueuesFree(&rmaProxyCtx[c].pending, nranks);
     free(rmaProxyCtx);
   } else {
@@ -686,6 +690,7 @@ end:
 }
 
 ncclResult_t IbMsegRmaIbProxyDestroyContext(void* rmaCtx) {
+  if (rmaCtx == NULL) return ncclSuccess;
   struct IbMsegRmaIbProxyCtx* gc = (struct IbMsegRmaIbProxyCtx*)rmaCtx;
   int nContexts = gc[0].nContexts;
   int nranks = gc[0].nranks;

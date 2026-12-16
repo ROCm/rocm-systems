@@ -134,6 +134,24 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
   constexpr uint32_t one = Half ? 0x3c00U : 0x3f800000U;
   constexpr uint32_t half_ulp = Half ? 0x1000U : 0x33800000U;
   for (uint64_t cpu : supported_cpu_levels()) {
+    if constexpr (Half) {
+      // Both sums round to the same FP32 midpoint. Only lane 1 is below the tininess threshold.
+      Registers<4, 32> r;
+      r.v[0][0] = 0x0800;
+      r.v[1][0] = 0x8800;
+      r.v[0][1] = 0x0842;
+      r.v[1][1] = 0x8784;
+      r.v[2][0] = r.v[2][1] = 0x0400;
+      r.v[3][0] = r.v[3][1] = 0;
+      for (bool flush : {false, true}) {
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                           (flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0),
+                       3, flush ? 0 : RJ_ARITH_ALU_OMOD_2, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[3][0], flush ? 0x0400u : 0x0800u);
+        EXPECT_EQ(r.v[3][1], 0u);
+      }
+    }
     if constexpr (!Half) {
       // Existing rocjitsu FmaF32FlushesTinySignificandBeforePacking witness.
       Registers<4, 32> r;
