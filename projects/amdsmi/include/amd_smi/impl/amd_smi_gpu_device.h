@@ -37,7 +37,8 @@ namespace amd::smi {
  *  - vpod_active_accels: list of active accelerator ids
  *  - local_accels: list of local accelerator ids
  *  - addr_mode: source aliasing or source identification
- *  - accel_state: this accelerator state: unconfigured, configured, ready, active, error
+ *  - accel_state: this accelerator state: unconfigured, configured, vpod_configured, ready, active,
+ * error
  */
 
 constexpr auto kIFOE_DRIVER_BASE_PATH = std::string_view("/sys/bus/pci/drivers/ifoe/");

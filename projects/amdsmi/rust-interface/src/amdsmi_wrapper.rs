@@ -4871,15 +4871,20 @@ pub enum AmdsmiFabricNpaAddressModeT {
     AmdsmiFabricNpaAddressModeSourceIdentification = 1,
     AmdsmiFabricNpaAddressModeUnknown = 2,
 }
+impl AmdsmiFabricAcceleratorVpodStateT {
+    pub const AmdsmiFabricAcceleratorVpodStateConfigured: AmdsmiFabricAcceleratorVpodStateT =
+        AmdsmiFabricAcceleratorVpodStateT::AmdsmiFabricAcceleratorVpodStatePpodConfigured;
+}
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub enum AmdsmiFabricAcceleratorVpodStateT {
     AmdsmiFabricAcceleratorVpodStateUnconfigured = 0,
-    AmdsmiFabricAcceleratorVpodStateConfigured = 1,
+    AmdsmiFabricAcceleratorVpodStatePpodConfigured = 1,
     AmdsmiFabricAcceleratorVpodStateReady = 2,
     AmdsmiFabricAcceleratorVpodStateActive = 3,
     AmdsmiFabricAcceleratorVpodStateError = 4,
     AmdsmiFabricAcceleratorVpodStateUnknown = 5,
+    AmdsmiFabricAcceleratorVpodStateVpodConfigured = 6,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
