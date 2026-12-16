@@ -38,7 +38,7 @@ template <typename T, int Count> struct Array {
 using Vector3 = Array<float, 3>;
 using BvhResultWords = Array<uint32_t, 4>;
 using Node = const uint32_t *;
-using Ray = rj_arith_bvh_ray;
+using Ray = rj_internal_arith_bvh_ray;
 constexpr auto kInvalidNode = UINT32_MAX;
 constexpr auto kInfinity = __builtin_inff();
 
@@ -76,7 +76,8 @@ inline bool culled_child(uint32_t flags, uint32_t pointer, uint32_t metadata) {
 }
 
 // Intersect four decoded boxes and apply the resource sorting/tie policy.
-inline BvhResultWords box(const Node &node, const rj_arith_bvh_controls &resource, const Ray &ray) {
+inline BvhResultWords box(const Node &node, const rj_internal_arith_bvh_controls &resource,
+                          const Ray &ray) {
   const bool half = ray.node_type == BvhNodeType::Box16;
   BvhResultWords children{};
   Array<float, 4> keys{};
@@ -151,7 +152,7 @@ inline BvhResultWords box(const Node &node, const rj_arith_bvh_controls &resourc
 }
 
 // Intersect a tagged triangle with inherited stepwise RTZ and edge coverage.
-inline BvhResultWords triangle(const Node &node, const rj_arith_bvh_controls &resource,
+inline BvhResultWords triangle(const Node &node, const rj_internal_arith_bvh_controls &resource,
                                const Ray &ray) {
   // RRA TriangleNode::GetTriangle maps each tag onto three of the five vertices.
   static constexpr int vertices[][3] = {{0, 1, 2}, {1, 3, 2}, {2, 3, 4}, {2, 4, 0}};
@@ -301,8 +302,8 @@ inline BvhResultWords triangle(const Node &node, const rj_arith_bvh_controls &re
 
 // Evaluate only live lanes, including null-fetch and primitive-culling results.
 inline void execute(int lanes, uint64_t exec_mask, uint64_t fetch_mask, const void *nodes,
-                    uint32_t node_stride, const rj_arith_bvh_ray *rays,
-                    const rj_arith_bvh_controls &controls, uint32_t *result) {
+                    uint32_t node_stride, const rj_internal_arith_bvh_ray *rays,
+                    const rj_internal_arith_bvh_controls &controls, uint32_t *result) {
   // Failed or inactive fetches need no valid ray data; their results stay private.
   fetch_mask &= exec_mask;
   for (int lane = 0; lane < lanes; ++lane) {

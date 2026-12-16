@@ -151,6 +151,13 @@ const std::vector<ExpectedKernelCase>& ValidCases() {
        (void*)ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e5m2,
        (void*)ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f8e5m2_profile},
 
+      {"AllReduce_HierLsaLDST_sum_f32", ncclSymkKernelId_AllReduce_HierLsaLDST, ncclDevSum, ncclFloat32,
+       (void*)ncclSymkDevKernel_AllReduce_HierLsaLDST_sum_f32,
+       (void*)ncclSymkDevKernel_AllReduce_HierLsaLDST_sum_f32_profile},
+      {"AllReduce_HierLsaLDST_sum_bf16", ncclSymkKernelId_AllReduce_HierLsaLDST, ncclDevSum, ncclBfloat16,
+       (void*)ncclSymkDevKernel_AllReduce_HierLsaLDST_sum_bf16,
+       (void*)ncclSymkDevKernel_AllReduce_HierLsaLDST_sum_bf16_profile},
+
       {"ReduceScatter_LL_sum_f32", ncclSymkKernelId_ReduceScatter_LL, ncclDevSum, ncclFloat32,
        (void*)ncclSymkDevKernel_ReduceScatter_LL_sum_f32, (void*)ncclSymkDevKernel_ReduceScatter_LL_sum_f32_profile},
       {"ReduceScatter_LL_sum_f16", ncclSymkKernelId_ReduceScatter_LL, ncclDevSum, ncclFloat16,

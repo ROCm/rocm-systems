@@ -8,7 +8,7 @@
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mtype.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
 
 #include <cstdint>
 #include <optional>

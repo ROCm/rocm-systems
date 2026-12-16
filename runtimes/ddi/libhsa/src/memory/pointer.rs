@@ -4,11 +4,24 @@
 //! HSA pointer metadata, access, and migration operations.
 
 use super::*;
+use std::borrow::Cow;
 
 /// Finds the owned allocation containing a device address.
 pub(crate) fn owned_memory(runtime: &HsaSession, address: usize) -> Option<&Memory> {
-    runtime
-        .memory_state
+    let state = &runtime.memory_state;
+    let end = state
+        .allocation_bases
+        .partition_point(|base| *base <= address);
+    if let Some(memory) = state.allocation_bases[..end]
+        .last()
+        .and_then(|base| state.allocations.get(base))
+        .filter(|memory| memory.contains(address))
+    {
+        return Some(memory);
+    }
+    // A failed native free may restore a registration without indexing it.
+    // A mapping can also have a second, nonadjacent device address.
+    state
         .allocations
         .values()
         .find(|memory| memory.contains(address))
@@ -42,15 +55,25 @@ pub(crate) fn pointer_description_for_range(
     address: usize,
     size: usize,
 ) -> Option<PointerDescription> {
-    vmem_pointer_description(runtime, address).or_else(|| {
-        owned_memory(runtime, address)
-            .map(|memory| memory.description.clone())
-            .or_else(|| {
-                runtime
-                    .memory_state
-                    .locked_pointer_description(address, size)
-            })
-    })
+    describe_range(runtime, address, size).map(Cow::into_owned)
+}
+
+/// Pool and import records can be read in place while the registry is locked.
+/// Virtual and locked ranges need a projection specific to the supplied view.
+fn describe_range(
+    runtime: &HsaSession,
+    address: usize,
+    size: usize,
+) -> Option<Cow<'_, PointerDescription>> {
+    vmem_pointer_description(runtime, address)
+        .map(Cow::Owned)
+        .or_else(|| owned_memory(runtime, address).map(|memory| Cow::Borrowed(&memory.description)))
+        .or_else(|| {
+            runtime
+                .memory_state
+                .locked_pointer_description(address, size)
+                .map(Cow::Owned)
+        })
 }
 
 impl MemoryState {
@@ -120,8 +143,8 @@ impl MemoryState {
 pub(crate) fn pointer_info_description(
     runtime: &HsaSession,
     address: usize,
-) -> Option<PointerDescription> {
-    let mut description = pointer_description(runtime, address)?;
+) -> Option<Cow<'_, PointerDescription>> {
+    let mut description = describe_range(runtime, address, 1)?;
     let imported = runtime
         .memory_state
         .vmem_mappings
@@ -132,10 +155,8 @@ pub(crate) fn pointer_info_description(
         .is_some_and(VmemHandle::imported);
     if imported {
         // Import placement is useful for selecting copy agents, but does not
-        // identify the exporter's owning agent or allocation-pool properties.
-        description.owner = HsaAgent { handle: 0 };
-        description.global_flags = 0;
-        description.alloc_flags = 0;
+        // identify the exporter's owning agent.
+        description.to_mut().owner = HsaAgent { handle: 0 };
     }
     Some(description)
 }
@@ -165,7 +186,27 @@ fn vmem_pointer_description(runtime: &HsaSession, address: usize) -> Option<Poin
                 && access.permissions != ACCESS_PERMISSION_NONE
         });
         let owner = pool_owner(runtime, handle.pool).unwrap_or(HsaAgent { handle: 0 });
-        let global_flags = pool_global_flags(runtime, handle.pool).unwrap_or(0);
+        // Placement of an imported object supplies a routing hint only.
+        // Only a local allocation has known pool and creation properties.
+        let (global_flags, alloc_flags) = if let VmemBacking::Owned { flags, .. } = &handle.backing
+        {
+            let pool_flags = pool_global_flags(runtime, handle.pool)?;
+            let global = effective_global_flags(
+                pool_flags,
+                flags & ALLOC_UNCACHED != 0,
+                flags & ALLOC_PCIE != 0,
+            );
+            let mut properties = allocation_properties(pool_flags, *flags);
+            if cpu_pool(handle.pool) {
+                properties |= POINTER_ALLOC_NONPAGED;
+            }
+            if host_access {
+                properties |= POINTER_ALLOC_HOST_ACCESS;
+            }
+            (global, properties)
+        } else {
+            (0, 0)
+        };
         return Some(PointerDescription {
             pointer_type: POINTER_TYPE_HSA_VMEM,
             agent_base: mapping.address,
@@ -174,15 +215,7 @@ fn vmem_pointer_description(runtime: &HsaSession, address: usize) -> Option<Poin
             owner,
             global_flags,
             registered: true,
-            alloc_flags: if cpu_pool(handle.pool) {
-                POINTER_ALLOC_NONPAGED
-            } else {
-                0
-            } | if host_access {
-                POINTER_ALLOC_HOST_ACCESS
-            } else {
-                0
-            },
+            alloc_flags,
             user_data: reservation.description.user_data,
             accessible,
         });
@@ -241,13 +274,14 @@ fn vmem_pointer_description(runtime: &HsaSession, address: usize) -> Option<Poin
         })
 }
 
-/// Returns a host-accessible address for a validated copy range.
-pub(crate) fn host_copy_address(
+/// Resolves a registered host alias with the requested CPU permissions.
+/// Unknown ranges return `Ok(None)` without assuming host accessibility.
+pub(crate) fn registered_host_address(
     runtime: &HsaSession,
     address: usize,
     size: usize,
     required_access: u32,
-) -> Result<usize, Status> {
+) -> Result<Option<usize>, Status> {
     address.checked_add(size).ok_or(INVALID_ARGUMENT)?;
     if let Some(description) = pointer_description_for_range(runtime, address, size) {
         if description.pointer_type == POINTER_TYPE_RESERVED_ADDR {
@@ -267,7 +301,21 @@ pub(crate) fn host_copy_address(
         }
         return description
             .host_range(address, size)
+            .map(Some)
             .ok_or(INVALID_ALLOCATION);
+    }
+    Ok(None)
+}
+
+/// Returns a host-accessible address for a validated copy range.
+pub(crate) fn host_copy_address(
+    runtime: &HsaSession,
+    address: usize,
+    size: usize,
+    required_access: u32,
+) -> Result<usize, Status> {
+    if let Some(host) = registered_host_address(runtime, address, size, required_access)? {
+        return Ok(host);
     }
     crate::loader::loaded_host_range(&runtime.loader, address, size)
         .map(|host| host.unwrap_or(address))

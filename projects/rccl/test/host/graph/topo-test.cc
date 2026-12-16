@@ -310,6 +310,26 @@ TEST_F(TopoMicrotest, GetSystemFromXml_CpuNicGinRmaAndDisabledNets) {
   EXPECT_NE(system->nodes[NET].nodes[0].net.pciId, system->nodes[NET].nodes[1].net.pciId);
 }
 
+// NIC local ids carry the NUMA id in bits 55:48; busid-less <nic>s under a <cpu> are indexed 0, 1, ...
+TEST_F(TopoMicrotest, GetSystemFromXml_NicIdsKeepTheirNumaNode) {
+  std::string cpuNics = "<nic>" + Net("a", 0) + "</nic><nic>" + Net("b", 1) + "</nic>";
+  SystemPtr system = BuildSystem(System(Cpu(0, cpuNics) + Cpu(1, "<nic>" + Net("c", 2) + "</nic>") +
+                                        Cpu(2, NicPci(NicBus(0), Net("d", 3)))));
+
+  ASSERT_NE(nullptr, system);
+  ASSERT_EQ(4, system->nodes[NIC].count);
+  ASSERT_EQ(4, system->nodes[NET].count);
+  std::vector<int64_t> ids;
+  for (int index = 0; index < system->nodes[NIC].count; index++) {
+    int64_t id = system->nodes[NIC].nodes[index].id;
+    EXPECT_EQ(0, NCCL_TOPO_ID_SYSTEM_ID(id));
+    ids.push_back(NCCL_TOPO_ID_LOCAL_ID(id));
+  }
+  std::sort(ids.begin(), ids.end());
+  const int64_t numa1 = int64_t(1) << 48, numa2 = int64_t(2) << 48;
+  EXPECT_EQ((std::vector<int64_t>{0, 1, numa1, numa2 + BusId(NicBus(0))}), ids);
+}
+
 TEST_F(TopoMicrotest, GetSystemFromXml_GinAndRmaUnderAPciNicReadItsIds) {
   std::string nets = "<gin name=\"g\" dev=\"0\" speed=\"400000\" rail=\"1\" plane=\"2\"/>"
                      "<rma name=\"r\" dev=\"1\" speed=\"400000\" guid=\"0x55\" rail=\"1\" plane=\"2\"/>";
@@ -1979,6 +1999,40 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_InjectedRailOrPlaneMismatchIsInvalidU
   }
 }
 
+// NCCL 2.32.6 (0608f81e, a26f3d4a): a NIC's plane is its index among the NIC's nets, whatever ports a plugin reports.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_SecondPluginWithOtherPortsKeepsThePlane) {
+  Devs({"a0", "a1"});
+  g_netDevs[1].port = 2;
+  info_.net = false;
+  info_.coll = true;
+  ASSERT_EQ(ncclSuccess, Process());
+  std::string plane = Attr(Net("a1"), "plane");
+
+  g_netDevs[1].port = 1;  // the second plugin numbers its ports differently
+  info_.net = true;
+  info_.coll = false;
+  EXPECT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(plane, Attr(Net("a1"), "plane"));
+  EXPECT_NE(Attr(Net("a0"), "plane"), Attr(Net("a1"), "plane"));
+}
+
+// Control: the same two plugins reporting the same ports import consistently on every tree.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_SecondPluginWithSamePortsKeepsThePlane) {
+  Devs({"a0", "a1"});
+  g_netDevs[1].port = 2;
+  info_.net = false;
+  info_.coll = true;
+  ASSERT_EQ(ncclSuccess, Process());
+  std::string plane = Attr(Net("a1"), "plane");
+
+  info_.net = true;
+  info_.coll = false;
+  EXPECT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(plane, Attr(Net("a1"), "plane"));
+}
+
 TEST_F(TopoProcessNetMicrotest, ProcessNet_CollPluginMarksCollAndKeepsNetUnlessSet) {
   Devs({"a0", "b0"});
   info_.net = false;
@@ -2614,6 +2668,45 @@ TEST_F(TopoGetSystemMicrotest, GetSystem_FailuresAreReturned) {
   TopoFile("<system version=\"3\"/>");
   EXPECT_EQ(ncclInvalidUsage, GetSystem());
   EXPECT_EQ(nullptr, system_);
+}
+
+// NCCL v2.32.6-1 (GitHub #2160, PR #2386): the fused XML may outgrow one rank's NCCL_TOPO_XML_MAX_NODES buffer.
+TEST_F(TopoGetSystemMicrotest, GetSystem_FusesPerRankXmlsLargerThanOneBuffer) {
+  // Each rank's subtree is tagged with its rank, so the fusion cannot dedup the two.
+  constexpr int kGroups = 9, kLeaves = 500, kSubtreeNodes = 1 + kGroups * (1 + kLeaves);
+  static_assert(2 * kSubtreeNodes > NCCL_TOPO_XML_MAX_NODES, "the two subtrees must not fit one XML buffer");
+  TopoFile(XgmiSystem(2, 1, true));
+  Ranks({getHostHash(), getHostHash()}, 0);
+  int grown = 0;
+  ScopedHook allGather(g_bootstrapIntraNodeAllGather,
+                       [&grown](void*, int*, int rank, int nranks, void* data, int size) {
+    // Copy this rank's XML to every slot before growing any, so each slot holds only its own subtree.
+    for (int r = 0; r < nranks; r++) {
+      if (r != rank) memcpy((char*)data + (size_t)r * size, (char*)data + (size_t)rank * size, size);
+    }
+    for (int r = 0; r < nranks; r++) {
+      ncclXml* x = (ncclXml*)((char*)data + (size_t)r * size);
+      NCCLCHECK(ncclTopoConvertXml(x, (uintptr_t)x->nodes, 0));
+      ncclXmlNode *top, *pad, *group, *leaf;
+      NCCLCHECK(xmlFindTag(x, "system", &top));
+      NCCLCHECK(xmlAddNode(x, top, "pad", &pad));
+      NCCLCHECK(xmlSetAttrInt(pad, "owner", r));
+      for (int g = 0; g < kGroups; g++) {
+        NCCLCHECK(xmlAddNode(x, pad, "pad", &group));
+        for (int l = 0; l < kLeaves; l++) NCCLCHECK(xmlAddNode(x, group, "pad", &leaf));
+      }
+      NCCLCHECK(ncclTopoConvertXml(x, (uintptr_t)x->nodes, 1));
+      grown++;
+    }
+    return ncclSuccess;
+  });
+
+  ncclResult_t res = GetSystem();
+  ASSERT_EQ(2, grown);  // Both gathered XMLs fit their slots; only the fusion can run out of room.
+  ASSERT_EQ(ncclSuccess, res);
+
+  ASSERT_NE(nullptr, system_);
+  EXPECT_EQ(1, system_->nodes[GPU].count);
 }
 
 // --- topo_expl models: each loads with the CPU class a live host with its CPUID would get.

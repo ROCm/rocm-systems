@@ -718,6 +718,9 @@ struct VmMtypeSnapshot {
   // proof before copying; it never grants access or retains backing storage.
   bool may_batch_private_uc = false;
   bool may_batch_private_ram = false;
+  // A nonzero generation records complete read coverage of the policy span.
+  // The translator must revalidate it independently of the MTYPE epoch.
+  uint32_t read_mapping_generation = 0;
   uint64_t begin = 0;
   uint64_t size = 0;
   util::IntrusiveSharedPtr<const VmMutationEpoch> mutation_epoch{};
@@ -927,9 +930,17 @@ public:
   [[nodiscard]] std::optional<Mtype> query_mtype(uint64_t address) const;
   /// @brief Reuse a copied policy while its access state and mutation token are valid.
   [[nodiscard]] std::optional<Mtype> query_mtype(uint64_t address, VmMtypeCache &cache) const;
+  /// @brief Look up copied policy without taking a request lease on a miss.
+  [[nodiscard]] std::optional<Mtype> cached_mtype(uint64_t address,
+                                                  const VmMtypeCache &cache) const;
   /// Read a copied optimization hint without refreshing policy or invoking a
   /// translator. Uncertain/stale policy declines; true never grants access.
   [[nodiscard]] bool cached_private_uc_hint(uint64_t address, const VmMtypeCache &cache) const;
+  /// @brief Try to prove a bounded local read probe using copied page policy.
+  /// @details A miss requires the ordinary probe. A hit grants no backing access.
+  [[nodiscard]] bool has_cached_read_coverage(uint64_t address, size_t size,
+                                              const VmMtypeCache &cache,
+                                              const VmLocalGrantView &grant) const;
   /// @brief Query whether a complete virtual range currently permits an access.
   /// @details This side-effect-free query is for provisioning and routing decisions
   /// where an absent mapping is expected and must not be delivered as a GPU fault.
@@ -1013,6 +1024,9 @@ public:
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;
   [[nodiscard]] bool try_write_contiguous(uint64_t address, std::span<const std::byte> bytes) const;
+  /// Validate the atomic operand and translation before ingress, reporting
+  /// the same terminal faults as an atomic load without reading memory.
+  [[nodiscard]] VmAccessOutcome probe_atomic_load(uint64_t address, std::size_t width) const;
   [[nodiscard]] AtomicLoadResult atomic_load(uint64_t address, uint32_t width) const;
   [[nodiscard]] VmAccessOutcome atomic_store(uint64_t address, uint32_t width,
                                              uint64_t value) const;
@@ -1044,9 +1058,11 @@ private:
 
   GpuVmAccess(AddressSpaceHandle address_space, AddressSpaceInfo info,
               std::shared_ptr<GpuVmAccessState> access_state);
+  const VmMtypeSnapshot *cached_snapshot(uint64_t address, const VmMtypeCache &cache) const;
 
   friend class GpuVmTransferBatch;
   void report_terminal_fault(uint64_t address, VmAccessKind access, VmAccessOutcome outcome) const;
+  [[nodiscard]] bool check_atomic_load_operand(uint64_t address, std::size_t width) const;
   [[nodiscard]] VmAccessOutcome probe_impl(uint64_t address, std::size_t size, VmAccessKind access,
                                            bool report_fault) const;
   template <typename Span>

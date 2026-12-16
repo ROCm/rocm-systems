@@ -50,10 +50,10 @@ inline V load_c_row(uint32_t mode, int col, int row, const uint32_t *const *dest
   if constexpr (Packed) {
     bits = bit_and(shift_right(bits, 16 * (reg % 2)), constant<V>(0xffff));
   }
-  if (mode & RJ_ARITH_WMMA_ABS_C) {
+  if (mode & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
     bits = bit_and(bits, constant<V>(int(~Sign)));
   }
-  if (mode & RJ_ARITH_WMMA_NEG_C) {
+  if (mode & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
     bits = bit_xor(bits, constant<V>(int(Sign)));
   }
   return bits;
@@ -71,8 +71,12 @@ template <class Stage, int WaveSize, bool Packed>
   using Factor = typename Stage::Factor;
   const int key = SwmmacIndex<16, 32, WaveSize>::shift(mode);
   const uint32_t negate[2] = {
-      bool(mode & RJ_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_ARITH_WMMA_NEG_LO_B) ? 0x8000U : 0,
-      bool(mode & RJ_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_ARITH_WMMA_NEG_HI_B) ? 0x8000U : 0};
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B)
+          ? 0x8000U
+          : 0,
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B)
+          ? 0x8000U
+          : 0};
 
   for (uint32_t m = row_mask; m; m &= m - 1) {
     int row = __builtin_ctz(m);
@@ -221,12 +225,16 @@ void tile(uint32_t mode, bool saturate, uint32_t *const *dest, const uint32_t *c
   // FP16 and AVX2 Packed BF16 stay on the single-load staged DOT4 loop.
   constexpr bool UseUnpacked = !Packed || (Stage::Bf16 && Width == 16);
   constexpr unsigned Sign = Packed ? 0x8000U : 0x80000000U;
-  const V keep = constant<V>(mode & RJ_ARITH_WMMA_ABS_C ? int(~Sign) : -1);
-  const V sign = constant<V>(mode & RJ_ARITH_WMMA_NEG_C ? int(Sign) : 0);
+  const V keep = constant<V>(mode & RJ_INTERNAL_ARITH_WMMA_ABS_C ? int(~Sign) : -1);
+  const V sign = constant<V>(mode & RJ_INTERNAL_ARITH_WMMA_NEG_C ? int(Sign) : 0);
   const int key = SwmmacIndex<16, 32, WaveSize>::shift(mode);
   const uint32_t negate[2] = {
-      bool(mode & RJ_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_ARITH_WMMA_NEG_LO_B) ? 0x8000U : 0,
-      bool(mode & RJ_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_ARITH_WMMA_NEG_HI_B) ? 0x8000U : 0};
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B)
+          ? 0x8000U
+          : 0,
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B)
+          ? 0x8000U
+          : 0};
 
   V acc[Slices][16];
 

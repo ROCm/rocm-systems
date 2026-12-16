@@ -14,7 +14,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -42,11 +41,9 @@ hash_combine_all(std::uint64_t seed, Args&&... args) noexcept
     return seed;
 }
 
-std::unordered_map<hash_value_t, std::string>&
-get_perfetto_track_uuids();
-
-std::mutex&
-get_perfetto_track_uuids_mutex();
+/// @brief Track uuid -> descriptor name for the tracks one processor has already
+/// announced. Owned by a single parser thread, so it needs no locking.
+using track_names_t = std::unordered_map<hash_value_t, std::string>;
 
 ::perfetto::Track
 get_active_process_track();
@@ -159,12 +156,10 @@ get_perfetto_category_uuid(Args&&... args)
 template <typename CategoryT, typename TrackT = ::perfetto::Track, typename FuncT,
           typename... Args>
 auto
-get_perfetto_track(CategoryT, FuncT&& desc_generator, Args&&... args)
+get_perfetto_track(track_names_t& track_uuids, CategoryT, FuncT&& desc_generator,
+                   Args&&... args)
 {
     auto uuid = get_perfetto_category_uuid<CategoryT>(std::forward<Args>(args)...);
-
-    const std::lock_guard<std::mutex> lock{ get_perfetto_track_uuids_mutex() };
-    auto&                             track_uuids = get_perfetto_track_uuids();
 
     if(track_uuids.find(uuid) == track_uuids.end())
     {
@@ -222,21 +217,5 @@ pop_perfetto_track(CategoryT, const char*, ::perfetto::Track track,
 
     TRACE_EVENT_END(::tim::trait::name<CategoryT>::value, track, timestamp,
                     std::forward<Args>(args)...);
-}
-
-template <typename CategoryT, typename... Args>
-inline void
-push_perfetto(CategoryT, const char* name, ::perfetto::Track track,
-              std::uint64_t timestamp, Args&&... args)
-{
-    push_perfetto_track(CategoryT{}, name, track, timestamp, std::forward<Args>(args)...);
-}
-
-template <typename CategoryT, typename... Args>
-inline void
-pop_perfetto(CategoryT, const char* name, ::perfetto::Track track,
-             std::uint64_t timestamp, Args&&... args)
-{
-    pop_perfetto_track(CategoryT{}, name, track, timestamp, std::forward<Args>(args)...);
 }
 }  // namespace rocprofsys::core::perfetto
