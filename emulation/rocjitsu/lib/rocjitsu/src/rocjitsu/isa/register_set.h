@@ -474,7 +474,7 @@ public:
   [[nodiscard]] std::optional<RegisterRef>
   first_intersection(const RegisterSet &rhs, const RegisterSet *excluded = nullptr,
                      uint64_t cpu_flags = resolve_host_cpu_flags()) const {
-    const int64_t bit = rj_array_first_intersection_u64(
+    const int64_t bit = rj_internal_array_first_intersection_u64(
         cpu_flags, words_, rhs.words_, excluded ? excluded->words_ : nullptr, kWords + 1);
     if (bit < 0) {
       return std::nullopt;
@@ -499,7 +499,8 @@ public:
     if (*this == rhs) {
       return false;
     }
-    const int64_t bit = rj_array_first_difference_u64(cpu_flags, words_, rhs.words_, kWords + 1);
+    const int64_t bit =
+        rj_internal_array_first_difference_u64(cpu_flags, words_, rhs.words_, kWords + 1);
     if (bit < 0) {
       return false;
     }
@@ -770,11 +771,11 @@ inline bool RegisterSet::none() const {
 }
 
 inline size_t RegisterSet::size(uint64_t cpu_flags) const {
-  return rj_array_count_bits_u64(cpu_flags, words_, kWords + 1);
+  return rj_internal_array_count_bits_u64(cpu_flags, words_, kWords + 1);
 }
 
 inline size_t RegisterSet::ordinary_size(uint64_t cpu_flags) const {
-  return rj_array_count_bits_u64(cpu_flags, words_, kWords);
+  return rj_internal_array_count_bits_u64(cpu_flags, words_, kWords);
 }
 
 inline bool RegisterSet::intersects(RegisterRef ref) const {

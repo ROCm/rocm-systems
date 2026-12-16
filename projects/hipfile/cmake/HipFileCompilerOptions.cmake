@@ -17,6 +17,8 @@
 #       CMAKE_COMPILE_WARNING_AS_ERROR gave it, so setting that turns it
 #       on for every target, including third-party ones.
 
+include_guard(GLOBAL)
+
 include(HipFileClangCompilerOptions)
 include(HipFileGNUCompilerOptions)
 include(HipFileSanitizers)

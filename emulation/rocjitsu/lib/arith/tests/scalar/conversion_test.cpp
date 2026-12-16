@@ -18,7 +18,7 @@ TEST(s_cvt_f32_i32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_f32_i32(f, m, d, a, status);
+        return rj_internal_arith_s_cvt_f32_i32(f, m, d, a, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -36,7 +36,7 @@ TEST(s_cvt_f32_u32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_f32_u32(f, m, d, a, status);
+        return rj_internal_arith_s_cvt_f32_u32(f, m, d, a, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -54,7 +54,7 @@ TEST(s_cvt_i32_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_i32_f32(f, m, d, a, status);
+        return rj_internal_arith_s_cvt_i32_f32(f, m, d, a, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -74,7 +74,7 @@ TEST(s_cvt_u32_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_u32_f32(f, m, d, a, status);
+        return rj_internal_arith_s_cvt_u32_f32(f, m, d, a, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -94,7 +94,7 @@ TEST(s_cvt_f16_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_f16_f32(f, m, d, a, status);
+        return rj_internal_arith_s_cvt_f16_f32(f, m, d, a, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -114,7 +114,7 @@ TEST(s_cvt_f32_f16, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_f32_f16(f, m, d, a, status);
+        return rj_internal_arith_s_cvt_f32_f16(f, m, d, a, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -134,7 +134,7 @@ TEST(s_cvt_hi_f32_f16, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_hi_f32_f16(f, m, d, a, status);
+        return rj_internal_arith_s_cvt_hi_f32_f16(f, m, d, a, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -154,7 +154,7 @@ TEST(s_cvt_pk_rtz_f16_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_cvt_pk_rtz_f16_f32(f, m, d, a, b, status);
+        return rj_internal_arith_s_cvt_pk_rtz_f16_f32(f, m, d, a, b, status);
       },
       [](uint32_t a, uint32_t b, auto, bool flush) {
         (void)b;
@@ -177,29 +177,29 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
     Unary call;
     uint32_t input, expected;
   };
-  const Case cases[] = {{rj_arith_s_cvt_f32_i32_gfx1250, 0x80000000, 0xcf000000},
-                        {rj_arith_s_cvt_f32_u32_gfx1250, 0xffffffff, 0x4f800000},
-                        {rj_arith_s_cvt_i32_f32_gfx1250, 0x7f800000, 0x7fffffff},
-                        {rj_arith_s_cvt_i32_f32_gfx1250, 0xff800000, 0x80000000},
-                        {rj_arith_s_cvt_i32_f32_gfx1250, 0x7f800001, 0},
-                        {rj_arith_s_cvt_u32_f32_gfx1250, 0x4f800000, 0xffffffff},
-                        {rj_arith_s_cvt_u32_f32_gfx1250, 0xbf800000, 0},
-                        {rj_arith_s_cvt_f16_f32_gfx1250, 0x33800000, 1},
-                        {rj_arith_s_cvt_f16_f32_gfx1250, 0x7f800001, 0x7c01},
-                        {rj_arith_s_cvt_f16_f32_gfx1250, 0x47800000, 0x7bff},
-                        {rj_arith_s_cvt_f32_f16_gfx1250, 0x7c01, 0x7f802000},
-                        {rj_arith_s_cvt_hi_f32_f16_gfx1250, 0x7c010000, 0x7f802000},
-                        {rj_arith_s_cvt_hi_f32_f16_gfx1250, 0x00010000, 0x33800000}};
+  const Case cases[] = {{rj_internal_arith_s_cvt_f32_i32_gfx1250, 0x80000000, 0xcf000000},
+                        {rj_internal_arith_s_cvt_f32_u32_gfx1250, 0xffffffff, 0x4f800000},
+                        {rj_internal_arith_s_cvt_i32_f32_gfx1250, 0x7f800000, 0x7fffffff},
+                        {rj_internal_arith_s_cvt_i32_f32_gfx1250, 0xff800000, 0x80000000},
+                        {rj_internal_arith_s_cvt_i32_f32_gfx1250, 0x7f800001, 0},
+                        {rj_internal_arith_s_cvt_u32_f32_gfx1250, 0x4f800000, 0xffffffff},
+                        {rj_internal_arith_s_cvt_u32_f32_gfx1250, 0xbf800000, 0},
+                        {rj_internal_arith_s_cvt_f16_f32_gfx1250, 0x33800000, 1},
+                        {rj_internal_arith_s_cvt_f16_f32_gfx1250, 0x7f800001, 0x7c01},
+                        {rj_internal_arith_s_cvt_f16_f32_gfx1250, 0x47800000, 0x7bff},
+                        {rj_internal_arith_s_cvt_f32_f16_gfx1250, 0x7c01, 0x7f802000},
+                        {rj_internal_arith_s_cvt_hi_f32_f16_gfx1250, 0x7c010000, 0x7f802000},
+                        {rj_internal_arith_s_cvt_hi_f32_f16_gfx1250, 0x00010000, 0x33800000}};
   using namespace rocjitsu::arith::test;
   for (const auto &test : cases) {
     for (auto semantics : semantics_modes()) {
-      uint64_t flags = semantics | RJ_ARITH_FP16_OVFL;
+      uint64_t flags = semantics | RJ_INTERNAL_ARITH_FP16_OVFL;
 
       uint32_t d = test.input, status = 0x80000040U;
-      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                    semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       ASSERT_EQ(test.call(flags, 0, &d, d, &status),
-                strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+                strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d, strict ? test.input : test.expected);
       EXPECT_EQ(status, 0x80000040U);
     }
@@ -224,10 +224,10 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
       uint64_t flags = semantics;
 
       uint32_t d = test.a, status = 0x80000040U;
-      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-      ASSERT_EQ(rj_arith_s_cvt_pk_rtz_f16_f32_gfx1250(flags, 0, &d, d, test.b, &status),
-                strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+      bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                    semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      ASSERT_EQ(rj_internal_arith_s_cvt_pk_rtz_f16_f32_gfx1250(flags, 0, &d, d, test.b, &status),
+                strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d, strict ? test.a : test.expected);
       EXPECT_EQ(status, 0x80000040U);
     }
@@ -235,7 +235,7 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
   uint32_t d = 123, status = 456;
   expect_invalid_flags(
       [&](auto f, auto m) {
-        int error = rj_arith_s_cvt_pk_rtz_f16_f32_gfx1250(f, m, &d, 0, 0, &status);
+        int error = rj_internal_arith_s_cvt_pk_rtz_f16_f32_gfx1250(f, m, &d, 0, 0, &status);
         EXPECT_EQ(d, 123U);
         EXPECT_EQ(status, 456U);
         return error;
@@ -273,7 +273,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f32_i32_captures[] = {
 TEST(s_cvt_f32_i32, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
-        return rj_arith_s_cvt_f32_i32(f, 0, d, a, status);
+        return rj_internal_arith_s_cvt_f32_i32(f, 0, d, a, status);
       },
       s_cvt_f32_i32_captures, 0, 32);
 }
@@ -302,7 +302,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f32_u32_captures[] = {
 TEST(s_cvt_f32_u32, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
-        return rj_arith_s_cvt_f32_u32(f, 0, d, a, status);
+        return rj_internal_arith_s_cvt_f32_u32(f, 0, d, a, status);
       },
       s_cvt_f32_u32_captures, 0, 32);
 }
@@ -364,7 +364,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f16_f32_captures[] = {
 TEST(s_cvt_f16_f32, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
-        return rj_arith_s_cvt_f16_f32(f, 0, d, a, status);
+        return rj_internal_arith_s_cvt_f16_f32(f, 0, d, a, status);
       },
       s_cvt_f16_f32_captures, 32, 16);
 }
@@ -396,7 +396,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_i32_f32_captures[] = {
 TEST(s_cvt_i32_f32, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
-        return rj_arith_s_cvt_i32_f32(f, 0, d, a, status);
+        return rj_internal_arith_s_cvt_i32_f32(f, 0, d, a, status);
       },
       s_cvt_i32_f32_captures, 32, 0, /*rounded=*/false);
 }
@@ -425,7 +425,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_u32_f32_captures[] = {
 TEST(s_cvt_u32_f32, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
-        return rj_arith_s_cvt_u32_f32(f, 0, d, a, status);
+        return rj_internal_arith_s_cvt_u32_f32(f, 0, d, a, status);
       },
       s_cvt_u32_f32_captures, 32, 0, /*rounded=*/false);
 }
@@ -450,7 +450,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_f32_f16_captures[] = {
 TEST(s_cvt_f32_f16, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
-        return rj_arith_s_cvt_f32_f16(f, 0, d, a, status);
+        return rj_internal_arith_s_cvt_f32_f16(f, 0, d, a, status);
       },
       s_cvt_f32_f16_captures, 16, 32, /*rounded=*/false);
 }
@@ -468,7 +468,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_hi_f32_f16_captures[] = {
 TEST(s_cvt_hi_f32_f16, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures<true>(
       [](auto f, auto d, auto a, auto, auto, auto status) {
-        return rj_arith_s_cvt_hi_f32_f16(f, 0, d, a, status);
+        return rj_internal_arith_s_cvt_hi_f32_f16(f, 0, d, a, status);
       },
       s_cvt_hi_f32_f16_captures, 16, 32, /*rounded=*/false);
 }
@@ -503,7 +503,7 @@ const rocjitsu::arith::test::ScalarCapture s_cvt_pk_rtz_f16_f32_captures[] = {
 TEST(s_cvt_pk_rtz_f16_f32, Gfx1201Captures) {
   rocjitsu::arith::test::check_scalar_captures(
       [](auto f, auto d, auto a, auto b, auto, auto status) {
-        return rj_arith_s_cvt_pk_rtz_f16_f32(f, 0, d, a, b, status);
+        return rj_internal_arith_s_cvt_pk_rtz_f16_f32(f, 0, d, a, b, status);
       },
       s_cvt_pk_rtz_f16_f32_captures, 32, 16, /*rounded=*/false, /*reports_silent=*/true);
 }
