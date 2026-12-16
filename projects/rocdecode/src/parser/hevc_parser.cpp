@@ -813,13 +813,17 @@ ParserResult HevcVideoParser::ParsePictureData(const uint8_t* p_stream, uint32_t
         }
     } while (1);
 
-    // Finalize the last (or only) coded picture accumulated from this packet. If there is no
-    // slice data, skip decoding but still honor end of stream in the caller.
+    // Finalize the last (or only) coded picture accumulated from this packet. A packet with no
+    // slice data still sends its SEI messages.
     if (num_slices_ > 0) {
         if ((ret = DecodeCurrentPicture()) != PARSER_OK) {
             FunctionExitLog(g_rocdec_logger);
             return ret;
         }
+    } else if (pfn_get_sei_message_cb_ && sei_message_count_ > 0) {
+        SendSeiMsgPayload();
+        sei_message_count_ = 0;
+        sei_payload_size_ = 0;
     }
 
     FunctionExitLog(g_rocdec_logger);
