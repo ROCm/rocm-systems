@@ -31,24 +31,26 @@
 
 using namespace rocshmem;
 
-__global__ void ReinitTestPut(int *dest, int value, int pe) {
+__global__ void ReinitTestPut(int* dest, int value, int pe) {
   rocshmem_int_p(dest, value, pe);
   rocshmem_quiet();
 }
 
-static int reinit_test_value(int pe) { return 1000 + pe; }
+static int reinit_test_value(int pe) {
+  return 1000 + pe;
+}
 
 ReinitTester::ReinitTester(TesterArguments args) : Tester(args) {}
 
 ReinitTester::~ReinitTester() {}
 
 void ReinitTester::execute() {
-  int me = rocshmem_my_pe();
+  int me   = rocshmem_my_pe();
   int npes = rocshmem_n_pes();
   int next = (me + 1) % npes;
   int prev = (me - 1 + npes) % npes;
 
-  int *dest = static_cast<int *>(rocshmem_malloc(sizeof(int)));
+  int* dest = static_cast<int*>(rocshmem_malloc(sizeof(int)));
   if (dest == nullptr) {
     std::cerr << "PE " << me << ": FAILED: rocshmem_malloc returned NULL\n";
     abort();
@@ -57,17 +59,15 @@ void ReinitTester::execute() {
   CHECK_HIP(hipStreamSynchronize(stream));
   rocshmem_barrier_all();
 
-  hipLaunchKernelGGL(ReinitTestPut, dim3(1), dim3(1), 0, stream, dest,
-                     reinit_test_value(me), next);
+  hipLaunchKernelGGL(ReinitTestPut, dim3(1), dim3(1), 0, stream, dest, reinit_test_value(me), next);
   CHECK_HIP(hipStreamSynchronize(stream));
   rocshmem_barrier_all();
 
   int received = -1;
   CHECK_HIP(hipMemcpy(&received, dest, sizeof(int), hipMemcpyDeviceToHost));
   if (received != reinit_test_value(prev)) {
-    std::cerr << "PE " << me << ": FAILED: received " << received
-              << " from PE " << prev << ", expected " << reinit_test_value(prev)
-              << "\n";
+    std::cerr << "PE " << me << ": FAILED: received " << received << " from PE " << prev
+              << ", expected " << reinit_test_value(prev) << "\n";
     abort();
   }
 
@@ -76,9 +76,7 @@ void ReinitTester::execute() {
 
 void ReinitTester::resetBuffers([[maybe_unused]] size_t size) {}
 
-void ReinitTester::launchKernel([[maybe_unused]] dim3 gridSize,
-                              [[maybe_unused]] dim3 blockSize,
-                              [[maybe_unused]] int loop,
-                              [[maybe_unused]] size_t size) {}
+void ReinitTester::launchKernel([[maybe_unused]] dim3 gridSize, [[maybe_unused]] dim3 blockSize,
+                                [[maybe_unused]] int loop, [[maybe_unused]] size_t size) {}
 
 void ReinitTester::verifyResults([[maybe_unused]] size_t size) {}
