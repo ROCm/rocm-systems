@@ -53,9 +53,8 @@ public:
   /// bare soname through the standard dynamic-linker search path.
   ///
   /// Every dynamically loaded plugin instance retains its image through its
-  /// destruction callback. The loader also retains each image until an
-  /// explicit host unloads librocjitsu after VM teardown; the interposer keeps
-  /// those references through process finalization.
+  /// destruction callback. The interposer additionally retains loaded images
+  /// through process finalization.
   /// Failures (missing library, missing exports, bad config) are reported to the
   /// plugin log and skip that plugin without aborting the others. This low-level
   /// entry point is always best-effort; use configure_plugin_group() with

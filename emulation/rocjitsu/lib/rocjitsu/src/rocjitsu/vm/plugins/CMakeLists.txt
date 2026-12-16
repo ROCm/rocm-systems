@@ -66,8 +66,8 @@ target_link_libraries(
     PRIVATE flatbuffers
     PUBLIC ${CMAKE_DL_LIBS}
 )
-# The explicit host releases its handle table at library unload. The preload
-# image retains the table through process finalizers.
+# Each explicit-host plugin owns its library reference. The preload image also
+# retains a process-lifetime table for objects held by late finalizers.
 rj_add_host_policy_sources(rocjitsu_plugin_loader plugin_loader.cpp)
 
 # Runtime plugin shared objects are only meaningful on Linux (the interposer
