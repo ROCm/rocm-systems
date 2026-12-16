@@ -263,11 +263,22 @@ bool CommandProcessor::has_pending_aql_dispatch_work() const {
 
 bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> process_id,
                                                    std::optional<uint32_t> queue_id) const {
+  // Peer XCDs receive empty kernel shares and replicated barriers for queue
+  // ordering, and retain completed shares until the whole grid retires. Only an
+  // unpublished non-empty peer share or a faulted entry represents unfinished
+  // local work; the owning XCD tracks whole-packet retirement and publication.
+  const auto entry_pending = [](const DispatchEntry &entry) {
+    if (!entry.fanout_peer) {
+      return true;
+    }
+    return (!entry.is_non_kernel() && entry.total_wgs != 0 && !entry.grid_share_published) ||
+           entry.grid_faulted();
+  };
   {
     std::lock_guard lock(fanout_inbox_mutex_);
     if (std::ranges::any_of(fanout_inbox_, [&](const DispatchEntry &entry) {
           return (!process_id || entry.process_id == *process_id) &&
-                 (!queue_id || entry.queue_id == *queue_id);
+                 (!queue_id || entry.queue_id == *queue_id) && entry_pending(entry);
         }))
       return true;
   }
@@ -286,7 +297,11 @@ bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> proce
     if ((process_id && queue.process_id != *process_id) ||
         (queue_id && queue.queue_id != *queue_id))
       return false;
-    if (queue.has_pending_commands() || queue.faulted || queue.command_fault_pending ||
+    const bool pending_commands =
+        std::ranges::any_of(queue.entries, entry_pending) || !queue.dispatches.entries.empty() ||
+        !queue.commands.submissions.empty() || queue.command_access.has_value() ||
+        queue.read_pointer_journal.publication_pending();
+    if (pending_commands || queue.faulted || queue.command_fault_pending ||
         queue.publication_faulted || queue.publication_retry_pending ||
         queue.idle_publication.active() || queue.scratch_request.active() ||
         queue.scratch_reclaim.active())
