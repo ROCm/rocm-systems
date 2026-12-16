@@ -8453,12 +8453,18 @@ amdsmi_status_t amdsmi_get_cpu_model_name(amdsmi_processor_handle processor_hand
   uint32_t sock_ind;
   std::string model_name;
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  AMDSMI_CHECK_INIT();
 
-  amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
+  if (processor_handle == nullptr || cpu_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  // CPU-only API: validate the handle and reject non-CPU (e.g. GPU) handles.
+  amd::smi::AMDSmiProcessor* processor = nullptr;
+  amdsmi_status_t r =
+      amd::smi::AMDSmiSystem::getInstance().handle_to_processor(processor_handle, &processor);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
+  if (processor->get_processor_type() != AMDSMI_PROCESSOR_TYPE_AMD_CPU) return AMDSMI_STATUS_INVAL;
 
-  sock_ind = (uint8_t)std::stoi(proc_id, NULL, 0);
+  sock_ind = processor->get_processor_index();
 
   status = amd::smi::AMDSmiSystem::getInstance().get_cpu_model_name(sock_ind, &model_name);
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
