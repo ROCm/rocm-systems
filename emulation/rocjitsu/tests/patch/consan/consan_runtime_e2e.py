@@ -70,6 +70,7 @@ PUBLICATION_CASES = (
     'publication_earlier_ds_wait',
     'publication_wrong_token',
     'publication_sampled_out',
+    'publication_upper_exec',
 )
 
 # Materialize every tile in issue order before selecting an element and iteration.
@@ -721,6 +722,9 @@ class Driver:
             guest = original.read_bytes()
             prepared = (artifact / 'prepared.hsaco').read_bytes()
             atomic = struct.pack('<III', 0xEE0D407C, 0x02180005, 2)
+            cdna = args.target in ('gfx942', 'gfx950')
+            if cdna:
+                atomic = struct.pack('<II', 0xDD098000, 0x001E0100)
             assert guest.count(atomic) == prepared.count(atomic) == 1
             pc, final = guest.index(atomic), prepared.index(atomic)
             nop, load, store, ds, xcnt = (
@@ -733,34 +737,58 @@ class Driver:
             wb = [0xEE0B007C, 0x00080000, 0]
             earlier_ds_wait = fixture_name == 'publication_earlier_ds_wait'
             weak = fixture_name == 'publication_no_release' or earlier_ds_wait
-            prefix = struct.pack(
-                '<9I',
-                load,
-                store,
-                *([nop] * 3 if weak else wb),
-                store,
-                load,
-                nop if weak else ds,
-                xcnt,
-            )
-            assert guest[pc - 36 : pc] == prepared[final - 36 : final] == prefix
+            branch_opcode = 0xBFA0
+            if cdna:
+                load = 0xBF8C0F70
+                release = [0xE0A08000, 0, 0xBF8C0070]
+                prefix = struct.pack('<3I', *([nop] * 3 if weak else release))
+                acquire = struct.pack('<2I', 0xE0A48000, 0)
+                branch_opcode = 0xBF82
+            elif args.target == 'gfx1201':
+                prefix = struct.pack('<2I', store, nop if weak else 0xBFC80000)
+                acquire = struct.pack('<3I', 0xEE0AC07C, 0x00080000, 0)
+            else:
+                prefix = struct.pack(
+                    '<9I',
+                    load,
+                    store,
+                    *([nop] * 3 if weak else wb),
+                    store,
+                    load,
+                    nop if weak else ds,
+                    xcnt,
+                )
+                acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
             if earlier_ds_wait:
                 # The original LDS drain precedes the addend definition.
+                wait_distance = 16 if args.target == 'gfx1201' else 44
+                if cdna:
+                    wait_distance = 28
+                guest_wait = pc - wait_distance
+                prepared_wait = final - wait_distance
                 assert (
-                    guest[pc - 44 : pc - 40]
-                    == prepared[final - 44 : final - 40]
-                    == struct.pack('<I', ds)
+                    guest[guest_wait : guest_wait + 4]
+                    == prepared[prepared_wait : prepared_wait + 4]
+                    == struct.pack('<I', 0xBF8CC07F if cdna else ds)
                 )
-            acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
             assert (
-                guest[pc + 16 : pc + 36] == prepared[final + 16 : final + 36] == acquire
+                guest[pc - len(prefix) : pc]
+                == prepared[final - len(prefix) : final]
+                == prefix
             )
-            branch, opcode = struct.unpack_from('<hH', prepared, final + 12)
-            assert opcode == 0xBFA0
-            target = final + 16 + branch * 4
+            start = pc + len(atomic) + 4
+            relocated = final + len(atomic) + 4
+            assert (
+                guest[start : start + len(acquire)]
+                == prepared[relocated : relocated + len(acquire)]
+                == acquire
+            )
+            branch, opcode = struct.unpack_from('<hH', prepared, final + len(atomic))
+            assert opcode == branch_opcode
+            target = relocated + branch * 4
             assert (
                 prepared[target : target + 4]
-                == guest[pc + 12 : pc + 16]
+                == guest[start - 4 : start]
                 == struct.pack('<I', load)
             )
         if fixture_name.startswith(('async_to_lds_', 'async_from_lds_')):
@@ -1434,10 +1462,12 @@ class Driver:
                     )
                     assert dispatch['kernel_name'] == 'lds_producer_consumer'
                     assert dispatch['waves_per_workgroup'] == 2
-                    assert (
-                        dispatch['mnemonics']['global_atomic_add_u32']['executions']
-                        == 2
+                    mnemonic = (
+                        'global_atomic_add'
+                        if self.args.target in ('gfx942', 'gfx950')
+                        else 'global_atomic_add_u32'
                     )
+                    assert dispatch['mnemonics'][mnemonic]['executions'] == 2
             (execution,) = decoded['executions']
             rows = execution['rows']
             assert len(rows) == 2
@@ -1446,12 +1476,13 @@ class Driver:
             address = int(re.search(r'counter_address=(\d+)', output)[1])
             assert sorted(int(values[i]) for i in (1, 2)) == [0, 1]
             sampled_out = self.args.case == 'publication_sampled_out'
+            upper_exec = fixture == 'publication_upper_exec'
             for wave, row in enumerate(rows):
                 assert row['wave'] == wave
                 old = int(values[wave + 1])
                 assert row['publication'] == [
                     0x43535041,
-                    1,
+                    0 if upper_exec else 1,
                     address + (4 * wave if fixture == 'publication_wrong_token' else 0),
                     old,
                     old + 1,
@@ -2105,9 +2136,9 @@ def parse_target_arguments(parser, argv=None):
         type=int,
         help=(
             'threads per workgroup. tensor_pipeline_* requires one workgroup of three '
-            'full waves, which is the default for those cases. Atomic, Group-FLAT, '
-            'and other LDS transfer cases default to two waves. Remaining cases '
-            'default to 64 threads.'
+            'full waves, which is the default for those cases. Publication, atomic, '
+            'Group-FLAT, and other LDS transfer cases default to two waves. '
+            'Remaining cases default to 64 threads.'
         ),
     )
     parser.add_argument('--workgroups', type=int, default=1)
@@ -2124,7 +2155,12 @@ def parse_target_arguments(parser, argv=None):
     args = parser.parse_args(argv)
     if (args.address_groups_per_site or 4) > args.wave_size:
         parser.error('--address-groups-per-site must not exceed --wave-size')
-    two_waves = args.case.startswith(
+    if args.case == 'publication_upper_exec' and (args.target, args.wave_size) != (
+        'gfx1201',
+        64,
+    ):
+        parser.error('publication_upper_exec requires --target gfx1201 --wave-size 64')
+    two_waves = args.case in PUBLICATION_CASES or args.case.startswith(
         (
             'atomic_',
             'flat_',

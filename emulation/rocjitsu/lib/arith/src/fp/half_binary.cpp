@@ -31,21 +31,21 @@ int packed_arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruc
                             uint32_t *const *d, const uint32_t *const *a,
                             const uint32_t *const *b) {
   static_assert(Op == rocjitsu::arith::Binary::Add || Op == rocjitsu::arith::Binary::Mul);
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   uint32_t result[32] = {};
   for (int lane = 0; lane < 32; ++lane) {
     for (int half = 0; half < 2; ++half) {
       const uint32_t m =
           rocjitsu::arith::packed_half_instruction_flags(instruction_flags, half != 0);
-      uint16_t x = uint16_t(a[0][lane] >> (m & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
-      uint16_t y = uint16_t(b[0][lane] >> (m & RJ_ARITH_ALU_HIGH_B ? 16 : 0));
-      if (m & RJ_ARITH_ALU_NEG_A) {
+      uint16_t x = uint16_t(a[0][lane] >> (m & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
+      uint16_t y = uint16_t(b[0][lane] >> (m & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0));
+      if (m & RJ_INTERNAL_ARITH_ALU_NEG_A) {
         x ^= 0x8000;
       }
-      if (m & RJ_ARITH_ALU_NEG_B) {
+      if (m & RJ_INTERNAL_ARITH_ALU_NEG_B) {
         y ^= 0x8000;
       }
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         if ((x & 0x7fff) < 0x400) {
           x &= 0x8000;
         }
@@ -58,7 +58,8 @@ int packed_arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruc
       // Finite results keep their exact value for the tininess test.
       double value = __builtin_inf();
       if (mx > 0x7c00 || my > 0x7c00) {
-        encoded = (mx > 0x7c00 ? x : y) | ((!Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE)) ? 0x200 : 0);
+        encoded = (mx > 0x7c00 ? x : y) |
+                  ((!Rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) ? 0x200 : 0);
       } else if constexpr (Op == rocjitsu::arith::Binary::Add) {
         if (mx == 0x7c00 && my == 0x7c00 && ((x ^ y) & 0x8000)) {
           encoded = 0xfe00;
@@ -71,7 +72,7 @@ int packed_arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruc
             value = rounding == 2 ? -0.0 : 0.0;
           }
           encoded = rocjitsu::arith::half_fma_narrow(rocjitsu::arith::bit_cast<uint64_t>(value),
-                                                     flags & RJ_ARITH_FP16_OVFL, rounding);
+                                                     flags & RJ_INTERNAL_ARITH_FP16_OVFL, rounding);
         }
       } else {
         if ((mx == 0 && my == 0x7c00) || (my == 0 && mx == 0x7c00)) {
@@ -82,18 +83,18 @@ int packed_arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruc
           value =
               double(rocjitsu::arith::f16_to_float(x)) * double(rocjitsu::arith::f16_to_float(y));
           encoded = rocjitsu::arith::half_fma_narrow(rocjitsu::arith::bit_cast<uint64_t>(value),
-                                                     flags & RJ_ARITH_FP16_OVFL, rounding);
+                                                     flags & RJ_INTERNAL_ARITH_FP16_OVFL, rounding);
         }
       }
       const bool preserve_nan =
-          Rdna3 && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && (encoded & 0x7fff) > 0x7c00;
-      if ((m & RJ_ARITH_ALU_CLAMP) && !preserve_nan) {
+          Rdna3 && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) && (encoded & 0x7fff) > 0x7c00;
+      if ((m & RJ_INTERNAL_ARITH_ALU_CLAMP) && !preserve_nan) {
         encoded = rocjitsu::arith::half_fma_clamp(encoded);
       }
 
       // Tininess is judged after rounding: a product that reaches the smallest normal only
       // on the subnormal grid still flushes. Every subnormal result is tiny.
-      if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+      if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
           (rocjitsu::arith::half_rounds_below(value, 0x1p-14, rounding))) {
         encoded &= 0x8000;
       }
@@ -105,7 +106,7 @@ int packed_arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruc
       d[0][lane] = result[lane];
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Ordinary directed ADD/SUB/MUL follows rocjitsu fp_mode::arithmetic_f16:
@@ -115,16 +116,16 @@ template <rocjitsu::arith::Binary Op, bool Rdna3>
 int arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                      uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                      bool exact, bool preserve_input_snan, bool negative_invalid_qnan = false) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
-  const unsigned a_shift = instruction_flags & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const unsigned b_shift = instruction_flags & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
-  const unsigned d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned a_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const unsigned b_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
+  const unsigned d_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const unsigned omod = (instruction_flags >> 6) & 3;
   uint16_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
     uint16_t x = uint16_t(a[0][lane] >> a_shift);
     uint16_t y = uint16_t(b[0][lane] >> b_shift);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       if ((x & 0x7fff) < 0x400) {
         x &= 0x8000;
       }
@@ -132,16 +133,16 @@ int arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruction_fl
         y &= 0x8000;
       }
     }
-    if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       x &= 0x7fff;
     }
-    if (instruction_flags & RJ_ARITH_ALU_ABS_B) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_B) {
       y &= 0x7fff;
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       x ^= 0x8000;
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_B) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_B) {
       y ^= 0x8000;
     }
     if constexpr (Op == rocjitsu::arith::Binary::Sub) {
@@ -174,8 +175,9 @@ int arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruction_fl
     // Hardware rounds to FP16 before OMOD. Loose keeps the wider result so that scaling
     // and destination rounding can be combined.
     if (exact && omod && __builtin_isfinite(value)) {
-      value = rocjitsu::arith::f16_to_float(rocjitsu::arith::half_fma_narrow(
-          rocjitsu::arith::bit_cast<uint64_t>(value), flags & RJ_ARITH_FP16_OVFL, rounding));
+      value = rocjitsu::arith::f16_to_float(
+          rocjitsu::arith::half_fma_narrow(rocjitsu::arith::bit_cast<uint64_t>(value),
+                                           flags & RJ_INTERNAL_ARITH_FP16_OVFL, rounding));
     }
     if (omod) {
       // Halving gives a signed zero when the rounded result has the smallest exponent.
@@ -196,8 +198,8 @@ int arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruction_fl
       }
     }
     const bool nan = value != value;
-    if ((instruction_flags & RJ_ARITH_ALU_CLAMP) &&
-        !(nan && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+    if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+        !(nan && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
       value = !(value > 0) ? 0 : value > 1 ? 1 : value;
     }
 
@@ -205,11 +207,11 @@ int arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruction_fl
     const uint64_t magnitude = rocjitsu::arith::double_bits(value) & 0x7fffffffffffffffULL;
     uint16_t encoded =
         magnitude >= 0x7ff0000000000000ULL
-            ? rocjitsu::arith::float_to_f16(float(value), flags & RJ_ARITH_FP16_OVFL)
+            ? rocjitsu::arith::float_to_f16(float(value), flags & RJ_INTERNAL_ARITH_FP16_OVFL)
             : rocjitsu::arith::half_fma_narrow(rocjitsu::arith::bit_cast<uint64_t>(value),
-                                               flags & RJ_ARITH_FP16_OVFL, rounding);
+                                               flags & RJ_INTERNAL_ARITH_FP16_OVFL, rounding);
     // OMOD has already zeroed tiny results; scaled results are normal.
-    if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (tiny)) {
+    if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (tiny)) {
       encoded &= 0x8000;
     }
 
@@ -228,7 +230,7 @@ int arithmetic_modes(uint64_t flags, uint32_t exec_mask, uint32_t instruction_fl
       d[0][lane] = (d[0][lane] & ~(0xffffU << d_shift)) | (uint32_t(result[lane]) << d_shift);
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Computes masked scalar results; GuestDenormals enables guest input/output flushing.
@@ -243,17 +245,17 @@ half_binary_scalar(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flag
                           ? rocjitsu::arith::packed_half_instruction_flags(instruction_flags, false)
                           : uint32_t(instruction_flags),
                       rocjitsu::arith::packed_half_instruction_flags(instruction_flags, true)};
-  int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int d_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
     result[lane] = 0;
     for (int half = 0; half < (Packed ? 2 : 1); ++half) {
       uint32_t m = modes[half];
-      int a_shift = m & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-      int b_shift = m & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
+      int a_shift = m & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+      int b_shift = m & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
       uint16_t a_bits = uint16_t(a[0][lane] >> a_shift);
       uint16_t b_bits = uint16_t(b[0][lane] >> b_shift);
-      if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
         if ((a_bits & 0x7fff) < 0x0400) {
           a_bits &= 0x8000;
         }
@@ -288,8 +290,8 @@ half_binary_scalar(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flag
                                  Op == rocjitsu::arith::Binary::MaxLegacyCdna;
         constexpr bool first_nan = Op != rocjitsu::arith::Binary::MinLegacyCdna &&
                                    Op != rocjitsu::arith::Binary::MaxLegacyCdna;
-        value =
-            rocjitsu::arith::minmax_legacy<maximum, first_nan>(x, y, flags & RJ_ARITH_FP_IEEE_MODE);
+        value = rocjitsu::arith::minmax_legacy<maximum, first_nan>(
+            x, y, flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
       }
       if constexpr (Op == rocjitsu::arith::Binary::MinNum) {
         value = rocjitsu::arith::minmax<false, false>(x, y);
@@ -318,13 +320,13 @@ half_binary_scalar(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flag
           value = y;
         }
       }
-      if (arithmetic && !Packed && (m & RJ_ARITH_ALU_OMOD_MASK)) {
+      if (arithmetic && !Packed && (m & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)) {
         // OMOD turns a tiny result into +0. Hardware rounds the others before scaling.
         if (tiny) {
           value = 0;
         } else if (exact) {
           value = rocjitsu::arith::f16_to_float(
-              rocjitsu::arith::float_to_f16(value, flags & RJ_ARITH_FP16_OVFL));
+              rocjitsu::arith::float_to_f16(value, flags & RJ_INTERNAL_ARITH_FP16_OVFL));
         }
       }
       if (arithmetic && exact && __builtin_isnan(value)) {
@@ -334,15 +336,15 @@ half_binary_scalar(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flag
           value = rocjitsu::arith::as_float(rocjitsu::arith::as_bits(value) | 0x00400000U);
         }
       }
-      if ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) &&
+      if ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
           (rocjitsu::arith::as_bits(value) & 0x7fffffff) > 0x7f800000) {
-        m &= ~RJ_ARITH_ALU_CLAMP;
+        m &= ~RJ_INTERNAL_ARITH_ALU_CLAMP;
       }
       uint16_t encoded;
       if constexpr (arithmetic) {
         encoded = rocjitsu::arith::float_to_f16(
             rocjitsu::arith::alu_output_f16</*AfterRounding=*/true>(value, m),
-            flags & RJ_ARITH_FP16_OVFL);
+            flags & RJ_INTERNAL_ARITH_FP16_OVFL);
       } else {
         encoded = uint16_t(rocjitsu::arith::selection_output<16>(
             rocjitsu::arith::float_to_f16(value, false), m, flags));
@@ -350,7 +352,7 @@ half_binary_scalar(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flag
       if constexpr (Rdna3 && arithmetic) {
         // gfx11 preserves input sNaNs when IEEE is clear. The FP32/FP16 conversions are
         // bit-exact for NaNs, so the modified source keeps its signaling bit.
-        if (preserve_input_snan && !(m & RJ_ARITH_ALU_CLAMP)) {
+        if (preserve_input_snan && !(m & RJ_INTERNAL_ARITH_ALU_CLAMP)) {
           if (__builtin_isnan(x)) {
             encoded = rocjitsu::arith::float_to_f16(x);
           } else if (__builtin_isnan(y)) {
@@ -359,7 +361,8 @@ half_binary_scalar(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flag
         }
       }
       // Every subnormal result is tiny; OMOD has already zeroed tiny results.
-      if (GuestDenormals && arithmetic && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (tiny)) {
+      if (GuestDenormals && arithmetic && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+          (tiny)) {
         encoded &= 0x8000;
       }
 
@@ -375,7 +378,7 @@ half_binary_scalar(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flag
       }
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Evaluate FP16 binary arithmetic or selection for the selected lanes. Reject invalid controls
@@ -396,22 +399,28 @@ int half_binary(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
                                                 force_quiet_snan);
                                           });
     } else {
-      return RJ_ARITH_ERROR_INVALID_FLAGS;
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
   }
 
-  const uint32_t known =
-      Packed ? RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B | RJ_ARITH_PK_NEG_HI_A |
-                   RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_CLAMP | RJ_ARITH_PK_LO_A_HIGH |
-                   RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_HI_B_LOW
-             : RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B |
-                   RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A |
-                   RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D;
+  const uint32_t known = Packed
+                             ? RJ_INTERNAL_ARITH_PK_NEG_LO_A | RJ_INTERNAL_ARITH_PK_NEG_LO_B |
+                                   RJ_INTERNAL_ARITH_PK_NEG_HI_A | RJ_INTERNAL_ARITH_PK_NEG_HI_B |
+                                   RJ_INTERNAL_ARITH_PK_CLAMP | RJ_INTERNAL_ARITH_PK_LO_A_HIGH |
+                                   RJ_INTERNAL_ARITH_PK_LO_B_HIGH | RJ_INTERNAL_ARITH_PK_HI_A_LOW |
+                                   RJ_INTERNAL_ARITH_PK_HI_B_LOW
+                             : RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
+                                   RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+                                   RJ_INTERNAL_ARITH_ALU_OMOD_HALF | RJ_INTERNAL_ARITH_ALU_CLAMP |
+                                   RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B |
+                                   RJ_INTERNAL_ARITH_ALU_HIGH_D;
   constexpr bool arithmetic = rocjitsu::arith::is_arithmetic(Op);
-  constexpr uint64_t fp_flags = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE;
+  constexpr uint64_t fp_flags = RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                RJ_INTERNAL_ARITH_FP_IEEE_MODE;
 
-  constexpr uint64_t mode_flags = RJ_ARITH_FP_ROUND_MASK | (Rdna3 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+  constexpr uint64_t mode_flags =
+      RJ_INTERNAL_ARITH_FP_ROUND_MASK | (Rdna3 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
   if (int error =
           rocjitsu::arith::validate(flags, instruction_flags & ~known, fp_flags | mode_flags)) {
     return error;
@@ -419,60 +428,62 @@ int half_binary(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, 
   // RDNA3/RDNA4 entries opt in to strict exact; CDNA, gfx1250 and RDNA2 adapters opt out.
   constexpr bool exact_capable = ExactCapable;
   if (arithmetic && !exact_capable &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if constexpr (Rdna3 && !Packed) {
     instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
   }
   if (exec_mask == 0) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   // Packed exact arithmetic uses the same SIMD backends as unpacked exact arithmetic.
   const bool exact_mode =
       exact || (Packed && arithmetic && exact_capable && rocjitsu::arith::is_exact(flags));
   // gfx11 keeps signaling NaN inputs when IEEE is clear.
   const bool preserve_input_snan =
-      !force_quiet_snan && Rdna3 && exact_mode && !(flags & RJ_ARITH_FP_IEEE_MODE);
+      !force_quiet_snan && Rdna3 && exact_mode && !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (rocjitsu::arith::is_selection(Op)) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::selection_f16_x86_64_v4(Op, Packed, flags, exec_mask,
                                                uint32_t(instruction_flags), d[0], a[0], b[0]);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
   if constexpr (arithmetic) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::half_binary_x86_64_v4<Op, Packed>(flags, exec_mask,
                                                          uint32_t(instruction_flags), d[0], a[0],
                                                          b[0], exact_mode, preserve_input_snan);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::half_binary_x86_64_v3<Op, Packed>(flags, exec_mask, instruction_flags, d[0],
                                                        a[0], b[0], exact_mode, preserve_input_snan);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   if constexpr (!Packed && arithmetic) {
-    if (flags & RJ_ARITH_FP_ROUND_MASK) {
+    if (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
       return arithmetic_modes<Op, Rdna3>(flags, exec_mask, uint32_t(instruction_flags), d, a, b,
                                          exact_mode, preserve_input_snan, negative_invalid_qnan);
     }
   }
   if constexpr (Packed && arithmetic) {
-    if (exact_mode || (flags & RJ_ARITH_FP_ROUND_MASK) ||
-        ((instruction_flags & RJ_ARITH_PK_CLAMP) && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+    if (exact_mode || (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) ||
+        ((instruction_flags & RJ_INTERNAL_ARITH_PK_CLAMP) &&
+         (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
       return packed_arithmetic_modes<Op, Rdna3>(flags, exec_mask, uint32_t(instruction_flags), d, a,
                                                 b);
     }
   }
   if constexpr (Packed) {
-    if (!(flags & (RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
+    if (!(flags & (RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                   RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
       return half_binary_scalar<Op, Packed, false, Rdna3>(flags, exec_mask, instruction_flags, d, a,
                                                           b, exact, preserve_input_snan,
                                                           negative_invalid_qnan);
@@ -498,7 +509,7 @@ int half_binary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags =
@@ -511,7 +522,7 @@ int half_binary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_
       return error;
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Packed selection uses the ordinary FP16 cause rule independently on each
@@ -529,14 +540,15 @@ int rdna_packed_selection(uint64_t flags, Mask exec, uint64_t mode, uint32_t *co
     return error;
   }
   if (!exec) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   const bool report = reports_fp_status(flags);
   if ((report && !status) || !d || !d[0] || !a || !a[0] || !b || !b[0]) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   constexpr bool legacy = Op == Binary::MinLegacy || Op == Binary::MaxLegacy;
-  if (!report || (mode & RJ_ARITH_PK_CLAMP) || (legacy && !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+  if (!report || (mode & RJ_INTERNAL_ARITH_PK_CLAMP) ||
+      (legacy && !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
     return numeric(value_flags, exec, mode, d, a, b, nullptr);
   }
   uint32_t causes = 0;
@@ -546,7 +558,7 @@ int rdna_packed_selection(uint64_t flags, Mask exec, uint64_t mode, uint32_t *co
       const unsigned lane = __builtin_ctzll(live);
       auto x = classify_input<16>(selection_operand<16>(a, lane, selected, 0));
       auto y = classify_input<16>(selection_operand<16>(b, lane, selected, 1));
-      causes |= pair_causes(x, y, 1, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      causes |= pair_causes(x, y, 1, flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
     }
   }
   const int error = numeric(value_flags, exec, mode, d, a, b, nullptr);
@@ -561,14 +573,14 @@ int cdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *
                 const uint32_t *const *a, const uint32_t *const *b, uint32_t * = nullptr) {
   constexpr bool negative_invalid_qnan = false;
   if constexpr (!Packed) {
-    mode &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+    mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA);
   }
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   // Ordinary CDNA arithmetic quiets signaling NaNs even with IEEE clear.
   constexpr bool force_quiet_snan = !Packed;
@@ -589,7 +601,7 @@ int loose_only_binary(uint64_t flags, Mask exec_mask, uint64_t instruction_flags
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if constexpr (sizeof(Mask) == 4) {
     return half_binary<Op, false, Rdna3, false>(flags, exec_mask, instruction_flags, d, a, b,
@@ -610,11 +622,12 @@ int gfx10_binary_policy(uint64_t flags, Mask exec, uint64_t mode, uint32_t *cons
   if (int error = validate_semantics(flags)) {
     return error;
   }
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const bool qualified = semantics >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+  const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
+  const bool qualified = semantics >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   if ((NamedChip || qualified) &&
-      (mode & (RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D))) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+      (mode & (RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B |
+               RJ_INTERNAL_ARITH_ALU_HIGH_D))) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (qualified) {
     return Qualified(flags, exec, mode, d, a, b, state);
@@ -639,10 +652,10 @@ int gfx950_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
       return error;
     }
     if (rocjitsu::arith::reports_fp_status(flags)) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
     if (mode >> 32) {
-      return RJ_ARITH_ERROR_INVALID_FLAGS;
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
     constexpr bool negative_invalid_qnan = true;
     const bool exact = rocjitsu::arith::is_exact(flags);
@@ -655,19 +668,19 @@ int gfx950_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
     }
   } else {
     const bool requested_mode2 =
-        (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-    const bool has_sdwa = (mode & RJ_ARITH_ALU_SDWA) != 0;
+        (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const bool has_sdwa = (mode & RJ_INTERNAL_ARITH_ALU_SDWA) != 0;
     const bool active_sdwa_omod =
-        has_sdwa &&
-        (rocjitsu::arith::rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK) != 0;
+        has_sdwa && (rocjitsu::arith::rdna3_output_modifiers(flags, mode) &
+                     RJ_INTERNAL_ARITH_ALU_OMOD_MASK) != 0;
     const bool uncaptured_dpp = (mode >> 32) != 0;
-    mode &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+    mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA);
 
     if (int error = rocjitsu::arith::validate_semantics(flags)) {
       return error;
     }
     if (rocjitsu::arith::reports_fp_status(flags)) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
     constexpr bool negative_invalid_qnan = true;
     const bool exact = rocjitsu::arith::is_exact(flags);
@@ -676,7 +689,7 @@ int gfx950_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
       return error;
     }
     if (requested_mode2 && (uncaptured_dpp || active_sdwa_omod)) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
     if constexpr (sizeof(Mask) == 4) {
       return half_binary<Op, false, true, true>(flags, exec_mask, mode, d, a, b, exact,
@@ -692,14 +705,14 @@ int gfx950_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
 // Add the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_add_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Add, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -716,30 +729,31 @@ int rocjitsu::arith::gfx12_add_f16_w32_numeric(uint64_t flags, uint32_t exec_mas
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Add, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_add_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_add_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                        excp_flag_user);
+int rj_internal_arith_v_add_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_add_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_sub_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Sub, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -756,30 +770,32 @@ int rocjitsu::arith::gfx12_sub_f16_w32_numeric(uint64_t flags, uint32_t exec_mas
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Sub, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_sub_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_sub_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                        excp_flag_user);
+int rj_internal_arith_v_sub_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_sub_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_subrev_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Subrev, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -797,30 +813,31 @@ int rocjitsu::arith::gfx12_subrev_f16_w32_numeric(uint64_t flags, uint32_t exec_
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Subrev, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_subrev_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_subrev_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+int rj_internal_arith_v_subrev_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_subrev_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                    excp_flag_user);
 }
 
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_mul_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Mul, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -837,115 +854,120 @@ int rocjitsu::arith::gfx12_mul_f16_w32_numeric(uint64_t flags, uint32_t exec_mas
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Mul, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_mul_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_mul_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                        excp_flag_user);
+int rj_internal_arith_v_mul_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_mul_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Select the minimum with numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_min_num_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_min_num_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::MinNum>(flags, exec_mask, instruction_flags, d, a, b);
 }
 
-int rj_arith_v_min_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_min_num_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, false, false>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_min_num_f16_w32_gfx1250);
+      rj_internal_arith_v_min_num_f16_w32_gfx1250);
 }
 
 // Select the maximum with numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_max_num_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_max_num_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::MaxNum>(flags, exec_mask, instruction_flags, d, a, b);
 }
 
-int rj_arith_v_max_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_max_num_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, true, false>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_max_num_f16_w32_gfx1250);
+      rj_internal_arith_v_max_num_f16_w32_gfx1250);
 }
 
 // Select the NaN-propagating minimum for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_minimum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_minimum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Minimum>(flags, exec_mask, instruction_flags, d, a,
                                                        b);
 }
 
-int rj_arith_v_minimum_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_minimum_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_minimum_f16_w32_gfx1250);
+      rj_internal_arith_v_minimum_f16_w32_gfx1250);
 }
 
 // Select the NaN-propagating maximum for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_maximum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_maximum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Maximum>(flags, exec_mask, instruction_flags, d, a,
                                                        b);
 }
 
-int rj_arith_v_maximum_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_maximum_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_maximum_f16_w32_gfx1250);
+      rj_internal_arith_v_maximum_f16_w32_gfx1250);
 }
 
 // Add the operands with packed elements for selected lanes.
@@ -960,26 +982,27 @@ int rocjitsu::arith::gfx12_pk_add_f16_w32_numeric(uint64_t flags, uint32_t exec_
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary<rocjitsu::arith::Binary::Add, true>(flags, exec_mask, instruction_flags, d, a,
                                                          b, false);
 }
 
-int rj_arith_v_pk_add_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_pk_add_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+int rj_internal_arith_v_pk_add_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_pk_add_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                    excp_flag_user);
 }
 
-int rj_arith_v_pk_add_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_add_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint32_t *excp_flag_user) {
   return rocjitsu::arith::gfx12_pk_add_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a, b,
                                                        excp_flag_user);
 }
@@ -996,37 +1019,38 @@ int rocjitsu::arith::gfx12_pk_mul_f16_w32_numeric(uint64_t flags, uint32_t exec_
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary<rocjitsu::arith::Binary::Mul, true>(flags, exec_mask, instruction_flags, d, a,
                                                          b, false);
 }
 
-int rj_arith_v_pk_mul_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_pk_mul_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+int rj_internal_arith_v_pk_mul_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_pk_mul_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                    excp_flag_user);
 }
 
 // Select the minimum with packed elements, numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_min_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_min_num_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary<rocjitsu::arith::Binary::MinNum, true>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
@@ -1035,18 +1059,18 @@ int rj_arith_v_pk_min_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
 // Select the maximum with packed elements, numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_max_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_max_num_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary<rocjitsu::arith::Binary::MaxNum, true>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
@@ -1055,18 +1079,18 @@ int rj_arith_v_pk_max_num_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
 // Select the NaN-propagating minimum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_minimum_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_minimum_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary<rocjitsu::arith::Binary::Minimum, true>(flags, exec_mask, instruction_flags, d,
                                                              a, b);
@@ -1075,18 +1099,18 @@ int rj_arith_v_pk_minimum_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
 // Select the NaN-propagating maximum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_maximum_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_maximum_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary<rocjitsu::arith::Binary::Maximum, true>(flags, exec_mask, instruction_flags, d,
                                                              a, b);
@@ -1103,7 +1127,7 @@ static int rj_arith_v_min_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1112,9 +1136,9 @@ static int rj_arith_v_min_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
       });
 }
 
-int rj_arith_v_min_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           uint32_t *trapsts) {
+int rj_internal_arith_v_min_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts) {
   return rocjitsu::arith::rdna_binary_selection<16, true, false, false>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_min_f16_w32_numeric);
 }
@@ -1130,7 +1154,7 @@ static int rj_arith_v_max_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1139,9 +1163,9 @@ static int rj_arith_v_max_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
       });
 }
 
-int rj_arith_v_max_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           uint32_t *trapsts) {
+int rj_internal_arith_v_max_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts) {
   return rocjitsu::arith::rdna_binary_selection<16, true, true, false>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_max_f16_w32_numeric);
 }
@@ -1149,14 +1173,15 @@ int rj_arith_v_max_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Select the minimum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_min_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_min_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::MinLegacy, true, true>(flags, exec_mask,
                                                                      instruction_flags, d, a, b);
@@ -1165,14 +1190,15 @@ int rj_arith_v_pk_min_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 // Select the maximum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_max_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_max_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::MaxLegacy, true, true>(flags, exec_mask,
                                                                      instruction_flags, d, a, b);
@@ -1181,14 +1207,14 @@ int rj_arith_v_pk_max_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 // Add the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Add, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -1205,30 +1231,31 @@ int rocjitsu::arith::gfx12_add_f16_w64_numeric(uint64_t flags, uint64_t exec_mas
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Add, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_add_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_add_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                        excp_flag_user);
+int rj_internal_arith_v_add_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_add_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_sub_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Sub, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -1245,30 +1272,32 @@ int rocjitsu::arith::gfx12_sub_f16_w64_numeric(uint64_t flags, uint64_t exec_mas
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Sub, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_sub_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_sub_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                        excp_flag_user);
+int rj_internal_arith_v_sub_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_sub_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_subrev_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Subrev, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -1286,30 +1315,31 @@ int rocjitsu::arith::gfx12_subrev_f16_w64_numeric(uint64_t flags, uint64_t exec_
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Subrev, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_subrev_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_subrev_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+int rj_internal_arith_v_subrev_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_subrev_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                    excp_flag_user);
 }
 
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_mul_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Mul, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
@@ -1326,117 +1356,122 @@ int rocjitsu::arith::gfx12_mul_f16_w64_numeric(uint64_t flags, uint64_t exec_mas
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Mul, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, rocjitsu::arith::is_exact(flags));
 }
 
-int rj_arith_v_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_mul_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                        excp_flag_user);
+int rj_internal_arith_v_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_mul_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                 excp_flag_user);
 }
 
 // Select the minimum with numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_min_num_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_min_num_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MinNum>(flags, exec_mask, instruction_flags, d,
                                                              a, b);
 }
 
-int rj_arith_v_min_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_min_num_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, false, false>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_min_num_f16_w64_gfx1250);
+      rj_internal_arith_v_min_num_f16_w64_gfx1250);
 }
 
 // Select the maximum with numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_max_num_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_max_num_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MaxNum>(flags, exec_mask, instruction_flags, d,
                                                              a, b);
 }
 
-int rj_arith_v_max_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_max_num_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, true, false>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_max_num_f16_w64_gfx1250);
+      rj_internal_arith_v_max_num_f16_w64_gfx1250);
 }
 
 // Select the NaN-propagating minimum for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_minimum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_minimum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Minimum>(flags, exec_mask, instruction_flags,
                                                               d, a, b);
 }
 
-int rj_arith_v_minimum_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_minimum_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_minimum_f16_w64_gfx1250);
+      rj_internal_arith_v_minimum_f16_w64_gfx1250);
 }
 
 // Select the NaN-propagating maximum for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Maximum>(flags, exec_mask, instruction_flags,
                                                               d, a, b);
 }
 
-int rj_arith_v_maximum_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_maximum_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_binary_selection<16, false, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user,
-      rj_arith_v_maximum_f16_w64_gfx1250);
+      rj_internal_arith_v_maximum_f16_w64_gfx1250);
 }
 
 // Add the operands with packed elements for selected lanes.
@@ -1451,26 +1486,27 @@ int rocjitsu::arith::gfx12_pk_add_f16_w64_numeric(uint64_t flags, uint64_t exec_
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Add, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, false);
 }
 
-int rj_arith_v_pk_add_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_pk_add_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+int rj_internal_arith_v_pk_add_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_pk_add_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                    excp_flag_user);
 }
 
-int rj_arith_v_pk_add_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_add_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint32_t *excp_flag_user) {
   return rocjitsu::arith::gfx12_pk_add_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a, b,
                                                        excp_flag_user);
 }
@@ -1487,37 +1523,38 @@ int rocjitsu::arith::gfx12_pk_mul_f16_w64_numeric(uint64_t flags, uint64_t exec_
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Mul, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, false);
 }
 
-int rj_arith_v_pk_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return rj_arith_v_pk_mul_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
-                                           excp_flag_user);
+int rj_internal_arith_v_pk_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint32_t *excp_flag_user) {
+  return rj_internal_arith_v_pk_mul_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b,
+                                                    excp_flag_user);
 }
 
 // Select the minimum with packed elements, numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_min_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_min_num_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MinNum, true>(flags, exec_mask,
                                                                    instruction_flags, d, a, b);
@@ -1526,18 +1563,18 @@ int rj_arith_v_pk_min_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // Select the maximum with packed elements, numeric-preferred NaN selection for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_max_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_max_num_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MaxNum, true>(flags, exec_mask,
                                                                    instruction_flags, d, a, b);
@@ -1546,18 +1583,18 @@ int rj_arith_v_pk_max_num_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // Select the NaN-propagating minimum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_minimum_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_minimum_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Minimum, true>(flags, exec_mask,
                                                                     instruction_flags, d, a, b);
@@ -1566,18 +1603,18 @@ int rj_arith_v_pk_minimum_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // Select the NaN-propagating maximum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_maximum_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b,
-                                  [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_pk_maximum_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Maximum, true>(flags, exec_mask,
                                                                     instruction_flags, d, a, b);
@@ -1594,7 +1631,7 @@ static int rj_arith_v_min_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1603,9 +1640,9 @@ static int rj_arith_v_min_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
       });
 }
 
-int rj_arith_v_min_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           uint32_t *trapsts) {
+int rj_internal_arith_v_min_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts) {
   return rocjitsu::arith::rdna_binary_selection<16, true, false, false>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_min_f16_w64_numeric);
 }
@@ -1621,7 +1658,7 @@ static int rj_arith_v_max_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1630,9 +1667,9 @@ static int rj_arith_v_max_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
       });
 }
 
-int rj_arith_v_max_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                           uint32_t *trapsts) {
+int rj_internal_arith_v_max_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, uint32_t *trapsts) {
   return rocjitsu::arith::rdna_binary_selection<16, true, true, false>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_max_f16_w64_numeric);
 }
@@ -1640,14 +1677,15 @@ int rj_arith_v_max_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Select the minimum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_min_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_min_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MinLegacy, true, true>(
       flags, exec_mask, instruction_flags, d, a, b);
@@ -1656,14 +1694,15 @@ int rj_arith_v_pk_min_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 // Select the maximum with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_max_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_max_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MaxLegacy, true, true>(
       flags, exec_mask, instruction_flags, d, a, b);
@@ -1672,14 +1711,15 @@ int rj_arith_v_pk_max_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 // Add the operands with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_add_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_add_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Add, true, true>(flags, exec_mask, instruction_flags,
                                                                d, a, b, false);
@@ -1688,14 +1728,15 @@ int rj_arith_v_pk_add_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 // Multiply the operands with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_mul_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::Mul, true, true>(flags, exec_mask, instruction_flags,
                                                                d, a, b, false);
@@ -1704,14 +1745,15 @@ int rj_arith_v_pk_mul_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 // Add the operands with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_add_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Add, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, false);
@@ -1720,28 +1762,30 @@ int rj_arith_v_pk_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 // Multiply the operands with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_mul_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::Mul, true, true>(
       flags, exec_mask, instruction_flags, d, a, b, false);
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1751,14 +1795,15 @@ int rj_arith_v_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t i
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_min_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_min_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1768,14 +1813,15 @@ int rj_arith_v_min_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_max_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_max_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1785,14 +1831,15 @@ int rj_arith_v_max_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t i
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_max_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_max_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F16>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1802,108 +1849,120 @@ int rj_arith_v_max_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_pk_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::MinLegacyCdna, true, true>(
       flags, exec_mask, instruction_flags, d, a, b);
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_pk_min_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_min_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MinLegacyCdna, true, true>(
       flags, exec_mask, instruction_flags, d, a, b);
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_pk_max_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_max_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary<rocjitsu::arith::Binary::MaxLegacyCdna, true, true>(
       flags, exec_mask, instruction_flags, d, a, b);
 }
 
 // Select FP16 operands with the inherited CDNA two-NaN and signaling-priority rules.
-int rj_arith_v_pk_max_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_max_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return half_binary_wave64<rocjitsu::arith::Binary::MaxLegacyCdna, true, true>(
       flags, exec_mask, instruction_flags, d, a, b);
 }
 
 // MI350X (gfx950) legacy FP16 selection uses first-NaN priority, matching the RDNA3 model.
-int rj_arith_v_min_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_min_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return rj_arith_v_min_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_min_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_min_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return rj_arith_v_min_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_max_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_max_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return rj_arith_v_max_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_max_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_max_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return rj_arith_v_max_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_pk_min_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
-  return rj_arith_v_pk_min_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_pk_min_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint32_t *trapsts) {
+  return rj_internal_arith_v_pk_min_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_pk_min_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
-  return rj_arith_v_pk_min_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_pk_min_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint32_t *trapsts) {
+  return rj_internal_arith_v_pk_min_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_pk_max_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
-  return rj_arith_v_pk_max_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_pk_max_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint32_t *trapsts) {
+  return rj_internal_arith_v_pk_max_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_pk_max_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
-  return rj_arith_v_pk_max_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_pk_max_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint32_t *trapsts) {
+  return rj_internal_arith_v_pk_max_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 namespace {
@@ -1917,13 +1976,13 @@ bool packed_selection_has_nan([[maybe_unused]] uint64_t flags, uint64_t exec_mas
     return false;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     return rocjitsu::arith::packed_f16_has_nan_x86_64_v4(exec_mask, lanes, instruction_flags,
                                                          inputs, 2);
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     return rocjitsu::arith::packed_f16_has_nan_x86_64_v3(exec_mask, lanes, instruction_flags,
                                                          inputs, 2);
   }
@@ -1940,7 +1999,7 @@ template <typename Mask, typename Call>
 int cdna_packed_selection(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                           uint32_t *status) {
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     if (int error = call(flags, Mask(0), instruction_flags, nullptr, nullptr, nullptr, status)) {
       return error;
     }
@@ -1948,7 +2007,7 @@ int cdna_packed_selection(Call call, uint64_t flags, Mask exec_mask, uint64_t in
     const uint32_t *const *const inputs[] = {a, b};
     if (packed_selection_has_nan(flags, uint64_t(exec_mask), int(sizeof(Mask) * 8),
                                  uint32_t(instruction_flags), inputs)) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
   }
   int error = call(flags, exec_mask, instruction_flags, d, a, b, status);
@@ -1956,631 +2015,707 @@ int cdna_packed_selection(Call call, uint64_t flags, Mask exec_mask, uint64_t in
 }
 } // namespace
 
-int rj_arith_v_pk_minimum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t *excp_flag_user) {
-  return cdna_packed_selection(rj_arith_v_pk_minimum_f16_w32, flags, exec_mask, instruction_flags,
-                               d, a, b, excp_flag_user);
+int rj_internal_arith_v_pk_minimum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                   uint64_t instruction_flags, uint32_t *const *d,
+                                                   const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   uint32_t *excp_flag_user) {
+  return cdna_packed_selection(rj_internal_arith_v_pk_minimum_f16_w32, flags, exec_mask,
+                               instruction_flags, d, a, b, excp_flag_user);
 }
 
-int rj_arith_v_pk_minimum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t *excp_flag_user) {
-  return cdna_packed_selection(rj_arith_v_pk_minimum_f16_w64, flags, exec_mask, instruction_flags,
-                               d, a, b, excp_flag_user);
+int rj_internal_arith_v_pk_minimum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                                   uint64_t instruction_flags, uint32_t *const *d,
+                                                   const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   uint32_t *excp_flag_user) {
+  return cdna_packed_selection(rj_internal_arith_v_pk_minimum_f16_w64, flags, exec_mask,
+                               instruction_flags, d, a, b, excp_flag_user);
 }
 
-int rj_arith_v_pk_maximum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t *excp_flag_user) {
-  return cdna_packed_selection(rj_arith_v_pk_maximum_f16_w32, flags, exec_mask, instruction_flags,
-                               d, a, b, excp_flag_user);
+int rj_internal_arith_v_pk_maximum_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                   uint64_t instruction_flags, uint32_t *const *d,
+                                                   const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   uint32_t *excp_flag_user) {
+  return cdna_packed_selection(rj_internal_arith_v_pk_maximum_f16_w32, flags, exec_mask,
+                               instruction_flags, d, a, b, excp_flag_user);
 }
 
-int rj_arith_v_pk_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t *excp_flag_user) {
-  return cdna_packed_selection(rj_arith_v_pk_maximum_f16_w64, flags, exec_mask, instruction_flags,
-                               d, a, b, excp_flag_user);
+int rj_internal_arith_v_pk_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                                   uint64_t instruction_flags, uint32_t *const *d,
+                                                   const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   uint32_t *excp_flag_user) {
+  return cdna_packed_selection(rj_internal_arith_v_pk_maximum_f16_w64, flags, exec_mask,
+                               instruction_flags, d, a, b, excp_flag_user);
 }
 
-int rj_arith_v_add_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Add, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
-int rj_arith_v_add_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Add, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, trapsts);
 }
 
-int rj_arith_v_add_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Add, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
-int rj_arith_v_add_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Add, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, trapsts);
 }
 
-int rj_arith_v_sub_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Sub, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
-int rj_arith_v_sub_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Sub, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, trapsts);
 }
 
-int rj_arith_v_sub_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Sub, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
-int rj_arith_v_sub_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Sub, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, trapsts);
 }
 
-int rj_arith_v_subrev_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Subrev, false, true>(flags, exec_mask,
                                                                    instruction_flags, d, a, b);
 }
 
-int rj_arith_v_subrev_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Subrev, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_subrev_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Subrev, false, true>(flags, exec_mask,
                                                                    instruction_flags, d, a, b);
 }
 
-int rj_arith_v_subrev_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Subrev, false, true>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_mul_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
-int rj_arith_v_mul_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, trapsts);
 }
 
-int rj_arith_v_mul_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
-int rj_arith_v_mul_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, trapsts);
 }
 
-int rj_arith_v_pk_mul_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, true, true>(flags, exec_mask, instruction_flags,
                                                                d, a, b);
 }
 
-int rj_arith_v_pk_mul_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, true, true>(flags, exec_mask, instruction_flags,
                                                                d, a, b);
 }
 
-int rj_arith_v_pk_mul_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, true, false>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
-int rj_arith_v_pk_mul_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, true, false>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // CDNA packed ADD retains inherited arithmetic without claiming gfx1100 qualification.
-int rj_arith_v_pk_add_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_add_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Add, true, true>(flags, exec_mask, instruction_flags,
                                                                d, a, b);
 }
 
 // Wave64 form of CDNA packed ADD with the same Loose qualification.
-int rj_arith_v_pk_add_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_add_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Add, true, true>(flags, exec_mask, instruction_flags,
                                                                d, a, b);
 }
 
-int rj_arith_v_add_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Add, false>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
 }
 
-int rj_arith_v_add_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_add_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Add, false>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
 }
 
-int rj_arith_v_sub_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Sub, false>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
 }
 
-int rj_arith_v_sub_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Sub, false>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
 }
 
-int rj_arith_v_subrev_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Subrev, false>(flags, exec_mask, instruction_flags,
                                                                d, a, b);
 }
 
-int rj_arith_v_subrev_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Subrev, false>(flags, exec_mask, instruction_flags,
                                                                d, a, b);
 }
 
-int rj_arith_v_mul_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Mul, false>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
 }
 
-int rj_arith_v_mul_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Mul, false>(flags, exec_mask, instruction_flags, d,
                                                             a, b);
 }
 
-int rj_arith_v_pk_add_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_add_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Add, true>(flags, exec_mask, instruction_flags, d,
                                                            a, b);
 }
 
-int rj_arith_v_pk_add_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_add_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Add, true>(flags, exec_mask, instruction_flags, d,
                                                            a, b);
 }
 
-int rj_arith_v_pk_mul_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Mul, true>(flags, exec_mask, instruction_flags, d,
                                                            a, b);
 }
 
-int rj_arith_v_pk_mul_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_pk_mul_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                              uint64_t instruction_flags, uint32_t *const *d,
+                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              [[maybe_unused]] uint32_t *trapsts) {
   return gfx950_binary<rocjitsu::arith::Binary::Mul, true>(flags, exec_mask, instruction_flags, d,
                                                            a, b);
 }
 
 // gfx1250 ordinary MUL judges tininess after narrowing.
-int rj_arith_v_mul_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, false, false>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
 
 // gfx1250 ordinary MUL judges tininess after narrowing.
-int rj_arith_v_mul_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_mul_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *trapsts) {
   return cdna_binary<rocjitsu::arith::Binary::Mul, false, false>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
 
 // gfx1250 inherits the gfx12 F16 model; strict exact is unsupported pending gfx1250 captures.
-int rj_arith_v_add_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_add_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *excp_flag_user) {
   return loose_only_binary<rocjitsu::arith::Binary::Add, false>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // gfx1250 inherits the gfx12 F16 model; strict exact is unsupported pending gfx1250 captures.
-int rj_arith_v_add_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_add_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *excp_flag_user) {
   return loose_only_binary<rocjitsu::arith::Binary::Add, false>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // gfx1250 inherits the gfx12 F16 model; strict exact is unsupported pending gfx1250 captures.
-int rj_arith_v_sub_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_sub_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *excp_flag_user) {
   return loose_only_binary<rocjitsu::arith::Binary::Sub, false>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // gfx1250 inherits the gfx12 F16 model; strict exact is unsupported pending gfx1250 captures.
-int rj_arith_v_sub_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_sub_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *excp_flag_user) {
   return loose_only_binary<rocjitsu::arith::Binary::Sub, false>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // gfx1250 inherits the gfx12 F16 model; strict exact is unsupported pending gfx1250 captures.
-int rj_arith_v_subrev_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_subrev_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               [[maybe_unused]] uint32_t *excp_flag_user) {
   return loose_only_binary<rocjitsu::arith::Binary::Subrev, false>(flags, exec_mask,
                                                                    instruction_flags, d, a, b);
 }
 
 // gfx1250 inherits the gfx12 F16 model; strict exact is unsupported pending gfx1250 captures.
-int rj_arith_v_subrev_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_subrev_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               [[maybe_unused]] uint32_t *excp_flag_user) {
   return loose_only_binary<rocjitsu::arith::Binary::Subrev, false>(flags, exec_mask,
                                                                    instruction_flags, d, a, b);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_add_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false, rj_arith_v_add_f16_w32_gfx11,
-                             false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_add_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          [[maybe_unused]] uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false,
+                             rj_internal_arith_v_add_f16_w32_gfx11, false>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_add_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false, rj_arith_v_add_f16_w64_gfx11,
-                             false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_add_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          [[maybe_unused]] uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false,
+                             rj_internal_arith_v_add_f16_w64_gfx11, false>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_sub_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false, rj_arith_v_sub_f16_w32_gfx11,
-                             false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_sub_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          [[maybe_unused]] uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false,
+                             rj_internal_arith_v_sub_f16_w32_gfx11, false>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_sub_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false, rj_arith_v_sub_f16_w64_gfx11,
-                             false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_sub_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          [[maybe_unused]] uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false,
+                             rj_internal_arith_v_sub_f16_w64_gfx11, false>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_subrev_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             [[maybe_unused]] uint32_t *trapsts) {
   return gfx10_binary_policy<rocjitsu::arith::Binary::Subrev, false,
-                             rj_arith_v_subrev_f16_w32_gfx11, false>(
+                             rj_internal_arith_v_subrev_f16_w32_gfx11, false>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_subrev_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             [[maybe_unused]] uint32_t *trapsts) {
   return gfx10_binary_policy<rocjitsu::arith::Binary::Subrev, false,
-                             rj_arith_v_subrev_f16_w64_gfx11, false>(
+                             rj_internal_arith_v_subrev_f16_w64_gfx11, false>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_mul_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false, rj_arith_v_mul_f16_w32_gfx11,
-                             false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+int rj_internal_arith_v_mul_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          [[maybe_unused]] uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false,
+                             rj_internal_arith_v_mul_f16_w32_gfx11, false>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // RDNA2 shares the qualified RDNA half arithmetic and low-half encoding controls.
-int rj_arith_v_mul_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false, rj_arith_v_mul_f16_w64_gfx11,
-                             false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
-}
-
-// Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_add_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, true, rj_arith_v_add_f16_w32_gfx11>(
+int rj_internal_arith_v_mul_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          [[maybe_unused]] uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false,
+                             rj_internal_arith_v_mul_f16_w64_gfx11, false>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_add_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, true, rj_arith_v_add_f16_w64_gfx11>(
+int rj_internal_arith_v_add_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, true,
+                             rj_internal_arith_v_add_f16_w32_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_sub_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, true, rj_arith_v_sub_f16_w32_gfx11>(
+int rj_internal_arith_v_add_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, true,
+                             rj_internal_arith_v_add_f16_w64_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_sub_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, true, rj_arith_v_sub_f16_w64_gfx11>(
+int rj_internal_arith_v_sub_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, true,
+                             rj_internal_arith_v_sub_f16_w32_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_subrev_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, true,
+                             rj_internal_arith_v_sub_f16_w64_gfx11>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+// Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
+int rj_internal_arith_v_subrev_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint32_t *trapsts) {
   return gfx10_binary_policy<rocjitsu::arith::Binary::Subrev, true,
-                             rj_arith_v_subrev_f16_w32_gfx11>(flags, exec_mask, instruction_flags,
-                                                              d, a, b, trapsts);
+                             rj_internal_arith_v_subrev_f16_w32_gfx11>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_subrev_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint32_t *trapsts) {
   return gfx10_binary_policy<rocjitsu::arith::Binary::Subrev, true,
-                             rj_arith_v_subrev_f16_w64_gfx11>(flags, exec_mask, instruction_flags,
-                                                              d, a, b, trapsts);
-}
-
-// Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_mul_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, true, rj_arith_v_mul_f16_w32_gfx11>(
+                             rj_internal_arith_v_subrev_f16_w64_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_mul_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, true, rj_arith_v_mul_f16_w64_gfx11>(
+int rj_internal_arith_v_mul_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, true,
+                             rj_internal_arith_v_mul_f16_w32_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_add_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false, rj_arith_v_add_f16_w32_gfx11>(
+int rj_internal_arith_v_mul_f16_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, true,
+                             rj_internal_arith_v_mul_f16_w64_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_add_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false, rj_arith_v_add_f16_w64_gfx11>(
+int rj_internal_arith_v_add_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false,
+                             rj_internal_arith_v_add_f16_w32_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_sub_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false, rj_arith_v_sub_f16_w32_gfx11>(
+int rj_internal_arith_v_add_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Add, false,
+                             rj_internal_arith_v_add_f16_w64_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_sub_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false, rj_arith_v_sub_f16_w64_gfx11>(
+int rj_internal_arith_v_sub_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false,
+                             rj_internal_arith_v_sub_f16_w32_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_subrev_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *trapsts) {
+int rj_internal_arith_v_sub_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Sub, false,
+                             rj_internal_arith_v_sub_f16_w64_gfx11>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+// Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
+int rj_internal_arith_v_subrev_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint32_t *trapsts) {
   return gfx10_binary_policy<rocjitsu::arith::Binary::Subrev, false,
-                             rj_arith_v_subrev_f16_w32_gfx11>(flags, exec_mask, instruction_flags,
-                                                              d, a, b, trapsts);
+                             rj_internal_arith_v_subrev_f16_w32_gfx11>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_subrev_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint32_t *trapsts) {
+int rj_internal_arith_v_subrev_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint32_t *trapsts) {
   return gfx10_binary_policy<rocjitsu::arith::Binary::Subrev, false,
-                             rj_arith_v_subrev_f16_w64_gfx11>(flags, exec_mask, instruction_flags,
-                                                              d, a, b, trapsts);
-}
-
-// Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_mul_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false, rj_arith_v_mul_f16_w32_gfx11>(
+                             rj_internal_arith_v_subrev_f16_w64_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
-int rj_arith_v_mul_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, uint32_t *trapsts) {
-  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false, rj_arith_v_mul_f16_w64_gfx11>(
+int rj_internal_arith_v_mul_f16_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false,
+                             rj_internal_arith_v_mul_f16_w32_gfx11>(
       flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-int rj_arith_v_pk_min_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *status) {
+// Evaluate selected lanes with GFX10 encoding controls and the requested FP16 semantics.
+int rj_internal_arith_v_mul_f16_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint32_t *trapsts) {
+  return gfx10_binary_policy<rocjitsu::arith::Binary::Mul, false,
+                             rj_internal_arith_v_mul_f16_w64_gfx11>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_internal_arith_v_pk_min_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             const uint32_t *const *b, uint32_t *status) {
   return rdna_packed_selection<rocjitsu::arith::Binary::MinLegacy>(
-      flags, exec, mode, d, a, b, status, rj_arith_v_pk_min_f16_w32);
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_min_f16_w32);
 }
 
-int rj_arith_v_pk_min_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *status) {
+int rj_internal_arith_v_pk_min_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             const uint32_t *const *b, uint32_t *status) {
   return rdna_packed_selection<rocjitsu::arith::Binary::MinLegacy>(
-      flags, exec, mode, d, a, b, status, rj_arith_v_pk_min_f16_w64);
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_min_f16_w64);
 }
 
-int rj_arith_v_pk_max_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *status) {
+int rj_internal_arith_v_pk_max_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             const uint32_t *const *b, uint32_t *status) {
   return rdna_packed_selection<rocjitsu::arith::Binary::MaxLegacy>(
-      flags, exec, mode, d, a, b, status, rj_arith_v_pk_max_f16_w32);
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_max_f16_w32);
 }
 
-int rj_arith_v_pk_max_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t *status) {
+int rj_internal_arith_v_pk_max_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t mode,
+                                             uint32_t *const *d, const uint32_t *const *a,
+                                             const uint32_t *const *b, uint32_t *status) {
   return rdna_packed_selection<rocjitsu::arith::Binary::MaxLegacy>(
-      flags, exec, mode, d, a, b, status, rj_arith_v_pk_max_f16_w64);
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_max_f16_w64);
 }
 
-int rj_arith_v_pk_min_num_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::MinNum>(flags, exec, mode, d, a, b, status,
-                                                                rj_arith_v_pk_min_num_f16_w32);
+int rj_internal_arith_v_pk_min_num_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::MinNum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_min_num_f16_w32);
 }
 
-int rj_arith_v_pk_min_num_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::MinNum>(flags, exec, mode, d, a, b, status,
-                                                                rj_arith_v_pk_min_num_f16_w64);
+int rj_internal_arith_v_pk_min_num_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::MinNum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_min_num_f16_w64);
 }
 
-int rj_arith_v_pk_max_num_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::MaxNum>(flags, exec, mode, d, a, b, status,
-                                                                rj_arith_v_pk_max_num_f16_w32);
+int rj_internal_arith_v_pk_max_num_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::MaxNum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_max_num_f16_w32);
 }
 
-int rj_arith_v_pk_max_num_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::MaxNum>(flags, exec, mode, d, a, b, status,
-                                                                rj_arith_v_pk_max_num_f16_w64);
+int rj_internal_arith_v_pk_max_num_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::MaxNum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_max_num_f16_w64);
 }
 
-int rj_arith_v_pk_minimum_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::Minimum>(flags, exec, mode, d, a, b, status,
-                                                                 rj_arith_v_pk_minimum_f16_w32);
+int rj_internal_arith_v_pk_minimum_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::Minimum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_minimum_f16_w32);
 }
 
-int rj_arith_v_pk_minimum_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::Minimum>(flags, exec, mode, d, a, b, status,
-                                                                 rj_arith_v_pk_minimum_f16_w64);
+int rj_internal_arith_v_pk_minimum_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::Minimum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_minimum_f16_w64);
 }
 
-int rj_arith_v_pk_maximum_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::Maximum>(flags, exec, mode, d, a, b, status,
-                                                                 rj_arith_v_pk_maximum_f16_w32);
+int rj_internal_arith_v_pk_maximum_f16_w32_gfx12(uint64_t flags, uint32_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::Maximum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_maximum_f16_w32);
 }
 
-int rj_arith_v_pk_maximum_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, uint32_t *status) {
-  return rdna_packed_selection<rocjitsu::arith::Binary::Maximum>(flags, exec, mode, d, a, b, status,
-                                                                 rj_arith_v_pk_maximum_f16_w64);
+int rj_internal_arith_v_pk_maximum_f16_w64_gfx12(uint64_t flags, uint64_t exec, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *const *b, uint32_t *status) {
+  return rdna_packed_selection<rocjitsu::arith::Binary::Maximum>(
+      flags, exec, mode, d, a, b, status, rj_internal_arith_v_pk_maximum_f16_w64);
 }

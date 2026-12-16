@@ -17,28 +17,28 @@ template <int Lanes>
 int swap(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
          uint32_t *const *a) {
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, uint32_t(instruction_flags))) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     for (int base = 0; base < Lanes; base += 32) {
       rocjitsu::arith::swap_words_x86_64_v4(uint32_t(exec_mask >> base), d[0] + base, a[0] + base);
     }
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     for (int base = 0; base < Lanes; base += 32) {
       rocjitsu::arith::swap_words_x86_64_v3(uint32_t(exec_mask >> base), d[0] + base, a[0] + base);
     }
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   for (int lane = 0; lane < Lanes; ++lane) {
@@ -48,7 +48,7 @@ int swap(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_
       a[0][lane] = old_d;
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Both operands are destinations: an out-of-range index discards the entire
@@ -75,30 +75,30 @@ int swap_relative(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *c
 template <int Lanes>
 int swap_half(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
               uint32_t *const *a) {
-  const uint64_t known = RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D;
+  const uint64_t known = RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D;
   if (mode & ~known) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, 0)) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     rocjitsu::arith::swap_half_x86_64_v4(Lanes, exec_mask, mode, d[0], a[0]);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::swap_half_x86_64_v3(Lanes, exec_mask, mode, d[0], a[0]);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
-  unsigned sa = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  unsigned sd = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  unsigned sa = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  unsigned sd = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   for (int lane = 0; lane < Lanes; ++lane) {
     uint32_t old_d = (d[0][lane] >> sd) & 65535;
     uint32_t old_a = (a[0][lane] >> sa) & 65535;
@@ -109,7 +109,7 @@ int swap_half(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const
       a[0][lane] = (a[0][lane] & ~(65535U << sa)) | (old_d << sa);
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Exchange A's lower rows with D's adjacent upper rows. Each destination uses
@@ -121,20 +121,20 @@ int swap_rows(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const
     return error;
   }
   if (!exec_mask || Lanes <= Stride) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   // The vector kernels exist only for waves that hold a row pair.
   if constexpr (Lanes > Stride) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::swap_rows_x86_64_v4<Lanes, Stride>(exec_mask, d[0], a[0]);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
       rocjitsu::arith::swap_rows_x86_64_v3<Lanes, Stride>(exec_mask, d[0], a[0]);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
   }
@@ -150,14 +150,14 @@ int swap_rows(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const
       }
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
 // Exchange register values for selected lanes.
 // Return errors before changing outputs.
-int rj_arith_v_swap_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                            uint32_t *const *d, uint32_t *const *a) {
+int rj_internal_arith_v_swap_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -166,8 +166,8 @@ int rj_arith_v_swap_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruc
 
 // Exchange register values for selected lanes.
 // Return errors before changing outputs.
-int rj_arith_v_swap_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                            uint32_t *const *d, uint32_t *const *a) {
+int rj_internal_arith_v_swap_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -176,8 +176,8 @@ int rj_arith_v_swap_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruc
 
 // Exchange register values for selected lanes.
 // Return errors before changing outputs.
-int rj_arith_v_swap_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                            uint32_t *const *d, uint32_t *const *a) {
+int rj_internal_arith_v_swap_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -186,8 +186,8 @@ int rj_arith_v_swap_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruc
 
 // Exchange register values for selected lanes.
 // Return errors before changing outputs.
-int rj_arith_v_swap_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                            uint32_t *const *d, uint32_t *const *a) {
+int rj_internal_arith_v_swap_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -196,9 +196,10 @@ int rj_arith_v_swap_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruc
 
 // Exchange a register with its M0-relative peer for selected lanes.
 // Return errors before changing outputs.
-int rj_arith_v_swaprel_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, uint32_t *const *a, uint32_t d_count,
-                               uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
+int rj_internal_arith_v_swaprel_b32_w32(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *const *a, uint32_t d_count, uint32_t a_count,
+                                        uint32_t d_base, uint32_t a_base, uint32_t m0) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -208,9 +209,10 @@ int rj_arith_v_swaprel_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 
 // Exchange a register with its M0-relative peer for selected lanes.
 // Return errors before changing outputs.
-int rj_arith_v_swaprel_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                               uint32_t *const *d, uint32_t *const *a, uint32_t d_count,
-                               uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
+int rj_internal_arith_v_swaprel_b32_w64(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *const *a, uint32_t d_count, uint32_t a_count,
+                                        uint32_t d_base, uint32_t a_base, uint32_t m0) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -219,9 +221,9 @@ int rj_arith_v_swaprel_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 }
 
 // Exchange adjacent rows, masking each destination independently.
-int rj_arith_v_permlane16_swap_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       uint32_t *const *a) {
+int rj_internal_arith_v_permlane16_swap_b32_w32(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -229,9 +231,9 @@ int rj_arith_v_permlane16_swap_b32_w32(uint64_t flags, uint32_t exec_mask,
 }
 
 // Exchange adjacent rows, masking each destination independently.
-int rj_arith_v_permlane16_swap_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       uint32_t *const *a) {
+int rj_internal_arith_v_permlane16_swap_b32_w64(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -239,9 +241,9 @@ int rj_arith_v_permlane16_swap_b32_w64(uint64_t flags, uint64_t exec_mask,
 }
 
 // Exchange adjacent rows, masking each destination independently.
-int rj_arith_v_permlane32_swap_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       uint32_t *const *a) {
+int rj_internal_arith_v_permlane32_swap_b32_w32(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -249,9 +251,9 @@ int rj_arith_v_permlane32_swap_b32_w32(uint64_t flags, uint32_t exec_mask,
 }
 
 // Exchange adjacent rows, masking each destination independently.
-int rj_arith_v_permlane32_swap_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       uint32_t *const *a) {
+int rj_internal_arith_v_permlane32_swap_b32_w64(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                uint32_t *const *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

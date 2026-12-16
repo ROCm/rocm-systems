@@ -256,19 +256,27 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
 
   if ((manifest.scope == ScopeKind::DevicePublication) != manifest.publication.has_value())
     return diagnostic.emit() << "publication scope and site disagree";
+  const bool scalar_base = publication_uses_scalar_base(manifest.target);
+  const uint32_t publication_before = scalar_base ? 24 : (manifest.target == 1201 ? 12 : 40);
+  const uint32_t store_bytes = scalar_base ? 8 : 12;
+  const uint32_t publication_after = scalar_base ? 20 : (manifest.target == 1201 ? 28 : 36);
   if (manifest.publication) {
     const auto &pub = *manifest.publication;
-    if (manifest.target != 1250 || manifest.wave_size != 32 ||
+    if (!supports_publication(manifest.target, manifest.wave_size) ||
+        ((manifest.target == 1201 || scalar_base) && !pub.version) ||
         pub.possible_stores.size() > limits.sites || pub.atomic_offset % 4 ||
-        !manifest.flat_exclusions.empty() || pub.atomic_offset < 40 ||
-        pub.atomic_offset - 40 < manifest.entry.original_entry_offset ||
-        !util::is_range_in_bounds(pub.atomic_offset, 36, manifest.original_text_bytes))
+        !manifest.flat_exclusions.empty() || pub.atomic_offset < publication_before ||
+        pub.atomic_offset - publication_before < manifest.entry.original_entry_offset ||
+        !util::is_range_in_bounds(pub.atomic_offset, publication_after,
+                                  manifest.original_text_bytes))
       return diagnostic.emit() << "invalid publication qualification";
     std::optional<uint64_t> previous;
     for (uint64_t store : pub.possible_stores) {
-      if ((previous && store < *previous + 12) || store < manifest.entry.original_entry_offset ||
-          store % 4 || !util::is_range_in_bounds(store, 12, manifest.original_text_bytes) ||
-          (store < pub.atomic_offset + 36 && store + 12 > pub.atomic_offset - 40))
+      if ((previous && store < *previous + store_bytes) ||
+          store < manifest.entry.original_entry_offset || store % 4 ||
+          !util::is_range_in_bounds(store, store_bytes, manifest.original_text_bytes) ||
+          (store < pub.atomic_offset + publication_after &&
+           store + store_bytes > pub.atomic_offset - publication_before))
         return diagnostic.emit() << "invalid possible token modifier";
       previous = store;
     }
@@ -364,9 +372,11 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     return diagnostic.emit() << "invalid entry ABI or resources";
   }
   if (manifest.publication &&
-      !admits_publication_workgroup(entry.maximum_workgroup_size, entry.required_workgroup_size))
-    return diagnostic.emit()
-           << "device publication requires metadata permitting a 64x1x1 workgroup";
+      !admits_publication_workgroup(entry.maximum_workgroup_size, entry.required_workgroup_size,
+                                    manifest.wave_size))
+    return diagnostic.emit() << "device publication requires metadata permitting a "
+                             << publication_workgroup_shape(manifest.wave_size)[0]
+                             << "x1x1 workgroup";
 
   if (!util::is_range_in_bounds(entry.original_descriptor_offset, 64, manifest.original.bytes) ||
       !util::is_range_in_bounds(entry.prepared_descriptor_offset, 64, manifest.prepared.bytes) ||
@@ -641,8 +651,9 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     if (manifest.publication) {
       const auto &pub = *manifest.publication;
       const auto end = std::ranges::lower_bound(pub.possible_stores, pc + size);
-      if ((pc < pub.atomic_offset + 36 && pc + size > pub.atomic_offset - 40) ||
-          (end != pub.possible_stores.begin() && *std::prev(end) + 12 > pc))
+      if ((pc < pub.atomic_offset + publication_after &&
+           pc + size > pub.atomic_offset - publication_before) ||
+          (end != pub.possible_stores.begin() && *std::prev(end) + store_bytes > pc))
         return diagnostic.emit() << "LDS instruction overlaps a publication instruction";
     }
     if (pc < eligible_end)
@@ -970,8 +981,8 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
                        "workgroup-X input");
   }
   if (manifest.publication &&
-      (workgroups != 1 || dimensions.workgroup != kPublicationWorkgroupShape))
-    return diagnostic.emit() << "device publication requires one complete 64-thread workgroup";
+      (workgroups != 1 || dimensions.workgroup != publication_workgroup_shape(manifest.wave_size)))
+    return diagnostic.emit() << "device publication requires one complete two-wave workgroup";
   const uint64_t row_stride =
       report_row_bytes(manifest.sites.size(), !manifest.barriers.empty(),
                        manifest.address_groups_per_site, manifest.publication.has_value());

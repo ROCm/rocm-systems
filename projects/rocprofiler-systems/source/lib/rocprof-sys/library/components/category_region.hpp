@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <sys/syscall.h>
 #include <system_error>
 #include <thread>
@@ -116,21 +117,20 @@ struct thread_metadata_source
     // Reads the current thread's system_value and registers its metadata
     std::uint64_t resolve_current_thread() const
     {
-        return resolve_thread(std::this_thread::get_id());
-    }
-
-    // Like resolve_current_thread(), but for a given thread id rather than the caller's.
-    // Lets the finalizing thread resolve the owner of a live thread's open regions
-    std::uint64_t resolve_thread(std::thread::id tid) const
-    {
-        std::uint64_t thread_id = 0;
-
-        const auto& extended_info = rocprofsys::thread_info::get(tid);
+        const auto& extended_info =
+            rocprofsys::thread_info::get(std::this_thread::get_id());
         if(extended_info.has_value() && extended_info->index_data.has_value())
         {
-            thread_id = extended_info->index_data->system_value;
+            const auto thread_id =
+                static_cast<std::uint64_t>(extended_info->index_data->system_value);
             register_thread(thread_id);
+            return thread_id;
         }
+
+        // Threads past the thread limit have no thread_info. Tid 0 would make Perfetto
+        // report a track conflicting with the process track, so use the OS thread id
+        const auto thread_id = current_system_tid();
+        register_thread(thread_id);
         return thread_id;
     }
 
@@ -460,9 +460,9 @@ struct category_region
     {
         const auto                  start_ts = clock_.now();
         std::lock_guard<std::mutex> lock{ mutex_ };
-        // Record the owning thread's std::thread::id at push time in case no end is
-        // received
-        owner_tid_ = std::this_thread::get_id();
+        // Record the owner's OS thread id at push time in case no end is received.
+        // Threads past the thread limit have no thread_info to resolve it from later
+        owner_system_tid_ = thread_meta_.current_system_tid();
         map_name_to_args[entry_key{ .name = name, .category = std::string{ category } }]
             .push_back(pending_cache_entry{ start_ts, std::move(args_str) });
     }
@@ -577,6 +577,12 @@ private:
                       std::uint64_t start_ts, std::uint64_t end_ts,
                       const std::string& category, const std::string& args_str = {})
     {
+        if(thread_id == 0)
+        {
+            throw std::logic_error(fmt::format(
+                "category_region: region '{}' of category '{}' has thread id 0", name,
+                category));
+        }
         sink_.store_region(thread_id, name.c_str(), start_ts, end_ts, category.c_str(),
                            args_str.c_str());
     }
@@ -603,6 +609,11 @@ private:
         const std::map<entry_key, std::vector<pending_cache_entry>>& entries,
         timestamp_t                                                  end_ts)
     {
+        if(thread_id == 0)
+        {
+            throw std::logic_error("category_region: incomplete frames have thread id 0");
+        }
+
         static constexpr std::string_view incomplete_suffix{ "incomplete" };
         const auto&                       exe_name = rocprofsys::config::get_exe_name();
 
@@ -624,8 +635,13 @@ private:
     void flush_pending_incomplete(timestamp_t end_ts)
     {
         std::lock_guard<std::mutex> lock{ mutex_ };
-        emit_incomplete(sink_, thread_meta_.resolve_thread(owner_tid_), map_name_to_args,
-                        end_ts);
+        // An instance that never opened a region has no owner thread
+        if(map_name_to_args.empty())
+        {
+            return;
+        }
+        thread_meta_.register_thread(owner_system_tid_);
+        emit_incomplete(sink_, owner_system_tid_, map_name_to_args, end_ts);
         map_name_to_args.clear();
     }
 
@@ -634,7 +650,7 @@ private:
     Policy::thread_metadata_type                          thread_meta_{};
     std::map<entry_key, std::vector<pending_cache_entry>> map_name_to_args;
     std::mutex                                            mutex_;
-    std::thread::id                                       owner_tid_{};
+    std::uint64_t                                         owner_system_tid_{};
 };
 
 }  // namespace rocprofsys::utility

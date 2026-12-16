@@ -14,7 +14,7 @@ inline __m128 box_max(__m128 a, __m128 b) {
   return _mm_blendv_ps(a, b, _mm_cmp_ps(a, b, _CMP_LT_OQ));
 }
 // Return valid-bound bits and near/far distances for each of a node's four children.
-inline unsigned box_distances(const uint32_t *node, bool half, const rj_arith_bvh_ray &ray,
+inline unsigned box_distances(const uint32_t *node, bool half, const rj_internal_arith_bvh_ray &ray,
                               float *near_values, float *far_values) {
   auto near = _mm_set1_ps(-__builtin_inff()), far = _mm_set1_ps(__builtin_inff());
   auto valid = _mm_castsi128_ps(_mm_set1_epi32(-1));

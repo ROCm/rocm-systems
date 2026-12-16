@@ -27,17 +27,18 @@ int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, 
                                  uint32_t *trapsts, NumericCompare<Mask> numeric,
                                  NumericCompare<Mask> unordered) {
   const bool reporting = rocjitsu::arith::reports_fp_status(flags);
-  const bool signal = ((Constant && reporting)) && (mode & RJ_ARITH_ALU_CLAMP);
+  const bool signal = ((Constant && reporting)) && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (reporting) {
     if constexpr (!Constant) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
     // Constant masks need no arithmetic qualification; CLAMP still classifies NaNs.
-    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    flags =
+        (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   }
   // No classification or scratch result is needed on the ordinary numeric path.
   if (!signal) {
@@ -54,8 +55,8 @@ int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, 
   }
   __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
   if (nans) {
-    *trapsts |= RJ_ARITH_EXCEPTION_INVALID;
+    *trapsts |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE
