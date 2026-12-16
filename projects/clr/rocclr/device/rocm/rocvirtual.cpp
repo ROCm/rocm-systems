@@ -995,6 +995,17 @@ void VirtualGPU::RetiringSignalTracker::ProbeFence(size_t first_offset) {
 
 // ================================================================================================
 ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeSpare() {
+  // Before allocating a new batch, reuse a plain signal that ActiveSignal swapped out for an
+  // interrupt signal. It is armed (AcquireSlot armed the slot) and unused (swapped out before
+  // BeginUse). Without this nothing takes from signal_pool_ but the reverse swap, so a launch that
+  // records a start event adds one plain signal to signal_pool_ and takes one spare: signal_pool_
+  // grows by one signal per launch and a new batch of kSpareBatch (64) signals is allocated every
+  // 64 launches.
+  if (spare_signals_.empty() && !signal_pool_.empty()) {
+    ProfilingSignal* signal = signal_pool_.top();
+    signal_pool_.pop();
+    return signal;
+  }
   if (spare_signals_.empty()) {
     if (!CreateSignals(kSpareBatch, /*interrupt=*/false, spare_signals_)) {
       return nullptr;
