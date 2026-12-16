@@ -36,8 +36,8 @@ template <int Lanes, typename Call> void check_mad(Call call) {
     for (auto cpu : cpus) {
       auto actual = input;
       uint32_t status = 0x80000000;
-      int result = call(cpu | semantics, Mask(1), 0, actual.v + 3, actual.v, actual.v + 1,
-                        actual.v + 2, &status);
+      int result = call(cpu | semantics, Mask(1), 0, actual.v[3], actual.v[0], actual.v[1],
+                        actual.v[2], &status);
       if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
           semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -62,8 +62,8 @@ template <int Lanes, typename Call> void check_mad(Call call) {
   // then use the test-only nearest-half encoder. This is an approximation contract.
   for (auto cpu : cpus) {
     auto actual = input;
-    ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~Mask(0), 0, actual.v + 3, actual.v,
-                   actual.v + 1, actual.v + 2, nullptr),
+    ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~Mask(0), 0, actual.v[3], actual.v[0],
+                   actual.v[1], actual.v[2], nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (int lane = 0; lane < Lanes; ++lane) {
       float x = float(half_value(uint16_t(input.v[0][lane])));
@@ -90,13 +90,13 @@ template <int Lanes, typename Call> void check_mad(Call call) {
         const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL);
         auto expected = input;
         ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp, exec_mask, mode,
-                       expected.v + destination, expected.v, expected.v + 1, expected.v + 2,
+                       expected.v[destination], expected.v[0], expected.v[1], expected.v[2],
                        nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (auto cpu : cpus) {
           auto actual = input;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp, exec_mask,
-                         mode, actual.v + destination, actual.v, actual.v + 1, actual.v + 2,
+                         mode, actual.v[destination], actual.v[0], actual.v[1], actual.v[2],
                          nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           actual.expect_preserved(input, destination, 1);

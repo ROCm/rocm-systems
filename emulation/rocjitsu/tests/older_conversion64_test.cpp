@@ -5,7 +5,6 @@
 // split VGPR layout, overlapping operands and inactive destination preservation.
 
 #include "compute_unit_test_util.h"
-#include "conversion_binding.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "rj_arith/rj_arith.h"
@@ -27,6 +26,7 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "unary_binding.h"
 
 #include <array>
 #include <bit>
@@ -85,8 +85,8 @@ uint64_t reference(int operation, uint64_t raw, const Wavefront &wave, unsigned 
     uint64_t modifiers = (uint64_t(omod) << 6) | (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
                          (absolute ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
                          (negate ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
-    return rocjitsu::test::conversion_binding(rj_internal_arith_v_cvt_f32_f64_w32, flags, modifiers,
-                                              raw);
+    return rocjitsu::test::evaluate_unary32(rj_internal_arith_v_cvt_f32_f64_w32, flags, modifiers,
+                                            raw);
   }
   raw = (absolute ? raw & 0x7fffffffffffffffULL : raw) ^ (negate ? 0x8000000000000000ULL : 0);
   const double x = std::bit_cast<double>(raw);

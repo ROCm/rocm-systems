@@ -123,9 +123,13 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
     if not replicated_halfwave and factors == 'IU4' and depth == 16:
         extra_args = ', 0xf, 32'
     lines += [
-        f'  amdgpu::arith::exec_wmma(wf, lanes == 32 ? {wave_api(func, 32)} : {wave_api(func, 64)},',
+        '  auto execute = [&](auto entry) {',
+        '    amdgpu::arith::exec_wmma(wf, entry,',
         '      flags, modifiers, dst, src0_base, src1_base, s2,',
         f'      {factor_count}, {result_count},',
         f'      {s2}.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt{extra_args});',
+        '  };',
+        f'  if (lanes == 32) execute({wave_api(func, 32)});',
+        f'  else execute({wave_api(func, 64)});',
     ]
     return '\n'.join(lines)

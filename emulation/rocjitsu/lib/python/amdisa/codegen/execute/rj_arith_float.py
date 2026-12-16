@@ -1298,13 +1298,10 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
                 '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
             ]
         modifiers = 'modifiers'
-    integer_result = (
-        ', /*integer_result=*/true' if mnemonic == 'V_FREXP_EXP_I32_F64' else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary64(wf, {wave32}, {wave64},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str(legacy or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}{integer_result});',
+        f'      {dst[0]}, {src[0]}, {str(legacy or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()});',
     ]
     return '\n'.join(lines)
 
@@ -1359,13 +1356,10 @@ def gen_float_unary64_exponent(ctx: ExecuteContext) -> str | None:
                 '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
             ]
         modifiers = 'modifiers'
-    integer_result = (
-        ', /*integer_result=*/true' if mnemonic == 'V_FREXP_EXP_I32_F64' else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary64(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str((inherited_exponent and arch != "cdna5") or arch == "rdna3").lower()}{integer_result});',
+        f'      {dst[0]}, {src[0]}, {str((inherited_exponent and arch != "cdna5") or arch == "rdna3").lower()});',
     ]
     return '\n'.join(lines)
 
@@ -1420,13 +1414,10 @@ def gen_float_unary64_mantissa(ctx: ExecuteContext) -> str | None:
                 '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
             ]
         modifiers = 'modifiers'
-    integer_result = (
-        ', /*integer_result=*/true' if mnemonic == 'V_FREXP_EXP_I32_F64' else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary64(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str((legacy_mant and arch != "cdna5") or arch == "rdna3").lower()}{integer_result});',
+        f'      {dst[0]}, {src[0]}, {str((legacy_mant and arch != "cdna5") or arch == "rdna3").lower()});',
     ]
     return '\n'.join(lines)
 
@@ -1486,13 +1477,10 @@ def gen_float_unary64_fract(ctx: ExecuteContext) -> str | None:
                 '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
             ]
         modifiers = 'modifiers'
-    integer_result = (
-        ', /*integer_result=*/true' if mnemonic == 'V_FREXP_EXP_I32_F64' else ''
-    )
     lines += [
         f'  amdgpu::arith::execute_float_unary64(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
         f'      wf.cu().arithmetic_flags(), {modifiers},',
-        f'      {dst[0]}, {src[0]}, {str((legacy_fract and arch != "cdna5") or arch == "rdna3").lower()}{integer_result});',
+        f'      {dst[0]}, {src[0]}, {str((legacy_fract and arch != "cdna5") or arch == "rdna3").lower()});',
     ]
     return '\n'.join(lines)
 
@@ -1716,7 +1704,7 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
         if arch.startswith('rdna'):
             lines += [
                 f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(func, 32)}, {wave_api(func, 64)}, flags, modifiers,',
-                f'      {destination_operand}, {source_operand}, false, false, source_bytes, destination_bytes);',
+                f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
             ]
         else:
             lines += [
@@ -1890,7 +1878,7 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
     route_setup = lines[:flags_end] + lines[operands_begin:]
     lines += [
         f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
-        f'      flags, modifiers, {destination_operand}, {source_operand}, /*from_double=*/false, /*to_double=*/false,',
+        f'      flags, modifiers, {destination_operand}, {source_operand},',
         '      source_bytes, destination_bytes);',
     ]
     body = RjArithBody('\n'.join(lines))
@@ -1990,7 +1978,7 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
     if reports:
         lines += [
             f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
-            f'      flags, modifiers, {dst[0]}, {src[0]}, /*from_double=*/false, /*to_double=*/false);',
+            f'      flags, modifiers, {dst[0]}, {src[0]});',
         ]
     else:
         lines += [
@@ -2079,8 +2067,7 @@ def gen_conversion64(ctx: ExecuteContext) -> str | None:
     else:
         lines += [
             f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
-            f'      flags, modifiers, {dst[0]}, {src[0]}, /*from_double=*/{str(source == "F64").lower()},',
-            f'      /*to_double=*/{str(to_double).lower()});',
+            f'      flags, modifiers, {dst[0]}, {src[0]});',
         ]
     return '\n'.join(lines)
 

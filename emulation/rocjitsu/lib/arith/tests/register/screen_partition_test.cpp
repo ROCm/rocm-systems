@@ -51,7 +51,7 @@ TEST(RegisterScreenPartition, Arithmetic) {
             bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                           semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             ASSERT_EQ(rj_internal_arith_v_screen_partition_4se_b32_w64(
-                          cpu | semantics, exec_mask, 0, actual.v + aliasing_offset, actual.v),
+                          cpu | semantics, exec_mask, 0, actual.v[aliasing_offset], actual.v[0]),
                       strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                              : RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 64; ++lane) {

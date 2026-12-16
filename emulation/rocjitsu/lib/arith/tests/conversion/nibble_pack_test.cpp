@@ -30,8 +30,9 @@ template <int Lanes, bool Signed, typename Function> void check(Function functio
             uint64_t exec_mask = 0xaaaaaaaaaaaaaaabULL;
             uint64_t mode =
                 routing | (shift ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0) | RJ_INTERNAL_ARITH_ALU_CLAMP;
-            ASSERT_EQ(function(cpu | semantics, exec_mask, mode, actual.v + destination, actual.v),
-                      RJ_INTERNAL_ARITH_SUCCESS);
+            ASSERT_EQ(
+                function(cpu | semantics, exec_mask, mode, actual.v[destination], actual.v[0]),
+                RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < Lanes; ++lane) {
               int source = lane;
               bool active = routing

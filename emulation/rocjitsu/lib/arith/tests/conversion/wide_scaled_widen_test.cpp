@@ -105,7 +105,8 @@ void check(Call call) {
         int shift = ByteScale ? (scenario % 4) * 8 : 23;
         uint64_t mode = ByteScale ? uint64_t(scenario % 4) << 16 : 0;
         auto actual = input;
-        int error = call(flags, exec_mask, mode, actual.v + destination, actual.v, actual.v + 6);
+        int error = call(flags, exec_mask, mode, actual.v + destination,
+                         actual.template operand<elements * width / 32>(0), actual.v[6]);
         bool exact = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         bool status_rejected =

@@ -452,25 +452,24 @@ void ternary_dispatch(Minmax3 op, uint64_t flags, uint32_t exec_mask, uint32_t m
 
 // Evaluate an already-validated FP32 selection using AVX-512 lane masks.
 void selection_f32_x86_64_v4(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t mode,
-                             uint32_t *const *d, const uint32_t *const *a,
-                             const uint32_t *const *b) {
+                             uint32_t *d, const uint32_t *a, const uint32_t *b) {
   switch (op) {
   case Binary::MinNum:
-    return run<32, Binary::MinNum>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::MinNum>(flags, exec_mask, mode, &d, &a, &b);
   case Binary::MaxNum:
-    return run<32, Binary::MaxNum>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::MaxNum>(flags, exec_mask, mode, &d, &a, &b);
   case Binary::Minimum:
-    return run<32, Binary::Minimum>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::Minimum>(flags, exec_mask, mode, &d, &a, &b);
   case Binary::Maximum:
-    return run<32, Binary::Maximum>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::Maximum>(flags, exec_mask, mode, &d, &a, &b);
   case Binary::MinLegacy:
-    return run<32, Binary::MinLegacy>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::MinLegacy>(flags, exec_mask, mode, &d, &a, &b);
   case Binary::MinLegacyCdna:
-    return run<32, Binary::MinLegacyCdna>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::MinLegacyCdna>(flags, exec_mask, mode, &d, &a, &b);
   case Binary::MaxLegacyCdna:
-    return run<32, Binary::MaxLegacyCdna>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::MaxLegacyCdna>(flags, exec_mask, mode, &d, &a, &b);
   case Binary::MaxLegacy:
-    return run<32, Binary::MaxLegacy>(flags, exec_mask, mode, d, a, b);
+    return run<32, Binary::MaxLegacy>(flags, exec_mask, mode, &d, &a, &b);
   default:
     __builtin_unreachable();
   }
@@ -668,7 +667,7 @@ void minmax3_x86_64_v4(Minmax3 op, bool half, uint64_t flags, uint32_t exec_mask
 // garbage must not contribute; masked loads zero those lanes instead of reading them.
 // Magnitudes reduce through an unsigned maximum because NaN is the largest magnitude.
 bool packed_f16_has_nan_x86_64_v4(uint64_t exec_mask, int lanes, uint32_t mode,
-                                  const uint32_t *const *const *inputs, int count) {
+                                  const uint32_t *const *inputs, int count) {
   // A zero-EXEC call carries no operands: callers validate that way, so read none.
   if (!exec_mask) {
     return false;
@@ -687,8 +686,8 @@ bool packed_f16_has_nan_x86_64_v4(uint64_t exec_mask, int lanes, uint32_t mode,
         continue;
       }
       for (int op = 0; op < count; ++op) {
-        auto v = active == 0xffffu ? _mm512_loadu_si512(inputs[op][0] + lane)
-                                   : _mm512_maskz_loadu_epi32(active, inputs[op][0] + lane);
+        auto v = active == 0xffffu ? _mm512_loadu_si512(inputs[op] + lane)
+                                   : _mm512_maskz_loadu_epi32(active, inputs[op] + lane);
         peak = _mm512_max_epu16(peak, _mm512_and_si512(v, mag16));
       }
     }
@@ -704,7 +703,7 @@ bool packed_f16_has_nan_x86_64_v4(uint64_t exec_mask, int lanes, uint32_t mode,
     // Keep only the magnitudes of the halves this operand actually contributes.
     const auto mask =
         _mm512_set1_epi32(int((uses_lo ? 0x00007fffU : 0U) | (uses_hi ? 0x7fff0000U : 0U)));
-    const uint32_t *src = inputs[op][0];
+    const uint32_t *src = inputs[op];
     for (int lane = 0; lane < lanes; lane += 16) {
       const __mmask16 active = __mmask16(exec_mask >> lane);
       if (!active) {

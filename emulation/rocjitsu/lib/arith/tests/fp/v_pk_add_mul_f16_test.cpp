@@ -84,13 +84,13 @@ TEST(FpPackedBinaryF16, GuestControls) {
       r.v[1][0] = 0x3c003c00U;
       ASSERT_EQ(
           call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
-               1, 0, r.v + 2, r.v, r.v + 1, nullptr),
+               1, 0, r.v[2], r.v[0], r.v[1], nullptr),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], 0U);
       r.v[0][0] = 0x7bff7bffU;
       r.v[1][0] = 0x40004000U;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP16_OVFL, 1, 0,
-                     r.v + 2, r.v, r.v + 1, nullptr),
+                     r.v[2], r.v[0], r.v[1], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], 0x7bff7bffU);
     }
@@ -115,7 +115,7 @@ TEST(FpPackedBinaryF16, TinyAfterRounding) {
           ASSERT_EQ(rj_internal_arith_v_pk_mul_f16_w32_gfx12(
                         cpu | semantics | (uint64_t(rounding) << 24) |
                             (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0),
-                        1, 0, r.v + 2, r.v, r.v + 1, nullptr),
+                        1, 0, r.v[2], r.v[0], r.v[1], nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[2][0], flush ? flushed[rounding] : kept[rounding])
               << "rounding " << rounding << " flush " << flush;
@@ -393,7 +393,7 @@ void check_packed_captures(Call call, const PackedCapture (&captures)[N], bool i
         Registers<3, 32> r;
         r.v[0][0] = test.a;
         r.v[1][0] = test.b;
-        ASSERT_EQ(call(flags, 1, 0, r.v + 2, r.v, r.v + 1, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags, 1, 0, r.v[2], r.v[0], r.v[1], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][0], test.d)
             << std::hex << cpu << '/' << semantics << " mode 0x" << test.mode << " ieee " << ieee
             << ": 0x" << test.a << ", 0x" << test.b;
@@ -474,7 +474,7 @@ TEST(HalfArithmetic, SimdGuestModes) {
             const uint32_t *x = a, *y = b;
             uint32_t *d = reference, status = 0x80;
             const uint32_t exec_mask = batch & 1 ? 0xa5555555U : 0xffffffffU;
-            ASSERT_EQ(test.call(flags, exec_mask, modifiers, &d, &x, &y, &status),
+            ASSERT_EQ(test.call(flags, exec_mask, modifiers, d, x, y, &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             const uint32_t expected_status = status;
             for (uint64_t cpu : levels) {
@@ -482,7 +482,7 @@ TEST(HalfArithmetic, SimdGuestModes) {
               std::copy(a, a + 32, actual);
               d = actual;
               x = actual;
-              ASSERT_EQ(test.call(flags | cpu, exec_mask, modifiers, &d, &x, &y, &status),
+              ASSERT_EQ(test.call(flags | cpu, exec_mask, modifiers, d, x, y, &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               for (int lane = 0; lane < 32; ++lane) {
                 ASSERT_EQ(actual[lane], reference[lane])
@@ -507,14 +507,14 @@ TEST(HalfArithmetic, Gfx12StatusMayShareAnUpperSource) {
     uint32_t *z = d;
     ASSERT_EQ(rj_internal_arith_v_add_f16_w64_gfx12(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                  (uint64_t{1} << 63) | 1, 0, &z, &x, &y, a + 63),
+                  (uint64_t{1} << 63) | 1, 0, z, x, y, a + 63),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[63], 0x3c00u);
     EXPECT_EQ(a[63], 0x3c00u | RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
     d[63] = 0xdeadbeef;
     EXPECT_EQ(rj_internal_arith_v_add_f16_w64_gfx12(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                  uint64_t{1} << 63, 0, &z, &x, &y, nullptr),
+                  uint64_t{1} << 63, 0, z, x, y, nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(d[63], 0xdeadbeefu);
   }
