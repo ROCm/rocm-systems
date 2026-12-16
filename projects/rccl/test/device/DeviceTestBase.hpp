@@ -13,6 +13,7 @@
 #include <string>
 
 #include "../common/TestChecks.hpp"
+#include "nccl_device/rccl_arch.h"
 
 namespace RcclUnitTesting
 {
@@ -147,7 +148,10 @@ protected:
     hipDeviceProp_t prop{};
     if (hipGetDeviceProperties(&prop, device) != hipSuccess) return false;
     const std::string arch(prop.gcnArchName);
-    return arch.rfind("gfx1250", 0) == 0 || arch.rfind("gfx1251", 0) == 0;
+    for (const char* name : {RCCL_GFX125X_ARCH_NAMES}) {
+      if (arch.rfind(name, 0) == 0) return true;
+    }
+    return false;
   }
 };
 

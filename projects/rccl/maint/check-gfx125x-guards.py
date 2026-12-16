@@ -26,7 +26,7 @@ ALLOWLIST = {
     "test/device/sdma/sdma_opcodes.h",
 }
 
-C_EXTS = {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp", ".in"}
+C_EXTS = {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp", ".hip", ".in", ".inc"}
 PY_EXTS = {".py"}
 SKIP_DIRS = {".git", "external", "build"}
 

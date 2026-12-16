@@ -183,7 +183,7 @@ TEST_F(TdmCopyTest, HostCapabilityMatchesArch) {
   hipDeviceProp_t p{};
   ASSERT_EQ(hipGetDeviceProperties(&p, 0), hipSuccess);
   const std::string arch(p.gcnArchName);
-  const bool archIsTdm = arch.rfind("gfx1250", 0) == 0 || arch.rfind("gfx1251", 0) == 0;
+  const bool archIsTdm = isGfx125x(0);
   // The host query must agree with the arch for TDM-capable devices. On a
   // non-TDM device it must report false.
   if (archIsTdm) {

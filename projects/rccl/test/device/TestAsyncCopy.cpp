@@ -170,7 +170,7 @@ TEST_F(AsyncCopyTest, HostCapabilityMatchesArch) {
   hipDeviceProp_t p{};
   ASSERT_EQ(hipGetDeviceProperties(&p, 0), hipSuccess);
   const std::string arch(p.gcnArchName);
-  const bool archIsAsync = arch.rfind("gfx1250", 0) == 0 || arch.rfind("gfx1251", 0) == 0;
+  const bool archIsAsync = isGfx125x(0);
   if (archIsAsync) {
     EXPECT_TRUE(supported_) << "gfx125x device should report async copy support, arch=" << arch;
   } else {

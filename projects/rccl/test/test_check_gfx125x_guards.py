@@ -9,6 +9,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import unittest
 
 RCCL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -52,6 +53,39 @@ class CheckTest(unittest.TestCase):
 
     def test_python(self):
         self.assertEqual(flagged_lines("# __gfx1250__\nx = '__gfx1250__'\n", rel="src/device/gen.py"), [2])
+
+    def test_inc_and_hip_are_scanned(self):
+        for rel in ("test/host/enqueue/enqueue-test.d/x.inc", "test/device/x.hip"):
+            self.assertEqual(flagged_lines("#if defined(__gfx1251__)\n", rel=rel), [1], rel)
+
+
+class HostDeviceListTest(unittest.TestCase):
+    """RCCL_IS_GFX125X() and RCCL_GFX125X_ARCH_NAMES in rccl_arch.h must name the same arches.
+
+    rcclIsGfx125x() and the TDM capability queries prefix-match gcnArchName against
+    RCCL_GFX125X_ARCH_NAMES, so each device macro must start with one of the names, and
+    each name must have its own device macro.
+    """
+
+    def setUp(self):
+        with open(os.path.join(RCCL_ROOT, guards.HEADER)) as f:
+            text = f.read()
+        if_line = re.search(r"^#if (.+)\n#define RCCL_IS_GFX125X\(\) 1$", text, re.M)
+        names = re.search(r"^#define RCCL_GFX125X_ARCH_NAMES (.+)$", text, re.M)
+        self.assertIsNotNone(if_line)
+        self.assertIsNotNone(names)
+        self.arches = [m.strip("_") for m in re.findall(r"defined\((__\w+__)\)", if_line.group(1))]
+        self.names = re.findall(r'"([^"]+)"', names.group(1))
+
+    def test_every_device_arch_matches_a_host_name(self):
+        for arch in self.arches:
+            self.assertTrue(any(arch.startswith(n) for n in self.names),
+                            "%s is in RCCL_IS_GFX125X() but rcclIsGfx125x() would reject it" % arch)
+
+    def test_every_host_name_is_a_device_arch(self):
+        for name in self.names:
+            self.assertIn(name, self.arches,
+                          "%s is in RCCL_GFX125X_ARCH_NAMES but not in RCCL_IS_GFX125X()" % name)
 
 
 class TreeTest(unittest.TestCase):

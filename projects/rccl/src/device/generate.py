@@ -17,6 +17,10 @@ def read_gfx125x_guard():
   if not m:
     sys.exit("generate.py: no '#define RCCL_IS_GFX125X() 1' block in %s" % path)
   macros = re.findall(r"defined\((__\w+__)\)", m.group(1))
+  n_defined = len(re.findall(r"\bdefined\b", m.group(1)))
+  if not macros or len(macros) != n_defined:
+    sys.exit("generate.py: parsed %d of the %d 'defined' tokens on the RCCL_IS_GFX125X() #if line in %s; "
+             "write each as defined(__name__)" % (len(macros), n_defined, path))
   return "(" + " || ".join("defined(%s)" % mac for mac in macros) + ")"
 
 gfx125x_guard = read_gfx125x_guard()

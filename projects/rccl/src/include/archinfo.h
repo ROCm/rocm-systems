@@ -25,6 +25,9 @@ THE SOFTWARE.
 
 #include <stdint.h>
 #include <string.h>
+#include <initializer_list>
+
+#include "nccl_device/rccl_arch.h"
 
 /*
 #include <hip/hip_runtime_api.h>
@@ -46,11 +49,14 @@ inline bool rcclIsGfx1151Gfx117x(char const* arch) {
   return IsArchMatch(arch, "gfx1151") || IsArchMatch(arch, "gfx117");
 }
 
-/* Host Code: the arches device code compiles for under RCCL_IS_GFX125X() (rccl_arch.h);
- * "gfx1250" also matches gfx1250-strict. Use it wherever the host must agree with a
- * device-side RCCL_IS_GFX125X() choice. Tuning policy keys on "gfx1250" instead. */
+/* Host Code: the arches device code compiles for under RCCL_IS_GFX125X(), taken from
+ * RCCL_GFX125X_ARCH_NAMES beside it in rccl_arch.h. Use it wherever the host must agree
+ * with a device-side RCCL_IS_GFX125X() choice. Tuning policy keys on "gfx1250" instead. */
 inline bool rcclIsGfx125x(char const* arch) {
-  return IsArchMatch(arch, "gfx1250") || IsArchMatch(arch, "gfx1251");
+  for (char const* name : {RCCL_GFX125X_ARCH_NAMES}) {
+    if (IsArchMatch(arch, name)) return true;
+  }
+  return false;
 }
 
 /* Host Code: Must match NCCL_LL128_LINESIZE / NCCL_LL128_LINEELEMS in device

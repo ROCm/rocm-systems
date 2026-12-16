@@ -71,7 +71,7 @@ repos:
         name: gfx125x guards use RCCL_IS_GFX125X()
         language: script
         entry: projects/rccl/maint/check-gfx125x-guards.py
-        files: ^projects/rccl/.*\.(c|cc|cpp|cu|cuh|h|hpp|in|py)$
+        files: ^projects/rccl/.*\.(c|cc|cpp|cu|cuh|h|hpp|hip|in|inc|py)$
 
   # Python linting, advisory only.
   - repo: local
