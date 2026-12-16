@@ -1,7 +1,6 @@
 services:
   rocprofiler-compute-therock-tarball-vllm:
     build:
-      # Context is the rocprofiler-compute project root so COPY docker/... and COPY . resolve.
       context: ../..
       dockerfile: docker/vllm/Dockerfile.tarball
       args:

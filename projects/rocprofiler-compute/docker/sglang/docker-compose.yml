@@ -1,7 +1,6 @@
 services:
   rocprofiler-compute-therock-wheel-sglang:
     build:
-      # Context is the rocprofiler-compute project root so COPY docker/... and COPY . resolve.
       context: ../..
       dockerfile: docker/sglang/Dockerfile
       args:
