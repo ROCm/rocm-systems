@@ -576,6 +576,15 @@ class Graph {
     graphInstantiated_ = false;
     // Initialize per-graph segment scheduling flag from global env var
     use_segment_scheduling_ = DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING;
+    // gfx950 AQL barrier-AND packets cannot poll signals in MTYPE_NC memory (the
+    // allocation type for HSA_AMD_SIGNAL_AMD_GPU_ONLY on this ASIC), causing an
+    // indefinite CP stall in multi-stream segment scheduling. Disable until
+    // hsa_amd_signal_batch_create (MTYPE_UC) is available on this release train.
+    if (use_segment_scheduling_ && device_ != nullptr && !device_->devices().empty()) {
+      if (strstr(device_->devices()[0]->info().name_, "gfx950") != nullptr) {
+        use_segment_scheduling_ = false;
+      }
+    }
     roots_.resize(DEBUG_HIP_FORCE_GRAPH_QUEUES);
     leafs_.resize(DEBUG_HIP_FORCE_GRAPH_QUEUES);
     wait_order_.resize(DEBUG_HIP_FORCE_GRAPH_QUEUES);
