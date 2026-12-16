@@ -722,7 +722,7 @@ void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunk
     }
     // Chunks wholly inside the interval count all of their bytes; only the
     // first and last chunk can be partial.
-    const int fullStart = std::min(cEnd, (iv.start + kCountGranularity - 1) / kCountGranularity);
+    const int fullStart = cStart + (iv.start % kCountGranularity != 0);
     const int fullEnd = std::max(fullStart, iv.end / kCountGranularity);
     for (int c = cStart; c < fullStart; ++c) {
       adjustPartial(c, iv);
