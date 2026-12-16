@@ -72,12 +72,50 @@ template <typename Inst> inline uint64_t sdwa_float_modifiers(const Inst &inst) 
   return 0;
 }
 
-// Widen the staged SDWA byte before applying the inherited integer destination
-// placement. Capture every source lane before writing an overlapping destination.
+// Translate guest FP32 rounding, denormal, IEEE and architecture-specific clamp controls.
+inline uint64_t float32_flags(const Wavefront &wave, uint64_t flags, bool rdna3) {
+  flags |= uint64_t(wave.fp_round_mode_f32()) << 24;
+  if (rdna3 && !wave.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+  }
+  const uint32_t denorm = wave.fp_denorm_mode_f32();
+  if (!(denorm & 1)) {
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!(denorm & 2)) {
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  }
+  if (wave.ieee_mode()) {
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+  }
+  return flags;
+}
+
+// Widen the staged SDWA byte and apply CDNA4 SDWA floating output modifiers in rj-arith before
+// destination byte/word placement (CDNA3 leaves SDWA destination modifiers disabled). Capture
+// every source lane before writing an overlapping destination; reject uncaptured raw SDWA source
+// modifier bits in strict exact modes.
 template <typename Inst>
 inline void execute_fp8_widen_sdwa(Inst &inst, Wavefront &wave, Unary32Function wave32,
                                    Unary64Function wave64, const Operand &destination,
                                    const Operand &source) {
+  if (!wave.exec()) {
+    return;
+  }
+  const uint64_t raw_flags = wave.cu().arithmetic_flags();
+  if constexpr (requires {
+                  inst.sdwa_src0_sext_;
+                  inst.sdwa_src0_neg_;
+                  inst.sdwa_src0_abs_;
+                }) {
+    const uint64_t semantics = raw_flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
+    if ((inst.sdwa_src0_sext_ || inst.sdwa_src0_neg_ || inst.sdwa_src0_abs_) &&
+        (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+         semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)) {
+      wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+      return;
+    }
+  }
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   if (!exec_mask) {
     return;
@@ -89,9 +127,10 @@ inline void execute_fp8_widen_sdwa(Inst &inst, Wavefront &wave, Unary32Function 
   }
   uint32_t result[64]{};
   uint32_t *d = result;
-  const uint64_t flags = wave.cu().arithmetic_flags();
-  int error = wave.wf_size() == 32 ? wave32(flags, uint32_t(exec_mask), 0, d, a.data)
-                                   : wave64(flags, exec_mask, 0, d, a.data);
+  const uint64_t mode = sdwa_float_modifiers(inst);
+  const uint64_t flags = mode ? float32_flags(wave, raw_flags, /*rdna3=*/true) : raw_flags;
+  int error = wave.wf_size() == 32 ? wave32(flags, uint32_t(exec_mask), mode, d, a.data)
+                                   : wave64(flags, exec_mask, mode, d, a.data);
   if (error != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -132,25 +171,6 @@ inline void execute_byte_conversion_sdwa(Inst &inst, Wavefront &wave, Unary32Fun
       sdwa::write_lane(inst, wave, destination, lane, result[lane]);
     }
   }
-}
-
-// Translate guest FP32 rounding, denormal, IEEE and architecture-specific clamp controls.
-inline uint64_t float32_flags(const Wavefront &wave, uint64_t flags, bool rdna3) {
-  flags |= uint64_t(wave.fp_round_mode_f32()) << 24;
-  if (rdna3 && !wave.dx10_clamp()) {
-    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
-  }
-  const uint32_t denorm = wave.fp_denorm_mode_f32();
-  if (!(denorm & 1)) {
-    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  }
-  if (!(denorm & 2)) {
-    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-  }
-  if (wave.ieee_mode()) {
-    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
-  }
-  return flags;
 }
 
 // Widen BF16 and apply inherited SDWA numerical controls in rj-arith before byte placement.

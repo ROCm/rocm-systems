@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/decoder.h"
@@ -164,6 +165,89 @@ TEST(Cdna4CvtScaleTest, PackedInlineUnitScaleMatchesRegisterScaleForEveryByte) {
         }
       }
     }
+  }
+}
+
+TEST(CdnaFp8WidenSdwaModifiersTest, AppliesGatedOmodClampAndRejectsSourceModifiersInStrictModes) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
+    const bool cdna3_target = arch == rocjitsu::IsaFamily::Cdna3;
+    amdgpu::GpuMemory mem("fp8_sdwa_mod_mem");
+    amdgpu::L2Cache l2("fp8_sdwa_mod_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = cdna3_target ? 102 : 106;
+    cfg.vgprs_per_wf = 16;
+    cfg.lds_size_kb = 64;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "cu_fp8_sdwa_mod", cfg, &mem, &l2));
+    auto decoder = Decoder::create(arch);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1ULL);
+    const uint32_t vb = wf->vgpr_alloc().base;
+
+    const uint16_t fp8_op = cdna3_target ? cdna3::kVCvtF32Fp8Vop1 : cdna4::kVCvtF32Fp8Vop1;
+    const uint16_t bf8_op = cdna3_target ? cdna3::kVCvtF32Bf8Vop1 : cdna4::kVCvtF32Bf8Vop1;
+    auto run_sdwa = [&](uint16_t op, uint32_t src_val, uint32_t mode_raw, uint32_t src0_sel,
+                        uint32_t omod, uint32_t clamp, uint32_t src0_mods = 0) {
+      cu->write_vgpr(vb + 0, 0, src_val);
+      cu->write_vgpr(vb + 2, 0, DST_SENTINEL);
+      wf->set_mode_raw(mode_raw);
+      wf->set_trapsts(0x55u);
+      const uint32_t words[2] = {0x7e0000f9u | (2u << 17) | (uint32_t{op} << 9),
+                                 0u | (6u << 8) | (clamp << 13) | (omod << 14) | (src0_sel << 16) |
+                                     (src0_mods << 19)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      EXPECT_NE(inst, nullptr);
+      return cu->execute_instruction(inst.get(), *wf).succeeded();
+    };
+
+    // Byte 2 holds +2.0: 0x48 in FNUZ FP8 (cdna3), 0x40 in OCP FP8 (cdna4).
+    const uint32_t plus_two_word = (cdna3_target ? 0x48u : 0x40u) << 16;
+    if (cdna3_target) {
+      // CDNA3 section 7.2 ignores SDWA destination modifiers (OMOD and CLAMP) on FP8/BF8 widening.
+      ASSERT_TRUE(
+          run_sdwa(fp8_op, plus_two_word, 0x000u, /*BYTE_2=*/2u, /*mul:2=*/1u, /*clamp=*/0u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x40000000u);
+      EXPECT_EQ(wf->trapsts(), 0x55u);
+      ASSERT_TRUE(
+          run_sdwa(fp8_op, plus_two_word, 0x2f0u, /*BYTE_2=*/2u, /*mul:2=*/1u, /*clamp=*/1u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x40000000u);
+      EXPECT_EQ(wf->trapsts(), 0x55u);
+    } else {
+      // MODE=0x000 (!IEEE, output denorms flushed): OMOD mul:2 scales 2.0 -> 4.0 (0x40800000).
+      ASSERT_TRUE(
+          run_sdwa(fp8_op, plus_two_word, 0x000u, /*BYTE_2=*/2u, /*mul:2=*/1u, /*clamp=*/0u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x40800000u);
+      EXPECT_EQ(wf->trapsts(), 0x55u);
+      // MODE=0x0f0 or 0x200: OMOD is gated off, keeping 2.0 (0x40000000); CLAMP clamps 2.0 -> 1.0.
+      ASSERT_TRUE(run_sdwa(fp8_op, plus_two_word, 0x0f0u, 2u, 1u, 0u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x40000000u);
+      ASSERT_TRUE(run_sdwa(fp8_op, plus_two_word, 0x2f0u, 2u, 1u, /*clamp=*/1u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x3f800000u);
+
+      // OCP BF8 -0.0 (0x80) on cdna4: active OMOD flushes -0.0 -> +0.0; gated OMOD preserves -0.0.
+      ASSERT_TRUE(run_sdwa(bf8_op, 0x80u, 0x000u, /*BYTE_0=*/0u, /*div:2=*/3u, 0u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x00000000u);
+      ASSERT_TRUE(run_sdwa(bf8_op, 0x80u, 0x200u, 0u, 3u, 0u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x80000000u);
+
+      // OCP FP8 NaN (0x7f): CLAMP maps NaN -> +0.0 iff DX10_CLAMP=1.
+      ASSERT_TRUE(run_sdwa(fp8_op, 0x7fu, 0x3f0u, 0u, 0u, /*clamp=*/1u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x00000000u);
+      ASSERT_TRUE(run_sdwa(fp8_op, 0x7fu, 0x2f0u, 0u, 0u, /*clamp=*/1u));
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xffc00000u);
+    }
+
+    // Raw uncaptured SDWA source modifier bits (sext/neg/abs) reject strict mode without writes.
+    EXPECT_FALSE(run_sdwa(fp8_op, plus_two_word, 0x000u, 2u, 0u, 0u, /*src0_neg=*/2u));
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), DST_SENTINEL);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+    wf->halt();
   }
 }
 

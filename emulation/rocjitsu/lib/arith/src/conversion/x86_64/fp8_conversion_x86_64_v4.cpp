@@ -62,6 +62,24 @@ void fp8_conversion_x86_64_v4(uint32_t exec_mask, unsigned shift, uint32_t *cons
         auto keep = _mm512_set1_epi32(high ? 0xffff : int(0xffff0000U));
         low = _mm512_or_si512(_mm512_and_si512(old, keep), high ? _mm512_slli_epi32(low, 16) : low);
       }
+    } else if constexpr (!Packed) {
+      if (unsigned omod = (mode >> 6) & 3U) {
+        auto mag = _mm512_and_si512(low, _mm512_set1_epi32(0x7fffffff));
+        __mmask16 zero = _mm512_cmpeq_epi32_mask(mag, _mm512_setzero_si512());
+        __mmask16 finite_nz = ~zero & _mm512_cmplt_epi32_mask(mag, _mm512_set1_epi32(0x7f800000));
+        low = _mm512_maskz_mov_epi32(~zero, low);
+        low = _mm512_mask_add_epi32(low, finite_nz, low,
+                                    _mm512_set1_epi32(omod == 3 ? -0x00800000 : int(omod << 23)));
+      }
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+        auto mag = _mm512_and_si512(low, _mm512_set1_epi32(0x7fffffff));
+        __mmask16 is_nan = _mm512_cmpgt_epi32_mask(mag, _mm512_set1_epi32(0x7f800000));
+        __mmask16 non_neg = _mm512_cmpge_epi32_mask(low, _mm512_setzero_si512());
+        auto clamped =
+            _mm512_min_epi32(_mm512_maskz_mov_epi32(non_neg, low), _mm512_set1_epi32(0x3f800000));
+        auto nan_val = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ? low : _mm512_setzero_si512();
+        low = _mm512_mask_blend_epi32(is_nan, clamped, nan_val);
+      }
     }
     auto lane_exec_mask = __mmask16(exec_mask >> lane);
     if constexpr (Packed && !Half) {

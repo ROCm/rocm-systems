@@ -5,6 +5,7 @@
 // Owns public entry points and their validation/dispatch policy.
 
 #include "conversion/fp8_conversion.h"
+#include "common/alu.h"
 #include "common/float_encoding.h"
 #include "common/validation.h"
 #include "register/dpp.h"
@@ -31,14 +32,20 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
           });
     }
   }
-  const uint32_t known = (Packed ? RJ_INTERNAL_ARITH_ALU_HIGH_A : RJ_INTERNAL_ARITH_CVT_BYTE_3) |
-                         (policy == Fp8WidenPolicy::Gfx1250 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
-                         (Half ? RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_ABS_A |
-                                     RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
-                                     RJ_INTERNAL_ARITH_ALU_CLAMP
-                               : 0);
-  if (int error = rocjitsu::arith::validate(
-          flags, mode & ~known, Half ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0)) {
+  const bool cdna4_float_out = !Packed && !Half && policy == Fp8WidenPolicy::Gfx950;
+  const uint32_t known =
+      (Packed ? RJ_INTERNAL_ARITH_ALU_HIGH_A : RJ_INTERNAL_ARITH_CVT_BYTE_3) |
+      (policy == Fp8WidenPolicy::Gfx1250 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+      (cdna4_float_out ? RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+      (Half ? RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_ABS_A |
+                  RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
+                  RJ_INTERNAL_ARITH_ALU_CLAMP
+            : 0);
+  const uint64_t guest_flags =
+      Half              ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+      : cdna4_float_out ? (rocjitsu::arith::kFmaGuestFpFlags | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
+                        : 0;
+  if (int error = rocjitsu::arith::validate(flags, mode & ~known, guest_flags)) {
     return error;
   }
   // The CDNA5 format override is documented for FP32 widening only.
@@ -48,6 +55,9 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+  if (cdna4_float_out) {
+    mode = rocjitsu::arith::rdna3_output_modifiers(flags, mode);
   }
   if (policy == Fp8WidenPolicy::Gfx1250) {
     policy = mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? Fp8WidenPolicy::E5M3 : Fp8WidenPolicy::Gfx12;
@@ -115,6 +125,16 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
       }
       result[0][lane] = value;
     } else {
+      if constexpr (!Packed) {
+        if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
+          low = rocjitsu::arith::scale_omod_f32_bits(low, unsigned((mode >> 6) & 3U),
+                                                     unsigned((flags >> 24) & 3U));
+        }
+        if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+          low = rocjitsu::arith::clamp_f32_bits(low,
+                                                (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) != 0);
+        }
+      }
       result[0][lane] = low;
       if constexpr (Packed) {
         result[1][lane] = widen(uint8_t(raw >> 8));

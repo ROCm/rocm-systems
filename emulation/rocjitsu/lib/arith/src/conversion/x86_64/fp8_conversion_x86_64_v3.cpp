@@ -65,6 +65,26 @@ void fp8_conversion_x86_64_v3(uint32_t exec_mask, unsigned shift, uint32_t *cons
         auto keep = _mm256_set1_epi32(high ? 0xffff : int(0xffff0000U));
         low = _mm256_or_si256(_mm256_and_si256(old, keep), high ? _mm256_slli_epi32(low, 16) : low);
       }
+    } else if constexpr (!Packed) {
+      if (unsigned omod = (mode >> 6) & 3U) {
+        auto mag = _mm256_and_si256(low, _mm256_set1_epi32(0x7fffffff));
+        auto zero = _mm256_cmpeq_epi32(mag, _mm256_setzero_si256());
+        auto finite_nz =
+            _mm256_andnot_si256(zero, _mm256_cmpgt_epi32(_mm256_set1_epi32(0x7f800000), mag));
+        low = _mm256_andnot_si256(zero, low);
+        auto scaled =
+            _mm256_add_epi32(low, _mm256_set1_epi32(omod == 3 ? -0x00800000 : int(omod << 23)));
+        low = _mm256_blendv_epi8(low, scaled, finite_nz);
+      }
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+        auto mag = _mm256_and_si256(low, _mm256_set1_epi32(0x7fffffff));
+        auto is_nan = _mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x7f800000));
+        auto negative = _mm256_cmpgt_epi32(_mm256_setzero_si256(), low);
+        auto clamped =
+            _mm256_min_epi32(_mm256_andnot_si256(negative, low), _mm256_set1_epi32(0x3f800000));
+        auto nan_val = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ? low : _mm256_setzero_si256();
+        low = _mm256_blendv_epi8(clamped, nan_val, is_nan);
+      }
     }
     auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
                                             _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
