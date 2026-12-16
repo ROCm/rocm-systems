@@ -225,6 +225,11 @@ start_session_daemon(const lttng_tools& tools,
             {
                 ::prctl(PR_SET_PDEATHSIG, SIGTERM);
                 if(::getppid() != parent) ::_exit(1);
+                // A process group of its own: Ctrl-C in the terminal signals the whole
+                // foreground group, and a daemon stopped with the application leaves the
+                // collector unable to stop the session and read what was recorded. The
+                // collector still ends it (stop_session_daemon, or PR_SET_PDEATHSIG).
+                ::setpgid(0, 0);
                 // The daemons' soft limit of open files, within the hard limit. Not too
                 // high: lttng-sessiond and the consumer daemon it starts each close every
                 // descriptor up to it when they start a helper (about 0.5 s each with a
