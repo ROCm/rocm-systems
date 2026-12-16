@@ -71,6 +71,13 @@ Branch runs starts its suite filter from the same default suites, so its
 configuration matrix also compares the plain emulator until the suite is
 selected.
 
+To view race timings in Overview, select `Race Detector`. If the range includes
+runs from before `performance-v3`, also choose `performance-v3` under
+**Benchmark set**, because **Shared benchmarks** keeps only workloads that every
+benchmark set in the range contains. When `Race Detector` is the only selected
+suite, rows without race workloads, such as `gfx1100` and `single`, show no
+data and do not affect which runs 1W plots.
+
 ## Preparing and publishing measurements
 
 See [Benchmark recipes](benchmark-recipes.md) for the v1/v2/v3 workload tables and
