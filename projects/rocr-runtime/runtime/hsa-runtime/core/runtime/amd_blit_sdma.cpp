@@ -229,9 +229,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     min_submission_size_ = 256;
   }
 
+  // Use the CPU node this GPU is linked to, not just the first CPU agent.
   const core::Runtime::LinkInfo& link =
             core::Runtime::runtime_singleton_->GetLinkInfo( agent_->node_id(),
-                core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
+                agent_->GetNearestCpuAgent()->node_id());
   platform_atomic_support_ = link.info.atomic_support_64bit;
 
   // HDP flush supported on gfx900 and forward.
@@ -245,7 +246,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   is_gfx125plus_ = (major == 12 && minor >= 5);
 
   // The linear wait/signal-indirect copy packet is available on gfx125+.
-  indirect_copy_supported_ = is_gfx125plus_;
+  indirect_copy_supported_ = IsaSupportsIndirectCopy(major, minor);
+
+  // The linear swap copy packet is available on gfx94x and gfx125+.
+  swap_supported_ = IsaSupportsSwap(major, minor);
 
   // Multicast (one src -> N dst) linear copy packet is gfx125+.
   multicast_supported_ = is_gfx125plus_;
@@ -255,7 +259,6 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     broadcast_supported_ = true;
   } else if (major == 9) {
     broadcast_supported_ = (minor >= 4) || (minor == 0 && stepping >= 10);
-    swap_supported_ = (minor >= 4);
   }
 
   // Allocate queue buffer.
@@ -1487,7 +1490,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
   if (is_indirect && !indirect_copy_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  if (is_swap && !swap_supported_ && !is_gfx125plus_)
+  if (is_swap && !swap_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const size_t max_copy_size = is_swap
@@ -2162,6 +2165,8 @@ char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr_index, uint64_t new_index) {
+  constexpr uint32_t kMaxMwaitxSpins = 8;
+  uint32_t mwaitx_spins = 0;
   while (true) {
     // Make sure that the address before ::curr_index is already released.
     // Otherwise the CP may read invalid packets.
@@ -2199,10 +2204,9 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       break;
     }
 
-    // Waiting for another thread to submit preceding commands first.
-    // Use mwaitx to efficiently monitor cached_commit_index_ instead of
-    // burning CPU cycles.
-    if (core::g_use_mwaitx) {
+    // Waiting for another thread to submit preceding commands first. mwaitx does not
+    // give up the CPU, so after a short spin yield to let a descheduled predecessor run.
+    if (core::g_use_mwaitx && mwaitx_spins++ < kMaxMwaitxSpins) {
       timer::DoMwaitx(static_cast<int64_t*>(static_cast<void*>(&cached_commit_index_)),
                       static_cast<int64_t>(commit_index),
                       10000, true);
@@ -2232,8 +2236,9 @@ void BlitSdma<useGCR, scopeFields>::PadRingToEnd(uint64_t curr_index) {
 
   // Check whether the engine has finished using this region.
   if (CanWriteUpto(new_index) == false) {
-    // Engine hasn't freed this region yet.  Pause briefly.
-    cpu_relax();
+    // Engine hasn't freed this region yet. Yield, as the ring-full wait does, so the
+    // producers whose commits move the read pointer can run.
+    os::YieldThread();
     return;
   }
 

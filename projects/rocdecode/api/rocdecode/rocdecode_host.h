@@ -181,7 +181,8 @@ extern rocDecStatus ROCDECAPI rocDecGetVideoFrameHost(rocDecDecoderHandle decode
 /*****************************************************************************************************/
 //! \fn const char* ROCDECAPI rocDecGetErrorNameHost(rocDecStatus rocdec_status)
 //! \ingroup group_amd_rocdecode
-//! Return name of the specified error code in text form.
+//! Return name of the specified status code in text form, for example "ROCDEC_SUCCESS" for ROCDEC_SUCCESS.
+//! Returns "UNKNOWN_ERROR" for a value that isn't a rocDecStatus code.
 /*****************************************************************************************************/
 extern const char *ROCDECAPI rocDecGetErrorNameHost(rocDecStatus rocdec_status);
 

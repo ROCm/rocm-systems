@@ -46,11 +46,11 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
   static_assert(sizeof(V) == sizeof(Vec64));
   for (int base = 0; base < 32; base += kWordLanes) {
     Words input = trans_simd::w_load(a + base);
-    if (mode & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A)) [[unlikely]] {
-      if (mode & RJ_ARITH_ALU_ABS_A) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A)) [[unlikely]] {
+      if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         input &= 0x7fffffffU;
       }
-      if (mode & RJ_ARITH_ALU_NEG_A) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
         input ^= 0x80000000U;
       }
     }

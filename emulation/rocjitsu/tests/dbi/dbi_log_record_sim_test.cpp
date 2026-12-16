@@ -23,6 +23,7 @@
 /// Wave32 at patch time only, which is what makes the probe's high mask dword
 /// the immediate zero.
 
+#include "../amdhsa_metadata_test_util.h"
 #include "../dbi_test_util.h"
 #include "../instrumentor_test_access.h"
 #include "../log_buffer_test_access.h"
@@ -143,11 +144,13 @@ protected:
   void patch(const std::vector<uint32_t> &text, const std::vector<uint64_t> &anchors,
              bool force_full_exec, PatchedKernel &out) {
     // Both counts are encoded in granules of 8; ACCUM_OFFSET in units of 4.
-    const auto target = test::make_kernarg_kernel_elf(
-        text, /*private_bytes=*/0, t_.e_flags, kGuestKernargSize, t_.wave32,
-        /*granulated_sgpr_count=*/kKernelSgprs / 8 - 1, /*entry_text_offset=*/0,
-        /*granulated_vgpr_count=*/kKernelVgprs / 8 - 1,
-        /*accum_offset=*/t_.wave32 ? 0 : kKernelVgprs / 4 - 1);
+    const std::vector<uint8_t> target = test::with_descriptor_metadata(
+        test::make_kernarg_kernel_elf(
+            text, /*private_bytes=*/0, t_.e_flags, kGuestKernargSize, t_.wave32,
+            /*granulated_sgpr_count=*/kKernelSgprs / 8 - 1, /*entry_text_offset=*/0,
+            /*granulated_vgpr_count=*/kKernelVgprs / 8 - 1,
+            /*accum_offset=*/t_.wave32 ? 0 : kKernelVgprs / 4 - 1),
+        t_.arch);
     std::vector<uint32_t> probe_body;
     util::StringDiagnostic diagnostic;
     ASSERT_TRUE(test::build_log_record_probe_body(t_.arch, kRecordType, kSlotCount, probe_body,
