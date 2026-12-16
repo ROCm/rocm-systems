@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 662 | 662 | 0 |
-| **total** | **662** | **662** | **0** |
+| `contract` | 667 | 667 | 0 |
+| **total** | **667** | **667** | **0** |
 
 ## Tier: `contract`
 
@@ -587,14 +587,16 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphNodeSetters_HipGraphKernelNodeSetParams_Default_UpdatesLaunchValue` | hipGraphKernelNodeSetParams | mutating a kernel node's params pre-instantiation makes the launched graph write the updated value |
 | `Contract_GraphNodeSetters_HipGraphMemcpyNodeSetParams1D_Default_UpdatesCopySource` | hipGraphMemcpyNodeSetParams1D | retargeting a memcpy node's source before instantiation makes the launched copy observe the new source |
 
-### `graph_node_types` (5 cases)
+### `graph_node_types` (7 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_GraphNodeTypes_HipGraphAddDependenciesV2_DefaultEdgeData_CreatesEdge` | hipGraphAddDependencies_v2 | adding a dependency with default (all-zero) edge data |
 | `Contract_GraphNodeTypes_HipGraphAddDependencies_Default_CreatesEdge` | hipGraphAddDependencies | adding a dependency creates one edge and one dependency on the target node |
 | `Contract_GraphNodeTypes_HipGraphNodeGetType_Default_EmptyNodeReportsEmpty` | hipGraphNodeGetType | an empty node reports node type hipGraphNodeTypeEmpty |
 | `Contract_GraphNodeTypes_HipGraphNodeGetType_Default_MemcpyNodeReportsMemcpy` | hipGraphNodeGetType | a memcpy node reports node type hipGraphNodeTypeMemcpy |
 | `Contract_GraphNodeTypes_HipGraphNodeGetType_Default_MemsetNodeReportsMemset` | hipGraphNodeGetType | a memset node reports node type hipGraphNodeTypeMemset |
+| `Contract_GraphNodeTypes_HipGraphRemoveDependenciesV2_DefaultEdgeData_ClearsEdge` | hipGraphRemoveDependencies_v2 | removing a previously added dependency with default |
 | `Contract_GraphNodeTypes_HipGraphRemoveDependencies_Default_ClearsEdge` | hipGraphRemoveDependencies | removing a previously added dependency clears the edge back to zero |
 
 ### `graph_symbol_copy_nodes` (3 cases)
@@ -605,14 +607,17 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphSymbolCopyNodes_HipGraphExecMemcpyNodeSetParamsToSymbol_ExecSetParamsToFromSymbol_UpdatesExecutable` | hipGraphExecMemcpyNodeSetParamsToSymbol | rewriting symbol-copy node params on an instantiated exec graph makes the next launch use the new source/destination |
 | `Contract_GraphSymbolCopyNodes_HipGraphMemcpyNodeSetParamsToSymbol_SetParamsToFromSymbol_UpdatesGraphNodes` | hipGraphMemcpyNodeSetParamsToSymbol | rewriting symbol-copy node params pre-instantiation makes the launched graph use the new source/destination |
 
-### `graph_topology` (5 cases)
+### `graph_topology` (8 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_GraphTopology_HipGraphGetEdgesV2_OversizedBuffer_FillsOnlyReturnedCount` | hipGraphGetEdges_v2 | edgeData is written only for the entries that actually exist (the returned count), not up to the full capacity of the buffer supplied |
 | `Contract_GraphTopology_HipGraphGetEdges_Default_ReturnsDependencyEdge` | hipGraphGetEdges | returns each dependency as a from/to edge pair matching the configured direction |
 | `Contract_GraphTopology_HipGraphGetNodes_Default_ReturnsAddedNodes` | hipGraphGetNodes | reports the correct node count and returns every node added to the graph |
 | `Contract_GraphTopology_HipGraphGetRootNodes_Default_ReturnsDependencyFreeNode` | hipGraphGetRootNodes | returns only the dependency-free node(s) as roots |
+| `Contract_GraphTopology_HipGraphNodeGetDependenciesV2_OversizedBuffer_FillsOnlyReturnedCount` | hipGraphNodeGetDependencies_v2 | edgeData is written only for the entries that actually exist (the returned count), not up to the full capacity of the buffer supplied |
 | `Contract_GraphTopology_HipGraphNodeGetDependencies_NodeDependencies_ReturnsConfiguredDependency` | hipGraphNodeGetDependencies | returns the upstream nodes a given node depends on |
+| `Contract_GraphTopology_HipGraphNodeGetDependentNodesV2_OversizedBuffer_FillsOnlyReturnedCount` | hipGraphNodeGetDependentNodes_v2 | edgeData is written only for the entries that actually exist (the returned count), not up to the full capacity of the buffer supplied |
 | `Contract_GraphTopology_HipGraphNodeGetDependentNodes_NodeDependents_ReturnsConfiguredDependent` | hipGraphNodeGetDependentNodes | returns the downstream nodes that depend on a given node |
 
 ### `graph_update` (9 cases)
