@@ -22,14 +22,14 @@ void fp8_dot_x86_64_v4(uint64_t exec_mask, uint32_t controls, uint32_t *d, const
                        const uint32_t *b, const uint32_t *c) {
   const Fp8Bf16Lut<Bf8A> lut_a;
   const Fp8Bf16Lut<Bf8B> lut_b;
-  const auto keep = _mm512_set1_epi32(controls & RJ_ARITH_DOT_ABS_C ? INT32_MAX : -1);
-  const auto flip = _mm512_set1_epi32(controls & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0);
+  const auto keep = _mm512_set1_epi32(controls & RJ_INTERNAL_ARITH_DOT_ABS_C ? INT32_MAX : -1);
+  const auto flip = _mm512_set1_epi32(controls & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0);
   __m512i select_a{}, select_b{};
   if (controls & kDotHalfSelection) {
-    select_a = _mm512_broadcast_i64x4(packed_integer_selection(controls & RJ_ARITH_DOT_LO_A_HIGH,
-                                                               controls & RJ_ARITH_DOT_HI_A_LOW));
-    select_b = _mm512_broadcast_i64x4(packed_integer_selection(controls & RJ_ARITH_DOT_LO_B_HIGH,
-                                                               controls & RJ_ARITH_DOT_HI_B_LOW));
+    select_a = _mm512_broadcast_i64x4(packed_integer_selection(
+        controls & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH, controls & RJ_INTERNAL_ARITH_DOT_HI_A_LOW));
+    select_b = _mm512_broadcast_i64x4(packed_integer_selection(
+        controls & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH, controls & RJ_INTERNAL_ARITH_DOT_HI_B_LOW));
   }
   for (int lane = 0; lane < Lanes; lane += 16) {
     auto av = _mm512_loadu_si512(a + lane), bv = _mm512_loadu_si512(b + lane);

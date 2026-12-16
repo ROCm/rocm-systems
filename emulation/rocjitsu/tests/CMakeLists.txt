@@ -2354,7 +2354,10 @@ target_link_libraries(
 # Allow the VM config tests to fail creation of the synthetic DRM directory.
 target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=mkdtemp")
 # Observe the CPU level used by generated and staged VGPR reads in the config test.
-target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=rj_array_copy_u32")
+target_link_options(
+    rocjitsu_tests
+    PRIVATE "LINKER:--wrap=rj_internal_array_copy_u32"
+)
 target_include_directories(rocjitsu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 rj_configure_target(rocjitsu_tests TEST)
 # GCC 14.3, GCC 15.2, and GCC 16.0.1 (20260322) emit a false-positive
@@ -4375,7 +4378,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             NAME RocjitsuLibraryAbi.PrivateRegisterAccessors
             COMMAND
                 ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
-                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared> -P
+                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared>
+                -DVPTR=$<AND:$<BOOL:${RJ_ENABLE_UBSAN}>,$<BOOL:${RJ_UBSAN_VPTR}>>
+                -P
                 ${CMAKE_CURRENT_SOURCE_DIR}/check_private_register_exports.cmake
         )
     endif()
@@ -7540,6 +7545,6 @@ if(TARGET rj_array_test_dispatch)
     )
     target_link_options(
         rocjitsu_coalesced_lane_runs_test
-        PRIVATE -Wl,--wrap=rj_array_strided_prefix_u64
+        PRIVATE -Wl,--wrap=rj_internal_array_strided_prefix_u64
     )
 endif()

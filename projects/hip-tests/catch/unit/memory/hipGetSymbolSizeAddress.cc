@@ -116,6 +116,8 @@ HIP_TEST_CASE(Unit_hipGetSymbolSizeAddress_Positive_Basic) {
 }
 
 HIP_TEST_CASE(Unit_hipGetSymbolSizeAddress_Positive_Managed) {
+  CHECK_MANAGED_MEMORY_SUPPORT
+
   SECTION("int") {
     HipGetSymbolSizeAddressTest<int, 1, ManagedIntVarAddressKernel>(SYMBOL(managed_int_var));
     HipGetSymbolSizeAddressTest<int, kArraySize, ManagedIntArrAddressKernel>(
