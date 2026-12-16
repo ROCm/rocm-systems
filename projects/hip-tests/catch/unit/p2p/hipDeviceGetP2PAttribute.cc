@@ -62,7 +62,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_Basic) {
   hipDeviceP2PAttr attribute =
       GENERATE(hipDevP2PAttrPerformanceRank, hipDevP2PAttrAccessSupported,
                hipDevP2PAttrNativeAtomicSupported, hipDevP2PAttrHipArrayAccessSupported,
-               hipDevP2PAttrLinkActive);
+               hipDevP2PAttrUALinkActive);
 
   /* Test all combinations of devices in the system */
   for (int srcDevice = 0; srcDevice < deviceCount; ++srcDevice) {
@@ -189,9 +189,8 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_Negative) {
 /**
  * Test Description
  * ------------------------
- *  - Test hipDevP2PAttrLinkActive attribute specifically.
- *  - Verifies that the link active status is consistent with access supported status.
- *  - If link is active, access must be supported (but not vice versa).
+ *  - Test hipDevP2PAttrUALinkActive attribute specifically.
+ *  - Verifies that the UALink active status returns a valid boolean value.
  * Test source
  * ------------------------
  *  - catch/unit/p2p/hipDeviceGetP2PAttribute.cc
@@ -200,7 +199,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_Negative) {
  *  - Multi-GPU system
  *  - HIP_VERSION >= 6.4
  */
-HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Basic) {
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_Basic) {
   int deviceCount = HipTest::getGeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
@@ -210,7 +209,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Basic) {
     for (int dstDevice = 0; dstDevice < deviceCount; ++dstDevice) {
       if (srcDevice != dstDevice) {
         int linkActive{-1};
-        HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrLinkActive,
+        HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrUALinkActive,
                                            srcDevice, dstDevice));
         INFO("srcDevice: " << srcDevice << "\ndstDevice: " << dstDevice
                            << "\nLinkActive: " << linkActive);
@@ -224,8 +223,8 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Basic) {
 /**
  * Test Description
  * ------------------------
- *  - Verifies that if link is active, access must be supported.
- *  - This tests the logical consistency between hipDevP2PAttrLinkActive
+ *  - Verifies that if UALink is active, P2P access must be supported.
+ *  - This tests the logical consistency between hipDevP2PAttrUALinkActive
  *    and hipDevP2PAttrAccessSupported.
  * Test source
  * ------------------------
@@ -235,7 +234,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Basic) {
  *  - Multi-GPU system
  *  - HIP_VERSION >= 6.4
  */
-HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_ImpliesAccessSupported) {
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_ImpliesAccessSupported) {
   int deviceCount = HipTest::getGeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
@@ -247,7 +246,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_ImpliesAccessSupported) {
         int linkActive{-1};
         int accessSupported{-1};
 
-        HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrLinkActive,
+        HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrUALinkActive,
                                            srcDevice, dstDevice));
         HIP_CHECK(hipDeviceGetP2PAttribute(&accessSupported, hipDevP2PAttrAccessSupported,
                                            srcDevice, dstDevice));
@@ -270,7 +269,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_ImpliesAccessSupported) {
 /**
  * Test Description
  * ------------------------
- *  - Verifies error handling for hipDevP2PAttrLinkActive with invalid arguments.
+ *  - Verifies error handling for hipDevP2PAttrUALinkActive with invalid arguments.
  * Test source
  * ------------------------
  *  - catch/unit/p2p/hipDeviceGetP2PAttribute.cc
@@ -279,7 +278,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_ImpliesAccessSupported) {
  *  - Multi-GPU system
  *  - HIP_VERSION >= 6.4
  */
-HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Negative) {
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_Negative) {
   int deviceCount = HipTest::getGeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
@@ -290,32 +289,32 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Negative) {
   int validDstDevice = 1;
 
   SECTION("Nullptr value") {
-    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(nullptr, hipDevP2PAttrLinkActive,
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(nullptr, hipDevP2PAttrUALinkActive,
                                              validSrcDevice, validDstDevice),
                     hipErrorInvalidValue);
   }
 
   SECTION("Device is -1") {
     int invalidDevice = -1;
-    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrLinkActive,
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
                                              invalidDevice, validDstDevice),
                     hipErrorInvalidDevice);
-    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrLinkActive,
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
                                              validSrcDevice, invalidDevice),
                     hipErrorInvalidDevice);
   }
 
   SECTION("Device is out of bounds") {
-    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrLinkActive,
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
                                              deviceCount, validDstDevice),
                     hipErrorInvalidDevice);
-    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrLinkActive,
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
                                              validSrcDevice, deviceCount),
                     hipErrorInvalidDevice);
   }
 
   SECTION("Source and destination devices are the same") {
-    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrLinkActive,
+    HIP_CHECK_ERROR(hipDeviceGetP2PAttribute(&value, hipDevP2PAttrUALinkActive,
                                              validSrcDevice, validSrcDevice),
                     hipErrorInvalidDevice);
   }
@@ -324,8 +323,8 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Negative) {
 /**
  * Test Description
  * ------------------------
- *  - Verifies that P2P memory copy succeeds when link is reported as active.
- *  - This is an integration test that validates the link active status
+ *  - Verifies that P2P memory copy succeeds when UALink is reported as active.
+ *  - This is an integration test that validates the UALink active status
  *    correctly reflects whether P2P transfers will succeed.
  * Test source
  * ------------------------
@@ -335,7 +334,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_Negative) {
  *  - Multi-GPU system with P2P support
  *  - HIP_VERSION >= 6.4
  */
-HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_TransferSucceeds) {
+HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_UALinkActive_TransferSucceeds) {
   int deviceCount = HipTest::getGeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
@@ -347,7 +346,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_TransferSucceeds) {
   int linkActive{0};
   int canAccess{0};
 
-  HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrLinkActive,
+  HIP_CHECK(hipDeviceGetP2PAttribute(&linkActive, hipDevP2PAttrUALinkActive,
                                      srcDevice, dstDevice));
   HIP_CHECK(hipDeviceCanAccessPeer(&canAccess, srcDevice, dstDevice));
 
@@ -356,7 +355,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetP2PAttribute_LinkActive_TransferSucceeds) {
   }
 
   if (!linkActive) {
-    HIP_SKIP_TEST("Link not active - fabric may be unconfigured");
+    HIP_SKIP_TEST("UALink not active - fabric may be unconfigured");
   }
 
   // Link is active - P2P transfer should succeed

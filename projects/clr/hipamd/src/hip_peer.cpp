@@ -14,15 +14,13 @@ namespace hip {
 
 namespace {
 
-// Check if the P2P link between two devices is active and ready for traffic.
-// For systems with fabric interconnects (e.g., UALink), this checks whether
-// the fabric backend is configured and operational.
-// Returns 1 if both devices have active links, 0 otherwise.
+// Check if the UALink fabric between two devices is active and ready for traffic.
+// Returns 1 if the UALink is active, 0 otherwise.
 //
-// TODO: Plumb actual link state from CLR/ROCr once available.
+// TODO: Plumb actual UALink state from CLR/ROCr once available.
 // When KFD exposes the IOLink "active" flag and ROCr propagates it,
 // this should query that instead of returning a placeholder.
-hipError_t checkLinkActive(int* active, int srcDevice, int dstDevice) {
+hipError_t checkUALinkActive(int* active, int srcDevice, int dstDevice) {
   if (active == nullptr) {
     return hipErrorInvalidValue;
   }
@@ -163,11 +161,9 @@ hipError_t hipDeviceGetP2PAttribute(int* value, hipDeviceP2PAttr attr, int srcDe
       }
       break;
     }
-    case hipDevP2PAttrLinkActive: {
-      // Check if the P2P link is active and ready for traffic.
-      // On systems with fabric interconnects (e.g., UALink), this indicates
-      // whether the fabric backend is configured and operational.
-      HIP_RETURN_ONFAIL(checkLinkActive(value, srcDevice, dstDevice));
+    case hipDevP2PAttrUALinkActive: {
+      // Check if the UALink fabric between the two devices is active and ready for traffic.
+      HIP_RETURN_ONFAIL(checkUALinkActive(value, srcDevice, dstDevice));
       break;
     }
     default: {
@@ -177,7 +173,7 @@ hipError_t hipDeviceGetP2PAttribute(int* value, hipDeviceP2PAttr attr, int srcDe
   }
 
   if ((attr != hipDevP2PAttrAccessSupported) && (attr != hipDevP2PAttrHipArrayAccessSupported) &&
-      (attr != hipDevP2PAttrLinkActive)) {
+      (attr != hipDevP2PAttrUALinkActive)) {
     HIP_RETURN_ONFAIL(findLinkInfo(srcDevice, dstDevice, &link_attrs));
     *value = static_cast<int>(link_attrs[0].second);
   }
