@@ -709,33 +709,23 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
                                                 const amdgpu::Wavefront &wf) {
   auto *state = get_state(wf);
   assert(state && state->race_state);
-  auto &pending = state->register_hazards;
-  if (!pending.empty() && (pending.front().consumer_pc != hazard.consumer_pc ||
-                           pending.front().write != hazard.write)) {
-    flushRegisterHazards(wf);
-  }
-  {
-    std::lock_guard lock(report_mutex_);
-    if (dispatch_reports_[wf.dispatch_id()].register_sites.contains(
-            RegisterSite{hazard.consumer_pc, hazard.write})) {
-      ++observations_suppressed_;
-      return;
-    }
-  }
+  auto &pending = hazard.write ? state->register_writes : state->register_reads;
+  // An instruction can read the same pending register through two operands.
   const auto same = [&](const amdgpu::RegisterHazardObservation &other) {
     return other.producer_pc == hazard.producer_pc && other.reg.cls == hazard.reg.cls &&
            other.reg.index == hazard.reg.index;
   };
-  if (std::ranges::any_of(pending, same)) {
-    ++observations_suppressed_;
-    return;
+  {
+    std::lock_guard lock(report_mutex_);
+    if (dispatch_reports_[wf.dispatch_id()].register_sites.contains(
+            RegisterSite{hazard.consumer_pc, hazard.write}) ||
+        std::ranges::any_of(pending, same)) {
+      ++observations_suppressed_;
+      return;
+    }
   }
   pending.push_back(hazard);
-  // A hazard found after its instruction finished, such as an overwrite
-  // detected at a later writeback, has no more hazards to collect.
-  if (hazard.consumer_pc != wf.pc || state->finished_pc == hazard.consumer_pc) {
-    flushRegisterHazards(wf);
-  }
+  wf.request_plugin_after_execute();
 }
 
 namespace {
@@ -776,14 +766,14 @@ std::string register_name(const RegisterRef &reg) {
 
 } // namespace
 
-void RaceDetectorPlugin::flushRegisterHazards(const amdgpu::Wavefront &wf) {
-  auto *state = get_state(wf);
-  assert(state && state->race_state);
-  const std::vector<amdgpu::RegisterHazardObservation> hazards =
-      std::exchange(state->register_hazards, {});
-  if (hazards.empty()) {
+void RaceDetectorPlugin::flushRegisterHazards(
+    const amdgpu::Wavefront &wf, std::vector<amdgpu::RegisterHazardObservation> &pending) {
+  if (pending.empty()) {
     return;
   }
+  auto *state = get_state(wf);
+  assert(state && state->race_state);
+  const auto hazards = std::exchange(pending, {});
   // The register with the strictest required wait names the report; a wait
   // that satisfies it also satisfies the others.
   const auto primary = std::ranges::min_element(
@@ -1010,8 +1000,10 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
 void RaceDetectorPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
   if (wf.has_plugin_state(slot_index())) {
     // An immediately halting s_endpgm gets no after-execute notification.
-    flushRegisterHazards(wf);
-    WaveRaceState &race = *get_state(wf)->race_state;
+    auto *state = get_state(wf);
+    flushRegisterHazards(wf, state->register_reads);
+    flushRegisterHazards(wf, state->register_writes);
+    WaveRaceState &race = *state->race_state;
     if (wf.end_reason() != amdgpu::Wavefront::EndReason::None && wf.wait_counters().empty()) {
       drain_wave_counters(race, wf.cu().arch());
     }
@@ -1030,6 +1022,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessCancelled(const Instruction &inst,
                                                        amdgpu::Wavefront &wf) {
   if (wf.has_plugin_state(slot_index())) {
     auto *state = get_state(wf);
+    // A cancelled image access no longer reports whether it writes feedback.
+    flushRegisterHazards(wf, state->register_writes);
     state->mixed_lds.reset();
     state->race_state->cancelRoutedIssue(inst);
   }
@@ -1073,11 +1067,18 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
   s->mixed_lds.reset();
 }
 
+void RaceDetectorPlugin::onAmdgpuImageFeedbackQualified(const Instruction &,
+                                                        amdgpu::Wavefront &wf) {
+  flushRegisterHazards(wf, get_state(wf)->register_writes);
+}
+
 void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access,
                                                    const Instruction &inst, amdgpu::Wavefront &wf) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
   auto *rs = s->race_state.get();
+  // Image store data is checked just before routing.
+  flushRegisterHazards(wf, s->register_reads);
   rs->beginRoutedIssue(inst);
   auto *detector = rs->getDetector();
   auto waveId = rs->getWaveId();
@@ -1772,7 +1773,11 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   }
   auto *s = get_state(wf);
   assert(s && s->race_state);
-  s->finished_pc.reset();
+  // Any hazards still pending belong to the previous instruction.
+  if (!s->register_reads.empty() || !s->register_writes.empty()) [[unlikely]] {
+    flushRegisterHazards(wf, s->register_reads);
+    flushRegisterHazards(wf, s->register_writes);
+  }
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
   if (traces(wf)) {
@@ -1876,14 +1881,22 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   }
 }
 
-void RaceDetectorPlugin::onAmdgpuAfterExecuteInstruction(uint64_t pc, const Instruction &inst,
+void RaceDetectorPlugin::onAmdgpuAfterExecuteInstruction(uint64_t /*pc*/, const Instruction &inst,
                                                          amdgpu::Wavefront &wf) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
-  if (!s->register_hazards.empty()) [[unlikely]] {
-    flushRegisterHazards(wf);
+  const auto *memory = inst.data() && inst.data()->tag() == amdgpu::GLOBAL_MEM
+                           ? inst.data_as<amdgpu::VectorMemState>()
+                           : nullptr;
+  // The CU checks image store data just before routing the store.
+  if (!memory || !memory->image_store_component_mask) {
+    flushRegisterHazards(wf, s->register_reads);
   }
-  s->finished_pc = pc;
+  // Translation decides which lanes write image feedback, possibly after a
+  // retry. onAmdgpuImageFeedbackQualified() follows those hazards.
+  if (!memory || !memory->feedback_wait) {
+    flushRegisterHazards(wf, s->register_writes);
+  }
   // S_TRAP reaches after-execute only after the CU enters the configured handler.
   if (wf.in_trap_handler() && ((inst.flags() & SOFTWARE_TRAP) || inst.mnemonic() == "s_trap")) {
     drain_wave_counters(*s->race_state, wf.cu().arch());
