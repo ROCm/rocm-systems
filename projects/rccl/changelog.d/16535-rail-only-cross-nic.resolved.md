@@ -1,0 +1,1 @@
+* Fixed `ncclCommInitRank` failing with "local access violation" / "GIN: DevComm setup failed" on rail-only fabrics (NIC k reaches only NIC k on other nodes) when `NCCL_CUMEM_ENABLE=1` and `NCCL_CROSS_NIC` is unset. RCCL now probes cross-rail reachability and falls back to rail-connected GIN/RMA.
