@@ -119,14 +119,12 @@ void OCLMemoryInfo::run(void) {
     // Loop a few times to make sure the results are consistent
     for (int k = 0; k < 3; ++k) {
       sizeAll = 0;
-      // Sample the baseline per round. The previous round released all of its
-      // buffers, and the reported free memory can settle slightly above where
-      // this round started, which would make a baseline taken once before the
-      // loop underflow the unsigned subtraction below.
       size_t memoryInfo[2];
       _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
                                 2 * sizeof(size_t), memoryInfo, NULL);
       size_t prevFree = memoryInfo[0];
+      bool progressed = false;
+      bool mismatch = false;
       while (true) {
         cl_mem buffer;
 
@@ -148,25 +146,22 @@ void OCLMemoryInfo::run(void) {
         if (currFree < (0x50000 + bufSizeKB)) {
           break;
         }
-        // Once device memory is exhausted the runtime can satisfy further
-        // allocations from elsewhere, and the reported free memory stops
-        // tracking them: it flattens out while sizeAll keeps growing. That is
-        // not a reporting error, so stop measuring rather than failing, which
-        // is what the ratio check below would otherwise do once sizeAll grew
-        // past twice the memory actually taken from the device.
         if (currFree >= prevFree || (prevFree - currFree) < (bufSizeKB / 2)) {
-          break;
+          // The buffer memory may come from the cached memory pool, which
+          // doesn't move the reported free memory. Only once the reading has
+          // tracked at least one allocation does a plateau mean the device is
+          // exhausted and further allocations are served from elsewhere.
+          if (progressed) {
+            break;
+          }
+          continue;
         }
         prevFree = currFree;
-        // Guard the subtraction: free memory can read above the baseline.
-        size_t dif = (memoryInfo[0] > currFree) ? (memoryInfo[0] - currFree) : 0;
-        // extra memory could be allocated/destroyed in the driver
-        if (dif == 0) {
-          // the buffer memory may come from the cached memory pool
-        } else if ((dif <= (sizeAll * 2)) && (sizeAll <= (dif * 2))) {
-          succeed = true;
+        const size_t dif = memoryInfo[0] - currFree;
+        if ((dif <= (sizeAll * 2)) && (sizeAll <= (dif * 2))) {
+          progressed = true;
         } else {
-          succeed = false;
+          mismatch = true;
           break;
         }
       }
@@ -175,6 +170,7 @@ void OCLMemoryInfo::run(void) {
         CHECK_RESULT_NO_RETURN((error_ != CL_SUCCESS), "clReleaseMemObject() failed");
       }
       buffers_.clear();
+      succeed = progressed && !mismatch;
       if (!succeed) {
         break;
       }
