@@ -8,6 +8,7 @@ rj_add_object_library(
     rocjitsu_vmm_vfu
     bus_plan.cpp
     guest_region_map.cpp
+    message_store.cpp
     vfio_device_host.cpp
     vfio_server.cpp
     vfio_target_grants.cpp

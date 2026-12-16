@@ -50,6 +50,14 @@
 /// standard VFIO-user map and never sends a DMA request back over the client's
 /// socket.
 ///
+/// The one exception is a register-width store, when @ref enable_message_stores
+/// asks for it. It is sent to the client by the serving thread, with the
+/// library's asynchronous DMA call, and the thread that made it is handed a
+/// deferred transfer instead of being made to wait: the serving thread is the
+/// only one that reads the socket, and it never waits for an answer, so a client
+/// command cannot be mistaken for the reply and no lock is held while the client
+/// works.
+///
 /// A device that shares a BAR by descriptor is served to one client only. The
 /// mapping outlives the connection and cannot be taken back, so a later client
 /// would inherit whatever the first left behind, and the first could keep
@@ -66,6 +74,7 @@
 
 #include "rocjitsu/vm/amdgpu/pci/physical_memory_access.h"
 #include "rocjitsu/vmm/vfu/guest_region_map.h"
+#include "rocjitsu/vmm/vfu/message_store.h"
 #include "simdojo/components/pci_bar_address_decoder.h"
 #include "simdojo/components/pci_device.h"
 #include "util/observable_shared_mutex.h"
@@ -165,15 +174,22 @@ public:
   /// FILE_IO, so the latter takes this path too rather than the fault every
   /// other access to it still gets.
   ///
-  /// It is opt-in because that command and its reply travel on the socket the
-  /// client sends its own commands on. Until a client negotiates twin_socket,
-  /// a client command can cross the store: QEMU performs the write before
-  /// replying, so the crossed store may already have been performed although
-  /// it is reported as a fault, and this host retires the connection, since
-  /// its framing can no longer be trusted. A client that negotiates a transfer
-  /// limit under the width of a store splits it across that many messages
-  /// instead of refusing it; this host cannot see that limit and so cannot
-  /// detect or prevent the split.
+  /// The store is not waited for. @ref prepare_peer_write returns a deferred
+  /// transfer for it: submitting queues the store and wakes the serving loop,
+  /// which sends it with vfu_sgl_write_async() between protocol messages, and
+  /// polling reports Unavailable until the client has answered. The thread that
+  /// issued it holds neither @ref vfu_mutex_ nor a transport lease while it
+  /// waits, so the serving thread can always answer the client, and the
+  /// client's reply, read by the serving thread, cannot be mistaken for a
+  /// command that crossed it. A caller that cannot hold a deferred transfer
+  /// (a plain write()) is refused such a store with a fault instead of being
+  /// made to wait.
+  ///
+  /// Needs a libvfio-user with the asynchronous DMA calls, and a client that
+  /// has not negotiated twin_socket (the library sends the reply there). A
+  /// client that negotiates a transfer limit under the width of a store splits
+  /// it across that many messages instead of refusing it; this host cannot see
+  /// that limit and so cannot detect or prevent the split.
   ///
   /// Call before @ref build. Only a standalone host can enable it.
   /// @retval true Enabled.
@@ -212,15 +228,25 @@ public:
   /// @brief Whether @ref enable_message_stores was called.
   [[nodiscard]] bool message_stores_enabled() const noexcept { return message_stores_; }
 
+  /// @brief Record a window the client shared without a descriptor to map.
+  /// @details Only a message-store host keeps these: it is how a register store
+  /// to one is recognised without entering libvfio-user, so a worker thread that
+  /// holds a lock the serving thread may wait on never needs the library lock.
+  void record_message_window(const simdojo::DmaRegion &region);
+  /// @brief Forget a window recorded by @ref record_message_window.
+  void forget_message_window(const simdojo::DmaRegion &region);
+
+  /// @brief Fail the message stores still queued inside a window the client
+  ///        withdrew. Called from the unregister callback, on the serving thread.
+  /// @details A store the library already sent cannot be taken back; it
+  /// completes or fails on its own.
+  void discard_message_stores(const simdojo::DmaRegion &region);
+
   /// @brief Detach this host from the device.
   /// @details Clears the sinks the device holds, so a device that outlives its
   /// transport cannot call into freed state. Called from the destructor, and
-  /// callable earlier during an orderly shutdown.
-  ///
-  /// If a message store is blocked waiting for a reply from a client that
-  /// neither answers nor disconnects, this unblocks it first: see @ref
-  /// force_disconnect. Otherwise that wait would hold the transport lease
-  /// @ref finish_session_reset drains, and this call would never return.
+  /// callable earlier during an orderly shutdown. Message stores still in
+  /// progress end as Revoked.
   void detach();
 
   /// @brief Device this host serves, for the protocol callbacks to dispatch to.
@@ -233,21 +259,10 @@ public:
   void request_reset(simdojo::ResetKind kind);
 
   /// @brief Force the connected client's socket closed, from any thread.
-  /// @details A message store blocks the thread that issued it inside a
-  /// library call, waiting for the client's reply, while holding @ref
-  /// vfu_mutex_. That call takes no lock this needs, so it is safe to call
-  /// while one is outstanding: shutting the socket down makes the pending
-  /// receive observe an end-of-file immediately, which the library treats as
-  /// a lost connection, the same as any other disconnect. A client that was
-  /// about to reply normally is unaffected beyond that: the connection ends
-  /// either way once this host is torn down.
-  ///
-  /// Also used when a store's reply cannot be trusted to still be framed
-  /// correctly -- a client command that crossed it leaves bytes on the wire
-  /// libvfio-user did not account for -- so the session is retired rather
-  /// than left to misread them as a later command.
-  ///
-  /// Harmless when no client is connected or none is blocked.
+  /// @details Shutting the socket down ends the connection immediately, which
+  /// the library treats as a lost connection, the same as any other
+  /// disconnect. Used by @ref detach so a client that is silent cannot keep the
+  /// host alive. Harmless when no client is connected.
   void force_disconnect() noexcept;
 
   /// @brief Ask for @p work to run on the serving thread, one request at a time.
@@ -347,6 +362,19 @@ private:
 
   simdojo::DmaAccessOutcome copy_guest_memory(uint64_t guest_phys, void *data, std::size_t length,
                                               bool to_guest);
+  /// @brief A deferred transfer for a register store to a window the client
+  ///        shared without mapping it, or nullopt if @p iova is not one.
+  [[nodiscard]] std::optional<amdgpu::VmTransferToken>
+  prepare_message_store(uint64_t iova, std::span<const std::byte> bytes,
+                        const std::shared_ptr<amdgpu::VmTransferEffectGate> &gate,
+                        const amdgpu::GpuVmAccess *executing_access,
+                        const amdgpu::VmTranslation *selected_translation);
+  /// @brief Send the queued message stores. Serving thread only, with @ref
+  ///        vfu_mutex_ held.
+  void drain_message_stores();
+  /// @brief Whether [@p guest_phys, @p guest_phys + @p length) lies inside one
+  ///        window recorded by @ref record_message_window that grants writes.
+  [[nodiscard]] bool in_message_window(uint64_t guest_phys, std::size_t length) const;
   /// @brief Copy a span lying inside one mmap-backed window without entering
   ///        libvfio-user or taking @ref vfu_mutex_ or @ref state_mutex_.
   /// @retval true The whole span was copied.
@@ -440,6 +468,15 @@ private:
 
   /// @brief Whether @ref enable_message_stores was called. Fixed once built.
   bool message_stores_ = false;
+  /// @brief The queue of message stores waiting for the serving loop; set with
+  ///        @ref message_stores_.
+  std::shared_ptr<MessageStoreChannel> message_store_;
+  /// @brief The windows the client shared without a descriptor to map. A leaf
+  ///        lock: nothing is called, and nothing else is taken, while it is held.
+  mutable std::mutex message_window_mutex_;
+  std::vector<simdojo::DmaRegion> message_windows_;
+  /// @brief Whether a plain write to a message window was already reported.
+  std::atomic<bool> warned_plain_message_store_{false};
 
   /// @brief The connected client's socket, or -1 when none is attached.
   /// @details Independent of @ref vfu_mutex_ and @ref state_mutex_ so @ref

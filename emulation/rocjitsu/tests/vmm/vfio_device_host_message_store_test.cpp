@@ -3,6 +3,7 @@
 
 #include "scoped_temp.h"
 
+#include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pci/scratch_pci_device.h"
 #include "rocjitsu/vmm/vfu/vfio_device_host.h"
 
@@ -172,15 +173,18 @@ public:
   }
 
   /// @brief Close the connection on the next store instead of answering it.
+  /// @details The server finds it lost the next time it reads, and resets.
   void hang_up_on_stores() { hanging_up_.store(true, std::memory_order_release); }
 
   /// @brief Receive the next store and never answer it or close the
-  /// connection, as a client that paused (not disconnected) would.
+  /// connection, as a client that paused (not disconnected) would. The store
+  /// stays in progress.
   void stall_on_stores() { stalling_.store(true, std::memory_order_release); }
 
   /// @brief Instead of answering the next store, send the server a command
   /// of its own: what crosses a store's reply on a socket without
-  /// twin_socket, without needing a second request in flight.
+  /// twin_socket, without needing a second request in flight. The server
+  /// answers the command like any other and the store stays in progress.
   void cross_replies_with_a_command() { crossing_.store(true, std::memory_order_release); }
 
   /// @brief The stores performed so far, oldest first.
@@ -339,10 +343,9 @@ private:
         return;
       }
       if (crosses) {
-        // A command, not a reply: wrong type for what the writer's blocked
-        // receive expects, the same desync a real command crossing it would
-        // leave. No reply follows; there is nothing left to answer sensibly
-        // with once this has gone out.
+        // A command, not a reply: what a real command crossing the store's
+        // reply looks like to the server. No reply to the store follows; there
+        // is nothing left to answer sensibly with once this has gone out.
         const Header rogue{.msg_id = next_id_++,
                            .cmd = kCmdVersion,
                            .msg_size = sizeof(Header),
@@ -381,6 +384,48 @@ private:
   std::thread answerer_;
 };
 
+/// @brief What a GPU's address space is to the host: every address is itself, and
+/// a store the host can defer is deferred to it.
+/// @details Stands in for the translator and physical-memory pair the GPU model
+/// puts between a worker thread and the host, so a store reaches
+/// VfioDeviceHost::prepare_peer_write() the way it does in the server, through
+/// GpuVmAccess and its token. Everything the host declines is a fault.
+class HostMemory final : public rocjitsu::amdgpu::AddressSpaceTranslator,
+                         public rocjitsu::amdgpu::PhysicalMemoryAccess {
+public:
+  explicit HostMemory(VfioDeviceHost &host) : host_(host) {}
+
+  [[nodiscard]] rocjitsu::amdgpu::VmTranslationResult
+  translate(uint64_t address, std::size_t size, rocjitsu::amdgpu::VmAccessKind) const override {
+    return {.outcome = rocjitsu::amdgpu::VmAccessOutcome::Complete,
+            .translation = {.domain = rocjitsu::amdgpu::VmMemoryDomain::System,
+                            .address = address,
+                            .contiguous_bytes = size,
+                            .permissions = {.readable = true, .writable = true, .executable = true}}};
+  }
+
+  [[nodiscard]] std::optional<rocjitsu::amdgpu::VmTransferToken> prepare_deferred_write(
+      rocjitsu::amdgpu::PhysicalMemoryAccess &, uint64_t address, std::span<const std::byte> bytes,
+      const std::shared_ptr<rocjitsu::amdgpu::VmTransferEffectGate> &gate) const override {
+    return host_.prepare_peer_write(0, address, bytes, gate, nullptr, 0, nullptr, {});
+  }
+
+  rocjitsu::amdgpu::VmAccessOutcome read(rocjitsu::amdgpu::VmMemoryDomain, uint64_t,
+                                         std::span<std::byte>) override {
+    return rocjitsu::amdgpu::VmAccessOutcome::Faulted;
+  }
+  rocjitsu::amdgpu::VmAccessOutcome write(rocjitsu::amdgpu::VmMemoryDomain, uint64_t,
+                                          std::span<const std::byte>) override {
+    return rocjitsu::amdgpu::VmAccessOutcome::Faulted;
+  }
+
+private:
+  VfioDeviceHost &host_;
+};
+
+using rocjitsu::amdgpu::VmAccessOutcome;
+using rocjitsu::amdgpu::VmTransferToken;
+
 /// @brief A standalone host with a client that announced one peer BAR.
 class VfioDeviceHostMessageStore : public testing::Test {
 protected:
@@ -406,6 +451,11 @@ protected:
     ASSERT_TRUE(attach(client_));
     announce_windows();
     client_.answer_stores();
+
+    memory_ = std::make_shared<HostMemory>(*host_);
+    const rocjitsu::amdgpu::AddressSpaceHandle handle = vm_.register_translated(7, memory_, memory_);
+    access_ = vm_.snapshot(handle);
+    ASSERT_TRUE(access_);
   }
 
   /// @brief Connect @p client and wait for the host to take it.
@@ -439,13 +489,40 @@ protected:
     EXPECT_EQ(served_, VfioDeviceHost::ServeResult::Stopped);
   }
 
-  [[nodiscard]] bool store(uint64_t guest_phys, std::span<const std::byte> bytes) {
-    return host_->write(guest_phys, bytes);
+  /// @brief A store as a GPU worker makes it: handed a token that says whether it
+  ///        is done, and asking again until it is.
+  struct InFlight {
+    std::size_t progress = 0;
+    VmTransferToken token;
+  };
+
+  /// @brief Ask once. Unavailable means the store was issued and is in progress.
+  [[nodiscard]] VmAccessOutcome ask(InFlight &store, uint64_t guest_phys,
+                                    std::span<const std::byte> bytes) {
+    return access_->write(guest_phys, bytes, store.progress, store.token);
   }
 
-  [[nodiscard]] simdojo::DmaAccessOutcome store_outcome(uint64_t guest_phys,
-                                                        std::span<const std::byte> bytes) {
-    return host_->write_outcome(guest_phys, bytes);
+  /// @brief Ask until the store is not in progress any more.
+  /// @param[out] asks How many times it was in progress, if wanted.
+  [[nodiscard]] VmAccessOutcome store_outcome(uint64_t guest_phys, std::span<const std::byte> bytes,
+                                              std::size_t *asks = nullptr) {
+    InFlight store;
+    const auto deadline = std::chrono::steady_clock::now() + kDeadline;
+    std::size_t in_progress = 0;
+    VmAccessOutcome outcome = ask(store, guest_phys, bytes);
+    while (outcome == VmAccessOutcome::Unavailable && std::chrono::steady_clock::now() < deadline) {
+      ++in_progress;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      outcome = ask(store, guest_phys, bytes);
+    }
+    if (asks != nullptr) {
+      *asks = in_progress;
+    }
+    return outcome;
+  }
+
+  [[nodiscard]] bool store(uint64_t guest_phys, std::span<const std::byte> bytes) {
+    return store_outcome(guest_phys, bytes) == VmAccessOutcome::Complete;
   }
 
   rocjitsu::test::ScopedTempDirectory directory_;
@@ -455,6 +532,9 @@ protected:
   Client client_;
   std::jthread server_;
   VfioDeviceHost::ServeResult served_ = VfioDeviceHost::ServeResult::Failed;
+  rocjitsu::amdgpu::GpuVm vm_;
+  std::shared_ptr<HostMemory> memory_;
+  std::optional<rocjitsu::amdgpu::GpuVmAccess> access_;
 };
 
 // A window announced without a descriptor has no memory behind it to map. A
@@ -477,18 +557,58 @@ TEST_F(VfioDeviceHostMessageStore, ARegisterStoreToAnUnmappableWindowIsSentToThe
   EXPECT_EQ(std::memcmp(performed[1].bytes.data(), &wide, sizeof(wide)), 0);
 }
 
+// Stores reach the client in the order they were made, because a caller makes the
+// next one only after the first has completed.
+TEST_F(VfioDeviceHostMessageStore, StoresReachTheClientInOrder) {
+  for (uint32_t index = 0; index < 32; ++index) {
+    ASSERT_TRUE(store(kDoorbell, std::as_bytes(std::span(&index, 1)))) << index;
+  }
+  const std::vector<Store> performed = client_.performed();
+  ASSERT_EQ(performed.size(), 32u);
+  for (uint32_t index = 0; index < 32; ++index) {
+    uint32_t sent = 0;
+    ASSERT_EQ(performed[index].bytes.size(), sizeof(sent));
+    std::memcpy(&sent, performed[index].bytes.data(), sizeof(sent));
+    EXPECT_EQ(sent, index);
+  }
+}
+
+// Several threads issue stores at once, as the SDMA and CU workers do. Each is
+// sent once, whole.
+TEST_F(VfioDeviceHostMessageStore, StoresFromSeveralThreadsAreEachSentOnce) {
+  constexpr uint32_t kThreads = 4;
+  constexpr uint32_t kEach = 16;
+  std::atomic<uint32_t> completed{0};
+  std::vector<std::jthread> workers;
+  for (uint32_t thread = 0; thread < kThreads; ++thread) {
+    workers.emplace_back([this, thread, &completed] {
+      for (uint32_t index = 0; index < kEach; ++index) {
+        const uint32_t tag = thread * 1000 + index;
+        if (store(kDoorbell + 8 * thread, std::as_bytes(std::span(&tag, 1)))) {
+          completed.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+  workers.clear();
+  EXPECT_EQ(completed.load(), kThreads * kEach);
+  EXPECT_EQ(client_.performed().size(), kThreads * kEach);
+  EXPECT_EQ(client_.asked(), kThreads * kEach);
+}
+
 // Only what a register access can be is sent. A longer transfer, or one that is
 // not naturally aligned, was aimed at memory and stays a fault the client never
 // hears of.
 TEST_F(VfioDeviceHostMessageStore, AStoreThatIsNotARegisterAccessStaysAFault) {
   const std::array<std::byte, 16> block{};
-  EXPECT_FALSE(store(kDoorbell, block));
+  EXPECT_EQ(store_outcome(kDoorbell, block), VmAccessOutcome::Faulted);
 
   const std::array<std::byte, 3> odd{};
-  EXPECT_FALSE(store(kDoorbell, odd));
+  EXPECT_EQ(store_outcome(kDoorbell, odd), VmAccessOutcome::Faulted);
 
   const uint32_t value = 1;
-  EXPECT_FALSE(store(kDoorbell + 1, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(store_outcome(kDoorbell + 1, std::as_bytes(std::span(&value, 1))),
+            VmAccessOutcome::Faulted);
 
   EXPECT_EQ(client_.asked(), 0u);
 }
@@ -497,8 +617,10 @@ TEST_F(VfioDeviceHostMessageStore, AStoreThatIsNotARegisterAccessStaysAFault) {
 // is nobody to send the store to.
 TEST_F(VfioDeviceHostMessageStore, AStoreOutsideEveryWindowStaysAFault) {
   const uint32_t value = 1;
-  EXPECT_FALSE(store(kPeerBar + kPeerBarLength, std::as_bytes(std::span(&value, 1))));
-  EXPECT_FALSE(store(kPeerBar - sizeof(value), std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(store_outcome(kPeerBar + kPeerBarLength, std::as_bytes(std::span(&value, 1))),
+            VmAccessOutcome::Faulted);
+  EXPECT_EQ(store_outcome(kPeerBar - sizeof(value), std::as_bytes(std::span(&value, 1))),
+            VmAccessOutcome::Faulted);
   EXPECT_EQ(client_.asked(), 0u);
 }
 
@@ -507,63 +629,101 @@ TEST_F(VfioDeviceHostMessageStore, AStoreOutsideEveryWindowStaysAFault) {
 TEST_F(VfioDeviceHostMessageStore, AStoreTheClientRefusesIsAFault) {
   client_.refuse_stores();
   const uint32_t value = 1;
-  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))), VmAccessOutcome::Faulted);
   EXPECT_EQ(client_.asked(), 1u);
   EXPECT_TRUE(client_.performed().empty());
 }
 
-// The library resets a connection it finds lost while it waits for the reply,
-// on the thread that sent the store, and that reset calls back into the host.
-// The store must come back as a fault, and the serving loop must finish the
-// reset and go on to serve the next client.
-TEST_F(VfioDeviceHostMessageStore, AClientLostBeforeItsReplyFaultsTheStoreAndIsReset) {
+// A reply's error_no is the client's content, not a transport signal; one that
+// happens to equal ENOTCONN on a connection nothing else indicates was lost is a
+// live refusal, not a disconnect, and stays a terminal fault.
+TEST_F(VfioDeviceHostMessageStore,
+       ALiveRefusalNumberedEnotconnIsFaultedNotRevoked) {  // # pre-commit: ignore
+  client_.refuse_stores(ENOTCONN);
+  const uint32_t value = 1;
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))), VmAccessOutcome::Faulted);
+  EXPECT_EQ(client_.asked(), 1u);
+  EXPECT_TRUE(host_->client_snapshot().attached);
+  EXPECT_EQ(host_->client_snapshot().completed_disconnects, 0u);
+}
+
+// A caller that cannot hold a token would have to wait for the client where only
+// the serving thread can read the answer. It is refused instead, and the client
+// never hears of the store.
+TEST_F(VfioDeviceHostMessageStore, APlainWriteToTheWindowIsRefusedAndNeverSent) {
+  const uint32_t value = 1;
+  EXPECT_FALSE(host_->write(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(host_->write_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
+            simdojo::DmaAccessOutcome::Faulted);
+  EXPECT_EQ(client_.asked(), 0u);
+}
+
+// The point of the design: a store in progress is a token, not a wait. A client
+// that never answers leaves the store in progress, asking again collects the same
+// store, and it is sent exactly once.
+TEST_F(VfioDeviceHostMessageStore, AStoreInProgressIsNotSentAgainWhenAskedAgain) {
+  client_.stall_on_stores();
+  const uint32_t value = 0x1234;
+  InFlight store;
+  const auto bytes = std::as_bytes(std::span(&value, 1));
+  EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Unavailable);
+  ASSERT_TRUE(wait_for([this] { return client_.asked() == 1; }));
+  for (int again = 0; again < 100; ++again) {
+    EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Unavailable);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  EXPECT_EQ(client_.asked(), 1u);
+  EXPECT_TRUE(client_.performed().empty());
+}
+
+// The reason for all of it: while a store waits for the client, the serving thread
+// is free. A client command that arrives then, here a DMA map, is answered at once,
+// whereas a server that waited for the store would leave it unanswered.
+TEST_F(VfioDeviceHostMessageStore, TheServerAnswersAClientCommandWhileAStoreIsInProgress) {
+  client_.stall_on_stores();
+  const uint32_t value = 1;
+  InFlight store;
+  const auto bytes = std::as_bytes(std::span(&value, 1));
+  EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Unavailable);
+  // The client has the store and has stopped answering; its answering thread is
+  // gone, so this thread may speak on the socket.
+  ASSERT_TRUE(wait_for([this] { return client_.asked() == 1; }));
+
+  EXPECT_TRUE(client_.announce(kPeerBar + 0x100000, kPeerBarLength));
+  EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Unavailable);
+  EXPECT_EQ(client_.asked(), 1u);
+}
+
+// A client command that arrives while a store is in progress is a command like
+// any other: the host stays attached and the store stays in progress, rather than
+// the connection being retired because the stream looks crossed.
+TEST_F(VfioDeviceHostMessageStore, ACommandThatCrossesTheStoreDoesNotRetireTheSession) {
+  client_.cross_replies_with_a_command();
+  const uint32_t value = 1;
+  InFlight store;
+  const auto bytes = std::as_bytes(std::span(&value, 1));
+  EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Unavailable);
+  ASSERT_TRUE(wait_for([this] { return client_.asked() == 1; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_TRUE(host_->client_snapshot().attached);
+  EXPECT_EQ(host_->client_snapshot().completed_disconnects, 0u);
+  EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Unavailable);
+}
+
+// The library finds the connection lost when it reads the next message, on the
+// serving thread. Every store in progress ends as revoked, the serving loop
+// finishes the reset, and it goes on to serve the next client.
+TEST_F(VfioDeviceHostMessageStore, AClientLostBeforeItsReplyRevokesTheStoreAndIsReset) {
   client_.hang_up_on_stores();
   const uint32_t value = 1;
-  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))), VmAccessOutcome::Revoked);
   EXPECT_EQ(client_.asked(), 1u);
   EXPECT_TRUE(client_.performed().empty());
 
   ASSERT_TRUE(wait_for([this] { return host_->client_snapshot().completed_disconnects == 1; }));
   EXPECT_FALSE(host_->client_snapshot().attached);
   // Nothing is sent to a client that is gone.
-  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
-
-  Client next;
-  ASSERT_TRUE(attach(next));
-  ASSERT_TRUE(next.announce(kPeerBar, kPeerBarLength));
-  next.answer_stores();
-  EXPECT_TRUE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
-  EXPECT_EQ(next.performed().size(), 1u);
-}
-
-// A reply's error_no is the client's content, not a transport signal; one
-// that happens to equal ENOTCONN on a connection nothing else indicates was
-// lost is a live refusal, not a disconnect, and must stay a terminal fault
-// rather than something a retrying caller treats as transient.
-TEST_F(VfioDeviceHostMessageStore,
-       ALiveRefusalNumberedEnotconnIsFaultedNotUnavailable) {  // # pre-commit: ignore
-  client_.refuse_stores(ENOTCONN);
-  const uint32_t value = 1;
-  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
-           simdojo::DmaAccessOutcome::Faulted);
-  EXPECT_EQ(client_.asked(), 1u);
-  EXPECT_TRUE(host_->client_snapshot().attached);
-  EXPECT_EQ(host_->client_snapshot().completed_disconnects, 0u);
-}
-
-// A client command that crosses the reply leaves the byte stream desynced:
-// libvfio-user does not reset the connection for this on its own (only a
-// clean loss, ENOMSG or ECONNRESET, does that). The host must retire the
-// session itself, not leave it open for a later read to misparse.
-TEST_F(VfioDeviceHostMessageStore,
-       ACrossedClientCommandRetiresTheSessionInsteadOfDesyncingIt) {  // # pre-commit: ignore
-  client_.cross_replies_with_a_command();
-  const uint32_t value = 1;
-  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
-           simdojo::DmaAccessOutcome::Faulted);
-
-  ASSERT_TRUE(wait_for([this] { return host_->client_snapshot().completed_disconnects == 1; }));
-  EXPECT_FALSE(host_->client_snapshot().attached);
+  EXPECT_NE(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))), VmAccessOutcome::Complete);
 
   Client next;
   ASSERT_TRUE(attach(next));
@@ -574,25 +734,18 @@ TEST_F(VfioDeviceHostMessageStore,
 }
 
 // A client that received the store and then paused -- socket open, no reply
-// coming -- must not be able to hang the host down: shutdown has to recover
-// the lease the blocked writer holds, not wait on a client that may never
-// answer.
-TEST_F(VfioDeviceHostMessageStore,
-       ShutdownInterruptsAStoreAClientNeverAnswers) {  // # pre-commit: ignore
+// coming -- cannot hang the host down. Nothing holds a lock or a lease while the
+// store is in progress, so stopping, joining and detaching all return, and the
+// store ends as revoked.
+TEST_F(VfioDeviceHostMessageStore, ShutdownDoesNotWaitForAStoreAClientNeverAnswers) {
   client_.stall_on_stores();
-  std::atomic<bool> store_returned{false};
-  std::jthread writer([this, &store_returned] {
-    const uint32_t value = 1;
-    (void)store(kDoorbell, std::as_bytes(std::span(&value, 1)));
-    store_returned.store(true, std::memory_order_release);
-  });
+  const uint32_t value = 1;
+  InFlight store;
+  const auto bytes = std::as_bytes(std::span(&value, 1));
+  EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Unavailable);
   ASSERT_TRUE(wait_for([this] { return client_.asked() == 1; }));
-  EXPECT_FALSE(store_returned.load(std::memory_order_acquire));
 
   server_.request_stop();
-  // Mirrors run_vfio_server_impl()'s shutdown order: unblock a message store
-  // before joining the serving thread, which takes the same library lock on
-  // every iteration and would otherwise wait behind it too.
   std::atomic<bool> join_returned{false};
   std::jthread joiner([this, &join_returned] {
     if (server_.joinable()) {
@@ -600,9 +753,8 @@ TEST_F(VfioDeviceHostMessageStore,
     }
     join_returned.store(true, std::memory_order_release);
   });
-  host_->force_disconnect();
   EXPECT_TRUE(wait_for([&join_returned] { return join_returned.load(std::memory_order_acquire); }))
-      << "joining the serving thread did not return while a message store was outstanding";
+      << "joining the serving thread did not return while a store was in progress";
   EXPECT_EQ(served_, VfioDeviceHost::ServeResult::Stopped);
 
   std::atomic<bool> detach_returned{false};
@@ -611,8 +763,9 @@ TEST_F(VfioDeviceHostMessageStore,
     detach_returned.store(true, std::memory_order_release);
   });
   EXPECT_TRUE(wait_for([&detach_returned] { return detach_returned.load(std::memory_order_acquire); }))
-      << "detach() did not return while a message store was outstanding";
-  EXPECT_TRUE(wait_for([&store_returned] { return store_returned.load(std::memory_order_acquire); }));
+      << "detach() did not return while a store was in progress";
+
+  EXPECT_EQ(ask(store, kDoorbell, bytes), VmAccessOutcome::Revoked);
 }
 
 // Announced before answer_stores() starts (see announce_windows()), since a
@@ -671,11 +824,11 @@ protected:
   [[nodiscard]] bool message_stores() const override { return false; }
 };
 
-// A store and a client's own command share one socket until the client
-// negotiates twin_socket, so a host that was not asked sends nothing.
+// The store needs the client's answer, so a host that was not asked sends nothing.
 TEST_F(VfioDeviceHostWithoutMessageStores, ARegisterStoreStaysAFaultUnlessAskedFor) {
   const uint32_t value = 1;
-  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))), VmAccessOutcome::Faulted);
+  EXPECT_FALSE(host_->write(kDoorbell, std::as_bytes(std::span(&value, 1))));
   EXPECT_EQ(client_.asked(), 0u);
 }
 

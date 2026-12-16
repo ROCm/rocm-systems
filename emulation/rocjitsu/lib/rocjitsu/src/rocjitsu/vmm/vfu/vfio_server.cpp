@@ -534,10 +534,9 @@ int run_vfio_server_impl(const std::string &config_path,
           break;
         }
         util::Logger::warn(
-            "vfu: experimental message stores are on. A register store shares the socket with "
-            "the client's own commands until the client negotiates twin_socket: one that crosses "
-            "a client command is reported as a fault, may already have been performed, and "
-            "ends the connection");
+            "vfu: experimental message stores are on. A register store to a window the client did "
+            "not map is sent as a message without the issuing worker waiting for the client; one "
+            "ended by a device reset or a lost connection may already have been performed");
       }
       if (!hosts.back()->build()) {
         status = 1;

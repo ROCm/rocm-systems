@@ -97,19 +97,22 @@ and all reads of such a window stay faults. The option needs exactly one
 `--vfio-socket`: a function served in a group does not take this path, and
 what its target grants refuse stays refused.
 
-The option is experimental because the store and its reply travel on the
-socket the client sends its own commands on. Separating the two is what the
-protocol's `twin_socket` capability is for, and QEMU's client does not
-negotiate it. If a client command, such as a PCI config read, reaches the
-server while it waits for the reply, the server reads that command in place of
-the reply. The store is then reported as a fault, and the server ends that
-connection rather than keep reading a byte stream it can no longer frame
-correctly: it logs `the client refused a 4-byte store ... Protocol error` and
-QEMU logs `unexpected reply`. A later client can still connect. QEMU performs
-the write before it replies, so a store reported as a fault may already have
-reached the device. This needs no second queue or second kernel: one GPU
-kernel ringing a doorbell while the guest touches the GPU's own registers is
-enough. Treat any run with the option on as able to end a connection this way.
+A GPU worker that makes such a store does not wait for the client. The host
+queues the store and the serving thread sends it between protocol messages with
+libvfio-user's asynchronous DMA call, so the worker holds no lock and no lease
+while the client works on it. The store is a deferred transfer: until the client
+has answered, polling it reports that it is in progress, and a retry collects the
+answer without sending the store again. The client's reply is read by the serving
+thread, so a client command, such as a PCI config read, is answered at once and
+can never be mistaken for it. A caller that cannot hold a deferred transfer, such
+as a plain `write()`, is refused a store to such a window with a fault instead of
+being made to wait for the client.
+
+The option is experimental. It needs a libvfio-user with the asynchronous DMA
+calls and a client that has not negotiated `twin_socket` (the library does not
+send these over a second socket). A device reset, a lost connection or a detach
+ends every store still in progress, and QEMU performs the write before it
+replies, so a store ended that way may already have reached the device.
 
 Two more limits come from what this host cannot see, rather than from sharing
 one socket. Upstream libvfio-user gives the host no way to tell a window the
