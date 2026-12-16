@@ -15345,7 +15345,15 @@ TEST(WrapMicrotestIsolated, DdaLLThreshold_IpcTablesHaveNoLLTier) {
       for (ncclFunc_t func : {ncclFuncBroadcast, ncclFuncAllGather, ncclFuncReduceScatter, ncclFuncAllReduce,
                               ncclFuncAlltoAll}) {
         EXPECT_EQ(0u, rcclDdaLLThreshold(comm, func)) << "func " << func;
-        EXPECT_EQ(rcclDdaVmmThreshold(comm, func), rcclDdaEntryThreshold(comm, func)) << "func " << func;
+        // Broadcast's entry gate also admits the top of its two-phase IPC window.
+        size_t entry = rcclDdaVmmThreshold(comm, func);
+        if (func == ncclFuncBroadcast) {
+          size_t lo = 0;
+          size_t hi = 0;
+          rcclDdaBcIpcWindow(comm, &lo, &hi);
+          entry = std::max(entry, hi);
+        }
+        EXPECT_EQ(entry, rcclDdaEntryThreshold(comm, func)) << "func " << func;
       }
       comm->ddaIpcMemHandler = nullptr;
       DeleteCommWithArch(comm);
