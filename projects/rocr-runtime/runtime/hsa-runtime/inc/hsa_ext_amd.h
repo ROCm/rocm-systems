@@ -2184,7 +2184,13 @@ typedef enum hsa_amd_memory_pool_flag_s {
   /**
    *  Allocates device memory the host can access. Only works where
    *  ::HSA_AMD_MEMORY_POOL_INFO_HOST_ACCESS_ALLOC_SUPPORTED is true.
-   *  Honored by ::hsa_amd_memory_pool_allocate.
+   *  Honored by ::hsa_amd_memory_pool_allocate. It is a no-op on pools whose
+   *  memory is host accessible already.
+   *
+   *  Where the flag takes effect, the allocation is accessible only by the
+   *  owning GPU agent and the host: it cannot be exported with
+   *  ::hsa_amd_ipc_memory_create (which fails), and access from other GPU
+   *  agents is not supported.
    */
   HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG = (1 << 4),
 } hsa_amd_memory_pool_flag_t;
