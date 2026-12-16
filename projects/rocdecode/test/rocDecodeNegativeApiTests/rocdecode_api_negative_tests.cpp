@@ -1197,6 +1197,9 @@ int RocDecodeApiNegativeTests::TestParseVideoDataFormatChange() {
          {Vp9FormatChangeFrame(0, false, 128), Vp9FormatChangeFrame(2, true, 64)}, {k8Bit420, k10Bit420}, 2},
         {"VP9 10 bit intra only frame larger than the 8 bit key frame before it", rocDecVideoCodec_VP9,
          {Vp9FormatChangeFrame(0, false, 64), Vp9FormatChangeFrame(2, true, 128)}, {k8Bit420, k10Bit420}, 2},
+        // Without a sequence before it, the reference slots that an intra only frame doesn't refresh hold no picture, so a
+        // stream that starts with one is skipped, as before.
+        {"VP9 stream that starts with an intra only frame", rocDecVideoCodec_VP9, {Vp9FormatChangeFrame(2, true)}, {}, 0},
         // A smaller 8 bit intra only frame keeps the surfaces, but a 10 bit key frame of that size gets new ones.
         {"VP9 10 bit key frame of the size of an 8 bit intra only frame that kept the surfaces", rocDecVideoCodec_VP9,
          {Vp9FormatChangeFrame(0, false, 128), Vp9FormatChangeFrame(0, true, 64), Vp9FormatChangeFrame(2, false, 64)},
