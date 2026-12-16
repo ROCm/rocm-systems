@@ -540,6 +540,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGidInspect
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGin net_ib_cast/net-ib-cast-gin-test.cc
   PROCESS_ISOLATED
   SOURCES
+    fakes/device_common_fakes.cc
     fakes/env_fakes.cc
     fakes/gdr_peermem_fakes.cc
     fakes/gdr_probe_fakes.cc
