@@ -5344,6 +5344,38 @@ TEST(CheckpointTest, LegacyAbsentShaderArrayWidthKeepsWgpIdUnsupportedAcrossResa
   EXPECT_EQ(value, 0u);
 }
 
+TEST(CheckpointTest, StoredShaderArrayWidthPairsRestoredCusWithinEachArray) {
+  // Six compute units in two shader arrays of three restore as two WGP pairs,
+  // one in each array, leaving the last compute unit of each array unpaired.
+  flatbuffers::FlatBufferBuilder builder;
+  auto arch = builder.CreateString("rdna4");
+  auto cu_config = fb::CreateComputeUnitConfig(builder, 16, 128, 256, 64);
+  auto se_config = fb::CreateShaderEngineConfig(builder, 6, cu_config, 3);
+  auto xcd_config = fb::CreateXcdConfig(builder, 1, se_config);
+  auto gpu_config = fb::CreateAmdgpuConfig(builder, 1, 0, xcd_config);
+  auto vm_config = fb::CreateVirtualMachineConfig(builder, arch, gpu_config);
+  auto simulation_config = fb::CreateSimulationConfig(builder, 0, 1, 0, vm_config);
+  auto checkpoint = fb::CreateSimulationCheckpoint(builder, 0, simulation_config);
+  builder.Finish(checkpoint);
+
+  test::ScopedTempFile checkpoint_file;
+  ASSERT_TRUE(checkpoint_file.initialize("rocjitsu-array-pair-checkpoint-"));
+  ASSERT_TRUE(checkpoint_file.write(std::string_view(
+      reinterpret_cast<const char *>(builder.GetBufferPointer()), builder.GetSize())));
+  config::LoadedConfig restored;
+  ASSERT_TRUE(test::restore_valid_checkpoint(checkpoint_file.path(), restored));
+  auto *se = restored.soc()->xcd(0)->shader_engine(0);
+  ASSERT_EQ(se->num_compute_units(), 6u);
+  EXPECT_EQ(se->cus_per_shader_array(), 3u);
+  const auto &spi = se->spi();
+  const std::array<int, 6> partners{1, 0, -1, 4, 3, -1};
+  for (uint32_t cu = 0; cu < partners.size(); ++cu) {
+    SCOPED_TRACE(cu);
+    EXPECT_EQ(spi.wgp_partner(se->compute_unit(cu)),
+              partners[cu] < 0 ? nullptr : se->compute_unit(static_cast<uint32_t>(partners[cu])));
+  }
+}
+
 TEST(CheckpointTest, LegacyAbsentCpuDispatchThreadsStaysSerial) {
   test::ScopedTempFile checkpoint_file;
   ASSERT_TRUE(write_legacy_quantum_checkpoint(checkpoint_file));
