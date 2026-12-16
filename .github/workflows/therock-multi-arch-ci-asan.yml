@@ -12,8 +12,9 @@
 # and `ref:`) must stay on the same commit.
 #
 # The default family is gfx90a, which has no sandbox runner, so it uses its
-# normal runner (linux-gfx90a-1gpu-ossci-rocm). ci:gfx90a forces the gfx90a
-# tests on a pull request.
+# normal runner (linux-gfx90a-1gpu-ossci-rocm). Pull requests name gfx90a in
+# linux_test_amdgpu_families, plus any family a ci:gfx94X or ci:gfx950 label
+# adds, so their tests run without the ci:gfx90a label.
 #
 # The build covers every Linux stage except math-libs (and fortran-bindings,
 # which wraps the math libraries). With no test:* label, TheRock tests every
@@ -92,6 +93,17 @@ jobs:
       # gfx90a is the host-asan pull request test target. An empty value would
       # fall back to the presubmit families, which do not include it.
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
+      # Pull requests test gfx90a, plus any family named by a ci:gfx94X or
+      # ci:gfx950 label. Listed families skip their nightly-only
+      # tests_on_trigger, and every other family builds without tests. Empty
+      # otherwise, so a dispatch keeps the families it builds.
+      linux_test_amdgpu_families: >-
+        ${{
+          github.event_name == 'pull_request' && format('gfx90a{0}{1}',
+            contains(github.event.pull_request.labels.*.name, 'ci:gfx94X') && ',gfx94X' || '',
+            contains(github.event.pull_request.labels.*.name, 'ci:gfx950') && ',gfx950' || ''
+          ) || ''
+        }}
       pr_labels: ${{ inputs.pr_labels || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
