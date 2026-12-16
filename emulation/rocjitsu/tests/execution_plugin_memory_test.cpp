@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/lds.h"
@@ -2269,7 +2270,9 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           auto *observer = f.attach_memory_observation_plugin();
           auto *cu = f.cu();
           constexpr uint64_t shared = 0x0001'0000'0000'0000ULL;
-          constexpr uint64_t private_base = 0x0002'0000'0000'0000ULL;
+          // CDNA5 matches a pointer's top bits against the private aperture tag.
+          const uint64_t private_base =
+              arch == "cdna5" ? 0x1000'0000'0000'0000ULL : 0x0002'0000'0000'0000ULL;
           constexpr uint64_t global = 0x400000;
           constexpr uint64_t scratch = 0x800000;
           cu->set_apertures(shared, shared + 0xFFFF, private_base, private_base + 0xFFFF);
@@ -2283,7 +2286,10 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
             const bool private_lane =
                 space == Space::Scratch || (space == Space::GlobalAndScratch && lane == 1);
             const uint64_t private_address =
-                arch == "cdna5" ? scratch + (uint64_t{lane} << 52) + 0x20 : private_base + 0x20;
+                arch == "cdna5"
+                    ? amdgpu::encode_flat_scratch_base(private_base, scratch, wave_size) +
+                          (uint64_t{lane} << 52) + 0x20
+                    : private_base + 0x20;
             const uint64_t address = space == Space::Lds ? shared + lane * 4
                                      : private_lane      ? private_address
                                                          : global + lane * 4;
