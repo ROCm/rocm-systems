@@ -202,13 +202,17 @@ class DdaAllReduceFabricLL : public DeviceTestBase {
   }
 
   // Rank 0, the first in fold order, publishes only after the kernel has polled every batch at least once.
-  template <int N>
+  template <int N, bool InPlace = false>
   void runLatePeer(int nRanks) {
     nRanks_ = nRanks;
     for (int peer = 2; peer < nRanks_; ++peer) {
       publishPeer(peer);
     }
-    ASSERT_NO_FATAL_FAILURE(launchLL<float>(&dda::common::ddaAllReduceFlatLL<float, N>, oneShotGrid(), dSend_));
+    if constexpr (InPlace) {
+      HIP_CHECK(hipMemcpy(dRecv_, dSend_, bytes_, hipMemcpyDeviceToDevice));
+    }
+    ASSERT_NO_FATAL_FAILURE(launchLL<float>(&dda::common::ddaAllReduceFlatLL<float, N, InPlace>, oneShotGrid(),
+                                           InPlace ? dRecv_ : dSend_));
     expectStillPolling("finished before rank 0 published");
     publishPeer(0);
     ASSERT_TRUE(finishes()) << "kernel never saw the late peer";
@@ -408,6 +412,18 @@ TEST_F(DdaAllReduceFabricLL, OneShotFourRanksLatePeerFoldsInRankOrder) {
 
 TEST_F(DdaAllReduceFabricLL, OneShotEightRanksLatePeerFoldsInRankOrder) {
   runLatePeer<8>(8);
+}
+
+TEST_F(DdaAllReduceFabricLL, OneShotFourRanksInPlaceLatePeerFoldsInRankOrder) {
+  runLatePeer<4, true>(4);
+}
+
+TEST_F(DdaAllReduceFabricLL, OneShotEightRanksInPlaceLatePeerFoldsInRankOrder) {
+  runLatePeer<8, true>(8);
+}
+
+TEST_F(DdaAllReduceFabricLL, OneShotRuntimeRanksInPlaceLatePeerFoldsInRankOrder) {
+  runLatePeer<0, true>(6);
 }
 
 // Two ranks on the runtime-rank kernel, one polled peer line: the kernel waits for the late peer, then folds in order.

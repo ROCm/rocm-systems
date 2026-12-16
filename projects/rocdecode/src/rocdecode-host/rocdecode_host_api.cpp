@@ -216,6 +216,9 @@ const char* ROCDECAPI rocDecGetErrorNameHost(rocDecStatus rocdec_status) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(rocdec_status));
     const char* name;
     switch (rocdec_status) {
+        case ROCDEC_SUCCESS:
+            name = "ROCDEC_SUCCESS";
+            break;
         case ROCDEC_DEVICE_INVALID:
             name = "ROCDEC_DEVICE_INVALID";
             break;

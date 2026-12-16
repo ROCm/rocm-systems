@@ -54,7 +54,8 @@ bool mfma_scaled_fp4(uint64_t controls, uint32_t *const *d, const uint32_t *cons
                      const uint32_t *const *b, const uint32_t *const *c, const uint32_t *scale_a,
                      const uint32_t *scale_b, bool clamp_overflow) {
   constexpr uint64_t formats =
-      RJ_ARITH_MATRIX_FORMAT_FP4 | (RJ_ARITH_MATRIX_FORMAT_FP4 << RJ_ARITH_MATRIX_FORMAT_B_SHIFT);
+      RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 |
+      (RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 << RJ_INTERNAL_ARITH_MATRIX_FORMAT_B_SHIFT);
   if ((controls & 0x3f) != formats) {
     return false;
   }
@@ -64,8 +65,9 @@ bool mfma_scaled_fp4(uint64_t controls, uint32_t *const *d, const uint32_t *cons
   alignas(64) uint32_t ea[64], eb[64];
   // The integer dot is 4x the FP4 dot, so subtract 2 from the scale exponent.
   const bool plain_scales = mfma_extract_e8m0_scales(controls, scale_a, scale_b, ea, eb, -2);
-  const uint32_t abs_mask = (controls & RJ_ARITH_MFMA_SCALE_ABS_C) ? 0x7fffffffU : 0xffffffffU;
-  const uint32_t neg_mask = (controls & RJ_ARITH_MFMA_SCALE_NEG_C) ? 0x80000000U : 0U;
+  const uint32_t abs_mask =
+      (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_ABS_C) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t neg_mask = (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_NEG_C) ? 0x80000000U : 0U;
 
   // Stage A and B integer pairs for all blocks before any D stores (preserves arbitrary aliasing).
   MfmaFp4Pairs left[blocks][M / 16][16], right[blocks][M / 16][16];

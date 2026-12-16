@@ -47,10 +47,11 @@ class TestVopdCndmaskWaveMask:
         assert 'read_scalar64' not in line
         if path.parent.name in ('rdna3', 'rdna4'):
             assert 'const uint32_t condition' in text
-            assert_routes_symbol(text, 'rj_arith_v_dual_cndmask_b32_w32')
+            assert_routes_symbol(text, 'rj_internal_arith_v_dual_cndmask_b32_w32')
 
     @pytest.mark.parametrize('path', _vopd_exec_files(), ids=lambda p: p.parent.name)
     def test_generated_file_includes_the_helper(self, path):
         assert (
-            '#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"' in path.read_text()
+            '#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"'
+            in path.read_text()
         )

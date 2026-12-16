@@ -26,11 +26,12 @@
 
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mfma_lane_permutation.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "util/log.h"
 #include "util/meta_programming.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <format>
@@ -743,6 +744,24 @@ inline uint8_t read_mfma_scale_e8m0(auto &cu, uint32_t vgpr_base, uint32_t selec
   uint8_t byte_mask = static_cast<uint8_t>(1u << byte_index);
   uint32_t raw = RegisterAccess(cu).read_vgpr(src_base(vgpr_base, selector), lane, byte_mask);
   return static_cast<uint8_t>((raw >> (byte_index * 8)) & 0xffu);
+}
+
+/// @brief Read the selected E8M0 scale byte of every lane of one block-scale operand.
+/// @details One full-wave byte-masked region read replaces a read per lane, each of which
+/// repeated the ownership lookup, the plugin dispatch and the virtual raw-storage call. Lanes
+/// the region does not cover, including a rejected read, contribute no scale.
+inline void read_mfma_scales_e8m0(auto &cu, uint32_t vgpr_base, uint32_t selector,
+                                  uint32_t byte_index, uint32_t (&out)[64]) {
+  if (selector >= 240 && selector <= 248) {
+    std::ranges::fill(out, static_cast<uint32_t>(mfma_inline_scale_e8m0(selector)));
+    return;
+  }
+  const uint8_t byte_mask = static_cast<uint8_t>(1u << byte_index);
+  const RegisterAccess::VgprReadRegion region = RegisterAccess(cu).read_vgpr_region(
+      src_base(vgpr_base, selector), 1, mfma_full_lane_mask(64), byte_mask);
+  const uint32_t read_lanes =
+      region.copy_byte_to(0, byte_index, out).succeeded() ? region.wf_size() : 0;
+  std::ranges::fill_n(out + read_lanes, 64 - read_lanes, uint32_t{0});
 }
 
 } // namespace amdgpu

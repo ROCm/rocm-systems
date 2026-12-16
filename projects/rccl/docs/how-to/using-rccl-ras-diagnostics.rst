@@ -132,8 +132,14 @@ The report is printed to the standard output of the process that hosts rank 0
 of the communicator, not to ``NCCL_DEBUG_FILE``. That process prints the
 header while the communicator is being created. The results and the
 ``completed`` line follow from the RAS thread shortly after, usually after
-the initialization call has returned. If a process exits or destroys the
-communicator right after creating it, the report can be incomplete.
+the initialization call has returned. When rank 0 queues the request, ranks with RAS enabled keep their
+communicators available for an incoming request for up to 100 ms after learning
+that it was queued. Once the request arrives, teardown allows the process to send
+its reply, including results from downstream ranks. Rank 0 waits for the report
+to be written. The overall window expires 5 seconds times ``NCCL_RAS_TIMEOUT_FACTOR`` after the rank learns the
+request was queued. A lost RAS link can still leave the report incomplete.
+Abort interrupts the wait. If rank 0 disables diagnostics or cannot queue
+the request, the ranks skip the wait.
 
 Diagnostics are informational. A reported difference does not make
 communicator initialization fail, and the communicator remains usable.

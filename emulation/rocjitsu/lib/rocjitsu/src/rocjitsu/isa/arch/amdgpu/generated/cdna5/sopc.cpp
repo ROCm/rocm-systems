@@ -12,9 +12,11 @@
 namespace rocjitsu {
 namespace cdna5 {
 
-SCmpEqI32Sopc::SCmpEqI32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_eq_i32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpEqI32Sopc)),
+SopcSsrc0Ssrc1SccOperands::SopcSsrc0Ssrc1SccOperands(std::in_place_index_t<1>,
+                                                     std::string_view mnemonic,
+                                                     const MachineInst *inst,
+                                                     InstructionExecutionId id)
+    : Sopc(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
       ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
       scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
@@ -48,6 +50,11 @@ SCmpEqI32Sopc::SCmpEqI32Sopc(const MachineInst *inst)
     ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
   }
   scc.apply_fieldless_caps(false, false, false);
+}
+
+SCmpEqI32Sopc::SCmpEqI32Sopc(const MachineInst *inst)
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_eq_i32", inst,
+                                InstructionExecutionId::SCmpEqI32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_EQ_I32);
 }
 
@@ -70,41 +77,8 @@ DecodeResult decodeSCmpEqI32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLgI32Sopc::SCmpLgI32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lg_i32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLgI32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_lg_i32", inst,
+                                InstructionExecutionId::SCmpLgI32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LG_I32);
 }
 
@@ -127,41 +101,8 @@ DecodeResult decodeSCmpLgI32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGtI32Sopc::SCmpGtI32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_gt_i32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGtI32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_gt_i32", inst,
+                                InstructionExecutionId::SCmpGtI32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GT_I32);
 }
 
@@ -184,41 +125,8 @@ DecodeResult decodeSCmpGtI32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGeI32Sopc::SCmpGeI32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_ge_i32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGeI32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_ge_i32", inst,
+                                InstructionExecutionId::SCmpGeI32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GE_I32);
 }
 
@@ -241,41 +149,8 @@ DecodeResult decodeSCmpGeI32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLtI32Sopc::SCmpLtI32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lt_i32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLtI32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_lt_i32", inst,
+                                InstructionExecutionId::SCmpLtI32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LT_I32);
 }
 
@@ -298,41 +173,8 @@ DecodeResult decodeSCmpLtI32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLeI32Sopc::SCmpLeI32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_le_i32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLeI32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_le_i32", inst,
+                                InstructionExecutionId::SCmpLeI32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LE_I32);
 }
 
@@ -355,41 +197,8 @@ DecodeResult decodeSCmpLeI32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpEqU32Sopc::SCmpEqU32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_eq_u32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpEqU32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_eq_u32", inst,
+                                InstructionExecutionId::SCmpEqU32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_EQ_U32);
 }
 
@@ -412,41 +221,8 @@ DecodeResult decodeSCmpEqU32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLgU32Sopc::SCmpLgU32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lg_u32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLgU32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_lg_u32", inst,
+                                InstructionExecutionId::SCmpLgU32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LG_U32);
 }
 
@@ -469,41 +245,8 @@ DecodeResult decodeSCmpLgU32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGtU32Sopc::SCmpGtU32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_gt_u32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGtU32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_gt_u32", inst,
+                                InstructionExecutionId::SCmpGtU32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GT_U32);
 }
 
@@ -526,41 +269,8 @@ DecodeResult decodeSCmpGtU32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGeU32Sopc::SCmpGeU32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_ge_u32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGeU32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_ge_u32", inst,
+                                InstructionExecutionId::SCmpGeU32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GE_U32);
 }
 
@@ -583,41 +293,8 @@ DecodeResult decodeSCmpGeU32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLtU32Sopc::SCmpLtU32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lt_u32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLtU32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_lt_u32", inst,
+                                InstructionExecutionId::SCmpLtU32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LT_U32);
 }
 
@@ -640,41 +317,8 @@ DecodeResult decodeSCmpLtU32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLeU32Sopc::SCmpLeU32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_le_u32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLeU32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_le_u32", inst,
+                                InstructionExecutionId::SCmpLeU32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LE_U32);
 }
 
@@ -697,41 +341,8 @@ DecodeResult decodeSCmpLeU32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SBitcmp0B32Sopc::SBitcmp0B32Sopc(const MachineInst *inst)
-    : Sopc("s_bitcmp0_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBitcmp0B32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_bitcmp0_b32", inst,
+                                InstructionExecutionId::SBitcmp0B32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_BITCMP0_B32);
 }
 
@@ -755,41 +366,8 @@ DecodeResult decodeSBitcmp0B32Sopc(const MachineInst *opcode,
 } // namespace detail
 
 SBitcmp1B32Sopc::SBitcmp1B32Sopc(const MachineInst *inst)
-    : Sopc("s_bitcmp1_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBitcmp1B32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_bitcmp1_b32", inst,
+                                InstructionExecutionId::SBitcmp1B32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_BITCMP1_B32);
 }
 
@@ -1049,41 +627,8 @@ DecodeResult decodeSCmpLgU64Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLtF32Sopc::SCmpLtF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lt_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLtF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_lt_f32", inst,
+                                InstructionExecutionId::SCmpLtF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LT_F32);
 }
 
@@ -1105,9 +650,11 @@ DecodeResult decodeSCmpLtF32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 }
 } // namespace detail
 
-SCmpLtF16Sopc::SCmpLtF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lt_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLtF16Sopc)),
+SopcSsrc0Ssrc1SccOperands::SopcSsrc0Ssrc1SccOperands(std::in_place_index_t<0>,
+                                                     std::string_view mnemonic,
+                                                     const MachineInst *inst,
+                                                     InstructionExecutionId id)
+    : Sopc(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
       ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
       scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
@@ -1143,6 +690,11 @@ SCmpLtF16Sopc::SCmpLtF16Sopc(const MachineInst *inst)
     ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
   }
   scc.apply_fieldless_caps(false, false, false);
+}
+
+SCmpLtF16Sopc::SCmpLtF16Sopc(const MachineInst *inst)
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_lt_f16", inst,
+                                InstructionExecutionId::SCmpLtF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LT_F16);
 }
 
@@ -1165,41 +717,8 @@ DecodeResult decodeSCmpLtF16Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpEqF32Sopc::SCmpEqF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_eq_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpEqF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_eq_f32", inst,
+                                InstructionExecutionId::SCmpEqF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_EQ_F32);
 }
 
@@ -1222,43 +741,8 @@ DecodeResult decodeSCmpEqF32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpEqF16Sopc::SCmpEqF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_eq_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpEqF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_eq_f16", inst,
+                                InstructionExecutionId::SCmpEqF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_EQ_F16);
 }
 
@@ -1281,41 +765,8 @@ DecodeResult decodeSCmpEqF16Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLeF32Sopc::SCmpLeF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_le_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLeF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_le_f32", inst,
+                                InstructionExecutionId::SCmpLeF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LE_F32);
 }
 
@@ -1338,43 +789,8 @@ DecodeResult decodeSCmpLeF32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLeF16Sopc::SCmpLeF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_le_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLeF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_le_f16", inst,
+                                InstructionExecutionId::SCmpLeF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LE_F16);
 }
 
@@ -1397,41 +813,8 @@ DecodeResult decodeSCmpLeF16Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGtF32Sopc::SCmpGtF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_gt_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGtF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_gt_f32", inst,
+                                InstructionExecutionId::SCmpGtF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GT_F32);
 }
 
@@ -1454,43 +837,8 @@ DecodeResult decodeSCmpGtF32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGtF16Sopc::SCmpGtF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_gt_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGtF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_gt_f16", inst,
+                                InstructionExecutionId::SCmpGtF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GT_F16);
 }
 
@@ -1513,41 +861,8 @@ DecodeResult decodeSCmpGtF16Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLgF32Sopc::SCmpLgF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lg_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLgF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_lg_f32", inst,
+                                InstructionExecutionId::SCmpLgF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LG_F32);
 }
 
@@ -1570,43 +885,8 @@ DecodeResult decodeSCmpLgF32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpLgF16Sopc::SCmpLgF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_lg_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpLgF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_lg_f16", inst,
+                                InstructionExecutionId::SCmpLgF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_LG_F16);
 }
 
@@ -1629,41 +909,8 @@ DecodeResult decodeSCmpLgF16Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGeF32Sopc::SCmpGeF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_ge_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGeF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_ge_f32", inst,
+                                InstructionExecutionId::SCmpGeF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GE_F32);
 }
 
@@ -1686,43 +933,8 @@ DecodeResult decodeSCmpGeF32Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpGeF16Sopc::SCmpGeF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_ge_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpGeF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_ge_f16", inst,
+                                InstructionExecutionId::SCmpGeF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_GE_F16);
 }
 
@@ -1745,41 +957,8 @@ DecodeResult decodeSCmpGeF16Sopc(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SCmpOF32Sopc::SCmpOF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_o_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpOF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_o_f32", inst,
+                                InstructionExecutionId::SCmpOF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_O_F32);
 }
 
@@ -1802,43 +981,8 @@ DecodeResult decodeSCmpOF32Sopc(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 SCmpOF16Sopc::SCmpOF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_o_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpOF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_o_f16", inst,
+                                InstructionExecutionId::SCmpOF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_O_F16);
 }
 
@@ -1861,41 +1005,8 @@ DecodeResult decodeSCmpOF16Sopc(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 SCmpUF32Sopc::SCmpUF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_u_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpUF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_u_f32", inst,
+                                InstructionExecutionId::SCmpUF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_U_F32);
 }
 
@@ -1918,43 +1029,8 @@ DecodeResult decodeSCmpUF32Sopc(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 SCmpUF16Sopc::SCmpUF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_u_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpUF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_u_f16", inst,
+                                InstructionExecutionId::SCmpUF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_U_F16);
 }
 
@@ -1977,41 +1053,8 @@ DecodeResult decodeSCmpUF16Sopc(const MachineInst *opcode, const DecodeErrorEmit
 } // namespace detail
 
 SCmpNgeF32Sopc::SCmpNgeF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nge_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNgeF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_nge_f32", inst,
+                                InstructionExecutionId::SCmpNgeF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NGE_F32);
 }
 
@@ -2034,43 +1077,8 @@ DecodeResult decodeSCmpNgeF32Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNgeF16Sopc::SCmpNgeF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nge_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNgeF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_nge_f16", inst,
+                                InstructionExecutionId::SCmpNgeF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NGE_F16);
 }
 
@@ -2093,41 +1101,8 @@ DecodeResult decodeSCmpNgeF16Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNlgF32Sopc::SCmpNlgF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nlg_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNlgF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_nlg_f32", inst,
+                                InstructionExecutionId::SCmpNlgF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NLG_F32);
 }
 
@@ -2150,43 +1125,8 @@ DecodeResult decodeSCmpNlgF32Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNlgF16Sopc::SCmpNlgF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nlg_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNlgF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_nlg_f16", inst,
+                                InstructionExecutionId::SCmpNlgF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NLG_F16);
 }
 
@@ -2209,41 +1149,8 @@ DecodeResult decodeSCmpNlgF16Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNgtF32Sopc::SCmpNgtF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_ngt_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNgtF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_ngt_f32", inst,
+                                InstructionExecutionId::SCmpNgtF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NGT_F32);
 }
 
@@ -2266,43 +1173,8 @@ DecodeResult decodeSCmpNgtF32Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNgtF16Sopc::SCmpNgtF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_ngt_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNgtF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_ngt_f16", inst,
+                                InstructionExecutionId::SCmpNgtF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NGT_F16);
 }
 
@@ -2325,41 +1197,8 @@ DecodeResult decodeSCmpNgtF16Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNleF32Sopc::SCmpNleF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nle_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNleF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_nle_f32", inst,
+                                InstructionExecutionId::SCmpNleF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NLE_F32);
 }
 
@@ -2382,43 +1221,8 @@ DecodeResult decodeSCmpNleF32Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNleF16Sopc::SCmpNleF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nle_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNleF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_nle_f16", inst,
+                                InstructionExecutionId::SCmpNleF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NLE_F16);
 }
 
@@ -2441,41 +1245,8 @@ DecodeResult decodeSCmpNleF16Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNeqF32Sopc::SCmpNeqF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_neq_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNeqF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_neq_f32", inst,
+                                InstructionExecutionId::SCmpNeqF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NEQ_F32);
 }
 
@@ -2498,43 +1269,8 @@ DecodeResult decodeSCmpNeqF32Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNeqF16Sopc::SCmpNeqF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_neq_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNeqF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_neq_f16", inst,
+                                InstructionExecutionId::SCmpNeqF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NEQ_F16);
 }
 
@@ -2557,41 +1293,8 @@ DecodeResult decodeSCmpNeqF16Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNltF32Sopc::SCmpNltF32Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nlt_f32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNltF32Sopc)),
-      ssrc0(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(32, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(32, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<1>, "s_cmp_nlt_f32", inst,
+                                InstructionExecutionId::SCmpNltF32Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NLT_F32);
 }
 
@@ -2614,43 +1317,8 @@ DecodeResult decodeSCmpNltF32Sopc(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SCmpNltF16Sopc::SCmpNltF16Sopc(const MachineInst *inst)
-    : Sopc("s_cmp_nlt_f16", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SCmpNltF16Sopc)),
-      ssrc0(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      ssrc1(16, OperandType::OPR_SSRC, reinterpret_cast<const OpEncoding *>(inst)->ssrc1),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253) {
-  src_operands_[0] = &ssrc0;
-  src_operands_[1] = &ssrc1;
-  dst_operands_[0] = &scc;
-  num_src_ = 2;
-  num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc0 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 255) {
-    ssrc1 =
-        Operand(16, OperandType::OPR_SIMM32,
-                static_cast<int>((
-                    reinterpret_cast<const SopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
-  }
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc1 == 254) {
-    const auto *words = reinterpret_cast<const uint32_t *>(inst);
-    uint32_t literal_word = sizeof(OpEncoding) / sizeof(uint32_t);
-    uint64_t literal64 =
-        (static_cast<uint64_t>(words[literal_word + 1]) << 32) | words[literal_word];
-    ssrc1 = Operand(16, OperandType::OPR_SIMM64, literal64, true);
-  }
-  scc.apply_fieldless_caps(false, false, false);
+    : SopcSsrc0Ssrc1SccOperands(std::in_place_index<0>, "s_cmp_nlt_f16", inst,
+                                InstructionExecutionId::SCmpNltF16Sopc) {
   set_amdgpu_operation(amdgpu::Operation::S_CMP_NLT_F16);
 }
 

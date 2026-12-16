@@ -25,7 +25,7 @@
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
@@ -450,6 +450,25 @@ TEST(SysfsTopologyDeathTest, MultiGpuTopologyBatchesNonemptyFilesOnOneConnection
       ::testing::ExitedWithCode(0), "");
 }
 
+TEST(SysfsTopologyTest, CardAndRenderNodesShareTheirPciDevice) {
+  auto first = make_gpu_info(90500);
+  first.drm_render_minor = 132;
+  auto second = first;
+  second.gpu_id = 2;
+  second.drm_render_minor = 128;
+  second.location_id = 0x0400;
+
+  Sysfs sysfs;
+  ASSERT_FALSE(sysfs.generate({first, second}).empty());
+  const std::filesystem::path drm = sysfs.drm_path();
+  EXPECT_TRUE(std::filesystem::equivalent(drm / "card0/device", drm / "renderD132/device"));
+  EXPECT_TRUE(std::filesystem::equivalent(drm / "card1/device", drm / "renderD128/device"));
+  EXPECT_FALSE(std::filesystem::equivalent(drm / "card0/device", drm / "card1/device"));
+  EXPECT_FALSE(std::filesystem::equivalent(drm / "dev_dri/card0", drm / "dev_dri/renderD132"));
+  EXPECT_NE(read_sysfs_file((drm / "card0/device/uevent").string()),
+            read_sysfs_file((drm / "card1/device/uevent").string()));
+}
+
 TEST(SysfsTopologyTest, W7900PublishesComputeIpDiscoveryVersions) {
   Sysfs sysfs;
   util::StringDiagnostic diagnostic;
@@ -539,7 +558,7 @@ TEST(SysfsTopologyTest, CdnaAndRdna35PublishComputeIpDiscoveryVersions) {
 TEST(SysfsTopologyTest, IpDiscoveryUsesOwnedConfigVersions) {
   util::StringDiagnostic diagnostic;
   const auto device = config::with_parsed_simulation_config_json(
-      R"({"vm":{"gpu":{"device":{
+      R"({"config_version":1,"vm":{"gpu":{"device":{
         "gfx_target_version":110000, "num_sdma_engines":0,
         "ip_versions":[{"hardware_id":11,"major":11,"minor":0,"revision":7}]
       }}}})",
@@ -581,10 +600,10 @@ TEST(SysfsTopologyTest, RejectsInvalidIpVersionsInVmAndGuestConfigs) {
     for (bool guest : {false, true}) {
       SCOPED_TRACE(guest);
       const std::string json_path = guest ? "dbt_guest.guest_device" : "vm.gpu.device";
-      const std::string json =
-          (guest ? R"({"dbt_guest":{"guest_device":)" : R"({"vm":{"gpu":{"device":)") +
-          std::string(R"({"num_sdma_engines":0,"ip_versions":[)") + invalid.entries +
-          (guest ? "]}}}" : "]}}}}");
+      const std::string json = (guest ? R"({"config_version":1,"dbt_guest":{"guest_device":)"
+                                      : R"({"config_version":1,"vm":{"gpu":{"device":)") +
+                               std::string(R"({"num_sdma_engines":0,"ip_versions":[)") +
+                               invalid.entries + (guest ? "]}}}" : "]}}}}");
       util::StringDiagnostic diagnostic;
       auto result = config::with_parsed_simulation_config_json(
           json, kEmbeddedSchema, diagnostic.emitter(),
