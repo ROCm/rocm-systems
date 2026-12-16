@@ -2,17 +2,17 @@ services:
   rocprofiler-compute-sglang:
     build:
       context: ../..
-      dockerfile: docker/sglang/${SGLANG_DOCKERFILE:?}
+      dockerfile: "docker/sglang/Dockerfile.${IMAGE:?}"
       args:
-        # Empty: no rocprofiler-compute install. Set COMPUTE=working-tree in .env.config to cmake this checkout.
+        # Empty: no rocprofiler-compute install. Set COMPUTE=working-tree in .env to cmake this checkout.
         COMPUTE: ${COMPUTE:-}
-        ROCM_VERSION: ${ROCM_VERSION:-10.3.0a20261202}
+        ROCM_VERSION: ${ROCM_VERSION:-latest}
         GFX_ARCH: ${GFX_ARCH:-gfx950}
-        SGLANG_BASE_IMAGE: ${SGLANG_BASE_IMAGE:-rocm/sgl-dev:v0.5.15.post1-ubuntu24.04-py3.14-rocm10.0.0}
-        ROCM_DIST_NAME: ${ROCM_DIST_NAME:-therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz}
-        SGLANG_GIT_REF: ${SGLANG_GIT_REF:-37b34bee50ed714fae7cd419b68051ba65c4c335}
-        AITER_COMMIT: ${AITER_COMMIT:-581579ab51ca26ddd4a08a6aa6aa983a78aaf276}
-    image: rocprofiler-compute-sglang:${IMAGE_TAG:?}
+        SGLANG_BASE_IMAGE: ${SGLANG_BASE_IMAGE}
+        ROCM_DIST_NAME: ${ROCM_DIST_NAME}
+        SGLANG_GIT_REF: ${SGLANG_GIT_REF}
+        AITER_COMMIT: ${AITER_COMMIT}
+    image: "rocprofiler-compute-sglang:${ROCM_VERSION}-${IMAGE}"
     devices:
       - /dev/kfd
       - /dev/dri
