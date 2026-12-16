@@ -301,7 +301,7 @@ ncclResult_t ncclDevrInitOnce(struct ncclComm* comm) {
     }
     CUmemAllocationProp memProp = {};
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-    memProp.type = hipMemAllocationTypeUncached;
+    memProp.type = rcclVmmAllocationType();
 #else
     memProp.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif
@@ -2773,7 +2773,7 @@ ncclResult_t ncclDevrCommCreateInternal(struct ncclComm* comm, struct ncclDevCom
   } else {
     CUmemAllocationProp memProp = {};
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-    memProp.type = hipMemAllocationTypeUncached;
+    memProp.type = rcclVmmAllocationType();
 #else
     memProp.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif

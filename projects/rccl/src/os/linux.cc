@@ -878,7 +878,7 @@ ncclResult_t ncclOsShmOpen(char* shmPath, size_t shmPathSize, size_t shmSize, vo
     CUDACHECKGOTO(cudaThreadExchangeStreamCaptureMode(&mode), ret, fail);
 #if defined(HIP_HOST_UNCACHED_MEMORY)
     CUDACHECKGOTO(cudaHostRegister((void*)hptr, realShmSize,
-                                   cudaHostRegisterPortable | cudaHostRegisterMapped | hipExtHostRegisterUncached),
+                                   cudaHostRegisterPortable | cudaHostRegisterMapped | rcclHostRegisterUncachedFlag()),
                   ret, fail);
 #else
     CUDACHECKGOTO(cudaHostRegister((void*)hptr, realShmSize, cudaHostRegisterPortable | cudaHostRegisterMapped), ret,

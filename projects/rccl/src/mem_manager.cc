@@ -647,7 +647,7 @@ ncclResult_t ncclCommMemResume(struct ncclComm* comm) {
     // HIP_VMM_UNCACHED_MEMORY build flag.
     CUmemAllocationProp prop = {};
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-    prop.type = hipMemAllocationTypeUncached;
+    prop.type = rcclVmmAllocationType();
 #else
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif

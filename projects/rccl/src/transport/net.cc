@@ -976,7 +976,7 @@ static bool sharedHostBuffAllocHuge(struct ncclProxySharedP2p* state) {
   if (err == cudaSuccess) {
 #if defined(HIP_HOST_UNCACHED_MEMORY)
     err = cudaHostRegister(ptr, mapSize,
-                           cudaHostRegisterPortable | cudaHostRegisterMapped | hipExtHostRegisterUncached);
+                           cudaHostRegisterPortable | cudaHostRegisterMapped | rcclHostRegisterUncachedFlag());
 #else
     err = cudaHostRegister(ptr, mapSize, cudaHostRegisterPortable | cudaHostRegisterMapped);
 #endif
@@ -1075,11 +1075,11 @@ static ncclResult_t sharedNetBuffersInit(struct ncclProxyState* proxyState, int 
 #if defined(HIP_CONTIGUOUS_MEMORY)
       NCCLCHECK(ncclCudaCalloc(&state->cudaBuff, state->size, proxyState->memManager, ncclMemPersist,
                                cuda ?
-                                 (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : hipDeviceMallocUncached) :
+                                 (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : rcclDeviceMallocUncachedFlag()) :
                                  hipDeviceMallocDefault));
 #else
       NCCLCHECK(ncclCudaCalloc(&state->cudaBuff, state->size, proxyState->memManager, ncclMemPersist,
-                               cuda ? hipDeviceMallocUncached : hipDeviceMallocDefault));
+                               cuda ? rcclDeviceMallocUncachedFlag() : hipDeviceMallocDefault));
 #endif
 #else
       NCCLCHECK(ncclCudaCalloc(&state->cudaBuff, state->size, proxyState->memManager, ncclMemPersist,
@@ -1460,12 +1460,12 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
                                  resources->useGdr ?
-                                   (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : hipDeviceMallocUncached) :
+                                   (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : rcclDeviceMallocUncachedFlag()) :
                                    hipDeviceMallocDefault));
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
-                                 resources->useGdr ? hipDeviceMallocUncached : hipDeviceMallocDefault));
+                                 resources->useGdr ? rcclDeviceMallocUncachedFlag() : hipDeviceMallocDefault));
 #endif
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
@@ -1722,12 +1722,12 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
                                  resources->useGdr ?
-                                   (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : hipDeviceMallocUncached) :
+                                   (rcclParamNetContiguousMem() ? hipDeviceMallocContiguous : rcclDeviceMallocUncachedFlag()) :
                                    hipDeviceMallocDefault));
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,
                                  proxyState->memManager, ncclMemPersist,
-                                 resources->useGdr ? hipDeviceMallocUncached : hipDeviceMallocDefault));
+                                 resources->useGdr ? rcclDeviceMallocUncachedFlag() : hipDeviceMallocDefault));
 #endif
 #else
         NCCLCHECK(ncclCudaCalloc(&map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr, map->mems[NCCL_NET_MAP_DEVMEM].size,

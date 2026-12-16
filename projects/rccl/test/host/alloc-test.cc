@@ -399,6 +399,63 @@ TEST(AllocSkipFreeMicrotest, EnvOverridesArchAndIsComputedOnce) {
   ::testing::GTEST_FLAG(death_test_style) = style;
 }
 
+TEST_F(AllocMicrotest, UncachedMemory_ArchPredicate) {
+  hipDeviceProp_t prop{};
+  const std::vector<std::pair<const char*, bool>> cases = {
+      {"gfx942:sramecc+:xnack-", true}, {"gfx950", true},           {"gfx90a", true},
+      {"gfx1250", false},               {"gfx1250-strict", false}};
+  for (const auto& c : cases) {
+    std::snprintf(prop.gcnArchName, sizeof(prop.gcnArchName), "%s", c.first);
+    EXPECT_EQ(rcclUncachedMemoryFromArch(prop), c.second) << c.first;
+  }
+}
+
+// Memoized per process like the skip-free decision, so each case runs in a fresh child: the exit code is
+// rcclUseUncachedMemory().
+TEST(AllocUncachedMicrotest, EnvOverridesArchAndIsComputedOnce) {
+  const std::string style = ::testing::GTEST_FLAG(death_test_style);
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  ResetHipFakes();
+  auto arch = [](const char* name) {
+    g_hipGetDeviceProperties = [name](hipDeviceProp_t* p, int) {
+      std::snprintf(p->gcnArchName, sizeof(p->gcnArchName), "%s", name);
+      return hipSuccess;
+    };
+  };
+  auto run = [] { _exit(rcclUseUncachedMemory() ? 1 : 0); };
+  EXPECT_EXIT((unsetenv("RCCL_UNCACHED_MEMORY"), arch("gfx942"), run()), ::testing::ExitedWithCode(1), "");
+  EXPECT_EXIT((unsetenv("RCCL_UNCACHED_MEMORY"), arch("gfx1250"), run()), ::testing::ExitedWithCode(0), "");
+  EXPECT_EXIT((setenv("RCCL_UNCACHED_MEMORY", "1", 1), arch("gfx1250"), run()), ::testing::ExitedWithCode(1), "");
+  EXPECT_EXIT((setenv("RCCL_UNCACHED_MEMORY", "0", 1), arch("gfx942"), run()), ::testing::ExitedWithCode(0), "");
+  // Without a device to ask, keep the uncached allocations.
+  EXPECT_EXIT((unsetenv("RCCL_UNCACHED_MEMORY"), g_hipGetDevice = [](int*) { return hipErrorInvalidValue; }, run()),
+              ::testing::ExitedWithCode(1), "");
+  EXPECT_EXIT(
+      {
+        unsetenv("RCCL_UNCACHED_MEMORY");
+        arch("gfx1250");
+        bool first = rcclUseUncachedMemory();
+        arch("gfx942");
+        _exit(first == rcclUseUncachedMemory() ? 7 : 8);
+      },
+      ::testing::ExitedWithCode(7), "");
+#if defined(HIP_VMM_UNCACHED_MEMORY) && defined(HIP_UNCACHED_MEMORY) && defined(HIP_HOST_UNCACHED_MEMORY)
+  // gfx1250 drops every uncached flag: pinned VMM, fine-grained device, plain mapped host.
+  EXPECT_EXIT(
+      {
+        unsetenv("RCCL_UNCACHED_MEMORY");
+        arch("gfx1250");
+        _exit(rcclVmmAllocationType() == hipMemAllocationTypePinned &&
+                  rcclDeviceMallocUncachedFlag() == hipDeviceMallocFinegrained && rcclHostMallocUncachedFlag() == 0 &&
+                  rcclHostRegisterUncachedFlag() == 0
+                ? 5
+                : 6);
+      },
+      ::testing::ExitedWithCode(5), "");
+#endif
+  ::testing::GTEST_FLAG(death_test_style) = style;
+}
+
 // Host-side calloc/realloc and owning pointers
 
 TEST_F(AllocMicrotest, SizeOfT_VoidCountsBytes) {

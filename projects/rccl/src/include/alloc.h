@@ -112,6 +112,51 @@ inline bool rcclSkipCuMemFree() {
 inline bool rcclSkipLsaFlatAddressFree() {
   return rcclSkipCuMemFreeIfArch<rcclSkipLsaFlatAddressFreeFromArch>();
 }
+
+// Whether communication buffers are allocated uncached (extended-scope fine-grained, MTYPE UC for remote agents).
+// gfx942/gfx950 map ordinary peer and host memory MTYPE NC, so their kernels need UC mappings to see remote writes.
+// gfx1250 does not use MTYPE NC: its L2s are hardware-coherent (MTYPE RW) or bypassed (UC), and the compiler's
+// memory model relies on that (no L2 writeback or invalidate at system scope), so the uncached flags add nothing.
+// gfx1250-strict matches too: its compiler does write back and invalidate L2 at agent and system scope, and the local
+// L2 holds no peer or host lines with or without the uncached flags, so they add nothing there either.
+// RCCL_UNCACHED_MEMORY=1 restores uncached allocations on gfx1250; =0 is only safe on gfx1250.
+inline bool rcclUncachedMemoryFromArch(const hipDeviceProp_t& prop) {
+  return strstr(prop.gcnArchName, "gfx1250") == nullptr;
+}
+
+inline bool rcclUseUncachedMemory() {
+  static const bool use = []() {
+    const char* e = getenv("RCCL_UNCACHED_MEMORY");
+    hipDeviceProp_t prop;
+    bool use = e ? atoi(e) != 0 : (!rcclQueryDeviceProp(&prop) || rcclUncachedMemoryFromArch(prop));
+    INFO(NCCL_INIT | NCCL_ALLOC, "Communication buffers are %s%s", use ? "uncached" : "cacheable (no uncached flags)",
+         e ? " (RCCL_UNCACHED_MEMORY)" : "");
+    return use;
+  }();
+  return use;
+}
+
+#if defined(HIP_UNCACHED_MEMORY)
+inline unsigned int rcclDeviceMallocUncachedFlag() {
+  return rcclUseUncachedMemory() ? hipDeviceMallocUncached : hipDeviceMallocFinegrained;
+}
+#endif
+
+#if defined(HIP_HOST_UNCACHED_MEMORY)
+inline unsigned int rcclHostMallocUncachedFlag() {
+  return rcclUseUncachedMemory() ? hipHostMallocUncached : 0;
+}
+
+inline unsigned int rcclHostRegisterUncachedFlag() {
+  return rcclUseUncachedMemory() ? hipExtHostRegisterUncached : 0;
+}
+#endif
+
+#if defined(HIP_VMM_UNCACHED_MEMORY)
+inline hipMemAllocationType rcclVmmAllocationType() {
+  return rcclUseUncachedMemory() ? hipMemAllocationTypeUncached : hipMemAllocationTypePinned;
+}
+#endif
 uint64_t clockNano(); // from utils.h with which we have a circular dependency
 
 template <typename T>
@@ -421,8 +466,8 @@ ncclResult_t ncclCudaHostCallocDebug(T** ptr, size_t nelem, const char* filefunc
   CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
   if (nelem > 0) {
 #if defined(HIP_HOST_UNCACHED_MEMORY)
-    CUDACHECKGOTO(hipHostMalloc(ptr, nelem * ncclSizeOfT<T>(), cudaHostAllocMapped | hipHostMallocUncached), result,
-                  finish);
+    CUDACHECKGOTO(hipHostMalloc(ptr, nelem * ncclSizeOfT<T>(), cudaHostAllocMapped | rcclHostMallocUncachedFlag()),
+                  result, finish);
 #else
     CUDACHECKGOTO(hipHostMalloc(ptr, nelem * ncclSizeOfT<T>(), cudaHostAllocMapped), result, finish);
 #endif
@@ -678,7 +723,7 @@ static inline ncclResult_t ncclCuMemAlloc(void** ptr, CUmemGenericAllocationHand
   CUDACHECK(cudaGetDevice(&cudaDev));
   CUCHECK(cuDeviceGet(&currentDev, cudaDev));
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-  prop.type = hipMemAllocationTypeUncached;
+  prop.type = rcclVmmAllocationType();
 #else
   prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif

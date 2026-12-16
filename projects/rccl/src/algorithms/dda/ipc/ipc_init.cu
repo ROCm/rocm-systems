@@ -101,7 +101,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   void* scratch = nullptr;
 #if defined(HIP_UNCACHED_MEMORY)
-  HIP_CALL(hipExtMallocWithFlags((void**)&scratch, bytes, hipDeviceMallocUncached));
+  HIP_CALL(hipExtMallocWithFlags((void**)&scratch, bytes, rcclDeviceMallocUncachedFlag()));
 #else
   HIP_CALL(hipExtMallocWithFlags((void**)&scratch, bytes, hipDeviceMallocFinegrained));
 #endif
