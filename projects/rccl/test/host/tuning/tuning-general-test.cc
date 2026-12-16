@@ -60,6 +60,15 @@ class TuningGeneralMicrotest : public ::testing::Test {
     }
   }
 
+  // Thread budgets and thresholds as ncclTuningInit() leaves them, on a one-rank-per-node comm.
+  ncclResult_t InitThreadThresholds(int channels) {
+    comm_->nRanks = 4;
+    comm_->nChannels = channels;
+    comm_->isOneRPN = true;
+    SetMicroEnvAbsent("NCCL_THREAD_THRESHOLDS");
+    return ncclTuningSetThreadThresholds(comm_.get());
+  }
+
   // Production callers (tuning.cc, pipeline_model.cc) pass forceMaxTreeThreads=true.
   ncclTuningResult_t GetChannels(int algo, int proto, size_t bytes, int maxChannels = -1,
                                  ncclFunc_t func = ncclFuncBroadcast, bool forceMaxTreeThreads = true) {
@@ -321,6 +330,27 @@ TEST_F(TuningGeneralMicrotest, RingModelSimIsInvalidWithoutBandwidth) {
   result.valid = 1;
   EXPECT_EQ(ncclSuccess, ncclTuningRingModelSim(&input, &result, nullptr));
   EXPECT_EQ(0, result.valid);
+}
+
+// ncclTuningGetTime drops the size term when bw <= 0, so Ring must reject any such cell, not only the -1 sentinel.
+// Priced as latency only, a zero-bandwidth Ring would look cheapest.
+TEST_F(TuningGeneralMicrotest, RingModelSimIsInvalidForAnyNonPositiveBandwidth) {
+  comm_->nNodes = 1;
+  comm_->nRanks = 4;
+  comm_->nChannels = 4;
+  for (float bandwidth : {0.0f, -0.5f}) {
+    comm_->tuningContext.generalLatencies[ncclFuncAllReduce][NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = 10.0f;
+    comm_->tuningContext.generalBandwidths[ncclFuncAllReduce][NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = bandwidth;
+    ncclTuningInput_t input = MakeTimeInput(1 << 20, 1, ncclFloat32);
+    input.func = ncclFuncAllReduce;
+    ncclTuningResult_t result = NCCL_TUNING_RESULT_INIT;
+    result.algo = NCCL_ALGO_RING;
+    result.proto = NCCL_PROTO_SIMPLE;
+    result.valid = 1;
+    EXPECT_EQ(ncclSuccess, ncclTuningRingModelSim(&input, &result, nullptr)) << "bw=" << bandwidth;
+    EXPECT_EQ(0, result.valid) << "bw=" << bandwidth;
+    EXPECT_FLOAT_EQ(-1.0f, result.timeUs) << "bw=" << bandwidth;
+  }
 }
 
 TEST_F(TuningGeneralMicrotest, RingModelInitRejectsNonAlgoProtoIds) {
@@ -691,6 +721,28 @@ TEST_F(TuningGeneralMicrotest, ChannelSelectionHandlesTreeNvlsPatAndCollnet) {
   EXPECT_EQ(kFullBlockWarps, smallCollnet.nWarps);
   ncclTuningResult_t midCollnet = GetChannels(NCCL_ALGO_COLLNET_DIRECT, NCCL_PROTO_SIMPLE, 50000);
   EXPECT_EQ(3, midCollnet.nChannels);
+}
+
+// One-RPN PAT has its own thread budget, so it sheds channels for small messages like Ring.
+TEST_F(TuningGeneralMicrotest, OneRpnPatChannelsScaleWithDefaultThreads) {
+  ASSERT_EQ(ncclSuccess, InitThreadThresholds(8));
+  EXPECT_EQ(NCCL_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_PAT][NCCL_PROTO_SIMPLE]);
+
+  const size_t fourChannels = 4ull * NCCL_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
+  EXPECT_EQ(1, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1).nChannels);
+  EXPECT_EQ(4, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, fourChannels).nChannels);
+  EXPECT_EQ(8, GetChannels(NCCL_ALGO_PAT, NCCL_PROTO_SIMPLE, 1ull << 30).nChannels);
+}
+
+// Control for the test above: Ring has its own default budget, so it scales the same way on any tree.
+TEST_F(TuningGeneralMicrotest, RingChannelsScaleWithDefaultThreads) {
+  ASSERT_EQ(ncclSuccess, InitThreadThresholds(8));
+  EXPECT_EQ(NCCL_SIMPLE_MAX_NTHREADS, comm_->tuningContext.maxThreads[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE]);
+
+  const size_t fourChannels = 4ull * NCCL_SIMPLE_MAX_NTHREADS * NCCL_SIMPLE_THREAD_THRESHOLD;
+  EXPECT_EQ(1, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, 1).nChannels);
+  EXPECT_EQ(4, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, fourChannels).nChannels);
+  EXPECT_EQ(8, GetChannels(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, 1ull << 30).nChannels);
 }
 
 // Upstream's platforms/rubin.h caps multi-node Ring at 24 channels on Rubin when at least 56 local ranks share a

@@ -2,28 +2,30 @@
    :description: Set up an NVMe-oF disk for use with hipFile.
    :keywords: hipFile, NVMe-oF, install, ROCm, direct storage, GPU I/O
 
-****************************************************
-Setting up a local NVMe-oF disk for use with hipFile
-****************************************************
+***********************************************
+Setting up an NVMe-oF disk for use with hipFile
+***********************************************
 
-To use hipFile with storage exported over NVMe-oF, first :ref:`set up a local NVMe drive <hipfile-setup-local-nvme>`. 
+To use hipFile with storage exported over NVMe-oF, first :ref:`set up a
+local NVMe drive <hipfile-setup-local-nvme>` on the target.
 
 NVMe-oF also requires:
 
-* Network or fabric connectivity over RDMA. hipFile's optimized I/O requires an RDMA transport.
+* Network or fabric connectivity over RDMA. hipFile's optimized I/O requires an
+  RDMA transport.
 * The ``nvmet`` and ``nvmet-rdma`` kernel modules loaded on the target.
-- The ``nvme-rdma`` kernel module loaded on the initiator.
+* The ``nvme-rdma`` kernel module loaded on the initiator.
 
-Configure the target 
+Configure the target
 =====================
 
-Configure the NVMe target subsystem, ``nvmet``. 
+Configure the NVMe target subsystem, ``nvmet``.
 
 .. note::
 
    The example commands use RDMA over IPv4. Use the appropriate transport values for the target being configured.
 
-Create a subsystem directory and allow any host to connect. 
+Create a subsystem directory and allow any host to connect.
 
 .. code:: shell
 
@@ -32,14 +34,16 @@ Create a subsystem directory and allow any host to connect.
    cd SUBSYSTEM_NAME
    echo 1 | sudo tee ./attr_allow_any_host
 
-Where ``SUBSYSTEM_NAME`` name is the name given to the subsystem. This name will become part of the subsystem's NQN when the initiator discovers it.
+Where ``SUBSYSTEM_NAME`` name is the name given to the subsystem. This name
+will become part of the subsystem's NQN when the initiator discovers it.
 
 .. note::
-   
+
    Specific host NQNs can be specified for a more secure environment.
 
-Create a namespace and point it at the NVMe partition. Use a stable identifier such as a PCI BDF or drive ID. Use ``lsblk`` and ``blkid``
-to identify the block device. For example:
+Create a namespace and point it at the NVMe partition. Use a stable identifier
+such as a PCI BDF or drive ID. Use ``lsblk`` and ``blkid`` to identify the
+block device. For example:
 
 .. code:: shell
 
@@ -69,11 +73,11 @@ Link the subsystem to the port to expose it to initiators:
      /sys/kernel/config/nvmet/ports/1/subsystems/<subsystem_name>
 
 Confirm that the kernel has accepted the configuration and exposed the target
-to the network. 
+to the network.
 
 Check the kernel logs for the syslog message:
 
-.. code-block:: none
+.. code-block:: text
 
    $ sudo journalctl -k | grep nvmet
    nvmet_rdma: enabling port 1 (<target_ip>:<target_port>)
@@ -104,7 +108,8 @@ Confirm the new NVMe device appears on the initiator:
 
    lsblk -d -o NAME,SIZE,MODEL | grep nvme
 
-Create a mount point and mount the device with ``data=ordered``. Mounting with ``data=ordered`` ensures that the fastpath can be used by hipFile.  
+Create a mount point and mount the device with ``data=ordered``. Mounting with
+``data=ordered`` ensures that the fastpath can be used by hipFile.
 
 For example, with ext4:
 
@@ -113,7 +118,7 @@ For example, with ext4:
    sudo mkdir /mnt/nvmeof
    sudo mount /dev/nvme<N>n1 /mnt/nvmeof -o data=ordered
 
-Verify that hipFile has access to the mounted path by copying a file using 
+Verify that hipFile has access to the mounted path by copying a file using
 `aiscp.cpp <https://github.com/ROCm/rocm-systems/blob/develop/projects/hipfile/examples/aiscp/aiscp.cpp>`_:
 
 .. code:: shell

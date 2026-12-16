@@ -53,6 +53,7 @@ struct FieldSettings {
 struct JobWatchTableEntry {
   uint32_t group_id;
   std::vector<RdcFieldKey> fields;  //< store fields for faster query
+  uint64_t start_order;             //< the order of the job's start
 };
 
 struct HealthWatchTableEntry {
@@ -93,6 +94,7 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< is expensive. Internally, this function will throttle the cleanup to
   //!< once per second.
   rdc_status_t rdc_field_update_all() override;
+  uint64_t ms_until_next_update() override;
   rdc_status_t rdc_field_listen_notif(uint32_t timeout_ms) override;
 
   RdcWatchTableImpl(const RdcGroupSettingsPtr& group_settings, const RdcCacheManagerPtr& cache_mgr,
@@ -100,11 +102,49 @@ class RdcWatchTableImpl : public RdcWatchTable {
                     const RdcNotificationPtr& notif);
 
  private:
-  //!< Helper function to Update the fields_in_table when unwatch tables
-  rdc_status_t update_field_in_table_when_unwatch(const RdcFieldGroupKey& entry);
+  //!< Stops a running job: ends its watch, then its stats. The caller holds
+  //!< job_mutex_.
+  rdc_status_t stop_job(const char job_id[64], const rdc_gpu_gauges_t& gpu_gauge);
+
+  //!< Stops the stats of a running job, not its watch. The caller holds
+  //!< job_mutex_.
+  rdc_status_t stop_job_stats(const char job_id[64], const rdc_gpu_gauges_t& gpu_gauge);
+
+  //!< Removes a job from the job watch table and the cache. The caller holds
+  //!< job_mutex_.
+  rdc_status_t drop_job(const char job_id[64]);
+
+  //!< Makes room for a job start when every kept job runs: stops the stats of
+  //!< the running job, started first, whose GPU group was destroyed or runs a
+  //!< later job. A later job keeps its watch; a destroyed group's watch is
+  //!< unwatched, and its stats stop even when the unwatch fails. A start that
+  //!< succeeds then removes the job as the job that stopped first.
+  //!< Returns false if there is no such job or its stop fails. The caller
+  //!< holds job_mutex_.
+  bool stop_orphaned_job(const rdc_gpu_gauges_t& gpu_gauge);
+
+  //!< Sets the update frequency of each watched field from the watches that hold it, and stops
+  //!< watching the fields that no watch holds, in the telemetry module too. A watch whose group
+  //!< or field group is gone holds no field and loses its event listeners, but stays in
+  //!< watch_table_ until it is unwatched. The caller holds watch_mutex_.
+  void refresh_fields_to_watch();
 
   //!< Helper function to clean up the watch table and cache
   void clean_up();
+
+  //!< Removes the event listeners that the watch of key added. The caller holds watch_mutex_.
+  void release_watch_listeners(const RdcFieldGroupKey& key);
+
+  //!< Removes the event listeners that the start of the job added. Takes watch_mutex_.
+  void release_job_listeners(const std::string& job_id);
+
+  //!< Removes the event listeners that the starts of the jobs on the group added. The caller
+  //!< holds watch_mutex_.
+  void release_group_job_listeners(rdc_gpu_group_t group_id);
+
+  //!< Erases the job from job_watch_table_ and, in the same critical section, takes the record
+  //!< of the event listeners that its start added, then removes them. Takes watch_mutex_.
+  void erase_job(const std::string& job_id);
 
   //!< Helper function for debug information in watch table and cache
   void debug_status();
@@ -113,11 +153,15 @@ class RdcWatchTableImpl : public RdcWatchTable {
   rdc_status_t get_fields_from_group(rdc_gpu_group_t group_id, rdc_field_grp_t field_group_id,
                                      std::vector<RdcFieldKey>& fields);  // NOLINT
 
-  bool is_job_watch_field(uint32_t gpu_index, rdc_field_t field_id,
-                          std::string& job_id) const;  // NOLINT
+  //!< The jobs whose fields hold (gpu_index, field_id). The caller holds watch_mutex_.
+  std::vector<std::string> jobs_holding(uint32_t gpu_index, rdc_field_t field_id) const;
 
-  bool is_health_watch_field(uint32_t gpu_index, rdc_field_t field_id,
-                             rdc_gpu_group_t& group_id) const;
+  //!< The groups whose health watch holds (gpu_index, field_id). The caller holds watch_mutex_.
+  std::vector<rdc_gpu_group_t> health_watches_holding(uint32_t gpu_index,
+                                                      rdc_field_t field_id) const;
+
+  //!< rdc_health_clear() for a caller that holds health_mutex_.
+  rdc_status_t health_clear(rdc_gpu_group_t group_id);
 
   rdc_status_t rdc_notif_update_cache(rdc_evnt_notification_t* events, uint32_t num_events);
   //!< The function will be pass as the callback for bulk fetch
@@ -157,10 +201,16 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< <job_id, gpu_group_id> pairs
   std::map<std::string, JobWatchTableEntry> job_watch_table_;
 
+  //!< The event fields that each watch, and each job's start, added as listeners
+  //!< (RdcNotification::add_event_listeners()): its unwatch, or the job's stop, removes them.
+  std::map<RdcFieldGroupKey, std::vector<RdcFieldKey>> watch_listeners_;
+  std::map<std::string, std::vector<RdcFieldKey>> job_listeners_;
+
   //!< The settings for each field can be deduced from watch_table. But every
   //!< rdc_field_update_all() call needs to deduce them. To improve the
   //!< performance, the fields_to_watch_ is used to track the field settings.
-  //!< Those settings will only be updated when watching or unwatching.
+  //!< Those settings are updated when watching or unwatching, and once a
+  //!< second by clean_up().
   std::map<RdcFieldKey, FieldSettings> fields_to_watch_;
 
   //!< The health watch table to store the health settings.
@@ -169,6 +219,19 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< The last clean up time
   std::atomic<uint64_t> last_cleanup_time_;
   std::mutex watch_mutex_;
+
+  //!< Job starts, stops and removals run one at a time, so a start's check,
+  //!< its entries and their rollback do not interleave with another job call.
+  //!< Taken before watch_mutex_.
+  std::mutex job_mutex_;
+
+  //!< Health sets and clears run one at a time, so a set's rollback does not clear the
+  //!< watch of another set, and no set or clear destroys the field group of a set in
+  //!< progress. Taken before watch_mutex_.
+  std::mutex health_mutex_;
+
+  //!< The start_order of the next job start. Guarded by job_mutex_.
+  uint64_t next_start_order_ = 0;
 };
 
 }  // namespace rdc

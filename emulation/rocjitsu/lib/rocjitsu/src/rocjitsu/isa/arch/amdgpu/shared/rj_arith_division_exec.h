@@ -7,8 +7,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <array>
 #include <cstddef>
@@ -42,7 +42,7 @@ inline void execute_division(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
           wave.wf_size() == 32
               ? wave32(flags, 0, modifiers, nullptr, &narrow_condition, nullptr, nullptr, nullptr)
               : wave64(flags, 0, modifiers, nullptr, &condition, nullptr, nullptr, nullptr);
-      if (error != RJ_ARITH_SUCCESS) {
+      if (error != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       } else {
         commit_condition(preserve_inactive_condition ? old_condition
@@ -98,8 +98,8 @@ inline void execute_division(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
     for (unsigned reg = 0; reg < Width / 32; ++reg) {
       d[reg] = result[reg].data();
     }
-    success =
-        !wave.instruction_execution_failed() && invoke(d.data(), exec_mask) == RJ_ARITH_SUCCESS;
+    success = !wave.instruction_execution_failed() &&
+              invoke(d.data(), exec_mask) == RJ_INTERNAL_ARITH_SUCCESS;
     if (!success) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     } else if (write_mask) {
@@ -111,7 +111,7 @@ inline void execute_division(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
             }
           }
         }
-        return RJ_ARITH_SUCCESS;
+        return RJ_INTERNAL_ARITH_SUCCESS;
       };
       if constexpr (Width == 64) {
         success = write_vector64_result(wave, registers, destination, write_mask, publish);

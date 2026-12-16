@@ -25,7 +25,7 @@ inline uint64_t conversion_binding(UnaryConversion function, uint64_t flags, uin
   const uint32_t *a[] = {source[0], source[1]};
   uint32_t *d[] = {result[0], result[1]};
   uint32_t status = 0;
-  EXPECT_EQ(function(flags, 1, modifiers, d, a, &status), RJ_ARITH_SUCCESS);
+  EXPECT_EQ(function(flags, 1, modifiers, d, a, &status), RJ_INTERNAL_ARITH_SUCCESS);
   return result[0][0] | (uint64_t(result[1][0]) << 32);
 }
 

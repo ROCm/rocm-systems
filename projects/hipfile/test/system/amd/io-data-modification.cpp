@@ -953,11 +953,12 @@ struct HipFileExtend : public DataModificationBase<IntElementPolicy> {
     {
         // Every scenario must actually extend the file; the final-size assertion in the
         // body depends on it.
-        ASSERT_TRUE(GetParam().ext.has_value());
-        ASSERT_GT(GetParam().ext->file_off + static_cast<hoff_t>(io_bytes), GetParam().ext->base_len);
+        const auto &ext{GetParam().ext};
+        ASSERT_TRUE(ext.has_value());
+        ASSERT_GT(ext->file_off + static_cast<hoff_t>(io_bytes), ext->base_len);
 
         // Size file to base_len to be extended.
-        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(GetParam().ext->base_len)));
+        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(ext->base_len)));
         DataModificationBase::SetUp();
     }
 };
@@ -1065,10 +1066,11 @@ struct HipFileExtendUnaligned : public DataModificationBase<ByteElementPolicy> {
     void SetUp() override
     {
         // Every scenario must actually extend the file.
-        ASSERT_TRUE(GetParam().ext.has_value());
-        ASSERT_GT(GetParam().ext->file_off + static_cast<hoff_t>(io_bytes), GetParam().ext->base_len);
+        const auto &ext{GetParam().ext};
+        ASSERT_TRUE(ext.has_value());
+        ASSERT_GT(ext->file_off + static_cast<hoff_t>(io_bytes), ext->base_len);
 
-        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(GetParam().ext->base_len)));
+        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(ext->base_len)));
         DataModificationBase::SetUp();
     }
 };

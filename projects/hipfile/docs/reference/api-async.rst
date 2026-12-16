@@ -48,7 +48,7 @@ Unregistered streams, and registered streams on devices without stream wait valu
    streams. Register a stream on a wait-value-capable device for the faster path
    above.
 
-The null stream and ``hipStreamPerThread``
+The null stream, ``hipStreamPerThread``, and ``hipStreamLegacy``
    The call runs synchronously: it synchronizes the stream, runs the transfer,
    and returns only after the transfer has finished, with the result already
    written to ``bytes_read_p`` or ``bytes_written_p``. This matches cuFile's

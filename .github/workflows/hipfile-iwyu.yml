@@ -1,4 +1,4 @@
-name: hipfile-iwyu
+name: "hipFile include-what-you-use"
 run-name: Check that hipFile still builds with include-what-you-use
 
 # Builds with HIPFILE_USE_IWYU to check that include-what-you-use still
@@ -31,7 +31,7 @@ permissions:
 jobs:
   iwyu:
     name: include-what-you-use (advisory)
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     steps:
       - name: Set AIS CI container name
         # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
@@ -79,14 +79,17 @@ jobs:
         # Installed here rather than baked into the CI image because this is the
         # only job that needs it. Ninja keeps each command's output together, so
         # IWYU's output for one file isn't interleaved with another's in the
-        # build log.
+        # build log. The image keeps the package lists from when it was built,
+        # and AMD can change a ROCm repo's release info (its Label, for
+        # example) after that, which apt-get update rejects without
+        # --allow-releaseinfo-change.
         run: |
           docker exec \
             -t \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
               set -e
-              apt-get update
+              apt-get update --allow-releaseinfo-change
               apt-get install -y --no-install-recommends iwyu ninja-build
               include-what-you-use --version
             '
@@ -98,8 +101,8 @@ jobs:
         # with its own, older clang, so the build leaves out the warning flags
         # when IWYU is on (see hipfile_set_compiler_flags()).
         #
-        # No -Werror: the build workflow checks for warnings, and this job is
-        # only about IWYU.
+        # HIPFILE_WERROR is off: the build workflow checks for warnings, and
+        # this job is only about IWYU.
         run: |
           docker exec \
             -t \

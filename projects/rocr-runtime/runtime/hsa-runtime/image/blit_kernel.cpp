@@ -56,22 +56,13 @@
 #include "core/inc/hsa_internal.h"
 #include "core/inc/hsa_ext_amd_impl.h"
 #include "core/inc/hsa_table_interface.h"
+#include "core/inc/isa.h"
 
 namespace rocr {
 namespace image {
 
-extern uint8_t blit_object_gfx7xx[14608];
-extern uint8_t blit_object_gfx8xx[15424];
 extern uint8_t blit_object_gfx9xx[15432];
 
-extern uint8_t ocl_blit_object_gfx700[];
-extern uint8_t ocl_blit_object_gfx701[];
-extern uint8_t ocl_blit_object_gfx702[];
-extern uint8_t ocl_blit_object_gfx801[];
-extern uint8_t ocl_blit_object_gfx802[];
-extern uint8_t ocl_blit_object_gfx803[];
-extern uint8_t ocl_blit_object_gfx805[];
-extern uint8_t ocl_blit_object_gfx810[];
 extern uint8_t ocl_blit_object_gfx900[];
 extern uint8_t ocl_blit_object_gfx902[];
 extern uint8_t ocl_blit_object_gfx904[];
@@ -105,6 +96,7 @@ extern uint8_t ocl_blit_object_gfx1170[];
 extern uint8_t ocl_blit_object_gfx1171[];
 extern uint8_t ocl_blit_object_gfx1200[];
 extern uint8_t ocl_blit_object_gfx1201[];
+extern uint8_t ocl_blit_object_gfx1310[];
 
 // Arguments inserted by OCL compiler, all zero here.
 struct OCLHiddenArgs {
@@ -179,15 +171,16 @@ hsa_status_t BlitKernel::BuildImageBlitCode(
   std::lock_guard<std::mutex> lock(lock_);
 
   for (std::pair<uint64_t, hsa_executable_t> pair : code_executable_map_) {
-    bool isa_compatible = false;
     hsa_isa_t code_isa = {pair.first};
 
-    status = HSA::hsa_isa_compatible(code_isa, agent_isa, &isa_compatible);
-    if (HSA_STATUS_SUCCESS != status) {
-      return status;
+    const core::Isa* code_isa_object = core::Isa::Object(code_isa);
+    const core::Isa* agent_isa_object = core::Isa::Object(agent_isa);
+    if (code_isa_object == nullptr || !code_isa_object->IsValid() || agent_isa_object == nullptr ||
+        !agent_isa_object->IsValid()) {
+      return HSA_STATUS_ERROR_INVALID_ISA;
     }
 
-    if (isa_compatible) {
+    if (core::Isa::IsCompatible(*code_isa_object, *agent_isa_object, 0)) {
       return PopulateKernelCode(agent, pair.second, blit_code_catalog);
     }
   }
@@ -264,7 +257,10 @@ hsa_status_t BlitKernel::CopyBufferToImage(
     return status;
   }
 
-  assert(dst_image_view != NULL);
+  if (dst_image_view == nullptr) {
+    assert(false && "dst_image_view is NULL");
+    return HSA_STATUS_ERROR;
+  }
 
   hsa_kernel_dispatch_packet_t packet = { };
 
@@ -294,7 +290,13 @@ hsa_status_t BlitKernel::CopyBufferToImage(
   };
 
   KernelArgs* args = (KernelArgs*)Allocate(dst_image_view->component, sizeof(KernelArgs));
-  assert(args != NULL);
+  if (args == nullptr) {
+    assert(false && "Failed to allocate kernel args");
+    if (&dst_image != dst_image_view) {
+      Image::Destroy(dst_image_view);
+    }
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
   memset(args, 0, sizeof(KernelArgs));
   args->buffer = src_memory;
   for(auto& img : args->image)
@@ -365,14 +367,17 @@ hsa_status_t BlitKernel::CopyImageToBuffer(
     return HSA::hsa_memory_copy(dst_memory, src_memory, size);
   }
 
-  const Image* src_image_view = NULL;
+  const Image* src_image_view = nullptr;
 
   hsa_status_t status = ConvertImage(src_image, &src_image_view);
   if (HSA_STATUS_SUCCESS != status) {
     return status;
   }
 
-  assert(src_image_view != NULL);
+  if (src_image_view == nullptr) {
+    assert(false && "src_image_view is NULL");
+    return HSA_STATUS_ERROR;
+  }
 
   hsa_kernel_dispatch_packet_t packet = { };
 
@@ -402,7 +407,13 @@ hsa_status_t BlitKernel::CopyImageToBuffer(
   };
 
   KernelArgs* args = (KernelArgs*)Allocate(src_image_view->component, sizeof(KernelArgs));
-  assert(args != NULL);
+  if (args == nullptr) {
+    assert(false && "Failed to allocate kernel args");
+    if (&src_image != src_image_view) {
+      Image::Destroy(src_image_view);
+    }
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
   memset(args, 0, sizeof(KernelArgs));
   for(auto &img : args->image)
     img = src_image_view->Convert();
@@ -463,7 +474,7 @@ hsa_status_t BlitKernel::CopyImage(
 
   const Image* src_image_view = &src_image;
   const Image* dst_image_view = &dst_image;
-  const BlitCodeInfo* blit_code = NULL;
+  const BlitCodeInfo* blit_code = nullptr;
 
   if (copy_type == KERNEL_OP_COPY_IMAGE_DEFAULT) {
     // Linear to linear image copy.
@@ -473,14 +484,26 @@ hsa_status_t BlitKernel::CopyImage(
       return status;
     }
 
-    assert(src_image_view != NULL);
+    if (src_image_view == nullptr) {
+      assert(false && "src_image_view is NULL");
+      return HSA_STATUS_ERROR;
+    }
 
     status = ConvertImage(dst_image, &dst_image_view);
     if (HSA_STATUS_SUCCESS != status) {
+      if (&src_image != src_image_view) {
+        Image::Destroy(src_image_view);
+      }
       return status;
     }
 
-    assert(dst_image_view != NULL);
+    if (dst_image_view == nullptr) {
+      assert(false && "dst_image_view is NULL");
+      if (&src_image != src_image_view) {
+        Image::Destroy(src_image_view);
+      }
+      return HSA_STATUS_ERROR;
+    }
 
     const hsa_ext_image_geometry_t src_geometry = src_image_view->desc.geometry;
     const hsa_ext_image_geometry_t dst_geometry = dst_image_view->desc.geometry;
@@ -519,7 +542,16 @@ hsa_status_t BlitKernel::CopyImage(
   };
 
   KernelArgs* args = (KernelArgs*)Allocate(dst_image_view->component, sizeof(KernelArgs));
-  assert(args != NULL);
+  if (args == nullptr) {
+    assert(false && "Failed to allocate kernel args");
+    if (&src_image != src_image_view) {
+      Image::Destroy(src_image_view);
+    }
+    if (&dst_image != dst_image_view) {
+      Image::Destroy(dst_image_view);
+    }
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
   memset(args, 0, sizeof(KernelArgs));
 
   for(auto& img : args->src)
@@ -581,7 +613,10 @@ hsa_status_t BlitKernel::FillImage(
   };
 
   KernelArgs* args = (KernelArgs*)Allocate(image.component, sizeof(KernelArgs));
-  assert(args != NULL);
+  if (args == nullptr) {
+    assert(false && "Failed to allocate kernel args");
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
   memset(args, 0, sizeof(KernelArgs));
 
   for(auto &img : args->image)
@@ -901,6 +936,10 @@ hsa_status_t BlitKernel::ConvertImage(const Image& original_image,
       static_cast<hsa_ext_image_channel_order32_t>(converted_order)};
 
   Image* new_image_handle = Image::Create(original_image.component);
+  if (new_image_handle == nullptr) {
+    assert(false && "Failed to allocate converted image view");
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
   *new_image_handle=original_image;
   new_image_handle->desc.geometry = converted_geometry;
 
@@ -908,6 +947,7 @@ hsa_status_t BlitKernel::ConvertImage(const Image& original_image,
                             ->image_manager(new_image_handle->component)
                             ->ModifyImageSrd(*new_image_handle, new_format);
   if (status != HSA_STATUS_SUCCESS) {
+    Image::Destroy(new_image_handle);
     return status;
   }
 
@@ -988,23 +1028,7 @@ hsa_status_t BlitKernel::GetPatchedBlitObject(const char* agent_name,
                                               uint8_t** blit_code_object) {
   std::string sname(agent_name);
 
-  if (sname == "gfx700") {
-    *blit_code_object = ocl_blit_object_gfx700;
-  } else if (sname == "gfx701") {
-    *blit_code_object = ocl_blit_object_gfx701;
-  } else if (sname == "gfx702") {
-    *blit_code_object = ocl_blit_object_gfx702;
-  } else if (sname == "gfx801") {
-    *blit_code_object = ocl_blit_object_gfx801;
-  } else if (sname == "gfx802") {
-    *blit_code_object = ocl_blit_object_gfx802;
-  } else if (sname == "gfx803") {
-    *blit_code_object = ocl_blit_object_gfx803;
-  } else if (sname == "gfx805") {
-    *blit_code_object = ocl_blit_object_gfx805;
-  } else if (sname == "gfx810") {
-    *blit_code_object = ocl_blit_object_gfx810;
-  } else if (sname == "gfx900") {
+  if (sname == "gfx900") {
     *blit_code_object = ocl_blit_object_gfx900;
   } else if (sname == "gfx902") {
     *blit_code_object = ocl_blit_object_gfx902;
@@ -1070,6 +1094,8 @@ hsa_status_t BlitKernel::GetPatchedBlitObject(const char* agent_name,
     *blit_code_object = ocl_blit_object_gfx1200;
   } else if (sname == "gfx1201") {
     *blit_code_object = ocl_blit_object_gfx1201;
+  } else if (sname == "gfx1310") {
+    *blit_code_object = ocl_blit_object_gfx1310;
   } else {
     return HSA_STATUS_ERROR_INVALID_ISA_NAME;
   }

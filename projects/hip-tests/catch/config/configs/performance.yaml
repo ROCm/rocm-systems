@@ -72,6 +72,8 @@ performance:
   Performance_hipMemcpyFromSymbolAsync_ArrayValue: *level_stress
   Performance_hipMemcpyFromSymbolAsync_WithOffset: *level_stress
   Performance_hipMemcpy2D_DeviceToHost: *level_stress
+  Performance_hipMemcpy2D_NarrowTallHostRect: *level_stress
+  Performance_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreamsShareEngines: *level_stress
   Performance_hipMemcpy2D_HostToDevice: *level_stress
   Performance_hipMemcpy2D_HostToHost:
     <<: *level_stress

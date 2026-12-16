@@ -15,7 +15,7 @@ template <typename T> class PassKey;
 
 namespace hipFile {
 
-/// @brief True for the null stream and hipStreamPerThread, which are never registered
+/// @brief True for the null stream, hipStreamPerThread, and hipStreamLegacy, which are never registered
 bool isDefaultStream(hipStream_t hip_stream);
 
 /// @brief The stream is at the device's greatest priority, which hipFile reserves for its fallback IO streams
@@ -111,10 +111,20 @@ class StreamMap {
 public:
     ~StreamMap();
 
-    /// @brief Registers a stream to use for async operations
+    /// @brief Build the stream object to register for a HIP stream, without touching any map
     /// @param hip_stream A HIP stream
     /// @param flags Stream flags
-    void registerStream(const hipStream_t hip_stream, uint32_t flags);
+    /// @return The stream, or null for a default stream, which is never registered
+    /// @throws std::invalid_argument if the flags are invalid
+    /// @throws ReservedStreamPriority if the stream has the priority reserved for fallback IO
+    /// @note This makes HIP calls, so call it without holding a lock
+    static std::shared_ptr<IStream> makeRegisteredStream(hipStream_t hip_stream, uint32_t flags);
+
+    /// @brief Registers a stream built by makeRegisteredStream() to use for async operations
+    /// @param stream The stream to register
+    /// @throws std::invalid_argument if the stream is null or its HIP stream is already registered,
+    ///         in which case the registered stream is unchanged
+    void registerStream(std::shared_ptr<IStream> stream);
 
     /// @brief Deregisters a stream from use
     /// @param hip_stream A HIP stream
@@ -123,7 +133,7 @@ public:
     std::shared_ptr<IStream> deregisterStream(const hipStream_t hip_stream);
 
     /// @brief Build the stream object for a default stream, which is never registered
-    /// @param hip_stream The null stream or hipStreamPerThread
+    /// @param hip_stream The null stream, hipStreamPerThread, or hipStreamLegacy
     static std::shared_ptr<IStream> makeDefaultStream(hipStream_t hip_stream);
 
     /// @brief Lookup a registered stream

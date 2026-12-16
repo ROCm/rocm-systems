@@ -12,7 +12,6 @@
 #include "core/perfetto/sinks/single_file_sink.hpp"
 #include "core/perfetto/sinks/trace_sink.hpp"
 #include "core/trace_cache/post_processor.hpp"
-#include "core/track_registry.hpp"
 #include "logger/debug.hpp"
 
 #include <cstdint>
@@ -89,12 +88,11 @@ cached_perfetto_session::cached_perfetto_session(pid_t root_pid, bool combine_tr
 : m_sink{ make_sink(root_pid, combine_traces, source_pids.size()) }
 , m_engine{ std::make_unique<cached_perfetto_engine>(
       build_engine_config_from_settings()) }
-, m_tracks{ std::make_unique<track_registry>() }
 {
     m_engine->init_sdk();
     m_engine->start(m_sink);
     m_engine->preregister_pids(source_pids);
-    processor.set_cached_perfetto_context(*m_engine, *m_tracks);
+    processor.enable_cached_perfetto();
     m_started = true;
 }
 
@@ -118,6 +116,5 @@ cached_perfetto_session::~cached_perfetto_session() noexcept
     // order so future member reordering cannot silently invert that lifetime.
     m_engine.reset();
     m_sink.reset();
-    m_tracks.reset();
 }
 }  // namespace rocprofsys::core

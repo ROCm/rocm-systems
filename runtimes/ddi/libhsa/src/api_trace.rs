@@ -87,39 +87,38 @@ struct RootTable {
     pc_sampling_ext: *mut ApiTable<{ generated::PC_SAMPLING_EXT_COUNT }>,
 }
 
-/// Pinned storage for the root and every concrete API function table.
+/// Storage for the root and every concrete API function table.
 struct ApiTables {
-    /// Points into the table fields of this same pinned allocation.
+    /// Linked to the child tables only when passed to a tool.
     root: RootTable,
-    /// Pinned table of core HSA function pointers.
+    /// Core HSA function pointers.
     core: ApiTable<{ generated::CORE_COUNT }>,
-    /// Pinned table of AMD extension function pointers.
+    /// AMD extension function pointers.
     amd_ext: ApiTable<{ generated::AMD_EXT_COUNT }>,
-    /// Pinned table of finalizer extension pointers.
+    /// Finalizer extension pointers.
     finalizer_ext: ApiTable<{ generated::FINALIZER_EXT_COUNT }>,
-    /// Pinned table of image extension pointers.
+    /// Image extension pointers.
     image_ext: ApiTable<{ generated::IMAGE_EXT_COUNT }>,
-    /// Pinned table of tool support function pointers.
+    /// Tool support function pointers.
     tools: ApiTable<{ generated::TOOLS_COUNT }>,
-    /// Pinned table of PC sampling extension pointers.
+    /// PC sampling extension pointers.
     pc_sampling_ext: ApiTable<{ generated::PC_SAMPLING_EXT_COUNT }>,
 }
 
-// SAFETY: Root pointers refer only to fields within the pinned Box<ApiTables>.
-// The process tool mutex owns Rust-side mutation of private and legacy
-// tables. Legacy tools must finish their edits before OnLoad returns;
-// afterward the staging table is retained for tool-owned pointers.
+// SAFETY: Movable private tables have null child pointers and contain
+// function addresses in resident modules. The tool and profiler mutexes
+// serialize their respective updates. Exposed tables never move.
 unsafe impl Send for ApiTables {}
 
 impl ApiTables {
-    /// Allocates the root table and all child tables at stable addresses.
+    /// Allocates the original private function tables.
     fn new() -> Box<Self> {
         Self::from_functions(&generated::initial_functions())
     }
 
-    /// Creates a private staging table from the last published functions.
+    /// Creates a private table from a function snapshot.
     fn from_functions(functions: &generated::InitialFunctions) -> Box<Self> {
-        let mut tables = Box::new(Self {
+        Box::new(Self {
             root: RootTable {
                 version: ApiTableVersion::new(3, size_of::<RootTable>(), 1),
                 core: std::ptr::null_mut(),
@@ -135,14 +134,30 @@ impl ApiTables {
             image_ext: ApiTable::new(2, generated::IMAGE_EXT_STEP, functions.image_ext),
             tools: ApiTable::new(1, 0, functions.tools),
             pc_sampling_ext: ApiTable::new(1, 0, functions.pc_sampling_ext),
-        });
+        })
+    }
+
+    /// Lets a tool edit staging synchronously. Tools may retain the root and
+    /// children for reads even after a failed callback or unload.
+    fn edit(
+        self: Box<Self>,
+        callback: impl FnOnce(*mut RootTable) -> bool,
+    ) -> Option<&'static Self> {
+        // Moving a Box after deriving child pointers can invalidate their
+        // borrow permissions. Link only after relinquishing the Box, and
+        // never borrow the whole table mutably again.
+        let tables = Box::leak(self);
         tables.root.core = &raw mut tables.core;
         tables.root.amd_ext = &raw mut tables.amd_ext;
         tables.root.finalizer_ext = &raw mut tables.finalizer_ext;
         tables.root.image_ext = &raw mut tables.image_ext;
         tables.root.tools = &raw mut tables.tools;
         tables.root.pc_sampling_ext = &raw mut tables.pc_sampling_ext;
-        tables
+        if callback(&raw mut tables.root) {
+            Some(tables)
+        } else {
+            None
+        }
     }
 
     /// Snapshots the functions in every API table.
@@ -201,10 +216,6 @@ struct ToolState {
     tables: Box<ApiTables>,
     /// One process registration reused across all HSA generations.
     profiler_id: Option<u64>,
-    /// A tool can retain a table pointer after `OnUnload`; keep every staging
-    /// table alive until process exit, including failed attachment attempts.
-    #[allow(clippy::vec_box, reason = "each C table needs a stable address")]
-    legacy_tables: Vec<Box<ApiTables>>,
     /// Libraries whose callbacks may still be in flight.
     libraries: Vec<ToolLibrary>,
     /// Keeps the registrar mapped while it retains any HSA table pointer.
@@ -362,16 +373,14 @@ unsafe extern "C" fn profiler_update(
         let staging = profiler.as_ref().map_or_else(ApiTables::new, |tables| {
             ApiTables::from_functions(&tables.functions())
         });
-        // Pin before invoking foreign code: even a failed updater may retain the
-        // root or children. No subsequent runtime mutation reaches this table.
-        let staging = Box::leak(staging);
-        let mut root = (&raw mut staging.root).cast::<c_void>();
-        // SAFETY: The registrar's versioned contract permits synchronous writes
-        // to this private table and requires all such writes to finish on return.
-        if unsafe { updater(data, &raw mut root, 1, generation) } != 0 || !generated::valid(staging)
-        {
+        let staging = staging.edit(|root| {
+            let mut root = root.cast::<c_void>();
+            // SAFETY: The registrar must finish all writes before returning.
+            unsafe { updater(data, &raw mut root, 1, generation) == 0 }
+        });
+        let Some(staging) = staging.filter(|tables| generated::valid(tables)) else {
             return 6; // ROCP_REG_ROCPROFILER_ERROR
-        }
+        };
         let snapshot = ApiTables::from_functions(&staging.functions());
         generated::publish_profiler(&snapshot);
         *profiler = Some(snapshot);
@@ -535,7 +544,7 @@ fn load_legacy_tools(state: &mut ToolState) {
             failed.push(name);
             continue;
         }
-        if state.libraries.try_reserve(1).is_err() || state.legacy_tables.try_reserve(1).is_err() {
+        if state.libraries.try_reserve(1).is_err() {
             failed.push(name);
             continue;
         }
@@ -543,25 +552,18 @@ fn load_legacy_tools(state: &mut ToolState) {
         // and its edits must finish before OnLoad returns; the tool-loader
         // mutex keeps runtime-side table publication serialized.
         let on_load: OnLoad = unsafe { std::mem::transmute(symbol) };
-        let mut staging = ApiTables::from_functions(&state.tables.functions());
+        let staging = ApiTables::from_functions(&state.tables.functions());
+        let major = u64::from(staging.root.version.major_id);
         let failed_names = failed.iter().map(|name| name.as_ptr()).collect::<Vec<_>>();
         let failed_ptr = if failed_names.is_empty() {
             std::ptr::null()
         } else {
             failed_names.as_ptr()
         };
-        let success = unsafe {
-            on_load(
-                &raw mut staging.root,
-                u64::from(staging.root.version.major_id),
-                failed_names.len() as u64,
-                failed_ptr,
-            )
-        };
-        // A tool can retain the root and child tables after OnUnload. Keep the
-        // storage pinned even when OnLoad fails or supplies an invalid table.
-        if success {
-            if generated::valid(&staging) {
+        let staging = staging
+            .edit(|root| unsafe { on_load(root, major, failed_names.len() as u64, failed_ptr) });
+        if let Some(staging) = staging {
+            if generated::valid(staging) {
                 state.tables.restore(&staging.functions());
                 publish(&state.tables);
             } else {
@@ -574,7 +576,6 @@ fn load_legacy_tools(state: &mut ToolState) {
         } else {
             failed.push(name);
         }
-        state.legacy_tables.push(staging);
     }
 }
 
@@ -587,7 +588,6 @@ pub(crate) fn load() {
         let state = guard.get_or_insert_with(|| ToolState {
             tables: ApiTables::new(),
             profiler_id: None,
-            legacy_tables: Vec::new(),
             libraries: Vec::new(),
             registration: None,
             phase: ToolPhase::Inactive,
