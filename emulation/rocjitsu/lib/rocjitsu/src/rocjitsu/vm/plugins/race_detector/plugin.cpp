@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/instruction_snapshot.h"
+#include "rocjitsu/isa/register_name.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/indexed_ds_bounds.h"
 #include "rocjitsu/vm/amdgpu/cu/lds.h"
@@ -786,44 +787,6 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
   wf.request_plugin_after_execute();
 }
 
-namespace {
-
-std::string register_name(const RegisterRef &reg) {
-  std::string_view prefix;
-  switch (reg.cls) {
-  case RegClass::VGPR:
-    prefix = "v";
-    break;
-  case RegClass::SGPR:
-    prefix = "s";
-    break;
-  case RegClass::TTMP:
-    prefix = "ttmp";
-    break;
-  case RegClass::ACC_VGPR:
-    prefix = "acc";
-    break;
-  case RegClass::EXEC:
-    return "exec";
-  case RegClass::VCC:
-    return "vcc";
-  case RegClass::SCC:
-    return "scc";
-  case RegClass::M0:
-    return "m0";
-  case RegClass::FLAT_SCRATCH:
-    return "flat_scratch";
-  case RegClass::PC:
-    return "pc";
-  }
-  if (reg.width <= 1) {
-    return std::format("{}{}", prefix, reg.index);
-  }
-  return std::format("{}[{}:{}]", prefix, reg.index, reg.index + reg.width - 1);
-}
-
-} // namespace
-
 void RaceDetectorPlugin::flushRegisterHazards(
     const amdgpu::Wavefront &wf, std::vector<amdgpu::RegisterHazardObservation> &pending) {
   if (pending.empty()) {
@@ -896,7 +859,7 @@ void RaceDetectorPlugin::flushRegisterHazards(
   const auto space = register_space(hazard.reg.cls);
   std::string target(space);
   if (vector || hazard.reg.cls == RegClass::SGPR || hazard.reg.cls == RegClass::TTMP) {
-    target += " " + register_name({hazard.reg.cls, hazard.reg.index});
+    target += " " + format_register_name({hazard.reg.cls, hazard.reg.index});
   }
   using Dependency = amdgpu::RegisterHazardObservation::Dependency;
   const std::string_view conflict = !hazard.write                                   ? "RAW"
@@ -924,14 +887,15 @@ void RaceDetectorPlugin::flushRegisterHazards(
   std::string others;
   for (const Hazard &other : hazards) {
     if (std::ranges::find(listed, other.reg) == listed.end()) {
-      registers += std::format("{}{}", registers.empty() ? "" : ",", register_name(other.reg));
+      registers +=
+          std::format("{}{}", registers.empty() ? "" : ",", format_register_name(other.reg));
       listed.push_back(other.reg);
     }
     if (&other == &hazard) {
       continue;
     }
     others +=
-        std::format("    {}: {} at PC {}, {} <= {}\n", register_name(other.reg),
+        std::format("    {}: {} at PC {}, {} <= {}\n", format_register_name(other.reg),
                     other.dependency == Dependency::GdsSource      ? "GDS source read"
                     : other.dependency == Dependency::ExportSource ? "export source read"
                                                                    : "result",
