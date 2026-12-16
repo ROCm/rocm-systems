@@ -115,15 +115,14 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
-        set(_publication_cases)
+        set(_publication_cases
+            publication
+            publication_no_release
+            publication_wrong_token
+            publication_vcc_store
+        )
         if(_gfx12 OR _legacy)
-            set(_publication_cases
-                publication
-                publication_no_release
-                publication_earlier_ds_wait
-                publication_wrong_token
-                publication_vcc_store
-            )
+            list(APPEND _publication_cases publication_earlier_ds_wait)
         endif()
         if(_gfx12)
             list(
