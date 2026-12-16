@@ -2809,7 +2809,13 @@ void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool a
           "Allocate hsa device memory %p, size 0x%zx, hsa_mem_flags 0x%xh", ptr, size,
           hsa_mem_flags);
   if (stat != HSA_STATUS_SUCCESS) {
-    LogError("Fail allocation local memory");
+    if (flags.host_access_) {
+      // Expected once CPU-visible VRAM runs out; callers fall back to host memory
+      ClPrint(amd::LOG_INFO, amd::LOG_MEM,
+              "Host-access VRAM allocation of 0x%zx failed, falling back to host memory", size);
+    } else {
+      LogError("Fail allocation local memory");
+    }
     return nullptr;
   }
 
