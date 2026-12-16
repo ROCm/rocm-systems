@@ -26,6 +26,11 @@ static_assert(DDA_IPC_MAXBLOCKS <= dda::common::kIpcEpochMaxBlocks, "every IPC b
 
 #define DDA_FABRIC_MAXBLOCKS 256
 
+// Pipelined IPC Broadcast shape: half the ring's 112 channels at its sizes, one barrier epoch word per block.
+constexpr uint32_t kDdaBcIpcPipeBlocks = 56;
+constexpr uint32_t kDdaBcIpcPipeThreads = 512;
+static_assert(kDdaBcIpcPipeBlocks <= dda::common::kIpcEpochMaxBlocks, "every IPC barrier block needs an epoch word");
+
 namespace nccl_dda_detail {
 
 using dda::common::ddaLL128Slices;
@@ -171,6 +176,9 @@ struct DdaFabricBarrierState {
   std::unique_ptr<dda::common::FabricGpuBarrierResources> resources;
   dda::common::FabricGpuBarrier barrierHost;
 };
+
+// IPC barrier mailbox slots: one per pipelined IPC Broadcast block, above the DDA_IPC_MAXBLOCKS the other kernels use.
+constexpr int kDdaIpcBarrierSlots = static_cast<int>(kDdaBcIpcPipeBlocks);
 
 inline int ddaMaxNBlocksForScratch() {
   unsigned maxBlocks = DDA_IPC_MAXBLOCKS;

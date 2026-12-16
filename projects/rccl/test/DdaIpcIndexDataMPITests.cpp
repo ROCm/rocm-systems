@@ -14,8 +14,8 @@
  * runs back to back across the tree's kernel copy cap. AlltoAll runs back to back at one- to multi-pass grids, where
  * each block stages the slice of scratch that the same block index on every peer reads. AlltoAllHostPreCopy lifts the
  * table's AlltoAll cap to run past the per-peer cutoff above which the host copies sendbuff into scratch before the
- * kernel. On gfx950 and gfx942 it also checks DDA Broadcast over IPC: the Simple one-shot, and the two-phase kernel
- * where its window starts above it.
+ * kernel. On gfx950 and gfx942 it also checks DDA Broadcast over IPC: the Simple one-shot, the two-phase kernel where
+ * its window starts above it, and the window top and pipelined-kernel edges on table defaults.
  *
  * DdaIpcMPI_Simple: IPC Simple one-shots at the tuned grids, mixed calls with no sync, graph replays (the barrier's
  * per-block epochs across grids of 1 to 24 blocks).
@@ -636,6 +636,46 @@ TEST_F(DdaIpcMPI_IndexData, Broadcast) {
                        size_t{1027}, capCount + 4, capCount + granuleCount}) {
     for (int root : {0, 5}) {
       runBroadcast(count, root);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
+    }
+  }
+}
+
+// The table's IPC window and pipelined-kernel edges with no env; the grid each call reports names the kernel.
+TEST_F(DdaIpcMPI_IndexData, BroadcastIpcWindowEdges) {
+  skipUnlessBcDdaIpc();
+  if (IsSkipped()) {
+    return;
+  }
+  const ncclComm* comm = getActiveCommunicator();
+  size_t lo = 0;
+  size_t hi = 0;
+  rcclDdaBcIpcWindow(comm, &lo, &hi);
+  const size_t pipeMin = rcclDdaBcIpcPipeMinBytes(comm);
+  std::vector<size_t> sizes;
+  for (size_t edge : {hi, pipeMin}) {
+    if (edge >= kDdaBcIpcGranuleBytes && edge <= comm->ddaScratchBytes) {
+      sizes.insert(sizes.end(), {edge - kDdaBcIpcGranuleBytes, edge, edge + kDdaBcIpcGranuleBytes});
+    }
+  }
+  for (size_t bytes : sizes) {
+    int algo = -1;
+    int protocol = -1;
+    int channels = -1;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(getActiveCommunicator(), ncclFuncBroadcast, bytes / sizeof(float),
+                                                   ncclFloat32, ncclSum, nullptr, nullptr, 0, &algo, &protocol,
+                                                   &channels));
+    const bool pipe = pipeMin != 0 && bytes >= pipeMin;
+    const bool pipeGrid = channels == static_cast<int>(kDdaBcIpcPipeBlocks);
+    const bool gridOk = algo != static_cast<int>(RCCL_DDA_IPC) || pipe == pipeGrid;
+    expectAllRanksOk(gridOk, "Broadcast bytes=" + std::to_string(bytes) + " IPC grid " + std::to_string(channels));
+    if (HasFailure()) {
+      return;
+    }
+    for (int root : {0, 5}) {
+      runBroadcast(bytes / sizeof(float), root);
       if (HasFailure() || IsSkipped()) {
         return;
       }

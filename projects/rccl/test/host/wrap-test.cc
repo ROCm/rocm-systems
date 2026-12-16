@@ -12767,14 +12767,17 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950AndGfx942TablesHandOneShotToTw
   });
 }
 
-// gfx950: two-phase to 8 MiB, the ring above; gfx942 to 4 MiB. The hand-off from the one-shot is pinned above.
-TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950TableRunsTwoPhaseInItsWindow) {
-  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_Gfx950TableRunsTwoPhaseInItsWindow", []() {
+// gfx950: the IPC window to 64 MiB, the ring above; gfx942 to 4 MiB. The hand-off from the one-shot is pinned above.
+TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950TableRunsIpcInItsWindow) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_Gfx950TableRunsIpcInItsWindow", []() {
     g_loadParam = Bc2PhaseParams(-1, -1);
     Bc2PhaseHooks hooks;
     ncclComm* comm = MakeBroadcastComm("gfx950", /*ipc=*/true);
-    const std::pair<size_t, BcPath> cases[] = {
-      {kMiB + 1152, kBcTwoPhase}, {8 * kMiB, kBcTwoPhase}, {8 * kMiB + kDdaBcIpcGranuleBytes, kBcRing}};
+    const std::pair<size_t, BcPath> cases[] = {{kMiB + 1152, kBcTwoPhase},
+                                               {8 * kMiB, kBcTwoPhase},
+                                               {8 * kMiB + kDdaBcIpcGranuleBytes, kBcTwoPhase},
+                                               {64 * kMiB, kBcTwoPhase},
+                                               {64 * kMiB + kDdaBcIpcGranuleBytes, kBcRing}};
     for (const auto& [bytes, path] : cases) {
       EXPECT_EQ(path, BroadcastPath(comm, bytes)) << bytes;
     }
@@ -12782,7 +12785,7 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950TableRunsTwoPhaseInItsWindow) 
     EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, kMiB, ncclInt8, 0, false, &d));
     EXPECT_EQ(NCCL_PROTO_SIMPLE, d.protocol);
     EXPECT_EQ(kBcTwoPhaseBlocks, d.nMaxChannels);
-    EXPECT_EQ(8 * kMiB, rcclDdaEntryThreshold(comm, ncclFuncBroadcast));
+    EXPECT_EQ(64 * kMiB, rcclDdaEntryThreshold(comm, ncclFuncBroadcast));
 
     // The window alone turns Broadcast DDA on with RCCL_DDA_BC unset.
     rcclArchThresholds table = *comm->archThresholds;
@@ -12841,7 +12844,7 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_TwoPhaseWindowEnvOverrides) {
       return std::strcmp(env, "RCCL_DDA_THRESHOLD") == 0 ? -5 : base(env, def);
     };
     EXPECT_EQ(kBcRing, BroadcastPath(comm, kMiB));
-    // RCCL_DDA_THRESHOLD=1 MiB caps the table's 8 MiB top and an explicit MAX above it; the one-shot now reaches 1 MiB.
+    // RCCL_DDA_THRESHOLD=1 MiB caps the table's 64 MiB top and an explicit MAX above it; the one-shot reaches 1 MiB.
     for (const auto& params : {Bc2PhaseParams(-1, -1, kMiB), Bc2PhaseParams(-1, 8 * kMiB, kMiB)}) {
       g_loadParam = params;
       EXPECT_EQ(kBcOneShot, BroadcastPath(comm, kMiB));
@@ -12889,6 +12892,35 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_GlobalCapBelowTwoPhaseMinimumDisable
       rcclDdaBcIpcWindow(comm, &minimum, &maximum);
       EXPECT_EQ(2 * kMiB, minimum);
       EXPECT_EQ(kMiB, maximum);
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// The pipeline starts above 8 MiB on gfx950; -1 uses the table, and 0 or values below -1 turn it off.
+TEST(WrapMicrotestIsolated, BcIpcPipeMinBytes_TableAndEnv) {
+  RUN_ISOLATED_TEST("Wrap_BcIpcPipeMinBytes_TableAndEnv", []() {
+    const auto params = [](int64_t pipeMin) {
+      return [=, base = Bc2PhaseParams(-1, -1)](const char* env, int64_t def) -> int64_t {
+        return std::strcmp(env, "RCCL_DDA_BC_IPC_PIPE_MIN_BYTES") == 0 ? pipeMin : base(env, def);
+      };
+    };
+    g_loadParam = params(-1);
+    EXPECT_EQ(0u, rcclDdaBcIpcPipeMinBytes(nullptr));
+    const std::pair<const char*, size_t> tables[] = {
+      {"gfx950", 8 * kMiB + kDdaBcIpcGranuleBytes}, {"gfx942", 0}, {"gfx1250", 0}};
+    for (const auto& [arch, pipeMin] : tables) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      g_loadParam = params(-1);
+      EXPECT_EQ(pipeMin, rcclDdaBcIpcPipeMinBytes(comm));
+      g_loadParam = params(2 * kMiB);
+      EXPECT_EQ(2 * kMiB, rcclDdaBcIpcPipeMinBytes(comm));
+      g_loadParam = params(0);
+      EXPECT_EQ(0u, rcclDdaBcIpcPipeMinBytes(comm));
+      g_loadParam = params(-5);
+      EXPECT_EQ(0u, rcclDdaBcIpcPipeMinBytes(comm));
       comm->ddaIpcMemHandler = nullptr;
       DeleteCommWithArch(comm);
     }

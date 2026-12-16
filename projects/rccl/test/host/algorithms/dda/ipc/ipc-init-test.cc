@@ -68,9 +68,12 @@ ncclResult_t ncclIpcMemHandler::getPeerDeviceMemPtr(int peer, void** outPeerPtr)
   return ncclSuccess;
 }
 
+int g_ipcBarrierNBlocks = -1;  // nBlocks of the last IpcGpuBarrier::mallocAndInit
+
 namespace dda::common {
-std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier::mallocAndInit(int, int, int, void*,
-                                                                                              DdaKernelParams) {
+std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> IpcGpuBarrier::mallocAndInit(int, int nBlocks, int,
+                                                                                              void*, DdaKernelParams) {
+  g_ipcBarrierNBlocks = nBlocks;
   ++g_ipcBarrierInits;
   if (g_ipcBarrierFails) return {nullptr, IpcGpuBarrier{}};
   auto resources = std::make_unique<IpcGpuBarrierResources>();
@@ -272,6 +275,17 @@ TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_SetsUpWithoutLLState) {
   EXPECT_EQ(1, mallocs_);
   EXPECT_EQ(2u, live_.size());
   ExpectDda(false);
+}
+
+// The pipelined Broadcast runs one barrier mailbox slot and epoch word per block, so the barrier is sized for its grid.
+TEST_F(IpcInitMicrotest, CommInit_BarrierHasASlotPerPipelinedBroadcastBlock) {
+  g_ipcBarrierNBlocks = -1;
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(nccl_dda_detail::kDdaIpcBarrierSlots, g_ipcBarrierNBlocks);
+  EXPECT_GE(g_ipcBarrierNBlocks, static_cast<int>(kDdaBcIpcPipeBlocks));
+  EXPECT_GE(g_ipcBarrierNBlocks, DDA_IPC_MAXBLOCKS);
+  EXPECT_LE(g_ipcBarrierNBlocks, dda::common::kIpcEpochMaxBlocks);
 }
 
 TEST_F(IpcInitMicrotest, CommInit_PeerBarrierFails_SkipsDdaIpc) {

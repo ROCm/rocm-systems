@@ -609,8 +609,10 @@ TEST_F(DdaIpcLifecycleMicrotest, BarrierControlZeroFailureOnOneRankClosesImports
 // a private non-blocking stream that is synced before the ready gather lets any rank launch.
 TEST_F(DdaIpcLifecycleMicrotest, ZeroFillsAreSyncedOnANonBlockingStreamBeforeTheReadyGather) {
   initializeDdaIpcForAllRanks();
+  // One mailbox slot per block, up to the pipelined Broadcast's grid (ipc_init.cu).
   const size_t mailboxBytes =
-    kRanks * nccl_dda_detail::ddaMaxNBlocksForScratch() * sizeof(dda::common::DeviceMailbox::FlagType);
+    kRanks * std::max(nccl_dda_detail::ddaMaxNBlocksForScratch(), nccl_dda_detail::kDdaIpcBarrierSlots) *
+    sizeof(dda::common::DeviceMailbox::FlagType);
   for (int rank = 0; rank < kRanks; ++rank) {
     ASSERT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
     const auto& resources = comms_[rank]->ddaIpcBarrierState->resources;

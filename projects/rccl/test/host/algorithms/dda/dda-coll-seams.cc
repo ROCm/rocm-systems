@@ -41,6 +41,7 @@ static int DefaultDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t) {
 static int DefaultDdaFabricBcLL128Threads(const ncclComm*) { return 0; }  // no table: 512 threads
 static int DefaultDdaFabricRsLL128Threads(const ncclComm*) { return 0; }  // no table: 512 threads
 static size_t DefaultDdaFabricRsLL128PeerMaxBytes(const ncclComm*) { return 0; }  // no table: batched at every size
+static size_t DefaultDdaBcIpcPipeMinBytes(const ncclComm*) { return 0; }  // no table: pipelined Broadcast off
 // The comm's own table from rankScaledMinRanks ranks, as rccl_wrap.cc resolves it when the arch table is in use.
 static const rcclArchThresholds* DefaultDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
   const rcclArchThresholds* t = comm != nullptr ? comm->archThresholds : nullptr;
@@ -84,6 +85,7 @@ std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricA2aLL128Blocks = Defa
 std::function<int(const ncclComm*)> g_rcclDdaFabricBcLL128Threads = DefaultDdaFabricBcLL128Threads;
 std::function<int(const ncclComm*)> g_rcclDdaFabricRsLL128Threads = DefaultDdaFabricRsLL128Threads;
 std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
+std::function<size_t(const ncclComm*)> g_rcclDdaBcIpcPipeMinBytes = DefaultDdaBcIpcPipeMinBytes;
 std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable =
   DefaultDdaFabricRsLL128ShapeTable;
 std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
@@ -113,6 +115,7 @@ int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes) {
 int rcclDdaFabricBcLL128Threads(const ncclComm* comm) { return g_rcclDdaFabricBcLL128Threads(comm); }
 int rcclDdaFabricRsLL128Threads(const ncclComm* comm) { return g_rcclDdaFabricRsLL128Threads(comm); }
 size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) { return g_rcclDdaFabricRsLL128PeerMaxBytes(comm); }
+size_t rcclDdaBcIpcPipeMinBytes(const ncclComm* comm) { return g_rcclDdaBcIpcPipeMinBytes(comm); }
 const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
   return g_rcclDdaFabricRsLL128ShapeTable(comm);
 }
@@ -140,6 +143,7 @@ void ResetDdaCollSeams() {
   g_rcclDdaFabricBcLL128Threads = DefaultDdaFabricBcLL128Threads;
   g_rcclDdaFabricRsLL128Threads = DefaultDdaFabricRsLL128Threads;
   g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
+  g_rcclDdaBcIpcPipeMinBytes = DefaultDdaBcIpcPipeMinBytes;
   g_rcclDdaFabricRsLL128ShapeTable = DefaultDdaFabricRsLL128ShapeTable;
   g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
   g_rcclDdaIpcGeomTable = DefaultDdaIpcGeomTable;

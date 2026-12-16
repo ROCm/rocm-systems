@@ -60,8 +60,8 @@ constexpr int NRANKS = 8;
 constexpr int kIpcStagingBankCallWord = 0;
 constexpr int kIpcStagingBankArrivedWord = 1;
 constexpr int kIpcEpochWordBase = 16;
-constexpr int kIpcEpochMaxBlocks = 48;
-constexpr size_t kIpcBarrierCtlBytes = 256;
+constexpr int kIpcEpochMaxBlocks = 56;  // the pipelined IPC Broadcast's grid (kDdaBcIpcPipeBlocks)
+constexpr size_t kIpcBarrierCtlBytes = 512;
 static_assert(kIpcBarrierCtlBytes >= (kIpcEpochWordBase + kIpcEpochMaxBlocks) * sizeof(uint32_t));
 
 __host__ __device__ constexpr int ipcStagingBankOfCall(uint32_t call) {
