@@ -275,6 +275,27 @@ TEST_F(Rdna1Memory, UnallocatedDestinationSuppressesReturningGdsAtomic) {
   EXPECT_EQ(vector(15, 0), 9u);
 }
 
+TEST_P(Gfx10MemoryAllocation, LinearBufferWrapsIndexedOffsetBeforeAddingSoffset) {
+  constexpr uint32_t base = 0x4000;
+  scalar(0, base);
+  scalar(1, 8u << 16);                 // Eight-byte stride.
+  scalar(2, 0x2000'0001u);             // Both indices are in bounds.
+  scalar(3, (1u << 28) | (20u << 12)); // Index-only bounds, 32_UINT.
+  scalar(4, 8);                        // SOFFSET.
+  wf_->set_exec(3);
+  vector(0, 0, 0x1fff'ffffu);
+  vector(0, 1, 0x2000'0000u);
+
+  ASSERT_NO_FATAL_FAILURE(execute(rdna1::build_mubuf(
+      rdna1::kBufferLoadDword, {.idxen = 1, .vaddr = 0, .vdata = 8, .soffset = 4})));
+  const auto *state = inst_->data_as<amdgpu::VectorMemState>();
+  ASSERT_NE(state, nullptr);
+  ASSERT_EQ(state->lane_mask, 3u);
+  // Lane 0 carries into bit 32 on adding SOFFSET. Lane 1 wraps in the product first.
+  EXPECT_EQ(state->per_lane_addr[0], base + (uint64_t{1} << 32));
+  EXPECT_EQ(state->per_lane_addr[1], base + 8u);
+}
+
 TEST_P(Gfx10MemoryAllocation, BufferLdsLoadsExtendNarrowValuesAtM0PlusOffset) {
   constexpr uint32_t address = 0x4000;
   constexpr uint32_t offset = 4;
