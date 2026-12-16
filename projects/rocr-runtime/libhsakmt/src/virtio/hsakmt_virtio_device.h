@@ -30,6 +30,7 @@
 #include "hsakmt_interval_tree.h"
 #include "virtio_gpu.h"
 #include <stdatomic.h>
+#include <unistd.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -115,7 +116,7 @@ struct vhsakmt_device {
   struct vhsakmt_bo* shmem_bo;
 
   uint32_t reqbuf_max;
-  uint32_t next_blob_id;
+  _Atomic uint32_t next_blob_id;
 
   uint64_t vm_start;
   uint64_t vm_size;
@@ -151,7 +152,7 @@ struct vhsakmt_bo {
       uint32_t res_id;
       uint64_t offset;
       uint64_t alloc_size;
-      int map_count;
+      _Atomic int map_count;
     } real;
   };
 
@@ -163,11 +164,13 @@ struct vhsakmt_bo {
     void* gl_meta_data;
     uint64_t import_size;
     bool imported : 1;
-    int refcount;
+    _Atomic int refcount;
     pthread_mutex_t lock;  /* protects imported, import_size and refcount operations */
   } amdgpu_bo;
 
   void* user_data;
+  HSAuint32 registered_nodes[VHSAKMT_MEMORY_MAX_NODES];
+  HSAuint32 mapped_nodes[VHSAKMT_MEMORY_MAX_NODES];
 };
 
 /*hsakmt_virtio_memory.c*/

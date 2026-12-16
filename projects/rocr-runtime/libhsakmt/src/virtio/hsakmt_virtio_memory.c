@@ -302,6 +302,7 @@ int vhsakmt_create_mappable_blob_bo(vhsakmt_device_handle dev, size_t size, uint
 HSAKMT_STATUS HSAKMTAPI vhsaKmtAllocMemoryAlign(HSAuint32 PreferredNode, HSAuint64 SizeInBytes,
                                                 HSAuint64 Alignment, HsaMemFlags MemFlags,
                                                 void** MemoryAddress) {
+  CHECK_VIRTIO_KFD_OPEN();
   vhsakmt_device_handle dev = vhsakmt_dev();
   struct vhsakmt_ccmd_memory_rsp* rsp;
   vhsakmt_bo_handle bo;
@@ -1000,10 +1001,15 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterGraphicsHandleToNodesExt(
     HSAuint64 NumberOfNodes, HSAuint32* NodeArray, HSA_REGISTER_MEM_FLAGS RegisterFlags) {
   CHECK_VIRTIO_KFD_OPEN();
 
+  if (!GraphicsResourceInfo || NumberOfNodes > VHSAKMT_MEMORY_MAX_NODES ||
+      (NumberOfNodes && !NodeArray))
+    return HSAKMT_STATUS_INVALID_PARAMETER;
+
   vhsakmt_device_handle dev = vhsakmt_dev();
-  uint32_t bo_handle, res_id;
+  uint32_t bo_handle = 0, res_id = GraphicsResourceHandle;
   uint64_t meta_data_size = VHSA_GL_METADATA_MAX_SIZE;
-  unsigned req_len = sizeof(struct vhsakmt_ccmd_gl_inter_req) + NumberOfNodes * sizeof(NodeArray);
+  unsigned req_len =
+      VHSA_ALIGN_UP(sizeof(struct vhsakmt_ccmd_gl_inter_req) + NumberOfNodes * sizeof(*NodeArray), 8);
   struct vhsakmt_ccmd_gl_inter_req* req;
   struct vhsakmt_ccmd_gl_inter_rsp* rsp;
   int r;
@@ -1020,7 +1026,10 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterGraphicsHandleToNodesExt(
   req->reg_ghd_to_nodes.GraphicsResourceHandle = GraphicsResourceHandle;
 #else
   r = vhsakmt_handle_to_resid(dev, GraphicsResourceHandle, &res_id, &bo_handle);
-  if (r) return r;
+  if (r) {
+    free(req);
+    return r;
+  }
 
   req->reg_ghd_to_nodes.GraphicsResourceHandle = bo_handle;
   req->reg_ghd_to_nodes.res_handle = res_id;
@@ -1028,7 +1037,8 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterGraphicsHandleToNodesExt(
 
   req->reg_ghd_to_nodes.flag = RegisterFlags.Value;
 
-  memcpy(req->payload, NodeArray, NumberOfNodes * sizeof(NodeArray));
+  if (NumberOfNodes)
+    memcpy(req->payload, NodeArray, NumberOfNodes * sizeof(*NodeArray));
 
   rsp =
       vhsakmt_alloc_rsp(dev, &req->hdr, sizeof(struct vhsakmt_ccmd_gl_inter_rsp) + meta_data_size);
@@ -1037,8 +1047,17 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterGraphicsHandleToNodesExt(
     goto free_out;
   }
 
-  vhsakmt_execbuf_cpu(dev, &req->hdr, __FUNCTION__);
-  if (rsp->ret) return rsp->ret;
+  r = vhsakmt_execbuf_cpu(dev, &req->hdr, __FUNCTION__);
+  if (!r) r = rsp->ret;
+  if (r) {
+    free(req);
+    return r;
+  }
+  if (rsp->hdr.len < sizeof(*rsp) || rsp->info.MetadataSizeInBytes > meta_data_size ||
+      rsp->info.MetadataSizeInBytes > rsp->hdr.len - sizeof(*rsp)) {
+    r = -EPROTO;
+    goto free_out;
+  }
 
   memcpy(GraphicsResourceInfo, &rsp->info, sizeof(HsaGraphicsResourceInfo));
   if (rsp->info.MetadataSizeInBytes) {
@@ -1181,14 +1200,20 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterSharedHandleToNodes(
     const HsaSharedMemoryHandle* SharedMemoryHandle, void** MemoryAddress, HSAuint64* SizeInBytes,
     HSAuint64 NumberOfNodes, HSAuint32* NodeArray) {
   CHECK_VIRTIO_KFD_OPEN();
-  if (NumberOfNodes > VHSAKMT_MEMORY_MAX_NODES) return -EINVAL;
+  if (!SharedMemoryHandle || !MemoryAddress || !SizeInBytes ||
+      NumberOfNodes > VHSAKMT_MEMORY_MAX_NODES || (NumberOfNodes && !NodeArray))
+    return -EINVAL;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo;
   struct vhsakmt_ccmd_memory_rsp* rsp;
-  struct vhsakmt_ccmd_memory_req req = {
+  _Alignas(struct vhsakmt_ccmd_memory_req)
+  uint8_t reqbuf[VHSA_ALIGN_UP(sizeof(struct vhsakmt_ccmd_memory_req) +
+                               VHSAKMT_MEMORY_MAX_NODES * sizeof(*NodeArray), 8)] = {0};
+  struct vhsakmt_ccmd_memory_req* req = (struct vhsakmt_ccmd_memory_req*)reqbuf;
+  *req = (struct vhsakmt_ccmd_memory_req){
       .hdr = VHSAKMT_CCMD(
-          MEMORY, sizeof(struct vhsakmt_ccmd_memory_req) + NumberOfNodes * sizeof(NodeArray)),
+          MEMORY, VHSA_ALIGN_UP(sizeof(*req) + NumberOfNodes * sizeof(*NodeArray), 8)),
       .type = VHSAKMT_CCMD_MEMORY_REGISTER_SHARED_HANDLE,
       .blob_id = vhsakmt_atomic_inc_return(&dev->next_blob_id),
       .register_shared_handle_args = {
@@ -1196,14 +1221,16 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterSharedHandleToNodes(
       }};
   int r;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(dev, &req->hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
-  memcpy(req.payload, NodeArray, NumberOfNodes * sizeof(NodeArray));
-  memcpy(&req.register_shared_handle_args.SharedMemoryHandle, SharedMemoryHandle,
+  if (NumberOfNodes)
+    memcpy(req->payload, NodeArray, NumberOfNodes * sizeof(*NodeArray));
+  memcpy(&req->register_shared_handle_args.SharedMemoryHandle, SharedMemoryHandle,
          sizeof(HsaSharedMemoryHandle));
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  r = vhsakmt_execbuf_cpu(dev, &req->hdr, __FUNCTION__);
+  if (r) return r;
   if (rsp->ret) return rsp->ret;
 
   if (!rsp->register_shared_handle_rsp.memory_handle || !rsp->register_shared_handle_rsp.size)
@@ -1211,7 +1238,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterSharedHandleToNodes(
 
   // treat as VHSA_BO_KFD_MEM for shared handle memory
   r = vhsakmt_init_host_blob(dev, rsp->register_shared_handle_rsp.size, VIRTGPU_BLOB_MEM_HOST3D,
-                             VIRTGPU_BLOB_FLAG_USE_MAPPABLE, req.blob_id, VHSA_BO_KFD_MEM,
+                             VIRTGPU_BLOB_FLAG_USE_MAPPABLE, req->blob_id, VHSA_BO_KFD_MEM,
                              (void*)rsp->register_shared_handle_rsp.memory_handle, &bo);
   if (r) return r;
 
@@ -1275,14 +1302,18 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetMemoryUserData(const void* Pointer, void* User
 HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMGetAttr(void* start_addr, HSAuint64 size, unsigned int nattr,
                                           HSA_SVM_ATTRIBUTE* attrs) {
   CHECK_VIRTIO_KFD_OPEN();
-  if (nattr > VHSAKMT_MEMORY_MAX_NATTR) return -EINVAL;
+  if (nattr > VHSAKMT_MEMORY_MAX_NATTR || (nattr && !attrs)) return -EINVAL;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   struct vhsakmt_ccmd_memory_rsp* rsp;
   vhsakmt_bo_handle bo;
   size_t req_len = sizeof(struct vhsakmt_ccmd_memory_req) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
   size_t rsp_len = sizeof(struct vhsakmt_ccmd_memory_rsp) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
-  struct vhsakmt_ccmd_memory_req req = {
+  _Alignas(struct vhsakmt_ccmd_memory_req)
+  uint8_t reqbuf[sizeof(struct vhsakmt_ccmd_memory_req) +
+                 VHSAKMT_MEMORY_MAX_NATTR * sizeof(*attrs)] = {0};
+  struct vhsakmt_ccmd_memory_req* req = (struct vhsakmt_ccmd_memory_req*)reqbuf;
+  *req = (struct vhsakmt_ccmd_memory_req){
       .hdr = VHSAKMT_CCMD(MEMORY, req_len),
       .type = VHSAKMT_CCMD_MEMORY_SVM_GET_ATTR,
       .svm_attr_args =
@@ -1295,15 +1326,18 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMGetAttr(void* start_addr, HSAuint64 size, unsi
 
   bo = vhsakmt_find_bo_by_addr(dev, start_addr);
   if (!bo) return HSAKMT_STATUS_INVALID_HANDLE;
-  req.res_id = bo->real.res_id;
+  req->res_id = bo->real.res_id;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, rsp_len);
+  if (nattr) memcpy(req->payload, attrs, nattr * sizeof(*attrs));
+  rsp = vhsakmt_alloc_rsp(dev, &req->hdr, rsp_len);
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  int ret = vhsakmt_execbuf_cpu(dev, &req->hdr, __FUNCTION__);
+  if (ret) return ret;
   if (rsp->ret) return rsp->ret;
 
-  memcpy(req.payload, attrs, nattr * sizeof(HSA_SVM_ATTRIBUTE));
+  if (rsp->hdr.len < rsp_len) return -EPROTO;
+  if (nattr) memcpy(attrs, rsp->payload, nattr * sizeof(*attrs));
 
   return rsp->ret;
 }
@@ -1311,12 +1345,16 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMGetAttr(void* start_addr, HSAuint64 size, unsi
 HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMSetAttr(void* start_addr, HSAuint64 size, unsigned int nattr,
                                           HSA_SVM_ATTRIBUTE* attrs) {
   CHECK_VIRTIO_KFD_OPEN();
-  if (nattr > VHSAKMT_MEMORY_MAX_NATTR) return -EINVAL;
+  if (nattr > VHSAKMT_MEMORY_MAX_NATTR || (nattr && !attrs)) return -EINVAL;
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo;
   struct vhsakmt_ccmd_memory_rsp* rsp;
   size_t req_len = sizeof(struct vhsakmt_ccmd_memory_req) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
-  struct vhsakmt_ccmd_memory_req req = {
+  _Alignas(struct vhsakmt_ccmd_memory_req)
+  uint8_t reqbuf[sizeof(struct vhsakmt_ccmd_memory_req) +
+                 VHSAKMT_MEMORY_MAX_NATTR * sizeof(*attrs)] = {0};
+  struct vhsakmt_ccmd_memory_req* req = (struct vhsakmt_ccmd_memory_req*)reqbuf;
+  *req = (struct vhsakmt_ccmd_memory_req){
       .hdr = VHSAKMT_CCMD(MEMORY, req_len),
       .type = VHSAKMT_CCMD_MEMORY_SVM_SET_ATTR,
       .svm_attr_args =
@@ -1329,14 +1367,15 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMSetAttr(void* start_addr, HSAuint64 size, unsi
 
   bo = vhsakmt_find_bo_by_addr(dev, start_addr);
   if (!bo) return HSAKMT_STATUS_INVALID_HANDLE;
-  req.res_id = bo->real.res_id;
+  req->res_id = bo->real.res_id;
 
-  memcpy(req.payload, attrs, nattr * sizeof(HSA_SVM_ATTRIBUTE));
+  if (nattr) memcpy(req->payload, attrs, nattr * sizeof(*attrs));
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(dev, &req->hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  int ret = vhsakmt_execbuf_cpu(dev, &req->hdr, __FUNCTION__);
+  if (ret) return ret;
   if (rsp->ret) return rsp->ret;
 
   return rsp->ret;
