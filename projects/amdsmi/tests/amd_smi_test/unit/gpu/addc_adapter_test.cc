@@ -1023,17 +1023,26 @@ TEST(GpuUnit, AddcReportSizeQueryPassesNoCapacityToAddc) {
 // The public wrappers need an initialized library. Decoding a record needs no hardware, so
 // ScopedAmdsmiInit initializes it without GPU discovery and nothing here skips without a GPU.
 
+// More AFIDs than AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD, the capacity the header suggests: the
+// first call reports the full count, a second call with that count gets every AFID.
 TEST(GpuUnit, AddcPublicAfidsReportFullCountWhenTheArrayIsTooSmall) {
   ScopedAmdsmiInit init;
-  auto record = make_mi300_two_event_record();
-  auto afids = std::array<uint64_t, 1>{};
-  auto num_afids = uint32_t{1};
-  EXPECT_EQ(
-      amdsmi_get_afids_from_cper(reinterpret_cast<char*>(record.data()),
-                                 static_cast<uint32_t>(record.size()), afids.data(), &num_afids),
-      AMDSMI_STATUS_SUCCESS);
-  EXPECT_EQ(afids[0], 28u);
-  EXPECT_EQ(num_afids, 2u);
+  constexpr auto kEventCount = (AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD + 8);
+  auto record = make_mi300_event_record(std::vector<uint16_t>(kEventCount, kAcaRegisterContext));
+  auto* bytes = reinterpret_cast<char*>(record.data());
+  const auto size = static_cast<uint32_t>(record.size());
+  auto afids = std::vector<uint64_t>(AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD);
+  auto num_afids = static_cast<uint32_t>(afids.size());
+  EXPECT_EQ(amdsmi_get_afids_from_cper(bytes, size, afids.data(), &num_afids),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_afids, kEventCount);
+  EXPECT_EQ(afids, std::vector<uint64_t>(AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD, 28));
+
+  afids.assign(num_afids, 0);
+  EXPECT_EQ(amdsmi_get_afids_from_cper(bytes, size, afids.data(), &num_afids),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_afids, kEventCount);
+  EXPECT_EQ(afids, std::vector<uint64_t>(kEventCount, 28));
 }
 
 TEST(GpuUnit, AddcPublicAfidsRejectNullArguments) {
