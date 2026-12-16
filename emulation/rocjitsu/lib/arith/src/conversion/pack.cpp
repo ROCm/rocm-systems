@@ -40,13 +40,12 @@ inline uint32_t clamp_half(uint32_t value, bool preserve_nan) {
 // Pack saturated bytes or selected FP16 halves for the selected lanes. Reject invalid controls
 // before changing outputs. Only the RDNA half pack (ReportStatus) accepts CLAMP.
 template <bool Saturate, bool ReportStatus = false>
-int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b, bool quiet_nan = true,
-        bool preserve_half = true, uint32_t *excp_flag_user = nullptr,
-        bool clamp_preserves_nan = false) {
+int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+        const uint32_t *b, bool quiet_nan = true, bool preserve_half = true,
+        uint32_t *excp_flag_user = nullptr, bool clamp_preserves_nan = false) {
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return run<Saturate, ReportStatus>(flags, exec_mask, uint32_t(mode), d, source, b,
                                              quiet_nan, preserve_half, excp_flag_user,
                                              clamp_preserves_nan);
@@ -69,7 +68,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
   const uint32_t *bp = nullptr;
   if constexpr (!Saturate) {
-    bp = b[0];
+    bp = b;
   }
   const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags);
   uint32_t causes = 0;
@@ -77,7 +76,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     if (report) {
       for (int lane = 0; lane < 32; ++lane) {
         if ((exec_mask >> lane) & 1) {
-          causes |= pack_f16_causes(a[0][lane], bp[lane], flags, uint32_t(mode));
+          causes |= pack_f16_causes(a[lane], bp[lane], flags, uint32_t(mode));
         }
       }
     }
@@ -86,7 +85,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   [[maybe_unused]] const bool simd = Saturate || !(mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (simd && rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::pack_x86_64_v4<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
+    rocjitsu::arith::pack_x86_64_v4<Saturate>(flags, exec_mask, mode, d, a, bp, quiet_nan,
                                               preserve_half);
     if (report) {
       *excp_flag_user |= causes;
@@ -96,7 +95,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (simd && rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::pack_x86_64_v3<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
+    rocjitsu::arith::pack_x86_64_v3<Saturate>(flags, exec_mask, mode, d, a, bp, quiet_nan,
                                               preserve_half);
     if (report) {
       *excp_flag_user |= causes;
@@ -106,7 +105,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 #endif
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
-    uint32_t x = a[0][lane];
+    uint32_t x = a[lane];
     if constexpr (Saturate) {
       // Clamp a signed low halfword to the unsigned byte range.
       auto convert = [](uint32_t raw) {
@@ -118,7 +117,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
       uint32_t packed = convert(x & 65535) | (convert(x >> 16) << 8);
       unsigned shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
       result[lane] = (preserve_half || (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D))
-                         ? (d[0][lane] & ~(65535u << shift)) | (packed << shift)
+                         ? (d[lane] & ~(65535u << shift)) | (packed << shift)
                          : packed;
     } else {
       x = (x >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)) & 65535;
@@ -158,7 +157,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   if (report) {
@@ -170,10 +169,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 // Pack saturated bytes or selected FP16 halves for Wave64. Reject invalid controls before
 // changing outputs.
 template <bool Saturate, bool ReportStatus = false>
-int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b, bool quiet_nan = true,
-               bool preserve_half = true, uint32_t *excp_flag_user = nullptr,
-               bool clamp_preserves_nan = false) {
+int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+               const uint32_t *b, bool quiet_nan = true, bool preserve_half = true,
+               uint32_t *excp_flag_user = nullptr, bool clamp_preserves_nan = false) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = run<Saturate, ReportStatus>(flags, 0, mode, nullptr, nullptr, nullptr, quiet_nan,
                                               preserve_half, excp_flag_user, clamp_preserves_nan)) {
@@ -186,14 +184,14 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   uint32_t causes = 0;
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags = rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half);
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source_a = a[0] + half * 32, *source_b = nullptr;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source_a = a + half * 32, *source_b = nullptr;
     if constexpr (!Saturate) {
-      source_b = b[0] + half * 32;
+      source_b = b + half * 32;
     }
     if (int error = run<Saturate, ReportStatus>(
-            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, &dest, &source_a,
-            &source_b, quiet_nan, preserve_half, report ? &causes : nullptr, clamp_preserves_nan)) {
+            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, dest, source_a,
+            source_b, quiet_nan, preserve_half, report ? &causes : nullptr, clamp_preserves_nan)) {
       return error;
     }
   }
@@ -206,8 +204,8 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
 // Resolve the reporting policy before DPP filters the original EXEC. The
 // pre-GFX12 DX10 control mutes delivery without changing the packed word.
 template <bool Gfx12, typename Mask>
-int rdna_pack_f16(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, uint32_t *status) {
+int rdna_pack_f16(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint32_t *a,
+                  const uint32_t *b, uint32_t *status) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -242,8 +240,8 @@ int rdna_pack_f16(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
 // Saturate packed INT16 values to unsigned bytes with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_sat_pk_u8_i16_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -254,8 +252,8 @@ int rj_internal_arith_v_sat_pk_u8_i16_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_pack_b32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return rdna_pack_f16<true>(flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
 }
@@ -263,8 +261,8 @@ int rj_internal_arith_v_pack_b32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // Saturate packed INT16 values to unsigned bytes with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_sat_pk_u8_i16_w64(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -275,8 +273,8 @@ int rj_internal_arith_v_sat_pk_u8_i16_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return rdna_pack_f16<true>(flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
 }
@@ -285,9 +283,8 @@ int rj_internal_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts) {
   return rdna_pack_f16<false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
@@ -295,17 +292,16 @@ int rj_internal_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_pack_b32_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts) {
   return rdna_pack_f16<false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Saturate two signed halfwords to bytes. Low-half writes zero-extend; HIGH_D preserves the low
 // half.
 int rj_internal_arith_v_sat_pk_u8_i16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -315,8 +311,8 @@ int rj_internal_arith_v_sat_pk_u8_i16_w32_gfx942(uint64_t flags, uint32_t exec_m
 // Saturate two signed halfwords to bytes. Low-half writes zero-extend; HIGH_D preserves the low
 // half.
 int rj_internal_arith_v_sat_pk_u8_i16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -326,16 +322,15 @@ int rj_internal_arith_v_sat_pk_u8_i16_w64_gfx942(uint64_t flags, uint64_t exec_m
 namespace {
 
 template <int Lanes, typename Mask>
-int run_cdna_pack_b32_f16(uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-                          uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                          uint32_t *trapsts) {
+int run_cdna_pack_b32_f16(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                          const uint32_t *a, const uint32_t *b, uint32_t *trapsts) {
   const bool dx10_clamp_off = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) != 0;
   flags &= ~uint64_t(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  auto numeric = [](uint64_t f, Mask exec, uint64_t mode, uint32_t *const *dst,
-                    const uint32_t *const *x, const uint32_t *const *y) {
+  auto numeric = [](uint64_t f, Mask exec, uint64_t mode, uint32_t *dst, const uint32_t *x,
+                    const uint32_t *y) {
     if (int error = rocjitsu::arith::validate(f, 0,
                                               RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                                   RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -362,7 +357,7 @@ int run_cdna_pack_b32_f16(uint64_t flags, Mask exec_mask, uint64_t instruction_f
   if (dx10_clamp_off && exec_mask) {
     for (int lane = 0; lane < Lanes; ++lane) {
       if ((exec_mask >> lane) & 1U) {
-        exceptions |= pack_f16_causes(a[0][lane], b[0][lane], flags, uint32_t(instruction_flags));
+        exceptions |= pack_f16_causes(a[lane], b[lane], flags, uint32_t(instruction_flags));
       }
     }
   }
@@ -379,31 +374,31 @@ int run_cdna_pack_b32_f16(uint64_t flags, Mask exec_mask, uint64_t instruction_f
 
 // gfx942 and gfx950 share the MI300X/MI350X packing and DX10_CLAMP-gated TRAPSTS model.
 int rj_internal_arith_v_pack_b32_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return run_cdna_pack_b32_f16<32>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 int rj_internal_arith_v_pack_b32_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return run_cdna_pack_b32_f16<64>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // gfx950 shares the gfx942 numeric and TRAPSTS model; empirically exact on MI350X.
 int rj_internal_arith_v_pack_b32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return rj_internal_arith_v_pack_b32_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b,
                                                      trapsts);
 }
 
 int rj_internal_arith_v_pack_b32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return rj_internal_arith_v_pack_b32_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b,
                                                      trapsts);
@@ -411,16 +406,16 @@ int rj_internal_arith_v_pack_b32_f16_w64_gfx950(uint64_t flags, uint64_t exec_ma
 
 // RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 packing and status model.
 int rj_internal_arith_v_pack_b32_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return rj_internal_arith_v_pack_b32_f16_w32(flags, exec_mask, instruction_flags, d, a, b,
                                               trapsts);
 }
 
 int rj_internal_arith_v_pack_b32_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return rj_internal_arith_v_pack_b32_f16_w64(flags, exec_mask, instruction_flags, d, a, b,
                                               trapsts);
@@ -429,8 +424,8 @@ int rj_internal_arith_v_pack_b32_f16_w64_gfx10(uint64_t flags, uint64_t exec_mas
 // gfx1250 shares the gfx12 packing model, including its input flushing and NaN quieting;
 // strict exact is unsupported pending gfx1250 captures.
 int rj_internal_arith_v_pack_b32_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -450,8 +445,8 @@ int rj_internal_arith_v_pack_b32_f16_w32_gfx1250(uint64_t flags, uint32_t exec_m
 // gfx1250 shares the gfx12 packing model, including its input flushing and NaN quieting;
 // strict exact is unsupported pending gfx1250 captures.
 int rj_internal_arith_v_pack_b32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;

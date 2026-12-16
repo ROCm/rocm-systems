@@ -141,8 +141,8 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
     int aliasing_offset = sample % 4;
     auto expected = input;
     uint32_t expected_status = 0x80000000U;
-    ASSERT_EQ(call(flags, exec_mask, instruction_flags, expected.v + aliasing_offset, expected.v,
-                   expected.v + 1, expected.v + 2, &expected_status),
+    ASSERT_EQ(call(flags, exec_mask, instruction_flags, expected.v[aliasing_offset], expected.v[0],
+                   expected.v[1], expected.v[2], &expected_status),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : levels) {
       if (cpu == RJ_INTERNAL_CPU_BASELINE) {
@@ -151,8 +151,8 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu << '/' << instruction_flags);
       auto actual = input;
       uint32_t status = 0x80000000U;
-      ASSERT_EQ(call(flags | cpu, exec_mask, instruction_flags, actual.v + aliasing_offset,
-                     actual.v, actual.v + 1, actual.v + 2, &status),
+      ASSERT_EQ(call(flags | cpu, exec_mask, instruction_flags, actual.v[aliasing_offset],
+                     actual.v[0], actual.v[1], actual.v[2], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, expected_status);
       for (int lane = 0; lane < Lanes; ++lane) {
@@ -178,8 +178,8 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
         uint64_t guest = preserve ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                         RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16
                                   : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16;
-        ASSERT_EQ(call(cpu | semantics | guest, 1, RJ_INTERNAL_ARITH_MIX_F16_A, r.v + 3, r.v,
-                       r.v + 1, r.v + 2, nullptr),
+        ASSERT_EQ(call(cpu | semantics | guest, 1, RJ_INTERNAL_ARITH_MIX_F16_A, r.v[3], r.v[0],
+                       r.v[1], r.v[2], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(read_fp(r.v + 3, 0, Kind == 0 ? 32 : 16, Kind == 2 ? 1 : 0),
                   preserve ? (Kind == 0 ? 0x3f800000U : 0x3c00U) : 0U);
@@ -203,8 +203,8 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
         Mask exec_mask = ~Mask(0);
         uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-        int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
-                          r.v + 4, &fp_status);
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2],
+                          r.v[4], &fp_status);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
         EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, nullptr,
@@ -239,8 +239,8 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, r.v + 4, &fp_status);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], r.v[4], &fp_status);
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(fp_status, 0x80000000U);
             compute_mixed_fma_expected<Kind>(input, exec_mask, instruction_flags, aliasing_offset,

@@ -122,7 +122,7 @@ TEST(SwmmacI32Iu4K64W32, Arithmetic) {
             }
           }
           ASSERT_EQ(rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 14),
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v[14]),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
@@ -159,14 +159,14 @@ TEST(SwmmacI32Iu4K64W32, NonAscendingMetadataPairs) {
     Registers expected = input;
     ASSERT_EQ(rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(
                   RJ_INTERNAL_CPU_BASELINE | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode,
-                  expected.v + 6, expected.v, expected.v + 2, expected.v + 14),
+                  expected.v + 6, expected.v, expected.v + 2, expected.v[14]),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
       SCOPED_TRACE(::testing::Message() << cpu << '/' << mode);
       Registers actual = input;
       ASSERT_EQ(rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, actual.v + 6,
-                    actual.v, actual.v + 2, actual.v + 14),
+                    actual.v, actual.v + 2, actual.v[14]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = 6; reg < 14; ++reg) {
         for (int lane = 0; lane < 32; ++lane) {

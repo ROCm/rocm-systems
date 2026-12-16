@@ -630,12 +630,16 @@ void VWmmaF3216x16x16F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   uint64_t modifiers = inst_.neg | (uint64_t(inst_.neg_hi) << 3);
-  amdgpu::arith::exec_wmma(wf,
-                           lanes == 32 ? rj_internal_arith_v_wmma_f32_16x16x16_f16_w32
-                                       : rj_internal_arith_v_wmma_f32_16x16x16_f16_w64,
-                           flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
-                           src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)
-                                                      : std::nullopt);
+  auto execute = [&](auto entry) {
+    amdgpu::arith::exec_wmma(
+        wf, entry, flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
+        src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt);
+  };
+  if (lanes == 32) {
+    execute(rj_internal_arith_v_wmma_f32_16x16x16_f16_w32);
+  } else {
+    execute(rj_internal_arith_v_wmma_f32_16x16x16_f16_w64);
+  }
 }
 
 void VWmmaF3216x16x16Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -656,12 +660,16 @@ void VWmmaF3216x16x16Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   uint64_t modifiers = inst_.neg | (uint64_t(inst_.neg_hi) << 3);
-  amdgpu::arith::exec_wmma(wf,
-                           lanes == 32 ? rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32
-                                       : rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64,
-                           flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
-                           src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)
-                                                      : std::nullopt);
+  auto execute = [&](auto entry) {
+    amdgpu::arith::exec_wmma(
+        wf, entry, flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
+        src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt);
+  };
+  if (lanes == 32) {
+    execute(rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32);
+  } else {
+    execute(rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64);
+  }
 }
 
 void VWmmaF1616x16x16F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -689,13 +697,17 @@ void VWmmaF1616x16x16F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (high) {
     modifiers |= RJ_INTERNAL_ARITH_WMMA_HIGH_C_D;
   }
-  amdgpu::arith::exec_wmma(wf,
-                           lanes == 32 ? rj_internal_arith_v_wmma_f16_16x16x16_f16_w32
-                                       : rj_internal_arith_v_wmma_f16_16x16x16_f16_w64,
-                           flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
-                           src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)
-                                                      : std::nullopt,
-                           high ? 0xc : 0x3);
+  auto execute = [&](auto entry) {
+    amdgpu::arith::exec_wmma(
+        wf, entry, flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
+        src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt,
+        high ? 0xc : 0x3);
+  };
+  if (lanes == 32) {
+    execute(rj_internal_arith_v_wmma_f16_16x16x16_f16_w32);
+  } else {
+    execute(rj_internal_arith_v_wmma_f16_16x16x16_f16_w64);
+  }
 }
 
 void VWmmaBf1616x16x16Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -723,13 +735,17 @@ void VWmmaBf1616x16x16Bf16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   if (high) {
     modifiers |= RJ_INTERNAL_ARITH_WMMA_HIGH_C_D;
   }
-  amdgpu::arith::exec_wmma(wf,
-                           lanes == 32 ? rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32
-                                       : rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w64,
-                           flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
-                           src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)
-                                                      : std::nullopt,
-                           high ? 0xc : 0x3);
+  auto execute = [&](auto entry) {
+    amdgpu::arith::exec_wmma(
+        wf, entry, flags, modifiers, dst, src0_base, src1_base, s2, 8, 256 / lanes,
+        src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt,
+        high ? 0xc : 0x3);
+  };
+  if (lanes == 32) {
+    execute(rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32);
+  } else {
+    execute(rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w64);
+  }
 }
 
 void VWmmaI3216x16x16Iu8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -750,12 +766,16 @@ void VWmmaI3216x16x16Iu8Vop3p::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   uint64_t modifiers = (inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u);
-  amdgpu::arith::exec_wmma(wf,
-                           lanes == 32 ? rj_internal_arith_v_wmma_i32_16x16x16_iu8_w32
-                                       : rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64,
-                           flags, modifiers, dst, src0_base, src1_base, s2, 4, 256 / lanes,
-                           src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)
-                                                      : std::nullopt);
+  auto execute = [&](auto entry) {
+    amdgpu::arith::exec_wmma(
+        wf, entry, flags, modifiers, dst, src0_base, src1_base, s2, 4, 256 / lanes,
+        src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt);
+  };
+  if (lanes == 32) {
+    execute(rj_internal_arith_v_wmma_i32_16x16x16_iu8_w32);
+  } else {
+    execute(rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64);
+  }
 }
 
 void VWmmaI3216x16x16Iu4Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -776,12 +796,16 @@ void VWmmaI3216x16x16Iu4Vop3p::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   uint64_t modifiers = (inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u);
-  amdgpu::arith::exec_wmma(wf,
-                           lanes == 32 ? rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32
-                                       : rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64,
-                           flags, modifiers, dst, src0_base, src1_base, s2, 2, 256 / lanes,
-                           src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)
-                                                      : std::nullopt);
+  auto execute = [&](auto entry) {
+    amdgpu::arith::exec_wmma(
+        wf, entry, flags, modifiers, dst, src0_base, src1_base, s2, 2, 256 / lanes,
+        src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt);
+  };
+  if (lanes == 32) {
+    execute(rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32);
+  } else {
+    execute(rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64);
+  }
 }
 
 } // namespace rdna3_5

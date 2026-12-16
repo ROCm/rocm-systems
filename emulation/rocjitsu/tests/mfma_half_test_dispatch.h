@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/isa_family.h"
 #include <gtest/gtest.h>
+#include <type_traits>
 
 namespace rocjitsu::test {
 // Execute one real half-input MFMA shape without retaining a second arithmetic implementation.
@@ -17,7 +18,10 @@ void execute_mfma_half_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a
   static_assert(M == N);
   auto *wave = cu.wf(0);
   ASSERT_NE(wave, nullptr);
-  using Entry = decltype(&rj_internal_arith_v_mfma_f32_16x16x16_f16_w64);
+  constexpr int factor_regs = M * K * Batch / 128;
+  using Entry = std::conditional_t<factor_regs == 1,
+                                   decltype(&rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx90a),
+                                   decltype(&rj_internal_arith_v_mfma_f32_16x16x16_f16_w64)>;
   Entry entry = nullptr;
   if constexpr (M == 32 && K == 4 && Batch == 2) {
     if constexpr (!Bf16) {
@@ -157,7 +161,7 @@ void execute_mfma_half_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a
       [&](uint32_t lane) { return amdgpu::permute_a_lane(lane, cbsz, abid, block); });
   const uint64_t b_lanes = amdgpu::mfma_permuted_lane_mask(
       [&](uint32_t lane) { return amdgpu::permute_b_lane(lane, blgp); });
-  amdgpu::arith::exec_dense_fp_matrix<M * K * Batch / 128, M * M * Batch / 64, 64>(
+  amdgpu::arith::exec_dense_fp_matrix<factor_regs, M * M * Batch / 64, 64>(
       *wave, entry, flags, cbsz | (uint64_t(abid) << 3) | (uint64_t(blgp) << 7), d, a, b, c,
       constant == amdgpu::ACC_FROM_VGPR ? std::nullopt : std::optional<uint64_t>(constant), a_lanes,
       b_lanes);

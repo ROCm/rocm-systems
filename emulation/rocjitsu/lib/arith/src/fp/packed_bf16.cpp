@@ -23,8 +23,8 @@ uint32_t operand(uint32_t word, uint32_t mode) {
 // Preserve both destination halves until all inputs have been consumed. Packed
 // BF16 ignores guest rounding/denormal controls, inheriting nearest-even arithmetic.
 template <Operation Op>
-int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+        const uint32_t *b, const uint32_t *c) {
   constexpr uint32_t c_flags = RJ_INTERNAL_ARITH_PK_NEG_LO_C | RJ_INTERNAL_ARITH_PK_NEG_HI_C |
                                RJ_INTERNAL_ARITH_PK_LO_C_HIGH | RJ_INTERNAL_ARITH_PK_HI_C_LOW;
   constexpr uint32_t all = RJ_INTERNAL_ARITH_PK_NEG_LO_A | RJ_INTERNAL_ARITH_PK_NEG_LO_B | c_flags |
@@ -49,7 +49,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   if constexpr (selection) {
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::packed_bf16_selection_x86_64_v4(Op == Operation::Max, exec_mask,
-                                                       uint32_t(mode), d[0], a[0], b[0]);
+                                                       uint32_t(mode), d, a, b);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
@@ -62,15 +62,15 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                                                       : rocjitsu::arith::PackedBf16::Fma;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-      rocjitsu::arith::packed_bf16_x86_64_v4(operation, saturate, exec_mask, uint32_t(mode), d[0],
-                                             a[0], b[0], c ? c[0] : nullptr);
+      rocjitsu::arith::packed_bf16_x86_64_v4(operation, saturate, exec_mask, uint32_t(mode), d, a,
+                                             b, c ? c : nullptr);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-      rocjitsu::arith::packed_bf16_x86_64_v3(operation, saturate, exec_mask, uint32_t(mode), d[0],
-                                             a[0], b[0], c ? c[0] : nullptr);
+      rocjitsu::arith::packed_bf16_x86_64_v3(operation, saturate, exec_mask, uint32_t(mode), d, a,
+                                             b, c ? c : nullptr);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
@@ -83,10 +83,10 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     const uint32_t selected = rocjitsu::arith::packed_half_instruction_flags(uint32_t(mode), half);
     uint32_t x[32], y[32], z[32], result[32] = {};
     for (int lane = 0; lane < 32; ++lane) {
-      x[lane] = operand(a[0][lane], selected);
-      y[lane] = operand(b[0][lane], selected >> 1);
+      x[lane] = operand(a[lane], selected);
+      y[lane] = operand(b[lane], selected >> 1);
       if constexpr (Op == Operation::Fma) {
-        z[lane] = operand(c[0][lane], selected >> 2);
+        z[lane] = operand(c[lane], selected >> 2);
       } else if constexpr (Op == Operation::Add) {
         z[lane] = y[lane];
         y[lane] = 0x3f800000U;
@@ -102,14 +102,14 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     if constexpr (selection) {
       auto function = Op == Operation::Min ? rj_internal_arith_v_min_num_f32_w32
                                            : rj_internal_arith_v_max_num_f32_w32;
-      error = function(flags, exec_mask, 0, &pd, &pa, &pb, nullptr);
+      error = function(flags, exec_mask, 0, pd, pa, pb, nullptr);
       for (int lane = 0; lane < 32; ++lane) {
         result[lane] >>= 16;
       }
     } else {
       const uint64_t numeric_flags = flags;
-      error = rj_internal_arith_v_fma_mixlo_bf16_w32(numeric_flags, exec_mask, 0, &pd, &pa, &pb,
-                                                     &pc, nullptr);
+      error = rj_internal_arith_v_fma_mixlo_bf16_w32(numeric_flags, exec_mask, 0, pd, pa, pb, pc,
+                                                     nullptr);
     }
     if (error) {
       return error;
@@ -128,7 +128,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = packed[lane];
+      d[lane] = packed[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -137,40 +137,36 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 
 // Evaluate paired BF16 results with packed selectors and unchanged inactive lanes.
 int rj_internal_arith_v_pk_fma_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b, const uint32_t *const *c,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                        const uint32_t *c,
                                         [[maybe_unused]] uint32_t *excp_flag_user) {
   return run<Operation::Fma>(flags, exec_mask, mode, d, a, b, c);
 }
 
 // Evaluate paired BF16 sums with packed selectors and unchanged inactive lanes.
 int rj_internal_arith_v_pk_add_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *excp_flag_user) {
   return run<Operation::Add>(flags, exec_mask, mode, d, a, b, nullptr);
 }
 
 // Evaluate paired BF16 products with packed selectors and unchanged inactive lanes.
 int rj_internal_arith_v_pk_mul_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *excp_flag_user) {
   return run<Operation::Mul>(flags, exec_mask, mode, d, a, b, nullptr);
 }
 
 // Select paired BF16 numbers, preferring numeric operands over NaNs.
 int rj_internal_arith_v_pk_min_num_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                            uint32_t *const *d, const uint32_t *const *a,
-                                            const uint32_t *const *b,
+                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             [[maybe_unused]] uint32_t *excp_flag_user) {
   return run<Operation::Min>(flags, exec_mask, mode, d, a, b, nullptr);
 }
 
 // Select paired BF16 numbers, preferring numeric operands over NaNs.
 int rj_internal_arith_v_pk_max_num_bf16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                            uint32_t *const *d, const uint32_t *const *a,
-                                            const uint32_t *const *b,
+                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                             [[maybe_unused]] uint32_t *excp_flag_user) {
   return run<Operation::Max>(flags, exec_mask, mode, d, a, b, nullptr);
 }
