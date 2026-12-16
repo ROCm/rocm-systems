@@ -19,7 +19,6 @@ class Bench_gfx12(benchmark_base.Bench_base):
         super().__init__(device_id, cache_sizes)
 
         self.WAVEFRONT_SIZE = 32
-        self.MATRIX_OPS_TYPE = "WMMA"
 
         # gfx1250: 384KB shared LDS/GL0, with max. LDS being 320KB
         # Confirm if the default is 128KB, and if the amd-smi tools can read
@@ -39,7 +38,7 @@ class Bench_gfx12(benchmark_base.Bench_base):
         }
 
         self.tests = {
-            "HBM": super().hbm_bw_benchmark,
+            "HBM": super().device_memory_bw_benchmark,
             "MALL": super().mall_bw_bench,
             "L2": super().l2_bw_bench,
             "L1": super().l1_bw_bench,
@@ -63,31 +62,6 @@ class Bench_gfx12(benchmark_base.Bench_base):
             "WMMA-I8": super().matrix_i8_bench,
         }
 
-        self.csv_cols_map = {
-            "HBM": "HBMBw",
-            "MALL": "MALLBw",
-            "L2": "L2Bw",
-            "L1": "L1Bw",
-            "L0": "L0Bw",
-            "LDS": "LDSBw",
-            "F16": "FP16Flops",
-            "F32": "FP32Flops",
-            "F64": "FP64Flops",
-            "I8": "I8Ops",
-            "I32": "I32Ops",
-            "I64": "I64Ops",
-            "WMMA-F4": "WMMAF4Flops",
-            "WMMA-F6": "WMMAF6Flops",
-            "WMMA-F6F4": "WMMAF6F4Flops",
-            "WMMA-MXF8": "WMMAMXF8Flops",
-            "WMMA-F8": "WMMAF8Flops",
-            "WMMA-F16": "WMMAF16Flops",
-            "WMMA-BF16": "WMMABF16Flops",
-            "WMMA-F32": "WMMAF32Flops",
-            "WMMA-F64": "WMMAF64Flops",
-            "WMMA-I8": "WMMAI8Ops",
-        }
-
     # -----------------------------------------------------------------------------
     # Benchmarking kernel source
     # -----------------------------------------------------------------------------
@@ -97,7 +71,7 @@ class Bench_gfx12(benchmark_base.Bench_base):
 
         # HBM Bandwidth benchmark
         # ----------------------------------------
-        self.hbm_bw_src = """
+        self.device_memory_bw_src = """
         extern "C" __global__ void HBM_bw(__uint128_t *src, long numSteps)
         {
             unsigned long offset = (unsigned long)blockIdx.x * blockDim.x
@@ -170,8 +144,9 @@ class Bench_gfx12(benchmark_base.Bench_base):
             extern "C" __global__ void wmma_f16(int iter, float *dummy)
             {
                 // Input: 8 F32 registers (16 x f16)
-                vec8<float> a;
-                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] = threadIdx.x;
+                vec16<_Float16> a;
+                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] = a[8] = \
+                    a[9] = a[10] = a[11] = a[12] = a[13] = a[14] = a[15] = threadIdx.x;
 
                 // Input: negate 'bool' (const int) per matrix
                 // 0 -- none, 1 -- neg
@@ -182,7 +157,7 @@ class Bench_gfx12(benchmark_base.Bench_base):
                 const int A_reuse = 0;
 
                 // Output: 4 F32 registers (8 x f16)
-                vec4<float> result = {0};
+                vec8<_Float16> result = {0};
 
                 // gfx1250: V_WMMA_F16_16X16X32_F16_w32 ops: 16x16x32x2 = 16384
                 for(int i = 0; i < iter; ++i)
@@ -205,8 +180,9 @@ class Bench_gfx12(benchmark_base.Bench_base):
             extern "C" __global__ void wmma_bf16(int iter, float *dummy)
             {
                 // Input: 8 i32 registers (16 x bf16)
-                vec8<int> a;
-                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] =threadIdx.x;
+                vec16<__bf16> a;
+                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] = a[8] = \
+                    a[9] = a[10] = a[11] = a[12] = a[13] = a[14] = a[15] = threadIdx.x;
 
                 // Input: negate 'bool' (const int) per matrix
                 // 0 -- none, 1 -- neg
@@ -217,7 +193,7 @@ class Bench_gfx12(benchmark_base.Bench_base):
                 const int A_reuse = 0;
 
                 // Output: 4 i32 registers (8 x bf16)
-                vec4<int> result = {0};
+                vec8<__bf16> result = {0};
 
                 // gfx1250: V_WMMA_BF16_16X16X32_BF16_w32 ops: 16x16x32x2 = 16384
                 for(int i = 0; i < iter; ++i)

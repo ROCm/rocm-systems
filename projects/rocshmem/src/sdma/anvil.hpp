@@ -81,11 +81,17 @@ class SdmaQueue {
   // Status of the queue-creation attempt, so the caller can tell an exhausted queue budget
   // (NO_MEMORY) apart from other failures.
   HSAKMT_STATUS createStatus() const;
+  uint32_t engineId() const { return engineId_; }
+  // How the engine was chosen. RCCL's AnvilEngineChoice test checks it against the mask HSA
+  // reported; rocSHMEM's own tests do not create SDMA queues.
+  const EngineSelection& selection() const { return selection_; }
 
  private:
   bool valid_{false};
   HSAKMT_STATUS createStatus_{HSAKMT_STATUS_ERROR};
   int remoteDeviceId_{-1};
+  uint32_t engineId_{0};
+  EngineSelection selection_;
   uint64_t* cachedWptr_{nullptr};
   uint64_t* committedWptr_{nullptr};
   void* queueBuffer_{nullptr};
@@ -104,7 +110,7 @@ class AnvilLib {
   // access to singleton
   static AnvilLib& getInstance();
 
-  AnvilLib(const AnvilLib&) = delete;
+  AnvilLib(const AnvilLib&)            = delete;
   AnvilLib& operator=(const AnvilLib&) = delete;
 
  public:
@@ -121,8 +127,22 @@ class AnvilLib {
   // and a fully abandoned create must bring it back to where it started.
   uint32_t queuesUsed() const { return queuesUsedTotal_; }
   SdmaQueue* getSdmaQueue(int srcDeviceId, int dstDeviceId, int channel_idx = 0);
+  // `vec` is the channel list the queue is stored in: the local-device map or the remote-peer map.
+  SdmaQueue* createSdmaQueue(std::vector<std::unique_ptr<SdmaQueue>>& vec, int srcDeviceId,
+                             int dstDeviceId, uint32_t engineId, const EngineSelection& selection,
+                             int* channelIdx = nullptr);
   SdmaQueue* createSdmaQueue(int srcDeviceId, int dstDeviceId, uint32_t engineId,
                              const EngineSelection& selection, int* channelIdx = nullptr);
+  // Queues for an off-host peer, keyed by peerKey so they never share a ring with a local peer.
+  bool connectRemotePeer(int srcDeviceId, uint64_t peerKey, int numChannels = 1);
+  SdmaQueue* getRemotePeerQueue(uint64_t peerKey, int channel_idx = 0);
+  void disconnectRemotePeer(uint64_t peerKey);
+  // This process's queues per engine, across both maps. Empty when the engine total is unknown.
+  std::vector<uint32_t> queuesPerEngine() const;
+  // SDMA engines on the GPU, odd ones included; 0 when unknown. On MI450 the MES scheduler places
+  // queues round-robin over all of them whatever engine a queue asks for, so this, not the
+  // usable-engine count, is how many queues can each have an engine to themselves.
+  uint32_t sdmaEngineCount() const { return numSdmaEnginesTotal_; }
 
  private:
   /*
@@ -137,16 +157,16 @@ class AnvilLib {
    * 6         5 3 2 4 6 1 0 7
    * 7         3 6 4 2 1 5 7 0
    */
-  static constexpr size_t kMi300xOamMapDim = 8;
-  std::array<std::array<int, kMi300xOamMapDim>, kMi300xOamMapDim> mi300xOamMap = {{
-      {0, 7, 6, 1, 2, 4, 5, 3},
-      {7, 0, 1, 5, 4, 2, 3, 6},
-      {5, 1, 0, 6, 7, 3, 2, 4},
-      {1, 6, 5, 0, 3, 7, 4, 2},
-      {2, 4, 7, 3, 0, 5, 6, 1},
-      {4, 2, 3, 7, 6, 0, 1, 5},
-      {5, 3, 2, 4, 6, 1, 0, 7},
-      {3, 6, 4, 2, 1, 5, 7, 0}}};
+  static constexpr size_t kMi300xOamMapDim                                     = 8;
+  std::array<std::array<int, kMi300xOamMapDim>, kMi300xOamMapDim> mi300xOamMap = {
+      {{0, 7, 6, 1, 2, 4, 5, 3},
+       {7, 0, 1, 5, 4, 2, 3, 6},
+       {5, 1, 0, 6, 7, 3, 2, 4},
+       {1, 6, 5, 0, 3, 7, 4, 2},
+       {2, 4, 7, 3, 0, 5, 6, 1},
+       {4, 2, 3, 7, 6, 0, 1, 5},
+       {5, 3, 2, 4, 6, 1, 0, 7},
+       {3, 6, 4, 2, 1, 5, 7, 0}}};
 
   uint32_t numSdmaEngines_{0};
   uint32_t numSdmaXgmiEngines_{0};
@@ -170,6 +190,8 @@ class AnvilLib {
   void querySdmaEngineCounts();
   // Pop `vec` back to `keep` entries, crediting each popped queue to the budget.
   void releaseQueues(std::vector<std::unique_ptr<SdmaQueue>>& vec, size_t keep);
+  // `peerKey` is set for a remote-peer connect and null for a local one.
+  void reportQueueBudget(uint32_t used, int numChannels, const uint64_t* peerKey = nullptr) const;
   int getOamId(int deviceId);
   int getSdmaEngineIdFromOamMap(int srcDeviceId, int dstDeviceId);
   // Chooses an engine for the pair and records why, so the caller can hand the same record to
@@ -179,6 +201,7 @@ class AnvilLib {
   std::once_flag init_flag;
   std::vector<hsa_agent_t> gpuAgentsByHipDev_;
   std::unordered_map<int, std::vector<std::unique_ptr<SdmaQueue>>> sdma_channels_;
+  std::unordered_map<uint64_t, std::vector<std::unique_ptr<SdmaQueue>>> remote_peer_channels_;
 };
 
 extern AnvilLib& anvil;
@@ -214,7 +237,6 @@ inline void EnablePeerAccess(int const deviceId, int const peerDeviceId) {
               << " (" << hipGetErrorString(error) << ")\n";
   }
 }
-
 
 }  // namespace sdma_anvil
 

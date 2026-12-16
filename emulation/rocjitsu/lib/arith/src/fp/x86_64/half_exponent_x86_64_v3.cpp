@@ -6,7 +6,7 @@
 
 #include "common/x86_64/half_x86_64_v3.h"
 #include "fp/half_exponent.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_fp.h"
 
 #include <immintrin.h>
 #include <stdint.h>
@@ -20,9 +20,9 @@ namespace {
 template <bool Ldexp, bool GuestDenormals>
 void run(uint64_t flags, bool saturate, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
          const uint32_t *a, const uint32_t *b) {
-  int a_shift = instruction_flags & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  int b_shift = instruction_flags & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
-  int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int a_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  int b_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
+  int d_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   auto keep = _mm256_set1_epi32(d_shift ? 65535 : -65536);
   const float scales[] = {1, 2, 4, 0.5f};
   auto scale = _mm256_set1_ps(scales[(instruction_flags >> 6) & 3]);
@@ -31,7 +31,7 @@ void run(uint64_t flags, bool saturate, uint32_t exec_mask, uint32_t instruction
     __m256i result;
     if constexpr (Ldexp) {
       auto x = half_input(raw, a_shift, instruction_flags);
-      if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
         // Half subnormals widen to normal FP32 numbers; classify at the FP16 boundary.
         auto bits = _mm256_castps_si256(x);
         auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
@@ -54,19 +54,19 @@ void run(uint64_t flags, bool saturate, uint32_t exec_mask, uint32_t instruction
           _mm256_and_si256(_mm256_castps_si256(value), _mm256_set1_epi32(INT32_MAX));
       auto tiny_before_rounding =
           _mm256_cmpgt_epi32(_mm256_set1_epi32(0x38800000), magnitude_before_rounding);
-      if (instruction_flags & RJ_ARITH_ALU_OMOD_HALF) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
         value = prepare_omod_f16(value, instruction_flags);
         value = half_input(half_narrow(value, saturate), 0, 0);
         value = _mm256_mul_ps(value, scale);
       }
-      if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1));
-        value = GuestDenormals && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)
+        value = GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
                     ? _mm256_blendv_ps(clamped, value, _mm256_cmp_ps(value, value, _CMP_UNORD_Q))
                     : clamped;
       }
       result = half_narrow(value, saturate);
-      if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
         auto sign = _mm256_and_si256(result, _mm256_set1_epi32(0x8000));
         result = _mm256_blendv_epi8(result, sign, tiny_before_rounding);
       }
@@ -85,7 +85,7 @@ void run(uint64_t flags, bool saturate, uint32_t exec_mask, uint32_t instruction
                              _mm256_cmpeq_epi32(field, _mm256_setzero_si256()));
       auto special = _mm256_or_si256(_mm256_cmpeq_epi32(magnitude, _mm256_setzero_si256()),
                                      _mm256_cmpeq_epi32(field, _mm256_set1_epi32(31)));
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         special = _mm256_or_si256(special, _mm256_cmpeq_epi32(field, _mm256_setzero_si256()));
       }
       result = _mm256_and_si256(_mm256_andnot_si256(special, result), _mm256_set1_epi32(0xffff));
@@ -106,14 +106,16 @@ void run(uint64_t flags, bool saturate, uint32_t exec_mask, uint32_t instruction
 template <bool Ldexp>
 void half_exponent_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                              uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  run<Ldexp, false>(flags, flags & RJ_ARITH_FP16_OVFL, exec_mask, instruction_flags, d, a, b);
+  run<Ldexp, false>(flags, flags & RJ_INTERNAL_ARITH_FP16_OVFL, exec_mask, instruction_flags, d, a,
+                    b);
 }
 
 // Scale or decompose FP16 exponents. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls.
 void half_ldexp_guest_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                                 uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  run<true, true>(flags, flags & RJ_ARITH_FP16_OVFL, exec_mask, instruction_flags, d, a, b);
+  run<true, true>(flags, flags & RJ_INTERNAL_ARITH_FP16_OVFL, exec_mask, instruction_flags, d, a,
+                  b);
 }
 
 template void half_exponent_x86_64_v3<true>(uint64_t, uint32_t, uint32_t, uint32_t *,

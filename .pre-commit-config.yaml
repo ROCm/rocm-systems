@@ -1,3 +1,4 @@
+# Touched so rocjitsu-formatting creates the required "pre-commit" check-run for therock-pr-bot.
 exclude: |
   (?x)
     third_party/
@@ -14,6 +15,7 @@ exclude: |
     | projects/rdc/
     | projects/rocm-smi-lib/
     | projects/rocprofiler-compute/
+    | projects/rocshmem/
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks

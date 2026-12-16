@@ -162,15 +162,18 @@ public:
 
         // The address to poll should be DWord (4 byte) aligned
         // Update upper 32 bit address if addr is not a register
-        if(mem_space)
-        {
-            assert(!(wait_addr & 0x3) && "WaitRegMem address must be 4 byte aligned");
-        }
-        uint32_t dword3 = PACKET3_WAIT_REG_MEM__MEM_POLL_ADDR_LO((Low32(wait_addr) >> 2));
+        uint32_t dword3 = 0;
         uint32_t dword4 = 0;
         if(mem_space)
         {
+            assert(!(wait_addr & 0x3) && "WaitRegMem address must be 4 byte aligned");
+            dword3 = PACKET3_WAIT_REG_MEM__MEM_POLL_ADDR_LO((Low32(wait_addr) >> 2));
             dword4 = PACKET3_WAIT_REG_MEM__MEM_POLL_ADDR_HI(High32(wait_addr));
+        }
+        else
+        {
+            assert(!(wait_addr >> 18) && "WaitRegMem register address must fit in 18 bits");
+            dword3 = PACKET3_WAIT_REG_MEM__REG_POLL_ADDR(wait_addr);
         }
 
         // build the pm4mec_wait_reg_mem command which has 7 Dwords
@@ -391,6 +394,30 @@ public:
             // Insert a NOP spacer
             BuildNopPacket(cmdbuf, 1);
         }
+    }
+
+    void BuildWriteMemoryPacket(CmdBuffer* cmdbuf, const void* dst_addr, uint32_t value, bool wait)
+    {
+        uint32_t header = MakePacket3Header(PACKET3_WRITE_DATA, 5 * sizeof(uint32_t));
+        uint32_t dword2 =
+            PACKET3_WRITE_DATA__DST_SEL(PACKET3_WRITE_DATA__DST_SEL__MEMORY) |
+            PACKET3_WRITE_DATA__ADDR_INCR(PACKET3_WRITE_DATA__ADDR_INCR__DO_NOT_INCREMENT_ADDRESS) |
+            (wait ? PACKET3_WRITE_DATA__WR_CONFIRM(
+                        PACKET3_WRITE_DATA__WR_CONFIRM__WAIT_FOR_WRITE_CONFIRMATION)
+                  : PACKET3_WRITE_DATA__WR_CONFIRM(
+                        PACKET3_WRITE_DATA__WR_CONFIRM__DO_NOT_WAIT_FOR_WRITE_CONFIRMATION));
+        uint32_t dword3    = PACKET3_WRITE_DATA__DST_MEM_ADDR_LO((PtrLow32(dst_addr) >> 2));
+        uint32_t dword4    = PACKET3_WRITE_DATA__DST_MEM_ADDR_HI(PtrHigh32(dst_addr));
+        uint32_t packet[5] = {header, dword2, dword3, dword4, value};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
+        BuildNopPacket(cmdbuf, 1);
+    }
+
+    void BuildCondExecPacket(CmdBuffer* cmdbuf, const void* cond_addr, uint32_t exec_count)
+    {
+        uint32_t header    = MakePacket3Header(PACKET3_COND_EXEC, 5 * sizeof(uint32_t));
+        uint32_t packet[5] = {header, PtrLow32(cond_addr), PtrHigh32(cond_addr), 0, exec_count};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
     }
 
     void BuildNopPacket(CmdBuffer* cmdbuf, uint32_t num_dwords)

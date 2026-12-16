@@ -4,6 +4,7 @@
 // Tests for DS gather/scatter and lane swizzling.
 
 #include "register/helpers.h"
+#include "rj_arith/detail/rj_arith_register.h"
 
 namespace {
 static const uint16_t swizzle_offsets[] = {31, 0, 0x7c1f, 0x80b1, 0xc020, 0xc47f, 0xe000, 0xe015};
@@ -55,7 +56,8 @@ unsigned source_lane(int lane, unsigned offset) {
 TEST(RegisterDsPermuteB32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_permute_b32_w32(f, e, m, r.v + d, r.v, r.v + 1, uint16_t(s * 1973));
+        return rj_internal_arith_ds_permute_b32_w32(f, e, m, r.v + d, r.v, r.v + 1,
+                                                    uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 32; ++lane) {
@@ -76,7 +78,8 @@ TEST(RegisterDsPermuteB32W32, Arithmetic) {
 TEST(RegisterDsBpermuteB32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_bpermute_b32_w32(f, e, m, r.v + d, r.v, r.v + 1, uint16_t(s * 1973));
+        return rj_internal_arith_ds_bpermute_b32_w32(f, e, m, r.v + d, r.v, r.v + 1,
+                                                     uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 32; ++lane) {
@@ -97,7 +100,8 @@ TEST(RegisterDsBpermuteB32W32, Arithmetic) {
 TEST(RegisterDsBpermuteFiB32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_bpermute_fi_b32_w32(f, e, m, r.v + d, r.v, r.v + 1, uint16_t(s * 1973));
+        return rj_internal_arith_ds_bpermute_fi_b32_w32(f, e, m, r.v + d, r.v, r.v + 1,
+                                                        uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 32; ++lane) {
@@ -118,7 +122,7 @@ TEST(RegisterDsBpermuteFiB32W32, Arithmetic) {
 TEST(RegisterDsSwizzleB32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_swizzle_b32_w32(f, e, m, r.v + d, r.v, swizzle_offsets[s % 8]);
+        return rj_internal_arith_ds_swizzle_b32_w32(f, e, m, r.v + d, r.v, swizzle_offsets[s % 8]);
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 32; ++lane) {
@@ -134,7 +138,8 @@ TEST(RegisterDsSwizzleB32W32, Arithmetic) {
 TEST(RegisterDsPermuteB32W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_permute_b32_w64(f, e, m, r.v + d, r.v, r.v + 1, uint16_t(s * 1973));
+        return rj_internal_arith_ds_permute_b32_w64(f, e, m, r.v + d, r.v, r.v + 1,
+                                                    uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -155,8 +160,8 @@ TEST(RegisterDsPermuteB32W64Gfx11, Arithmetic) {
 TEST(RegisterDsPermuteB32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_permute_b32_w64_gfx12(f, e, m, r.v + d, r.v, r.v + 1,
-                                                 uint16_t(s * 1973));
+        return rj_internal_arith_ds_permute_b32_w64_gfx12(f, e, m, r.v + d, r.v, r.v + 1,
+                                                          uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -177,7 +182,8 @@ TEST(RegisterDsPermuteB32W64Gfx12, Arithmetic) {
 TEST(RegisterDsBpermuteB32W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_bpermute_b32_w64(f, e, m, r.v + d, r.v, r.v + 1, uint16_t(s * 1973));
+        return rj_internal_arith_ds_bpermute_b32_w64(f, e, m, r.v + d, r.v, r.v + 1,
+                                                     uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -198,8 +204,8 @@ TEST(RegisterDsBpermuteB32W64Gfx11, Arithmetic) {
 TEST(RegisterDsBpermuteB32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_bpermute_b32_w64_gfx12(f, e, m, r.v + d, r.v, r.v + 1,
-                                                  uint16_t(s * 1973));
+        return rj_internal_arith_ds_bpermute_b32_w64_gfx12(f, e, m, r.v + d, r.v, r.v + 1,
+                                                           uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -220,7 +226,8 @@ TEST(RegisterDsBpermuteB32W64Gfx12, Arithmetic) {
 TEST(RegisterDsBpermuteFiB32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_bpermute_fi_b32_w64(f, e, m, r.v + d, r.v, r.v + 1, uint16_t(s * 1973));
+        return rj_internal_arith_ds_bpermute_fi_b32_w64(f, e, m, r.v + d, r.v, r.v + 1,
+                                                        uint16_t(s * 1973));
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -241,7 +248,7 @@ TEST(RegisterDsBpermuteFiB32W64, Arithmetic) {
 TEST(RegisterDsSwizzleB32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
-        return rj_arith_ds_swizzle_b32_w64(f, e, m, r.v + d, r.v, swizzle_offsets[s % 8]);
+        return rj_internal_arith_ds_swizzle_b32_w64(f, e, m, r.v + d, r.v, swizzle_offsets[s % 8]);
       },
       [](auto &out, const auto &in, auto e, auto, int d, int s) {
         for (int lane = 0; lane < 64; ++lane) {

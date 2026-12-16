@@ -54,7 +54,14 @@ Models the GPU hardware pipeline:
   workgroups to CUs. It does not own or execute SDMA queues.
 - **ComputeUnit** — Executes wavefronts. Manages SGPR/VGPR register
   files, LDS, and scratch memory. Supports functional and cycle-accurate
-  modes.
+  modes. The `rocjitsu_cu_execution` CMake target supplies the CU, memory
+  services, and AMDGPU execution ISA to standalone drivers.
+- **Image addressing and completion** — The AMDGPU VM owns the texture helpers under
+  `vm/amdgpu/cu/graphics/` and builds them into `rocjitsu_cu_execution`. The ISA decoder
+  prepares image requests against AMDGPU descriptors and the CU's address
+  configuration. These helpers calculate texel footprints, access metadata
+  through the VM, and publish sampled values and feedback through AMDGPU
+  register and memory state.
 - **CompletionTracker** — Tracks per-dispatch workgroup retirement.
   Fires completion signals in submission order. On HQD idle, it writes the queue
   event's mailbox when present and delivers the idle interrupts. Guest-visible

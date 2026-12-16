@@ -293,9 +293,6 @@ get_loop_file_line_info(module_t* mutatee_module, procedure_t* f, flow_graph_t* 
 std::map<basic_block_t*, basic_block_signature>
 get_basic_block_file_line_info(module_t* module, procedure_t* func);
 
-std::vector<statement_t>
-get_source_code(module_t* module, procedure_t* func);
-
 std::tuple<size_t, size_t>
 query_instr(procedure_t* funcToInstr, procedure_loc_t traceLoc,
             flow_graph_t* cfGraph = nullptr, basic_loop_t* loopToInstrument = nullptr);
@@ -335,9 +332,6 @@ find_undefined_function_symbol(const std::unordered_set<object_t*>& objects,
 void
 error_func_real(error_level_t level, int num, const char* const* params);
 
-void
-error_func_fake(error_level_t level, int num, const char* const* params);
-
 std::string_view
 get_name(procedure_t*);
 
@@ -355,6 +349,19 @@ filter_objects(std::vector<object_t*> const* app_objects);
 
 std::vector<module_t*>
 filter_modules(std::vector<module_t*> const* app_modules);
+
+/// @brief Remove the tail calls from the exit points of a function.
+///
+/// Dyninst reports a tail call (a jump to another function) as an exit point, but the
+/// function has not finished when it executes. Every other exit point is kept,
+/// including those that end in a call that does not return, such as exit().
+///
+/// @param[in] exit_points Exit points of the function. May be null, in which case the
+///                        result is empty.
+/// @return The points of @p exit_points that do not end in a branch instruction, in
+///         their original order. Null entries are dropped.
+std::vector<point_t*>
+filter_tail_call_points(std::vector<point_t*> const* exit_points);
 
 std::unique_ptr<std::vector<module_t*>>
 get_modules(std::vector<object_t*> const* app_objects);

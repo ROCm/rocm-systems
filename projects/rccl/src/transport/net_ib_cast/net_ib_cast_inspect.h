@@ -57,6 +57,7 @@ ncclResult_t ncclIbCastSetSchedParms(void* sendComm, bool schedEnable, bool doWr
 struct ncclIbCastDeviceCaps {
   bool udSupported;
   bool rdmaReadSupported;
+  bool atomicSupported;
 };
 
 ncclResult_t ncclIbCastGetDeviceCaps(int dev, struct ncclIbCastDeviceCaps* out);
@@ -141,6 +142,10 @@ struct ncclIbCastUdmaState {
 /* Copy per-QP UDMA pinning state out of a connected sendComm.
  * Returns ncclInvalidArgument on null pointers. */
 ncclResult_t ncclIbCastGetUdmaState(void* sendComm, struct ncclIbCastUdmaState* out);
+
+/* Test-only. hostMem is the flush dummy payload; gpuMem is device dev's RO=0
+ * scratchpad, or null when that device has none. recvComm is an IbCastAccept comm. */
+ncclResult_t ncclIbCastGdrFlushGetScratch(void* recvComm, int dev, int** hostMem, int** gpuMem);
 
 /* ── Multiplane test-only wrappers (host-only, no HW). ── */
 

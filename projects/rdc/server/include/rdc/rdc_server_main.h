@@ -25,14 +25,19 @@ THE SOFTWARE.
 #include <grpcpp/grpcpp.h>
 
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "rdc/rdc_admin_service.h"
 #include "rdc/rdc_api_service.h"
 
-#define RDC_SERVER_VERSION_MAJOR 1
-#define RDC_SERVER_VERSION_MINOR 3
-#define RDC_SERVER_VERSION_RELEASE 0
+// The build passes the project version (CMakeLists.txt) as RDC_VERSION_MAJOR, _MINOR and _PATCH.
+#ifndef RDC_VERSION_MAJOR
+#error "RDC_VERSION_MAJOR, RDC_VERSION_MINOR and RDC_VERSION_PATCH must be defined by the build"
+#endif
+#define RDC_SERVER_VERSION_MAJOR RDC_VERSION_MAJOR
+#define RDC_SERVER_VERSION_MINOR RDC_VERSION_MINOR
+#define RDC_SERVER_VERSION_RELEASE RDC_VERSION_PATCH
 
 #define RDC_SERVER_VERSION_CREATE_STRING(MAJOR, MINOR, RELEASE) (#MAJOR "." #MINOR "." #RELEASE)
 #define RDC_SERVER_VERSION_EXPAND_PARTS(MAJOR_STR, MINOR_STR, RELEASE_STR) \
@@ -56,10 +61,13 @@ class RDCServer {
  public:
   RDCServer();
   ~RDCServer();
+  RDCServer(const RDCServer&) = delete;
+  RDCServer& operator=(const RDCServer&) = delete;
 
   void Initialize(RdcdCmdLineOpts* cl);
 
-  void Run(void);
+  // Serves until ShutDown(); returns false if the server could not start.
+  bool Run(void);
   void ShutDown(void);
 
   bool start_rdc_admin_service(void) const { return start_rdc_admin_service_; }
@@ -85,6 +93,11 @@ class RDCServer {
 
   bool start_api_service_;
   amd::rdc::RdcAPIServiceImpl* api_service_;
+
+  // Run() and ShutDown() run on different threads: a stop can come in while the
+  // server is still starting.
+  std::mutex mutex_;
+  bool stop_requested_;
 };
 
 #endif  // SERVER_INCLUDE_RDC_RDC_SERVER_MAIN_H_

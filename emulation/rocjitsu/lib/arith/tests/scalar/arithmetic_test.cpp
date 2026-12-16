@@ -3,13 +3,14 @@
 
 // Tests for scalar integer arithmetic and SCC results.
 
+#include "rj_arith/detail/rj_arith_scalar.h"
 #include "scalar/integer_helpers.h"
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_add_co_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_add_co_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_add_co_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -28,7 +29,7 @@ TEST(s_add_co_u32, Arithmetic) {
 TEST(s_sub_co_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_sub_co_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_sub_co_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -47,7 +48,7 @@ TEST(s_sub_co_u32, Arithmetic) {
 TEST(s_add_co_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_add_co_i32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_add_co_i32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -67,7 +68,7 @@ TEST(s_add_co_i32, Arithmetic) {
 TEST(s_sub_co_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_sub_co_i32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_sub_co_i32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -87,7 +88,7 @@ TEST(s_sub_co_i32, Arithmetic) {
 TEST(s_add_co_ci_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t cc,
-         uint32_t *out_cc) { return rj_arith_s_add_co_ci_u32(f, m, d, a, b, cc, out_cc); },
+         uint32_t *out_cc) { return rj_internal_arith_s_add_co_ci_u32(f, m, d, a, b, cc, out_cc); },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
         uint32_t b = uint32_t(raw_b);
@@ -105,7 +106,7 @@ TEST(s_add_co_ci_u32, Arithmetic) {
 TEST(s_sub_co_ci_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t cc,
-         uint32_t *out_cc) { return rj_arith_s_sub_co_ci_u32(f, m, d, a, b, cc, out_cc); },
+         uint32_t *out_cc) { return rj_internal_arith_s_sub_co_ci_u32(f, m, d, a, b, cc, out_cc); },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
         uint32_t b = uint32_t(raw_b);
@@ -123,7 +124,7 @@ TEST(s_sub_co_ci_u32, Arithmetic) {
 TEST(s_add_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_add_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_add_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -142,7 +143,7 @@ TEST(s_add_u32, Arithmetic) {
 TEST(s_sub_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_sub_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_sub_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -161,7 +162,7 @@ TEST(s_sub_u32, Arithmetic) {
 TEST(s_add_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_add_i32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_add_i32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -181,7 +182,7 @@ TEST(s_add_i32, Arithmetic) {
 TEST(s_sub_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_sub_i32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_sub_i32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -201,7 +202,7 @@ TEST(s_sub_i32, Arithmetic) {
 TEST(s_addc_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t cc,
-         uint32_t *out_cc) { return rj_arith_s_addc_u32(f, m, d, a, b, cc, out_cc); },
+         uint32_t *out_cc) { return rj_internal_arith_s_addc_u32(f, m, d, a, b, cc, out_cc); },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
         uint32_t b = uint32_t(raw_b);
@@ -219,7 +220,7 @@ TEST(s_addc_u32, Arithmetic) {
 TEST(s_subb_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t cc,
-         uint32_t *out_cc) { return rj_arith_s_subb_u32(f, m, d, a, b, cc, out_cc); },
+         uint32_t *out_cc) { return rj_internal_arith_s_subb_u32(f, m, d, a, b, cc, out_cc); },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
         uint32_t b = uint32_t(raw_b);
@@ -237,7 +238,7 @@ TEST(s_subb_u32, Arithmetic) {
 TEST(s_addk_co_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_addk_co_i32(f, m, d, uint16_t(b), out_cc);
+        return rj_internal_arith_s_addk_co_i32(f, m, d, uint16_t(b), out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -257,7 +258,7 @@ TEST(s_addk_co_i32, Arithmetic) {
 TEST(s_addk_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_addk_i32(f, m, d, uint16_t(b), out_cc);
+        return rj_internal_arith_s_addk_i32(f, m, d, uint16_t(b), out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -277,7 +278,7 @@ TEST(s_addk_i32, Arithmetic) {
 TEST(s_mulk_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t, uint64_t b, uint32_t, uint32_t *) {
-        return rj_arith_s_mulk_i32(f, m, d, uint16_t(b));
+        return rj_internal_arith_s_mulk_i32(f, m, d, uint16_t(b));
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -296,7 +297,7 @@ TEST(s_mulk_i32, Arithmetic) {
 TEST(s_min_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_min_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_min_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -313,7 +314,7 @@ TEST(s_min_u32, Arithmetic) {
 TEST(s_min_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_min_i32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_min_i32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -330,7 +331,7 @@ TEST(s_min_i32, Arithmetic) {
 TEST(s_max_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_max_u32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_max_u32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -347,7 +348,7 @@ TEST(s_max_u32, Arithmetic) {
 TEST(s_max_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_max_i32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_max_i32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -364,7 +365,7 @@ TEST(s_max_i32, Arithmetic) {
 TEST(s_abs_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_abs_i32(f, m, d, a, out_cc);
+        return rj_internal_arith_s_abs_i32(f, m, d, a, out_cc);
       },
       [](uint64_t raw_a, uint64_t, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -381,7 +382,7 @@ TEST(s_abs_i32, Arithmetic) {
 TEST(s_absdiff_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_absdiff_i32(f, m, d, a, b, out_cc);
+        return rj_internal_arith_s_absdiff_i32(f, m, d, a, b, out_cc);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -399,7 +400,7 @@ TEST(s_absdiff_i32, Arithmetic) {
 TEST(s_sext_i32_i8, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *) {
-        return rj_arith_s_sext_i32_i8(f, m, d, a);
+        return rj_internal_arith_s_sext_i32_i8(f, m, d, a);
       },
       [](uint64_t raw_a, uint64_t, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -413,7 +414,7 @@ TEST(s_sext_i32_i8, Arithmetic) {
 TEST(s_sext_i32_i16, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *) {
-        return rj_arith_s_sext_i32_i16(f, m, d, a);
+        return rj_internal_arith_s_sext_i32_i16(f, m, d, a);
       },
       [](uint64_t raw_a, uint64_t, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -427,7 +428,7 @@ TEST(s_sext_i32_i16, Arithmetic) {
 TEST(s_mul_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *) {
-        return rj_arith_s_mul_i32(f, m, d, a, b);
+        return rj_internal_arith_s_mul_i32(f, m, d, a, b);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -442,7 +443,7 @@ TEST(s_mul_i32, Arithmetic) {
 TEST(s_mul_hi_u32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *) {
-        return rj_arith_s_mul_hi_u32(f, m, d, a, b);
+        return rj_internal_arith_s_mul_hi_u32(f, m, d, a, b);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -457,7 +458,7 @@ TEST(s_mul_hi_u32, Arithmetic) {
 TEST(s_mul_hi_i32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *) {
-        return rj_arith_s_mul_hi_i32(f, m, d, a, b);
+        return rj_internal_arith_s_mul_hi_i32(f, m, d, a, b);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint32_t a = uint32_t(raw_a);
@@ -474,7 +475,7 @@ TEST(s_mul_hi_i32, Arithmetic) {
 TEST(s_add_nc_u64, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint64_t>(
       [](uint64_t f, uint64_t m, uint64_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *) {
-        return rj_arith_s_add_nc_u64(f, m, d, a, b);
+        return rj_internal_arith_s_add_nc_u64(f, m, d, a, b);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint64_t a = uint64_t(raw_a);
@@ -489,7 +490,7 @@ TEST(s_add_nc_u64, Arithmetic) {
 TEST(s_sub_nc_u64, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint64_t>(
       [](uint64_t f, uint64_t m, uint64_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *) {
-        return rj_arith_s_sub_nc_u64(f, m, d, a, b);
+        return rj_internal_arith_s_sub_nc_u64(f, m, d, a, b);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint64_t a = uint64_t(raw_a);
@@ -504,7 +505,7 @@ TEST(s_sub_nc_u64, Arithmetic) {
 TEST(s_mul_u64, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint64_t>(
       [](uint64_t f, uint64_t m, uint64_t *d, uint64_t a, uint64_t b, uint32_t, uint32_t *) {
-        return rj_arith_s_mul_u64(f, m, d, a, b);
+        return rj_internal_arith_s_mul_u64(f, m, d, a, b);
       },
       [](uint64_t raw_a, uint64_t raw_b, uint32_t cc) {
         uint64_t a = uint64_t(raw_a);

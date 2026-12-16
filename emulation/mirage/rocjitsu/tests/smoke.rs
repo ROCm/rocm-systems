@@ -78,6 +78,7 @@ fn gpus_per_node_drives_num_gpus() {
     let session = tmp.path().join("session");
     let cfg = kmd_config(&def, &session).expect("sim config should materialise");
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg).unwrap()).unwrap();
+    assert_eq!(json["config_version"], 1);
     assert_eq!(json["vm"]["gpu"]["num_gpus"], 3);
 }
 

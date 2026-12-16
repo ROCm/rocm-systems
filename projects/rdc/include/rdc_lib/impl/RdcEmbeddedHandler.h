@@ -23,6 +23,7 @@ THE SOFTWARE.
 #define INCLUDE_RDC_LIB_IMPL_RDCEMBEDDEDHANDLER_H_
 
 #include <future>  // NOLINT(build/c++11)
+#include <mutex>   // NOLINT(build/c++11)
 
 #include "rdc_lib/RdcCacheManager.h"
 #include "rdc_lib/RdcConfigSettings.h"
@@ -36,6 +37,7 @@ THE SOFTWARE.
 #include "rdc_lib/RdcPolicy.h"
 #include "rdc_lib/RdcTopologyLink.h"
 #include "rdc_lib/RdcWatchTable.h"
+#include "rdc_lib/impl/SmiUtils.h"
 
 namespace amd {
 namespace rdc {
@@ -148,6 +150,9 @@ class RdcEmbeddedHandler final : public RdcHandler {
 
  private:
   rdc_status_t get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges);
+  // First member: AMD SMI is initialized before the members below start their threads, and
+  // released after every one of them is destroyed and has joined its threads.
+  SmiSession smi_session_;
   RdcPartitionPtr partition_;
   RdcGroupSettingsPtr group_settings_;
   RdcCacheManagerPtr cache_mgr_;
@@ -159,6 +164,7 @@ class RdcEmbeddedHandler final : public RdcHandler {
   RdcPolicyPtr policy_;
   RdcTopologyLinkPtr topologylink_;
   RdcConfigSettingsPtr config_handler_;
+  std::mutex updater_mutex_;  // rdc_field_update_all() runs one update at a time
   std::future<void> updater_;
 };
 

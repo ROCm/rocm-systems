@@ -9,7 +9,7 @@
 #pragma once
 
 #include "common/bits.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
 
 #include <stdint.h>
 #include <type_traits>
@@ -103,7 +103,7 @@ float_output(typename IeeeFormat<Width>::Bits result, uint32_t instruction_flags
       }
     }
   }
-  if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     if ((result & F::sign) || (result > F::infinity)) {
       result = 0;
     } else if (result > (T(F::bias) << F::fraction)) {
@@ -120,13 +120,13 @@ inline typename IeeeFormat<Width>::Bits selection_output(typename IeeeFormat<Wid
                                                          uint32_t instruction_flags,
                                                          uint64_t flags) {
   using F = IeeeFormat<Width>;
-  unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   bool infinity = rounding == 0 || rounding == (bits & F::sign ? 2U : 1U);
   if constexpr (Width == 16) {
-    infinity &= !(flags & RJ_ARITH_FP16_OVFL);
+    infinity &= !(flags & RJ_INTERNAL_ARITH_FP16_OVFL);
   }
-  if ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && (bits & (F::sign - 1)) > F::infinity) {
-    instruction_flags &= ~RJ_ARITH_ALU_CLAMP;
+  if ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) && (bits & (F::sign - 1)) > F::infinity) {
+    instruction_flags &= ~RJ_INTERNAL_ARITH_ALU_CLAMP;
   }
   return float_output<Width>(bits, instruction_flags, F::infinity - !infinity);
 }
