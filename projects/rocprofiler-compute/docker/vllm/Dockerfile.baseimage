@@ -22,9 +22,8 @@ RUN mkdir -p /results /models && \
         apt-get update && apt-get install -y --no-install-recommends \
             libdw-dev && \
         rm -rf /var/lib/apt/lists/* && \
-        python3 -m venv /opt/rocprofiler-compute-venv && \
-        /opt/rocprofiler-compute-venv/bin/pip install --upgrade pip && \
-        /opt/rocprofiler-compute-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
+        python3 -m pip install --upgrade pip && \
+        python3 -m pip install -r /tmp/rocprofiler-compute/requirements.txt && \
         sdk_config="$(find /usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel \
             \( -name rocprofiler-sdkConfig.cmake -o -name rocprofiler-sdk-config.cmake \) \
             -print -quit)" && \
@@ -33,13 +32,13 @@ RUN mkdir -p /results /models && \
             exit 1; \
         fi && \
         cmake -S /tmp/rocprofiler-compute -B /tmp/rocprofiler-compute-build \
-            -DPython3_EXECUTABLE=/opt/rocprofiler-compute-venv/bin/python \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
             -DCMAKE_INSTALL_PREFIX=/opt/rocprofiler-compute \
             -DCMAKE_PREFIX_PATH=/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel \
             -Drocprofiler-sdk_DIR="$(dirname "${sdk_config}")" && \
         cmake --build /tmp/rocprofiler-compute-build -j "$(nproc)" && \
         cmake --install /tmp/rocprofiler-compute-build && \
-        sed -i "1s|.*|#!/opt/rocprofiler-compute-venv/bin/python|" \
+        sed -i "1s|.*|#!$(command -v python3)|" \
             /opt/rocprofiler-compute/bin/rocprof-compute && \
         ln -s /opt/rocprofiler-compute/bin/rocprof-compute /usr/local/bin/rocprof-compute && \
         printf 'working-tree\n' > /opt/compute.source && \
