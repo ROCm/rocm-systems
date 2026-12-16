@@ -2039,8 +2039,9 @@ amdsmi_status_t amdsmi_get_gpu_cache_info(amdsmi_processor_handle processor_hand
 
 namespace {
 
-// amdgpu reports a thermal limit it does not define as absolute zero.
-constexpr int64_t kUndefinedLimitMilliCelsius = -273150;
+// A value at or below absolute zero is not a temperature; amdgpu reports a
+// limit it does not define this way.
+constexpr int64_t kAbsoluteZeroMilliCelsius = -273150;
 
 bool is_defined_temp_query(amdsmi_temperature_type_t sensor_type,
                            amdsmi_temperature_metric_t metric) {
@@ -2082,7 +2083,8 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
     if (r_status != AMDSMI_STATUS_SUCCESS) return r_status;
     return smi_amdgpu_plx_temp_from_metrics(metric_info, temperature);
   }
-  // hwmon has no shutdown temperature attribute.
+  // hwmon has no separate shutdown attribute; amdgpu reports the shutdown
+  // limit as AMDSMI_TEMP_EMERGENCY.
   if (metric == AMDSMI_TEMP_SHUTDOWN) {
     return AMDSMI_STATUS_NOT_SUPPORTED;
   }
@@ -2093,7 +2095,7 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
   if (amdsmi_status != AMDSMI_STATUS_SUCCESS) {
     return amdsmi_status;
   }
-  if (millidegrees <= kUndefinedLimitMilliCelsius) {
+  if (millidegrees <= kAbsoluteZeroMilliCelsius) {
     return AMDSMI_STATUS_NOT_SUPPORTED;
   }
   *temperature = millidegrees / 1000;

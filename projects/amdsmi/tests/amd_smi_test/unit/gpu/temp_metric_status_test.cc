@@ -148,11 +148,26 @@ TEST(GpuUnit, TempMetricUndefinedLimitIsNotSupported) {
                 AMDSMI_STATUS_NOT_SUPPORTED);
 }
 
-// The shutdown metric is defined, but hwmon has no attribute for it.
+// A hysteresis of zero is a value from the driver, not an undefined limit.
+TEST(GpuUnit, TempMetricKeepsZeroHysteresis) {
+  FakeThermalDevice fake;
+  fake.WriteHwmon("temp1_crit_hyst", 0);
+  int64_t temperature = kUntouched;
+  EXPECT_EQ(fake.Get(AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CRITICAL_HYST, &temperature),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(temperature, 0);
+}
+
+// The shutdown metric is defined, but no sensor reports it: amdgpu gives the
+// shutdown limit as the emergency metric.
 TEST(GpuUnit, TempMetricShutdownIsNotSupported) {
   FakeThermalDevice fake;
-  ExpectFailure(fake, AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_SHUTDOWN,
-                AMDSMI_STATUS_NOT_SUPPORTED);
+  for (uint32_t type : {static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_EDGE),
+                        static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_FIRST),
+                        static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VR_FIRST),
+                        static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_BASEBOARD_FIRST)}) {
+    ExpectFailure(fake, type, AMDSMI_TEMP_SHUTDOWN, AMDSMI_STATUS_NOT_SUPPORTED);
+  }
 }
 
 // gpu_metrics carries only the current PLX reading.
