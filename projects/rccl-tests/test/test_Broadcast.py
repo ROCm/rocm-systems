@@ -203,6 +203,7 @@ def _run_bcast_gin_sdma(
     force_sag_gin=False,
     force_ring_gin=False,
     sag_chunks=None,
+    root=None,
 ):
     if BCAST_NP < 2:
         pytest.skip("need >= 2 ranks/GPUs for GIN-SDMA Broadcast")
@@ -215,6 +216,7 @@ def _run_bcast_gin_sdma(
             force_sag_gin=force_sag_gin,
             force_ring_gin=force_ring_gin,
             sag_chunks=sag_chunks,
+            root=root,
             **_bcast_launch_kwargs(),
         ),
         BCAST_CONN_RETRIES,
@@ -255,13 +257,19 @@ def test_BroadcastGinSdmaScatterAllgather(request):
 
 @_bcast_skip
 def test_BroadcastGinSdmaPipelinedScatterAllgather(request):
-    """Pipelined scatter+allgather, 4 chunks, on any arch.
+    """Pipelined scatter+allgather, 4 chunks, on any arch, from every root.
 
     The 12-byte tail leaves the last piece short of a 4 KiB unit, so the
-    piece tiling's remainder handling is checked too.
+    piece tiling's remainder handling is checked too. Piece owners are ranked
+    from the root in ring order, so each root assigns them differently.
     """
     rc, out, debug = _run_bcast_gin_sdma(
-        request, 256 * MiB + 12, "int32", force_sag_gin=True, sag_chunks=4
+        request,
+        256 * MiB + 12,
+        "int32",
+        force_sag_gin=True,
+        sag_chunks=4,
+        root="all",
     )
     assert_bcast_ok(
         rc,
@@ -458,6 +466,51 @@ def test_BroadcastGinSdmaPerfArgvMakesAverageCountGapExplicit():
     a2a = gin_perf_argv("alltoall_perf", 8, "int32", "16")
     assert ag[ag.index("-D") + 2 : ag.index("-V")] == ["-A", "1"]
     assert a2a[a2a.index("-D") + 2 : a2a.index("-V")] == []
+
+
+class _FakeRequest:
+    """Just enough of pytest's request for mpi_launch_prefix (no --hostfile)."""
+
+    class config:
+        @staticmethod
+        def getoption(_name):
+            return None
+
+
+def test_BroadcastGinSdmaLaunchPassesRoot(monkeypatch):
+    """root reaches broadcast_perf as -r; leaving it unset keeps the default."""
+    from . import gin_sdma_harness as harness
+
+    cmds = []
+    monkeypatch.setattr(
+        harness, "launch_mpi_shell", lambda cmd, *_a: cmds.append(cmd) or (0, "")
+    )
+    monkeypatch.setattr(harness, "read_nccl_debug_logs", lambda _d: "")
+    for root in (None, "all", 2):
+        harness.launch_bcast_gin_sdma(
+            _FakeRequest(), MiB, "int32", root=root, **_bcast_launch_kwargs()
+        )
+    argvs = [shlex.split(c) for c in cmds]
+    assert "-r" not in argvs[0]
+    assert argvs[1][argvs[1].index("-r") + 1] == "all"
+    assert argvs[2][argvs[2].index("-r") + 1] == "2"
+
+
+def test_BroadcastGinSdmaPipelinedCaseRunsEveryRoot(monkeypatch):
+    """The pipelined case must cover every root, not only the default root 0."""
+    import sys
+
+    module = sys.modules[__name__]
+    seen = {}
+
+    def fake_launch(_request, _msg_bytes, _dtype, **kwargs):
+        seen.update(kwargs)
+        return 0, _clean_bcast_output("scatter-allgather-pipelined"), "gin-anvil-sdma"
+
+    monkeypatch.setattr(module, "BCAST_NP", 4)
+    monkeypatch.setattr(module, "launch_bcast_gin_sdma", fake_launch)
+    test_BroadcastGinSdmaPipelinedScatterAllgather(_FakeRequest())
+    assert seen.get("root") == "all"
 
 
 def _clean_bcast_output(tier):

@@ -362,10 +362,12 @@ def launch_bcast_gin_sdma(
     force_sag_gin=False,
     force_ring_gin=False,
     sag_chunks=None,
+    root=None,
 ):
     """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text).
 
     sag_chunks sets NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS (0 = unpipelined SAG kernel).
+    root is passed as -r (a rank or "all"); None keeps the rccl-tests default, 0.
     """
     size = str(int(msg_bytes))
     debug_dir = tempfile.mkdtemp(prefix="bcast-gin-dbg-")
@@ -393,10 +395,13 @@ def launch_bcast_gin_sdma(
         gin_env += ["NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS={}".format(int(sag_chunks))]
     gin_env += list(xenv)
 
+    extra = ["-A", "1"]
+    if root is not None:
+        extra += ["-r", str(root)]
     args = (
         mpi_launch_prefix(request, launcher, np, mpi_opts)
         + gin_env_xflags(gin_env)
-        + gin_perf_argv(exe, size, dtype, ctas, extra=["-A", "1"])
+        + gin_perf_argv(exe, size, dtype, ctas, extra=extra)
     )
     cmd = " ".join(shlex.quote(a) for a in args)
     hang_msg = gin_hang_msg(
