@@ -3,8 +3,10 @@
 
 #include "amd_smi/impl/amd_smi_addc.h"
 
+#include <exception>
 #include <limits>
 #include <memory>
+#include <new>
 #include <sstream>
 
 #include "addc/lib_c.h"
@@ -65,78 +67,122 @@ auto to_amdsmi_status(addc_status_t status) -> amdsmi_status_t {
   return AMDSMI_STATUS_UNKNOWN_ERROR;
 }
 
-auto log_failure(const char* operation, addc_status_t status, const addc_error_info_t& info)
-    -> void {
-  auto ss = std::ostringstream{};
-  ss << "[CPER] " << operation << " failed: " << addc_status_string(status)
-     << ", stage: " << info.source;
-  if ((info.flags & ADDC_ERROR_INFO_HAS_OFFSET) != 0) {
-    ss << ", byte offset: " << info.byte_offset;
+// Formats and logs an error only when logging is on, so an error path allocates nothing while it
+// is off. A message that cannot be formatted is dropped instead of escaping.
+template <typename Format_t>
+auto log_error(const Format_t& format) noexcept -> void {
+  try {
+    auto* logger = ROCmLogging::Logger::getInstance();
+    if (!logger->isLoggerEnabled()) {
+      return;
+    }
+    auto ss = std::ostringstream{};
+    format(ss);
+    const auto text = ss.str();
+    logger->error(text.c_str());
+  } catch (...) {
   }
-  ss << ", " << info.message << "\n";
-  LOG_ERROR(ss);
+}
+
+auto log_failure(const char* operation, addc_status_t status,
+                 const addc_error_info_t& info) noexcept -> void {
+  // Not logged: after an allocation failure, formatting a message would allocate again.
+  if (status == ADDC_STATUS_OUT_OF_RESOURCES) {
+    return;
+  }
+  log_error([&](std::ostringstream& ss) {
+    ss << "[CPER] " << operation << " failed: " << addc_status_string(status)
+       << ", stage: " << info.source;
+    if ((info.flags & ADDC_ERROR_INFO_HAS_OFFSET) != 0) {
+      ss << ", byte offset: " << info.byte_offset;
+    }
+    ss << ", " << info.message << "\n";
+  });
 }
 
 // addc reports a size problem as a parse error; the public API reports UNEXPECTED_SIZE.
 // On success, *record_size is the header's record_length: addc rejects bytes after the record.
-auto check_record_size(const void* cper, size_t size, size_t* record_size) -> amdsmi_status_t {
-  auto ss = std::ostringstream{};
+auto check_record_size(const void* cper, size_t size, size_t* record_size) noexcept
+    -> amdsmi_status_t {
   if ((cper == nullptr) || (size == 0)) {
-    ss << "[CPER] record buffer must be non-null and non-empty\n";
-    LOG_ERROR(ss);
+    log_error([](std::ostringstream& ss) {
+      ss << "[CPER] record buffer must be non-null and non-empty\n";
+    });
     return AMDSMI_STATUS_INVAL;
   }
   if (size < sizeof(amdsmi_cper_hdr_t)) {
-    ss << "[CPER] buffer size " << size << " is smaller than the header ("
-       << sizeof(amdsmi_cper_hdr_t) << ")\n";
-    LOG_ERROR(ss);
+    log_error([&](std::ostringstream& ss) {
+      ss << "[CPER] buffer size " << size << " is smaller than the header ("
+         << sizeof(amdsmi_cper_hdr_t) << ")\n";
+    });
     return AMDSMI_STATUS_UNEXPECTED_SIZE;
   }
   const auto* header = static_cast<const amdsmi_cper_hdr_t*>(cper);
   if ((header->record_length < sizeof(amdsmi_cper_hdr_t)) || (header->record_length > size)) {
-    ss << "[CPER] record length " << header->record_length << " does not fit the buffer size "
-       << size << "\n";
-    LOG_ERROR(ss);
+    log_error([&](std::ostringstream& ss) {
+      ss << "[CPER] record length " << header->record_length << " does not fit the buffer size "
+         << size << "\n";
+    });
     return AMDSMI_STATUS_UNEXPECTED_SIZE;
   }
   *record_size = header->record_length;
   return AMDSMI_STATUS_SUCCESS;
 }
 
+// The status boundary of every adapter call: no exception leaves it, and none is reported by
+// allocating after an allocation failure.
+template <typename Operation_t>
+auto run_contained(const char* operation, const Operation_t& run) noexcept -> amdsmi_status_t {
+  try {
+    return run();
+  } catch (const std::bad_alloc&) {
+    return AMDSMI_STATUS_OUT_OF_RESOURCES;
+  } catch (const std::exception& error) {
+    log_error([&](std::ostringstream& ss) {
+      ss << "[CPER] " << operation << " raised an exception: " << error.what() << "\n";
+    });
+    return AMDSMI_STATUS_INTERNAL_EXCEPTION;
+  } catch (...) {
+    return AMDSMI_STATUS_INTERNAL_EXCEPTION;
+  }
+}
+
 }  // namespace
 
 auto cper_get_report_json(const void* cper, size_t size, char* json, uint32_t* json_size)
     -> amdsmi_status_t {
-  if (json_size == nullptr) {
-    return AMDSMI_STATUS_INVAL;
-  }
-  auto record_size = size_t{0};
-  const auto record_status = check_record_size(cper, size, &record_size);
-  if (record_status != AMDSMI_STATUS_SUCCESS) {
-    return record_status;
-  }
-  auto* context = g_addc_api->get_context();
-  if (context == nullptr) {
-    return AMDSMI_STATUS_OUT_OF_RESOURCES;
-  }
+  return run_contained("JSON report", [&]() -> amdsmi_status_t {
+    if (json_size == nullptr) {
+      return AMDSMI_STATUS_INVAL;
+    }
+    auto record_size = size_t{0};
+    const auto record_status = check_record_size(cper, size, &record_size);
+    if (record_status != AMDSMI_STATUS_SUCCESS) {
+      return record_status;
+    }
+    auto* context = g_addc_api->get_context();
+    if (context == nullptr) {
+      return AMDSMI_STATUS_OUT_OF_RESOURCES;
+    }
 
-  // A size query passes no buffer; its *json_size is output only and may be uninitialized.
-  auto capacity = (json != nullptr) ? static_cast<size_t>(*json_size) : size_t{0};
-  auto info = make_error_info();
-  const auto status = g_addc_api->decode_json(context, static_cast<const uint8_t*>(cper),
-                                              record_size, nullptr, json, &capacity, &info);
-  // A too-small buffer is the expected first step of the two-call contract, not a failure.
-  const auto is_size_reported =
-      ((status == ADDC_STATUS_SUCCESS) || (status == ADDC_STATUS_INSUFFICIENT_SIZE));
-  if (!is_size_reported) {
-    log_failure("JSON report", status, info);
+    // A size query passes no buffer; its *json_size is output only and may be uninitialized.
+    auto capacity = (json != nullptr) ? static_cast<size_t>(*json_size) : size_t{0};
+    auto info = make_error_info();
+    const auto status = g_addc_api->decode_json(context, static_cast<const uint8_t*>(cper),
+                                                record_size, nullptr, json, &capacity, &info);
+    // A too-small buffer is the expected first step of the two-call contract, not a failure.
+    const auto is_size_reported =
+        ((status == ADDC_STATUS_SUCCESS) || (status == ADDC_STATUS_INSUFFICIENT_SIZE));
+    if (!is_size_reported) {
+      log_failure("JSON report", status, info);
+      return to_amdsmi_status(status);
+    }
+    if (capacity > std::numeric_limits<uint32_t>::max()) {
+      return AMDSMI_STATUS_OUT_OF_RESOURCES;
+    }
+    *json_size = static_cast<uint32_t>(capacity);
     return to_amdsmi_status(status);
-  }
-  if (capacity > std::numeric_limits<uint32_t>::max()) {
-    return AMDSMI_STATUS_OUT_OF_RESOURCES;
-  }
-  *json_size = static_cast<uint32_t>(capacity);
-  return to_amdsmi_status(status);
+  });
 }
 
 auto addc_set_api_for_testing(const AddcApi_t* api) -> void {
