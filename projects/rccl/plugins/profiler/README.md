@@ -535,7 +535,13 @@ visible from `NCCL_DEBUG=ATTN` upwards. Every value the field can hold, 255 incl
 count. A plugin that keys its record lifetime on the count must promote a 0 to its own maximum, as
 both in-tree plugins that key on it do (the ACCL plugin and the Inspector); such a record is
 released late at worst, which is the safe direction. Taking a 0 literally releases the record at
-`stopEvent` while every one of its children is still being delivered. Note that the channel events
+`stopEvent` while every one of its children is still being delivered.
+
+That maximum has to be at least the count the core can run, or the promotion does not help: a
+plugin that tracks 128 channels and promotes a 0 to 128 releases a 256-channel record after 128
+children, which is the failure it was avoiding. `MAXCHANNELS` is a build-time property of RCCL and
+is not carried in the descriptor, so a plugin that cannot bound it should hold such a record until
+its own end-of-run drain rather than complete it. Note that the channel events
 of one operation are not all started before the first of them stops, so the number of children seen
 so far is not a safe completion test either.
 
