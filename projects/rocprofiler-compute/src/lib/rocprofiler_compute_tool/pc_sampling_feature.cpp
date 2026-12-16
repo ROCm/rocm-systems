@@ -65,7 +65,7 @@ pc_sample_record_t to_sample_record(const rocprofiler_pc_sampling_record_stochas
     sample.wave_count         = record.wave_count;
     sample.wave_issued        = record.wave_issued;
     sample.inst_type          = record.inst_type;
-    sample.stall_reason       = record.snapshot.reason_not_issued;
+    sample.snapshot           = record.snapshot;
     sample.stochastic         = true;
     return sample;
 }

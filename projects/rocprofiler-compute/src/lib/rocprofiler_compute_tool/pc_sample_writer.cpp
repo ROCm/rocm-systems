@@ -11,8 +11,16 @@ namespace rocprofiler_compute_tool
 {
 namespace
 {
-constexpr std::string_view kHeader = "dispatch_id,code_object_id,code_object_offset,exec_mask,"
-                                     "wave_issued,inst_type,stall_reason,wave_count\n";
+constexpr std::string_view kHeader =
+    "dispatch_id,code_object_id,code_object_offset,exec_mask,"
+    "wave_issued,inst_type,stall_reason,wave_count,"
+    "arb_state_issue_valu,arb_state_issue_matrix,arb_state_issue_lds,arb_state_issue_scalar,"
+    "arb_state_issue_vmem_tex,arb_state_issue_flat,arb_state_issue_misc,"
+    "arb_state_stall_valu,arb_state_stall_matrix,arb_state_stall_lds,arb_state_stall_scalar,"
+    "arb_state_stall_vmem_tex,arb_state_stall_flat,arb_state_stall_misc\n";
+
+// A host trap sample has values only in the columns up to exec_mask.
+constexpr std::string_view kHostTrapEmptyCells = ",,,,,,,,,,,,,,,,,,";
 
 // The filename advertises gzip, so the writer must actually produce it.
 static_assert(kPcSamplesFileSuffix.size() >= compression::kGzipSuffix.size() &&
@@ -26,16 +34,24 @@ void write_row(std::ostream& out, const pc_sample_record_t& sample, SdkWrapper& 
         << ',' << sample.exec_mask;
     if (!sample.stochastic)
     {
-        out << ",,,,";
+        out << kHostTrapEmptyCells;
         return;
     }
 
+    const auto& snapshot = sample.snapshot;
     const auto inst_type = static_cast<rocprofiler_pc_sampling_instruction_type_t>(sample.inst_type);
     const auto stall_reason = static_cast<rocprofiler_pc_sampling_instruction_not_issued_reason_t>(
-        sample.stall_reason);
+        snapshot.reason_not_issued);
     out << ',' << static_cast<unsigned>(sample.wave_issued) << ','
         << sdk_wrapper.pc_sampling_instruction_type_name(inst_type) << ','
-        << sdk_wrapper.pc_sampling_not_issued_reason_name(stall_reason) << ',' << sample.wave_count;
+        << sdk_wrapper.pc_sampling_not_issued_reason_name(stall_reason) << ',' << sample.wave_count
+        << ',' << snapshot.arb_state_issue_valu << ',' << snapshot.arb_state_issue_matrix << ','
+        << snapshot.arb_state_issue_lds << ',' << snapshot.arb_state_issue_scalar << ','
+        << snapshot.arb_state_issue_vmem_tex << ',' << snapshot.arb_state_issue_flat << ','
+        << snapshot.arb_state_issue_misc << ',' << snapshot.arb_state_stall_valu << ','
+        << snapshot.arb_state_stall_matrix << ',' << snapshot.arb_state_stall_lds << ','
+        << snapshot.arb_state_stall_scalar << ',' << snapshot.arb_state_stall_vmem_tex << ','
+        << snapshot.arb_state_stall_flat << ',' << snapshot.arb_state_stall_misc;
 }
 }  // namespace
 

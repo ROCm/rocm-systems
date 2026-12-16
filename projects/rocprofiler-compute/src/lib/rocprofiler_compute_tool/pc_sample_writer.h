@@ -23,8 +23,9 @@ struct pc_sample_record_t
     uint32_t wave_count         = 0;
     uint8_t  wave_issued        = 0;
     uint8_t  inst_type          = 0;
-    uint8_t  stall_reason       = 0;
-    bool     stochastic         = false;
+    /// The stall reason, and the issue and stall bits of each pipeline of the SIMD.
+    rocprofiler_pc_sampling_snapshot_v0_t snapshot{};
+    bool                                  stochastic = false;
 };
 
 /// File name suffix of the PC samples CSV.
