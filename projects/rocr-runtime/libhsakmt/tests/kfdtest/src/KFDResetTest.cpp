@@ -887,8 +887,8 @@ AssertionResult KFDResetTest::Require(unsigned needs) {
         if (!ReadParam("cwsr_enable", &v))
             missing.push_back("requires cwsr_enable=0 (cannot read amdgpu.cwsr_enable)");
         else if (v != 0)
-            missing.push_back("requires cwsr_enable=0 (amdgpu.cwsr_enable=" +
-                              std::to_string(v) + ", set it on the kernel command line)");
+            missing.push_back("requires cwsr_enable=0 (currently " + std::to_string(v) +
+                              "; boot with amdgpu.cwsr_enable=0)");
     }
 
     if (needs & NEED_PER_QUEUE_RESET) {
