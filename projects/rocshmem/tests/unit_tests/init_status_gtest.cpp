@@ -35,10 +35,9 @@ TEST(InitStatus, lifecycle_mpi_comm) {
 
   // One GPU per node-local rank, selected before initialization.
   MPI_Comm node_comm;
-  int local_rank = 0;
+  int local_rank   = 0;
   int device_count = 0;
-  MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL,
-                      &node_comm);
+  MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node_comm);
   MPI_Comm_rank(node_comm, &local_rank);
   MPI_Comm_free(&node_comm);
   ASSERT_EQ(hipGetDeviceCount(&device_count), hipSuccess);
@@ -54,12 +53,11 @@ TEST(InitStatus, lifecycle_mpi_comm) {
   // After init the library is bootstrapped or initialized: device
   // initialization may be deferred to the first collective.
   int status = rocshmem_init_status();
-  EXPECT_TRUE(status == ROCSHMEM_STATUS_IS_BOOTSTRAPPED ||
-              status == ROCSHMEM_STATUS_IS_INITIALIZED)
+  EXPECT_TRUE(status == ROCSHMEM_STATUS_IS_BOOTSTRAPPED || status == ROCSHMEM_STATUS_IS_INITIALIZED)
       << "status after init: " << status;
 
   // After a collective (rocshmem_malloc) it is initialized.
-  void *buf = rocshmem_malloc(4096);
+  void* buf = rocshmem_malloc(4096);
   EXPECT_NE(buf, nullptr);
   EXPECT_EQ(rocshmem_init_status(), ROCSHMEM_STATUS_IS_INITIALIZED);
   rocshmem_free(buf);
