@@ -731,6 +731,86 @@ TEST_F(TensorDmaRaceTest, RepeatedDsLanePatternPastTheAllocationDropsThoseLanes)
   EXPECT_TRUE(ds_read(1, kSize - 4));
 }
 
+TEST(RaceDetectorPluginTest, RepeatedDsRead2CacheHitReportsSecondAddressRace) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/2, "cdna3"));
+  PluginSinkConfig sinks;
+  StringSink &sink = sinks.emplace<StringSink>();
+  fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sinks));
+  auto plugin = std::make_unique<RaceDetectorPlugin>();
+  const RaceDetectorPlugin *race_plugin = plugin.get();
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
+  fixture.soc->set_plugin_group(fixture.plugin_group_);
+  fixture.plugin_group_->onInit();
+
+  ComputeUnitCore &cu = *fixture.cu();
+  constexpr uint64_t kReadPc = 0x1000;
+  // Avoid aliasing kReadPc in the direct-mapped footprint cache.
+  constexpr uint64_t kWritePc = 0x1008;
+  std::array<Wavefront *, 2> waves{cu.dispatch_wf(0, kReadPc, 104, 256),
+                                   cu.dispatch_wf(0, kWritePc, 104, 256)};
+  ASSERT_NE(waves[0], nullptr);
+  ASSERT_NE(waves[1], nullptr);
+  const uint32_t lds_base = cu.allocate_lds(256);
+  for (Wavefront *wave : waves) {
+    wave->set_lds_base(lds_base);
+    wave->set_lds_size(256);
+  }
+  waves[0]->set_exec(0xffu);
+  waves[1]->set_exec(1u);
+  fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 512, 208, waves);
+
+  const std::unique_ptr<Decoder> decoder = Decoder::create(cu.arch());
+  ASSERT_NE(decoder, nullptr);
+
+  constexpr uint32_t kPeerWriteOffset = 220;
+  const std::array<uint32_t, 2> read_words =
+      cdna3::build_ds(cdna3::kDsRead2B32Ds, {.offset0 = 0, .offset1 = 16, .addr = 0, .vdst = 8});
+  const std::array<uint32_t, 2> write_words =
+      cdna3::build_ds(cdna3::kDsWriteB32Ds, {.addr = 0, .data0 = 1});
+
+  auto issue = [&](Wavefront &wave, uint64_t pc, std::span<const uint32_t> words) -> std::string {
+    DecodeResult instruction = decoder->decode_window(words);
+    EXPECT_TRUE(instruction.succeeded());
+    if (!instruction.succeeded()) {
+      return {};
+    }
+    wave.pc = pc;
+    const size_t previous = sink.str().size();
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *instruction.value(), wave);
+    EXPECT_TRUE(cu.execute_instruction(instruction.value().get(), wave).succeeded());
+    EXPECT_EQ(
+        test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(instruction.value()), wave),
+        VmAccessOutcome::Complete);
+    return sink.str().substr(previous);
+  };
+
+  for (uint32_t lane = 0; lane < 8; ++lane) {
+    cu.write_vgpr(waves[0]->vgpr_alloc().base, lane, 4 * lane);
+  }
+  ASSERT_TRUE(issue(*waves[0], kReadPc, read_words).empty());
+
+  cu.write_vgpr(waves[1]->vgpr_alloc().base, 0, kPeerWriteOffset);
+  cu.write_vgpr(waves[1]->vgpr_alloc().base + 1, 0, 7u);
+  ASSERT_TRUE(issue(*waves[1], kWritePc, write_words).empty());
+
+  // Shift every lane base by 128 bytes at the same PC so the footprint cache
+  // hits. Only lane 7's second address (128 + 4 * 7 + 16 * 4 = 220) overlaps
+  // wave 1's write.
+  for (uint32_t lane = 0; lane < 8; ++lane) {
+    cu.write_vgpr(waves[0]->vgpr_alloc().base, lane, 128 + 4 * lane);
+  }
+  const std::string report = issue(*waves[0], kReadPc, read_words);
+  EXPECT_NE(report.find("type=LDS access=read reg=" + std::to_string(lds_base + kPeerWriteOffset) +
+                        " wave=0 lane=7"),
+            std::string::npos)
+      << report;
+  EXPECT_NE(report.find("read-after-write (RAW)"), std::string::npos) << report;
+  EXPECT_NE(race_plugin->getSummary().find("1 race report(s) emitted; 0 observation(s) suppressed"),
+            std::string::npos)
+      << race_plugin->getSummary();
+}
+
 TEST_F(TensorDmaRaceTest, LdsWawPreservesThePendingReadDiagnostic) {
   ASSERT_FALSE(ds_write(0, 4));
   ASSERT_FALSE(ds_read(0, 4));
