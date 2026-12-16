@@ -102,46 +102,71 @@ group before profiling.
 Thread trace and counters on the same dispatch
 ==============================================
 
-Adding ``--att`` gives each profiled dispatch one more pass, ahead of its counter passes, that
-runs the dispatch thread trace with counter collection switched off. The counter groups then run
-on the following passes with the thread trace switched off. Each dispatch is traced once, and its
-counters are collected against the same restored inputs but without the trace's memory traffic
-and serialization perturbing them. ``--att-serialize-all`` is rejected with kernel replay,
-because a disabled thread-trace pass would still serialize the counter passes.
+``--att`` adds the dispatch thread trace as one more service whose passes are chosen the way
+counter groups are. Pass ``i`` collects counter group ``i``, and ``--att-replay-pass`` names the
+passes that also run the thread trace. It takes one or more 0-based pass indices; by default the
+trace runs on the last pass.
 
 .. code-block:: bash
 
    rocprofv3 --att --pmc SQ_WAVES GRBM_COUNT --pmc GRBM_GUI_ACTIVE --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
 
-Each profiled dispatch runs three times: pass 0 is the thread trace, pass 1 collects
-``SQ_WAVES`` and ``GRBM_COUNT``, and pass 2 collects ``GRBM_GUI_ACTIVE``. With a single ``--pmc``
-group the dispatch is still replayed once, so the trace and the counters get separate passes.
+Each profiled dispatch runs twice here: pass 0 collects ``SQ_WAVES`` and ``GRBM_COUNT``, and pass 1
+collects ``GRBM_GUI_ACTIVE`` with the thread trace. Choose the passes with ``--att-replay-pass``:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Passes
+   * - *(none)*
+     - Trace on the last pass, with the last counter group.
+   * - ``--att-replay-pass 0``
+     - Trace on pass 0, with the first counter group.
+   * - ``--att-replay-pass 0 1``
+     - Trace on both passes, each with its own counter group.
+   * - ``--att-replay-pass 2``
+     - A third pass that runs the thread trace alone. Counter groups run untraced, so the trace
+       does not perturb them.
+
+A pass whose index is at or beyond the number of counter groups exists only for the thread trace.
+Index it past the last group to keep the trace apart from the counters; any index between the last
+group and the one you name becomes an empty pass, so name the next free one. A dispatch is traced
+once on each pass you name, and each pass is written separately.
+
+A pass that runs both services collects both: the thread trace can perturb the counters it shares a
+pass with, and both services write the single per-dispatch ``user_data`` slot the SDK provides, so
+the tool packs the dispatch id, thread id and pass index into it once and both services read the
+same value. rocprofv3 does not decide whether a combination is useful. If the counters matter,
+trace a pass of its own.
 
 Only the dispatch-scoped thread trace can be given a pass. ``--att-consecutive-kernels``,
 ``--att-no-intercept``, ``--selected-regions``, and ``--collection-period`` trace the device
 rather than one dispatch, so they would capture every pass, and rocprofv3 rejects them together
-with ``--replay-mode kernel`` and ``--att``. Kernel filtering behaves as it does for ``--att``
-without replay: with no ``--kernel-iteration-range``, only the first launch of each kernel is
-traced and has its counters collected. A dispatch that is not replayed (a HIP graph launch or a
-multi-packet submission) collects the first counter group and is not traced.
+with ``--replay-mode kernel`` and ``--att``. ``--att-serialize-all`` is also rejected: the SDK
+serializes every dispatch the thread trace does not trace, so it would serialize the passes that
+are meant to run unperturbed. Kernel filtering behaves as it does for ``--att`` without replay:
+with no ``--kernel-iteration-range``, only the first launch of each kernel is traced and has its
+counters collected. A dispatch that runs once, because it is not replayed (a HIP graph launch, a
+multi-packet submission, or a snapshot the SDK declined), runs as pass 0: it collects the first
+counter group, and is traced only if pass 0 is one of the traced passes.
 
 Pass count
 ==========
 
 The pass count is **not** a user-supplied integer. ``rocprofv3`` derives it per dispatch from the
-number of counter groups collectable on **that dispatch's GPU agent**, plus one for the thread
-trace pass with ``--att``. Pass ``i`` maps to group ``i`` (group ``i - 1`` with ``--att``, whose
-thread trace takes pass 0). An agent with fewer collectable groups than the global ``--pmc`` list
-is replayed only as many times as it has groups, so pass and group stay aligned.
+number of counter groups collectable on **that dispatch's GPU agent**, or one more than the
+highest ``--att-replay-pass`` if that is larger. Pass ``i`` maps to group ``i``. An agent with fewer
+collectable groups than the global ``--pmc`` list is replayed only as many times as it has groups,
+so pass and group stay aligned.
 
 A dispatch that the kernel filters (``--kernel-include-regex``, ``--kernel-exclude-regex``,
 ``--kernel-iteration-range``) do not select is not replayed at all: it runs once on the ordinary
 path, without a snapshot.
 
 There is no ``--kernel-replay-passes`` flag and no pass-count environment variable. The CLI does
-not wire ``replay_continue``; it uses the localized start/stop context callbacks only to separate
-the thread trace pass from the counter passes. Both remain SDK tool APIs
-(:ref:`using-kernel-replay`).
+not wire ``replay_continue`` or the localized start/stop context callbacks; those remain SDK
+tool APIs (:ref:`using-kernel-replay`).
 
 Output
 ======
@@ -156,10 +181,12 @@ JSON counter records include a ``replay_pass`` field (0-based). All passes of on
 share the same ``dispatch_id``; ``replay_pass`` is what distinguishes them. That identity is
 enforced by the SDK: one dispatch id is reserved before the first pass and reused for every pass.
 ``replay_pass`` numbers the counter group a record collected, so it runs ``0..N-1`` with or
-without ``--att``; the thread trace pass produces no counter record.
+without ``--att``; a pass that only runs the thread trace produces no counter record.
 
-Thread trace output is written as it is without replay, once per profiled dispatch and named by
-its ``dispatch_id``, so it can be joined to the counter records of the same dispatch.
+Thread trace output is written as it is without replay, but once per traced pass of each profiled
+dispatch. Each file is named ``<agent>_pass_<pass>_shader_engine_<se>_<dispatch_id>.att`` and the
+decoded output goes to ``ui_output_agent_<agent>_dispatch_<dispatch_id>_pass_<pass>``, so it can be
+joined to the counter records of the same dispatch.
 
 CSV
 ---
@@ -219,20 +246,19 @@ Limitations (CLI)
 * **Requires** ``--pmc``. The flag is an alternative to application replay for counter groups, not
   a general "replay my kernel N times" switch.
 * **Each** ``--pmc`` **group must fit one hardware pass.**
-* **Fixed pass count** equal to the number of collectable groups on that agent, plus one with
-  ``--att``. No ``replay_continue`` from the CLI.
+* **Fixed pass count** equal to the number of collectable groups on that agent, or more with
+  ``--att-replay-pass``. No ``replay_continue`` from the CLI.
 * **Counters and dispatch thread trace only.** PC sampling and ``--spm`` are rejected alongside
-  ``--replay-mode kernel``. The CLI only switches counter groups and the thread trace per pass,
+  ``--replay-mode kernel``. The CLI only varies counter groups and the thread trace per pass,
   so any other service would remain enabled for every pass and report each kernel once per pass,
   all under the single dispatch ID that replay reuses. PC sampling is agent-wide and does not
   honor the SDK's per-pass toggles at all, so even a custom tool cannot confine it to one pass
   (see :ref:`using-kernel-replay`).
-* **Thread trace runs on its own pass**, never alongside counter collection, and only in dispatch
-  mode. Device-mode thread trace options and ``--att-serialize-all`` are rejected with
-  ``--replay-mode kernel`` (see `Thread trace and counters on the same dispatch`_). A disabled
-  thread-trace pass still returns ``bSerialize``, so ``--att-serialize-all`` would serialize the
-  counter passes. ``--att-perfcounters`` and ``--att-activity`` remain rejected together with
-  ``--pmc``, as they are without replay.
+* **Thread trace in dispatch mode only.** Device-mode thread trace options and
+  ``--att-serialize-all`` are rejected with ``--replay-mode kernel`` (see
+  `Thread trace and counters on the same dispatch`_). ``--att-replay-pass`` indices go up to 1023.
+  ``--att-perfcounters`` and ``--att-activity`` remain rejected together with ``--pmc``, as they
+  are without replay.
 * **HIP graph launches are not replayed.** A graph seen while replay is active warns once and
   runs un-replayed (not a hard error).
 * **Only single-packet, single-dispatch submissions** are replayed.

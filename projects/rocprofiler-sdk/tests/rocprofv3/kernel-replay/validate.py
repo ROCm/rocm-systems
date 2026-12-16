@@ -339,17 +339,19 @@ def test_dispatch_id_constant_across_replay_passes(json_data, expected_passes):
         )
 
 
-# rocprofv3 names each thread trace file <agent>_shader_engine_<se>_<dispatch_id>.att.
-_ATT_FILENAME = re.compile(r"(\d+)_shader_engine_(\d+)_(\d+)\.att$")
+# rocprofv3 names each thread trace file <agent>_pass_<pass>_shader_engine_<se>_<dispatch_id>.att.
+_ATT_FILENAME = re.compile(r"(\d+)_pass_(\d+)_shader_engine_(\d+)_(\d+)\.att$")
 
 
-def test_one_thread_trace_per_dispatch(json_data, expect_thread_trace):
-    # With --att, replay traces a dispatch on one pass of its own ahead of its counter passes. A
-    # trace on every pass would write the same agent/shader-engine/dispatch file once per pass, and
-    # a trace on a dispatch without counter records (or the reverse) would mean the two services
-    # disagreed about which dispatches were profiled.
-    if not expect_thread_trace:
-        pytest.skip("--thread-trace was not specified")
+def test_thread_trace_on_requested_passes(json_data, expected_thread_trace_passes):
+    # With --att, each profiled dispatch is traced on exactly the replay passes --att-replay-pass
+    # names (or the last one by default), whether or not a counter group runs there. A trace on
+    # any other pass would be a pass the service should have been stopped on, and one dispatch
+    # traced twice on the same pass would write the same file twice. A trace on a dispatch without
+    # counter records (or the reverse) would mean the two services disagreed about which dispatches
+    # were profiled.
+    if expected_thread_trace_passes is None:
+        pytest.skip("--thread-trace-passes was not specified")
 
     att_files = _sdk(json_data).get("strings", {}).get("att_filenames")
     assert att_files, "run used --att but produced no thread trace files"
@@ -364,15 +366,28 @@ def test_one_thread_trace_per_dispatch(json_data, expect_thread_trace):
         key for key, count in collections.Counter(keys).items() if count > 1
     )
     assert not repeated, (
-        "dispatches traced more than once, as (agent, shader_engine, dispatch_id): "
-        f"{repeated}"
+        "dispatches traced more than once on a pass, as (agent, pass, shader_engine, "
+        f"dispatch_id): {repeated}"
     )
 
-    traced = {dispatch_id for _, _, dispatch_id in keys}
+    traced = collections.defaultdict(set)
+    for _, replay_pass, _, dispatch_id in keys:
+        traced[dispatch_id].add(replay_pass)
     counted = set(_dispatch_passes(_sdk(json_data)))
-    assert traced == counted, (
+    assert set(traced) == counted, (
         f"traced dispatch_ids {sorted(traced)} != dispatch_ids with counter records "
         f"{sorted(counted)}"
+    )
+
+    expected = set(expected_thread_trace_passes)
+    wrong = {
+        dispatch_id: sorted(passes)
+        for dispatch_id, passes in traced.items()
+        if passes != expected
+    }
+    assert not wrong, (
+        f"dispatches not traced on exactly passes {sorted(expected)}, as "
+        f"dispatch_id: traced passes: {wrong}"
     )
 
 

@@ -817,6 +817,21 @@ For attachment profiling of running processes:
         default=None,
     )
 
+    kernel_replay_options.add_argument(
+        "--att-replay-pass",
+        help=(
+            "With --att and --replay-mode kernel, the replay passes (0-based) that run the "
+            "dispatch thread trace; pass i collects counter group i. Accepts one or more "
+            "indices. Default: the last counter group's pass. A pass shared with a counter "
+            "group collects both; an index beyond the last counter group adds a pass that "
+            "runs the thread trace alone."
+        ),
+        type=att_replay_pass_index,
+        nargs="+",
+        default=None,
+        metavar="PASS",
+    )
+
     add_parser_bool_argument(
         kernel_replay_options,
         "--kernel-replay-beta-enabled",
@@ -1493,15 +1508,30 @@ def has_set_attr(obj, key):
         return False
 
 
+ATT_REPLAY_PASS_MAX = 1023
+
+
+def att_replay_pass_index(value):
+    """Parse a --att-replay-pass index."""
+    try:
+        index = int(value, 0)
+    except ValueError:
+        index = -1
+    if not 0 <= index <= ATT_REPLAY_PASS_MAX:
+        raise argparse.ArgumentTypeError(
+            f"invalid replay pass '{value}': expected an integer from 0 to {ATT_REPLAY_PASS_MAX}"
+        )
+    return index
+
+
 def services_conflicting_with_kernel_replay(args, environ=None):
     """Services that kernel replay cannot collect correctly in the same run.
 
-    Kernel replay re-runs each dispatch once per counter group, and --att adds one more pass that
-    runs the dispatch thread trace on its own. Those are the only pass-aware services: the tool
-    selects a counter group, or the thread trace, for each pass and switches the other off. Every
-    other service is simply left enabled for the whole replay loop, so it instruments all of the
-    passes and reports them under the one dispatch id the replay reuses -- N sets of PC samples,
-    where the run asked for one.
+    Kernel replay re-runs each dispatch once per counter group. Counter collection and the --att
+    dispatch thread trace are the only pass-aware services: the tool picks which counter group, and
+    whether the thread trace, runs on each pass. Every other service is simply left enabled for the
+    whole replay loop, so it instruments all of the passes and reports them under the one dispatch
+    id the replay reuses -- N sets of PC samples, where the run asked for one.
 
     Returns the display names of the conflicting services, in the order they are reported.
     """
@@ -1524,12 +1554,12 @@ def services_conflicting_with_kernel_replay(args, environ=None):
 
 
 def att_options_conflicting_with_kernel_replay(args):
-    """--att options that kernel replay cannot confine to the thread trace pass.
+    """--att options that kernel replay cannot confine to the thread trace passes.
 
-    Replay runs --att as a dispatch thread trace on a pass of its own. These options instead select
-    a device-mode trace (or, for --collection-period, gate tracing on a timer), which captures
-    whatever runs on the device and ignores replay's per-pass selection, so every pass of a
-    replayed dispatch would be traced.
+    Replay runs --att as a dispatch thread trace on the passes --att-replay-pass names. These
+    options instead select a device-mode trace (or, for --collection-period, gate tracing on a
+    timer), which captures whatever runs on the device and ignores replay's per-pass selection, so
+    every pass of a replayed dispatch would be traced.
 
     Returns the conflicting option names, in the order they are reported.
     """
@@ -1552,11 +1582,11 @@ def att_options_conflicting_with_kernel_replay(args):
 
 
 def kernel_replay_rejects_att_serialize_all(args):
-    """--att-serialize-all stays in force on a counter pass whose thread trace is off.
+    """--att-serialize-all stays in force on a pass the thread trace does not run on.
 
-    thread_trace/core.cpp still returns parameters.bSerialize for a disabled context, so every
-    counter pass of a replayed dispatch would be serialized. That is the perturbation the
-    counter passes exist to avoid.
+    thread_trace/core.cpp still returns parameters.bSerialize for a dispatch it does not trace, so
+    every pass of a replayed dispatch would be serialized. That is the perturbation confining the
+    thread trace to some passes exists to avoid.
     """
     return bool(getattr(args, "att_serialize_all", None))
 
@@ -1587,25 +1617,32 @@ def validate_kernel_replay_configuration(args):
             fatal_error(
                 "--replay-mode kernel cannot be combined with "
                 + " or ".join(replay_conflicts)
-                + ". Kernel replay gives each counter group, and the --att thread trace, a pass "
-                "of its own; every other service stays on for all of the passes and would "
-                "report each kernel once per pass. Collect them in a separate run."
+                + ". Kernel replay only varies counter groups, and where the --att thread trace "
+                "runs, from one pass to the next; every other service stays on for all of the "
+                "passes and would report each kernel once per pass. Collect them in a separate "
+                "run."
             )
         if kernel_replay_rejects_att_serialize_all(args):
             fatal_error(
                 "--replay-mode kernel cannot be combined with --att-serialize-all. "
-                "A disabled thread-trace pass still serializes every counter pass, which is "
-                "the perturbation kernel replay's counter passes are meant to avoid."
+                "A pass the thread trace does not run on is still serialized, which is "
+                "the perturbation kernel replay's passes are meant to avoid."
             )
         att_conflicts = att_options_conflicting_with_kernel_replay(args)
         if att_conflicts:
             fatal_error(
                 "--replay-mode kernel with --att cannot be combined with "
                 + " or ".join(att_conflicts)
-                + ". Kernel replay runs --att as a dispatch thread trace on a pass of its own; "
-                "these options trace the device instead and would capture every pass. Drop "
-                "them, or collect the thread trace in a separate run."
+                + ". Kernel replay runs --att as a dispatch thread trace on the passes chosen "
+                "with --att-replay-pass; these options trace the device instead and would "
+                "capture every pass. Drop them, or collect the thread trace in a separate run."
             )
+        if getattr(args, "att_replay_pass", None) and not getattr(
+            args, "advanced_thread_trace", None
+        ):
+            fatal_error("--att-replay-pass requires --att")
+    elif getattr(args, "att_replay_pass", None):
+        fatal_error("--att-replay-pass requires --replay-mode kernel")
     elif beta_acknowledged:
         fatal_error(
             "--kernel-replay-beta-enabled acknowledges that kernel replay is a beta feature but "
@@ -2390,8 +2427,9 @@ def run(app_args, args, **kwargs):
 
     if kernel_replay_mode:
         # Route counter collection through the in-process kernel-replay service. The SDK derives
-        # the pass count from the number of counter groups (plus one with --att) via the tool's
-        # pass-count callback, so there is nothing else to communicate.
+        # the pass count from the number of counter groups (or --att-replay-pass, if that names
+        # later passes) via the tool's pass-count callback, so there is nothing else to
+        # communicate.
         update_env("ROCPROF_KERNEL_REPLAY", True, overwrite_if_true=True)
 
     if args.pmc:
@@ -2573,6 +2611,12 @@ def run(app_args, args, **kwargs):
             update_env(
                 "ROCPROF_ATT_CONSECUTIVE_KERNELS",
                 int_auto(args.att_consecutive_kernels),
+                overwrite=True,
+            )
+        if args.att_replay_pass:
+            update_env(
+                "ROCPROF_ATT_REPLAY_PASS",
+                ",".join(str(itr) for itr in args.att_replay_pass),
                 overwrite=True,
             )
         if args.att_serialize_all:

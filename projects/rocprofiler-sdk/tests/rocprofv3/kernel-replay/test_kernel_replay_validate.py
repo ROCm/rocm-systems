@@ -425,6 +425,62 @@ def test_nan_in_a_later_pass_fails():
         assert constant(data, "SQ_WAVES") == "fail", archs
 
 
+def with_thread_traces(data, traces):
+    """Attach thread trace file names for (dispatch_id, pass) pairs, one shader engine each."""
+    data["rocprofiler-sdk-tool"][0]["strings"] = {
+        "att_filenames": [
+            f"100_pass_{replay_pass}_shader_engine_0_{dispatch_id}.att"
+            for dispatch_id, replay_pass in traces
+        ]
+    }
+    return data
+
+
+def trace_outcome(traces, expected, dispatches=3):
+    data = with_thread_traces(
+        make_json(("gfx942",), grid(NONZERO, dispatches, 2)), traces
+    )
+    return outcome(validate().test_thread_trace_on_requested_passes, data, expected)
+
+
+def test_thread_trace_on_each_requested_pass():
+    every = [(d, p) for d in (1, 2, 3) for p in (0, 1)]
+    assert trace_outcome([(d, 1) for d in (1, 2, 3)], [1]) == "pass"
+    assert trace_outcome([(d, 0) for d in (1, 2, 3)], [0]) == "pass"
+    assert trace_outcome(every, [0, 1]) == "pass"
+    # A pass past the last counter group traces the dispatch alone.
+    assert trace_outcome([(d, 2) for d in (1, 2, 3)], [2]) == "pass"
+    assert trace_outcome([(d, p) for d in (1, 2, 3) for p in (0, 2)], [0, 2]) == "pass"
+
+
+def test_thread_trace_on_the_wrong_pass_fails():
+    assert trace_outcome([(d, 0) for d in (1, 2, 3)], [1]) == "fail"
+    assert trace_outcome([(d, p) for d in (1, 2, 3) for p in (0, 1)], [1]) == "fail"
+    assert trace_outcome([(d, 1) for d in (1, 2, 3)], [0, 1]) == "fail"
+
+
+def test_thread_trace_missing_a_dispatch_fails():
+    assert trace_outcome([(1, 1), (2, 1)], [1]) == "fail"
+
+
+def test_thread_trace_of_an_unprofiled_dispatch_fails():
+    assert trace_outcome([(d, 1) for d in (1, 2, 3, 4)], [1]) == "fail"
+
+
+def test_thread_trace_written_twice_fails():
+    traces = [(d, 1) for d in (1, 2, 3)]
+    assert trace_outcome(traces + [(1, 1)], [1]) == "fail"
+
+
+def test_thread_trace_check_is_skipped_without_the_option():
+    assert trace_outcome([(1, 1)], None) == "skip"
+
+
+def test_thread_trace_without_files_fails():
+    data = make_json(("gfx942",), grid(NONZERO, 3, 2))
+    assert outcome(validate().test_thread_trace_on_requested_passes, data, [1]) == "fail"
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     failures = []

@@ -245,6 +245,86 @@ def test_input_file_replay_checks_att_options_before_launch():
         assert diagnostic in stderr.getvalue()
 
 
+REPLAY = ("--replay-mode", "kernel", "--kernel-replay-beta-enabled")
+
+
+def rejected_diagnostic(*argv):
+    """Run main() on a command line that must be rejected and return what it printed."""
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr):
+            launched_runs(*argv)
+    except SystemExit as exc:
+        assert exc.code != 0
+    else:
+        raise AssertionError(f"{' '.join(argv)} should have been rejected")
+    return stderr.getvalue()
+
+
+def test_att_replay_pass_takes_one_or_more_indices():
+    for passes in ([0], [2], [0, 2], [3, 1, 3]):
+        runs = launched_runs(
+            "--pmc",
+            "SQ_WAVES",
+            "--att",
+            "--att-replay-pass",
+            *map(str, passes),
+            *REPLAY,
+        )
+        assert len(runs) == 1
+        assert runs[0].att_replay_pass == passes
+
+
+def test_att_replay_pass_defaults_to_the_tool_choice():
+    runs = launched_runs("--pmc", "SQ_WAVES", "--att", *REPLAY)
+    assert runs[0].att_replay_pass is None
+
+
+def test_att_replay_pass_does_not_swallow_the_application():
+    runs = launched_runs("--pmc", "SQ_WAVES", "--att", "--att-replay-pass", "1", *REPLAY)
+    assert runs[0].att_replay_pass == [1]
+
+
+def test_att_replay_pass_may_follow_input_file_counters():
+    runs = launched_runs(
+        "--att",
+        "--att-replay-pass",
+        "1",
+        *REPLAY,
+        jobs=[{"pmc_groups": [["SQ_WAVES"], ["GRBM_COUNT"]]}],
+    )
+    assert [itr.att_replay_pass for itr in runs] == [[1]]
+
+
+def test_att_replay_pass_requires_att():
+    diagnostic = rejected_diagnostic(
+        "--pmc", "SQ_WAVES", "--att-replay-pass", "1", *REPLAY
+    )
+    assert "--att-replay-pass requires --att" in diagnostic
+
+
+def test_att_replay_pass_requires_kernel_replay():
+    diagnostic = rejected_diagnostic(
+        "--pmc", "SQ_WAVES", "--att", "--att-replay-pass", "1"
+    )
+    assert "--att-replay-pass requires --replay-mode kernel" in diagnostic
+
+
+def test_att_replay_pass_rejects_invalid_indices():
+    for value in ("-1", "1024", "x", "1.5", ""):
+        diagnostic = rejected_diagnostic(
+            "--pmc", "SQ_WAVES", "--att", "--att-replay-pass", value, *REPLAY
+        )
+        assert "invalid replay pass" in diagnostic, value
+
+
+def test_att_replay_pass_accepts_the_largest_index():
+    runs = launched_runs(
+        "--pmc", "SQ_WAVES", "--att", "--att-replay-pass", "1023", *REPLAY
+    )
+    assert runs[0].att_replay_pass == [1023]
+
+
 def test_replay_without_beta_acknowledgement_is_rejected():
     try:
         launched_runs("--pmc", "SQ_WAVES", "--replay-mode", "kernel")
@@ -406,7 +486,8 @@ def test_counters_only_replay_has_no_service_conflict():
 
 
 def test_att_is_a_replay_pass_not_a_conflict():
-    # Replay gives the dispatch thread trace a pass of its own ahead of the counter passes.
+    # Replay runs the dispatch thread trace on the passes --att-replay-pass names, alongside the
+    # counter groups.
     assert service_conflicts(advanced_thread_trace=True, pmc=["SQ_WAVES"]) == []
 
 

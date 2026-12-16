@@ -363,13 +363,6 @@ auto  att_device_trace_id =
     std::atomic<rocprofiler_dispatch_id_t>{std::numeric_limits<uint64_t>::max()};
 std::mutex att_shader_data;
 
-// Dispatch thread trace under kernel replay lives on its own context, apart from get_client_ctx(),
-// so a replay pass can switch the trace off without also dropping that pass's kernel dispatch,
-// memory copy and API records. replay_thread_trace_agents holds the GPU agents it is configured on;
-// both are written once in tool_init, before any dispatch, and only read afterwards.
-auto att_replay_context         = rocprofiler_context_id_t{0};
-auto replay_thread_trace_agents = std::unordered_set<rocprofiler_agent_id_t>{};
-
 auto&
 att_dispatch_kernel_iterations()
 {
@@ -395,58 +388,9 @@ auto pause_resume_contexts = context_id_set_t{};
 // Kernel replay uses the SDK's authoritative pass index (delivered via the KERNEL_REPLAY PASS
 // callback) as the single source of truth. The dispatch callbacks run synchronously on the same
 // thread within a pass, so they read the pass from this thread-local. The (asynchronous) counter
-// record callback receives it through the per-pass user_data. tid and pass are packed together
-// because user_data is a single 64-bit slot -- Linux tids are pid_t (32-bit) and pass counts are
-// small, so this is lossless and preserves the thread id the record still carries.
+// record and thread trace shader callbacks receive it through the per-pass user_data, packed with
+// the dispatch id and enqueuing thread id (see pack_replay_user_data).
 thread_local auto tl_current_replay_pass = std::optional<uint64_t>{};
-
-// What kernel replay decided for one logical dispatch when the SDK asked for its pass count.
-//
-// The iteration filter is stateful: every consultation advances the kernel's iteration count, and
-// --kernel-iteration-range numbers the launches the application made. Replay turns one launch into
-// several executions, so the filter is consulted exactly once per logical dispatch, at CONFIG, and
-// every later callback for the same dispatch id -- each replay pass, or the single run of a
-// dispatch that ends up not replayed -- reuses the answer. Deciding at CONFIG rather than on the
-// first pass also lets a dispatch that no filter selects run once instead of being replayed for
-// nothing.
-//
-// CONFIG, the passes and the dispatch callbacks all run synchronously on the enqueuing thread, and
-// a lookup only matches the dispatch id the plan was made for, so a plan cannot leak into another
-// dispatch.
-//
-// With --att, a targeted dispatch gets one extra pass ahead of its counter passes: pass 0 runs the
-// dispatch thread trace with counter collection switched off, and counter group g runs on pass
-// g + 1 with the trace switched off. The two never share a pass -- the trace perturbs the counters,
-// and both services write the single per-dispatch user_data slot the SDK hands out.
-struct replay_dispatch_plan_t
-{
-    rocprofiler_dispatch_id_t dispatch_id       = 0;
-    bool                      targeted          = false;
-    bool                      thread_trace_pass = false;
-    uint64_t                  counter_passes    = 0;
-
-    uint64_t total_passes() const { return (thread_trace_pass ? 1 : 0) + counter_passes; }
-
-    // The counter group a replay pass collects, or nullopt for the thread trace pass.
-    std::optional<uint64_t> counter_group(uint64_t pass) const
-    {
-        if(!thread_trace_pass) return pass;
-        if(pass == 0) return std::nullopt;
-        return pass - 1;
-    }
-};
-
-thread_local auto tl_replay_plan = std::optional<replay_dispatch_plan_t>{};
-
-// Iteration counts behind counter collection's targeting decision. Kernel replay's CONFIG consults
-// the same counts, so a kernel numbers its launches the same way whether or not replay handles
-// them.
-auto&
-counter_kernel_iteration()
-{
-    static auto value = common::Synchronized<kernel_iteration_t, true>{};
-    return value;
-}
 
 // Memoizes is_targeted_kernel() for one dispatch under kernel replay; see the comment there.
 struct replay_dispatch_targeted_t
@@ -519,6 +463,7 @@ is_targeted_kernel(uint64_t                                        _kern_id,
                 _kern_id_v);
         },
         _kern_id);
+
     if(tool::get_config().kernel_replay)
         tl_replay_dispatch_targeted = replay_dispatch_targeted_t{_dispatch_id, _is_target};
     return _is_target;
@@ -529,14 +474,6 @@ get_client_ctx()
 {
     static rocprofiler_context_id_t context_id{0};
     return context_id;
-}
-
-// tool_init only configures kernel replay alongside counter collection; ROCPROF_KERNEL_REPLAY
-// without it logs an error and the run proceeds without replay.
-bool
-kernel_replay_active()
-{
-    return tool::get_config().kernel_replay && tool::get_config().counter_collection;
 }
 
 void
@@ -1763,54 +1700,58 @@ get_device_counting_service(rocprofiler_agent_id_t agent_id)
     return profiles->second[profile_pos % profiles->second.size()];
 }
 
-// The two 32-bit fields that share the single 64-bit user_data slot: the enqueuing thread id (a
-// Linux tid, i.e. 32-bit pid_t) and the replay pass index. Modeled as a struct so pack/unpack is a
-// plain field access instead of hand-rolled shifts and masks. The width of each field is asserted
-// below rather than assumed.
+// The fields that share the single 64-bit user_data slot under kernel replay: the dispatch id (the
+// thread trace names its output after it), the enqueuing thread id and the replay pass index. The
+// SDK hands every service on a dispatch the same slot, and counter collection and the thread trace
+// can trace the same pass, so both write this same value and either can read it back.
+//
+// The widths are what the fields can hold. A Linux tid is below PID_MAX_LIMIT (2^22), and the
+// dispatch id and pass index come from the SDK at runtime, so those two are checked on every pack
+// rather than assumed.
 struct replay_user_data_t
 {
-    uint32_t tid  = 0;
-    uint32_t pass = 0;
+    uint64_t dispatch_id = 0;
+    uint64_t tid         = 0;
+    uint64_t pass        = 0;
 };
 
-static_assert(sizeof(replay_user_data_t) == sizeof(uint64_t),
-              "replay_user_data_t must exactly fill the 64-bit user_data slot");
-static_assert(std::is_trivially_copyable<replay_user_data_t>::value,
-              "replay_user_data_t must remain trivially copyable for memcpy pack/unpack");
-// The tid half of the slot cannot truncate: common::get_tid() returns gettid(), whose value is a
-// kernel pid_t. Asserting the width here makes that a compile-time guarantee rather than something
-// the pack path has to test for and report on every dispatch.
-static_assert(sizeof(pid_t) == 4,
-              "kernel replay packs a thread id into a uint32_t field of user_data, which assumes "
-              "the kernel's pid_t is 32-bit");
+constexpr auto replay_pass_bits        = 10U;
+constexpr auto replay_tid_bits         = 22U;
+constexpr auto replay_dispatch_id_bits = 32U;
+
+static_assert(replay_dispatch_id_bits + replay_tid_bits + replay_pass_bits == 64U,
+              "kernel replay user_data fields must exactly fill the 64-bit user_data slot");
+
+constexpr uint64_t
+replay_field_mask(unsigned int bits)
+{
+    return (uint64_t{1} << bits) - 1U;
+}
 
 inline uint64_t
-pack_replay_user_data(uint64_t tid, uint64_t pass_index)
+pack_replay_user_data(uint64_t dispatch_id, uint64_t tid, uint64_t pass_index)
 {
-    // The pass index has no equivalent compile-time bound -- it comes from the SDK at runtime --
-    // so it stays checked. Truncating it would put a pass that was never collected into the
-    // record, and from there into the output, so a broken invariant is reported rather than
-    // packed. ROCP_CI_LOG_IF keeps this fatal under ROCPROFILER_CI and logs at ERROR otherwise.
-    ROCP_CI_LOG_IF(ERROR, (pass_index >> 32) != 0U)
-        << "kernel replay: cannot pack pass=" << pass_index
-        << " into user_data without truncation (tid=" << tid << ")";
+    // Truncating a field would put a dispatch or pass that was never collected into the record, and
+    // from there into the output, so a broken invariant is reported rather than packed.
+    // ROCP_CI_LOG_IF keeps this fatal under ROCPROFILER_CI and logs at ERROR otherwise.
+    ROCP_CI_LOG_IF(ERROR,
+                   (dispatch_id >> replay_dispatch_id_bits) != 0U ||
+                       (tid >> replay_tid_bits) != 0U || (pass_index >> replay_pass_bits) != 0U)
+        << "kernel replay: cannot pack dispatch=" << dispatch_id << " tid=" << tid
+        << " pass=" << pass_index << " into user_data without truncation";
 
-    const auto fields =
-        replay_user_data_t{static_cast<uint32_t>(tid), static_cast<uint32_t>(pass_index)};
-    uint64_t value = 0;
-    std::memcpy(&value, &fields, sizeof(value));
-    return value;
+    return ((dispatch_id & replay_field_mask(replay_dispatch_id_bits))
+            << (replay_tid_bits + replay_pass_bits)) |
+           ((tid & replay_field_mask(replay_tid_bits)) << replay_pass_bits) |
+           (pass_index & replay_field_mask(replay_pass_bits));
 }
 
 inline replay_user_data_t
 unpack_replay_user_data(uint64_t value)
 {
-    auto fields = replay_user_data_t{};
-    // Cast to void* so -Wclass-memaccess does not fire: the member initializers above make the
-    // struct non-trivial, which the warning treats as unsafe to memcpy into. Trivially copyable is
-    // the property this actually needs, and it is asserted above.
-    std::memcpy(static_cast<void*>(&fields), &value, sizeof(fields));
-    return fields;
+    return replay_user_data_t{value >> (replay_tid_bits + replay_pass_bits),
+                              (value >> replay_pass_bits) & replay_field_mask(replay_tid_bits),
+                              value & replay_field_mask(replay_pass_bits)};
 }
 
 // Kernel replay group selection: pass i -> counter group i for the dispatch's agent. Stateless --
@@ -1847,58 +1788,30 @@ get_replay_group_count(rocprofiler_agent_id_t agent_id)
     return (profiles == profiles_map.end()) ? 0 : profiles->second.size();
 }
 
-// The plan kernel replay made at CONFIG for this dispatch, or null when replay never planned it (a
-// HIP graph launch or a multi-packet submission, which the SDK runs without CONFIG).
-const replay_dispatch_plan_t*
-get_replay_plan(rocprofiler_dispatch_id_t dispatch_id)
+// Kernel replay thread trace pass selection, the counterpart of get_replay_profile for counter
+// groups: whether replay pass `pass` of a dispatch on this agent runs the dispatch thread trace.
+// --att-replay-pass names the passes; by default the trace runs on the last pass. A dispatch that
+// is not replayed runs once, as pass 0.
+bool
+replay_thread_trace_runs_on(rocprofiler_agent_id_t agent_id, uint64_t pass)
 {
-    return (tl_replay_plan && tl_replay_plan->dispatch_id == dispatch_id) ? &*tl_replay_plan
-                                                                          : nullptr;
-}
-
-replay_dispatch_plan_t
-plan_replay_dispatch(const rocprofiler_kernel_dispatch_info_t& dispatch_info)
-{
-    auto plan        = replay_dispatch_plan_t{};
-    plan.dispatch_id = dispatch_info.dispatch_id;
-    if(int active = 0; rocprofiler_context_is_active(counter_collection_ctx, &active) !=
-                           ROCPROFILER_STATUS_SUCCESS ||
-                       active == 0)
-        return plan;
-
-    plan.targeted = is_targeted_kernel(
-        dispatch_info.kernel_id, dispatch_info.dispatch_id, counter_kernel_iteration());
-    if(plan.targeted)
+    const auto& passes = tool::get_config().att_replay_passes;
+    if(passes.empty())
     {
-        plan.thread_trace_pass = replay_thread_trace_agents.count(dispatch_info.agent_id) > 0;
-        plan.counter_passes    = get_replay_group_count(dispatch_info.agent_id);
+        const auto groups = get_replay_group_count(agent_id);
+        return pass == ((groups > 0) ? groups - 1 : 0);
     }
-    return plan;
+    return std::find(passes.begin(), passes.end(), pass) != passes.end();
 }
 
-// Whether a dispatch the thread trace sees under kernel replay should be traced. The trace runs on
-// the replay's thread trace pass, or on the single run of a targeted dispatch that has no counter
-// group to collect. When a planned replay falls back to a single run (e.g. an incomplete
-// snapshot), counter collection keeps it and the trace is skipped. A dispatch replay never planned
-// keeps counter collection and is not traced either.
+// Whether the dispatch thread trace takes part in kernel replay passes. Device-mode traces are not
+// dispatch-scoped, so they cannot be given a pass and keep their own collection paths.
 bool
-replay_traces_dispatch(rocprofiler_dispatch_id_t dispatch_id)
+replay_thread_trace_active()
 {
-    const auto* plan = get_replay_plan(dispatch_id);
-    if(!plan || !plan->targeted || !plan->thread_trace_pass) return false;
-    if(tl_current_replay_pass) return !plan->counter_group(*tl_current_replay_pass).has_value();
-    return plan->counter_passes == 0;
-}
-
-// Whether a dispatch is profiled. One that kernel replay planned reuses the plan's answer, so its
-// passes do not consult the stateful iteration filter again; any other dispatch consults it.
-bool
-is_targeted_dispatch(rocprofiler_kernel_id_t                         kernel_id,
-                     rocprofiler_dispatch_id_t                       dispatch_id,
-                     common::Synchronized<kernel_iteration_t, true>& kernel_iteration)
-{
-    if(const auto* plan = get_replay_plan(dispatch_id)) return plan->targeted;
-    return is_targeted_kernel(kernel_id, dispatch_id, kernel_iteration);
+    const auto& cfg = tool::get_config();
+    return cfg.kernel_replay && cfg.advanced_thread_trace && !cfg.att_no_intercept &&
+           cfg.att_consecutive_kernels == 0 && !cfg.selected_regions;
 }
 
 int64_t
@@ -2086,18 +1999,32 @@ att_shader_data_callback(rocprofiler_thread_trace_shader_data_t shader_data,
     // If dispatch_id/userdata.value == 0, then we are in device mode and get the trace id
     // from the global atomic (set by consecutive-kernels or marker-trace logic)
     if(dispatch_id == 0) dispatch_id = att_device_trace_id.load();
-    filename << fmt::format("{}_shader_engine_{}_{}", agent.handle, se_id, dispatch_id);
+
+    // Under kernel replay the same dispatch is traced on one or more passes, and each pass is
+    // written separately. The decoder reads the shader engine from the last two '_'-separated
+    // fields, so the pass goes before them.
+    auto replay_pass = std::optional<uint64_t>{};
+    if(replay_thread_trace_active())
+    {
+        const auto replay = unpack_replay_user_data(userdata.value);
+        dispatch_id       = replay.dispatch_id;
+        replay_pass       = replay.pass;
+    }
+
+    filename << agent.handle;
+    if(replay_pass) filename << fmt::format("_pass_{}", *replay_pass);
+    filename << fmt::format("_shader_engine_{}_{}", se_id, dispatch_id);
 
     auto        output_stream   = get_output_stream(tool::get_config(), filename.str(), ".att");
     std::string output_filename = get_output_filename(tool::get_config(), filename.str(), ".att");
 
     output_stream.stream->write(reinterpret_cast<char*>(shader_data.data), shader_data.data_size);
-    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle};
+    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle, replay_pass.value_or(0)};
     tool_metadata->att_filenames[key].emplace_back(output_filename);
 }
 
 rocprofiler_thread_trace_control_flags_t
-att_dispatch_callback(rocprofiler_agent_id_t /* agent_id  */,
+att_dispatch_callback(rocprofiler_agent_id_t agent_id,
                       rocprofiler_queue_id_t /* queue_id  */,
                       rocprofiler_async_correlation_id_t /* correlation_id */,
                       rocprofiler_kernel_id_t   kernel_id,
@@ -2105,13 +2032,17 @@ att_dispatch_callback(rocprofiler_agent_id_t /* agent_id  */,
                       void* /*userdata_config*/,
                       rocprofiler_user_data_t* userdata_shader)
 {
-    // Under kernel replay, user_data is only written when the trace runs: the SDK hands every
-    // service on a dispatch the same slot, and on a dispatch the trace skips it belongs to counter
-    // collection.
-    if(kernel_replay_active())
+    if(replay_thread_trace_active())
     {
-        if(!replay_traces_dispatch(dispatch_id)) return ROCPROFILER_THREAD_TRACE_CONTROL_NONE;
-        userdata_shader->value = dispatch_id;
+        // The kernel filters decided this dispatch when it was configured for replay, and
+        // is_targeted_kernel reuses that answer; the trace only has to pick the pass. Counter
+        // collection packs this same user_data value on a pass it shares with the trace.
+        const auto pass = tl_current_replay_pass.value_or(0);
+        if(!is_targeted_kernel(kernel_id, dispatch_id, att_dispatch_kernel_iterations()) ||
+           !replay_thread_trace_runs_on(agent_id, pass))
+            return ROCPROFILER_THREAD_TRACE_CONTROL_NONE;
+
+        userdata_shader->value = pack_replay_user_data(dispatch_id, common::get_tid(), pass);
         return ROCPROFILER_THREAD_TRACE_CONTROL_START_AND_STOP;
     }
 
@@ -2206,6 +2137,15 @@ att_dispatch_consecutive_kernel_callback(rocprofiler_callback_tracing_record_t r
         dispatch_id);
 }
 
+// Launch counts behind the counter-collection kernel filters. Kernel replay asks the same filters
+// whether a dispatch is replayed at all, so both count the same launches.
+auto&
+counter_kernel_iteration()
+{
+    static auto value = common::Synchronized<kernel_iteration_t, true>{};
+    return value;
+}
+
 void
 counter_dispatch_callback(rocprofiler_dispatch_counting_service_data_t dispatch_data,
                           rocprofiler_counter_config_id_t*             config,
@@ -2215,7 +2155,7 @@ counter_dispatch_callback(rocprofiler_dispatch_counting_service_data_t dispatch_
     auto kernel_id = dispatch_data.dispatch_info.kernel_id;
     auto agent_id  = dispatch_data.dispatch_info.agent_id;
 
-    if(!is_targeted_dispatch(
+    if(!is_targeted_kernel(
            kernel_id, dispatch_data.dispatch_info.dispatch_id, counter_kernel_iteration()))
     {
         return;
@@ -2224,35 +2164,23 @@ counter_dispatch_callback(rocprofiler_dispatch_counting_service_data_t dispatch_
     {
         // Under kernel replay every targeted dispatch selects its group deterministically by pass
         // index: inside a replay pass the SDK publishes current_pass (tl_current_replay_pass); a
-        // non-replayed dispatch (single group) is pass 0. The plan maps the pass to its counter
-        // group, which is the pass itself unless a thread trace pass comes first. Thread the group
-        // index (+ enqueuing tid) to the async record callback via user_data so replay_pass
-        // reflects the group actually collected rather than async record arrival order.
-        const auto pass  = tl_current_replay_pass.value_or(0);
-        auto       group = std::optional<uint64_t>{pass};
-        if(const auto* plan = get_replay_plan(dispatch_data.dispatch_info.dispatch_id);
-           plan && tl_current_replay_pass)
-            group = plan->counter_group(pass);
+        // non-replayed dispatch (single group) is pass 0. Thread the pass index (+ enqueuing tid)
+        // to the async record callback via user_data so replay_pass reflects the group actually
+        // collected rather than async record arrival order.
+        const auto pass = tl_current_replay_pass.value_or(0);
 
-        // The thread trace pass locally stops counter collection, so the SDK should not ask.
-        ROCP_CI_LOG_IF(ERROR, !group) << "kernel replay: counter collection asked for a group on "
-                                         "the thread trace pass of dispatch "
-                                      << dispatch_data.dispatch_info.dispatch_id;
-        if(!group) return;
+        // A pass past the last counter group exists for the thread trace alone (--att-replay-pass);
+        // there is no group to collect, and user_data is left to the trace.
+        if(tl_current_replay_pass && pass >= get_replay_group_count(agent_id)) return;
 
-        auto profile = get_replay_profile(agent_id, *group);
-        // If we're inside a replay pass (pass index published on this thread) the agent must have
-        // counter groups -- that's the reason the SDK is replaying this dispatch. Missing groups
-        // here is a tool/SDK mismatch that would silently drop this pass's data.
-        ROCP_CI_LOG_IF(ERROR, tl_current_replay_pass.has_value() && !profile)
-            << "kernel replay: in replay pass " << pass << " but agent " << agent_id.handle
-            << " has no counter groups configured";
+        auto profile = get_replay_profile(agent_id, pass);
 
         // Packed unconditionally, ahead of the profile check. Without a profile the SDK collects
         // nothing for this dispatch and the record callback should not fire, but user_data is the
         // record path's only source of thread id and pass index, and leaving it at its default
         // would surface as thread_id 0 with replay_pass 0 if a record ever did arrive.
-        user_data->value = pack_replay_user_data(common::get_tid(), *group);
+        user_data->value =
+            pack_replay_user_data(dispatch_data.dispatch_info.dispatch_id, common::get_tid(), pass);
         if(profile) *config = *profile;
     }
     else if(auto profile = get_device_counting_service(agent_id))
@@ -2742,50 +2670,34 @@ configure_pc_sampling_on_all_agents(uint64_t                        buffer_size,
 // that pass i maps to group i with no wrap/skip on agents with a different or partial group set
 // (the global --pmc group count can differ per agent). Returning 1 (a single group, or none)
 // disables replay, as for dispatches made while counter collection is paused or that the kernel
-// filters do not select: those run once, without counters.
+// filters do not select: those run once, without counters. --att-replay-pass can ask for more
+// passes than there are groups; the extra ones run the thread trace alone.
 uint64_t
 kernel_replay_pass_count_callback(rocprofiler_kernel_dispatch_info_t dispatch_info,
                                   rocprofiler_user_data_t /*user_data*/)
 {
-    const auto* plan = get_replay_plan(dispatch_info.dispatch_id);
-    ROCP_CI_LOG_IF(ERROR, !plan) << "kernel replay: no CONFIG plan for dispatch "
-                                 << dispatch_info.dispatch_id;
-    const auto n = (plan) ? plan->total_passes() : get_replay_group_count(dispatch_info.agent_id);
+    // While counter collection is paused (--selected-regions, roctxProfilerPause), a dispatch
+    // collects nothing and, as without replay, does not count toward the kernel filters.
+    if(int active = 0; rocprofiler_context_is_active(counter_collection_ctx, &active) !=
+                           ROCPROFILER_STATUS_SUCCESS ||
+                       active == 0)
+        return 1;
+
+    if(!is_targeted_kernel(
+           dispatch_info.kernel_id, dispatch_info.dispatch_id, counter_kernel_iteration()))
+        return 1;
+
+    // One pass per counter group, and more if --att-replay-pass names a pass beyond the last one:
+    // that pass runs the thread trace alone.
+    const auto& att_passes = tool::get_config().att_replay_passes;
+    const auto  n          = std::max<uint64_t>(
+        get_replay_group_count(dispatch_info.agent_id),
+        att_passes.empty() ? 0 : *std::max_element(att_passes.begin(), att_passes.end()) + 1);
     return (n == 0) ? 1 : n;
 }
 
-// Switch services for a replay pass of a dispatch planned with a thread trace pass: pass 0 traces
-// with counter collection off, and pass 1 swaps them. The SDK keeps a local toggle for the rest of
-// the loop and restores both contexts when the loop ends, so later passes need nothing.
-void
-select_thread_trace_pass_services(const rocprofiler_callback_tracing_kernel_replay_data_t& payload)
-{
-    auto toggle = [&payload](bool enable, rocprofiler_context_id_t ctx, std::string_view what) {
-        auto fn = enable ? payload.replay_start_context : payload.replay_stop_context;
-        if(!fn || ctx.handle == 0) return;
-        // NOT_STARTED: the context was inactive when the loop began (e.g. paused through roctx),
-        // so there is nothing to switch for this dispatch.
-        const auto status = fn(ctx);
-        ROCP_CI_LOG_IF(ERROR,
-                       status != ROCPROFILER_STATUS_SUCCESS &&
-                           status != ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_STARTED)
-            << "kernel replay: could not " << (enable ? "start " : "stop ") << what << " for pass "
-            << payload.current_pass << ": " << rocprofiler_get_status_string(status);
-    };
-
-    if(payload.current_pass == 0)
-    {
-        toggle(false, counter_collection_ctx, "counter collection");
-    }
-    else if(payload.current_pass == 1)
-    {
-        toggle(false, att_replay_context, "thread trace");
-        toggle(true, counter_collection_ctx, "counter collection");
-    }
-}
-
-// Kernel replay CONFIG callback: plan the dispatch and install the pass-count callback during
-// PHASE_ENTER so the SDK can query the number of replay passes for it.
+// Kernel replay CONFIG callback: install the pass-count callback during PHASE_ENTER so the SDK can
+// query the number of replay passes for each dispatch.
 void
 kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
                        rocprofiler_user_data_t* /*user_data*/,
@@ -2798,9 +2710,11 @@ kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
     if(record.operation == ROCPROFILER_KERNEL_REPLAY_CONFIG &&
        record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
     {
-        tl_replay_dispatch_targeted.reset();
-        tl_replay_plan             = plan_replay_dispatch(payload->dispatch_info);
+        // Tell the SDK how many passes to run for this dispatch (= counter groups for its agent,
+        // or 1 when counter collection is paused or the kernel filters do not select it).
         payload->replay_pass_count = kernel_replay_pass_count_callback;
+        // A new dispatch is configured here; the pass-count callback records its filter decision.
+        tl_replay_dispatch_targeted.reset();
     }
     else if(record.operation == ROCPROFILER_KERNEL_REPLAY_PASS)
     {
@@ -2817,10 +2731,6 @@ kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
                 << "kernel replay: SDK published current_pass=" << payload->current_pass
                 << " out of range for total_passes=" << payload->total_passes;
             tl_current_replay_pass = payload->current_pass;
-
-            if(const auto* plan = get_replay_plan(payload->dispatch_info.dispatch_id);
-               plan && plan->thread_trace_pass)
-                select_thread_trace_pass_services(*payload);
         }
         else if(record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
         {
@@ -3847,13 +3757,6 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
             tool::att_no_intercept::configure(callbacks.att_shader_data,
                                               tool::get_config().kernel_filter_range);
 
-        // Kernel replay runs dispatch thread trace as a pass of its own (see
-        // replay_dispatch_plan_t), which needs a context replay can switch per pass. Device-mode
-        // traces are not dispatch-scoped, so they keep their own paths and are not given a pass.
-        const bool att_replay = kernel_replay_active() && !att_no_intercept &&
-                                !handle_consecutive_kernels && !handle_marker_trace;
-        if(att_replay) create_pause_resume_ctx(att_replay_context, "kernel replay thread trace");
-
         for(auto& [id, agent] : tool_metadata->agents_map)
         {
             if(agent.type != ROCPROFILER_AGENT_TYPE_GPU) continue;
@@ -3878,16 +3781,15 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
             }
             else if(!handle_consecutive_kernels && !handle_marker_trace)
             {
-                ROCPROFILER_CALL(rocprofiler_configure_dispatch_thread_trace_service(
-                                     att_replay ? att_replay_context : get_client_ctx(),
-                                     id,
-                                     agent_params.data(),
-                                     agent_params.size(),
-                                     callbacks.att_dispatch,
-                                     callbacks.att_shader_data,
-                                     tool_data),
-                                 "thread trace service configure");
-                if(att_replay) replay_thread_trace_agents.emplace(id);
+                ROCPROFILER_CALL(
+                    rocprofiler_configure_dispatch_thread_trace_service(get_client_ctx(),
+                                                                        id,
+                                                                        agent_params.data(),
+                                                                        agent_params.size(),
+                                                                        callbacks.att_dispatch,
+                                                                        callbacks.att_shader_data,
+                                                                        tool_data),
+                    "thread trace service configure");
             }
             else
             {
@@ -3905,8 +3807,6 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         // Any agent not removed by above loop was not in the agents_map list
         for(const auto& entry : gpu_idx_set)
             ROCP_ERROR << "Invalid GPU Device Index: " << entry;
-
-        if(att_replay) start_context(att_replay_context, "kernel replay thread trace");
     }
 
     const auto defer_counter_start{tool::get_config().selected_regions};
@@ -4670,12 +4570,13 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
 
         for(auto& [key, att_files] : tool_metadata->att_filenames)
         {
-            auto [dispatch_id, agent_handle] = key;
-            std::string formats              = "json,csv";
+            auto [dispatch_id, agent_handle, replay_pass] = key;
+            std::string formats                           = "json,csv";
 
             auto ui_name = std::stringstream{};
             ui_name << fmt::format(
                 "ui_output_agent_{}_dispatch_{}", std::to_string(agent_handle), dispatch_id);
+            if(replay_thread_trace_active()) ui_name << fmt::format("_pass_{}", replay_pass);
             auto out_path = fmt::format("{}/{}", output_path, ui_name.str());
             auto in_path  = std::string(".");
 

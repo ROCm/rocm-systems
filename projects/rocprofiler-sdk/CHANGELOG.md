@@ -31,7 +31,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 **rocprofv3 (CLI):**
 
-  - `--att` can be combined with `--replay-mode kernel` (beta). Each profiled dispatch gets one extra replay pass, ahead of its counter passes, that runs the dispatch thread trace with counter collection switched off; the counter groups then run with the trace switched off. Device-mode thread trace options (`--att-consecutive-kernels`, `--att-no-intercept`, `--selected-regions`, `--collection-period`) and `--att-serialize-all` are rejected with `--replay-mode kernel`. `--att-serialize-all` would still serialize the counter passes after the thread-trace context is stopped.
+  - `--att` can be combined with `--replay-mode kernel` (beta). The dispatch thread trace runs on the replay passes chosen with the new `--att-replay-pass` option, which takes one or more 0-based pass indices (default: the last pass). Pass `i` still collects counter group `i`, so a traced pass shares its pass with a counter group, and an index past the last counter group adds a pass that traces alone. Each traced pass of a dispatch is written separately: thread trace files are named `<agent>_pass_<pass>_shader_engine_<se>_<dispatch_id>.att` and decoded to `ui_output_agent_<agent>_dispatch_<dispatch_id>_pass_<pass>`. Device-mode thread trace options (`--att-consecutive-kernels`, `--att-no-intercept`, `--selected-regions`, `--collection-period`) and `--att-serialize-all` are rejected with `--replay-mode kernel`.
 
 ### Changed
 
