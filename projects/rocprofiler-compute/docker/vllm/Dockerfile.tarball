@@ -52,7 +52,7 @@ RUN mkdir -p /results /models && \
         echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
         exit 1; \
     elif [ "${COMPUTE}" = "working-tree" ]; then \
-        python3 -m venv /opt/rocprofiler-compute-venv && \
+        /usr/bin/python3 -m venv /opt/rocprofiler-compute-venv && \
         /opt/rocprofiler-compute-venv/bin/pip install --upgrade pip && \
         /opt/rocprofiler-compute-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
         sdk_config="$(find /opt/rocm -name rocprofiler-sdkConfig.cmake -print -quit)" && \
