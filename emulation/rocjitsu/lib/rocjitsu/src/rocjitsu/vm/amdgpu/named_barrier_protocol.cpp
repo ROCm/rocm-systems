@@ -62,7 +62,7 @@ struct CounterExecution {
     if (counter.reached_threshold()) {
       ++notifications;
       last = change.site;
-      counter.signal_count = 0;
+      counter.complete_round();
     }
   }
 };
@@ -162,7 +162,7 @@ private:
       return CounterResult{entry};
     if (serial_) {
       const auto &c = serial_->counter;
-      return CounterResult{{c.member_count, c.member_count, c.signal_count, c.signal_count},
+      return CounterResult{{c.member_count(), c.member_count(), c.signal_count(), c.signal_count()},
                            serial_->notifications,
                            serial_->last};
     }
@@ -207,10 +207,10 @@ private:
                  unsigned &budget) const {
     if (executed == (1u << length_) - 1) {
       const auto &c = value.counter;
-      out.state.min_threshold = std::min(out.state.min_threshold, c.member_count);
-      out.state.max_threshold = std::max(out.state.max_threshold, c.member_count);
-      out.state.min_arrivals = std::min(out.state.min_arrivals, c.signal_count);
-      out.state.max_arrivals = std::max(out.state.max_arrivals, c.signal_count);
+      out.state.min_threshold = std::min(out.state.min_threshold, c.member_count());
+      out.state.max_threshold = std::max(out.state.max_threshold, c.member_count());
+      out.state.min_arrivals = std::min(out.state.min_arrivals, c.signal_count());
+      out.state.max_arrivals = std::max(out.state.max_arrivals, c.signal_count());
       if (value.notifications) {
         if (!out.notifications)
           out.last = value.last;
