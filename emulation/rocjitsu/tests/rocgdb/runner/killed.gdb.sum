@@ -1,0 +1,3 @@
+Running /src/gdb/testsuite/gdb.rocm/alpha.exp ...
+PASS: gdb.rocm/alpha.exp: fine
+FAIL: gdb.rocm/alpha.exp: brand new

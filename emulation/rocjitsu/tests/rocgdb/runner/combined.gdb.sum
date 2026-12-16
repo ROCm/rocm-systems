@@ -1,0 +1,19 @@
+Running /src/gdb/testsuite/gdb.rocm/alpha.exp ...
+PASS: gdb.rocm/alpha.exp: fine
+FAIL: gdb.rocm/alpha.exp: steady failure
+FAIL: gdb.rocm/alpha.exp: was fixed (timeout)
+FAIL: gdb.rocm/alpha.exp: brand new
+UNSUPPORTED: gdb.rocm/alpha.exp: no clusters
+XFAIL: gdb.rocm/alpha.exp: expected
+WARNING: host noise
+Running /src/gdb/testsuite/gdb.rocm/beta.exp ...
+PASS: gdb.rocm/beta.exp: fine
+FAIL: gdb.rocm/beta.exp: timing sensitive
+ERROR: breakpoints not deleted
+Running /src/gdb/testsuite/gdb.rocm/gamma.exp ...
+PASS: gdb.rocm/gamma.exp: was fixed
+UNRESOLVED: gdb.rocm/gamma.exp: changes status
+
+		=== gdb Summary ===
+
+# of expected passes		4
