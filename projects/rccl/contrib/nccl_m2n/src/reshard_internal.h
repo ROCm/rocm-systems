@@ -200,6 +200,8 @@ inline int gReshardGinContextCount = DEFAULT_GIN_CONTEXT_COUNT;
  * Local LSA fanout uses staging-buffer cursors and does not consume GIN space. */
 inline int gReshardPipeGinPeersPerSlot = STAGING_PIPE_GIN_PEERS_PER_SLOT;
 inline int gReshardPipeGinChannelsPerPeer = STAGING_PIPE_GIN_CHANNELS_PER_PEER;
+/* NCCL_RESHARD_PIPE_CONTROL_SLOTS: one never-released slot per PIPE signature; rank-uniform. */
+inline int gReshardPipeControlSlots = STAGING_PIPE_CONTROL_SLOTS;
 inline bool gReshardPipeLaunchOrder = true;
 /* Stream execution mode populated at first ncclM2nInit from
  * NCCL_RESHARD_USE_INTERNAL_STREAMS. Internal streams are the default; false
@@ -320,6 +322,9 @@ inline const ReshardStagingRuntimeConfig& reshardGetStagingRuntimeConfig() {
 }
 inline int reshardGetGinContextCount() {
   return gReshardGinContextCount;
+}
+inline int reshardGetPipeControlSlots() {
+  return gReshardPipeControlSlots;
 }
 inline int reshardGetPipeGinPeersPerSlot() {
   return gReshardPipeGinPeersPerSlot;
@@ -554,6 +559,8 @@ inline ncclResult_t reshardRecordDevCommUse(ReshardDevCommUse* use, cudaStream_t
 void reshardFailNextCompletionEventRecordForTest(bool bFailStreamSynchronize = false);
 void reshardFailNextCacheEventSynchronizeForTest();
 void reshardSplitSetLaneCompletionForTest(int lane, cudaEvent_t event);
+/* Appends a pool entry owned by no real communicator on cudaDev; cacheFinalize drops it. */
+void stagingBufferPoolAddPlaceholderForTest(int cudaDev);
 #endif
 
 ncclWindow_t* findCachedInternalWindowByPtr(ncclComm_t comm, void* buffer, size_t size,
@@ -838,6 +845,12 @@ struct StagingPipeDevicePlan;
 
 ncclResult_t launchStagingReshardDirect(StagingKernelParams* devParams, ncclDevComm* devComm, int numCtas,
                                         cudaStream_t stream, bool verbose);
+#ifdef NCCL_M2N_TESTING
+/* Warp size the staging launches use on the current device. */
+ncclResult_t stagingDeviceWarpSizeForTest(int* warp_size);
+/* The calling thread's cached warp size for cudaDev, or 0 if none. */
+int stagingCachedWarpSizeForTest(int cudaDev);
+#endif
 
 ncclResult_t launchStagingReshardPipe(const StagingKernelParams* hostParams,
                                          const StagingPipeCallParams* call, StagingKernelParams* devParams,
@@ -878,8 +891,13 @@ ncclResult_t buildStagingDirectTransferDescriptor(ncclComm_t globalComm, void* s
 
 struct StagingBufferState;
 
+/* With checkControlSlotsAgree, a new allocation is collective over comm and every rank must pass the same
+ * controlSlotCount. */
 ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStream_t stream, int activeChannels,
-                                     int capacityChannels, int controlSlotCount, StagingBufferState** outState);
+                                     int capacityChannels, int controlSlotCount, bool checkControlSlotsAgree,
+                                     StagingBufferState** outState);
+/* Collective over comm; fails on every rank unless all ranks pass the same value. */
+ncclResult_t reshardCheckRankUniformInt(ncclComm_t comm, cudaStream_t stream, int value, int rank, const char* what);
 
 ncclResult_t stagingBufferPoolRecordEvent(ncclComm_t comm, uint64_t poolKey, cudaStream_t stream);
 void stagingPipeControlSlotCacheReset();

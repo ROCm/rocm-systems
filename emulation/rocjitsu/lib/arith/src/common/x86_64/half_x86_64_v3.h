@@ -34,7 +34,7 @@ inline __m256 prepare_omod_f16(__m256 value, uint32_t instruction_flags) {
   auto bits = _mm256_castps_si256(value);
   auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(0x7fffffff));
   auto tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(smallest_normal), magnitude);
-  if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF) {
+  if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) == RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
     auto underflow = _mm256_cmpgt_epi32(_mm256_set1_epi32(twice_smallest_normal), magnitude);
     auto sign = _mm256_and_si256(bits, _mm256_set1_epi32(int(0x80000000u)));
     bits = _mm256_blendv_epi8(bits, sign, underflow);
@@ -47,11 +47,11 @@ inline __m256 prepare_omod_f16(__m256 value, uint32_t instruction_flags) {
 // bits through x86 conversion for selection operations.
 template <bool PreserveNan = false>
 __m256 half_input(__m256i words, int shift, uint32_t instruction_flags) {
-  auto halves =
-      _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(shift)),
-                       _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-  halves = _mm256_xor_si256(halves,
-                            _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_A ? 0x8000 : 0));
+  auto halves = _mm256_and_si256(
+      _mm256_srl_epi32(words, _mm_cvtsi32_si128(shift)),
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+  halves = _mm256_xor_si256(
+      halves, _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x8000 : 0));
 
   auto value = _mm256_cvtph_ps(
       _mm_packus_epi32(_mm256_castsi256_si128(halves), _mm256_extracti128_si256(halves, 1)));
@@ -103,6 +103,20 @@ __m256i half_narrow(__m256 value, bool saturate, unsigned rounding = 0) {
     result = _mm256_andnot_si256(clear_quiet, result);
   }
   return result;
+}
+
+// Keep finite FP32 FMA overflow distinguishable from an infinite input when
+// narrowing with FP16 saturation or toward-zero rounding.
+inline __m256 half_finite_fma_overflow(__m256 value, __m256 a, __m256 b, __m256 c) {
+  const auto magnitude = _mm256_set1_epi32(INT32_MAX);
+  const auto abs = [&](auto x) { return _mm256_and_si256(_mm256_castps_si256(x), magnitude); };
+  const auto inf = _mm256_set1_epi32(0x7f800000);
+  const auto largest = _mm256_max_epi32(abs(a), _mm256_max_epi32(abs(b), abs(c)));
+  const auto overflow =
+      _mm256_and_si256(_mm256_cmpeq_epi32(abs(value), inf), _mm256_cmpgt_epi32(inf, largest));
+  const auto limited = _mm256_or_si256(_mm256_set1_epi32(0x7f7fffff),
+                                       _mm256_andnot_si256(magnitude, _mm256_castps_si256(value)));
+  return _mm256_blendv_ps(value, _mm256_castsi256_ps(limited), _mm256_castsi256_ps(overflow));
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

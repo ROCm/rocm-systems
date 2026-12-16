@@ -1,15 +1,11 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Establish the default host FP environment for a test and restore its caller.
-// Production code assumes this environment and never changes it.
+// Give tests that deliberately change host FP state a default environment,
+// then restore the calling thread's environment on scope exit.
 #pragma once
 
-#include "util/host_target.h"
 #include <cfenv>
-#if RJ_HOST_ARCH_X86
-#include <xmmintrin.h>
-#endif
 
 namespace rocjitsu {
 

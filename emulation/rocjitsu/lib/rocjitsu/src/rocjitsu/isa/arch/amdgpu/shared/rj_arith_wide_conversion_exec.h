@@ -21,7 +21,8 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
                                       uint64_t modifiers, const Operand &destination,
                                       const Operand &source_a, const Operand *source_b,
                                       const Operand &scale_operand, uint8_t source_bytes,
-                                      uint8_t destination_bytes) {
+                                      uint8_t destination_bytes, bool narrow_a = false,
+                                      bool bf16_a = false) {
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   if (!exec_mask) {
     return;
@@ -36,13 +37,14 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
   }
   const uint64_t a_mask = SignedSpecialScale ? exec_mask : data_mask;
   const uint64_t b_mask = (SignedSpecialScale && !SeedB) ? exec_mask : data_mask;
-  using Input = std::conditional_t<PairA, VectorInput64, VectorInput32>;
+  using Input = std::conditional_t<PairA, VectorInput64, PackedFloatInput>;
   // Paired input uses all bytes; the single-register form selects its encoded bytes.
   auto read_a = [&]() {
     if constexpr (PairA) {
       return Input(registers, wave, source_a, a_mask);
     } else {
-      return Input(registers, wave, source_a, a_mask, source_bytes);
+      return Input(registers, wave, source_a, a_mask, narrow_a, /*replicate=*/false, bf16_a,
+                   source_bytes);
     }
   };
   Input a = read_a();
@@ -150,7 +152,7 @@ inline void execute_wide_scaled_widen(Wavefront &wave, Binary32Function wave32,
                                 : wave64(flags, exec_mask, mode, d, a.data(), &scale_data);
   };
   if (auto status = registers.try_bulk_write_vgprs<32>(destination, output_words, invoke)) {
-    if (*status != RJ_ARITH_SUCCESS) {
+    if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
     return;
@@ -162,7 +164,7 @@ inline void execute_wide_scaled_widen(Wavefront &wave, Binary32Function wave32,
   for (uint32_t reg = 0; reg < output_words; ++reg) {
     d[reg] = result[reg].data();
   }
-  if (invoke(d.data()) != RJ_ARITH_SUCCESS) {
+  if (invoke(d.data()) != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -250,7 +252,7 @@ void execute_wide_scaled_narrow(Wavefront &wave, Wave32 wave32, Wave64 wave64, u
   };
   if (auto status =
           registers.try_bulk_write_vgprs<output_words>(destination, output_words, invoke)) {
-    if (*status != RJ_ARITH_SUCCESS) {
+    if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
     return;
@@ -262,7 +264,7 @@ void execute_wide_scaled_narrow(Wavefront &wave, Wave32 wave32, Wave64 wave64, u
   for (uint32_t reg = 0; reg < output_words; ++reg) {
     d[reg] = result[reg].data();
   }
-  if (invoke(d.data()) != RJ_ARITH_SUCCESS) {
+  if (invoke(d.data()) != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }

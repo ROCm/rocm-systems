@@ -23,7 +23,9 @@ inline __m256i narrow(__m256i raw, __m256i seed, bool saturate, Fp8NarrowPolicy 
   constexpr int fraction_bits = Bf8 ? 2 : 3;
   bool fnuz = policy == Fp8NarrowPolicy::Fnuz;
   bool unsigned_format = policy == Fp8NarrowPolicy::E5M3;
-  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950;
+  // Gfx1250 shares the RDNA rules here; its callers saturate infinities first under FP16_OVFL.
+  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950 ||
+              policy == Fp8NarrowPolicy::Gfx1250;
   int terminal = fnuz ? 128 : unsigned_format ? 255 : Bf8 ? 124 : 127;
   int bias = unsigned_format ? 15 : (Bf8 ? 15 : 7) + int(fnuz);
   auto one = _mm256_set1_epi32(1), zero = _mm256_setzero_si256();
@@ -34,7 +36,7 @@ inline __m256i narrow(__m256i raw, __m256i seed, bool saturate, Fp8NarrowPolicy 
   auto alignment = _mm256_max_epi32(_mm256_sub_epi32(one, exponent), zero);
   __m256i result;
   if constexpr (Stochastic) {
-    if (rdna) {
+    if (rdna || fnuz) {
       significand = _mm256_srlv_epi32(significand, alignment);
       result = _mm256_srli_epi32(
           _mm256_add_epi32(significand, _mm256_srli_epi32(seed, 9 + fraction_bits)),
@@ -69,7 +71,8 @@ inline __m256i narrow(__m256i raw, __m256i seed, bool saturate, Fp8NarrowPolicy 
       result = select_greater(_mm256_set1_epi32(1 << fraction_bits), result, zero, result);
     } else {
       result =
-          select_greater(_mm256_set1_epi32(Bf8 ? 0x38700000 : 0x3c780000), magnitude, zero, result);
+          select_greater(_mm256_set1_epi32((Bf8 ? 0x38700000 : 0x3c780000) - (fnuz ? 0x800000 : 0)),
+                         magnitude, zero, result);
     }
   }
   auto sign =
@@ -85,7 +88,9 @@ inline __m256i narrow(__m256i raw, __m256i seed, bool saturate, Fp8NarrowPolicy 
              : unsigned_format ? _mm256_set1_epi32(255)
              : rdna            ? _mm256_set1_epi32(Bf8 ? 0xfe : 0xff)
                                : _mm256_or_si256(sign, _mm256_set1_epi32(127));
-  return select_greater(magnitude, _mm256_set1_epi32(0x7f800000), nan, result);
+  // MI300X FNUZ returns its NaN for either infinity too, also under FP16_OVFL,
+  // unlike the MI300 ISA guide's FP16_OVFL table (see fp8_narrow_impl.h).
+  return select_greater(magnitude, _mm256_set1_epi32(fnuz ? 0x7f7fffff : 0x7f800000), nan, result);
 }
 
 } // namespace rocjitsu::arith::x86_64_v3::fp8_narrow_detail

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
 #include "WaitUntil.h"
+#include "../../common/LogCapture.hpp"
 
 #include RAS_PROGRESS_MONITOR_CC_PATH
 
@@ -112,7 +114,24 @@ class RasProgressMonitorMicrotest : public ::testing::Test {
     comms_[i]->device.completedWorkCount[0] = marker;
   }
 
+  // Records what the worker logs (it logs from its own thread). INFO needs the debug level raised first, see
+  // ScopedDebugLogging in the tests that call this.
+  void RecordLog() {
+    g_ncclDebugLog = [this](ncclDebugLogLevel, unsigned long, const char*, int, const char* msg) {
+      std::lock_guard<std::mutex> lock(logMutex_);
+      log_.emplace_back(msg);
+    };
+  }
+  int LogCount(const std::string& needle) {
+    std::lock_guard<std::mutex> lock(logMutex_);
+    int n = 0;
+    for (const std::string& line : log_) n += line.find(needle) != std::string::npos;
+    return n;
+  }
+
   std::mutex countersMutex_;
+  std::mutex logMutex_;
+  std::vector<std::string> log_;
   std::vector<std::unique_ptr<TestComm>> comms_;
   std::atomic<int> lastSetDevice_{-1};
   std::atomic<hipError_t> setDeviceResult_{hipSuccess};
@@ -261,6 +280,52 @@ TEST_F(RasProgressMonitorMicrotest, IntervalsAreClampedAndWarningsRateLimited) {
   EXPECT_FALSE(progressCounterMonitorShouldWarn(&g, &lastWarnNs, 59, 50));
   EXPECT_TRUE(progressCounterMonitorShouldWarn(&g, &lastWarnNs, 60, 50));
   EXPECT_EQ(60u, lastWarnNs);
+}
+
+// A copy that never completes holds back every later one, so the mirror goes stale. The worker says so once the
+// copy has been pending for NCCL_PROGRESS_COUNTER_MONITOR_STALE_MS (floor 1000 ms), and only once per stalled
+// copy: the later polls that find it still pending stay quiet even after the warning rate limit has passed.
+TEST_F(RasProgressMonitorMicrotest, StalledCopyWarnsOnceAfterTheStaleThreshold) {
+  RcclUnitTesting::ScopedDebugLogging debugLogging(NCCL_LOG_INFO, NCCL_RAS);
+  RecordLog();
+  g_loadParam = ParamOverride({{"PROGRESS_COUNTER_MONITOR_POLL_MS", 50},
+                               {"PROGRESS_COUNTER_MONITOR_STALE_MS", 1000},
+                               {"PROGRESS_COUNTER_MONITOR_STALE_WARN_SEC", 1}});
+  g_hipAsyncOpsResult = hipErrorNotReady;
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(AddComm(1, 10)));
+  ASSERT_TRUE(waitUntil([&] { return eventRecords_ == 1; }));
+  EXPECT_EQ(0, LogCount("counter DMA still pending")) << "warned before the stale threshold";
+  ASSERT_TRUE(waitUntil([&] { return LogCount("counter DMA still pending") == 1; }, std::chrono::milliseconds(3000)));
+  // Longer than the 1 s warning rate limit: only the per-copy latch keeps a second warning from being logged.
+  std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+  EXPECT_EQ(1, LogCount("counter DMA still pending"));
+  EXPECT_EQ(1, copies_) << "the stalled copy must keep holding back the next one";
+}
+
+// While a copy is stuck the host mirror keeps its old contents; once the copy completes the worker catches up
+// with whatever the device counted in the meantime.
+TEST_F(RasProgressMonitorMicrotest, MirrorCatchesUpOnceAStalledCopyCompletes) {
+  g_hipAsyncOpsResult = hipErrorNotReady;
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(AddComm(1, 10)));
+  ASSERT_TRUE(waitUntil([&] { return eventRecords_ == 1 && HostMarker(0) == 10; }));
+  SetDeviceMarker(0, 77);
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // several polls
+  EXPECT_EQ(10u, HostMarker(0)) << "the mirror moved although the previous copy never completed";
+  g_hipAsyncOpsResult = hipSuccess;
+  EXPECT_TRUE(waitUntil([&] { return HostMarker(0) == 77; }));
+}
+
+// A failing completion query is reported (rate limited), and does not leave the worker waiting on a copy it can
+// no longer check: it drops the copy and keeps mirroring.
+TEST_F(RasProgressMonitorMicrotest, FailedCompletionQueryIsLoggedOnceAndMirroringContinues) {
+  RcclUnitTesting::ScopedDebugLogging debugLogging(NCCL_LOG_INFO, NCCL_RAS);
+  RecordLog();
+  g_hipAsyncOpsResult = hipErrorUnknown;
+  ASSERT_EQ(ncclSuccess, ncclProgressCounterMonitorInit(AddComm(1, 10)));
+  ASSERT_TRUE(waitUntil([&] { return copies_ >= 3; }));
+  SetDeviceMarker(0, 99);
+  EXPECT_TRUE(waitUntil([&] { return HostMarker(0) == 99; }));
+  EXPECT_EQ(1, LogCount("completion check failed")) << "one report per rate-limit window";
 }
 
 }  // namespace

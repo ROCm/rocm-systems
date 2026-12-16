@@ -128,17 +128,16 @@ template <int Width, int Lanes, typename Call> void check_div_scale(Call call) {
         source.v[reg][lane] = source.v[2 + 2 * (lane % 2) + reg][lane];
       }
     }
-    uint64_t flags =
-        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | (uint64_t(sample % 4) << 24);
+    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t(sample % 4) << 24);
     uint32_t mode = ((sample >> 2) & 3) << 6;
     if (sample & 16) {
-      flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+      flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
     }
     if (sample & 32) {
-      flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+      flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
     }
     if (sample & 64) {
-      mode |= RJ_ARITH_ALU_CLAMP;
+      mode |= RJ_INTERNAL_ARITH_ALU_CLAMP;
     }
     int dest = ((sample >> 3) & 3) * 2;
     Mask exec_mask = sample & 1 ? Mask(0xaaaaaaaaaaaaaaaaULL) : ~Mask(0);
@@ -187,7 +186,7 @@ template <int Width, int Lanes, typename Call> void check_div_scale(Call call) {
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
-      for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_ALU_NEG_A)}) {
+      for (uint64_t mode : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_NEG_A)}) {
         for (Mask exec_mask :
              {Mask(0), ~Mask(0), Mask(0xaaaaaaaaaaaaaaaaULL), Mask(1) << (Lanes - 1)}) {
           for (int aliasing_offset : aliasing_offsets) {
@@ -198,7 +197,7 @@ template <int Width, int Lanes, typename Call> void check_div_scale(Call call) {
             Mask condition = ~Mask(0);
             int result = call(flags, exec_mask, mode, r.v + aliasing_offset, &condition, r.v,
                               r.v + 2, r.v + 4);
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             uint64_t expected_condition = compute_div_scale_expected<Width>(
                 input, exec_mask, mode, aliasing_offset, expected_registers);
             EXPECT_EQ(condition, expected_condition);

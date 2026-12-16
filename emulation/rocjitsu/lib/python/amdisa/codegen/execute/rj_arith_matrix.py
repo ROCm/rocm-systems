@@ -56,8 +56,8 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
         return None
     bits = 16 if factors in ('F16', 'BF16') else 4 if factors == 'IU4' else 8
     packed = result in ('F16', 'BF16')
-    api = (
-        'rj_arith_'
+    func = (
+        'rj_internal_arith_'
         + ctx.inst.name.lower()
         + ('_gfx12' if not replicated_halfwave else '')
     )
@@ -95,7 +95,7 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
         lines.append(f'  s2 = registers.gfx115_wmma_source_base({s2}, s2);')
     lines += [
         '  uint64_t flags = wf.cu().arithmetic_flags();',
-        '  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;',
+        '  if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;',
     ]
     if packed:
         bf16 = str(factors == 'BF16').lower()
@@ -105,7 +105,7 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
         ]
     if result == 'I32':
         lines.append(
-            '  uint64_t modifiers = (inst_.neg & 3u) | (inst_.clamp ? RJ_ARITH_WMMA_CLAMP : 0u);'
+            '  uint64_t modifiers = (inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u);'
         )
     elif bits == 8:
         # Raw C sign aliases are ignored by the native matrix instruction.
@@ -117,13 +117,13 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
     if packed and replicated_halfwave:
         lines += [
             '  const bool high = (inst_.op_sel & 4u) != 0;',
-            '  if (high) modifiers |= RJ_ARITH_WMMA_HIGH_C_D;',
+            '  if (high) modifiers |= RJ_INTERNAL_ARITH_WMMA_HIGH_C_D;',
         ]
     extra_args = ', high ? 0xc : 0x3' if packed and replicated_halfwave else ''
     if not replicated_halfwave and factors == 'IU4' and depth == 16:
         extra_args = ', 0xf, 32'
     lines += [
-        f'  amdgpu::arith::exec_wmma(wf, lanes == 32 ? {wave_api(api, 32)} : {wave_api(api, 64)},',
+        f'  amdgpu::arith::exec_wmma(wf, lanes == 32 ? {wave_api(func, 32)} : {wave_api(func, 64)},',
         '      flags, modifiers, dst, src0_base, src1_base, s2,',
         f'      {factor_count}, {result_count},',
         f'      {s2}.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt{extra_args});',

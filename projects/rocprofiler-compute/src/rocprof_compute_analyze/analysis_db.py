@@ -89,6 +89,7 @@ from utils.metrics.expression import transform_expression
 from utils.metrics.metric_evaluator import collectables_per_table, counter_table_index
 from utils.mi_gpu_spec import mi_gpu_specs, roofline_column
 from utils.roofline_calc import (
+    AI_METRIC_TO_FIELD,
     SUPPORTED_DATATYPES,
     OpsSupport,
 )
@@ -445,7 +446,9 @@ class db_analysis(OmniAnalyze_Base):
                         l0_cache_data=getattr(roofline_data, "l0_cache_data", None),
                         l1_cache_data=getattr(roofline_data, "l1_cache_data", None),
                         l2_cache_data=getattr(roofline_data, "l2_cache_data", None),
-                        hbm_cache_data=getattr(roofline_data, "hbm_cache_data", None),
+                        device_memory_data=getattr(
+                            roofline_data, "device_memory_data", None
+                        ),
                         lds_cache_data=getattr(roofline_data, "lds_cache_data", None),
                         kernel=kernel_objs[kernel_key],
                     )
@@ -1577,20 +1580,19 @@ class db_analysis(OmniAnalyze_Base):
                 )
                 continue
 
-            roofline_data_expressions = dict(
-                zip(roofline_data_df["Metric"], roofline_data_df["Value"])
-            )
+            table = dict(zip(roofline_data_df["Metric"], roofline_data_df["Value"]))
             roofline_data_expressions = {
-                "total_flops": roofline_data_expressions.get(
-                    "Performance (GFLOPs)", ""
-                ),
-                "l0_cache_data": roofline_data_expressions.get("AI L0", ""),
-                "l1_cache_data": roofline_data_expressions.get("AI L1", ""),
-                "l2_cache_data": roofline_data_expressions.get("AI L2", ""),
-                "hbm_cache_data": roofline_data_expressions.get("AI HBM", "")
-                or roofline_data_expressions.get("AI VRAM", ""),
-                "lds_cache_data": roofline_data_expressions.get("AI LDS", ""),
+                "total_flops": table.get("Performance (GFLOPs)", "")
             }
+            for metric, expression in table.items():
+                field = AI_METRIC_TO_FIELD.get(metric)
+                if field is None:
+                    continue
+                if field in ("ai_hbm", "ai_vram"):
+                    column = "device_memory_data"
+                else:
+                    column = f"{field[3:]}_cache_data"
+                roofline_data_expressions[column] = expression
 
             # Calculate kernel-level roofline data
             top_kernels = (

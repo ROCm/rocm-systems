@@ -704,6 +704,7 @@ struct Info : public amd::EmbeddedObject {
   bool aqlBarrierValue_;
 
   bool pcie_atomics_;  //!< Pcie atomics support flag
+  bool pcie_atomics64_;  //!< 64-bit Pcie atomics support flag
 
   bool virtualMemoryManagement_;       //!< Virtual memory management support
   size_t virtualMemAllocGranularityMinimum_;  //!< minimum virtual memory allocation size/addr granularity
@@ -774,7 +775,9 @@ class Settings {
       uint groupMemCarveout_ : 1;             //!< Group memory carveout functionality
       uint sdma_indirect_supported_ : 1;     //!< SDMA linear indirect copy (gfx1250+)
       uint aql_device_ring_buf_ : 1;          //!< Place the AQL queue ring buffer in device memory
-      uint reserved_ : 7;
+      uint sdma_wait_signal_supported_ : 1;   //!< SDMA memory wait/signal in batch copies
+      uint sdma_poll64_supported_ : 1;        //!< SDMA 64-bit masked memory poll (gfx1250+)
+      uint reserved_ : 5;
     };
     uint value_;
   };
@@ -1447,13 +1450,14 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   virtual void HiddenHeapInit() = 0;
 
   //! Fast-path dispatch using a pre-built contiguous flat packet buffer.
-  virtual bool dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
+  virtual bool dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatPacketData,
                                           const std::vector<uint32_t>& validFullHeaders,
                                           amd::AccumulateCommand* vcmd = nullptr,
                                           bool attach_signal = false,
                                           bool pre_patched = false,
                                           bool blocking = false,
-                                          const std::vector<uint8_t>* flatMetadataData = nullptr) {
+                                          const std::vector<uint8_t>* flatMetadataData = nullptr,
+                                          bool hasLaunchDescriptors = true) {
     return false;
   }
 
@@ -1808,7 +1812,8 @@ class Device : public RuntimeObject {
     kLinkLinkType = 0,
     kLinkHopCount,
     kLinkDistance,
-    kLinkAtomicSupport
+    kLinkAtomicSupport,
+    kLinkAtomic64Support
   } LinkAttribute;
 
   typedef enum MemorySegment {
@@ -2403,6 +2408,9 @@ class Device : public RuntimeObject {
     uint8_t* flat_packet; // pointer into flatPacketData (patched directly at launch)
     int hw_event_index;   // index into the launch's hw_events, or kExternalHwEvent
     int dep_slot;  // kCompletionSignal, kExtDispatchDepSignal, or 0-4 for barrier dep_signal[slot]
+    //! The metadata-prefetch packet of flat_packet, index-aligned in the flat metadata buffer.
+    //! A kCompletionSignal patch writes the signal's event_id there. Null with flat_packet.
+    uint8_t* flat_metadata = nullptr;
   };
 
   //! Create a barrier packet that waits on num_deps signals. num_deps == 1
@@ -2536,6 +2544,9 @@ class Device : public RuntimeObject {
   virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) {
     return false;
   }
+
+  //! True unless the memory is owned by another device whose link lacks 64-bit atomics
+  virtual bool HasAtomics64Link(amd::Memory& memory) { return true; }
 
   //! Returns the queues that have at least one submitted command
   std::vector<amd::CommandQueue*> getActiveQueues();

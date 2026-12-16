@@ -221,7 +221,12 @@ inline Result matches_drop_output(const FaultMutationContext &context,
     }
     cave += 8;
   }
-  if (cave != text.size()) {
+  // Only the Instrumentor's code-end padding follows the cave.
+  const IsaTargetDescriptor *target =
+      default_isa_target_registry().find(context.source().target_id());
+  std::vector<uint8_t> code(mutant_bytes, mutant_bytes + std::min<uint64_t>(cave, text.size()));
+  if (!target || cave > text.size() || append_code_end_padding(code, target->family).failed() ||
+      code.size() != text.size()) {
     return mismatch();
   }
   // Fresh analysis checks executable load coverage, descriptor entry resolution,

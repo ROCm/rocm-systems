@@ -191,6 +191,7 @@ set(TEST_signalset 172)
 set(TEST_signalwaituntil 173)
 set(TEST_qp_putnbi_poll 174)
 set(TEST_sdma_putnbi_poll 175)
+set(TEST_signal_ops_on_stream 176)
 set(TEST_tile_put_rowmajor_start_coord 177)
 set(TEST_tile_get_rowmajor_start_coord 178)
 set(TEST_tile_put_wave_rowmajor_start_coord 179)
@@ -209,19 +210,20 @@ set(TEST_tile_put_wave_3d 191)
 set(TEST_tile_get_wave_3d 192)
 set(TEST_tile_put_wave_4d 193)
 set(TEST_tile_get_wave_4d 194)
-set(TEST_signal_ops_on_stream 195)
-set(TEST_tile_put_3d_strided 196)
-set(TEST_tile_get_3d_strided 197)
-set(TEST_tile_put_wg_3d_strided 198)
-set(TEST_tile_get_wg_3d_strided 199)
-set(TEST_tile_put_wave_3d_strided 200)
-set(TEST_tile_get_wave_3d_strided 201)
-set(TEST_tile_put_4d_strided 202)
-set(TEST_tile_get_4d_strided 203)
-set(TEST_tile_put_wg_4d_strided 204)
-set(TEST_tile_get_wg_4d_strided 205)
-set(TEST_tile_put_wave_4d_strided 206)
-set(TEST_tile_get_wave_4d_strided 207)
+set(TEST_tile_put_3d_strided 195)
+set(TEST_tile_get_3d_strided 196)
+set(TEST_tile_put_wg_3d_strided 197)
+set(TEST_tile_get_wg_3d_strided 198)
+set(TEST_tile_put_wave_3d_strided 199)
+set(TEST_tile_get_wave_3d_strided 200)
+set(TEST_tile_put_4d_strided 201)
+set(TEST_tile_get_4d_strided 202)
+set(TEST_tile_put_wg_4d_strided 203)
+set(TEST_tile_get_wg_4d_strided 204)
+set(TEST_tile_put_wave_4d_strided 205)
+set(TEST_tile_get_wave_4d_strided 206)
+set(TEST_host_putmem_signal 207)
+set(TEST_host_putmem_signal_add 208)
 
 # MPI should already be found by the parent CMakeLists.txt
 # Use standard CMake MPI variables set by find_package(MPI)
@@ -1569,6 +1571,20 @@ function(add_host_tests)
         add_rocshmem_functional_test(NAME host_wait_until_some_status RANKS 2 WORKGROUPS 1 THREADS 1
             ENV_VARS "ROCSHMEM_TEST_UUID=1")
     end_test_group()
+
+    # Host put-with-signal - verbs host transport only. putmem_signal, signal
+    # set/add and signal query are implemented only on the verbs host path (see
+    # HostInterface::putmem_signal), so these run over the GDA backend with
+    # ROCSHMEM_HOST_TRANSPORT=verbs and require a USE_HOST_VERBS build and an
+    # RDMA-capable NIC.
+    if(USE_HOST_VERBS)
+        begin_test_group(CATEGORY "HOST;SIGNAL" TIER comprehensive BACKENDS "gda" GPUS "all")
+            add_rocshmem_functional_test(NAME host_putmem_signal     RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536
+                ENV_VARS "ROCSHMEM_TEST_UUID=1;ROCSHMEM_HOST_TRANSPORT=verbs")
+            add_rocshmem_functional_test(NAME host_putmem_signal_add RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536
+                ENV_VARS "ROCSHMEM_TEST_UUID=1;ROCSHMEM_HOST_TRANSPORT=verbs")
+        end_test_group()
+    endif()
 endfunction()
 
 ###############################################################################

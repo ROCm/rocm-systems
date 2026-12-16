@@ -13,11 +13,12 @@
 #include "file.h"
 #include "state.h"
 #include "stream.h"
+#include "sys.h"
 
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <stdexcept>
+#include <syslog.h>
 #include <utility>
 
 using namespace std;
@@ -165,8 +166,15 @@ DriverState::getFile(hipFileHandle_t fh)
 void
 DriverState::registerStream(const hipStream_t hip_stream, uint32_t flags)
 {
+    // Built outside state_mutex: it makes HIP calls. Two threads registering the same stream both build one,
+    // and the second to insert it gets "already registered".
+    auto stream = StreamMap::makeRegisteredStream(hip_stream, flags);
+    if (!stream) {
+        return;
+    }
+
     unique_lock<shared_mutex> ulock{state_mutex};
-    stream_map->registerStream(hip_stream, flags);
+    stream_map->registerStream(std::move(stream));
 }
 
 void
@@ -259,10 +267,13 @@ DriverState::decrRefCount()
 {
     unique_lock<shared_mutex> ulock{state_mutex};
 
-    // Decrement the reference count
-    if (ref_count > 0) {
-        ref_count--;
+    // Check and decrement under the same lock, so that concurrent callers
+    // can't both see a count of one and both decrement it
+    if (ref_count == 0) {
+        throw DriverNotInitialized();
     }
+
+    ref_count--;
 
     // Clear the maps if the reference count just hit zero
     if (ref_count == 0) {
@@ -274,14 +285,10 @@ DriverState::decrRefCount()
                 backend->driver_state_teardown();
             }
             catch (...) {
-                // Ignore exceptions during teardown
+                // Keep going, so the other backends are torn down too
+                Context<Sys>::get()->syslog(LOG_ERR, "Unable to tear down a backend's driver state");
             }
         }
-    }
-
-    // Negative reference count, should never get here
-    if (ref_count < 0) {
-        throw std::runtime_error("negative state reference count");
     }
 }
 

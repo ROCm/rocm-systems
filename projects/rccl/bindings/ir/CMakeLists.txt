@@ -229,10 +229,16 @@ add_custom_command(
 # but opt's `internalize` pass takes EXACT symbol names, not globs -- the
 # literal token "nccl*" matches no symbol, so every wrapper thunk gets
 # internalized and dropped to internal linkage. We list the public surface
-# explicitly instead; keep this set in sync with the NCCL_IR_EXTERN_C
-# entries in nccl_device_wrapper.h.
+# explicitly instead. As in the LTO IR step below, NCCL_IR_EXPORT's
+# `used, retain` already puts every thunk in @llvm.used, which internalize
+# never internalizes, so a name missing here is still exported: the list
+# records the surface, and test_barrier_session_exports checks it. Keep this
+# set in sync with the NCCL_IR_EXPORT entries in nccl_device_wrapper.h.
 set(RCCL_DEVICE_BC_PUBLIC_API
     # [A] Always-on
+    ncclLsaBarrierSession_C_size
+    ncclGinBarrierSession_C_size
+    ncclBarrierSession_C_size
     ncclGetPeerPointerTeam
     # [B] ncclCoopAny + LSA barrier session
     ncclCoopAnyInitThread
@@ -248,11 +254,15 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclLsaBarrierSessionArrive
     ncclLsaBarrierSessionWait
     ncclLsaBarrierSessionSync
+    ncclLsaBarrierSessionDestroy
     # [C] GIN + composite barrier session
     ncclGinBarrierSessionInit
+    ncclGinBarrierSessionInitAllContexts
     ncclGinBarrierSessionSync
+    ncclGinBarrierSessionDestroy
     ncclBarrierSessionInit
     ncclBarrierSessionSync
+    ncclBarrierSessionDestroy
 )
 # [D] ReduceCopy: one thunk per op and type, matching NCCL_IR_TYPES /
 # NCCL_IR_MULTIMEM_TYPES in src/util.h.

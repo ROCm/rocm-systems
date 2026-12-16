@@ -25,6 +25,9 @@ template <IntegerTernary Op>
 void integer_ternary_x86_64_v4(uint32_t exec_mask, uint32_t *d, const uint32_t *a,
                                const uint32_t *b, const uint32_t *c);
 
+void add_shift2_x86_64_v3(uint32_t mask, uint32_t *d, uint32_t a, const uint32_t *b);
+void add_shift2_x86_64_v4(uint32_t mask, uint32_t *d, uint32_t a, const uint32_t *b);
+
 } // namespace rocjitsu::arith
 
 #endif

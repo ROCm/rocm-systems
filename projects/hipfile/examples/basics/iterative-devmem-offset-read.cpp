@@ -148,7 +148,7 @@ main(int argc, char *argv[])
 
             nbytes = hipFileRead(in_handle, devbuf, this_chunk,
                                  /*file_offset=*/static_cast<hoff_t>(bytes_read),
-                                 /*buf_offset=*/static_cast<hoff_t>(bytes_read));
+                                 /*buffer_offset=*/static_cast<hoff_t>(bytes_read));
             if (nbytes < 0) {
                 fprintf(stderr, "Could not read from %s (%zd) (%s)\n", in_path, nbytes,
                         IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));
@@ -173,7 +173,7 @@ main(int argc, char *argv[])
     }
 
     nbytes = hipFileWrite(out_handle, devbuf, alloc_size, /*file_offset=*/0,
-                          /*buf_offset=*/0);
+                          /*buffer_offset=*/0);
     if (nbytes < 0) {
         fprintf(stderr, "Could not write to %s (%zd) (%s)\n", out_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));

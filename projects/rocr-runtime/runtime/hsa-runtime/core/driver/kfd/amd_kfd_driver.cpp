@@ -287,8 +287,10 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
     handle->owns_allocation = true;
   };
 
-  kmt_alloc_flags.ui32.ExecuteAccess =
-      (alloc_flags & core::MemoryRegion::AllocateExecutable ? 1 : 0);
+  // A region may already carry execute permission, e.g. a device kernarg
+  // region. Requests only add it.
+  if (alloc_flags & core::MemoryRegion::AllocateExecutable)
+    kmt_alloc_flags.ui32.ExecuteAccess = 1;
 
   if (m_region.IsSystem() &&
       (alloc_flags & core::MemoryRegion::AllocateNonPaged)) {
@@ -320,6 +322,15 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
             ? 1
             : kmt_alloc_flags.ui32.Uncached);
 
+  // A signal batch arena of up to a block comes from the region's signal heap (below). With
+  // HSA_DISABLE_FRAGMENT_ALLOCATOR=1 it gets an allocation of its own instead, uncached like a
+  // heap block.
+  const bool fragment_alloc_disabled =
+      core::Runtime::runtime_singleton_->flag().disable_fragment_alloc();
+  const bool signal_heap_arena = (alloc_flags & core::MemoryRegion::AllocateSignalArena) &&
+                                 size <= m_region.fragment_block_size();
+  if (signal_heap_arena && fragment_alloc_disabled) kmt_alloc_flags.ui32.Uncached = 1;
+
   kmt_alloc_flags.ui32.QueueObject =
       (alloc_flags & core::MemoryRegion::AllocateQueueObject ? 1
                                                              : kmt_alloc_flags.ui32.QueueObject);
@@ -341,9 +352,15 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
              : kmt_alloc_flags.ui32.Contiguous);
   }
 
+  // Signal batch arenas are sub-allocated from the region's signal heap
+  if (signal_heap_arena && !fragment_alloc_disabled && !kmt_alloc_flags.ui32.NoAddress) {
+    mem = m_region.signal_fragment_alloc(size);
+    populate_handle();
+    return HSA_STATUS_SUCCESS;
+  }
+
   if (!kmt_alloc_flags.ui32.NoAddress) {
-    bool subAllocEnabled =
-        !core::Runtime::runtime_singleton_->flag().disable_fragment_alloc();
+    bool subAllocEnabled = !fragment_alloc_disabled;
     // Avoid modifying executable or queue allocations.
     bool useSubAlloc = subAllocEnabled;
     useSubAlloc &=
