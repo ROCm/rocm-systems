@@ -50,7 +50,7 @@ void check(Call call, int operation) {
       }
       uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                        (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
-      ASSERT_EQ(call(flags, 7, 0, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
+      ASSERT_EQ(call(flags, 7, 0, r.v[6], r.v[0], r.v[2], r.v[4], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 6, 0, Width),
                 Gfx950 ? (operation == 1 ? 0 : sign) : (operation == 0 ? sign : 0));
@@ -149,14 +149,14 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
                   r.v[source][lane] = sources[source][lane];
                 }
               }
-              ASSERT_EQ(call(flags, 15, omod, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+              ASSERT_EQ(call(flags, 15, omod, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                         RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(r.v[3][0], maximum ? 0x40400000U : 0x3f800000U);
               EXPECT_EQ(r.v[3][1], maximum ? 0x40800000U : 0x40000000U);
               EXPECT_EQ(r.v[3][2], maximum ? 0xbf800000U : 0xc0400000U);
               EXPECT_EQ(r.v[3][3], 0x7fc00001U);
-              ASSERT_EQ(call(flags, 15, omod | RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 3, r.v, r.v + 1,
-                             r.v + 2, nullptr),
+              ASSERT_EQ(call(flags, 15, omod | RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[3], r.v[0], r.v[1],
+                             r.v[2], nullptr),
                         RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(r.v[3][0], 0x3f800000U);
               EXPECT_EQ(r.v[3][1], 0x3f800000U);
@@ -171,7 +171,7 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
   // FP status reporting is not modeled for these instructions.
   Registers<4, Lanes> r;
   EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1,
-                 RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                 RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
             RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
 }
 } // namespace

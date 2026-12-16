@@ -3,6 +3,7 @@
 
 // Tests for NaN-propagating minimum/maximum.
 
+#include "common/registers.h"
 #include "fp/reference.h"
 #include "fp/selection_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -95,19 +96,27 @@ TEST(FpMaximumF64W64, Arithmetic) {
 
 // Strict selects the first NaN and quiets it while preserving its sign and payload.
 TEST(FpMinimumMaximum, FirstNaN) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
   const struct {
-    decltype(&rj_internal_arith_v_minimum_f32_w32) call;
+    CaseCall32 call;
     int width;
     uint64_t a, b, expected;
-  } cases[] = {{rj_internal_arith_v_minimum_f16_w32, 16, 0xfc04, 0x7c01, 0xfe04},
-               {rj_internal_arith_v_maximum_f16_w32, 16, 0xfc04, 0x7c01, 0xfe04},
-               {rj_internal_arith_v_minimum_f32_w32, 32, 0xffc00000, 0x7f800001, 0xffc00000},
-               {rj_internal_arith_v_maximum_f32_w32, 32, 0xffc00000, 0x7f800001, 0xffc00000},
-               {rj_internal_arith_v_minimum_f64_w32, 64, 0xfff0000000000004ULL,
-                0x7ff0000000000001ULL, 0xfff8000000000004ULL},
-               {rj_internal_arith_v_maximum_f64_w32, 64, 0xfff0000000000004ULL,
-                0x7ff0000000000001ULL, 0xfff8000000000004ULL}};
+  } cases[] = {
+      {register_case<CaseCall32, rj_internal_arith_v_minimum_f16_w32>, 16, 0xfc04, 0x7c01, 0xfe04},
+      {register_case<CaseCall32, rj_internal_arith_v_maximum_f16_w32>, 16, 0xfc04, 0x7c01, 0xfe04},
+      {register_case<CaseCall32, rj_internal_arith_v_minimum_f32_w32>, 32, 0xffc00000, 0x7f800001,
+       0xffc00000},
+      {register_case<CaseCall32, rj_internal_arith_v_maximum_f32_w32>, 32, 0xffc00000, 0x7f800001,
+       0xffc00000},
+      {register_case<CaseCall32, rj_internal_arith_v_minimum_f64_w32>, 64, 0xfff0000000000004ULL,
+       0x7ff0000000000001ULL, 0xfff8000000000004ULL},
+      {register_case<CaseCall32, rj_internal_arith_v_maximum_f64_w32>, 64, 0xfff0000000000004ULL,
+       0x7ff0000000000001ULL, 0xfff8000000000004ULL}};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (const auto &sample : cases) {
       Registers<6, 32> r;

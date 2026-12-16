@@ -96,7 +96,7 @@ void check_preop_inputs(Call call, bool high_banks) {
                           (scenario & 16 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
           uint32_t status = 0x80000000U;
           ASSERT_EQ(
-              call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, actual.v + 2, &status),
+              call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, actual.v[2], &status),
               RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000000U);
           // Source signs and fractions are irrelevant. The inherited table
@@ -120,7 +120,7 @@ void check_preop_inputs(Call call, bool high_banks) {
       [&](auto f, auto m) {
         uint32_t status = 123;
         int error = call(f, WaveMask<Lanes>(~WaveMask<Lanes>(0)), m, actual.v + 3, actual.v,
-                         actual.v + 2, &status);
+                         actual.v[2], &status);
         actual.expect_preserved(input, 0, 0);
         EXPECT_EQ(status, 123U);
         return error;
@@ -171,7 +171,7 @@ TEST(TrigPreop, ReportingWithoutStatusAliasesSelectorInUpperHalf) {
       selector[31] = 0xdeadbeefU;
       uint32_t *dest[] = {selector, high};
       const uint32_t *exponent[] = {nullptr, high}, *select[] = {selector};
-      ASSERT_EQ(call(cpu | policy, UINT64_C(1) << 63, 0, dest, exponent, select, nullptr),
+      ASSERT_EQ(call(cpu | policy, UINT64_C(1) << 63, 0, dest, exponent, select[0], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ((uint64_t(high[63]) << 32) | selector[63], 0x3fe45f306dc9c882ULL);
       EXPECT_EQ(selector[31], 0xdeadbeefU);
@@ -190,20 +190,20 @@ TEST(TrigPreop, TableTailAndOutputFlushing) {
       hi[0] = 0x7b012345;
       selector[0] = 5;
       const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-      ASSERT_EQ(call(flags, 1, 0, d, a, b, &status), 0);
+      ASSERT_EQ(call(flags, 1, 0, d, a, b[0], &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x0000180cc1180000ULL);
       hi[0] = 0x00012345;
       selector[0] = 0x14;
-      ASSERT_EQ(call(flags, 1, 0, d, a, b, &status), 0);
+      ASSERT_EQ(call(flags, 1, 0, d, a, b[0], &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x294aULL);
-      ASSERT_EQ(call(flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, 0, d, a, b, &status),
-                0);
+      ASSERT_EQ(
+          call(flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, 0, d, a, b[0], &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0ULL);
       // OMOD also flushes this captured table-tail value, independently of MODE.
       for (auto mode : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
                         RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
         ASSERT_EQ(
-            call(flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, mode, d, a, b, &status),
+            call(flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, mode, d, a, b[0], &status),
             0);
         EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0ULL);
       }
@@ -240,11 +240,11 @@ TEST(TrigPreop, OmodFlushesSubnormalTableValueBeforeScaling) {
           uint32_t *d[] = {lo, hi};
           const uint32_t *a[] = {r.v[0], r.v[1]}, *b[] = {r.v[2]};
           ASSERT_EQ(call == 0   ? rj_internal_arith_v_trig_preop_f64_w32(flags, ~0U, sample.omod, d,
-                                                                         a, b, nullptr)
+                                                                         a, b[0], nullptr)
                     : call == 1 ? rj_internal_arith_v_trig_preop_f64_w64(flags, ~0ULL, sample.omod,
-                                                                         d, a, b, nullptr)
+                                                                         d, a, b[0], nullptr)
                                 : rj_internal_arith_v_trig_preop_f64_w32_gfx12(
-                                      flags, ~0U, sample.omod, d, a, b, nullptr),
+                                      flags, ~0U, sample.omod, d, a, b[0], nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < (call == 1 ? 64 : 32); ++lane) {
             EXPECT_EQ((uint64_t(hi[lane]) << 32) | lo[lane], 0ULL) << lane;

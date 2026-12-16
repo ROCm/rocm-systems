@@ -56,37 +56,32 @@ inline void execute_division(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
   using Input = std::conditional_t<Width == 64, VectorInput64, VectorInput32>;
   Input a(registers, wave, lhs, exec_mask), b(registers, wave, rhs, exec_mask),
       c(registers, wave, third, exec_mask);
-  const auto words = [](Input &input) -> const uint32_t *const * {
-    if constexpr (Width == 64) {
-      return input.data.data();
-    } else {
-      return &input.data;
-    }
-  };
   uint64_t condition = 0;
   uint32_t causes = 0;
-  const auto invoke = [&](uint32_t *const *d, uint64_t write_mask) {
+  const auto invoke = [&](auto output, uint64_t write_mask) {
     if constexpr (Op == DivisionOperation::Scale) {
       if (wave.wf_size() == 32) {
         uint32_t narrow_condition = 0;
-        const int error = wave32(flags, uint32_t(write_mask), modifiers, d, &narrow_condition,
-                                 words(a), words(b), words(c));
+        const int error = wave32(flags, uint32_t(write_mask), modifiers, output, &narrow_condition,
+                                 a.operand(), b.operand(), c.operand());
         condition = narrow_condition;
         return error;
       }
-      return wave64(flags, write_mask, modifiers, d, &condition, words(a), words(b), words(c));
+      return wave64(flags, write_mask, modifiers, output, &condition, a.operand(), b.operand(),
+                    c.operand());
     } else {
       uint32_t *state = &causes;
       if constexpr (Op == DivisionOperation::Fixup) {
-        return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(write_mask), modifiers, d, words(a), words(b), words(c),
-                            state)
-                   : wave64(flags, write_mask, modifiers, d, words(a), words(b), words(c), state);
+        return wave.wf_size() == 32 ? wave32(flags, uint32_t(write_mask), modifiers, output,
+                                             a.operand(), b.operand(), c.operand(), state)
+                                    : wave64(flags, write_mask, modifiers, output, a.operand(),
+                                             b.operand(), c.operand(), state);
       } else {
-        return wave.wf_size() == 32 ? wave32(flags, uint32_t(write_mask), modifiers, d, words(a),
-                                             words(b), words(c), uint32_t(old_condition), state)
-                                    : wave64(flags, write_mask, modifiers, d, words(a), words(b),
-                                             words(c), old_condition, state);
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(write_mask), modifiers, output, a.operand(),
+                            b.operand(), c.operand(), uint32_t(old_condition), state)
+                   : wave64(flags, write_mask, modifiers, output, a.operand(), b.operand(),
+                            c.operand(), old_condition, state);
       }
     }
   };
@@ -98,8 +93,15 @@ inline void execute_division(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
     for (unsigned reg = 0; reg < Width / 32; ++reg) {
       d[reg] = result[reg].data();
     }
+    auto staged = [&] {
+      if constexpr (Width == 64) {
+        return d.data();
+      } else {
+        return d[0];
+      }
+    };
     success = !wave.instruction_execution_failed() &&
-              invoke(d.data(), exec_mask) == RJ_INTERNAL_ARITH_SUCCESS;
+              invoke(staged(), exec_mask) == RJ_INTERNAL_ARITH_SUCCESS;
     if (!success) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     } else if (write_mask) {
@@ -116,7 +118,9 @@ inline void execute_division(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
       if constexpr (Width == 64) {
         success = write_vector64_result(wave, registers, destination, write_mask, publish);
       } else {
-        success = write_vector32_result(wave, registers, destination, write_mask, publish);
+        success = write_vector32_result(
+            wave, registers, destination, write_mask,
+            [&](uint32_t *word, uint64_t lanes) { return publish(&word, lanes); });
       }
     }
   } else if constexpr (Width == 64) {
