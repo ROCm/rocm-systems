@@ -3287,14 +3287,6 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
     }
   }
 
-  if (attrs != nullptr && !stream.device().settings().sdma_swap_supported_) {
-    for (size_t i = 0; i < numAttrs; ++i) {
-      if (attrs[i].flags & hipMemcpyFlagExtOpSwap) {
-        return hipErrorNotSupported;
-      }
-    }
-  }
-
   if (attrs != nullptr && !stream.device().settings().sdma_indirect_supported_) {
     const unsigned int kIndirectMask =
         hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
