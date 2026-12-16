@@ -202,7 +202,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 596 · build snapshot" aria-label="Stars: 596">596</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 545 · build snapshot" aria-label="Forks: 545">545</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 544 · build snapshot" aria-label="Forks: 544">544</li>
       </ul>
     </div>
   </a>
@@ -254,7 +254,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 596 · build snapshot" aria-label="Stars: 596">596</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 545 · build snapshot" aria-label="Forks: 545">545</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 544 · build snapshot" aria-label="Forks: 544">544</li>
       </ul>
     </div>
   </a>
@@ -3104,7 +3104,7 @@ client saves and restores original pointers across the RPC round-trip.</p>
 <code>sendmsg()</code>/<code>recvmsg()</code> with <code>SCM_RIGHTS</code> ancillary data.
 This is the standard Unix mechanism for cross-process file descriptor
 sharing (same pattern as QEMU vhost-user and CRIU).</p>
-<p>Two RPC response forms carry backing descriptors with different lifetimes:</p>
+<p>Backing descriptor lifetimes depend on the RPC operation.</p>
 <ul>
 <li><code>RPC_IOCTL</code> (<code>ALLOC_MEMORY</code> and <code>IPC_IMPORT_HANDLE</code> responses): the client
   stores the allocation or import descriptor until free or driver cleanup.</li>
@@ -3118,6 +3118,16 @@ sharing (same pattern as QEMU vhost-user and CRIU).</p>
 <li>Successful KFD dma-buf export replies include the allocation's mapping flags
   after the ioctl arguments, so a later PRIME import preserves the GPU cache
   policy even if the KFD allocation is freed first.</li>
+<li>KFD <code>GET_DMABUF_INFO</code> and <code>IMPORT_DMABUF</code> requests each carry one backing
+  descriptor. The query reports the original VRAM or GTT placement and zero
+  bytes of graphics metadata. Tagged VRAM reports the original exporting GPU
+  ID even after the allocation is freed or re-exported. Older flags-only VRAM
+  reports the first configured GPU ID. Untagged files default to GTT.
+  Imports require backing sealed against shrink and an eight-byte aligned GPU
+  VA. For a nonzero GPU VA the daemon maps a shared host view as uncached GTT. For a
+  read-only rocjitsu PRIME export the daemon uses a temporary read-write
+  descriptor for that mapping. It retains the public access mode for DMA-BUF
+  and IPC re-export, and keeps the backing until free or process close.</li>
 </ul>
 <h3 id="thread-safety">Thread Safety<a class="headerlink" href="#thread-safety" title="Permanent link">&para;</a></h3>
 <p>ROCR is heavily multithreaded. The <code>rpc_mutex_</code> in <code>RemoteDriver</code> serializes
