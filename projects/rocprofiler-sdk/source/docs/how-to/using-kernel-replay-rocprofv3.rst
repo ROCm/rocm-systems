@@ -167,7 +167,10 @@ rewritten code object, ``manifest.json``, ``report.json`` and ``passes.json``, w
 each pass ran and traced. After the application exits, ``rocprofv3`` runs the remapper's merge,
 which arranges the per-pass traces and writes merged views and audits to
 ``dispatch-<id>/analysis/``. ``--att-remap-merge False`` skips it. A merge failure reports
-the raw trace directory and preserves the application's exit status.
+the raw trace directory and preserves the application's exit status. Check
+``analysis/summary.json`` and the stage logs for the failure reason. For example, if the
+decoder reports incomplete waves, ``analysis/extract.log`` can show overlapping or
+unterminated wave lifetimes. A successful placement report alone does not verify the merge.
 
 Raw files include ``<agent>_pass_<pass>_shader_engine_<se>_<dispatch>.att``. In
 rocprof-compute-viewer, open one decoded ``ui_output_agent_<agent>_dispatch_<id>_pass_<pass>``

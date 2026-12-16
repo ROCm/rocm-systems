@@ -615,6 +615,16 @@ def test_att_remap_requires_att_and_owns_pass_selection():
     assert rejected(lambda: validate(collection_period="1:2:3"))
 
 
+def test_att_remap_uses_scripts_installed_with_selected_library():
+    with tempfile.TemporaryDirectory() as tmp:
+        scripts = os.path.join(tmp, "libexec", "remapper", "att_merge")
+        os.makedirs(scripts)
+        with open(os.path.join(scripts, "layout.py"), "w"):
+            pass
+        library = os.path.join(tmp, "lib", "libremapper.so")
+        assert rocprofv3().find_remapper_scripts(library) == scripts
+
+
 def test_att_remap_merge_failure_preserves_application_exit_code():
     module = rocprofv3()
     saved = (module.run, module.find_remapper_scripts)
@@ -628,7 +638,7 @@ def test_att_remap_merge_failure_preserves_application_exit_code():
             return app_status
 
         module.run = run
-        module.find_remapper_scripts = lambda: tmp
+        module.find_remapper_scripts = lambda library: tmp
         try:
             with open(os.path.join(tmp, "layout.py"), "w") as script:
                 script.write("raise SystemExit(3)")
@@ -648,6 +658,7 @@ def test_att_remap_merge_failure_preserves_application_exit_code():
                     )
                 assert status == app_status
                 assert tmp + "/raw" in stderr.getvalue()
+                assert tmp + "/analysis" in stderr.getvalue()
         finally:
             module.run, module.find_remapper_scripts = saved
 
@@ -660,7 +671,7 @@ def test_att_remap_runs_the_application_then_merges():
         calls.append(("run", kwargs.get("use_execv", True), args.att_remap_index))
         return 0
 
-    def merge(index):
+    def merge(index, library):
         calls.append(("merge", index))
         return 0
 
@@ -701,7 +712,7 @@ def test_att_remap_merge_runs_layout_for_each_remapped_dispatch():
                 os.makedirs(d)
                 ofs.write(json.dumps({"dispatch_dir": d, "trace_dir": tmp}) + "\n")
         saved = module.find_remapper_scripts
-        module.find_remapper_scripts = lambda: scripts
+        module.find_remapper_scripts = lambda library: scripts
         try:
             assert module.merge_att_remap(index) == 0
             for d in dirs:

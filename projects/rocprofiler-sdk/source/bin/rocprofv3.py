@@ -1784,9 +1784,12 @@ def find_remapper_library(path=None):
     return "libremapper.so"
 
 
-def find_remapper_scripts():
-    """The remapper's att_merge scripts directory, or None."""
-    for prefix in (rocprofv3_prefix(), os.environ.get("ROCM_PATH")):
+def find_remapper_scripts(library=None):
+    """Prefer the merge scripts installed with an explicitly selected library."""
+    library_prefix = (
+        os.path.dirname(os.path.dirname(os.path.realpath(library))) if library else None
+    )
+    for prefix in (library_prefix, rocprofv3_prefix(), os.environ.get("ROCM_PATH")):
         if prefix:
             candidate = os.path.join(prefix, "libexec", "remapper", "att_merge")
             if os.path.isfile(os.path.join(candidate, "layout.py")):
@@ -1841,7 +1844,7 @@ def att_remap_merges(args):
     )
 
 
-def merge_att_remap(index_path):
+def merge_att_remap(index_path, library=None):
     """Merge the traces of every dispatch the tool remapped (one JSON line each in the index)."""
     import json
 
@@ -1856,7 +1859,7 @@ def merge_att_remap(index_path):
             "messages above, and check the kernel filters"
         )
         return 1
-    scripts = find_remapper_scripts()
+    scripts = find_remapper_scripts(library)
     if scripts is None:
         warning(
             "--att-remap: the remapper's merge scripts are not installed; merge with "
@@ -1878,7 +1881,8 @@ def merge_att_remap(index_path):
         if status != 0:
             warning(
                 f"--att-remap: merging {itr['dispatch_dir']} failed ({status}). "
-                f"Raw per-pass traces are in {itr['trace_dir']}"
+                f"Raw per-pass traces are in {itr['trace_dir']}. "
+                f"Check {os.path.join(itr['dispatch_dir'], 'analysis')} for merge logs."
             )
             ec = 1
         else:
@@ -3091,7 +3095,7 @@ def main(argv=None):
             # Postprocessing is best effort. Preserve the application's status even
             # when the index is incomplete or the merger cannot start.
             try:
-                merge_att_remap(args.att_remap_index)
+                merge_att_remap(args.att_remap_index, args.att_remap_library)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 warning(
                     f"--att-remap: cannot merge traces from {args.att_remap_index}: {exc}"

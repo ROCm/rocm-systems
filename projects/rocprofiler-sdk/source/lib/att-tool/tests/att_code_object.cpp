@@ -31,7 +31,7 @@ using rocprofiler::tool::att_remap::code_object_bytes;
 
 TEST(att_code_object, reads_borrowed_descriptor_without_seeking_or_closing)
 {
-    auto file = std::unique_ptr<FILE, decltype(&std::fclose)>{std::tmpfile(), &std::fclose};
+    auto file = std::unique_ptr<FILE, int (*)(FILE*)>{std::tmpfile(), &std::fclose};
     ASSERT_NE(file, nullptr);
     const int fd = fileno(file.get());
     ASSERT_EQ(write(fd, "01234567", 8), 8);
@@ -59,7 +59,7 @@ TEST(att_code_object, reads_borrowed_descriptor_without_seeking_or_closing)
 
 TEST(att_code_object, reads_uri_when_descriptor_is_unavailable)
 {
-    auto file = std::unique_ptr<FILE, decltype(&std::fclose)>{std::tmpfile(), &std::fclose};
+    auto file = std::unique_ptr<FILE, int (*)(FILE*)>{std::tmpfile(), &std::fclose};
     ASSERT_NE(file, nullptr);
     ASSERT_EQ(write(fileno(file.get()), "xyz", 3), 3);
     const auto uri   = "file:///proc/self/fd/" + std::to_string(fileno(file.get())) + "#size=2";
