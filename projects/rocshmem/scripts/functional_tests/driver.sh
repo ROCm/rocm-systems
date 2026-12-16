@@ -1060,7 +1060,9 @@ TestOther() {
   #       | Name             | Ranks | Workgroups | Threads | Max Message Size #
   ##############################################################################
   ExecTest  "init"             2       1            1
+  if [[ $TEST != ro* || -z "$ROCSHMEM_TEST_UUID" ]]; then #AIROCSHMEM-619
   ExecTest  "reinit"           2       1            1
+  else echo "Skip:   reinit (AIROCSHMEM-619: RO cannot re-initialize with unique-ID init)"; fi
   ExecTest  "library_info"     2       1            1
   ExecTest  "buffer_register_symmetric" 2  1         1       64
   ExecTest  "buffer_register_symmetric" 2  2        64       64

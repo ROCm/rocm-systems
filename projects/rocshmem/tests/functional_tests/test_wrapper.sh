@@ -231,6 +231,18 @@ if [[ "$BACKEND" == "ro" ]]; then
     esac
 fi
 
+# AIROCSHMEM-619: RO bootstraps over MPI, which rocSHMEM initializes itself
+# with unique-ID init and finalizes in rocshmem_finalize, so it cannot be
+# re-initialized (documented limitation)
+if [[ "$BACKEND" == "ro" ]]; then
+    case "$TEST_NAME" in
+        reinit_*_uuid)
+            echo "Skip: $TEST_NAME (AIROCSHMEM-619: RO cannot re-initialize with unique-ID init)"
+            exit $SKIP_CODE
+            ;;
+    esac
+fi
+
 # AIROCSHMEM-418: wave tests not supported on RO
 if [[ "$BACKEND" == "ro" ]]; then
     case "$TEST_NAME" in
