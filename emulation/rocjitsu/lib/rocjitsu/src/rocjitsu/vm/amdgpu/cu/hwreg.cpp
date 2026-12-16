@@ -229,7 +229,7 @@ constexpr HwregDescriptor CDNA1_2_HWREGS[] = {
      HwregWritePolicy::ReadOnly},
     {5, "GPR_ALLOC", HwregState::GprAllocGfx9_10, HwregWritePolicy::ReadOnly},
     {6, "LDS_ALLOC", HwregState::LdsAllocCdna, HwregWritePolicy::ReadOnly},
-    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::ReadOnly},
+    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::Privileged},
     {8, "PC_LO", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {9, "PC_HI", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {10, "INST_DW0", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
@@ -255,7 +255,7 @@ constexpr HwregDescriptor CDNA3_4_HWREGS[] = {
     {4, "HW_ID", HwregState::LocationCdna3_4, HwregWritePolicy::ReadOnly},
     {5, "GPR_ALLOC", HwregState::GprAllocCdna3_4, HwregWritePolicy::ReadOnly},
     {6, "LDS_ALLOC", HwregState::LdsAllocCdna, HwregWritePolicy::ReadOnly},
-    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::ReadOnly},
+    {7, "IB_STS", HwregState::IbStsCdna, HwregWritePolicy::Privileged},
     {8, "PC_LO", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {9, "PC_HI", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {10, "INST_DW0", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
@@ -284,7 +284,7 @@ constexpr HwregDescriptor RDNA1_HWREGS[] = {
     {4, "HW_ID_LEGACY", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {5, "GPR_ALLOC", HwregState::GprAllocGfx9_10, HwregWritePolicy::ReadOnly},
     {6, "LDS_ALLOC", HwregState::LdsAllocGfx10, HwregWritePolicy::ReadOnly},
-    {7, "IB_STS", HwregState::IbStsGfx10, HwregWritePolicy::ReadOnly},
+    {7, "IB_STS", HwregState::IbStsGfx10, HwregWritePolicy::Privileged},
     {8, "PC_LO", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {9, "PC_HI", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
     {10, "INST_DW0", HwregState::Unsupported, HwregWritePolicy::ReadOnly},
@@ -865,8 +865,13 @@ HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_
     wf.set_self_halted(false);
     return HwregAccessResult::Success;
   }
-  case HwregState::LdsAllocGfx10:
+  case HwregState::IbStsCdna:
   case HwregState::IbStsGfx10:
+    // Only the replay fields (FIRST_REPLAY, RCNT, and REPLAY_W64H on RDNA1) are
+    // writable, and rocjitsu never replays an instruction, so the trap handler
+    // restoring them has nothing to apply.
+    return HwregAccessResult::Success;
+  case HwregState::LdsAllocGfx10:
   case HwregState::ShaderTbaLoGfx10:
   case HwregState::ShaderTbaHiGfx10:
   case HwregState::ShaderTmaLoGfx10:
@@ -877,7 +882,6 @@ HwregAccessResult write_raw_hwreg(Wavefront &wf, HwregState state, uint32_t raw_
   case HwregState::XccIdCdna3_4:
   case HwregState::GprAllocGfx9_10:
   case HwregState::LdsAllocCdna:
-  case HwregState::IbStsCdna:
   case HwregState::GprAllocCdna3_4:
   case HwregState::PopsPackerGfx10:
   case HwregState::TbaLo:
