@@ -76,5 +76,5 @@ def test_all_relative_methods_use_rj_arith_after_emulator_address_resolution(arc
                 end = source.index('\n}\n', begin)
                 body = source[begin:end]
                 assert 'relative_' in body
-                assert 'rj_arith_' in body or 'arith::' in body
+                assert 'rj_internal_arith_' in body or 'arith::' in body
                 assert 'RegisterAccess(wf).write_lane' not in body

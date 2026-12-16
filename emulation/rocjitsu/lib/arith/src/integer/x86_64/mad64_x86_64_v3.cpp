@@ -42,7 +42,7 @@ ProductGroup evaluate(int lane, uint32_t mode, const uint32_t *const *a, const u
     // Bit 64 is the sign of the exact sum, including signed-overflow cases.
     auto sign = _mm256_xor_si256(result, overflow);
     carry = sign;
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto zero = _mm256_setzero_si256();
       auto limit =
           _mm256_xor_si256(_mm256_cmpgt_epi64(zero, product), _mm256_set1_epi64x(INT64_MAX));
@@ -51,7 +51,7 @@ ProductGroup evaluate(int lane, uint32_t mode, const uint32_t *const *a, const u
   } else {
     auto sign = _mm256_set1_epi64x(INT64_MIN);
     carry = _mm256_cmpgt_epi64(_mm256_xor_si256(product, sign), _mm256_xor_si256(result, sign));
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       result = _mm256_or_si256(result, carry);
     }
   }

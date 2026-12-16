@@ -64,6 +64,7 @@
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
+#include "suites/functional/self_modifying_code.h"
 #include "suites/functional/virtual_memory.h"
 #include "suites/functional/loader_reserved_address.h"
 #include "suites/functional/svm_memory.h"
@@ -761,6 +762,13 @@ TEST(rocrtstFunc, Signal_Batch_Agent_Queries) {
     RunCustomTestEpilog(&batch_test);
 }
 
+TEST(rocrtstFunc, Signal_Batch_Arena_Sharing) {
+    SignalBatchTest batch_test;
+    if (!RunCustomTestProlog(&batch_test)) return;
+    batch_test.ArenasShareBlocks();
+    RunCustomTestEpilog(&batch_test);
+}
+
 TEST(rocrtstFunc, Signal_Handle_Hints) {
     SignalBatchTest batch_test;
     if (!RunCustomTestProlog(&batch_test)) return;
@@ -1178,6 +1186,24 @@ TEST(rocrtstFunc, Loader_ReservedAddress_Test) {
   if (!RunCustomTestProlog(&lra)) return;
   lra.LoadAtAddressTest();
   RunCustomTestEpilog(&lra);
+}
+
+// Self-modifying kernel code (ROCM-35671). The host rewrites one instruction
+// of a loaded kernel between dispatches.
+TEST(rocrtstFunc, SelfModifyingCode_ICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithICacheInv();
+  RunCustomTestEpilog(&smc);
+}
+
+// DISABLED: the kernel skips s_icache_inv, so a GPU that still caches the old
+// instruction fails this. It shows what the enabled test guards against.
+TEST(rocrtstFunc, DISABLED_SelfModifyingCode_NoICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithoutICacheInv();
+  RunCustomTestEpilog(&smc);
 }
 
 TEST(rocrtstFunc, Filter_Devices_Test) {

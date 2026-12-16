@@ -103,8 +103,8 @@ symbol::operator<(const symbol& _rhs) const
     }
 
     return std::tie(address, base_type::binding, base_type::visibility, base_type::name) <
-           std::tie(_rhs.address, _rhs.base_type::binding, base_type::visibility,
-                    base_type::name);
+           std::tie(_rhs.address, _rhs.base_type::binding, _rhs.base_type::visibility,
+                    _rhs.base_type::name);
 }
 
 bool
