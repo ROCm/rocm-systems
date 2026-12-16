@@ -5354,42 +5354,56 @@ TEST(ArithBridgeTest, CdnaVop3OnlyInteger16PreservesDestinationHighHalf) {
     const uint64_t exec_mask = 1ULL | (1ULL << 63);
     fixture.wave->set_exec(exec_mask);
     for (unsigned operation = 0; operation < 8; ++operation) {
-      for (unsigned lane = 0; lane < 64; ++lane) {
-        fixture.cu->write_vgpr(fixture.base(), lane, 0xa5a55a5aU);
-        fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x12340003U);
-        fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x56780005U);
-        fixture.cu->write_vgpr(fixture.base() + 3, lane, 0x9abc0004U);
-      }
-      const uint16_t src2 = operation < 2 ? 0 : 259;
-      std::array<uint32_t, 2> words;
-      if (arch == rocjitsu::IsaFamily::Cdna2) {
-        const uint16_t opcodes[] = {
-            cdna2::kVAddI16Vop3,  cdna2::kVSubI16Vop3,  cdna2::kVMin3I16Vop3, cdna2::kVMin3U16Vop3,
-            cdna2::kVMax3I16Vop3, cdna2::kVMax3U16Vop3, cdna2::kVMed3I16Vop3, cdna2::kVMed3U16Vop3};
-        words = cdna2::build_vop3(opcodes[operation],
-                                  {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = src2});
-      } else if (arch == rocjitsu::IsaFamily::Cdna3) {
-        const uint16_t opcodes[] = {
-            cdna3::kVAddI16Vop3,  cdna3::kVSubI16Vop3,  cdna3::kVMin3I16Vop3, cdna3::kVMin3U16Vop3,
-            cdna3::kVMax3I16Vop3, cdna3::kVMax3U16Vop3, cdna3::kVMed3I16Vop3, cdna3::kVMed3U16Vop3};
-        words = cdna3::build_vop3(opcodes[operation],
-                                  {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = src2});
-      } else {
-        const uint16_t opcodes[] = {
-            cdna4::kVAddI16Vop3,  cdna4::kVSubI16Vop3,  cdna4::kVMin3I16Vop3, cdna4::kVMin3U16Vop3,
-            cdna4::kVMax3I16Vop3, cdna4::kVMax3U16Vop3, cdna4::kVMed3I16Vop3, cdna4::kVMed3U16Vop3};
-        words = cdna4::build_vop3(opcodes[operation],
-                                  {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = src2});
-      }
-      auto instruction = fixture.decoder->decode_window(words);
-      ASSERT_TRUE(instruction.succeeded());
-      ASSERT_TRUE(
-          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
-      for (unsigned lane = 0; lane < 64; ++lane) {
-        const uint32_t expected =
-            ((exec_mask >> lane) & 1) ? 0xa5a50000U | expected_low[operation] : 0xa5a55a5aU;
-        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), expected)
-            << arch << " operation=" << operation << " lane=" << lane;
+      for (uint8_t destination_select : {0, 8}) {
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          fixture.cu->write_vgpr(fixture.base(), lane, 0xa5a55a5aU);
+          fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x12340003U);
+          fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x56780005U);
+          fixture.cu->write_vgpr(fixture.base() + 3, lane, 0x9abc0004U);
+        }
+        const uint16_t src2 = operation < 2 ? 0 : 259;
+        std::array<uint32_t, 2> words;
+        if (arch == rocjitsu::IsaFamily::Cdna2) {
+          const uint16_t opcodes[] = {cdna2::kVAddI16Vop3,  cdna2::kVSubI16Vop3,
+                                      cdna2::kVMin3I16Vop3, cdna2::kVMin3U16Vop3,
+                                      cdna2::kVMax3I16Vop3, cdna2::kVMax3U16Vop3,
+                                      cdna2::kVMed3I16Vop3, cdna2::kVMed3U16Vop3};
+          words = cdna2::build_vop3(
+              opcodes[operation],
+              {.vdst = 0, .op_sel = destination_select, .src0 = 257, .src1 = 258, .src2 = src2});
+        } else if (arch == rocjitsu::IsaFamily::Cdna3) {
+          const uint16_t opcodes[] = {cdna3::kVAddI16Vop3,  cdna3::kVSubI16Vop3,
+                                      cdna3::kVMin3I16Vop3, cdna3::kVMin3U16Vop3,
+                                      cdna3::kVMax3I16Vop3, cdna3::kVMax3U16Vop3,
+                                      cdna3::kVMed3I16Vop3, cdna3::kVMed3U16Vop3};
+          words = cdna3::build_vop3(
+              opcodes[operation],
+              {.vdst = 0, .op_sel = destination_select, .src0 = 257, .src1 = 258, .src2 = src2});
+        } else {
+          const uint16_t opcodes[] = {cdna4::kVAddI16Vop3,  cdna4::kVSubI16Vop3,
+                                      cdna4::kVMin3I16Vop3, cdna4::kVMin3U16Vop3,
+                                      cdna4::kVMax3I16Vop3, cdna4::kVMax3U16Vop3,
+                                      cdna4::kVMed3I16Vop3, cdna4::kVMed3U16Vop3};
+          words = cdna4::build_vop3(
+              opcodes[operation],
+              {.vdst = 0, .op_sel = destination_select, .src0 = 257, .src1 = 258, .src2 = src2});
+        }
+        auto instruction = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        const auto *destination = instruction.value()->dst_operand(0);
+        ASSERT_NE(destination, nullptr);
+        const bool high_destination = destination_select != 0;
+        EXPECT_EQ(destination->register_byte_mask(), high_destination ? 0xc : 0x3);
+        EXPECT_TRUE(destination->preserve_unwritten_bytes());
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          const uint32_t written = high_destination ? (expected_low[operation] << 16) | 0x5a5aU
+                                                    : 0xa5a50000U | expected_low[operation];
+          const uint32_t expected = ((exec_mask >> lane) & 1) ? written : 0xa5a55a5aU;
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane), expected)
+              << arch << " operation=" << operation << " lane=" << lane;
+        }
       }
     }
   }

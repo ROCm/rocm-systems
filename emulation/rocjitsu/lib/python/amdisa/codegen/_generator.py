@@ -14614,11 +14614,19 @@ class CodeGenerator:
                             'if (src2.is_vgpr()) src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2)); '
                             'vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3)); }'
                         )
-                    # Ordinary OPSEL selects the half written; GFX9 legacy F16
-                    # low-half writes also zero the high half. Other GFX10
-                    # 16-bit destinations preserve the bytes outside their mask.
+                    from amdisa.codegen.execute.rj_arith_vector import (
+                        CDNA_VOP3_INTEGER16_PRESERVE_HIGH,
+                    )
+
+                    # OPSEL chooses the destination half for these instructions.
+                    # Legacy F16 low-half writes still clear the high half.
+                    cdna_integer16_preserves = (
+                        self.isa_spec.arch_name in ('cdna2', 'cdna3', 'cdna4')
+                        and inst.name in CDNA_VOP3_INTEGER16_PRESERVE_HIGH
+                    )
                     vop3_opsel_dst = enc.enc_name.upper() == 'ENC_VOP3' and (
                         inst.name in _PRESERVING_VOP3_OPSEL
+                        or cdna_integer16_preserves
                         or inst.name in _LEGACY_F16_VOP3_OPSEL
                         # The legacy GFX10 selection executor writes OPSEL's half
                         # directly; rj-arith publication uses this operand mask.

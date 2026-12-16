@@ -669,7 +669,6 @@ TERNARY16 = {
 
 INTEGER16_NAMES = UNARY16 | BINARY16 | TERNARY16 | BYTE_SHIFT_NAMES
 
-
 # VOP3-only CDNA 16-bit forms keep VDST[31:16]; promoted VOP2 forms and legacy
 # MAD clear it. MI210, MI300A and MI350X agree on every listed form.
 CDNA_VOP3_INTEGER16_PRESERVE_HIGH = {
@@ -769,7 +768,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     ):
         api += '_gfx942'
     inputs = ', '.join([src[0]] + ['&' + operand for operand in src[1:]])
-    # Older word-valued half arithmetic clears the unused high half. Ordinary
+    # The high-half defaults apply outside the measured exceptions. Ordinary
     # true16 MAD preserves it; CDNA legacy MAD and other CDNA half results clear it.
     preserve_high = (
         arch in ('cdna2', 'cdna3', 'cdna4')
