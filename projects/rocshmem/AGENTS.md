@@ -3,7 +3,7 @@
 GPU-centric networking library for AMD ROCm with an OpenSHMEM-like API. It allocates a single symmetric heap in GPU memory, and GPU kernels issue put/get/AMO/collectives directly. Remote (target) addresses must be symmetric-heap addresses; non-symmetric local buffers can be registered with `rocshmem_buffer_register`.
 
 - Project root: `projects/rocshmem` inside the `rocm-systems` monorepo.
-- Code and `docs/` are the source of truth (`docs/build.rst`, `docs/env_variables.rst`, `docs/api/*.rst`). If this file disagrees with them, they win. A few docs are known to be stale; see "Known doc/code mismatches".
+- Code and `docs/` are the source of truth (`docs/build.rst`, `docs/env_variables.rst`, `docs/api/*.rst`). If this file disagrees with them, they win; if docs and code disagree, code wins (some docs are stale).
 - Version: `VERSION_STRING` in `CMakeLists.txt`. Release notes: `CHANGELOG.md`.
 
 ## Repository map
@@ -98,23 +98,10 @@ Public headers are in `include/rocshmem/`; exact names and types are in `docs/ap
 - Blocking ops return when complete locally. `_nbi` ops return once posted; use `rocshmem_quiet()` to complete them (`rocshmem_fence()` only orders, it does not wait).
 - Device-side code is heavily templated and inlined; arch-specific behavior (wait counters, cache modifiers) is in `src/assembly.hpp`.
 
-## Debugging
-
-- Runtime: `ROCSHMEM_DEBUG_LEVEL`. Build time: `BUILD_DEBUG_TRACE_HOST/DEVICE`, `BUILD_DEBUG_DEVICE`.
-- Logging macros live in `src/log.hpp`: host `LOG_ERROR/ERROR_EXIT/ERROR_ABORT/WARN/INFO/API/TRACE`; device `LOGD_ERROR/ERROR_ABORT/WARN/INFO/API/TRACE`. Using a `LOG_` macro in device code (or `LOGD_` in host code) is a compile error. The macros append the newline, so don't add `\n`. Format per `CONTRIBUTING.md`: `host::funcname (param=%p, pe=%d)` / `device::funcname (ctx=%zd, ...)`.
-- Hangs, crashes, ASAN, rocgdb: `DEBUG.md`; deadlock analysis scripts in `scripts/debug/`.
-
 ## Known limitations
 
 - IPC does not support inter-node communication.
 - `vmm_posix` needs ROCm 7.2+, Linux 5.6+, TCP bootstrap, and is incompatible with MPI-based init (use uniqueid init). `vmm_fabric` needs ROCm 7.14+ and gfx1250 (MI455).
-
-## Known doc/code mismatches (code wins)
-
-- Default heap allocator: `src/memory/default_allocator.hpp` and `src/envvar.cpp` default to `finegrained`; `docs/env_variables.rst` says `uncached` on most archs.
-- Default `ROCSHMEM_DEBUG_LEVEL` is `ERROR` in code and `docs/env_variables.rst`; `CONTRIBUTING.md` says `WARN`.
-- `docs/build.rst` says any backend combination can be selected at runtime; the code only does so when IPC, RO and GDA are all built.
-- `src/rocshmem.cpp` has an error message that mentions `USE_HEAP_DEVICE_VMM_FABRIC`; that CMake flag no longer exists.
 
 ## Contributing
 

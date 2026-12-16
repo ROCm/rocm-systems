@@ -35,6 +35,12 @@ Notes:
 - ctest registers a `_uuid` variant of every test (e.g. `put_n2_w8_z1_1048576B_uuid`) with `ROCSHMEM_TEST_UUID=1`, next to the plain MPI-init test. Select with `ctest -R _uuid$` or exclude with `-E '_uuid$'`.
 - The Docker image sets `ROCSHMEM_TEST_UUID=1` by default.
 
+## Heap allocators (`ROCSHMEM_HEAP_ALLOCATOR_TYPE`)
+
+- Default is `finegrained` (`src/memory/default_allocator.hpp`, `src/envvar.cpp`); `docs/env_variables.rst` wrongly says `uncached` on most archs.
+- `vmm_posix`: needs ROCm 7.2+, Linux 5.6+, TCP bootstrap; incompatible with MPI-based init, so set `ROCSHMEM_TEST_UUID=1`.
+- `vmm_fabric`: needs ROCm 7.14+ and gfx1250 (MI455). An error message in `src/rocshmem.cpp` mentions a `USE_HEAP_DEVICE_VMM_FABRIC` CMake flag; it no longer exists, the allocator is chosen only at runtime.
+
 ## Functional tests: `scripts/functional_tests/driver.sh`
 
 ```bash
