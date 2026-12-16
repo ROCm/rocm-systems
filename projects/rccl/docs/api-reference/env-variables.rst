@@ -469,7 +469,12 @@ collected in the following table.
         | Forces a fixed CTA (block) count for symmetric kernels instead of letting
           the cost model choose the launch geometry. It overrides the cost
           model's resolved CTA bounds, and for ``AlltoAll_LL`` it acts as a cap
-          on the useful CTAs.
+          on the useful CTAs. The single-team AllReduce, ReduceScatter and
+          AllGather kernels (load/store, TDM and LL) accept up to ``MAXCHANNELS``
+          blocks: above 64, the communicator sizes their per-block barriers and
+          LL slots for that many blocks when it is created. The GIN kernels stay
+          capped at 64, and the hierarchical kernels at their own limit (see
+          ``NCCL_SYM_HIER_CTAS``). Set the same value on every rank.
       - | Positive integer CTA count.
         | Default: ``0`` (unset; the cost model chooses).
 
@@ -2178,7 +2183,10 @@ threshold table introduced for gfx1250.
           (eager mode) or ``symMaxR2Graph[func]`` (graph-capture mode) in the
           per-arch table. A table entry of ``kThreshUnlimited`` (``SIZE_MAX``)
           means no suppression. Setting this variable to ``0`` disables the
-          symmetric kernel for all collectives.
+          symmetric kernel for all collectives. On a gfx1250 communicator that
+          spans UALink trays, setting this variable or ``RCCL_SYM_K_MIN_BYTES``
+          also lets AllGather run any symmetric kernel within the bounds, not
+          only the TDM kernel inside the tuning table's TDM window.
       - | ``-1``: Resolved from the per-arch table (default).
         | ``0``: Disable the symmetric kernel for all collectives.
         | ``N`` (bytes): Cap the symmetric kernel at ``N`` bytes for all collectives.
@@ -2188,7 +2196,10 @@ threshold table introduced for gfx1250.
           this threshold, DDA is preferred over the symmetric kernel for registered
           buffers. When ``-1`` (default), the bound is resolved from
           ``symMinR2[func]`` in the per-arch table. ``0`` in the table means no
-          lower-bound suppression.
+          lower-bound suppression. On a gfx1250 communicator that spans UALink
+          trays, setting this variable or ``RCCL_SYM_K_MAX_BYTES`` also lets
+          AllGather run any symmetric kernel within the bounds, not only the TDM
+          kernel inside the tuning table's TDM window.
       - | ``-1``: Resolved from the per-arch table (default).
         | ``0``: No lower-bound suppression (symk eligible at all sizes).
         | ``N`` (bytes): Below ``N``, prefer DDA over the symmetric kernel.

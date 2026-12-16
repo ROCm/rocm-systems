@@ -1,0 +1,1 @@
+* On gfx1250 communicators that span UALink trays, `RCCL_SYM_K_MIN_BYTES` and `RCCL_SYM_K_MAX_BYTES` now also apply to AllGather. Setting either lets AllGather run any symmetric kernel within those bounds, with the tuning table supplying a bound left unset, instead of only the TDM kernel inside the table's TDM window. With neither set, cross-tray AllGather is unchanged.

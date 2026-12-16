@@ -86,6 +86,11 @@ constexpr bool ncclSymkAsyncTile = false;
 constexpr int ncclSymkGfx1250UnrollPacks = 2;
 constexpr int ncclSymkGfx1250UnrollPeers = 8;
 
+// [RCCL] NCCL_SYM_CTAS can launch a flat kernel with more blocks than idivRcp32_upto64() holds reciprocals for.
+static __device__ __forceinline__ uint32_t ncclSymkBlocksRcp32(int nBlocks) {
+  return nBlocks <= 64 ? nccl::utility::idivRcp32_upto64(nBlocks) : nccl::utility::idivRcp32(nBlocks);
+}
+
 // CCCL headers declare constants referenced by host registration, so NVIDIA includes them in the
 // host pass as well as on sm_100+. AMD has no CCCL; gfx1250 stages tiles through tdm/tdmCopy.h.
 #if !defined(__HIP_PLATFORM_AMD__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 1000)

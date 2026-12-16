@@ -25,6 +25,10 @@ static constexpr float disableTime = 1.e30f;
 int ncclSymkModelCtasEnvOverride(enum ncclSymkKernelId kernelId) {
   int hierMaxBlocks = ncclSymkHierMaxBlocksLimit(kernelId);
   int maxBlocks = hierMaxBlocks > 0 ? hierMaxBlocks : ncclSymkMaxBlocks;
+  // [RCCL] The flat LSA kernels follow NCCL_SYM_CTAS past ncclSymkMaxBlocks, since ncclSymkInitOnce() sized their
+  // per-block barriers and LL slots for ncclSymkLsaRows(). The GIN kernels' inboxes stay sized for ncclSymkMaxBlocks.
+  ncclSymkKernelMask flatLsa = ncclSymkLsaKernelMask() & ncclSymkNonGenkKernelMask() & ~ncclSymkGinKernelMask();
+  if (hierMaxBlocks == 0 && (flatLsa >> kernelId & 1)) maxBlocks = ncclSymkLsaRows();
   int64_t nUserCTAs = ncclParamSymCTAs();
   if (hierMaxBlocks > 0 && nUserCTAs < 1) nUserCTAs = ncclSymkHierCtas();
   if (nUserCTAs < 1) return 0;
@@ -68,9 +72,9 @@ struct AllowMask {
   }
 };
 
-// On gfx1250 in SPX AllGather's LL gives way to the store kernel as it does on gfx950, from gfx950's crossover. TmaST
-// stands in for ST in a selection that allows only the TDM store kernel. Partition mode orders AllGather in
-// rcclSymkAllGatherYieldsInPartitionMode() instead.
+// On gfx1250 in SPX AllGather's LL gives way to the store kernel as it does on gfx950, from the arch table's
+// symkAgStoreMinBusBytes. TmaST stands in for ST in a selection that allows only the TDM store kernel. Partition mode
+// orders AllGather in rcclSymkAllGatherYieldsInPartitionMode() instead.
 static bool rcclSymkAllGatherLLYieldsToSTGfx1250Spx(struct ncclTuningInput_t* const inputs,
                                                     enum ncclSymkKernelId kernelId, ncclSymkKernelMask valid_kmask) {
   struct ncclComm* comm = inputs->comm;
@@ -81,7 +85,7 @@ static bool rcclSymkAllGatherLLYieldsToSTGfx1250Spx(struct ncclTuningInput_t* co
   }
   const AllowMask allowed{valid_kmask & rcclSymkMaskFromTuning(inputs->tuningMask)};
   bool hasSt = allowed.has(ncclSymkKernelId_AllGather_ST) || allowed.has(ncclSymkKernelId_AllGather_TmaST);
-  return hasSt && ncclSymkGfx1250SpxAllGatherPrefersStore(comm->nRanks, inputs->nBytes);
+  return hasSt && ncclSymkGfx1250SpxAllGatherPrefersStore(comm->archThresholds, comm->nRanks, inputs->nBytes);
 }
 
 // In gfx1250 partition mode AllGather runs LL, then the store kernel, then the hierarchical kernel, each
@@ -173,7 +177,7 @@ static int rcclSymkCalculateWarps(struct ncclTuningInput_t* const inputs, enum n
     nThreads = ncclSymkGfx950BlockThreads(inputs->func, isLL, comm->nRanks, inputs->nBytes);
   } else if (ncclSymkGfx1250Tuned(comm) && isLsa) {
     // LL widths stay within the slot buffer ncclSymkInitOnce() sized for this comm.
-    nThreads = ncclSymkGfx1250BlockThreads(inputs->func, isLL, comm->nRanks, inputs->nBytes);
+    nThreads = ncclSymkGfx1250BlockThreads(comm->archThresholds, inputs->func, isLL, comm->nRanks, inputs->nBytes);
     if (isLL) nThreads = std::min(nThreads, ncclSymkGfx1250LLMaxThreads(comm));
   }
   struct ncclSymkHierTuning tuned;

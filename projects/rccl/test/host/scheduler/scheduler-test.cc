@@ -1370,6 +1370,23 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_CrossTrayAllGatherNeedsSelector
   }
 }
 
+// The RCCL_SYM_K_* bounds lift the cross-tray rule, so an AllGather the selector never saw is extracted.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_CrossTrayAllGatherFollowsTheSymKBounds) {
+  MakeSymmetricTaskList_Scene scene;
+  scene.comm->planner.nTasksColl = 5;
+  scene.comm->spansTrays = true;
+  g_rcclSymKBoundsSet = true;
+  ncclTaskColl task{};
+  task.func = ncclFuncAllGather;
+  task.symkExtract = RCCL_SYMK_EXTRACT_NONE;
+  g_symRegType = ncclSymSendRegRecvReg;
+  struct ncclTaskColl* remainTasksHead = nullptr;
+  // Extracted, then stopped by the zero workArgsBytes guard.
+  EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &task, nullptr, &remainTasksHead, &scene.needGenkDevComm), ncclInternalError);
+  EXPECT_EQ(remainTasksHead, nullptr);
+  EXPECT_EQ(scene.comm->planner.nTasksColl, 4);
+}
+
 namespace {
 constexpr rcclTuningMask kTdmOnlyMask = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_TmaST);
 

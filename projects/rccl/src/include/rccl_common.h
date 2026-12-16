@@ -332,6 +332,9 @@ RCCL_PARAM_DECLARE(SymKMaxBytes);       // -1 = use arch table; overrides symMax
 RCCL_PARAM_DECLARE(CeArMinMsgBytes);     // -1 = use arch table; AR CE non-reg lower bound
 RCCL_PARAM_DECLARE(CeCollMinBytes);      // -1 = use arch table; non-AR CE non-reg lower bound
 RCCL_PARAM_DECLARE(SymKMinBytes);        // -1 = use arch table; overrides symMinR2 for all collectives
+// True when an AllGather on comm may run symk only through the TDM window: the comm spans trays and the RCCL_SYM_K_*
+// bounds don't take over, because neither is set or RCCL_SYM_K_MAX_BYTES is 0 (symk off).
+bool rcclAllGatherSymkTrayLimited(const struct ncclComm* comm);
 // True when NCCL_ALGO is set by the user. Used to skip CE/DDA/Symmetric in
 // both the selector (rccl_wrap.cc) and taskAppend (enqueue.cc).
 bool rcclNcclAlgoEnvIsSet();

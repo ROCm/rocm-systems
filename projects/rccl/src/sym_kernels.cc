@@ -7,6 +7,7 @@
 
 #include "sym_kernels.h"
 #include "archinfo.h"
+#include "rccl_arch_thresholds.h"
 #include "alloc.h"
 #include "comm.h"
 #include "checks.h"
@@ -439,6 +440,19 @@ int ncclSymkHierCtas() {
   return static_cast<int>(requested);
 }
 
+int ncclSymkLsaRows() {
+  int64_t requested = ncclParamSymCTAs();
+  if (requested <= ncclSymkMaxBlocks) return ncclSymkMaxBlocks;
+  if (requested > MAXCHANNELS) {
+    static std::once_flag warned;
+    std::call_once(warned, [&] {
+      INFO(NCCL_ENV, "NCCL_SYM_CTAS=%lld exceeds %d, using %d", (long long)requested, MAXCHANNELS, MAXCHANNELS);
+    });
+    return MAXCHANNELS;
+  }
+  return static_cast<int>(requested);
+}
+
 size_t ncclSymkHierChunkBytes() {
   int64_t requested = ncclParamSymHierChunkBytes();
   if (requested < 1) return 0;
@@ -478,8 +492,16 @@ bool ncclSymkGfx1250Tuned(struct ncclComm* comm) {
 }
 
 int ncclSymkGfx1250LLMaxThreads(struct ncclComm* comm) {
-  bool wide = ncclSymkGfx1250Tuned(comm) && ncclTeamLsa(comm).nRanks <= ncclSymkGfx1250WideLLMaxRanks;
-  return wide ? ncclSymkGfx1250WideLLThreads : ncclSymkMaxThreads;
+  const rcclArchThresholds* t = comm->archThresholds;
+  int widest = ncclSymkMaxThreads;
+  if (!ncclSymkGfx1250Tuned(comm) || t == nullptr || ncclTeamLsa(comm).nRanks > t->symkLLWideMaxRanks) return widest;
+  for (const auto& steps : t->symkLLWidth) {
+    for (const rcclSymkWidthStep& step : steps) {
+      if (step.threads == 0) break;
+      widest = std::max(widest, step.threads);
+    }
+  }
+  return widest;
 }
 #endif
 
@@ -608,8 +630,8 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     // Disable LSA multicast for cross-clique since NVLS isn't available across cliques.
     symk->hasLsaMultimem = ncclNvlsSymmetricMultimemEnabled(comm) && lsaRanks > 2 && !comm->p2pCrossClique;
     reqs.lsaMultimem = symk->hasLsaMultimem;
-    reqs.lsaBarrierCount =
-      hierGroups > 0 ? std::max(ncclSymkMaxBlocks, hierBlocks) : ncclSymkMaxBlocks;
+    int lsaRows = ncclSymkLsaRows();
+    reqs.lsaBarrierCount = hierGroups > 0 ? std::max(lsaRows, hierBlocks) : lsaRows;
     reqs.ginStrongSignalsRequired = false;
     reqs.ginVaSignalsRequired = false;
 
@@ -624,8 +646,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     // Preserve the existing LSA LL resource used by AllGather and
     // ReduceScatter. AlltoAll_LL uses the separate scratch resource below.
     struct ncclDevResourceRequirements lla2aReq;
-    ncclLLA2ACreateRequirement(ncclSymkMaxBlocks,
-                               ncclLLA2ACalcSlots(lsaRanks * llThreads, ncclSymkLLMaxEltSize),
+    ncclLLA2ACreateRequirement(lsaRows, ncclLLA2ACalcSlots(lsaRanks * llThreads, ncclSymkLLMaxEltSize),
                                &symk->kcomm.lsaLLA2A, &lla2aReq);
     lla2aReq.next = reqs.resourceRequirementsList;
     reqs.resourceRequirementsList = &lla2aReq;
@@ -1037,50 +1058,16 @@ int ncclSymkGfx950BlockThreads(ncclFunc_t coll, bool isLL, int nRanks, size_t nB
   return narrowBlock ? ncclSymkGfx950NarrowThreads : ncclSymkGfx950WideThreads;
 }
 
-// gfx1250's bands in SPX and DPX start from gfx950's above, which were fitted on 8 gfx950 ranks; gfx1250 has not been
-// swept yet. As for gfx950, ReduceScatter's and AllGather's are bus bytes and AllReduce's are message bytes.
-static constexpr size_t ncclSymkGfx1250RsWideBlockMinBusBytes = 1 << 20;
-static constexpr size_t ncclSymkGfx1250RsNarrowBlockBusBytes = 16 << 20;
-static constexpr size_t ncclSymkGfx1250ArTailSaturatedBytes = 512 << 10;
-static constexpr size_t ncclSymkGfx1250ArDeepTierBytes = 2 << 20;
-static constexpr size_t ncclSymkGfx1250ArOccupancyBoundBytes = 1 << 30;
-static constexpr size_t ncclSymkGfx1250ArLLWideBytes = 64 << 10;
-static constexpr size_t ncclSymkGfx1250AgLLWideBusBytes = 512 << 10;
-static constexpr size_t ncclSymkGfx1250AgWideBlockBusBytes = 64 << 20;
-static constexpr size_t ncclSymkGfx1250SpxAgStoreMinBusBytes = 1 << 20;
-static constexpr int ncclSymkGfx1250NarrowThreads = 256;
-static constexpr int ncclSymkGfx1250WideThreads = 512;
-static constexpr int ncclSymkGfx1250WidestThreads = 1024;
-
-bool ncclSymkGfx1250SpxAllGatherPrefersStore(int nRanks, size_t nBytes) {
-  return size_t(nRanks) * nBytes >= ncclSymkGfx1250SpxAgStoreMinBusBytes;
+bool ncclSymkGfx1250SpxAllGatherPrefersStore(const struct rcclArchThresholds* t, int nRanks, size_t nBytes) {
+  return t != nullptr && t->symkAgStoreMinBusBytes != 0 && size_t(nRanks) * nBytes >= t->symkAgStoreMinBusBytes;
 }
 
-int ncclSymkGfx1250BlockThreads(ncclFunc_t coll, bool isLL, int nRanks, size_t nBytes) {
-  if (coll == ncclFuncAllGather) {
-    size_t busBytes = size_t(nRanks) * nBytes;
-    if (isLL) {
-      return busBytes >= ncclSymkGfx1250AgLLWideBusBytes ? ncclSymkGfx1250WideLLThreads : ncclSymkGfx1250NarrowThreads;
-    }
-    return busBytes >= ncclSymkGfx1250AgWideBlockBusBytes ? ncclSymkGfx1250WideThreads : ncclSymkGfx1250NarrowThreads;
-  }
-  if (coll != ncclFuncReduceScatter && coll != ncclFuncAllReduce) return ncclSymkMaxThreads;
-
-  if (isLL) {
-    bool narrowLL = coll == ncclFuncAllReduce && nBytes < ncclSymkGfx1250ArLLWideBytes;
-    return narrowLL ? ncclSymkGfx1250NarrowThreads : ncclSymkGfx1250WideLLThreads;
-  }
-
-  if (coll == ncclFuncReduceScatter) {
-    size_t busBytes = size_t(nRanks) * nBytes;
-    if (busBytes >= ncclSymkGfx1250RsNarrowBlockBusBytes) return ncclSymkGfx1250NarrowThreads;
-    if (busBytes >= ncclSymkGfx1250RsWideBlockMinBusBytes) return ncclSymkGfx1250WidestThreads;
-    return ncclSymkGfx1250WideThreads;
-  }
-
-  bool narrowBlock = nBytes < ncclSymkGfx1250ArTailSaturatedBytes ||
-                     (ncclSymkGfx1250ArDeepTierBytes <= nBytes && nBytes < ncclSymkGfx1250ArOccupancyBoundBytes);
-  return narrowBlock ? ncclSymkGfx1250NarrowThreads : ncclSymkGfx1250WideThreads;
+int ncclSymkGfx1250BlockThreads(const struct rcclArchThresholds* t, ncclFunc_t coll, bool isLL, int nRanks,
+                                size_t nBytes) {
+  if (t == nullptr || coll < 0 || coll >= RCCL_DDA_FUNC_COUNT) return ncclSymkMaxThreads;
+  bool busSized = coll == ncclFuncAllGather || coll == ncclFuncReduceScatter;
+  size_t bytes = busSized ? size_t(nRanks) * nBytes : nBytes;
+  return rcclSymkWidthFor(isLL ? t->symkLLWidth[coll] : t->symkVecWidth[coll], bytes, ncclSymkMaxThreads);
 }
 #endif
 

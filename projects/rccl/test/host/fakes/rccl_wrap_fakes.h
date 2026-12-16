@@ -159,6 +159,9 @@ extern int64_t g_rcclParamDdaEnable;
 // RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 0) and RCCL_PARAM(Fp8RsWidenScratchMb, ..., 64).
 extern int64_t g_rcclParamFp8RsWidenMinRanks;
 extern int64_t g_rcclParamFp8RsWidenScratchMb;
+// An RCCL_SYM_K_* bound other than RCCL_SYM_K_MAX_BYTES=0 is set, so rcclAllGatherSymkTrayLimited is false even
+// across trays.
+extern bool g_rcclSymKBoundsSet;
 
 // NET user-buffer registration (net.cc's ncclNet{Local,Graph}RegisterBuffer). Both segment
 // counts default to keeping the caller's *numSegments; rcclNetRegCommit records its calls.

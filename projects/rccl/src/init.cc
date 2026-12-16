@@ -1856,7 +1856,8 @@ static ncclResult_t initNvlDomainInfo(struct ncclComm* comm) {
 }
 
 // [RCCL] True when one UALink LSA team holds every rank on more than one host (tray) and the arch table has an
-// AllGather TDM window. Across trays AllGather symk then runs only through that window.
+// AllGather TDM window. Across trays AllGather symk then runs only through that window, unless the RCCL_SYM_K_* bounds
+// are set (rcclAllGatherSymkTrayLimited).
 static bool commSpansTrays(const struct ncclComm* comm, bool isOneLsaTeam) {
   const rcclArchThresholds* table = comm->archThresholds;
   return comm->MNNVL && isOneLsaTeam && comm->topo->nHosts > 1 && table != nullptr &&

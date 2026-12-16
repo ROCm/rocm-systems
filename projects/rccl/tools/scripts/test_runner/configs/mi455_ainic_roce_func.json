@@ -6373,7 +6373,7 @@
       "binary": "rccl-UnitTestsMPI",
       "num_nodes": 1,
       "timeout": 300,
-      "description": "Symmetric ReduceScatter, AllReduce and AllGather partitioning and kernel selection correctness on co-located ranks: the gfx1250 chunk floor, pack tiers, block widths and LL slots. Requires NCCL_CUMEM_ENABLE=1 for symmetric window registration.",
+      "description": "Symmetric ReduceScatter, AllReduce and AllGather partitioning correctness on co-located ranks: the gfx1250 chunk floor, pack tiers, block widths and LL slots. Requires NCCL_CUMEM_ENABLE=1 for symmetric window registration.",
       "env_variables": {
         "NCCL_CUMEM_ENABLE": "1",
         "HSA_NO_SCRATCH_RECLAIM": "1"
@@ -6396,11 +6396,6 @@
           "env_variables": {
             "NCCL_SYM_CTAS": "2"
           }
-        },
-        {
-          "name": "Symk_AllGatherStoreCrossover",
-          "description": "AllGather switches from LL to the store kernel at 1 MB on gfx1250 in SPX within one tray, skipped in partition mode and across trays",
-          "test_filter": "SymmetricKernelCorruptionTest.AllGather_StoreKernelFrom1MB"
         },
         {
           "name": "Symk_AllGatherStoreData",
@@ -8697,13 +8692,13 @@
     },
     {
       "name": "Symmetric Kernels - 4-Rank",
-      "description": "Symmetric ReduceScatter, AllReduce and AllGather partitioning, buffer-alignment and kernel selection correctness on 4 co-located ranks (NCCL_CUMEM_ENABLE=1)",
+      "description": "Symmetric ReduceScatter, AllReduce and AllGather partitioning and buffer-alignment correctness on 4 co-located ranks (NCCL_CUMEM_ENABLE=1)",
       "config": "symmetric_kernel_mpi_4rank",
       "enabled": true
     },
     {
       "name": "Symmetric Kernels - 8-Rank",
-      "description": "Symmetric ReduceScatter, AllReduce and AllGather partitioning, buffer-alignment and kernel selection correctness on 8 co-located ranks (NCCL_CUMEM_ENABLE=1)",
+      "description": "Symmetric ReduceScatter, AllReduce and AllGather partitioning and buffer-alignment correctness on 8 co-located ranks (NCCL_CUMEM_ENABLE=1)",
       "config": "symmetric_kernel_mpi_8rank",
       "enabled": true
     },

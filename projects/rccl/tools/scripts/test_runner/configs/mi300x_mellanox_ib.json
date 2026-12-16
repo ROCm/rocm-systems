@@ -6031,7 +6031,7 @@
         },
         {
           "name": "Symk_AllGatherStoreCrossover",
-          "description": "AllGather switches from LL to the store kernel at 1 MB on gfx950 and on gfx1250 in SPX, skipped elsewhere",
+          "description": "AllGather switches from LL to the store kernel at 1 MB on gfx950, skipped on other architectures",
           "test_filter": "SymmetricKernelCorruptionTest.AllGather_StoreKernelFrom1MB"
         },
         {

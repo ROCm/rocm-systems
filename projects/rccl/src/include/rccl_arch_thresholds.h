@@ -29,6 +29,14 @@ struct rcclDdaIpcGeomRule {
 };
 enum { RCCL_DDA_IPC_GEOM_RULES = 6 };
 
+// One step of a symmetric kernel's block width: from minBytes up to the next step, blocks launch threads wide. Steps
+// ascend in minBytes, and a list ends at the first threads of 0.
+struct rcclSymkWidthStep {
+  size_t minBytes;
+  int threads;
+};
+enum { RCCL_SYMK_WIDTH_STEPS = 4 };
+
 // Sentinel for symMaxR2/symMaxR2Graph: no upper-bound suppression (keep symk at all sizes).
 // Use this instead of 0 in symMaxR2 arrays -- 0 in a DDA array means disabled, which is
 // inconsistent with the no-suppression meaning needed for symMaxR2 unused/uncapped slots.
@@ -124,6 +132,19 @@ struct rcclArchThresholds {
   int arSymMaxR2MinRanks;
   // Ceiling on the arSymMaxR2PerRankElems cap. 0 = none.
   size_t arSymMaxR2MaxBytes;
+  // Flat LSA symmetric kernels on gfx1250 in SPX and DPX (ncclSymkGfx1250Tuned); CPX and other archs ignore these.
+  // Block widths of the LL and the load/store kernels per collective, in bus bytes for AllGather and ReduceScatter and
+  // message bytes for AllReduce. Below the first step, or with no steps, blocks keep ncclSymkMaxThreads.
+  rcclSymkWidthStep symkLLWidth[RCCL_DDA_FUNC_COUNT][RCCL_SYMK_WIDTH_STEPS];
+  rcclSymkWidthStep symkVecWidth[RCCL_DDA_FUNC_COUNT][RCCL_SYMK_WIDTH_STEPS];
+  // LL blocks wider than ncclSymkMaxThreads only on LSA teams of at most this many ranks, since the shared LL slot
+  // buffer is sized for the ranks times the widest LL block. 0 = never.
+  int symkLLWideMaxRanks;
+  // On an unpartitioned GPU AllGather's LL gives way to the store kernel from this many bus bytes; partition mode
+  // keeps its own order. 0 = never.
+  size_t symkAgStoreMinBusBytes;
+  // Most blocks the AllGather store kernel launches. 0 = ncclSymkMaxBlocks.
+  int symkAgStoreMaxBlocks;
 
   // Rank-scaled tier caps, bytes per rank. On a comm of at least
   // rankScaledMinRanks ranks, a non-zero entry replaces the matching
@@ -315,6 +336,18 @@ inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
 inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool multiHost) {
   if (t == nullptr) return 0;
   return multiHost && t->arHierSymMinR2MultiNode != 0 ? t->arHierSymMinR2MultiNode : t->arHierSymMinR2;
+}
+
+// The block width a symkLLWidth / symkVecWidth list gives bytes, or fallback below its first step.
+inline int rcclSymkWidthFor(const rcclSymkWidthStep (&steps)[RCCL_SYMK_WIDTH_STEPS], size_t bytes, int fallback) {
+  int threads = fallback;
+  for (const rcclSymkWidthStep& step : steps) {
+    if (step.threads == 0 || bytes < step.minBytes) {
+      break;
+    }
+    threads = step.threads;
+  }
+  return threads;
 }
 
 // The ddaIpcGeom rule of func for totalBytes, or null when the default grid applies.

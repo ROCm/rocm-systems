@@ -284,7 +284,7 @@ static __device__ void reduce(ncclSymkArgsHandler const& handler, int tn, int t,
   uint32_t const chunkFloor = uint32_t(nRanks * nBlocks);
 #else
   int const& nRanks_rcp32 = handler.nRanks_rcp32;
-  uint32_t nBlocks_rcp32 = nccl::utility::idivRcp32_upto64(nBlocks);
+  uint32_t nBlocks_rcp32 = ncclSymkBlocksRcp32(nBlocks);
   uint32_t nRanks_nBlocks_rcp32 = nccl::utility::imulRcp32(nRanks, nRanks_rcp32, nBlocks, nBlocks_rcp32);
 #if NCCL_SYMK_GFX1250_TIERS
   // gfx950's floor on the vector path. The TDM path keeps trimming, which ncclSymkTmaDeepEligible() mirrors.

@@ -200,6 +200,27 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .arSymMaxR2PerRankElems = 256ULL*1024,
   .arSymMaxR2MinRanks = 16,
   .arSymMaxR2MaxBytes = 32ULL*1024*1024,
+  // Flat symmetric kernels. The widths, LL slot cap, AllGather store switch and store cap start from gfx950's, fitted
+  // on 8 gfx950 ranks; the entries with a note were measured on gfx1250.
+  .symkLLWidth = {
+    {},                                 // [0] Broadcast       -- not tuned
+    {},                                 // [1] Reduce          -- not tuned
+    {{512ULL*1024, 512}},               // [2] AllGather
+    {},                                 // [3] ReduceScatter   -- 256: 512 lost 4-11% from 4K to 256K (8 ranks)
+    {{64ULL*1024, 512}},                // [4] AllReduce
+  },
+  .symkVecWidth = {
+    {},                                 // [0] Broadcast       -- not tuned
+    {},                                 // [1] Reduce          -- not tuned
+    {{64ULL*1024*1024, 512}},           // [2] AllGather       -- 256 below 64M: 1024 was never faster (4 ranks)
+    {{0, 512}, {1ULL*1024*1024, 1024}, {128ULL*1024*1024, 256}},
+                                        // [3] ReduceScatter   -- 1024 to 128M: 16M at 256 ran no faster than 8M
+                                        //                        at 1024, and TDM takes over from 128M (8 ranks)
+    {{512ULL*1024, 512}, {2ULL*1024*1024, 256}, {1024ULL*1024*1024, 512}},  // [4] AllReduce
+  },
+  .symkLLWideMaxRanks = 8,              // 512-thread LL blocks double the LL slot buffer, to 8 MiB at 8 ranks
+  .symkAgStoreMinBusBytes = 1ULL*1024*1024,
+  .symkAgStoreMaxBlocks = 24,
   // Rank-scaled caps from the 8-64 rank H13 sweep, AICOMRCCL-1756. The
   // crossovers move with the per-rank share, so on 8+ rank comms these replace the
   // totals above (which stay in force for smaller comms).
@@ -487,6 +508,24 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   // bf16 to 8M on 32 and 16M on 64 (DPX). Capped at 32M, the largest size measured, past 64 ranks.
   .arSymMaxR2PerRankElems = 128ULL*1024,
   .arSymMaxR2MaxBytes = 32ULL*1024*1024,
+  // Flat symmetric kernels: the SPX entries.
+  .symkLLWidth = {
+    {},                                 // [0] Broadcast       -- not tuned
+    {},                                 // [1] Reduce          -- not tuned
+    {{512ULL*1024, 512}},               // [2] AllGather
+    {},                                 // [3] ReduceScatter
+    {{64ULL*1024, 512}},                // [4] AllReduce
+  },
+  .symkVecWidth = {
+    {},                                 // [0] Broadcast       -- not tuned
+    {},                                 // [1] Reduce          -- not tuned
+    {{64ULL*1024*1024, 512}},           // [2] AllGather
+    {{0, 512}, {1ULL*1024*1024, 1024}, {128ULL*1024*1024, 256}},            // [3] ReduceScatter
+    {{512ULL*1024, 512}, {2ULL*1024*1024, 256}, {1024ULL*1024*1024, 512}},  // [4] AllReduce
+  },
+  .symkLLWideMaxRanks = 8,
+  .symkAgStoreMinBusBytes = 1ULL*1024*1024,
+  .symkAgStoreMaxBlocks = 24,
   // Rank-scaled caps from the 8-64 rank H13 sweep, AICOMRCCL-1756. The
   // crossovers move with the per-rank share, so on 8+ rank comms these replace the
   // totals above (which stay in force for smaller comms).

@@ -11,6 +11,7 @@
 #include "core.h"
 #include "cudawrap.h" // RUBIN_AND_LATER
 #include "device.h" // MAXCHANNELS
+#include "rccl_arch_thresholds.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -20,9 +21,13 @@
 static int maxBlocksLsa(struct ncclComm* comm, enum ncclSymkKernelId kernelId) {
   switch (kernelId) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  case ncclSymkKernelId_AllGather_ST:
-    if (ncclSymkGfx1250Tuned(comm)) return std::min(ncclSymkMaxBlocks, ncclSymkGfx1250AgStMaxBlocks);
+  case ncclSymkKernelId_AllGather_ST: {
+    const rcclArchThresholds* t = comm->archThresholds;
+    if (ncclSymkGfx1250Tuned(comm) && t != nullptr && t->symkAgStoreMaxBlocks > 0) {
+      return std::min(ncclSymkMaxBlocks, t->symkAgStoreMaxBlocks);
+    }
     return ncclSymkIsGfx950(comm) ? std::min(ncclSymkMaxBlocks, 24) : ncclSymkMaxBlocks;
+  }
 #endif
   case ncclSymkKernelId_AllGather_HierLsaST:
   case ncclSymkKernelId_AllGather_HierLsaTmaST:

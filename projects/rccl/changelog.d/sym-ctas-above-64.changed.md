@@ -1,0 +1,1 @@
+* `NCCL_SYM_CTAS` can now launch the single-team symmetric AllReduce, ReduceScatter and AllGather kernels (load/store, TDM and LL) with more than 64 blocks, up to `MAXCHANNELS`. When it asks for more than 64, the communicator sizes those kernels' per-block barriers and LL slots for that many blocks; left unset or at most 64, nothing changes. The GIN kernels stay capped at 64.

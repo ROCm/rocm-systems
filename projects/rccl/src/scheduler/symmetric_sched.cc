@@ -104,9 +104,9 @@ static bool symBatchesAlone(const struct ncclTaskColl* t) {
 }
 
 // [RCCL] Upper bound on a symmetric launch's tuned channel count: the Symk tuning models cap at the larger of
-// ncclSymkMaxBlocks and ncclSymkHierRows(), and the Genk model at min(nChannels, maxCTAs).
+// ncclSymkLsaRows() and ncclSymkHierRows(), and the Genk model at min(nChannels, maxCTAs).
 static int symkMaxLaunchChannels(struct ncclComm* comm) {
-  return std::max({ncclSymkMaxBlocks, ncclSymkHierRows(), std::min(comm->nChannels, comm->config.maxCTAs)});
+  return std::max({ncclSymkLsaRows(), ncclSymkHierRows(), std::min(comm->nChannels, comm->config.maxCTAs)});
 }
 
 // [RCCL] Symk/Genk kernels take a 4 KB argument even when workArgsBytes is 5 KB, so a batch must fit 4 KB.
@@ -138,8 +138,9 @@ ncclResult_t ncclMakeSymmetricTaskList(struct ncclComm* comm, struct ncclTaskCol
     bool symAvailable = task->symkExtract != RCCL_SYMK_EXTRACT_DENY &&
                         ncclSymkAvailable(comm, task->func, symkOp, task->datatype, task->count);
     if (task->func == ncclFuncAlltoAll && !ncclSymkAlltoAllLLForced(comm)) symAvailable = false;
-    // [RCCL] Across trays only AllGathers the selector admitted may run symk.
-    if (task->func == ncclFuncAllGather && comm->spansTrays && task->symkExtract == RCCL_SYMK_EXTRACT_NONE) {
+    // [RCCL] Across trays only AllGathers the selector admitted may run symk, unless the RCCL_SYM_K_* bounds are set.
+    if (task->func == ncclFuncAllGather && rcclAllGatherSymkTrayLimited(comm) &&
+        task->symkExtract == RCCL_SYMK_EXTRACT_NONE) {
       symAvailable = false;
     }
     // The symmetric kernels never read the bias buffer, so taking this path for

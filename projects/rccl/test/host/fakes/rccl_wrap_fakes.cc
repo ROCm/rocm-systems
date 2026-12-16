@@ -329,6 +329,8 @@ int64_t g_rcclParamFp8RsWidenMinRanks = 0;
 int64_t rcclParamFp8RsWidenMinRanks() { return g_rcclParamFp8RsWidenMinRanks; }
 int64_t g_rcclParamFp8RsWidenScratchMb = 64;
 int64_t rcclParamFp8RsWidenScratchMb() { return g_rcclParamFp8RsWidenScratchMb; }
+bool g_rcclSymKBoundsSet = false;
+bool rcclAllGatherSymkTrayLimited(const struct ncclComm* comm) { return comm->spansTrays && !g_rcclSymKBoundsSet; }
 int64_t g_rcclParamDdaLL = 1;                     // RCCL_PARAM(DdaLL) default
 int64_t rcclParamDdaLL() { return g_rcclParamDdaLL; }
 int64_t g_rcclParamDdaLL128 = kDdaThresholdUnset;  // RCCL_PARAM(DdaLL128) default
@@ -439,6 +441,7 @@ void ResetRcclWrapFakes() {
   g_rcclParamDdaEnable = 1;
   g_rcclParamFp8RsWidenMinRanks = 0;
   g_rcclParamFp8RsWidenScratchMb = 64;
+  g_rcclSymKBoundsSet = false;
   g_rcclNetRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetGraphRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetRegCommitCalls = 0;

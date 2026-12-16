@@ -7550,8 +7550,9 @@ TEST(WrapMicrotestIsolated, SelectAllGather_HierWindowOnlyWhereHierRuns) {
       });
 }
 
-// RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES narrow the TDM window (64 MiB..1 GiB here). The comm spans
-// trays, so only the window can admit symk. Returns whether each size goes to symk with param set to value.
+// RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES narrow the TDM window (64 MiB..1 GiB here) on a comm that spans trays.
+// Either lifts the cross-tray rule, but symMaxR2 is 0 here, so outside the window only RCCL_SYM_K_MAX_BYTES admits
+// symk. Returns whether each size goes to symk with param set to value.
 namespace {
 std::vector<bool> TdmWindowWith(const char* param, int64_t value, std::initializer_list<size_t> totalBytes) {
   g_loadParam = ForceParam(param, value);
@@ -7576,10 +7577,10 @@ TEST(WrapMicrotestIsolated, SelectAllGather_SymKMaxBytesLowersTheTdmWindowCeilin
   });
 }
 
-TEST(WrapMicrotestIsolated, SelectAllGather_SymKMaxBytesAboveTheTableKeepsTheCeiling) {
-  RUN_ISOLATED_TEST("Wrap_SelectAllGather_SymKMaxBytesAboveTheTableKeepsTheCeiling", []() {
-    EXPECT_EQ(TdmWindowWith("RCCL_SYM_K_MAX_BYTES", 2048 * kMiB, {1024 * kMiB, 1024 * kMiB + 64}),
-              (std::vector<bool>{true, false}));
+TEST(WrapMicrotestIsolated, SelectAllGather_SymKMaxBytesAboveTheTdmWindowRaisesTheCeiling) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllGather_SymKMaxBytesAboveTheTdmWindowRaisesTheCeiling", []() {
+    EXPECT_EQ(TdmWindowWith("RCCL_SYM_K_MAX_BYTES", 2048 * kMiB, {1024 * kMiB + 64, 2048 * kMiB, 2048 * kMiB + 64}),
+              (std::vector<bool>{true, true, false}));
   });
 }
 
@@ -7608,6 +7609,35 @@ TEST(WrapMicrotestIsolated, SelectAllGather_SymKMinBytesZeroKeepsTheTdmWindow) {
     EXPECT_EQ(TdmWindowWith("RCCL_SYM_K_MIN_BYTES", 0, {64 * kMiB - 64, 64 * kMiB, 1024 * kMiB}),
               (std::vector<bool>{false, true, true}));
   });
+}
+
+// Either RCCL_SYM_K_* bound lifts the cross-tray rule, so a cross-tray AllGather takes any symk kernel inside the
+// bounds, with the table's symMinR2..symMaxR2 standing in for a bound left unset.
+TEST(WrapMicrotestIsolated, SelectAllGather_SymKBoundsLiftTheCrossTrayRule) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_SymKBoundsLiftTheCrossTrayRule",
+      []() {
+        SymkRequestedHooks symk;
+        ScopedHook kernelIsTma(g_symkKernelIdIsTma, OnlyKernelIsTma(ncclSymkKernelId_AllGather_TmaST));
+        rcclArchThresholds table{};
+        table.symMinR2[ncclFuncAllGather] = 128 * kKiB;
+        table.symMaxR2[ncclFuncAllGather] = 2 * kMiB;
+        table.symTdmMinR2[ncclFuncAllGather] = 64 * kMiB;
+        table.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
+        auto picksSymk = [&table](size_t totalBytes) {
+          return Gfx1250AllGatherPicksSymk(&table, totalBytes, ncclSymkKernelId_AllGather_ST, /*spansTrays=*/true,
+                                           /*graph=*/false);
+        };
+        EXPECT_FALSE(picksSymk(1 * kMiB)) << "neither bound set";
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 32 * kMiB);
+        EXPECT_FALSE(picksSymk(64 * kKiB)) << "RCCL_SYM_K_MAX_BYTES alone keeps symMinR2";
+        EXPECT_TRUE(picksSymk(1 * kMiB)) << "RCCL_SYM_K_MAX_BYTES alone";
+        EXPECT_TRUE(picksSymk(32 * kMiB)) << "RCCL_SYM_K_MAX_BYTES alone, at its value";
+        EXPECT_FALSE(picksSymk(32 * kMiB + 64)) << "RCCL_SYM_K_MAX_BYTES alone, past its value";
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 0);
+        EXPECT_TRUE(picksSymk(64 * kKiB)) << "RCCL_SYM_K_MIN_BYTES alone";
+        EXPECT_FALSE(picksSymk(4 * kMiB)) << "RCCL_SYM_K_MIN_BYTES alone keeps symMaxR2";
+      });
 }
 
 // The decision says when symk came in through the TDM window, so extraction keeps a TDM kernel.
@@ -13985,7 +14015,7 @@ TEST(WrapMicrotestIsolated, SymKGetInfo_FallsThroughToGetCollImplInfoWhenSymkNot
 }
 
 // Across trays rcclSymKGetInfo reports AllGather symk only for a TDM pick inside the eager TDM window, and
-// otherwise falls back to the selector. Other collectives are unchanged.
+// otherwise falls back to the selector. Other collectives are unchanged, and either RCCL_SYM_K_* bound lifts the rule.
 TEST(WrapMicrotestIsolated, SymKGetInfo_CrossTrayAllGatherReportsSymkOnlyInTheTdmWindow) {
   RUN_ISOLATED_TEST(
       "Wrap_SymKGetInfo_CrossTrayAllGatherReportsSymkOnlyInTheTdmWindow",
@@ -14012,6 +14042,12 @@ TEST(WrapMicrotestIsolated, SymKGetInfo_CrossTrayAllGatherReportsSymkOnlyInTheTd
         EXPECT_TRUE(notSymk(report(ncclFuncAllGather, st, 1 * kMiB))) << "below the window";
         EXPECT_EQ(sym, report(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, 1 * kMiB))
           << "AllReduce unchanged";
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 32 * kMiB);
+        EXPECT_EQ(sym, report(ncclFuncAllGather, st, 1 * kMiB)) << "RCCL_SYM_K_MAX_BYTES lifts the cross-tray rule";
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 0);
+        EXPECT_EQ(sym, report(ncclFuncAllGather, st, 1 * kMiB)) << "and so does RCCL_SYM_K_MIN_BYTES";
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 0);
+        EXPECT_TRUE(notSymk(report(ncclFuncAllGather, st, 1 * kMiB))) << "RCCL_SYM_K_MAX_BYTES=0 keeps the rule";
         comm->spansTrays = false;
         EXPECT_EQ(sym, report(ncclFuncAllGather, st, 1 * kMiB)) << "one tray reports the pick";
         DeleteCommWithArch(comm);

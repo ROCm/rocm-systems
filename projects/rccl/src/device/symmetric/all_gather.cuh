@@ -185,7 +185,7 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
   // the per-byte tail. The floor is the old trim modulus, so the deep path engages where it did.
   uint32_t const chunkFloor = uint32_t(nBlocks);
 #else
-  uint32_t nBlocks_rcp32 = nccl::utility::idivRcp32_upto64(nBlocks);
+  uint32_t nBlocks_rcp32 = ncclSymkBlocksRcp32(nBlocks);
 #if NCCL_SYMK_GFX1250_TIERS
   // gfx950's tiers reach only the flat store kernel. AllGather_TmaST stages its 16 B tier through TDM, and the
   // hierarchical kernels' chunk sizing assumes the Deep unroll, so both keep the upstream tiers.

@@ -1057,8 +1057,9 @@ ncclResult_t rcclSymKGetInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
   RCCL_STATIC_EXPOSE_CHECK();
   if (algo == nullptr || protocol == nullptr || maxChannels == nullptr) return ncclInvalidArgument;
   if (rcclSymkQuery(comm, coll, count, dataType, op, algo, protocol, maxChannels)) {
-    // Across trays AllGather symk runs only as a TDM kernel in the TDM window. No graph flag here: use the eager one.
-    if (coll != ncclFuncAllGather || !comm->spansTrays) return ncclSuccess;
+    // Across trays, unless RCCL_SYM_K_MIN_BYTES or RCCL_SYM_K_MAX_BYTES is set, AllGather symk runs only as a TDM
+    // kernel in the TDM window. No graph flag here: use the eager one.
+    if (coll != ncclFuncAllGather || !rcclAllGatherSymkTrayLimited(comm)) return ncclSuccess;
     const size_t totalBytes = (size_t)comm->nRanks * count * ncclTypeSize(dataType);
     if (*algo == (int)rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM &&
         rcclSymTdmWindowContains(extAlgoArchTable(comm), ncclFuncAllGather, totalBytes, /*spansTrays=*/true,
@@ -1273,6 +1274,13 @@ inline bool rcclSymTdmWindowContains(const rcclArchThresholds* table, ncclFunc_t
   return totalBytes >= windowMin && totalBytes <= windowMax;
 }
 } // namespace
+
+bool rcclAllGatherSymkTrayLimited(const struct ncclComm* comm) {
+  if (!comm->spansTrays) return false;
+  const int64_t userMax = rcclParamSymKMaxBytes();
+  // RCCL_SYM_K_MAX_BYTES=0 turns symk off, so it keeps the rule for the paths that never read the bounds.
+  return userMax == 0 || (userMax < 0 && rcclParamSymKMinBytes() < 0);
+}
 
 inline size_t rcclCeRegMaxTab(const rcclArchThresholds* table, ncclFunc_t func) {
   const int64_t param = (func == ncclFuncAllReduce) ? rcclParamCeArRegMaxMsgBytes() : rcclParamCeCollMaxBytes();
@@ -2610,7 +2618,8 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
     // to carry NCCL_WIN_COLL_SYMMETRIC, so agSymkRequested=true implies recv registered.
     const size_t agSymMaxR2  = rcclAgSymMaxR2Cap(comm, archTable, ceCapturing);
     const size_t agSymMinR2  = rcclAgSymMinR2Cap(comm, archTable);
-    // The TDM window admits symk when the model picks a TDM kernel. Across trays it is the only way in.
+    // The TDM window admits symk when the model picks a TDM kernel. Across trays it is the only way in, unless
+    // RCCL_SYM_K_MIN_BYTES or RCCL_SYM_K_MAX_BYTES is set.
     bool agTdmWindowAdmitsSymk = false;
     if (agSymkRequested &&
         rcclSymTdmWindowContains(archTable, ncclFuncAllGather, totalBytes, comm->spansTrays, ceCapturing)) {
@@ -2625,7 +2634,8 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
     const bool agSymSuppressedByMin =
       agSymkRequested && !agTdmWindowAdmitsSymk && agSymMinR2 > 0 && totalBytes < agSymMinR2;
     const bool agSymSuppressedBySize = agSymkRequested && !agTdmWindowAdmitsSymk && totalBytes > agSymMaxR2;
-    const bool agSymSuppressedAcrossTrays = agSymkRequested && !agTdmWindowAdmitsSymk && comm->spansTrays;
+    const bool agSymSuppressedAcrossTrays =
+      agSymkRequested && !agTdmWindowAdmitsSymk && rcclAllGatherSymkTrayLimited(comm);
     const bool symEligible =
       agSymkRequested && !agSymSuppressedByMin && !agSymSuppressedBySize && !agSymSuppressedAcrossTrays;
     if (!query && agTdmWindowAdmitsSymk) {
