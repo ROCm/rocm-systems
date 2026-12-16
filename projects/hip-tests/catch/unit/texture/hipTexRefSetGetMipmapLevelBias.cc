@@ -23,8 +23,7 @@ HIP_TEST_CASE(Unit_hipTexRefSetGetMipmapLevelBias) {
   SECTION("Set mipmap level bias to custom value and verify") {
     float newBias = 2.25;
     HIP_CHECK(hipTexRefSetMipmapLevelBias(texRef, newBias));
-    auto res = hipTexRefGetMipmapLevelBias(&bias, texRef);
-    REQUIRE(res == hipErrorInvalidValue);
+    HIP_CHECK(hipTexRefGetMipmapLevelBias(&bias, texRef));
     REQUIRE(bias == newBias);
   }
 

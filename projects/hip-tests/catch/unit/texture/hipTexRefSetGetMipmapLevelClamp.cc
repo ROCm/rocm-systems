@@ -25,8 +25,7 @@ HIP_TEST_CASE(Unit_texRefSetGetMipmapLevelClamp) {
   SECTION("Set mipmap level clamp to custom values and verify") {
     float newMin = 1.5f, newMax = 5.5f;
     HIP_CHECK(hipTexRefSetMipmapLevelClamp(texRef, newMin, newMax));
-    auto res = hipTexRefGetMipmapLevelClamp(&minClamp, &maxClamp, texRefConst);
-    REQUIRE(res == hipErrorInvalidValue);
+    HIP_CHECK(hipTexRefGetMipmapLevelClamp(&minClamp, &maxClamp, texRefConst));
     REQUIRE(minClamp == newMin);
     REQUIRE(maxClamp == newMax);
   }

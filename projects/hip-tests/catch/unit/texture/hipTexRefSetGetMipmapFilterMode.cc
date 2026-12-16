@@ -22,15 +22,13 @@ HIP_TEST_CASE(Unit_hipTexRefSetGetMipmapFilterMode) {
 
   SECTION("Set mipmap filter mode to Linear and verify") {
     HIP_CHECK(hipTexRefSetMipmapFilterMode(texRef, hipFilterModeLinear));
-    auto res = hipTexRefGetMipmapFilterMode(&mipMode, texRef);
-    REQUIRE(res == hipErrorInvalidValue);
+    HIP_CHECK(hipTexRefGetMipmapFilterMode(&mipMode, texRef));
     REQUIRE(mipMode == hipFilterModeLinear);
   }
 
   SECTION("Set mipmap filter mode back to Point and verify") {
     HIP_CHECK(hipTexRefSetMipmapFilterMode(texRef, hipFilterModePoint));
-    auto res = hipTexRefGetMipmapFilterMode(&mipMode, texRef);
-    REQUIRE(res == hipErrorInvalidValue);
+    HIP_CHECK(hipTexRefGetMipmapFilterMode(&mipMode, texRef));
     REQUIRE(mipMode == hipFilterModePoint);
   }
 

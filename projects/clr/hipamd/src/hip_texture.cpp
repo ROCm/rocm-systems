@@ -1275,7 +1275,7 @@ hipError_t hipTexRefGetMipmapFilterMode(hipTextureFilterMode* pfm, const texture
 
   *pfm = texRef->mipmapFilterMode;
 
-  HIP_RETURN(hipErrorInvalidValue);
+  HIP_RETURN(hipSuccess);
 }
 
 hipError_t hipTexRefGetMipmapLevelBias(float* pbias, const textureReference* texRef) {
@@ -1294,7 +1294,7 @@ hipError_t hipTexRefGetMipmapLevelBias(float* pbias, const textureReference* tex
 
   *pbias = texRef->mipmapLevelBias;
 
-  HIP_RETURN(hipErrorInvalidValue);
+  HIP_RETURN(hipSuccess);
 }
 
 hipError_t hipTexRefGetMipmapLevelClamp(float* pminMipmapLevelClamp, float* pmaxMipmapLevelClamp,
@@ -1316,7 +1316,7 @@ hipError_t hipTexRefGetMipmapLevelClamp(float* pminMipmapLevelClamp, float* pmax
   *pminMipmapLevelClamp = texRef->minMipmapLevelClamp;
   *pmaxMipmapLevelClamp = texRef->maxMipmapLevelClamp;
 
-  HIP_RETURN(hipErrorInvalidValue);
+  HIP_RETURN(hipSuccess);
 }
 
 hipError_t hipTexRefGetMipMappedArray(hipMipmappedArray_t* pArray, const textureReference* texRef) {
