@@ -588,7 +588,8 @@ static __device__ __forceinline__ uint64_t arHierThreeLevel(ncclSymkDevWorkArgs 
       }
     },
     /*tail=*/false);
-  // The next phase's warps read what this one's other role wrote to our output.
+  // The next phase's warps read what this one's other role wrote to our output. The phases don't overlap so each gets
+  // the whole slot budget; overlapping them per round splits the slots between node and rail traffic and is slower.
   ncclCoopCta().sync();
 
   // On one node the node sums are already the result.

@@ -126,8 +126,8 @@ static bool rcclSymkReduceScatterYieldsInPartitionMode(struct ncclTuningInput_t*
   return false;  // None of the three can run; leave the choice to the cost model.
 }
 
-// In gfx1250 partition mode AllReduce runs a hierarchical kernel on up to eight hosts (the swept range): three levels
-// above 32 MiB on four or more hosts, two otherwise. Only the DPX table opens the window.
+// In gfx1250 partition mode AllReduce runs a hierarchical kernel up to the table's host cap, with three or two levels
+// as the table says. Only the DPX table opens the window.
 static bool rcclSymkAllReduceYieldsInPartitionMode(struct ncclTuningInput_t* const inputs,
                                                    enum ncclSymkKernelId kernelId, ncclSymkKernelMask valid_kmask) {
   constexpr int hier2 = ncclSymkKernelId_AllReduce_Hier2LsaLDST;
@@ -137,14 +137,15 @@ static bool rcclSymkAllReduceYieldsInPartitionMode(struct ncclTuningInput_t* con
       comm->tuningContext.forced[inputs->func] || inputs->winRegType != ncclSymSendRegRecvReg) {
     return false;
   }
+  const rcclArchThresholds* table = comm->archThresholds;
   int nHosts = comm->topo != nullptr ? comm->topo->nHosts : 1;
-  if (nHosts > 8) return kernelId == hier2 || kernelId == hier3;
+  if (!rcclArHierHostsOk(table, nHosts)) return kernelId == hier2 || kernelId == hier3;
   const AllowMask allowed{valid_kmask & rcclSymkMaskFromTuning(inputs->tuningMask)};
-  bool threeLevels = nHosts >= 4 && inputs->nBytes > (size_t(32) << 20) && allowed.has(hier3);
+  bool threeLevels = rcclArHierThreeLevels(table, nHosts, inputs->nBytes) && allowed.has(hier3);
   int hier = threeLevels ? hier3 : hier2;
   int other = threeLevels ? hier2 : hier3;
   if (kernelId == other) return true;
-  const size_t minBytes = rcclArHierSymMinR2(comm->archThresholds, nHosts > 1);
+  const size_t minBytes = rcclArHierSymMinR2(table, nHosts > 1);
   if (minBytes == 0 || inputs->nBytes < minBytes) return false;
   return allowed.has(hier) && kernelId != hier;
 }

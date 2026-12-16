@@ -828,15 +828,15 @@ TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePac
     EXPECT_EQ(KernelBitSet(kmask, ncclSymkKernelId_AllGather_HierLsaTmaST), c.offered && TmaReachableOnThisBuild())
         << c.name;
     EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllGather_ST)) << c.name;
-    // The hierarchical ReduceScatter and AllReduce have the same gate, and are sum only.
+    // The hierarchical ReduceScatter and AllReduce have the same gate; AllReduce is fp32/bf16 sum only.
     ncclSymkKernelMask rsSum = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
     EXPECT_EQ(KernelBitSet(rsSum, ncclSymkKernelId_ReduceScatter_HierLsaLDST), c.offered) << c.name;
     ncclSymkKernelMask rsAvg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
     EXPECT_FALSE(KernelBitSet(rsAvg, ncclSymkKernelId_ReduceScatter_HierLsaLDST)) << c.name;
     ncclSymkKernelMask arSum = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
     EXPECT_EQ(KernelBitSet(arSum, ncclSymkKernelId_AllReduce_Hier2LsaLDST), c.offered) << c.name;
-    ncclSymkKernelMask arAvg = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
-    EXPECT_FALSE(KernelBitSet(arAvg, ncclSymkKernelId_AllReduce_Hier2LsaLDST)) << c.name;
+    ncclSymkKernelMask arF16 = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat16, /*nElts=*/1024);
+    EXPECT_FALSE(KernelBitSet(arF16, ncclSymkKernelId_AllReduce_Hier2LsaLDST)) << c.name;
   }
 }
 
@@ -946,8 +946,8 @@ TEST_F(SymKernelMaskTest, HierKernels_ThreeLevelAllReduceOnlyOnWholeNodes) {
     ncclSymkKernelMask sum = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
     EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_AllReduce_Hier2LsaLDST)) << "node size " << nodeSize;
     EXPECT_EQ(KernelBitSet(sum, ncclSymkKernelId_AllReduce_Hier3LsaLDST), nodeSize > 0) << "node size " << nodeSize;
-    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
-    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_AllReduce_Hier3LsaLDST)) << "node size " << nodeSize;
+    ncclSymkKernelMask f16 = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat16, /*nElts=*/1024);
+    EXPECT_FALSE(KernelBitSet(f16, ncclSymkKernelId_AllReduce_Hier3LsaLDST)) << "node size " << nodeSize;
   }
 }
 

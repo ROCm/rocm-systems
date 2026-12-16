@@ -783,6 +783,10 @@ protected:
             {
                 res = ncclAllReduce(arSend, arRecv + round * arStride, kArCount, ncclFloat, ncclSum,
                                     getActiveCommunicator(), getActiveStream());
+                if(round == 0)
+                {
+                    firstRes = res;
+                }
             }
         }
         hipError_t        syncErr = (firstRes == ncclSuccess) ? hipStreamSynchronize(getActiveStream()) : hipSuccess;

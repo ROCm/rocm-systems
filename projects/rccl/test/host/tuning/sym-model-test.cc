@@ -557,6 +557,9 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReducePicksLevels) {
   rcclArchThresholds table{};
   table.arHierSymMinR2 = size_t(8) << 20;
   table.arHierSymMinR2MultiNode = size_t(4) << 20;
+  table.arHier3MinR2 = size_t(32) << 20;
+  table.arHier3MinHosts = 4;
+  table.arHierMaxHosts = 8;
   comm_->archThresholds = &table;
   constexpr ncclSymkKernelId hier2 = ncclSymkKernelId_AllReduce_Hier2LsaLDST;
   constexpr ncclSymkKernelId hier3 = ncclSymkKernelId_AllReduce_Hier3LsaLDST;
@@ -577,6 +580,8 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReducePicksLevels) {
     EXPECT_EQ(p.nChannels, c.nChannels) << c.nBytes;
     EXPECT_EQ(p.nWarps, 256 / comm_->WarpSize) << c.nBytes;
   }
+
+  EXPECT_FALSE(Evaluate(Input(ncclFuncAllReduce, size_t(1) << 20), hier3).valid) << "below the floor";
 
   const ncclTuningInput_t big = Input(ncclFuncAllReduce, size_t(1) << 30);
   EXPECT_FALSE(Evaluate(big, hier2).valid);
