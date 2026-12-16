@@ -3299,15 +3299,8 @@ static int __fmm_release_locked(HsaKFDContext *ctx,
 			ret = -errno;
 	}
 
-	if (ret) {
-		/* The object stays registered, so keep its last reference: a
-		 * retry must reach the free again instead of underflowing the
-		 * unsigned count and reporting success.
-		 */
-		if (object->userptr)
-			object->registration_count++;
+	if (ret)
 		return ret;
-	}
 
 	if (object->is_svm_paged) {
 		/* Paged host memory backed by SVM is registered through
@@ -5763,11 +5756,18 @@ HSAKMT_STATUS hsakmt_fmm_deregister_memory(HsaKFDContext *ctx, void *address)
 		 * buffer. Deregistering imported graphics buffers or
 		 * userptrs means releasing the BO.
 		 */
+		/* Read before releasing: a successful release frees the object. */
+		bool userptr = object->userptr;
+
 		pthread_mutex_unlock(&aperture->fmm_mutex);
-		/* On failure the BO and its vm_object are left in place (see
-		 * __fmm_release_locked), so report it and let the caller retry.
+		/* On failure __fmm_release_locked leaves the BO and its vm_object
+		 * in place, so report it for imported buffers (a single handle)
+		 * and let the caller retry. Userptr releases keep returning
+		 * success: they drop a registration_count reference before the
+		 * free and can span several handles, so a failed release cannot
+		 * be retried safely, and their callers do not retry.
 		 */
-		if (__fmm_release(ctx, object, aperture))
+		if (__fmm_release(ctx, object, aperture) && !userptr)
 			return HSAKMT_STATUS_ERROR;
 		return HSAKMT_STATUS_SUCCESS;
 	}
