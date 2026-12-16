@@ -4622,25 +4622,19 @@ void Runtime::ReleaseMemoryHandle(Runtime::MemoryHandle* handle) {
   memory_handles.erase(MemoryHandle::Convert(handle));
 }
 
-hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t size,
-                                          MemoryRegion::AllocateFlags alloc_flags,
-                                          uint64_t flags_unused,
-                                          hsa_amd_vmem_alloc_handle_t* memoryOnlyHandle) {
-  const AMD::MemoryRegion* memRegion = static_cast<const AMD::MemoryRegion*>(region);
-  if (!IsMultipleOf(size, memRegion->GetPageSize())) {
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
-  std::lock_guard<std::shared_mutex> lock(memory_lock_);
-  core::DriverMemoryHandle driver_handle = {};
+// Note: VMemoryCreateBackingStore should be called with &memory_lock_ held
+hsa_status_t Runtime::VMemoryCreateBackingStore(const MemoryRegion* region, size_t size,
+                                                MemoryRegion::AllocateFlags& alloc_flags,
+                                                DriverMemoryHandle* driver_handle,
+                                                Agent** drm_owner) {
   auto agentOwner = region->owner();
 
   /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import
   that follows must be done using the same GPU. Rocr chooses that GPU here and passes it
   down instead of letting thunk fall back to the default gpu node 0 */
   core::Agent* agent_for_drm = agentOwner;
-  core::Agent* drm_owner = nullptr;
   uint32_t alloc_node_id = 0;
+  *drm_owner = nullptr;
   if (agentOwner->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
     if (gpu_agents().empty()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     agent_for_drm = gpu_agents()[0];
@@ -4652,34 +4646,53 @@ hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t siz
         break;
       }
     }
-    drm_owner = agent_for_drm;
+    *drm_owner = agent_for_drm;
     alloc_node_id = agent_for_drm->node_id();
     alloc_flags |= MemoryRegion::AllocateGTTAccess;
   }
 
-  hsa_status_t status = region->Allocate(size, alloc_flags, alloc_node_id, &driver_handle);
-  if (status == HSA_STATUS_SUCCESS) {
-    // TODO: Combine the Allocate and CreateShareableHandle into a single function.
-    uint64_t offset;
+  hsa_status_t status = region->Allocate(size, alloc_flags, alloc_node_id, driver_handle);
+  if (status != HSA_STATUS_SUCCESS) return status;
 
-    // alloc_handle goes in as the allocation handle and is transformed in place into the shareable
-    // memory handle. This lets the driver recover the allocation from its native id (no virtual
-    // address, which may be null for memory-only allocations) without a pointer lookup.
-    auto ret =
-        agent_for_drm->driver().CreateShareableHandle(&driver_handle, *agent_for_drm, &offset);
-    if (ret != HSA_STATUS_SUCCESS) {
-      region->Free(driver_handle);
-      return ret;
-    }
+  // TODO: Combine the Allocate and CreateShareableHandle into a single function.
+  uint64_t offset;
 
-    auto memoryHandle =
-        std::make_unique<MemoryHandle>(region, flags_unused, driver_handle, alloc_flags);
-    if (drm_owner) memoryHandle->drm_owner = drm_owner;
-
-    *memoryOnlyHandle = MemoryHandle::Convert(memoryHandle.get());
-    memory_handles.emplace(*memoryOnlyHandle, std::move(memoryHandle));
+  // alloc_handle goes in as the allocation handle and is transformed in place into the shareable
+  // memory handle. This lets the driver recover the allocation from its native id (no virtual
+  // address, which may be null for memory-only allocations) without a pointer lookup.
+  status = agent_for_drm->driver().CreateShareableHandle(driver_handle, *agent_for_drm, &offset);
+  if (status != HSA_STATUS_SUCCESS) {
+    region->Free(*driver_handle);
+    return status;
   }
-  return status;
+
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t size,
+                                          MemoryRegion::AllocateFlags alloc_flags,
+                                          uint64_t flags_unused,
+                                          hsa_amd_vmem_alloc_handle_t* memoryOnlyHandle) {
+  const AMD::MemoryRegion* memRegion = static_cast<const AMD::MemoryRegion*>(region);
+  if (!IsMultipleOf(size, memRegion->GetPageSize())) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  std::lock_guard<std::shared_mutex> lock(memory_lock_);
+  core::DriverMemoryHandle driver_handle = {};
+  core::Agent* drm_owner = nullptr;
+
+  hsa_status_t status =
+      VMemoryCreateBackingStore(region, size, alloc_flags, &driver_handle, &drm_owner);
+  if (status != HSA_STATUS_SUCCESS) return status;
+
+  auto memoryHandle =
+      std::make_unique<MemoryHandle>(region, flags_unused, driver_handle, alloc_flags);
+  if (drm_owner) memoryHandle->drm_owner = drm_owner;
+
+  *memoryOnlyHandle = MemoryHandle::Convert(memoryHandle.get());
+  memory_handles.emplace(*memoryOnlyHandle, std::move(memoryHandle));
+  return HSA_STATUS_SUCCESS;
 }
 
 hsa_status_t Runtime::VMemoryHandleRelease(hsa_amd_vmem_alloc_handle_t memoryOnlyHandle) {
@@ -5072,20 +5085,192 @@ hsa_status_t Runtime::VMemorySetAccessPerHandle(void* va, MappedHandle& mappedHa
                                                 const size_t desc_cnt) {
   MemoryHandle* memHandle = mappedHandle.mem_handle;
 
-  /* WSL only: WDDM fixes CPU mappability at creation, so rebuild before a host grant. First
-     host descriptor only; this replaces driver_handle, so it precedes the export below. */
+  /* WSL/DXG only; native KFD never takes this path. WDDM fixes CPU mappability when the backing
+     store is created, so a device-local store has to be replaced before the first host grant can
+     be placed on it. Decide that here, on the first host descriptor: placing the CPU view itself
+     is the thunk's job (hsaKmtMemoryCpuMapToVa), but the replacement is ours and has to carry the
+     contents and the agent grants across. */
+  const AMD::MemoryRegion* rebuildRegion = nullptr;
   if (thunkLoader()->IsWslDxg() && !memHandle->host_accessible) {
     for (size_t i = 0; i < desc_cnt; i++) {
       Agent* targetAgent = Agent::Convert(desc[i].agent_handle);
-      if (targetAgent != nullptr &&
-          targetAgent->device_type() == Agent::DeviceType::kAmdCpuDevice &&
-          desc[i].permissions != HSA_ACCESS_PERMISSION_NONE) {
-        hsa_status_t status = MigrateHandleToHostAccess(memHandle);
-        if (status != HSA_STATUS_SUCCESS) return status;
+      if (targetAgent == nullptr ||
+          targetAgent->device_type() != Agent::DeviceType::kAmdCpuDevice ||
+          desc[i].permissions == HSA_ACCESS_PERMISSION_NONE)
+        continue;
+
+      /* Imports are owned elsewhere and system memory is already host reachable, so neither
+         needs a replacement; record the handle as host accessible and grant as usual. */
+      auto region = static_cast<const AMD::MemoryRegion*>(memHandle->region);
+      if (region == nullptr || memHandle->imported || !region->IsLocalMemory()) {
+        memHandle->host_accessible = true;
         break;
       }
+
+      /* An exported handle outlives us in its importers; swapping would strand them. */
+      if (memHandle->exported) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+
+      rebuildRegion = region;
+      break;
     }
   }
+
+  if (rebuildRegion != nullptr) {
+    Agent* owner = memHandle->drmAgent();
+    if (owner == nullptr || owner->device_type() != Agent::DeviceType::kAmdGpuDevice)
+      return HSA_STATUS_ERROR_INVALID_AGENT;
+
+    /* Snapshot what must survive the swap. The VAs do not move, only the backing store. */
+    struct Grant {
+      Agent* agent;
+      hsa_access_permission_t perm;
+    };
+    struct Mapping {
+      void* va;
+      MappedHandle* mappedHandle;
+      std::vector<Grant> grants;
+    };
+    std::vector<Mapping> mappings;
+    for (auto& entry : mapped_handle_map_) {
+      if (entry.second.mem_handle != memHandle) continue;
+      Mapping mapping = {const_cast<void*>(entry.first), &entry.second, {}};
+      for (auto& allowed : entry.second.allowed_agents)
+        mapping.grants.push_back({allowed.first, allowed.second.permissions});
+      mappings.push_back(std::move(mapping));
+    }
+
+    const size_t size = memHandle->driver_handle.size;
+
+    /* Build the replacement first, so everything up to the swap unwinds by returning. The
+       allocation is VMemoryHandleCreate's, minus the MemoryHandle it would wrap it in -- we
+       already have one and only its backing store is being replaced. */
+    const MemoryRegion::AllocateFlags oldFlags = memHandle->alloc_flag;
+    MemoryRegion::AllocateFlags newFlags = oldFlags | MemoryRegion::AllocateHostAccess;
+    DriverMemoryHandle newHandle = {};
+    bool newHandleOwned = false;
+    MAKE_SCOPE_GUARD([&]() {
+      if (newHandleOwned) owner->driver().DestroyMemoryHandle(&newHandle);
+    });
+
+    Agent* newDrmOwner = nullptr;
+    hsa_status_t status =
+        VMemoryCreateBackingStore(rebuildRegion, size, newFlags, &newHandle, &newDrmOwner);
+    if (status != HSA_STATUS_SUCCESS) return status;
+    newHandleOwned = true;
+    /* Device-local by the check above, so there is no host-memory DRM import to re-own. */
+    assert(newDrmOwner == nullptr);
+
+    /* A store with no live grant may still hold data, so copy whenever a GPU ever reached it.
+       The thunk owns the engine: it addresses both stores directly, so neither has to be
+       exported, imported or mapped here just to be read. */
+    if (memHandle->ever_gpu_mapped) {
+      if (HSAKMT_CALL(hsaKmtMemoryCopyLinear) == nullptr)
+        return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+      if (HSAKMT_CALL(hsaKmtMemoryCopyLinear(
+              reinterpret_cast<HsaMemoryObjectHandle>(newHandle.handle),
+              reinterpret_cast<HsaMemoryObjectHandle>(memHandle->driver_handle.handle),
+              static_cast<HSAuint64>(size))) != HSAKMT_STATUS_SUCCESS)
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+
+    /* From here the handle changes; until the commit below, unwind onto the old store, still
+       intact. Rollback re-imports it and so needs an fd -- export one while failure is still a
+       plain return. */
+    DriverMemoryHandle oldHandle = memHandle->driver_handle;
+    bool created_old_fd = false;
+    status = EnsureDmaBufFd(*owner, oldHandle, &created_old_fd);
+    if (status != HSA_STATUS_SUCCESS) return status;
+
+    bool committed = false;
+    auto dropGrants = [&]() {
+      for (Mapping& mapping : mappings) {
+        auto& agents = mapping.mappedHandle->allowed_agents;
+        for (auto it = agents.begin(); it != agents.end();) {
+          it->second.RemoveAccess();
+          it = agents.erase(it);
+        }
+      }
+    };
+    /* Runs from a scope guard, so must not throw (the allowed-agent ctor can). One grant at a
+       time, so that one that cannot be rebuilt does not cost the rest; the caller sees a failed
+       set-access either way. */
+    auto restoreGrants = [&]() {
+      for (Mapping& mapping : mappings) {
+        for (const Grant& grant : mapping.grants) {
+          const hsa_amd_memory_access_desc_t grantDesc = {grant.perm, Agent::Convert(grant.agent)};
+          try {
+            if (VMemoryApplyAccessDescs(mapping.va, *mapping.mappedHandle, &grantDesc, 1) !=
+                HSA_STATUS_SUCCESS)
+              debug_warning(false && "Lost a memory access grant while unwinding host access.");
+          } catch (...) {
+            debug_warning(false && "Lost a memory access grant while unwinding host access.");
+          }
+        }
+      }
+    };
+    MAKE_SCOPE_GUARD([&]() {
+      if (committed) return;
+      dropGrants();
+      memHandle->driver_handle = oldHandle;
+      memHandle->alloc_flag = oldFlags;
+      memHandle->host_accessible = false;
+      restoreGrants();
+      if (created_old_fd) os::DmaBufClose(&memHandle->driver_handle.dmabuf_fd);
+    });
+
+    /* Each grant holds an import of the old store, so drop them all. */
+    dropGrants();
+
+    memHandle->driver_handle = newHandle;
+    memHandle->alloc_flag = newFlags;
+    memHandle->host_accessible = true;
+
+    /* Put the grants back against the new store. Nothing here is specific to the rebuild: they
+       go back exactly as hsa_amd_vmem_set_access would place them, so apply them the same way.
+       The fd each import needs is VMemoryApplyAccessDescs' to export and close. */
+    for (Mapping& mapping : mappings) {
+      if (mapping.grants.empty()) continue;
+
+      std::vector<hsa_amd_memory_access_desc_t> grantDescs;
+      grantDescs.reserve(mapping.grants.size());
+      for (const Grant& grant : mapping.grants)
+        grantDescs.push_back({grant.perm, Agent::Convert(grant.agent)});
+
+      status = VMemoryApplyAccessDescs(mapping.va, *mapping.mappedHandle, grantDescs.data(),
+                                       grantDescs.size());
+      if (status != HSA_STATUS_SUCCESS) return status;
+    }
+
+    /* Contents have moved; only now is the old store safe to release. */
+    committed = true;
+    newHandleOwned = false;
+    DriverMemoryHandle retired = oldHandle;
+    owner->driver().DestroyMemoryHandle(&retired);
+  }
+
+  return VMemoryApplyAccessDescs(va, mappedHandle, desc, desc_cnt);
+}
+
+hsa_status_t Runtime::EnsureDmaBufFd(Agent& exportAgent, DriverMemoryHandle& handle,
+                                     bool* created) {
+  *created = false;
+  if (handle.dmabuf_fd != -1) return HSA_STATUS_SUCCESS;
+
+  int dmabuf_fd = -1;
+  hsa_status_t status =
+      exportAgent.driver().ExportMemoryHandle(exportAgent, handle, ShareType::DMABUF_FD, &dmabuf_fd);
+  if (status != HSA_STATUS_SUCCESS) return status;
+
+  handle.dmabuf_fd = dmabuf_fd;
+  *created = true;
+  return HSA_STATUS_SUCCESS;
+}
+
+// Note: VMemoryApplyAccessDescs should be called with &memory_lock_ held
+hsa_status_t Runtime::VMemoryApplyAccessDescs(void* va, MappedHandle& mappedHandle,
+                                              const hsa_amd_memory_access_desc_t* desc,
+                                              const size_t desc_cnt) {
+  MemoryHandle* memHandle = mappedHandle.mem_handle;
 
   /*
    * For locally-created shareable handles CreateShareableHandle leaves dmabuf_fd as -1 to avoid
@@ -5093,16 +5278,12 @@ hsa_status_t Runtime::VMemorySetAccessPerHandle(void* va, MappedHandle& mappedHa
    * can import the memory below, then close it again before returning.
    */
   bool created_dmabuf_fd = false;
-  if (!memHandle->imported && memHandle->driver_handle.dmabuf_fd == -1) {
+  if (!memHandle->imported) {
     /* For host memory, agentOwner() is the CPU agent which cannot perform DRM exports.
      * Use drm_owner (the GPU agent used during CreateShareableHandle) instead. */
-    Agent* exportAgent = memHandle->drmAgent();
-    int dmabuf_fd = -1;
-    hsa_status_t status = exportAgent->driver().ExportMemoryHandle(
-        *exportAgent, memHandle->driver_handle, ShareType::DMABUF_FD, &dmabuf_fd);
+    hsa_status_t status =
+        EnsureDmaBufFd(*memHandle->drmAgent(), memHandle->driver_handle, &created_dmabuf_fd);
     if (status != HSA_STATUS_SUCCESS) return status;
-    memHandle->driver_handle.dmabuf_fd = dmabuf_fd;
-    created_dmabuf_fd = true;
   }
 
   MAKE_SCOPE_GUARD([&]() {
@@ -5153,15 +5334,10 @@ hsa_status_t Runtime::VMemorySetAccess(void* va, size_t size,
   std::list<std::pair<void*, MappedHandle*>> mappedHandles;
 
   // Validate all agents
-  bool grants_host = false;
   for (int i = 0; i < desc_cnt; i++) {
     Agent* targetAgent = Agent::Convert(desc[i].agent_handle);
 
     if (targetAgent == NULL || !targetAgent->IsValid()) return HSA_STATUS_ERROR_INVALID_AGENT;
-
-    if (targetAgent->device_type() == Agent::DeviceType::kAmdCpuDevice &&
-        desc[i].permissions != HSA_ACCESS_PERMISSION_NONE)
-      grants_host = true;
   }
 
   std::lock_guard<std::shared_mutex> lock(memory_lock_);
