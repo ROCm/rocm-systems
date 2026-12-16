@@ -115,7 +115,8 @@ def add_general_group(
         help=(
             "Show the debug options in --help:\n"
             "   Top level and profile: --debug-list-metrics-gfx-id\n"
-            "   Analyze: --debug-metric-expression, --debug-table-decimal,\n"
+            "   Analyze: --debug-metric-expression,\n"
+            "      --debug-pc-sampling-instruction-types, --debug-table-decimal,\n"
             "      --debug-table-view, --debug-verify-deps\n"
         ),
     )
@@ -756,6 +757,17 @@ Examples:
         base_action="store_true",
         debug_enabled=debug_enabled,
         help="Print the counter data, and each metric's expression and inputs.",
+    )
+    analyze_debug_group.add_argument(
+        "--debug-pc-sampling-instruction-types",
+        action=DebugAction,
+        base_action="store_true",
+        debug_enabled=debug_enabled,
+        help=(
+            "Write debug_pc_sampling_instruction_types.csv into the workload folder.\n"
+            "It compares the LLVM pipeline and the hardware instruction type of each\n"
+            "sampled instruction."
+        ),
     )
     analyze_debug_group.add_argument(
         "--debug-table-decimal",

@@ -56,6 +56,8 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_gfx942_sample_classifier
+      - test_pipeline_comparison
       - test_rocpd_data
       - test_roofline_calc
       - test_roofline_main
@@ -206,9 +208,10 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_gfx942_sample_classifier
+      - test_pipeline_comparison
       - test_pc_sampling_analysis
       - test_pc_samples
-      - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
       - test_csv_compression
@@ -368,9 +371,10 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_gfx942_sample_classifier
+      - test_pipeline_comparison
       - test_pc_sampling_analysis
       - test_pc_samples
-      - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
       - test_csv_compression
@@ -530,9 +534,10 @@ test_categories:
       - test_per_kernel_isa_export
       - test_per_source_line_export
       - test_pc_sampling_csv_export
+      - test_gfx942_sample_classifier
+      - test_pipeline_comparison
       - test_pc_sampling_analysis
       - test_pc_samples
-      - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
       - test_csv_compression

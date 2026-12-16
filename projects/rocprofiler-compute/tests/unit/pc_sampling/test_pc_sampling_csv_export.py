@@ -118,3 +118,22 @@ def test_write_grouped_csv_files_writes_nothing_without_rows(tmp_path):
 
     assert file_count == 0
     assert not (tmp_path / "out").exists()
+
+
+def test_write_grouped_csv_files_rounds_the_percents(tmp_path):
+    """Every percent is rounded to two decimals. A missing percent stays empty."""
+    rows = [("a", 1 / 3, 100 / 3), ("a", 2 / 3, None)]
+
+    write_grouped_csv_files(
+        iter(rows),
+        1,
+        ["Value", "Hole percent"],
+        lambda file_key: resolve_export_path_under(tmp_path, file_key),
+        lambda file_key, file_rows: file_rows,
+    )
+
+    assert read_exported_rows(tmp_path / "a.csv") == [
+        ["Value", "Hole percent"],
+        [str(1 / 3), "33.33"],
+        [str(2 / 3), ""],
+    ]

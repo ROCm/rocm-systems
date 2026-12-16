@@ -1188,6 +1188,12 @@ Analyze mode has these debug options:
 * ``--debug-metric-expression``: Print the counter data, and each metric's
   expression and inputs.
 
+* ``--debug-pc-sampling-instruction-types``: Write
+  ``debug_pc_sampling_instruction_types.csv`` into the workload folder. It has
+  one row for each sampled instruction with a ``Hardware instruction type``
+  (see :ref:`pc-sampling-per-kernel-csv`), and shows the pipeline that the
+  compiler assigns to the instruction next to it.
+
 * ``--debug-table-decimal <digits>``: Print the analyze tables with ``<digits>``
   decimals instead of 2. The memory chart sets the decimals of each unit itself.
 

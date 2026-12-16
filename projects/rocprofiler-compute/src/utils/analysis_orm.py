@@ -41,6 +41,8 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.expression import ColumnElement, Subquery
 
+from pc_sampling.pc_sampling_analysis import KERNEL_ACTIVE_PIPELINES
+from pc_sampling.pc_sampling_csv_export import round_percents
 from pc_sampling.source_snapshot_analysis import (
     SOURCE_FRAME_SEPARATOR,
     UNKNOWN_SOURCE_LINE_TOKEN,
@@ -48,7 +50,7 @@ from pc_sampling.source_snapshot_analysis import (
 from utils.logger import console_debug, console_error, console_warning
 
 PREFIX = "compute_"
-SCHEMA_VERSION = "2.5.2"
+SCHEMA_VERSION = "2.6.0"
 
 
 Base = declarative_base()
@@ -383,24 +385,33 @@ class PCSampleState(Base):
         ForeignKey(f"{PREFIX}source_line.source_line_uuid"),
         nullable=True,
     )
+    # The pipeline of the most common real raw type of the samples of an
+    # instruction line. Null on a source line, and when no sample has a real type.
+    hardware_instruction_type_uuid = Column(
+        Integer,
+        ForeignKey(
+            f"{PREFIX}hardware_instruction_type_lookup"
+            ".hardware_instruction_type_lookup_uuid"
+        ),
+        nullable=True,
+    )
     total_count = Column(Integer)
     issue_count = Column(Integer, nullable=True)
     stall_count = Column(Integer, nullable=True)
     active_thread_percent = Column(Float, nullable=True)
     wave_occupancy_percent = Column(Float, nullable=True)
-    # TODO: populate from record.dispatch_id, resolved to its dispatch row.
-    # Blocked: this table aggregates samples grouped by
-    # (code_object_id, code_object_offset, kernel_id), a key that spans
-    # dispatches, so no single dispatch describes a row. Meaningful only once
-    # dispatch joins that group key, which multiplies row count by
-    # dispatches-per-kernel. Until then this stays null and never resolves.
-    dispatch_uuid = Column(
-        Integer, ForeignKey(f"{PREFIX}dispatch.dispatch_uuid"), nullable=True
-    )
+    # Shares of the weight of all samples of the workload
+    hole_percent = Column(Float, nullable=True)
+    active_percent = Column(Float, nullable=True)
+    hotspot_percent = Column(Float, nullable=True)
 
     # State belongs to one instruction line or one source line
     instruction_line = relationship("InstructionLine", back_populates="pc_sample_state")
     source_line = relationship("SourceLine", back_populates="pc_sample_state")
+    # State of an instruction line has at most one hardware instruction type
+    hardware_instruction_type_lookup = relationship(
+        "HardwareInstructionTypeLookup", back_populates="pc_sample_states"
+    )
     # State has many stall-reason counts
     stall_reasons = relationship(
         "PCSampleStallReason", back_populates="pc_sample_state"
@@ -408,6 +419,18 @@ class PCSampleState(Base):
     # State has many issue-state counts
     instruction_samples = relationship(
         "InstructionSample", back_populates="pc_sample_state"
+    )
+
+
+class HardwareInstructionTypeLookup(Base):
+    __tablename__ = f"{PREFIX}hardware_instruction_type_lookup"
+
+    hardware_instruction_type_lookup_uuid = Column(Integer, primary_key=True)
+    # Deduplicated: one row per distinct pipeline name.
+    text = Column(String, unique=True)
+
+    pc_sample_states = relationship(
+        "PCSampleState", back_populates="hardware_instruction_type_lookup"
     )
 
 
@@ -663,11 +686,19 @@ class Database:
             raw_conn = cls._session.connection().connection
             for view_name, sql in cls.get_view_sql().items():
                 cursor = raw_conn.execute(sql)
+                columns = [column[0] for column in cursor.description]
+                percent_positions = [
+                    position
+                    for position, column in enumerate(columns)
+                    if column.endswith("_percent")
+                ]
                 csv_path = csv_dir / f"{view_name}.csv"
                 with csv_path.open("w", newline="", encoding="utf-8") as f:
                     writer = csv.writer(f)
-                    writer.writerow([column[0] for column in cursor.description])
-                    writer.writerows(cursor)
+                    writer.writerow(columns)
+                    writer.writerows(
+                        round_percents(row, percent_positions) for row in cursor
+                    )
                 console_warning(f"Created file: {csv_path}")
         finally:
             cls._session.close()
@@ -877,11 +908,15 @@ class Database:
                 InstructionLine.code_object_offset.label("offset"),
                 InstructionLine.instruction,
                 InstructionTypeLookup.text.label("instruction_type"),
+                HardwareInstructionTypeLookup.text.label("hardware_instruction_type"),
                 PCSampleState.total_count.label("count"),
                 PCSampleState.issue_count,
                 PCSampleState.stall_count,
                 PCSampleState.wave_occupancy_percent,
                 PCSampleState.active_thread_percent,
+                PCSampleState.hole_percent,
+                PCSampleState.active_percent,
+                PCSampleState.hotspot_percent,
                 *Database._stall_reason_columns(stall_reasons),
                 source_chain_subquery.c.source.label("source"),
                 CodeObjectStore.code_object_id.label("code_object_id_cell"),
@@ -908,6 +943,11 @@ class Database:
             .outerjoin(
                 PCSampleState,
                 InstructionLine.instruction_uuid == PCSampleState.instruction_uuid,
+            )
+            .outerjoin(
+                HardwareInstructionTypeLookup,
+                PCSampleState.hardware_instruction_type_uuid
+                == HardwareInstructionTypeLookup.hardware_instruction_type_lookup_uuid,
             )
             .outerjoin(
                 PCSampleStallReason,
@@ -957,6 +997,9 @@ class Database:
                 PCSampleState.stall_count,
                 PCSampleState.wave_occupancy_percent,
                 PCSampleState.active_thread_percent,
+                PCSampleState.hole_percent,
+                PCSampleState.active_percent,
+                PCSampleState.hotspot_percent,
                 *Database._stall_reason_columns(stall_reasons),
                 # DISTINCT removes the repeats that the stall-reason join adds.
                 # A source line without instructions gets an empty string.
@@ -1016,14 +1059,33 @@ class Database:
         ]
 
     @staticmethod
-    def _sample_weighted_average(percent: ColumnElement[Any]) -> ColumnElement[Any]:
-        """Average a percentage over sample states, weighted by sample count.
+    def _weighted_average(
+        percent: ColumnElement[Any], weight: ColumnElement[Any]
+    ) -> ColumnElement[Any]:
+        """Average a percentage over sample states, weighted by weight.
 
-        A state without the percentage adds no weight. The average is null when
-        no state has it.
+        A state without the percentage or the weight adds no weight. The average
+        is null when no state has both.
         """
-        return func.sum(percent * PCSampleState.total_count) / func.sum(
-            case((percent.is_not(None), PCSampleState.total_count))
+        return func.sum(percent * weight) / func.sum(
+            case((percent.is_not(None), weight))
+        )
+
+    @staticmethod
+    def _pipeline_active_percent(pipeline: str) -> ColumnElement[Any]:
+        """Sum the active percents of the instruction lines of one pipeline.
+
+        The sum is 0 for a kernel without instruction lines of that pipeline,
+        and null for a kernel without active percents.
+        """
+        return func.sum(
+            case(
+                (
+                    HardwareInstructionTypeLookup.text == pipeline,
+                    PCSampleState.active_percent,
+                ),
+                (PCSampleState.active_percent.is_not(None), 0.0),
+            )
         )
 
     @staticmethod
@@ -1198,12 +1260,28 @@ class Database:
                 func.sum(PCSampleState.total_count).label("count"),
                 func.sum(PCSampleState.issue_count).label("issue_count"),
                 func.sum(PCSampleState.stall_count).label("stall_count"),
-                Database._sample_weighted_average(
-                    PCSampleState.wave_occupancy_percent
+                Database._weighted_average(
+                    PCSampleState.wave_occupancy_percent, PCSampleState.total_count
                 ).label("wave_occupancy_percent"),
-                Database._sample_weighted_average(
-                    PCSampleState.active_thread_percent
+                # Weighted by hotspot percent where it exists, else by count.
+                func.coalesce(
+                    Database._weighted_average(
+                        PCSampleState.active_thread_percent,
+                        PCSampleState.hotspot_percent,
+                    ),
+                    Database._weighted_average(
+                        PCSampleState.active_thread_percent, PCSampleState.total_count
+                    ),
                 ).label("active_thread_percent"),
+                func.sum(PCSampleState.hole_percent).label("hole_percent"),
+                func.sum(PCSampleState.active_percent).label("active_percent"),
+                func.sum(PCSampleState.hotspot_percent).label("hotspot_percent"),
+                *(
+                    Database._pipeline_active_percent(pipeline).label(
+                        f"{pipeline.lower()}_active_percent"
+                    )
+                    for pipeline in KERNEL_ACTIVE_PIPELINES
+                ),
                 stall_reason_json_subquery.c.stall_reason,
             )
             .select_from(PCSampleState)
@@ -1216,6 +1294,11 @@ class Database:
                 InstructionLine.kernel_symbol_uuid == KernelSymbol.kernel_symbol_uuid,
             )
             .join(Kernel, KernelSymbol.kernel_uuid == Kernel.kernel_uuid)
+            .outerjoin(
+                HardwareInstructionTypeLookup,
+                PCSampleState.hardware_instruction_type_uuid
+                == HardwareInstructionTypeLookup.hardware_instruction_type_lookup_uuid,
+            )
             # host_trap samples have no stall reasons, so the subquery is empty.
             .outerjoin(
                 stall_reason_json_subquery,

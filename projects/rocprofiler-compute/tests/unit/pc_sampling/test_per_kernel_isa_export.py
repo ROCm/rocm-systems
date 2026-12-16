@@ -22,6 +22,8 @@ def make_isa_row(
     instruction_uuid=100,
     offset=0x10,
     instruction="v_mov",
+    instruction_type=None,
+    hardware_instruction_type=None,
     total_count=3,
     issue_count=2,
     stall_count=1,
@@ -41,9 +43,14 @@ def make_isa_row(
         instruction_uuid,
         offset,
         instruction,
+        instruction_type,
+        hardware_instruction_type,
         total_count,
         issue_count,
         stall_count,
+        None,
+        None,
+        None,
         None,
         None,
         *stall_reason_counts,
@@ -95,11 +102,15 @@ def test_write_per_kernel_isa_files_places_stall_reasons_between_counts_and_sour
         "Code object offset",
         "Instruction line",
         "Instruction type",
+        "Hardware instruction type",
         "Total count",
         "Issue count",
         "Stall count",
         "Wave occupancy percent",
         "Active thread percent",
+        "Hole percent",
+        "Active percent",
+        "Hotspot percent",
         "Stall NONE",
         "Stall WAITCNT",
         "Source",
@@ -196,11 +207,16 @@ def test_write_per_kernel_isa_files_leaves_unsampled_counts_empty(tmp_path):
         "",
         "",
         "",
+        "",
+        "",
+        "",
+        "",
+        "",
         "5",
         "42",
     ]
-    assert exported_rows[2][3:6] == ["3", "2", "1"]
-    assert exported_rows[2][8] == "4"
+    assert exported_rows[2][5:8] == ["3", "2", "1"]
+    assert exported_rows[2][13] == "4"
 
 
 def test_write_per_kernel_isa_files_writes_nothing_without_rows(tmp_path):

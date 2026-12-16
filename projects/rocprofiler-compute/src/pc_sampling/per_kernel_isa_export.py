@@ -32,11 +32,15 @@ BASE_COLUMNS = (
     "Code object offset",
     "Instruction line",
     "Instruction type",
+    "Hardware instruction type",
     "Total count",
     "Issue count",
     "Stall count",
     "Wave occupancy percent",
     "Active thread percent",
+    "Hole percent",
+    "Active percent",
+    "Hotspot percent",
 )
 TRAILING_COLUMNS = (
     "Source",

@@ -23,6 +23,12 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * The analysis database and its CSV exports include the metric ID of each metric.
 
+* Added hole, active and hotspot percents to stochastic PC sampling on gfx942 and gfx950. They show where the waves spent their time, and how much of that time was lost.
+  * The PC sampling table and `pc_sampling_summary.csv` show them for each kernel, together with VALU active and MATRIX active.
+  * The per-kernel ISA and per-source-line CSV files show them for each instruction and each source line.
+
+* Added the `Hardware instruction type` column to the per-kernel ISA CSV files. It shows the pipeline that the hardware reported for each instruction, for stochastic PC sampling on gfx942 and gfx950.
+
 ### Changed
 
 * Analyze mode accepts numpy versions from 1.26.4 to 2.5.x. It previously required exactly 1.26.4, or 2.5.2 on Python 3.13 and newer.
@@ -47,6 +53,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * The System Speed-of-Light block has three tables on every architecture: GPU Speed-of-Light, Compute Throughput and Memory Throughput.
 
 * Analyze warns when a workload comes from a different ROCm Compute Profiler version. Analyzing such a workload is not supported.
+
+* For stochastic PC sampling on gfx942 and gfx950, `active_thread_percent` weights each sample by the number of waves on its compute unit. It now shows what an average wave sees, so its values change.
 
 ### Removed
 

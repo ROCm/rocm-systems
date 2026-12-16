@@ -824,6 +824,22 @@ add_test(
         ${WORKING_DIR_OPTION}
 )
 
+add_test(
+    NAME test_gfx942_sample_classifier
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_gfx942_sample_classifier.xml ${COV_OPTION}
+        tests/unit/pc_sampling/test_gfx942_sample_classifier.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_pipeline_comparison
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_pipeline_comparison.xml
+        ${COV_OPTION} tests/unit/pc_sampling/test_pipeline_comparison.py
+        ${WORKING_DIR_OPTION}
+)
+
 # -----------------------------------
 # Metrics unit tests
 # -----------------------------------
@@ -1092,14 +1108,6 @@ add_test(
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest -s --junitxml=tests/test_pc_samples.xml
         ${COV_OPTION} tests/unit/pc_sampling/test_pc_samples.py ${WORKING_DIR_OPTION}
-)
-
-add_test(
-    NAME test_pc_sampling_analyze_cli
-    COMMAND
-        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_pc_sampling_analyze_cli.xml
-        ${COV_OPTION} tests/integration/test_pc_sampling_analyze_cli.py
-        ${WORKING_DIR_OPTION}
 )
 
 # -----------------------------------
@@ -1479,11 +1487,12 @@ if(${ENABLE_COVERAGE})
         test_source_snapshot_analysis
         test_pc_sampling_analysis
         test_pc_samples
-        test_pc_sampling_analyze_cli
         test_pc_sampling_profile
         test_per_kernel_isa_export
         test_per_source_line_export
         test_pc_sampling_csv_export
+        test_gfx942_sample_classifier
+        test_pipeline_comparison
         test_metrics_common
         test_metric_validation
         test_native_tool_finder

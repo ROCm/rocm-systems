@@ -3,6 +3,7 @@
 
 """Unit tests for analysis_orm.py static methods."""
 
+import csv
 import json
 from typing import Optional
 
@@ -17,6 +18,7 @@ from utils.analysis_orm import (
     CodeObjectStore,
     Database,
     Dispatch,
+    HardwareInstructionTypeLookup,
     InstructionLine,
     InstructionSourceLine,
     InstructionTypeLookup,
@@ -155,6 +157,10 @@ def add_pc_sampling_state(
     stall_reasons: dict[str, int] | None = None,
     code_object_id: int = 5,
     instruction_type: str | None = None,
+    hardware_instruction_type: str | None = None,
+    hole_percent: float | None = None,
+    active_percent: float | None = None,
+    hotspot_percent: float | None = None,
 ) -> PCSampleState:
     """Insert one sampled instruction state with optional stall-reason children."""
     code_object = CodeObjectStore(
@@ -180,6 +186,16 @@ def add_pc_sampling_state(
         stall_count=stall_count,
         wave_occupancy_percent=wave_occupancy_percent,
         active_thread_percent=active_thread_percent,
+        hole_percent=hole_percent,
+        active_percent=active_percent,
+        hotspot_percent=hotspot_percent,
+        hardware_instruction_type_lookup=(
+            Database.get_or_create_type(
+                HardwareInstructionTypeLookup, hardware_instruction_type
+            )
+            if hardware_instruction_type is not None
+            else None
+        ),
         instruction_line=instruction_line,
     )
     session.add(sample_state)
@@ -599,8 +615,8 @@ def test_pc_sampling_summary_view_flattens_normalized_tables(db_session):
     ]
 
 
-def test_pc_sample_state_optional_metrics_and_dispatch_default_to_none(db_session):
-    """Optional metrics default to null; the dispatch placeholder stays null."""
+def test_pc_sample_state_optional_metrics_default_to_none(db_session):
+    """Optional metrics default to null."""
     workload = Workload(name="w", sub_name="s")
     kernel = Kernel(kernel_name="vecCopy", workload=workload)
     sample_state = add_pc_sampling_state(
@@ -610,7 +626,10 @@ def test_pc_sample_state_optional_metrics_and_dispatch_default_to_none(db_sessio
 
     assert sample_state.active_thread_percent is None
     assert sample_state.wave_occupancy_percent is None
-    assert sample_state.dispatch_uuid is None
+    assert sample_state.hole_percent is None
+    assert sample_state.active_percent is None
+    assert sample_state.hotspot_percent is None
+    assert sample_state.hardware_instruction_type_uuid is None
 
 
 def test_instruction_line_static_type_defaults_to_none(db_session):
@@ -651,6 +670,146 @@ def test_per_kernel_isa_carries_the_static_instruction_type(db_session):
 
     rows = fetch_per_kernel_isa_rows(db_session, workload)
     assert [row["instruction_type"] for row in rows] == ["VALU", None]
+
+
+def test_pc_sampling_summary_view_sums_hole_active_and_hotspot(db_session):
+    """The kernel percents are sums. Active threads is weighed by hotspot."""
+    workload = Workload(name="w", sub_name="s")
+    kernel = Kernel(kernel_name="vecCopy", workload=workload)
+    add_pc_sampling_state(
+        db_session,
+        workload=workload,
+        kernel=kernel,
+        pid=42,
+        total_count=30,
+        active_thread_percent=25.0,
+        hardware_instruction_type="VALU",
+        hole_percent=1.0,
+        active_percent=2.0,
+        hotspot_percent=10.0,
+    )
+    add_pc_sampling_state(
+        db_session,
+        workload=workload,
+        kernel=kernel,
+        pid=42,
+        code_object_id=6,
+        total_count=10,
+        active_thread_percent=75.0,
+        hardware_instruction_type="SCALAR",
+        hole_percent=3.0,
+        active_percent=4.0,
+        hotspot_percent=30.0,
+    )
+    Database.create_views()
+    db_session.commit()
+
+    (row,) = db_session.execute(
+        text(
+            "SELECT hole_percent, active_percent, hotspot_percent, "
+            "valu_active_percent, matrix_active_percent, active_thread_percent "
+            "FROM compute_pc_sampling_summary_view"
+        )
+    ).fetchall()
+
+    assert tuple(row) == (4.0, 6.0, 40.0, 2.0, 0.0, (25 * 10 + 75 * 30) / 40)
+
+
+def test_pc_sampling_summary_view_without_percents_weighs_active_threads_by_count(
+    db_session,
+):
+    """A kernel without percents has no pipeline active percents."""
+    workload = Workload(name="w", sub_name="s")
+    kernel = Kernel(kernel_name="vecCopy", workload=workload)
+    add_pc_sampling_state(
+        db_session,
+        workload=workload,
+        kernel=kernel,
+        pid=42,
+        total_count=30,
+        active_thread_percent=25.0,
+    )
+    add_pc_sampling_state(
+        db_session,
+        workload=workload,
+        kernel=kernel,
+        pid=42,
+        code_object_id=6,
+        total_count=10,
+        active_thread_percent=75.0,
+    )
+    Database.create_views()
+    db_session.commit()
+
+    (row,) = db_session.execute(
+        text(
+            "SELECT hotspot_percent, valu_active_percent, matrix_active_percent, "
+            "active_thread_percent FROM compute_pc_sampling_summary_view"
+        )
+    ).fetchall()
+
+    assert tuple(row) == (None, None, None, (25 * 30 + 75 * 10) / 40)
+
+
+def test_per_kernel_isa_carries_the_hardware_instruction_type(db_session):
+    """The hardware type comes from its lookup table, and is empty when unknown."""
+    workload = Workload(name="w", sub_name="s")
+    kernel = Kernel(kernel_name="vecCopy", workload=workload)
+    add_pc_sampling_state(
+        db_session,
+        workload=workload,
+        kernel=kernel,
+        pid=42,
+        hardware_instruction_type="VMEM_TEX",
+        hotspot_percent=12.5,
+    )
+    add_pc_sampling_state(
+        db_session,
+        workload=workload,
+        kernel=kernel,
+        pid=42,
+        offset=0x20,
+        code_object_id=6,
+    )
+    db_session.commit()
+
+    rows = fetch_per_kernel_isa_rows(db_session, workload)
+    assert [
+        (row["hardware_instruction_type"], row["hotspot_percent"]) for row in rows
+    ] == [("VMEM_TEX", 12.5), (None, None)]
+
+
+def test_write_csv_dir_rounds_the_percents(tmp_path, monkeypatch):
+    """The CSV files round every percent. The database keeps it unrounded."""
+    monkeypatch.setattr("utils.analysis_orm.console_warning", lambda message: None)
+    Database.init(":memory:")
+    session = Database.get_session()
+    workload = Workload(name="w", sub_name="s")
+    kernel = Kernel(kernel_name="vecCopy", workload=workload)
+    add_pc_sampling_state(
+        session,
+        workload=workload,
+        kernel=kernel,
+        pid=42,
+        hotspot_percent=100 / 3,
+        active_thread_percent=200 / 3,
+    )
+    session.commit()
+    stored_hotspot_percent = session.execute(
+        text("SELECT hotspot_percent FROM compute_pc_sample_state")
+    ).scalar_one()
+
+    try:
+        Database.write_csv_dir(tmp_path)
+    finally:
+        Database._engine.dispose()
+        Database._engine = None
+
+    with (tmp_path / "pc_sampling_summary.csv").open(encoding="utf-8") as csv_file:
+        (summary_row,) = csv.DictReader(csv_file)
+    assert summary_row["hotspot_percent"] == "33.33"
+    assert summary_row["active_thread_percent"] == "66.67"
+    assert stored_hotspot_percent == 100 / 3
 
 
 def test_pc_sampling_summary_view_combines_states_across_code_objects(db_session):
@@ -1112,6 +1271,9 @@ def test_per_source_line_rows_read_each_lines_state_and_instructions(db_session)
         stall_count=3,
         wave_occupancy_percent=25.0,
         active_thread_percent=80.0,
+        hole_percent=10.0,
+        active_percent=20.0,
+        hotspot_percent=30.0,
     )
     db_session.add_all([
         PCSampleStallReason(
@@ -1139,12 +1301,29 @@ def test_per_source_line_rows_read_each_lines_state_and_instructions(db_session)
         )
     ]
 
-    empty_counts = (None,) * 7
+    empty_counts = (None,) * 10
     assert rows == [
         # The "?" row comes first, with the instruction without a source line number.
         ("w", "s", "/s/a.cpp", None, None, *empty_counts, [7]),
         ("w", "s", "/s/a.cpp", 1, "line 1", *empty_counts, []),
-        ("w", "s", "/s/a.cpp", 2, "line 2", 8, 5, 3, 25.0, 80.0, 1, 2, [5, 6]),
+        (
+            "w",
+            "s",
+            "/s/a.cpp",
+            2,
+            "line 2",
+            8,
+            5,
+            3,
+            25.0,
+            80.0,
+            10.0,
+            20.0,
+            30.0,
+            1,
+            2,
+            [5, 6],
+        ),
         ("w", "s", "/s/a.cpp", 3, "line 3", *empty_counts, []),
         ("w", "s", "/s/hip.h", 1, "line 1", *empty_counts, []),
         ("w", "s", "/s/hip.h", 2, "line 2", *empty_counts, [5]),

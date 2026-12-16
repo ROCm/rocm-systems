@@ -31,7 +31,6 @@ from pc_sampling.code_object_analysis import (
 )
 from pc_sampling.pc_samples import (
     PcSamples,
-    load_pc_samples,
     process_pc_sampling_kernel_traces,
 )
 from pc_sampling.pc_sampling_analysis import (
@@ -40,6 +39,7 @@ from pc_sampling.pc_sampling_analysis import (
     SampleCountsRecord,
     aggregate_instruction_lines,
     load_aggregated_pc_sampling,
+    total_sample_weight,
 )
 from pc_sampling.per_kernel_isa_export import (
     WorkloadIsaExport,
@@ -345,11 +345,9 @@ class db_analysis(OmniAnalyze_Base):
         super().pre_processing()
 
         self._roofline_ceilings_per_workload = self.calc_roofline_ceilings()
-        self._pc_samples_per_workload = (
-            {path: load_pc_samples(path) for path in self._runs}
-            if self.pc_sampling_collected()
-            else {}
-        )
+        self._pc_samples_per_workload = {
+            path: self.load_collected_pc_samples(path) for path in self._runs
+        }
         self._pmc_df_per_workload, self._pass_tables_per_workload = (
             self.calc_pmc_df_data()
         )
@@ -740,10 +738,15 @@ class db_analysis(OmniAnalyze_Base):
         sampled_instructions: List[
             Tuple[orm.InstructionLine, InstructionLineRecord]
         ] = []
-        for process_samples in self._pc_samples_per_workload.get(workload_path, []):
+        pc_samples = self._pc_samples_per_workload.get(workload_path, [])
+        # Taken before the kernel filter, so filtering keeps every percent.
+        total_weight = total_sample_weight(pc_samples, sys_info.get("gpu_arch"))
+        for process_samples in pc_samples:
             pid = process_samples.pid
 
-            for code_object in load_aggregated_pc_sampling(process_samples, sys_info):
+            for code_object in load_aggregated_pc_sampling(
+                process_samples, sys_info, total_weight
+            ):
                 for instruction_record in code_object.instruction_lines:
                     kernel = kernel_objs.get(instruction_record.kernel_name)
                     if kernel is None:
@@ -854,6 +857,11 @@ class db_analysis(OmniAnalyze_Base):
         sample_state = db_analysis._add_pc_sample_state(
             instruction_record, instruction_row=instruction_row
         )
+        if instruction_record.hardware_instruction_type is not None:
+            sample_state.hardware_instruction_type_lookup = Database.get_or_create_type(
+                orm.HardwareInstructionTypeLookup,
+                instruction_record.hardware_instruction_type,
+            )
         for text, count in instruction_record.inst_types.items():
             Database.get_session().add(
                 orm.InstructionSample(
@@ -913,6 +921,9 @@ class db_analysis(OmniAnalyze_Base):
             stall_count=sample_counts.stall_count,
             active_thread_percent=sample_counts.active_thread_percent,
             wave_occupancy_percent=sample_counts.wave_occupancy_percent,
+            hole_percent=sample_counts.hole_percent,
+            active_percent=sample_counts.active_percent,
+            hotspot_percent=sample_counts.hotspot_percent,
             instruction_line=instruction_row,
             source_line=source_line_row,
         )

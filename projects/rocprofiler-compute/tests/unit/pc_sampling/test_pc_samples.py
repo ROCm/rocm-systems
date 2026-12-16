@@ -23,12 +23,14 @@ from pc_sampling.code_object_analysis import (
     CodeObjectSymbol,
 )
 from pc_sampling.pc_samples import (
+    ARBITER_BIT_COLUMNS,
     DISPATCH_TRACE_COLUMNS,
     NATIVE_TOOL_SAMPLE_COLUMNS,
     NATIVE_TOOL_SAMPLE_DTYPES,
     build_agent_to_gpu_map_from_json,
     load_pc_sample_records,
     load_pc_samples,
+    map_raw_types_to_pipelines,
     pc_samples_from_native_tool,
     pc_samples_from_sdk_json,
     process_pc_sampling_kernel_traces,
@@ -36,7 +38,8 @@ from pc_sampling.pc_samples import (
 from utils.utils_analysis import NativeArtifacts
 
 WAITCNT = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_WAITCNT"
-VALU = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_VALU"
+TYPE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"
+VALU = f"{TYPE_PREFIX}VALU"
 LOAD_BASE = 0x7F0000000000
 # Kernel 7 runs as dispatches 2 and 1 on node 4. The native tool writes them in
 # the order they complete.
@@ -57,10 +60,14 @@ NATIVE_TOOL_KERNELS = pd.DataFrame({
 
 
 def native_tool_samples(rows: List[tuple]) -> pd.DataFrame:
-    """Build PC samples with the columns and types of the native tool CSV."""
-    return pd.DataFrame(rows, columns=NATIVE_TOOL_SAMPLE_COLUMNS).astype(
-        NATIVE_TOOL_SAMPLE_DTYPES
-    )
+    """Build PC samples with the columns and types of the native tool CSV.
+
+    A row holds the columns up to wave_count. The arbiter bits are left empty.
+    """
+    empty_bits = (None,) * len(ARBITER_BIT_COLUMNS)
+    return pd.DataFrame(
+        [row + empty_bits for row in rows], columns=NATIVE_TOOL_SAMPLE_COLUMNS
+    ).astype(NATIVE_TOOL_SAMPLE_DTYPES)
 
 
 def native_tool_files(
@@ -347,7 +354,9 @@ def test_workload_prefers_the_files_of_the_native_tool(monkeypatch) -> None:
     )
     patch_workload_files(monkeypatch, [artifact], tables, [make_tool_data(pid=200)])
 
-    pids = [process_samples.pid for process_samples in load_pc_samples("workload")]
+    pids = [
+        process_samples.pid for process_samples in load_pc_samples("workload", None)
+    ]
 
     assert pids == [100]
 
@@ -367,7 +376,9 @@ def test_workload_without_samples_from_the_native_tool_reads_the_sdk_json(
         artifacts = [artifact]
     patch_workload_files(monkeypatch, artifacts, tables, [make_tool_data(pid=200)])
 
-    pids = [process_samples.pid for process_samples in load_pc_samples("workload")]
+    pids = [
+        process_samples.pid for process_samples in load_pc_samples("workload", None)
+    ]
 
     assert pids == [200]
 
@@ -386,7 +397,7 @@ def test_native_tool_gpu_ids_number_the_nodes_of_every_process(monkeypatch) -> N
 
     gpu_ids = [
         process_samples.dispatches["gpu_id"].unique().tolist()
-        for process_samples in load_pc_samples("workload")
+        for process_samples in load_pc_samples("workload", None)
     ]
 
     assert gpu_ids == [[1], [0]]
@@ -400,7 +411,7 @@ def test_native_tool_samples_take_the_kernel_of_their_dispatch() -> None:
     ])
 
     process_samples = pc_samples_from_native_tool(
-        100, samples, NATIVE_TOOL_DISPATCHES, NATIVE_TOOL_KERNELS, {4: 0}, []
+        100, samples, NATIVE_TOOL_DISPATCHES, NATIVE_TOOL_KERNELS, {4: 0}, [], None
     )
 
     assert process_samples.samples["kernel_id"].iloc[0] == 7
@@ -415,7 +426,7 @@ def test_native_tool_stall_reason_is_dropped_for_an_issued_wave() -> None:
     ])
 
     process_samples = pc_samples_from_native_tool(
-        100, samples, NATIVE_TOOL_DISPATCHES, NATIVE_TOOL_KERNELS, {4: 0}, []
+        100, samples, NATIVE_TOOL_DISPATCHES, NATIVE_TOOL_KERNELS, {4: 0}, [], None
     )
 
     assert pd.isna(process_samples.samples["stall_reason"].iloc[0])
@@ -429,7 +440,7 @@ def test_native_tool_host_trap_sample_keeps_its_full_mask() -> None:
     ])
 
     process_samples = pc_samples_from_native_tool(
-        100, samples, NATIVE_TOOL_DISPATCHES, NATIVE_TOOL_KERNELS, {4: 0}, []
+        100, samples, NATIVE_TOOL_DISPATCHES, NATIVE_TOOL_KERNELS, {4: 0}, [], None
     )
 
     sample = process_samples.samples.iloc[0]
@@ -447,6 +458,7 @@ def test_native_tool_dispatches_are_put_in_launch_order() -> None:
         NATIVE_TOOL_KERNELS,
         {4: 3},
         [],
+        None,
     )
 
     assert process_samples.dispatches["dispatch_id"].tolist() == [1, 2]
@@ -480,9 +492,61 @@ def test_native_tool_instructions_are_keyed_by_offset_from_the_load_base() -> No
         NATIVE_TOOL_KERNELS,
         {4: 0},
         [disassembly],
+        None,
     )
 
     assert process_samples.load_bases == {2: LOAD_BASE}
     assert process_samples.instructions == {
         (2, 0x1A30): ("s_waitcnt vmcnt(0)", "vcopy.cpp:42")
     }
+
+
+@pytest.mark.parametrize("gpu_arch", ["gfx942", "gfx950"])
+def test_raw_types_map_to_the_pipeline_that_runs_them(gpu_arch) -> None:
+    """A raw type maps to its pipeline. NO_INST and a missing type get none."""
+    inst_types = pd.Series(
+        [
+            f"{TYPE_PREFIX}TEX",
+            f"{TYPE_PREFIX}BRANCH_NOT_TAKEN",
+            f"{TYPE_PREFIX}MATRIX",
+            f"{TYPE_PREFIX}NO_INST",
+            None,
+        ],
+        dtype="string",
+    )
+
+    pipelines = map_raw_types_to_pipelines(inst_types, gpu_arch)
+
+    assert pipelines.fillna("").tolist() == ["VMEM_TEX", "MISC", "MATRIX", "", ""]
+
+
+def test_unknown_raw_type_stops_the_analysis() -> None:
+    """A raw type that the sample classifier does not know raises ValueError."""
+    inst_types = pd.Series([VALU, f"{TYPE_PREFIX}DUAL_VALU"], dtype="string")
+
+    with pytest.raises(ValueError, match="DUAL_VALU"):
+        map_raw_types_to_pipelines(inst_types, "gfx942")
+
+
+def test_raw_types_get_no_pipeline_on_a_gpu_without_a_sample_classifier() -> None:
+    """Only a GPU with a sample classifier maps raw types."""
+    inst_types = pd.Series([VALU, f"{TYPE_PREFIX}DUAL_VALU"], dtype="string")
+
+    assert map_raw_types_to_pipelines(inst_types, "gfx90a").isna().all()
+
+
+def test_native_tool_stochastic_sample_keeps_its_arbiter_bits() -> None:
+    """A stochastic sample keeps its issue and stall bits and gets its pipeline."""
+    samples = native_tool_samples([(1, 2, 6704, 255, 0, VALU, WAITCNT, 12)])
+    samples.loc[:, ARBITER_BIT_COLUMNS] = False
+    samples.loc[:, "arb_state_issue_lds"] = True
+
+    process_samples = pc_samples_from_native_tool(
+        100, samples, NATIVE_TOOL_DISPATCHES, NATIVE_TOOL_KERNELS, {4: 0}, [], "gfx942"
+    )
+
+    sample = process_samples.samples.iloc[0]
+    assert sample["pipeline"] == "VALU"
+    assert [column for column in ARBITER_BIT_COLUMNS if sample[column]] == [
+        "arb_state_issue_lds"
+    ]

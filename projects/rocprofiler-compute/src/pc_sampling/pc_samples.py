@@ -18,10 +18,22 @@ from pc_sampling.code_object_analysis import (
     CodeObjectDisassembly,
     load_code_object_disassemblies,
 )
+from pc_sampling.sample_classifiers import SAMPLE_CLASSIFIER_BY_ARCH
 from utils.file_io import load_pc_sampling_results, read_profiling_csv
 from utils.logger import console_warning
 from utils.utils_analysis import find_native_artifacts, number_gpus_by_node
 from utils.utils_common import NATIVE_PC_SAMPLING_FBASE
+
+PC_SAMPLING_NOT_ISSUE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
+PC_SAMPLING_INST_TYPE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"
+
+# The issue and stall bits of the pipelines of the SIMD of a stochastic sample,
+# named after the fields of the SDK snapshot
+ARBITER_BIT_COLUMNS = [
+    f"arb_state_{state}_{pipeline}"
+    for state in ("issue", "stall")
+    for pipeline in ("valu", "matrix", "lds", "scalar", "vmem_tex", "flat", "misc")
+]
 
 SAMPLE_COLUMNS = [
     "code_object_id",
@@ -33,6 +45,9 @@ SAMPLE_COLUMNS = [
     "wave_cnt",
     "stall_reason",
     "inst_type",
+    # The pipeline of the raw type of the sample
+    "pipeline",
+    *ARBITER_BIT_COLUMNS,
 ]
 
 NATIVE_TOOL_SAMPLE_COLUMNS = [
@@ -44,6 +59,7 @@ NATIVE_TOOL_SAMPLE_COLUMNS = [
     "inst_type",
     "stall_reason",
     "wave_count",
+    *ARBITER_BIT_COLUMNS,
 ]
 
 # A host trap sample leaves the stochastic columns empty, so they need types
@@ -54,6 +70,7 @@ NATIVE_TOOL_SAMPLE_DTYPES = {
     "wave_count": "Float64",
     "inst_type": "string",
     "stall_reason": "string",
+    **{column: "boolean" for column in ARBITER_BIT_COLUMNS},
 }
 
 DISPATCH_COLUMNS = [
@@ -102,7 +119,7 @@ class PcSamples:
     disassemblies: List[CodeObjectDisassembly]
 
 
-def load_pc_samples(workload_path: str) -> List[PcSamples]:
+def load_pc_samples(workload_path: str, gpu_arch: Optional[str]) -> List[PcSamples]:
     """Load the PC samples of every process in a workload.
 
     The files of the native tool are read when they hold samples. Otherwise the
@@ -145,6 +162,7 @@ def load_pc_samples(workload_path: str) -> List[PcSamples]:
                 read_profiling_csv(artifact.kernel_symbols),
                 gpu_by_node,
                 disassemblies.get(artifact.pid, []),
+                gpu_arch,
             )
         )
     return pc_samples
@@ -157,6 +175,7 @@ def pc_samples_from_native_tool(
     kernels: pd.DataFrame,
     gpu_by_node: Dict[int, int],
     disassemblies: List[CodeObjectDisassembly],
+    gpu_arch: Optional[str],
 ) -> PcSamples:
     """Build the PC samples of one process from the tables of the native tool."""
     # The native tool writes dispatches as they complete. Sort them into launch
@@ -175,6 +194,7 @@ def pc_samples_from_native_tool(
     # A stall reason is valid only for a wave that did not issue.
     issued = samples["wave_issued"].eq(1).fillna(False).astype(bool)
     samples["stall_reason"] = samples["stall_reason"].mask(issued)
+    samples["pipeline"] = map_raw_types_to_pipelines(samples["inst_type"], gpu_arch)
     # A sample holds an offset from the load address of its code object. The
     # disassembly holds load addresses.
     instructions = {
@@ -208,7 +228,8 @@ def pc_samples_from_sdk_json(
     records = load_pc_sample_records(tool_data)
     return PcSamples(
         pid=int(tool_data["metadata"]["pid"]),
-        samples=records[SAMPLE_COLUMNS],
+        # The SDK tool JSON gets no pipelines and has no arbiter bits.
+        samples=records.reindex(columns=SAMPLE_COLUMNS),
         dispatches=_sdk_json_dispatches(tool_data),
         kernels=_sdk_json_kernels(tool_data),
         load_bases={
@@ -218,6 +239,28 @@ def pc_samples_from_sdk_json(
         instructions=_sdk_json_instructions(records, tool_data["strings"]),
         disassemblies=disassemblies,
     )
+
+
+def map_raw_types_to_pipelines(
+    inst_types: pd.Series, gpu_arch: Optional[str]
+) -> pd.Series:
+    """Map the raw type of each sample to the pipeline that runs it.
+
+    A GPU without a sample classifier gets no pipelines. Raises ValueError for a
+    raw type that the sample classifier of the GPU does not know.
+    """
+    classifier = SAMPLE_CLASSIFIER_BY_ARCH.get(gpu_arch)
+    if classifier is None:
+        return pd.Series(pd.NA, index=inst_types.index, dtype="string")
+
+    raw_types = inst_types.str[len(PC_SAMPLING_INST_TYPE_PREFIX) :]
+    unknown = raw_types.notna() & ~raw_types.isin(list(classifier.pipeline_by_raw_type))
+    if unknown.any():
+        raise ValueError(
+            f"PC sampling: unknown instruction types on {gpu_arch}: "
+            f"{sorted(raw_types[unknown].unique())}"
+        )
+    return raw_types.map(classifier.pipeline_by_raw_type).astype("string")
 
 
 def load_pc_sample_records(tool_data: Dict[str, Any]) -> pd.DataFrame:

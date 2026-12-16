@@ -3053,7 +3053,7 @@ def read_per_kernel_isa_file(result_path, kernel_row, code_object_id=5, pid=42):
 
 def stall_reason_columns(header):
     """Return the pivoted stall-reason columns of one ISA header."""
-    return header[header.index("Active thread percent") + 1 : header.index("Source")]
+    return header[header.index("Hotspot percent") + 1 : header.index("Source")]
 
 
 def per_kernel_isa_paths(result_path):
@@ -3129,11 +3129,15 @@ def test_run_analysis_isa_file_carries_the_kernels_sampled_lines(
         "Code object offset",
         "Instruction line",
         "Instruction type",
+        "Hardware instruction type",
         "Total count",
         "Issue count",
         "Stall count",
         "Wave occupancy percent",
         "Active thread percent",
+        "Hole percent",
+        "Active percent",
+        "Hotspot percent",
         "Stall WAITCNT",
         "Source",
         "Code object id",
@@ -3145,9 +3149,13 @@ def test_run_analysis_isa_file_carries_the_kernels_sampled_lines(
             str(0x10),
             "v_mov",
             "",
+            "",
             "1",
             "0",
             "1",
+            "",
+            "",
+            "",
             "",
             "",
             "1",
@@ -3249,7 +3257,7 @@ def test_run_analysis_isa_carries_no_stall_columns_for_host_trap(tmp_path):
 
     assert stall_reason_columns(header) == []
     # host_trap knows the sample landed, but not whether the wave issued.
-    assert rows[0][4:7] == ["1", "", ""]
+    assert rows[0][5:8] == ["1", "", ""]
 
 
 def test_run_analysis_writes_source_line_counts_beside_the_source_copy(tmp_path):
@@ -3306,11 +3314,27 @@ def test_run_analysis_writes_source_line_counts_beside_the_source_copy(tmp_path)
         "Stall count",
         "Wave occupancy percent",
         "Active thread percent",
+        "Hole percent",
+        "Active percent",
+        "Hotspot percent",
         "Stall WAITCNT",
         "ISA references",
     ]
     assert rows == [
-        ["", "Unattributable instructions", "1", "", "", "", "", "", f"{isa_file}:2"],
+        [
+            "",
+            "Unattributable instructions",
+            "1",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            f"{isa_file}:2",
+        ],
         [
             "1",
             "int first;",
@@ -3319,11 +3343,14 @@ def test_run_analysis_writes_source_line_counts_beside_the_source_copy(tmp_path)
             "1",
             "",
             "",
+            "",
+            "",
+            "",
             "1",
             f"{isa_file}:1",
         ],
-        ["2", "int second;", "", "", "", "", "", "", ""],
-        ["3", "int third;", "", "", "", "", "", "", ""],
+        ["2", "int second;", "", "", "", "", "", "", "", "", "", ""],
+        ["3", "int third;", "", "", "", "", "", "", "", "", "", ""],
     ]
 
 
@@ -3464,6 +3491,10 @@ def test_both_instruction_line_paths_share_one_instruction_type(db_session):
             inst_types={},
             active_thread_percent=None,
             wave_occupancy_percent=None,
+            hardware_instruction_type=None,
+            hole_percent=None,
+            active_percent=None,
+            hotspot_percent=None,
         ),
         code_object_store,
         kernel,
@@ -3513,6 +3544,57 @@ def test_both_instruction_line_paths_share_one_instruction_type(db_session):
     }
     # The two VALU lines share one lookup row.
     assert db_session.query(orm.InstructionTypeLookup).count() == 2
+
+
+def test_sampled_instruction_line_keeps_its_hardware_type_and_percents(db_session):
+    """The sample state of an instruction line links its hardware type once."""
+    workload = orm.Workload(name="w", sub_name="s")
+    kernel = orm.Kernel(kernel_name="vecCopy", workload=workload)
+    code_object_store = orm.CodeObjectStore(
+        workload=workload, pid=42, code_object_id=5, load_base=0x1000
+    )
+    db_session.add_all([workload, kernel, code_object_store])
+    source_frames = make_source_frame_collector(workload)
+    kernel_symbols = {}
+    record = InstructionLineRecord(
+        code_object_offset=0x10,
+        kernel_name="vecCopy",
+        instruction="buffer_load_dword v1, v2",
+        source=SOURCE_LINE_MISSING,
+        total_count=1,
+        issue_count=1,
+        stall_count=0,
+        stall_reasons={},
+        inst_types={},
+        active_thread_percent=None,
+        wave_occupancy_percent=None,
+        hardware_instruction_type="VMEM_TEX",
+        hole_percent=1.5,
+        active_percent=2.5,
+        hotspot_percent=4.0,
+    )
+
+    for offset in (0x10, 0x20):
+        db_analysis._add_instruction_line(
+            record._replace(code_object_offset=offset),
+            code_object_store,
+            kernel,
+            kernel_symbols,
+            source_frames,
+        )
+    db_session.commit()
+
+    states = db_session.query(orm.PCSampleState).all()
+    assert [
+        (
+            state.hardware_instruction_type_lookup.text,
+            state.hole_percent,
+            state.active_percent,
+            state.hotspot_percent,
+        )
+        for state in states
+    ] == [("VMEM_TEX", 1.5, 2.5, 4.0)] * 2
+    assert db_session.query(orm.HardwareInstructionTypeLookup).count() == 1
 
 
 def test_calc_roofline_data_includes_all_kernels(monkeypatch):

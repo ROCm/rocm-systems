@@ -11,10 +11,12 @@ import pandas as pd
 
 from pc_sampling.pc_samples import PcSamples
 from pc_sampling.pc_sampling_analysis import (
+    KERNEL_ACTIVE_PIPELINES,
     InstructionLineRecord,
-    SampleCountsRecord,
     aggregate_instruction_lines,
     load_aggregated_pc_sampling,
+    sum_pipeline_active_percent,
+    total_sample_weight,
 )
 from rocprof_compute_soc.metric_views.loader import (
     MetricIdMap,
@@ -346,14 +348,23 @@ def _apply_gpu_filter(workload: schema.Workload) -> pd.DataFrame:
 
 
 def _format_pc_sampling_display_frame(
-    kernel_counts: Dict[str, SampleCountsRecord],
+    kernel_lines: Dict[str, List[InstructionLineRecord]],
     method: str,
     num_rows: Optional[int] = None,
 ) -> pd.DataFrame:
     """Return one display row per kernel, most-sampled first."""
     df = pd.DataFrame([
-        {"Kernel_Name": kernel_name, **counts._asdict()}
-        for kernel_name, counts in kernel_counts.items()
+        {
+            "Kernel_Name": kernel_name,
+            **aggregate_instruction_lines(lines)._asdict(),
+            **{
+                f"{pipeline.lower()}_active_percent": sum_pipeline_active_percent(
+                    lines, pipeline
+                )
+                for pipeline in KERNEL_ACTIVE_PIPELINES
+            },
+        }
+        for kernel_name, lines in kernel_lines.items()
     ]).rename(columns={"total_count": "count", "stall_reasons": "stall_reason"})
     # Project stall_reason as a descending list[(reason, count)].
     df["stall_reason"] = df["stall_reason"].apply(_stall_reason_dict_to_list)
@@ -372,6 +383,11 @@ def _format_pc_sampling_display_frame(
         "issue_count",
         "stall_count",
         "wave_occupancy_percent",
+        "hole_percent",
+        "active_percent",
+        "hotspot_percent",
+        "valu_active_percent",
+        "matrix_active_percent",
         "stall_reason",
     ]
     columns_to_return = shared_columns + (
@@ -427,10 +443,14 @@ def load_pc_sampling_data(
     sys_info = (
         workload.sys_info.iloc[0].to_dict() if not workload.sys_info.empty else {}
     )
+    # Taken before the kernel filter, so filtering keeps every percent.
+    total_weight = total_sample_weight(pc_samples, sys_info.get("gpu_arch"))
     instruction_lines = [
         line
         for process_samples in pc_samples
-        for code_object in load_aggregated_pc_sampling(process_samples, sys_info)
+        for code_object in load_aggregated_pc_sampling(
+            process_samples, sys_info, total_weight
+        )
         for line in code_object.instruction_lines
     ]
     lines_by_kernel: Dict[str, List[InstructionLineRecord]] = defaultdict(list)
@@ -447,12 +467,7 @@ def load_pc_sampling_data(
         return pd.DataFrame()
 
     return _format_pc_sampling_display_frame(
-        {
-            name: aggregate_instruction_lines(lines)
-            for name, lines in lines_by_kernel.items()
-        },
-        pc_sampling_method,
-        num_rows=num_rows,
+        lines_by_kernel, pc_sampling_method, num_rows=num_rows
     )
 
 
