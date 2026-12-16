@@ -180,16 +180,41 @@ void Memory::decIndMapCount() {
 
 void* Memory::cpuMap(device::VirtualDevice& vDev, uint flags, uint startLayer, uint numLayers,
                      size_t* rowPitch, size_t* slicePitch) {
+  amd::Image* image = owner()->asImage();
+  const amd::Coord3D region = image != nullptr ? image->getRegion() : amd::Coord3D(0);
   // Create the map target.
-  void* mapTarget = allocMapTarget(amd::Coord3D(0), amd::Coord3D(0), 0, rowPitch, slicePitch);
-
-  assert(mapTarget != nullptr);
+  void* mapTarget = allocMapTarget(amd::Coord3D(0), region, 0, rowPitch, slicePitch);
+  if (mapTarget == nullptr) {
+    LogError("Cannot allocate CPU map target");
+    return nullptr;
+  }
 
   // CPU access requires a stall of the current queue
   static_cast<roc::VirtualGPU&>(vDev).releaseGpuMemoryFence();
 
   if (!isHostMemDirectAccess() && !IsPersistentDirectMap()) {
-    if (!vDev.blitMgr().readBuffer(*this, mapTarget, amd::Coord3D(0), amd::Coord3D(size()), true)) {
+    bool result;
+    if (image != nullptr) {
+      // The staging buffer is linear, but the image backing may be tiled.
+      hsa_ext_image_region_t imageRegion = {};
+      imageRegion.range.x = region[0];
+      imageRegion.range.y = region[1];
+      imageRegion.range.z = region[2];
+      hsa_status_t status = Hsa::image_export(
+          static_cast<roc::VirtualGPU&>(vDev).gpu_device(),
+          static_cast<Image*>(this)->getHsaImageObject(), mapTarget,
+          mapMemory_ != nullptr ? 0 : image->getRowPitch(),
+          mapMemory_ != nullptr ? 0 : image->getSlicePitch(), &imageRegion);
+      result = status == HSA_STATUS_SUCCESS;
+      if (!result) {
+        LogPrintfError("Cannot export image for CPU mapping: %d", status);
+      }
+      static_cast<roc::VirtualGPU&>(vDev).addSystemScope();
+    } else {
+      result = vDev.blitMgr().readBuffer(*this, mapTarget, amd::Coord3D(0),
+                                        amd::Coord3D(size()), true);
+    }
+    if (!result) {
       decIndMapCount();
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM, "Cannot read buffer");
       return nullptr;
@@ -201,8 +226,30 @@ void* Memory::cpuMap(device::VirtualDevice& vDev, uint flags, uint startLayer, u
 
 void Memory::cpuUnmap(device::VirtualDevice& vDev) {
   if (!isHostMemDirectAccess() && !IsPersistentDirectMap()) {
-    if (!vDev.blitMgr().writeBuffer(mapMemory_->getHostMem(), *this, amd::Coord3D(0),
-                                    amd::Coord3D(size()), true)) {
+    amd::Image* image = owner()->asImage();
+    bool result;
+    if (image != nullptr) {
+      const amd::Coord3D& region = image->getRegion();
+      hsa_ext_image_region_t imageRegion = {};
+      imageRegion.range.x = region[0];
+      imageRegion.range.y = region[1];
+      imageRegion.range.z = region[2];
+      hsa_status_t status = Hsa::image_import(
+          static_cast<roc::VirtualGPU&>(vDev).gpu_device(),
+          mapMemory_ != nullptr ? mapMemory_->getHostMem() : owner()->getHostMem(),
+          mapMemory_ != nullptr ? 0 : image->getRowPitch(),
+          mapMemory_ != nullptr ? 0 : image->getSlicePitch(),
+          static_cast<Image*>(this)->getHsaImageObject(), &imageRegion);
+      result = status == HSA_STATUS_SUCCESS;
+      if (!result) {
+        LogPrintfError("Cannot import image after CPU mapping: %d", status);
+      }
+      static_cast<roc::VirtualGPU&>(vDev).addSystemScope();
+    } else {
+      result = vDev.blitMgr().writeBuffer(mapMemory_->getHostMem(), *this, amd::Coord3D(0),
+                                         amd::Coord3D(size()), true);
+    }
+    if (!result) {
       LogError("Fail sync the device memory on cpuUnmap");
     }
     // Wait on CPU for the transfer
