@@ -97,9 +97,9 @@ int rj_internal_arith_v_wmma_f32_32x16x128_f4_w32(uint64_t flags, uint64_t contr
 // Evaluate ordered block dots, separate scale multiplies and accumulator addition.
 int rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32(
     uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *const *scale_a,
-    const uint32_t *const *scale_b) {
-  return evaluate<16, 32>(flags, controls, d, a, b, c, scale_a, scale_b);
+    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *scale_a,
+    const uint32_t *scale_b) {
+  return evaluate<16, 32>(flags, controls, d, a, b, c, &scale_a, &scale_b);
 }
 
 // Evaluate ordered block dots, separate scale multiplies and accumulator addition.
@@ -113,9 +113,9 @@ int rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32(
 // Evaluate ordered block dots, separate scale multiplies and accumulator addition.
 int rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32(
     uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *const *scale_a,
-    const uint32_t *const *scale_b) {
-  return evaluate<32, 32>(flags, controls, d, a, b, c, scale_a, scale_b);
+    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *scale_a,
+    const uint32_t *scale_b) {
+  return evaluate<32, 32>(flags, controls, d, a, b, c, &scale_a, &scale_b);
 }
 
 // Evaluate ordered block dots, separate scale multiplies and accumulator addition.

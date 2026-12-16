@@ -42,15 +42,15 @@ inline uint32_t fp8_narrow_causes_f32(uint32_t a, uint32_t b, uint64_t flags) {
 // outputs.
 template <bool Bf8, bool Stochastic, bool Half = false, bool Gfx12PackedFp8 = false,
           bool ReportStatus = false>
-int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, const uint32_t *const *b,
-            Fp8NarrowPolicy policy = Fp8NarrowPolicy::Gfx12, uint32_t *excp_flag_user = nullptr) {
+int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+            const uint32_t *b, Fp8NarrowPolicy policy = Fp8NarrowPolicy::Gfx12,
+            uint32_t *excp_flag_user = nullptr) {
   if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return convert<Bf8, Stochastic, Half, Gfx12PackedFp8, ReportStatus>(
               flags, exec_mask, uint32_t(mode), d, source, b, policy, excp_flag_user);
         });
@@ -99,7 +99,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     if (report) {
       for (int lane = 0; lane < 32; ++lane) {
         if ((exec_mask >> lane) & 1) {
-          causes |= fp8_narrow_causes_f32<Stochastic>(a[0][lane], b ? b[0][lane] : 0, flags);
+          causes |= fp8_narrow_causes_f32<Stochastic>(a[lane], b ? b[lane] : 0, flags);
         }
       }
     }
@@ -110,7 +110,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     rocjitsu::arith::fp8_narrow_x86_64_v4<Bf8, Stochastic, Half, Gfx12PackedFp8>(
-        exec_mask, mode, saturate, d[0], a[0], b ? b[0] : nullptr, policy, flush_out, flush_in);
+        exec_mask, mode, saturate, d, a, b ? b : nullptr, policy, flush_out, flush_in);
     if (report) {
       *excp_flag_user |= causes;
     }
@@ -120,7 +120,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::fp8_narrow_x86_64_v3<Bf8, Stochastic, Half>(
-        exec_mask, mode, saturate, d[0], a[0], b ? b[0] : nullptr, policy, flush_out, flush_in);
+        exec_mask, mode, saturate, d, a, b ? b : nullptr, policy, flush_out, flush_in);
     if (report) {
       *excp_flag_user |= causes;
     }
@@ -147,7 +147,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
       return rocjitsu::arith::as_bits(rocjitsu::arith::f16_to_float(half));
     };
     for (int lane = 0; lane < 32; ++lane) {
-      uint32_t av = a[0][lane], bv = b ? b[0][lane] : 0;
+      uint32_t av = a[lane], bv = b ? b[lane] : 0;
       if constexpr (Half) {
         if constexpr (!Stochastic) {
           bv = widen(av >> 16);
@@ -172,7 +172,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
         }
         value |= rocjitsu::arith::narrow_fp8<Bf8, false>(bv, 0, saturate, policy, flush_out) << 8;
       }
-      result[lane] = (d[0][lane] & ~selected) | (value << shift);
+      result[lane] = (d[lane] & ~selected) | (value << shift);
     }
   };
   if (policy == Fp8NarrowPolicy::Gfx1250) {
@@ -182,7 +182,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   if (report) {
@@ -194,8 +194,8 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 // Narrow FP16/FP32 to FP8/BF8 for Wave64. Reject invalid controls before changing outputs.
 template <bool Bf8, bool Stochastic, bool Half = false, bool Gfx12PackedFp8 = false,
           bool ReportStatus = false>
-int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                   const uint32_t *const *a, const uint32_t *const *b,
+int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                   const uint32_t *a, const uint32_t *b,
                    Fp8NarrowPolicy policy = Fp8NarrowPolicy::Gfx12,
                    uint32_t *excp_flag_user = nullptr) {
   if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
@@ -213,11 +213,11 @@ int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *
   uint32_t causes = 0;
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags = rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half);
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source_a = a[0] + half * 32, *source_b = b ? b[0] + half * 32 : nullptr;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source_a = a + half * 32, *source_b = b ? b + half * 32 : nullptr;
     if (int error = convert<Bf8, Stochastic, Half, Gfx12PackedFp8, ReportStatus>(
-            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, &dest, &source_a,
-            b ? &source_b : nullptr, policy, report ? &causes : nullptr)) {
+            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, dest, source_a,
+            source_b, policy, report ? &causes : nullptr)) {
       return error;
     }
   }
@@ -252,8 +252,8 @@ Fp8NarrowPolicy gfx1250_half_fp8_policy(uint64_t mode) {
 // Convert F32 to FP8 and pack results with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -265,8 +265,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -278,8 +278,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -291,8 +291,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -304,8 +304,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -317,8 +317,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -330,8 +330,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -343,8 +343,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -355,8 +355,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -368,8 +368,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -381,8 +381,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -394,8 +394,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -407,8 +407,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -420,8 +420,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -433,8 +433,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -446,8 +446,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 // Narrow with gfx942 FNUZ format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -459,8 +459,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -472,8 +472,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -485,8 +485,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -498,8 +498,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -511,8 +511,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -524,8 +524,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -537,8 +537,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -550,8 +550,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 // Narrow with MI350X (gfx950) format, overflow, denormal-flush and destination-half rules; honor
 // EXEC.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+                                                  uint32_t *d, const uint32_t *a,
+                                                  const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -562,9 +562,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 
 // Narrow with inherited gfx1250 format and overflow rules; preserve unselected bytes and lanes.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -580,9 +579,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 
 // Narrow with inherited gfx1250 format and overflow rules; preserve unselected bytes and lanes.
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -598,9 +596,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec
 
 // Narrow with inherited gfx1250 format and overflow rules; preserve unselected bytes and lanes.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -612,9 +609,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 
 // Narrow with inherited gfx1250 format and overflow rules; preserve unselected bytes and lanes.
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -626,9 +622,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec
 
 // Narrow OCP BF8, preserving destination bits outside the selected byte or half.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -639,9 +634,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 
 // Narrow OCP BF8, preserving destination bits outside the selected byte or half.
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -652,9 +646,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec
 
 // Narrow OCP BF8, preserving destination bits outside the selected byte or half.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -665,9 +658,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 
 // Narrow OCP BF8, preserving destination bits outside the selected byte or half.
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -678,53 +670,48 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec
 
 // The unsuffixed FP16 entries predate the _gfx1250 names and use the same MI455X model.
 int rj_internal_arith_v_cvt_pk_fp8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a) {
+                                           uint32_t *d, const uint32_t *a) {
   return rj_internal_arith_v_cvt_pk_fp8_f16_w32_gfx1250(flags, exec_mask, mode, d, a);
 }
 
 int rj_internal_arith_v_cvt_pk_fp8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a) {
+                                           uint32_t *d, const uint32_t *a) {
   return rj_internal_arith_v_cvt_pk_fp8_f16_w64_gfx1250(flags, exec_mask, mode, d, a);
 }
 
 int rj_internal_arith_v_cvt_sr_fp8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b) {
   return rj_internal_arith_v_cvt_sr_fp8_f16_w32_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
 int rj_internal_arith_v_cvt_sr_fp8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b) {
   return rj_internal_arith_v_cvt_sr_fp8_f16_w64_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
 int rj_internal_arith_v_cvt_pk_bf8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a) {
+                                           uint32_t *d, const uint32_t *a) {
   return rj_internal_arith_v_cvt_pk_bf8_f16_w32_gfx1250(flags, exec_mask, mode, d, a);
 }
 
 int rj_internal_arith_v_cvt_pk_bf8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a) {
+                                           uint32_t *d, const uint32_t *a) {
   return rj_internal_arith_v_cvt_pk_bf8_f16_w64_gfx1250(flags, exec_mask, mode, d, a);
 }
 
 int rj_internal_arith_v_cvt_sr_bf8_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b) {
   return rj_internal_arith_v_cvt_sr_bf8_f16_w32_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
 int rj_internal_arith_v_cvt_sr_bf8_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                           uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b) {
+                                           uint32_t *d, const uint32_t *a, const uint32_t *b) {
   return rj_internal_arith_v_cvt_sr_bf8_f16_w64_gfx1250(flags, exec_mask, mode, d, a, b);
 }
 
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -735,8 +722,7 @@ int rj_internal_arith_v_cvt_pk_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -748,9 +734,8 @@ int rj_internal_arith_v_cvt_pk_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 // Narrow the selected FP16 half using seed B with gfx1250 rules; preserve unselected bits and
 // lanes.
 int rj_internal_arith_v_cvt_sr_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -762,9 +747,8 @@ int rj_internal_arith_v_cvt_sr_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 // Narrow the selected FP16 half using seed B with gfx1250 rules; preserve unselected bits and
 // lanes.
 int rj_internal_arith_v_cvt_sr_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -775,8 +759,7 @@ int rj_internal_arith_v_cvt_sr_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -787,8 +770,7 @@ int rj_internal_arith_v_cvt_pk_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -800,9 +782,8 @@ int rj_internal_arith_v_cvt_pk_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 // Narrow the selected FP16 half using seed B with gfx1250 rules; preserve unselected bits and
 // lanes.
 int rj_internal_arith_v_cvt_sr_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -814,9 +795,8 @@ int rj_internal_arith_v_cvt_sr_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 // Narrow the selected FP16 half using seed B with gfx1250 rules; preserve unselected bits and
 // lanes.
 int rj_internal_arith_v_cvt_sr_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t mode, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+                                                   uint64_t mode, uint32_t *d, const uint32_t *a,
+                                                   const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

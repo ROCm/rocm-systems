@@ -201,6 +201,9 @@ graph:
   Unit_hipGraphAddHostNode_BasicFunc:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddHostNode_CallbackRunsEveryLaunch:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddMemcpyNodeFromSymbol_Negative:
     <<: *level_default
     tags: [node]
@@ -1558,6 +1561,9 @@ graph:
   Unit_hipLaunchHostFunc_KernelWritesManagedMem_HostNodeReads:
     <<: *level_default
     tags: [capture, managed_memory]
+  Unit_hipLaunchHostFunc_CallbackRunsEveryLaunch:
+    <<: *level_default
+    tags: [capture]
   Unit_hipUserObjectCreate_Functional_1:
     <<: *level_default
     tags: [userobj]

@@ -110,8 +110,10 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
         for (int aliasing_register : {-1, 0, 2}) {
           expect_comparison(input, expected, error, aliasing_register, [&](auto &r, Mask *d) {
             uint32_t status = 0x80000040U;
-            int result = call(flags, exec_mask, mode, d, exec_mask ? r.v : nullptr,
-                              exec_mask ? r.v + 2 : nullptr, &status);
+            int result =
+                call(flags, exec_mask, mode, d,
+                     exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (0) : nullptr,
+                     exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (2) : nullptr, &status);
             if (!reporting || error || !exec_mask) {
               EXPECT_EQ(status, 0x80000040U);
             } else {
@@ -125,8 +127,10 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
         // Modes without reporting must also accept null status storage.
         if (!reporting) {
           Mask d = 0;
-          ASSERT_EQ(call(flags, exec_mask, mode, &d, exec_mask ? input.v : nullptr,
-                         exec_mask ? input.v + 2 : nullptr, nullptr),
+          ASSERT_EQ(call(flags, exec_mask, mode, &d,
+                         exec_mask ? input.template operand < Width == 64 ? 2 : 1 > (0) : nullptr,
+                         exec_mask ? input.template operand < Width == 64 ? 2 : 1 > (2) : nullptr,
+                         nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(d, expected);
         }
@@ -161,9 +165,10 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
         for (Mask exec_mask : {Mask(1) << lane, Mask(0)}) {
           for (uint32_t initial : {0U, 0x80000040U}) {
             status = initial;
-            ASSERT_EQ(call(flags, exec_mask, mode, &d, r.v, r.v + 2, &status),
-                      gfx12 ? RJ_INTERNAL_ARITH_SUCCESS
-                            : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            ASSERT_EQ(
+                call(flags, exec_mask, mode, &d, r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2), &status),
+                gfx12 ? RJ_INTERNAL_ARITH_SUCCESS : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             EXPECT_EQ(status, initial | (gfx12 && exec_mask ? causes[setting] : 0));
           }
         }
@@ -192,7 +197,8 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
             uint32_t status = 0x80000040U;
             Mask d = 0;
             ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                           exec_mask, mode, &d, r.v, r.v + 2, &status),
+                           exec_mask, mode, &d, r.template operand < Width == 64 ? 2 : 1 > (0),
+                           r.template operand < Width == 64 ? 2 : 1 > (2), &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(status,
                       0x80000040U | (exceptional ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID : 0));
