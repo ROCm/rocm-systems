@@ -1239,6 +1239,20 @@ int CheckInitialState(void) {
 #ifdef _WIN32
   return 0;
 #else
+  // On a virtio-gpu guest the GPU is reached over virtio, so the native amdgpu
+  // module and /dev/kfd node are absent by design; skip the KFD/DRM checks.
+  const char *virtio = getenv("HSA_ENABLE_VIRTIO");
+  bool use_virtio = false;
+  if (virtio) {
+    if (!strcmp(virtio, "1")) use_virtio = true;
+    else if (!strcmp(virtio, "0")) use_virtio = false;
+    else use_virtio = (access("/dev/kfd", F_OK) != 0);
+  } else {
+    use_virtio = (access("/dev/kfd", F_OK) != 0);
+  }
+  if (use_virtio)
+    return 0;
+
   // Check kernel module for ROCk is loaded
 
   std::ifstream amdgpu_initstate("/sys/module/amdgpu/initstate");
