@@ -2681,6 +2681,27 @@ TEST_F(KfdWgpTrailingCuTest, UnreachableMaskBitsDoNotPauseTheQueue) {
   }
 }
 
+TEST_F(KfdWgpTrailingCuTest, HalfPairPastTheActiveCusRejectsTheMask) {
+  // Bit 6 is past the six advertised compute units, but enables half of the
+  // pair with bit 7, so the mask is rejected rather than read as empty.
+  for (const uint32_t valid : {0x0fu, 0x03u}) {
+    SCOPED_TRACE(valid);
+    std::vector<OwnerResult> results;
+    ASSERT_NO_FATAL_FAILURE(RunOnEachOwner({.cu_masks = {{valid, 0}, {0x40u, -EINVAL}}}, results));
+    ASSERT_EQ(results.size(), 2u);
+    // The rejected mask leaves the previous one in place.
+    const std::vector<uint64_t> expected =
+        valid == 0x0f ? std::vector<uint64_t>{1, 1} : std::vector<uint64_t>{2, 0};
+    for (uint32_t owner = 0; owner < results.size(); ++owner) {
+      SCOPED_TRACE(owner);
+      EXPECT_EQ(results[owner].read_id, 1u);
+      EXPECT_FALSE(results[owner].faulted);
+      EXPECT_EQ(results[owner].signal, 0u);
+      EXPECT_EQ(results[owner].workgroups_per_xcd, expected);
+    }
+  }
+}
+
 TEST_F(KfdWgpTrailingCuTest, MaskSelectingPairsCannotDropTrailingCus) {
   // A CU-mode workgroup of 16 waves fits only the trailing compute units, so
   // rejecting 0x3f must leave the queue unmasked.

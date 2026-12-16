@@ -432,12 +432,14 @@ run WGP-mode kernels.
 
 The RDNA KFD CU mask enables compute units two at a time, walking each shader
 array in pairs. `AMDKFD_IOC_SET_CU_MASK` fails with `EINVAL` and keeps the
-queue's previous mask if the new mask sets a bit past that walk but within the
-advertised active CU count, such as one for the last compute unit of an
-odd-sized shader array. Bits at or beyond the active CU count are ignored, so
-a mask whose only set bits lie there, such as `0xc0` with six active compute
-units, succeeds with an empty selection and pauses the queue, as an all-zero
-mask does.
+queue's previous mask if any pair of mask bits, `2k` and `2k + 1`, has one bit
+set and the other clear. It checks every bit of the mask, including bits at or
+beyond the active CU count. It also fails if the mask sets a bit past the pair
+walk but within the advertised active CU count, such as one for the last compute
+unit of an odd-sized shader array. Only once these checks pass are bits at or
+beyond the active CU count ignored. With six active compute units, `0x40` fails
+and keeps the previous mask, while `0xc0` succeeds with an empty selection and
+pauses the queue, as an all-zero mask does.
 
 ### CPU arithmetic policy
 
