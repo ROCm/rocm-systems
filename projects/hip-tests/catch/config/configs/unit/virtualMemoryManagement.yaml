@@ -132,41 +132,26 @@ virtualMemoryManagement:
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_ChkDev2HstMemcpy:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_ChkWithKerLaunch:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_HostAndDeviceAccess:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_NumaTypedAccess:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_Negative:
     <<: *level_default
     unsupported:
@@ -263,9 +248,6 @@ virtualMemoryManagement:
   Unit_hipMemSetGetAccess_Capture: *level_default
   Unit_hipMemSetAccessHostDevice_hostalloc:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated (SWDEV-555665). gfx1201 (amd_windows) FAILs with {Unknown expression after the reported line} -> {Unknown expression after the reported line}; gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemSetAccessHost_devicealloc:
     <<: *level_default
     disabled:

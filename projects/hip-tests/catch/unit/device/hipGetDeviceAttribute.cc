@@ -288,6 +288,38 @@ HIP_TEST_CASE(Unit_hipGetDeviceAttribute_hipDeviceAttributeHostAllocDmaBufSuppor
   INFO("hipDeviceAttributeHostAllocDmaBufSupported: " << hostAllocDmaBufSupported);
   REQUIRE((hostAllocDmaBufSupported == 0 || hostAllocDmaBufSupported == 1));
 }
+
+#if HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_12090)
+/**
+ * Test Description
+ * ------------------------
+ *  - `hipDeviceGetAttribute` must report `0` or `1` for each host VMM support attribute.
+ * Test source
+ * ------------------------
+ *  - unit/device/hipGetDeviceAttribute.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipDeviceGetAttribute_HostVmmSupport) {
+  constexpr hipDeviceAttribute_t attributes[] = {
+      hipDeviceAttributeHostNumaVirtualMemoryManagementSupported,
+#if HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
+      hipDeviceAttributeHostVirtualMemoryManagementSupported,
+#endif
+  };
+
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  for (const auto attribute : attributes) {
+    int supported = -1;
+    HIP_CHECK(hipDeviceGetAttribute(&supported, attribute, device));
+    CAPTURE(attribute, supported);
+    REQUIRE((supported == 0 || supported == 1));
+  }
+}
+#endif  // HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_12090)
+
 /**
  * End doxygen group DeviceTest.
  * @}

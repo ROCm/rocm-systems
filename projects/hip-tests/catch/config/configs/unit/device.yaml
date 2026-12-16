@@ -144,6 +144,9 @@ device:
   Unit_hipGetDeviceAttribute_hipDeviceAttributeHostAllocDmaBufSupported:
     <<: *level_default
     tags: [query]
+  Unit_hipDeviceGetAttribute_HostVmmSupport:
+    <<: *level_default
+    tags: [query]
   Unit_hipGetDeviceCount_NegTst:
     <<: *level_default
     tags: [query, P0]

@@ -1920,6 +1920,7 @@ bool Device::populateOCLDeviceConstants() {
       LogError("HSA_AMD_SYSTEM_INFO_VIRTUAL_MEM_API_SUPPORTED query failed ");
     }
   }
+  info_.hostVirtualMemoryManagement_ = info_.virtualMemoryManagement_ && hostVmemSupported_;
   HIP_MEM_POOL_USE_VM &= info_.virtualMemoryManagement_;
 
   // Check Support for Buffer sharing with dma_buf

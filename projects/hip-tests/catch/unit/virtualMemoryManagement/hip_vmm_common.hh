@@ -29,6 +29,26 @@
     }                                                                                              \
   }
 
+#define checkHostVMMSupported(device)                                                              \
+  {                                                                                                \
+    int value = 0;                                                                                 \
+    hipDeviceAttribute_t attr = hipDeviceAttributeHostVirtualMemoryManagementSupported;            \
+    HIP_CHECK(hipDeviceGetAttribute(&value, attr, device));                                        \
+    if (value == 0) {                                                                              \
+      HIP_SKIP_TEST(HipTest::SkipReason::kHostVmmUnsupported);                                     \
+    }                                                                                              \
+  }
+
+#define checkHostNumaVMMSupported(device)                                                          \
+  {                                                                                                \
+    int value = 0;                                                                                 \
+    hipDeviceAttribute_t attr = hipDeviceAttributeHostNumaVirtualMemoryManagementSupported;        \
+    HIP_CHECK(hipDeviceGetAttribute(&value, attr, device));                                        \
+    if (value == 0) {                                                                              \
+      HIP_SKIP_TEST(HipTest::SkipReason::kHostNumaVmmUnsupported);                                 \
+    }                                                                                              \
+  }
+
 #define checkDmaBufSupported(device)                                                               \
   {                                                                                                \
     int value = 0;                                                                                 \
