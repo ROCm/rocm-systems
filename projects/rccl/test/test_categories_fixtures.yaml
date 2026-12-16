@@ -106,6 +106,7 @@ test_categories:
       - "RcclEpLayoutTest.*"
       - "DeviceApi.RejectedCreate*"
       - "DeviceApiFlow.*"
+      - "FindWindowDeviceTest.*"
       - "GinDeviceTest.*"
       - "GinBackendMaskDispatchTest.*"
       - "GinBarrierFlushOrderTest.*"
