@@ -23,6 +23,7 @@
 #include "test-common.h"
 #include "test-options.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cerrno>
@@ -107,7 +108,7 @@ public:
             // For a write, we fill the source (GPU bounce buffer) with random data and memset the destination
             // (CPU bounce buffer) to zero.
             HipFileDataOps::randomizeMemoryRegion(op->gpu_buffer, 0, buffer_size);
-            memset(op->bounce_buffer_host_ptr, 0, io_size);
+            std::fill_n(static_cast<char *>(op->bounce_buffer_host_ptr), io_size, '\0');
         }
         op_dev_ptr            = op->devPtr();
         kernel_args[0]        = static_cast<void *>(&op_dev_ptr);
