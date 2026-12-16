@@ -20,12 +20,6 @@
 #ifndef RCCL_FLOW_E2E_PROCESSOR
 #define RCCL_FLOW_E2E_PROCESSOR 1
 #endif
-// The LL processor hangs on gfx942/gfx950 until its FIFO poll stops using a nontemporal load (fixed by AICOMRCCL-3859
-// in flow__ll_funcs.h). ProcessorChainMixed runs only with RCCL_FLOW_E2E_LL_PROCESSOR=1 or, at run time,
-// RCCL_UT_FLOW_E2E_LL_PROCESSOR=1.
-#ifndef RCCL_FLOW_E2E_LL_PROCESSOR
-#define RCCL_FLOW_E2E_LL_PROCESSOR 0
-#endif
 #if RCCL_FLOW_E2E_PROCESSOR && !defined(__CUDACC_EXTENDED_LAMBDA__)
 #define __CUDACC_EXTENDED_LAMBDA__ 1
 #endif
@@ -71,7 +65,6 @@ constexpr size_t kProcStateOffset = 8192;
 constexpr size_t kProcFifoOffset = 12288;
 constexpr size_t kConnFifoBytes = kFifoSlots * kConnStepBytes;
 constexpr size_t kProcFifoBytes = kFifoSlots * kProcStepBytes;
-constexpr char kLLProcessorEnv[] = "RCCL_UT_FLOW_E2E_LL_PROCESSOR";
 constexpr size_t kWindowBytes = 1 << 20;
 constexpr int kMaxRanks = 8;
 constexpr int kMaxPhases = 3;
@@ -766,13 +759,6 @@ TEST(FlowE2ETest, ProcessorChain) {
 }
 
 TEST(FlowE2ETest, ProcessorChainMixed) {
-  char const* enabled = std::getenv(kLLProcessorEnv);
-  bool const child = std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr;
-  if (!RCCL_FLOW_E2E_LL_PROCESSOR && !child && (enabled == nullptr || std::string(enabled) != "1")) {
-    GTEST_SKIP() << "the LL Flow processor hangs on gfx942/gfx950 until its FIFO poll stops using a nontemporal load "
-                    "(AICOMRCCL-3859); set "
-                 << kLLProcessorEnv << "=1 to run";
-  }
   runIsolated("FlowE2ETest.ProcessorChainMixed", [](int nRanks) { runProcessorChain(nRanks, kMixedProcSteps); });
 }
 #endif
