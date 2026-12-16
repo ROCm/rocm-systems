@@ -313,6 +313,10 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .bcSingleNodeRingLLChannelPowHalves = 0,
   .bcSingleNodeRingLLHopPowHalves = 0,
   .bcSingleNodeRingLLCapBytes = 0,
+  .bcSingleNodeRingLL128BaseBytes = 0,
+  .bcSingleNodeRingLL128ChannelPowHalves = 0,
+  .bcSingleNodeRingLL128RelayPowHalves = 0,
+  .bcSingleNodeRingLL128CapBytes = 0,
   .ddaIpcBankedScratch = false,
   .ddaIpcGeom = {},
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
@@ -590,6 +594,10 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .bcSingleNodeRingLLChannelPowHalves = 0,
   .bcSingleNodeRingLLHopPowHalves = 0,
   .bcSingleNodeRingLLCapBytes = 0,
+  .bcSingleNodeRingLL128BaseBytes = 0,
+  .bcSingleNodeRingLL128ChannelPowHalves = 0,
+  .bcSingleNodeRingLL128RelayPowHalves = 0,
+  .bcSingleNodeRingLL128CapBytes = 0,
   .ddaIpcBankedScratch = false,
   .ddaIpcGeom = {},
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
@@ -756,6 +764,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .bcSingleNodeRingLLChannelPowHalves = 2,
   .bcSingleNodeRingLLHopPowHalves = 4,
   .bcSingleNodeRingLLCapBytes = 16ULL*1024*1024,
+  // Zero: unmeasured, keep the tuning model.
+  .bcSingleNodeRingLL128BaseBytes = 0,
+  .bcSingleNodeRingLL128ChannelPowHalves = 0,
+  .bcSingleNodeRingLL128RelayPowHalves = 0,
+  .bcSingleNodeRingLL128CapBytes = 0,
   .ddaIpcBankedScratch = true,
   // ddaIpcGeom: Broadcast, AllGather and ReduceScatter grids measured at 8 ranks; the other sizes and
   // collectives keep the default grid.
@@ -933,6 +946,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .bcSingleNodeRingLLChannelPowHalves = 3,
   .bcSingleNodeRingLLHopPowHalves = 3,
   .bcSingleNodeRingLLCapBytes = 5ULL*1024*1024,
+  // Base = the 8-rank Simple full grid (56 ch x 256 threads x 64); the 64 MiB cap guards channel counts never measured.
+  .bcSingleNodeRingLL128BaseBytes = 56ULL*256*64,
+  .bcSingleNodeRingLL128ChannelPowHalves = 1,
+  .bcSingleNodeRingLL128RelayPowHalves = 2,
+  .bcSingleNodeRingLL128CapBytes = 64ULL*1024*1024,
   .ddaIpcBankedScratch = true,
   // ddaIpcGeom: Broadcast, AllGather and ReduceScatter grids measured at 8 ranks; the other sizes and
   // collectives keep the default grid.

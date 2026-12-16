@@ -281,6 +281,12 @@ struct rcclArchThresholds {
   unsigned int bcSingleNodeRingLLHopPowHalves;
   size_t bcSingleNodeRingLLCapBytes;
 
+  // Broadcast Ring LL128 ceiling as the LL one: min(base x nChannels^(p / 2) x (nRanks - 2)^(r / 2), cap); 0 = model.
+  size_t bcSingleNodeRingLL128BaseBytes;
+  unsigned int bcSingleNodeRingLL128ChannelPowHalves;
+  unsigned int bcSingleNodeRingLL128RelayPowHalves;
+  size_t bcSingleNodeRingLL128CapBytes;
+
   // DDA IPC: in-kernel staged calls alternate between two scratch banks and skip the trailing barrier.
   // RCCL_DDA_IPC_BANKED_SCRATCH overrides it.
   bool ddaIpcBankedScratch;
