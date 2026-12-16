@@ -391,6 +391,7 @@ else()
       target_include_directories(wkmi PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/hsa-runtime/core
         ${CMAKE_CURRENT_SOURCE_DIR}/../runtime
+        ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/hsa-runtime
       )
       target_link_libraries(${HSAKMT_TARGET} PUBLIC wkmi)
       target_include_directories(${HSAKMT_TARGET} PUBLIC ${WKMI_SRC_DIR}/lib/inc)
