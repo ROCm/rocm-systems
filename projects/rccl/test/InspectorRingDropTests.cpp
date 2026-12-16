@@ -17,7 +17,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -91,8 +90,18 @@ std::string inspectorSkipReason() {
   return reason;
 }
 
-std::string skipFilePath(const char* test) {
-  return std::string("/tmp/rccl_inspector_drop_skip_") + test + "_" + std::to_string(getpid());
+// A new empty file for the child to write its skip reason to. mkstemp, so no file planted under a
+// predictable name can turn the run into a skip. Not made in the child, which never reads it.
+std::string makeSkipFile() {
+  if (std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr) return "";
+  char tmpl[] = "/tmp/rccl_inspector_drop_skip_XXXXXX";
+  const int fd = mkstemp(tmpl);
+  if (fd < 0) {
+    ADD_FAILURE() << "mkstemp failed for the skip file";
+    return "";
+  }
+  close(fd);
+  return tmpl;
 }
 
 // Removes a directory tree on scope exit, so a failed ASSERT does not leave it in /tmp.
@@ -114,8 +123,7 @@ long long jsonField(const std::string& line, const std::string& key) {
 // Runs kIterations AllReduces per rank through a one-entry collective ring that only
 // communicator teardown drains, then hands the JSON the Inspector wrote to `check`.
 void runInspector(void (*check)(const std::vector<std::string>& lines)) {
-  // Counted here, where HIP starts anyway, rather than by a probe in the parent that reports only
-  // "unknown" when it fails; the skip goes to the parent, since one taken in this child is a pass.
+  // Counted here, where HIP starts anyway; a skip is handed to the parent.
   int nGpus = 0;
   if (hipGetDeviceCount(&nGpus) != hipSuccess || nGpus < kNumGpus) {
     SkipOrHandToParent(kSkipFileEnv, "requires " + std::to_string(kNumGpus) + " GPUs");
@@ -188,8 +196,7 @@ void runInspector(void (*check)(const std::vector<std::string>& lines)) {
 // communicator a process creates.
 TEST(InspectorRingDrop, DumpStatsReportDrops) {
   if (const std::string reason = inspectorSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
-  const std::string skipFile = skipFilePath("dumpstats");
-  remove(skipFile.c_str());
+  const std::string skipFile = makeSkipFile();
   RUN_ISOLATED_TESTS(ProcessIsolatedTestRunner::TestConfig("InspectorRingDrop.DumpStatsReportDrops", []() {
     runInspector([](const std::vector<std::string>& lines) {
       long long dropped = -1;
@@ -207,8 +214,7 @@ TEST(InspectorRingDrop, DumpStatsReportDrops) {
 
 TEST(InspectorRingDrop, WritesCollRecords) {
   if (const std::string reason = inspectorSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
-  const std::string skipFile = skipFilePath("writescoll");
-  remove(skipFile.c_str());
+  const std::string skipFile = makeSkipFile();
   RUN_ISOLATED_TESTS(ProcessIsolatedTestRunner::TestConfig("InspectorRingDrop.WritesCollRecords", []() {
     runInspector([](const std::vector<std::string>& lines) {
       EXPECT_TRUE(std::any_of(lines.begin(), lines.end(), [](const std::string& line) {
