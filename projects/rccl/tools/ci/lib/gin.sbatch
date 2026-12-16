@@ -195,7 +195,7 @@ assert_conn_check_kernels_in_fatbin() {
     rm -f "${fatbin}"
     exit 1
   fi
-  targets="$(grep '^hip-amdgcn' <<< "${targets}" || true)"
+  targets="$(grep -E '^hip(v4)?-' <<< "${targets}" || true)"
   if [[ -z "${targets}" ]]; then
     echo "ERROR: ${lib} .hip_fatbin has no GPU code objects" >&2
     rm -f "${fatbin}"
