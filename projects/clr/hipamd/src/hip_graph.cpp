@@ -72,6 +72,18 @@ static bool ihipGraphIsSelfOrDescendant(hip::Graph* dst, hip::Graph* src) {
   return false;
 }
 
+//! True when an active stream capture, including an invalidated one not yet ended, records
+//! into `graph`. The capturing stream owns that graph until the capture ends.
+static bool ihipGraphIsActiveCaptureGraph(hip::Graph* graph) {
+  amd::ScopedLock lock(g_streamSetLock);
+  for (auto stream : g_allCapturingStreams) {
+    if (stream->GetCaptureGraph() == graph) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Accepts a linear 3D description (no arrays, unit height/depth, zero positions) on a 1D-family node.
 inline bool ihipMemcpy3DParmsAsLinear(const hipMemcpy3DParms* params, void** dst,
                                       const void** src, size_t* count) {
@@ -1475,6 +1487,11 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
     HIP_RETURN(hipErrorInvalidValue);
   }
   hip::Graph* g = reinterpret_cast<hip::Graph*>(graph);
+  // A capturing stream owns the graph it records into until the capture ends, and a moved
+  // graph is already owned by its parent, so capturing into one is not supported.
+  if (!hip::Graph::isGraphValid(g) || g->IsMovedIntoNode()) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
   const std::vector<Node> nodes = g->GetNodes();
   for (auto& node : nodes) {
     g->AddManualNodeDuringCapture(node);
@@ -3730,8 +3747,10 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       // graph that is not already owned by a node, and only when it is not the destination
       // and does not already contain it. CLONE copies the graph before the node is inserted,
       // so it is unrestricted: cloning a graph into itself embeds a snapshot of it.
+      // A graph that an active capture records into is owned by the capturing stream until
+      // the capture ends, so it cannot be moved either.
       if (ownership == hipGraphChildGraphOwnershipMove &&
-          (ihipGraphIsEmbedded(childGraph) ||
+          (ihipGraphIsEmbedded(childGraph) || ihipGraphIsActiveCaptureGraph(childGraph) ||
            ihipGraphIsSelfOrDescendant(reinterpret_cast<hip::Graph*>(graph), childGraph))) {
         HIP_RETURN(hipErrorInvalidValue);
       }

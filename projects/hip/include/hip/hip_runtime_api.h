@@ -2148,7 +2148,10 @@ typedef enum hipGraphChildGraphNodeOwnership {
                                             ///< destroyed with it. A moved graph cannot be
                                             ///< independently instantiated or destroyed,
                                             ///< added to a second parent, or passed to
-                                            ///< hipGraphExecUpdate.
+                                            ///< hipGraphExecUpdate. A graph that an active
+                                            ///< stream capture records into cannot be moved,
+                                            ///< and a moved graph cannot be passed to
+                                            ///< hipStreamBeginCaptureToGraph.
   hipGraphChildGraphOwnershipInvalid = -1   ///< Returned by hipGraphNodeGetParams so the
                                             ///< node's graph can't be reused by accident;
                                             ///< not accepted on creation.
