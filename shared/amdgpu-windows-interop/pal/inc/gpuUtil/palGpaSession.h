@@ -35,6 +35,7 @@
 #include "palDevice.h"
 #include "palGpuMemory.h"
 #include "palGpuUtil.h"
+#include "palHashMap.h"
 #include "palHashSet.h"
 #include "palMutex.h"
 #include "palPipeline.h"
@@ -965,6 +966,19 @@ private:
     // Unregisters a single (non-archive) pipeline from the GpaSession.
     Pal::Result UnregisterSinglePipeline(const Pal::IPipeline* pPipeline);
 
+    // Registers a single (non-archive) library with the GpaSession. Returns AlreadyExists on duplicate library.
+    Pal::Result RegisterSingleLibrary(const Pal::IShaderLibrary* pLibrary, const RegisterLibraryInfo& clientInfo);
+
+    // Takes a reference on each member library the first time an archive library is registered.
+    Pal::Result AcquireArchiveMembers(
+        const Pal::IShaderLibrary*                   pArchive,
+        Util::Span<const Pal::IShaderLibrary* const> members);
+
+    // Unloads the members of a registered archive library that no other registered archive library contains.
+    Pal::Result UnregisterArchiveMembers(
+        const Pal::IShaderLibrary*                   pArchive,
+        Util::Span<const Pal::IShaderLibrary* const> members);
+
     Pal::IDevice*const            m_pDevice;                    // Device associated with this GpaSession.
     Pal::DeviceProperties         m_deviceProps;
     Pal::SetClockModeOutput       m_peakClockFrequency;         // Output of query for stable peak, values in Mhz
@@ -1022,6 +1036,10 @@ private:
     Util::HashSet<Pal::uint64, GpaAllocator, Util::JenkinsHashFunc> m_registeredPipelines;
     // Unique API PSOs registered with this GpaSession.
     Util::HashSet<Pal::uint64, GpaAllocator, Util::JenkinsHashFunc> m_registeredApiHashes;
+    // The pipeline loader shares a member library between every archive library containing the same ELF, so a member
+    // is unloaded only when the last registered archive containing it is unregistered. Keyed by GetResourceId().
+    Util::HashSet<Pal::uint64, GpaAllocator, Util::JenkinsHashFunc>              m_registeredArchives;
+    Util::HashMap<Pal::uint64, Pal::uint32, GpaAllocator, Util::JenkinsHashFunc> m_archiveMemberRefs;
 
     // List of cached pipeline code object records that will be copied to the final database at the end of a trace
     Util::Deque<SqttCodeObjectDatabaseRecord*, GpaAllocator>  m_codeObjectRecordsCache;
@@ -1202,6 +1220,10 @@ private:
                      Util::SpanWriter*      pWriter) const;
 
     Pal::Result AddCodeObjectLoadEvent(const Pal::IPipeline* pPipeline, CodeObjectLoadEventType eventType);
+    Pal::Result InitCodeObjectLoadEvent(
+        const Pal::IShaderLibrary* pLibrary,
+        CodeObjectLoadEventType    eventType,
+        CodeObjectLoadEventRecord* pRecord);
     Pal::Result AddCodeObjectLoadEvent(const Pal::IShaderLibrary* pLibrary, CodeObjectLoadEventType eventType);
     Pal::Result AddCodeObjectLoadEvent(const ElfBinaryInfo& elfBinaryInfo, CodeObjectLoadEventType eventType);
 
