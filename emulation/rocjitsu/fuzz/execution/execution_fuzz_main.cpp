@@ -517,11 +517,10 @@ int main(int argc, char **argv) {
             << ",\"async_helpers\":" << (async_resources ? async_helpers : 0);
   if (!input.empty() && total.rounds != 0) {
     const auto semantics = static_cast<rocjitsu::amdgpu::ArithmeticSemantics>(
-        (total.arithmetic_flags & RJ_ARITH_SEMANTICS_MASK) >> 16);
+        (total.arithmetic_flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >> 16);
     std::cout << ",\"arithmetic_semantics\":\""
               << rocjitsu::amdgpu::arithmetic_semantics_name(semantics)
-              << "\",\"arithmetic_cpu\":\"" << rj_cpu_name(total.arithmetic_flags)
-              << "\",\"force_scalar\":" << (total.force_scalar ? "true" : "false");
+              << "\",\"arithmetic_cpu\":\"" << rj_internal_cpu_name(total.arithmetic_flags) << '"';
   }
   std::cout << "}\n";
   return 0;

@@ -2976,11 +2976,10 @@ TEST_F(GinMPIDeviceTests, Barrier_TwoRanks) {
   constexpr int kIters = 16;
 
   // railGinBarrierCount=1 covers our 1-CTA launch (barrierIndex=0). The
-  // barrier session uses the rail-team GIN barrier pool that the runtime
-  // allocates via ncclGinBarrierCreateRequirement, which reserves
-  // nBarriers*railTeam.nRanks cells -- one per source rank per barrier -- so
-  // a cell lives at
-  // (handle.signal0 + barrierIndex*railTeam.nRanks + srcRank). That pool is
+  // barrier session uses the rail-team GIN barrier pool, which reserves
+  // ncclGinBarrierSlots() cells per barrier (one per source rank, at least 2),
+  // so a cell lives at (handle.signal0 + barrierIndex*slots + srcRank) and a
+  // 1-rank rail team strides by 2. That pool is
   // appended after the user-facing ginSignalCount range, so it never shifts
   // user signal indices.
   //
@@ -8346,7 +8345,10 @@ struct RsSymDtype {
 
 const RsSymDtype kRsSymDtypes[] = {
     {ncclFloat32, "f32", 0},
+#ifndef RCCL_TEST_GIN_RS_DEBUG
+    // The full-width f16 kernel exceeds the Debug register budget (see #15415).
     {ncclFloat16, "f16", 2048},
+#endif
     {ncclBfloat16, "bf16", 256},
     {ncclFloat8e4m3, "f8e4m3", 16},
     {ncclFloat8e5m2, "f8e5m2", 8},
@@ -8476,10 +8478,15 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
     GTEST_SKIP() << reason;
 
   for (const RsSymDtype& dt : kRsSymDtypes) {
-    if (!rsSymDtypeSupported(dt.type, op, ncclTeamLsa(comm).nRanks)) continue;
+    const bool expectSymmetric = rsSymDtypeSupported(dt.type, op, ncclTeamLsa(comm).nRanks);
     const size_t eltSize = ncclTypeSize(dt.type);
     const size_t period = dt.maxExactSum == 0 ? 0 : dt.maxExactSum / nRanks + 1;
     auto inputValue = [&](size_t j, int source) -> double {
+      // A sum in the input format would overflow before division. The average must stay finite.
+      if (op == ncclAvg && j == 0) {
+        if (dt.type == ncclFloat16 || dt.type == ncclFloat8e5m2) return 32768.0;
+        if (dt.type == ncclFloat8e4m3) return fp8Fnuz ? 192.0 : 256.0;
+      }
       // Vary each rank's spatial pattern so narrow formats still check output positions.
       return period == 0 ? static_cast<double>(j + source)
                          : static_cast<double>((j / (source + 1) + source) % period);
@@ -8511,6 +8518,12 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
       int algorithm = -1, protocol = -1, channels = 0;
       ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, dt.type, op,
           dSend, dRecv, /*graphCapturing=*/0, &algorithm, &protocol, &channels));
+      // With multiple local ranks the narrow Avg partial can overflow before division (#17103).
+      // Check selection with the same registered buffers, without launching the fallback.
+      if (!expectSymmetric) {
+        ASSERT_MPI_TRUE(algorithm >= 0 && algorithm != RCCL_SYMMETRIC && algorithm != RCCL_SYMMETRIC_TDM);
+        continue;
+      }
       ASSERT_MPI_EQ(static_cast<int>(RCCL_SYMMETRIC), algorithm);
 
       std::vector<uint8_t> hostSend(sendBytes), hostRecv(recvBytes);

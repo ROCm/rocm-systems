@@ -36,7 +36,7 @@ It exercises:
 | `test_version_and_codegen.py` | `nccl.__version__` is the installed distribution's version (`0+unknown` without one), and the generated `next` fields of `DevResourceRequirements`, `TeamRequirements` and `ConfigExt` link struct objects |
 | `test_comm_properties_facade.py` | NCCL 2.31 communicator properties, config fields and GIN enum values reach the low-level structs (stand-in library) |
 | `test_nvls_host_mode_config.py` | `NCCLConfig.nvls_host_mode` and `NcclNvlsHostMode` reach the low-level `ncclConfig_t` struct unchanged (no library call) |
-| `test_gin_custom_peers.py` | Source-level `nccl.core` GIN peer pointer/count mapping and connection selection, using fake NumPy arrays and a fake resource allocator; does not inspect the installed wheel |
+| `test_gin_custom_peers.py` | Source-level GIN peer storage, pointer/count mapping and connection selection with real NumPy arrays, including sliced and unaligned inputs; the resource allocator is faked, with no native GIN or installed-wheel validation |
 | `test_version_check.py` | Source-level version guards reject older libraries, including patch versions, and accept matching or newer libraries (fake bindings) |
 | `test_struct_buffer_semantics.py` | Generated struct wrappers: `from_buffer` read-only flag, buffer-protocol `obj[0] = buf`, 2.32.4 GIN enums/fields |
 | `test_encryption.py` | `nccl.core.set_encryption()` reaches `ncclSetEncryption` (no GPU) |

@@ -9,7 +9,7 @@ namespace rocjitsu::arith {
 // Clamp every byte, compact the low nibbles, and replace only the selected half.
 void nibble_pack_x86_64_v3(bool signed_values, int lanes, uint64_t exec_mask, uint32_t mode,
                            uint32_t *d, const uint32_t *a) {
-  const int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   auto half_mask = _mm256_set1_epi32(0xffffU << shift);
   for (int lane = 0; lane < lanes; lane += 8) {
     auto raw = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));

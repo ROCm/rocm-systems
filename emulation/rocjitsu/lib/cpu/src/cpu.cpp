@@ -6,6 +6,7 @@
 #include "cpu_decode.h"
 #include "rj_cpu/rj_cpu.h"
 
+#include <cstring>
 #include <stdint.h>
 
 // Fail closed if global ISA options bypass the baseline selected by this target.
@@ -30,7 +31,7 @@ namespace {
 #endif
 
 // Query host CPU and OS vector-state support and return usable CPU flags.
-uint64_t rj_cpu_init_flags(void) {
+static uint64_t detect_cpu_flags() {
 #if defined(RJ_CPU_X86_64_QUERY)
   rocjitsu::cpu::CpuState s;
   uint32_t a, b, c, d;
@@ -63,22 +64,37 @@ uint64_t rj_cpu_init_flags(void) {
 
   return rocjitsu::cpu::decode_cpu(s);
 #else
-  return RJ_CPU_BASELINE;
+  return RJ_INTERNAL_CPU_BASELINE;
 #endif
 }
 
-// Return a stable CPU-level name, or "unknown" for an unrecognized level.
-const char *rj_cpu_name(uint64_t flags) {
-  switch (flags & RJ_CPU_LEVEL_MASK) {
-  case RJ_CPU_BASELINE:
-    return "scalar";
-  case RJ_CPU_X86_64_V3:
-    return "x86-64-v3";
-  case RJ_CPU_X86_64_V4:
-    return "x86-64-v4";
-  case RJ_CPU_X86_64_ZEN4:
-    return "x86-64-zen4";
-  default:
-    return "unknown";
+namespace {
+constexpr struct {
+  uint64_t level;
+  const char *name;
+} cpu_levels[] = {{RJ_INTERNAL_CPU_BASELINE, "scalar"},
+                  {RJ_INTERNAL_CPU_X86_64_V3, "x86-64-v3"},
+                  {RJ_INTERNAL_CPU_X86_64_V4, "x86-64-v4"},
+                  {RJ_INTERNAL_CPU_X86_64_ZEN4, "x86-64-zen4"}};
+} // namespace
+
+uint64_t rj_internal_cpu_init_flags(const char *cpu_level) {
+  if (!cpu_level) {
+    return detect_cpu_flags();
   }
+  for (const auto &entry : cpu_levels) {
+    if (std::strcmp(cpu_level, entry.name) == 0) {
+      return entry.level;
+    }
+  }
+  return RJ_INTERNAL_CPU_BASELINE;
+}
+
+const char *rj_internal_cpu_name(uint64_t flags) {
+  for (const auto &entry : cpu_levels) {
+    if ((flags & RJ_INTERNAL_CPU_LEVEL_MASK) == entry.level) {
+      return entry.name;
+    }
+  }
+  return "unknown";
 }

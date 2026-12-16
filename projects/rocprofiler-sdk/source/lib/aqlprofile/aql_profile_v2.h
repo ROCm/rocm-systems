@@ -848,6 +848,27 @@ hsa_status_t
 aqlprofile_spm_stop(aqlprofile_handle_t handle);
 
 /**
+ * @brief Retrieve the per-XCC timestamps captured near the end of Begin() and the start of End().
+ * @param[in] handle Handle returned by aqlprofile_spm_create_packets
+ * @param[in] num_xcc Caller-provided XCC count; must match the active profile's XCC count
+ * @param[out] begin_ts Output array of captured begin timestamps
+ * @param[out] end_ts Output array of captured end timestamps
+ * @retval HSA_STATUS_SUCCESS on success
+ * @retval HSA_STATUS_ERROR_INVALID_ARGUMENT if any output pointer is null or num_xcc does not match
+ * the started profile's active XCC count
+ * @retval HSA_STATUS_ERROR_NOT_INITIALIZED if the handle is invalid or the SPM session has not been
+ * started yet
+ * @retval HSA_STATUS_ERROR_INVALID_RUNTIME_STATE if begin/end timestamps are copied out but one or
+ * more XCCs still report a zero begin or end timestamp, indicating the caller queried too early in
+ * the runtime lifecycle
+ */
+hsa_status_t
+aqlprofile_spm_get_timestamps(aqlprofile_handle_t handle,
+                              uint32_t            num_xcc,
+                              uint64_t*           begin_ts,
+                              uint64_t*           end_ts);
+
+/**
  * @brief Callback invoked for each decoded SPM sample.
  *
  * The `shader_engine` argument uses the following contract:

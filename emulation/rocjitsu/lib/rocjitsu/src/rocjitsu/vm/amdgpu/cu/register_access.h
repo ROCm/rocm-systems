@@ -34,7 +34,6 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "simdojo/components/vector_reg.h"
-#include "util/simd_control.h"
 
 #include <algorithm>
 #include <array>
@@ -456,6 +455,31 @@ public:
       return lo | (hi << 32);
     }
 
+    /// @brief Extract one observed byte from each lane of @p relative_reg into @p destination.
+    /// @details Enforces the region's byte mask so partial-byte regions never expose unobserved
+    /// bytes while avoiding per-lane raw-storage lookups.
+    Result copy_byte_to(uint32_t relative_reg, uint32_t byte_index,
+                        std::span<uint32_t> destination) const {
+      assert(relative_reg < reg_count_ && "relative VGPR outside read region");
+      if (byte_index >= sizeof(uint32_t) || (byte_mask_ & (uint8_t{1} << byte_index)) == 0) {
+        return reject("requested byte is outside VgprReadRegion byte mask");
+      }
+      if (destination.size() < wf_size_) {
+        return reject("destination is smaller than VgprReadRegion wave width");
+      }
+      if (!valid_ || !observed_) {
+        std::ranges::fill_n(destination.begin(), wf_size_, uint32_t{0});
+        return Result::success();
+      }
+      const auto *data =
+          reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(base_ + relative_reg));
+      const uint32_t shift = byte_index * 8;
+      for (uint32_t lane = 0; lane < wf_size_; ++lane) {
+        destination[lane] = (data[lane] >> shift) & 0xffu;
+      }
+      return Result::success();
+    }
+
     /// @brief Snapshot dword registers into lane-major memory.
     /// @details The region acquisition has already reported one plugin read per
     /// register. This copies only selected lanes without repeating ownership
@@ -742,7 +766,8 @@ public:
   }
 
   /// Whether all decoded VGPR result tuples fit the wave's logical allocation.
-  [[nodiscard]] bool vgpr_results_fit_allocation(const Instruction &inst) const {
+  [[nodiscard]] bool vgpr_results_fit_allocation(const Instruction &inst,
+                                                 unsigned extra_words = 0) const {
     const auto &allocation = wavefront().vgpr_alloc();
     for (int i = 0; i < inst.num_dst_operands(); ++i) {
       const auto &operand = *inst.dst_operand(i);
@@ -750,8 +775,17 @@ public:
           cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 && (inst.flags() & MATRIX_REGISTER_ACCESSES)
               ? gfx115_wmma_register(operand, true)
               : operand.decoded_vgpr();
-      if (reg && operand.size_bits() &&
-          !allocation.contains(allocation.base + reg->index, reg->width)) {
+      if (!reg || !operand.size_bits()) {
+        continue;
+      }
+      const uint32_t bank = cu_->arch() == rocjitsu::IsaFamily::Cdna5
+                                ? wavefront().vgpr_msb_for_role(operand.vgpr_msb_role()) << 8
+                                : 0;
+      const auto width =
+          (inst.flags() & COMPACT_WAVE64_MEMORY_RESULT) && wavefront().wf_size() == 64
+              ? reg->width / 2
+              : reg->width;
+      if (!allocation.contains(allocation.base + bank + reg->index, width + extra_words)) {
         return false;
       }
     }
@@ -1810,8 +1844,7 @@ private:
   ConstVgprStorage fallback_storage(uint32_t physical_reg, uint64_t lanes, uint8_t bytes) const {
     const uint32_t source = gfx10_source_word(physical_reg);
     observe_vgpr_region(wavefront(), source, 1, lanes, bytes);
-    return {reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(source)),
-            cu_->vgpr_storage_lane_count()};
+    return cu_->readable_vgpr_storage(source);
   }
 
   uint32_t read_remapped_valu_word(const Operand &op, uint32_t reg, uint32_t lane) const {
@@ -1828,15 +1861,20 @@ private:
   struct SourceWords {
     uint32_t lo, hi;
   };
+  // Both register reads and wait-hazard prechecks must honor this bank
+  // boundary. CDNA2 resolves its unified allocation in its operand backend.
+  static constexpr bool checks_valu_source_bank(rocjitsu::IsaFamily arch) {
+    return arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna3 ||
+           arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Rdna3_5;
+  }
+
   // VALU register-role tags identify the operands whose allocation bounds select VGPR0.
   [[nodiscard]] std::optional<SourceWords> remapped_valu_source(const Operand &op, uint32_t reg,
                                                                 uint32_t words) const {
     const auto &wf = wavefront();
     const auto arch = cu_->arch();
-    // CDNA2 resolves its unified VGPR/AccVGPR allocation in its operand backend.
-    if ((arch != rocjitsu::IsaFamily::Cdna1 && arch != rocjitsu::IsaFamily::Cdna3 &&
-         arch != rocjitsu::IsaFamily::Cdna4 && arch != rocjitsu::IsaFamily::Rdna3_5) ||
-        op.vgpr_msb_role() == VgprMsbRole::None || !wf.num_vgprs()) {
+    if (!checks_valu_source_bank(arch) || op.vgpr_msb_role() == VgprMsbRole::None ||
+        !wf.num_vgprs()) {
       return std::nullopt;
     }
     const auto base = wf.vgpr_alloc().base;
