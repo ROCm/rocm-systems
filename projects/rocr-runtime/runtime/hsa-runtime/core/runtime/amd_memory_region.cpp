@@ -366,6 +366,8 @@ bool MemoryRegion::SignalCapable() const {
 bool MemoryRegion::HostAccessAllocSupported() const {
   if (IsGeneralCoarseLocal() == false) return false;
   if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access() == true) return false;
+  // Already host accessible (large BAR public heap): the flag is a no-op.
+  if (mem_flag_.ui32.HostAccess == 1) return true;
   if (HSAKMT_CALL(hsaKmtHostAccessVramSupported) == nullptr) return false;
 
   bool supported = false;

@@ -114,6 +114,7 @@ hsaKmtMemoryCpuMap;
 hsaKmtSetSigbusDelay;
 hsaKmtGetAmdGPUDeviceFd;
 hsaKmtSetPersistingCacheSize;
+hsaKmtHostAccessVramSupported;
 local: *;
 };
 
