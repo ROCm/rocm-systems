@@ -26,7 +26,12 @@ def main():
         send(channel, dumps(("ready", PROTOCOL_VERSION, sys.version_info[:3])))
         paths = receive(channel)
         sys.path[:] = paths + [path for path in sys.path if path not in paths]
-        send(channel, dumps(("initialized", os.getpid())))
+        # In daemon mode the launcher exports the daemon's pid. It outlives this worker's group,
+        # so the caller needs a handle on it.
+        send(
+            channel,
+            dumps(("initialized", os.getpid(), os.environ.get("ROCJITSU_DAEMON_PID"))),
+        )
         while True:
             try:
                 payload = receive_payload(channel)

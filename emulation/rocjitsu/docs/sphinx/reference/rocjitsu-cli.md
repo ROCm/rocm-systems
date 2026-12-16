@@ -62,7 +62,7 @@ rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- ./app args...
 rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json
 ```
 
-A child daemon process is forked to host the simulation engine and `SimulatedDriver`. The parent then `execve`'s the target application with `LD_PRELOAD` set. Client processes communicate with the daemon over a Unix domain socket using the RPC protocol described below.
+A daemon process, which is not a child of the application, is started to host the simulation engine and `SimulatedDriver`: the launcher forks an intermediate process that forks the daemon, and reaps the intermediate before it `execve`'s the target application with `LD_PRELOAD` set. If the launcher is PID 1 it still adopts the daemon, so the application must not wait for all of its children. Client processes communicate with the daemon over a Unix domain socket using the RPC protocol described below.
 
 GPU memory allocations use backing descriptors shared between the daemon and client processes via `SCM_RIGHTS`. These descriptors are ordinary memfds, or socket tokens retaining System V shared RAM when an allocation exceeds the private memory helper's inherited hard file-size limit. Both sides use rocjitsu's mapping adapters to map the backing at the same virtual address (`MAP_FIXED`), so GPU virtual addresses resolve correctly in both processes without translation.
 
@@ -163,11 +163,14 @@ Backing descriptors (memfds or fallback socket tokens) are passed via `sendmsg()
 
 ### Startup
 
-1.  `rocjitsu --daemon` forks a child process.
-2.  The child creates the VM with `RJ_VM_MODE_DAEMON`, which initializes the simulation engine, topology, driver, and shared GPU memory backing.
-3.  The child creates a listening Unix domain socket at the resolved socket path.
-4.  The child begins accepting client connections and dispatching RPC messages.
-5.  The parent sets `LD_PRELOAD` and `execve`'s the target application (if one was specified with `--`).
+Without an application, `rocjitsu --daemon` runs the daemon in the foreground: it creates the VM, creates the socket and accepts clients as in steps 2–4, with no intermediate process and no readiness report. With `rocjitsu --daemon -- <app>`:
+
+1.  The launcher forks an intermediate process, which forks the daemon, so the daemon process is not a child of the application.
+2.  The daemon creates the VM with `RJ_VM_MODE_DAEMON`, which initializes the simulation engine, topology, driver, and shared GPU memory backing.
+3.  The daemon creates a listening Unix domain socket at the resolved socket path.
+4.  The daemon begins accepting client connections and dispatching RPC messages.
+5.  The daemon reports readiness to the intermediate process, which stayed its parent until then; the intermediate exits and the launcher reaps it.
+6.  The launcher sets `LD_PRELOAD` and `execve`'s the target application.
 
 ### Shutdown
 

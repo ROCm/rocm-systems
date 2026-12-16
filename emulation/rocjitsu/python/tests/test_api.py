@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,7 @@ except ImportError:
     sys.exit(77)
 
 import rocjitsu
+from rocjitsu import _launch
 
 CONFIG = Path(__file__).resolve().parents[2] / "configs/gfx1201_r9700.json"
 
@@ -658,6 +660,224 @@ finally:
             rocjitsu.cli(["--not-a-real-option"])
         self.assertIn("unknown flag", caught.exception.stderr)
         self.assertEqual(CONFIG.read_bytes(), original)
+
+    def run_cli_bounded(self, timeout, *cli_args, **cli_kwargs):
+        """Runs cli() in a thread; returns (thread, outcome) where outcome gets (error, seconds)."""
+        outcome = []
+
+        def call():
+            started = time.monotonic()
+            try:
+                rocjitsu.cli(*cli_args, timeout=timeout, **cli_kwargs)
+            except BaseException as error:
+                outcome.append((error, time.monotonic() - started))
+
+        caller = threading.Thread(target=call, daemon=True)
+        caller.start()
+        return caller, outcome
+
+    @staticmethod
+    def read_line(fd, what, wait=30):
+        """Reads one line from a FIFO this process also holds open for writing."""
+        deadline = time.monotonic() + wait
+        data = b""
+        while not data.endswith(b"\n"):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                raise AssertionError(f"timed out waiting for {what}")
+            data += os.read(fd, 64)
+        return data.decode().strip()
+
+    def test_cli_timeout_kills_stopped_daemon(self):
+        # The app proves the daemon is stopped (state T) before it reports, so the timeout
+        # cannot win the race and leave the stopped-daemon path unexercised.
+        script = (
+            'echo "$ROCJITSU_DAEMON_PID" > "$WORK/from_app"; '
+            'read go < "$WORK/to_app"; '
+            'kill -STOP "$ROCJITSU_DAEMON_PID"; '
+            "until [ \"$(awk '{print $3}' /proc/$ROCJITSU_DAEMON_PID/stat)\" = T ]; "
+            "do sleep 0.01; done; "
+            'echo stopped > "$WORK/from_app"; sleep 60'
+        )
+        timeout = 20
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("to_app", "from_app"):
+                os.mkfifo(Path(directory, name))
+            # O_RDWR opens never block, and the held write end keeps a reader from seeing EOF.
+            to_app = os.open(Path(directory, "to_app"), os.O_RDWR)
+            from_app = os.open(Path(directory, "from_app"), os.O_RDWR)
+            caller = daemon = None
+            try:
+                caller, outcome = self.run_cli_bounded(
+                    timeout,
+                    ["--daemon", "--", "sh", "-c", script],
+                    config=CONFIG,
+                    env={"ROCJITSU_RUNTIME_DIR": directory, "WORK": directory},
+                )
+                # Hold the daemon before it is stopped, so cleanup never signals a reused pid.
+                daemon = os.pidfd_open(int(self.read_line(from_app, "the daemon pid")))
+                os.write(to_app, b"go\n")
+                self.assertEqual(self.read_line(from_app, "the stop"), "stopped")
+                # The stopped daemon is outside the application's process group and holds the
+                # output pipes, so a timeout must not wait for it to close them.
+                caller.join(timeout=timeout + 20)
+                self.assertFalse(caller.is_alive(), "cli() did not return")
+                error, elapsed = outcome[0]
+                self.assertIsInstance(error, subprocess.TimeoutExpired)
+                self.assertLess(elapsed, timeout + 3)
+                poller = select.poll()
+                poller.register(daemon, select.POLLIN)
+                self.assertTrue(poller.poll(5000), "daemon survived the timeout")
+            finally:
+                if daemon is not None:
+                    try:
+                        signal.pidfd_send_signal(daemon, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    os.close(daemon)
+                os.close(to_app)
+                os.close(from_app)
+
+    def test_cli_timeout_bounds_drain_when_pipes_stay_open(self):
+        # A grandchild in its own session survives the group and session kills and keeps the
+        # output pipes open, so only the bounded drain lets cli() return.
+        app = (
+            "import os, subprocess, sys, time\n"
+            "holder = subprocess.Popen(['sleep', '300'], start_new_session=True)\n"
+            "open(os.environ['WORK'] + '/holder.pid', 'w').write(str(holder.pid))\n"
+            "time.sleep(60)\n"
+        )
+        drain, timeout = 1, 5
+        with tempfile.TemporaryDirectory() as directory:
+            pid_file = Path(directory, "holder.pid")
+            holder = None
+            try:
+                with mock.patch.object(_launch, "KILL_DRAIN_TIMEOUT", drain):
+                    caller, outcome = self.run_cli_bounded(
+                        timeout,
+                        ["--", sys.executable, "-c", app],
+                        config=CONFIG,
+                        env={"WORK": directory},
+                    )
+                    caller.join(timeout=timeout + 20)
+                    self.assertFalse(caller.is_alive(), "cli() did not return")
+                self.assertTrue(pid_file.exists(), "the holder never started")
+                holder = os.pidfd_open(int(pid_file.read_text()))
+                error, elapsed = outcome[0]
+                self.assertIsInstance(error, subprocess.TimeoutExpired)
+                # The original timeout, not one raised by the bounded cleanup.
+                self.assertEqual(error.timeout, timeout)
+                self.assertLess(elapsed, timeout + 2 * drain + 1)
+                poller = select.poll()
+                poller.register(holder, select.POLLIN)
+                self.assertFalse(
+                    poller.poll(0), "the holder was killed, so nothing was drained"
+                )
+            finally:
+                # Also reached when an assertion fails before the holder was looked up.
+                if holder is None and pid_file.exists():
+                    holder = os.pidfd_open(int(pid_file.read_text()))
+                if holder is not None:
+                    try:
+                        signal.pidfd_send_signal(holder, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    os.close(holder)
+
+    def test_close_kills_stopped_daemon(self):
+        def daemon_pid():
+            return int(os.environ["ROCJITSU_DAEMON_PID"])
+
+        def stop_daemon():
+            os.kill(daemon_pid(), signal.SIGSTOP)
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = rocjitsu.Session(
+                CONFIG,
+                mode="daemon",
+                cpu_thread_budget=1,
+                env={"ROCJITSU_RUNTIME_DIR": directory},
+            )
+            daemon = os.pidfd_open(session.run(daemon_pid))
+            try:
+                session.run(stop_daemon)
+                session.close()
+                poller = select.poll()
+                poller.register(daemon, select.POLLIN)
+                self.assertTrue(poller.poll(5000), "daemon survived Session.close()")
+            finally:
+                try:
+                    signal.pidfd_send_signal(daemon, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.close(daemon)
+                session.close()
+
+    def test_open_session_pidfd_rejects_unconfirmed_processes(self):
+        session = os.getsid(0)
+        real_pidfd_open = os.pidfd_open
+        opened = []
+
+        def spy(pid, after_open=None):
+            pidfd = real_pidfd_open(pid)
+            opened.append(pidfd)
+            if after_open is not None:
+                after_open()
+            return pidfd
+
+        def is_closed(pidfd):
+            try:
+                os.fstat(pidfd)
+            except OSError:
+                return True
+            return False
+
+        live = subprocess.Popen(["sleep", "60"])
+        reaped = subprocess.Popen(["true"])
+        try:
+            with mock.patch.object(os, "pidfd_open", spy):
+                # A process in the session is confirmed and its pidfd stays open for the caller.
+                pidfd = _launch.open_session_pidfd(live.pid, session)
+                self.assertIsNotNone(pidfd)
+                os.close(pidfd)
+                opened.clear()
+                # It left the session between the read before opening and the one after.
+                with mock.patch.object(
+                    _launch, "_session_of", side_effect=[session, session + 1]
+                ):
+                    self.assertIsNone(_launch.open_session_pidfd(live.pid, session))
+                self.assertEqual(len(opened), 1)
+                self.assertTrue(is_closed(opened[0]))
+                opened.clear()
+                # Both session reads match, but the process was reaped after its pidfd opened,
+                # so fdinfo no longer reports its pid: that pid may belong to someone else now.
+                with mock.patch.object(_launch, "_session_of", return_value=session):
+                    with mock.patch.object(
+                        os, "pidfd_open", lambda pid: spy(pid, reaped.wait)
+                    ):
+                        self.assertIsNone(
+                            _launch.open_session_pidfd(reaped.pid, session)
+                        )
+                self.assertEqual(len(opened), 1)
+                self.assertTrue(is_closed(opened[0]))
+        finally:
+            live.kill()
+            live.wait()
+            reaped.wait()
+
+    def test_close_spares_handed_off_process_outside_session(self):
+        # A worker can report a daemon that has exited and whose pid was then reused. Only a
+        # process in the supervisor's session may be handed over for killing at close.
+        outsider = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        try:
+            with rocjitsu.Session(CONFIG) as session:
+                session._hand_daemon_to_supervisor(outsider.pid)
+            # poll() can still report a process alive just after a SIGKILL was sent.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                outsider.wait(timeout=1)
+        finally:
+            outsider.kill()
+            outsider.wait()
 
     def test_launch_environment_directory_and_budget(self):
         def effective():

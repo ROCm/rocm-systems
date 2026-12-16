@@ -7,7 +7,8 @@ the simulated GPU. It operates in four modes:
 
 - **Local mode**: Sets `LD_PRELOAD` and `execve`s the target application.
   The simulator runs in-process via the interposer.
-- **Daemon mode**: Spawns a daemon child process that hosts the simulation
+- **Daemon mode**: Starts a daemon process, which is not a child of the
+  application, that hosts the simulation
   engine, then `LD_PRELOAD` + `execve`s the target. Client processes
   communicate with the daemon via RPC over a Unix domain socket. GPU memory
   is shared using backing descriptors passed via SCM_RIGHTS. After a
@@ -194,19 +195,35 @@ foreground process. It owns the simulation engine directly, handles `SIGINT` and
 that starts this form should wait for that foreground process like any other
 server.
 
-Daemon launch mode (`rocjitsu --daemon --config ... -- ./app`) forks one daemon
-child, waits until the child reports that the socket is ready, and then `exec`s
-the application in the original process. If the daemon fails before it is ready,
-the launcher kills and `waitpid`s the child before returning an error. Once the
-application has been exec'd, the daemon child has `PR_SET_PDEATHSIG` set to
-`SIGTERM`, so the kernel terminates the daemon when the application process
-exits. The daemon's exit status is then collected by whichever process adopts
-it, usually PID 1 or a supervising child subreaper. A supervisor that runs
-repeated launches and adopts rocJITsu daemon children must reap them with
-`waitpid`; otherwise an exited daemon can remain visible as a zombie until that
-supervisor collects it. If the daemon exits first, daemon-client disconnect
-handling terminates the interposed client process. In either direction,
-rocJITsu does not leave a live launcher-owned daemon behind.
+Daemon launch mode (`rocjitsu --daemon --config ... -- ./app`) forks twice so
+the daemon is not a child of the application (except under PID 1, below): the
+launcher forks an intermediate process that forks the daemon, and the launcher
+`exec`s the application in the original process once it has reaped the
+intermediate. An application that waits for all of its children therefore does
+not wait for the daemon. The intermediate stays the daemon's parent until the daemon reports that
+its socket is ready; if the daemon exits first or does not report within the
+timeout, the intermediate kills and reaps it and the launch fails. Only then does
+the intermediate exit and orphan the daemon, and it passes the daemon's pid to
+the launcher. A launcher that is a child subreaper stops being one until the
+intermediate has been reaped, so that the daemon is adopted above it and not by
+the application. PID 1 cannot avoid adopting the daemon: the application then
+must not wait for all of its children, and the launcher warns to run under a
+reaping init such as tini or `docker run --init`.
+
+Before forking, the launcher opens a `pidfd` for its own pid, which follows the
+application across `exec`, and the daemon stops when the application exits. Where
+`pidfd_open` is unavailable, the launcher passes a pinned `/proc/self/stat`
+descriptor instead and the daemon polls it, as the memory keeper does. In a
+launch with an application the daemon runs in its own process group, so a
+terminal `Ctrl-C` or other group signal meant for the application does not stop
+it; the foreground server of daemon-only mode does not change its group. The
+daemon's exit status is collected by whichever process adopts it, usually PID 1
+or a supervising child subreaper. A supervisor that runs repeated launches and adopts rocJITsu daemon
+processes must reap them with `waitpid`; otherwise an exited daemon can remain
+visible as a zombie until that supervisor collects it. If the daemon exits
+first, daemon-client disconnect handling terminates the interposed client
+process. In either direction, rocJITsu does not leave a live launcher-owned
+daemon behind.
 
 The runtime files are separate from process lifetime. Launches that `exec` an
 application cannot run C++ cleanup after a successful `exec`, so rocJITsu writes

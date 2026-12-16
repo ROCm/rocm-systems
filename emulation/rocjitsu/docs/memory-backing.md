@@ -246,7 +246,12 @@ such as tini. An application acting as PID 1 or enabling
 exited children with nonblocking waits. Waiting only for known application
 children leaves adopted keepers as zombies; a blocking wait for all children
 can hang while a keeper is still serving live tokens. rocjitsu diagnoses this
-requirement for PID-1 owners, their direct children, and child subreapers.
+requirement for PID-1 owners, their direct children, and child subreapers. The
+CLI's daemon is deliberately orphaned, so its parent is PID 1 on any ordinary
+host; the launcher instead judges the adopter before forking and diagnoses a
+launcher that is PID 1 or a direct child of PID 1. A launcher that is a child
+subreaper stops being one while it forks the daemon, so that the daemon is
+adopted above it.
 
 Native memfds preserve the previous allocation policy: daemon and driver-selected
 VA allocations attempt preallocation in the helper; caller-VA allocations remain

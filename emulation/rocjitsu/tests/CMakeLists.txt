@@ -1245,6 +1245,35 @@ if(_rj_setsid)
     )
 endif()
 
+foreach(
+    _rj_detach_check
+    waits-for-all-children
+    plain-launch
+    subreaper-launcher
+    pidfd-fallback
+    sigchld-ignored
+    group-sigint
+    daemon-sigterm
+    daemon-sigint
+    startup-failure
+    pid1-launcher
+)
+    string(MAKE_C_IDENTIFIER "${_rj_detach_check}" _rj_detach_id)
+    add_test(
+        NAME RocjitsuLaunchDaemonDetach_${_rj_detach_id}
+        COMMAND
+            ${CMAKE_COMMAND} -E env
+            ROCJITSU_RUNTIME_DIR=${_rj_gdb_runtime_root}/detach-${_rj_detach_id}
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/daemon_detach_check.py
+            ${_rj_detach_check} $<TARGET_FILE:rocjitsu_bin>
+    )
+    set_tests_properties(
+        RocjitsuLaunchDaemonDetach_${_rj_detach_id}
+        PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77
+    )
+endforeach()
+
 set(_rj_bad_rocgdb_dir "${CMAKE_CURRENT_BINARY_DIR}/bad-rocgdb")
 file(MAKE_DIRECTORY "${_rj_bad_rocgdb_dir}")
 configure_file(

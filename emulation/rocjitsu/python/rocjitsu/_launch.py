@@ -18,6 +18,7 @@ from . import config as presets
 
 INVOCATION_DIR_ENV = "ROCJITSU_INVOCATION_DIR"
 DAEMON_PID_ENV = "ROCJITSU_DAEMON_PID"
+KILL_DRAIN_TIMEOUT = 5
 
 
 def launcher():
@@ -125,6 +126,77 @@ def environment(env=None):
     return result
 
 
+def _session_of(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            # The fields after the command name are state, ppid, pgrp, session.
+            return int(stat.read().rpartition(")")[2].split()[3])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def open_session_pidfd(pid, session_id):
+    """Returns a pidfd for `pid` if that process is in the session, else None.
+
+    A numeric pid may be reused after it is read. The pidfd names a process whose pid cannot be
+    recycled while it lives, so the session read after opening it is that process's own once
+    fdinfo still reports the pid afterwards.
+    """
+    if _session_of(pid) != session_id:
+        return None
+    try:
+        pidfd = os.pidfd_open(pid)
+    except OSError:
+        return None
+    try:
+        with open(f"/proc/self/fdinfo/{pidfd}") as info:
+            if _session_of(pid) == session_id and f"Pid:\t{pid}\n" in info.read():
+                return pidfd
+    except OSError:
+        pass
+    os.close(pidfd)
+    return None
+
+
+def kill_session(session_id):
+    """SIGKILL everything still in a session.
+
+    A daemon launched by the CLI leaves the launcher's process group but not its session.
+    Processes are signalled through pidfds, never through a numeric pid.
+    """
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        pidfd = open_session_pidfd(int(entry.name), session_id)
+        if pidfd is None:
+            continue
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except OSError:
+            pass
+        finally:
+            os.close(pidfd)
+
+
+def stop_session(process):
+    """Kill a launcher's process group and session, then reap it; every wait is bounded."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    kill_session(process.pid)
+    try:
+        process.communicate(timeout=KILL_DRAIN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        # Something outside the session still holds the output pipes. Abandon them.
+        process.stdout.close()
+        process.stderr.close()
+        try:
+            process.wait(timeout=KILL_DRAIN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def cli(args, *, config=None, env=None, cwd=None, timeout=30, check=True):
     """Run a short-lived native command and return subprocess.CompletedProcess[str].
 
@@ -143,7 +215,7 @@ def cli(args, *, config=None, env=None, cwd=None, timeout=30, check=True):
         if owned is not None:
             command += ["--config", owned.path]
         command += [os.fspath(arg) for arg in args]
-        with subprocess.Popen(
+        process = subprocess.Popen(
             command,
             env=environment(env),
             cwd=cwd,
@@ -152,22 +224,18 @@ def cli(args, *, config=None, env=None, cwd=None, timeout=30, check=True):
             text=True,
             errors="replace",
             start_new_session=True,
-        ) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=timeout)
-            except BaseException:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.communicate()
-                raise
-            result = subprocess.CompletedProcess(
-                command, process.returncode, stdout, stderr
-            )
-            if check:
-                result.check_returncode()
-            return result
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            stop_session(process)
+            raise
+        result = subprocess.CompletedProcess(
+            command, process.returncode, stdout, stderr
+        )
+        if check:
+            result.check_returncode()
+        return result
     finally:
         if owned is not None:
             owned.close()

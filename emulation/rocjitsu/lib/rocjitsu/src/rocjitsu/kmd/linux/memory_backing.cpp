@@ -378,6 +378,8 @@ int detach_keeper(void *argument) {
 }
 
 std::atomic<pid_t> warned_subreaper{};
+// -1 until the launcher decides, then 0 or 1. Unset means the parent PID decides.
+std::atomic<int> adopter_may_not_reap_override{-1};
 
 void finish_private_request(int socket) {
   // A forked child can retain this socket. Signal EOF to the keeper even if
@@ -649,7 +651,10 @@ private:
     }
     int subreaper = 0;
     host_call(libc_passthrough().prctl, ::prctl, PR_GET_CHILD_SUBREAPER, &subreaper, 0L, 0L, 0L);
-    if ((subreaper || owner_ == 1 || getppid() == 1) &&
+    const int adopter_override = adopter_may_not_reap_override.load(std::memory_order_relaxed);
+    const bool adopter_may_not_reap =
+        adopter_override >= 0 ? adopter_override != 0 : getppid() == 1;
+    if ((subreaper || owner_ == 1 || adopter_may_not_reap) &&
         warned_subreaper.exchange(owner_, std::memory_order_relaxed) != owner_) {
       util::Logger::warn("Memory keeper child-wait isolation is unsupported for child "
                          "subreapers and PID-1 owners. PID 1 or the adopting subreaper must "
@@ -1034,6 +1039,10 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
 }
 
 } // namespace
+
+void set_keeper_adopter_may_not_reap(bool may_not_reap) {
+  adopter_may_not_reap_override.store(may_not_reap ? 1 : 0, std::memory_order_relaxed);
+}
 
 int prepare_memory_keeper() {
   return with_keeper([](Keeper &current) { return current.prepare(); });

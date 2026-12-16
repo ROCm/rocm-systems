@@ -28,6 +28,8 @@
 #include "rocjitsu/config/system_graph.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/libc_passthrough.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
@@ -50,6 +52,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -62,6 +65,7 @@
 #include <string>
 #include <string_view>
 #include <sys/prctl.h>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -88,8 +92,29 @@ namespace {
 constexpr int kDaemonReadyTimeoutMs = 30'000;
 constexpr uint32_t kMaxProcessGridWorldSize = 4096;
 
+// How a launched daemon notices that its application exited. A pidfd becomes readable on exit.
+// Where pidfd_open is unavailable, a pinned /proc/self/stat is polled instead.
+struct AppWatch {
+  int pidfd = -1;
+  int stat_fd = -1;
+};
+
+// Runs in the process that forked the daemon and returns whether the daemon reported readiness.
+bool wait_for_daemon_ready(int ready_fd) {
+  pollfd ready_poll{.fd = ready_fd, .events = POLLIN | POLLHUP, .revents = 0};
+  int poll_result = 0;
+  do {
+    poll_result = poll(&ready_poll, 1, kDaemonReadyTimeoutMs);
+  } while (poll_result < 0 && errno == EINTR);
+  uint8_t ready = 0;
+  const ssize_t bytes = poll_result > 0 ? read(ready_fd, &ready, sizeof(ready)) : -1;
+  close(ready_fd);
+  return bytes == static_cast<ssize_t>(sizeof(ready)) && ready == 1;
+}
+
 int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, const char *config_path,
-                      const std::string &socket_path, int ready_fd, bool trace_fabric_effects) {
+                      const std::string &socket_path, int ready_fd, bool trace_fabric_effects,
+                      const AppWatch &app) {
   sigset_t daemon_signals;
   sigemptyset(&daemon_signals);
   sigaddset(&daemon_signals, SIGINT);
@@ -137,6 +162,16 @@ int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, cons
     return 1;
   }
 
+  const int signal_fd = signalfd(-1, &daemon_signals, SFD_CLOEXEC | SFD_NONBLOCK);
+  if (signal_fd < 0) {
+    std::cerr << std::format("rocjitsu: failed to create daemon signalfd: {}\n", strerror(errno));
+    if (ready_fd >= 0)
+      close(ready_fd);
+    rj_daemon_stop(daemon);
+    sigprocmask(SIG_SETMASK, &previous_signals, nullptr);
+    return 1;
+  }
+
   if (ready_fd >= 0) {
     const uint8_t ready = 1;
     ssize_t written = 0;
@@ -145,21 +180,33 @@ int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, cons
     } while (written < 0 && errno == EINTR);
     close(ready_fd);
     if (written != static_cast<ssize_t>(sizeof(ready))) {
+      close(signal_fd);
       rj_daemon_stop(daemon);
       sigprocmask(SIG_SETMASK, &previous_signals, nullptr);
       return 1;
     }
   }
 
+  // A signal or the application's exit is a graceful stop. poll ignores the negative fd when there
+  // is no pidfd, and the timeout bounds how long a daemon error or the stat fallback goes
+  // unnoticed.
+  pollfd stop_events[] = {{.fd = signal_fd, .events = POLLIN, .revents = 0},
+                          {.fd = app.pidfd, .events = POLLIN, .revents = 0}};
   while (rj_daemon_status(daemon) == RJ_DAEMON_STATUS_RUNNING) {
-    const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};
-    const int signal = sigtimedwait(&daemon_signals, nullptr, &timeout);
-    if (signal == SIGINT || signal == SIGTERM)
+    const int ready = poll(stop_events, std::size(stop_events), 100);
+    if (ready > 0 || (ready < 0 && errno != EINTR))
       break;
-    if (signal < 0 && errno != EAGAIN && errno != EINTR)
+    // As in the memory keeper, an unreadable stat counts as exited.
+    if (app.stat_fd >= 0 && proc_stat_is_exited(app.stat_fd) != 0)
       break;
   }
 
+  // Consume pending signals: restoring the mask below would otherwise deliver them and kill us.
+  signalfd_siginfo pending_signal;
+  while (read(signal_fd, &pending_signal, sizeof(pending_signal)) ==
+         static_cast<ssize_t>(sizeof(pending_signal))) {
+  }
+  close(signal_fd);
   const bool failed = rj_daemon_status(daemon) == RJ_DAEMON_STATUS_ERROR;
   rj_daemon_stop(daemon);
   if (!socket_path.empty()) {
@@ -2008,7 +2055,7 @@ int main(int argc, char *argv[]) {
   }
 
   if (daemon_mode && !has_app)
-    return run_daemon_server(parse_scope, abs_config.c_str(), {}, -1, fabric_effect_trace);
+    return run_daemon_server(parse_scope, abs_config.c_str(), {}, -1, fabric_effect_trace, {});
 
   if (!has_app) {
     std::cerr << "rocjitsu: no application specified after --\n";
@@ -2127,41 +2174,119 @@ int main(int argc, char *argv[]) {
       return 1;
     }
 
-    pid_t daemon_pid = fork();
-    if (daemon_pid < 0) {
-      std::cerr << std::format("rocjitsu: fork failed: {}\n", strerror(errno));
+    int pid_pipe[2];
+    if (pipe(pid_pipe) != 0) {
+      std::cerr << std::format("rocjitsu: pipe failed: {}\n", strerror(errno));
       close(ready_pipe[0]);
       close(ready_pipe[1]);
       cleanup_runtime_files(invocation_runtime_dir);
       return 1;
     }
 
-    if (daemon_pid == 0) {
-      close(ready_pipe[0]);
-      prctl(PR_SET_PDEATHSIG, SIGTERM);
-      if (gdb_requested && setpgid(0, 0) != 0) {
-        std::cerr << std::format("rocjitsu: failed to detach daemon process group: {}\n",
-                                 strerror(errno));
-        close(ready_pipe[1]);
-        return 1;
+    // The daemon must not be a child of the application, or a workload that waits for all of its
+    // children never finishes. This process becomes the application, and its pid survives exec,
+    // so a pidfd taken now follows the application for the daemon to watch.
+    AppWatch app{.pidfd = host_pidfd_open(getpid(), 0)};
+    if (app.pidfd < 0)
+      app.stat_fd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
+    const auto abort_launch = [&](const std::string &message) {
+      std::cerr << message;
+      for (const int fd :
+           {ready_pipe[0], ready_pipe[1], pid_pipe[0], pid_pipe[1], app.pidfd, app.stat_fd}) {
+        if (fd >= 0)
+          close(fd);
       }
-      return run_daemon_server(parse_scope, abs_config.c_str(), socket_path, ready_pipe[1],
-                               fabric_effect_trace);
+      cleanup_runtime_files(invocation_runtime_dir);
+      return 1;
+    };
+    if (app.pidfd < 0 && app.stat_fd < 0) {
+      return abort_launch(
+          std::format("rocjitsu: cannot track application lifetime: {}\n", strerror(errno)));
     }
 
-    close(ready_pipe[1]);
-    pollfd ready_poll{.fd = ready_pipe[0], .events = POLLIN | POLLHUP, .revents = 0};
-    int poll_result = 0;
-    do {
-      poll_result = poll(&ready_poll, 1, kDaemonReadyTimeoutMs);
-    } while (poll_result < 0 && errno == EINTR);
-    uint8_t ready = 0;
-    const ssize_t ready_bytes = poll_result > 0 ? read(ready_pipe[0], &ready, sizeof(ready)) : -1;
+    // The orphaned daemon is adopted by the nearest subreaper or PID 1. A launcher that is a child
+    // subreaper would adopt it and then, as the application, wait for it in a wait-for-all-children
+    // loop, so it gives up that role until the intermediate process is gone. PID 1 cannot avoid
+    // adopting, and its adopter verdict cannot be judged from inside the daemon, whose parent is
+    // PID 1 on any ordinary host.
+    int subreaper = 0;
+    if (prctl(PR_GET_CHILD_SUBREAPER, &subreaper, 0L, 0L, 0L) != 0 ||
+        (subreaper && prctl(PR_SET_CHILD_SUBREAPER, 0L, 0L, 0L, 0L) != 0)) {
+      return abort_launch(
+          std::format("rocjitsu: failed to clear child subreaper: {}\n", strerror(errno)));
+    }
+    const bool launcher_is_init = getpid() == 1;
+    if (launcher_is_init) {
+      std::cerr << "rocjitsu: PID 1 adopts the daemon, so the application must not wait for all "
+                   "of its children; run it under a reaping init such as tini or `docker run "
+                   "--init`\n";
+    }
+    const bool adopter_may_not_reap = launcher_is_init || getppid() == 1;
+
+    // Fork twice so that the daemon is orphaned and reparented away from this process.
+    const pid_t intermediate_pid = fork();
+    if (intermediate_pid < 0) {
+      return abort_launch(std::format("rocjitsu: fork failed: {}\n", strerror(errno)));
+    }
+
+    if (intermediate_pid == 0) {
+      close(pid_pipe[0]);
+      // An inherited SIG_IGN would auto-reap the daemon, so being its parent would no longer
+      // keep its pid from being reused before the kill below. The application keeps its own
+      // disposition: only this process resets it.
+      signal(SIGCHLD, SIG_DFL);
+      const pid_t daemon_pid = fork();
+      if (daemon_pid == 0) {
+        close(ready_pipe[0]);
+        close(pid_pipe[1]);
+        // Keep the daemon out of the application's foreground process group so a terminal
+        // Ctrl-C or a group-directed signal for the application does not stop the simulator.
+        if (setpgid(0, 0) != 0) {
+          std::cerr << std::format("rocjitsu: failed to detach daemon process group: {}\n",
+                                   strerror(errno));
+          close(ready_pipe[1]);
+          return 1;
+        }
+        set_keeper_adopter_may_not_reap(adopter_may_not_reap);
+        return run_daemon_server(parse_scope, abs_config.c_str(), socket_path, ready_pipe[1],
+                                 fabric_effect_trace, app);
+      }
+      close(ready_pipe[1]);
+      // Remain the daemon's parent until it is ready, so a failure kills and reaps this very
+      // child rather than a pid that may have been reused. Success then orphans it.
+      const bool ready = daemon_pid > 0 && wait_for_daemon_ready(ready_pipe[0]);
+      if (daemon_pid > 0 && !ready) {
+        kill(daemon_pid, SIGKILL);
+        while (waitpid(daemon_pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+      }
+      // The launcher is not the daemon's parent, so the pid travels over a pipe.
+      const ssize_t written = ready ? write(pid_pipe[1], &daemon_pid, sizeof(daemon_pid)) : 0;
+      _exit(written == static_cast<ssize_t>(sizeof(daemon_pid)) ? 0 : 1);
+    }
+
     close(ready_pipe[0]);
-    if (ready_bytes != static_cast<ssize_t>(sizeof(ready)) || ready != 1) {
+    close(ready_pipe[1]);
+    close(pid_pipe[1]);
+    for (const int fd : {app.pidfd, app.stat_fd}) {
+      if (fd >= 0)
+        close(fd);
+    }
+    // Reaping the intermediate here leaves no child relationship, and no zombie, with the daemon.
+    while (waitpid(intermediate_pid, nullptr, 0) < 0 && errno == EINTR) {
+    }
+    if (subreaper && prctl(PR_SET_CHILD_SUBREAPER, 1L, 0L, 0L, 0L) != 0) {
+      std::cerr << std::format("rocjitsu: failed to restore child subreaper: {}\n",
+                               strerror(errno));
+      close(pid_pipe[0]);
+      cleanup_runtime_files(invocation_runtime_dir);
+      return 1;
+    }
+    pid_t daemon_pid = 0;
+    const ssize_t pid_bytes = read(pid_pipe[0], &daemon_pid, sizeof(daemon_pid));
+    close(pid_pipe[0]);
+    if (pid_bytes != static_cast<ssize_t>(sizeof(daemon_pid)) || daemon_pid <= 0) {
       std::cerr << "rocjitsu: daemon did not become ready\n";
-      kill(daemon_pid, SIGKILL);
-      waitpid(daemon_pid, nullptr, 0);
       cleanup_runtime_files(invocation_runtime_dir);
       return 1;
     }
