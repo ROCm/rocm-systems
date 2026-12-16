@@ -108,3 +108,18 @@ class TestAmdSmiGetCperJson(unittest.TestCase):
             with self.assertRaises(amdsmi.AmdSmiParameterException):
                 amdsmi.amdsmi_get_cper_json("not bytes")
         fake.assert_not_called()
+
+    def test_library_without_the_symbol_raises_not_supported(self):
+        # An older libamd_smi.so has no amdsmi_get_cper_json, so the wrapper has no attribute.
+        class _WrapperWithoutCperJson:
+            def __getattr__(self, name):
+                if name == "amdsmi_get_cper_json":
+                    raise AttributeError(name)
+                return getattr(_wrapper, name)
+
+        with mock.patch.object(
+            amdsmi.amdsmi_interface, "amdsmi_wrapper", _WrapperWithoutCperJson()
+        ):
+            with self.assertRaises(amdsmi.AmdSmiLibraryException) as ctx:
+                amdsmi.amdsmi_get_cper_json(b"CPER-record")
+        self.assertEqual(ctx.exception.get_error_code(), _wrapper.AMDSMI_STATUS_NOT_SUPPORTED)
