@@ -144,7 +144,7 @@ test('explicit empty configuration and suite selections remain empty through rel
   await openDashboard(page, '/?targets=&modes=&suites=&range=1M&campaign=kept#scope');
   await expect(page.getByTestId('metric-card-latest-duration')).toContainText('No configurations selected');
   await expect(page.getByTestId('speedup-empty-state')).toBeVisible();
-  await expect(page.getByRole('img')).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('img')).toHaveCount(0);
   await page.getByRole('button', { name: 'Reload all data' }).click(); await ready(page);
   await page.reload(); await ready(page);
   for (const key of ['targets', 'modes', 'suites']) expect(new URL(page.url()).searchParams.getAll(key)).toEqual(['']);

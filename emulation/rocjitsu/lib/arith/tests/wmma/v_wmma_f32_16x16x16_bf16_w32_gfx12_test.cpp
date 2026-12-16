@@ -31,16 +31,16 @@ using Registers = rocjitsu::arith::test::Registers<33, 32>;
 // and semantics.
 TEST(WmmaF32BF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::expect_bf16_loose_subnormal<32, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
   rocjitsu::arith::test::expect_bf16_tiny_accumulator<32>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
   rocjitsu::arith::test::expect_wmma_exact_simd<true, 32, false, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
 
   rocjitsu::arith::test::expect_matrix_modifiers<true, 32, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
   rocjitsu::arith::test::expect_wmma_fixed_controls<true, 32, false, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
 
   Registers input;
 
@@ -107,15 +107,15 @@ TEST(WmmaF32BF16W32Gfx12, Arithmetic) {
 
   // Invalid requests must be rejected before operand access or output writes.
   // Six NEG/ABS modifiers are supported, without DPP controls.
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12,
-                                                     input, 16, 0, 4, 8,
-                                                     rocjitsu::arith::test::kFloatingWmmaModifiers);
+  rocjitsu::arith::test::expect_matrix_invalid_flags(
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12, input, 16, 0, 4, 8,
+      rocjitsu::arith::test::kFloatingWmmaModifiers);
 
   // A=VGPRs 0..3, B=4..7, C=8..15; D spans eight registers. These cover
   // A/B overlap, partial A/B/C overlap, B/C overlap, C alias, and disjoint D.
   rocjitsu::arith::test::expect_wmma_f32_arithmetic</*Gfx11=*/false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12, input, golden, {0, 2, 4, 8, 16},
-      {0, RJ_ARITH_FP16_OVFL});
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12, input, golden, {0, 2, 4, 8, 16},
+      {0, RJ_INTERNAL_ARITH_FP16_OVFL});
 }
 
 // Compare against the scalar DOT4 model with empty rows or columns, aliases,
@@ -140,16 +140,17 @@ TEST(WmmaF32BF16W32Gfx12, EmptyProducts) {
           }
         }
         auto evaluate = [](Registers &r, uint64_t cpu) {
-          return rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
-              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-              RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_HI_B, r.v + 2, r.v,
-              r.v + 4, r.v + 8);
+          return rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
+              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+              RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_NEG_LO_A |
+                  RJ_INTERNAL_ARITH_WMMA_NEG_HI_B,
+              r.v + 2, r.v, r.v + 4, r.v + 8);
         };
         auto expected = input;
-        ASSERT_EQ(evaluate(expected, RJ_CPU_BASELINE), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(evaluate(expected, RJ_INTERNAL_CPU_BASELINE), RJ_INTERNAL_ARITH_SUCCESS);
         for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
           auto actual = input;
-          ASSERT_EQ(evaluate(actual, cpu), RJ_ARITH_SUCCESS);
+          ASSERT_EQ(evaluate(actual, cpu), RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 2; reg < 10; ++reg) {
             EXPECT_TRUE(std::equal(actual.v[reg], actual.v[reg] + 32, expected.v[reg]))
                 << sparse << '/' << count << '/' << factor << '/' << cpu << '/' << reg;
@@ -170,9 +171,10 @@ TEST(WmmaF32BF16W32Gfx12, LastPairAfterEmptyRows) {
   rocjitsu::arith::test::set_wmma_gfx12_half<32>(input.v + 4, 0, 15, 0x3f80);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     auto r = input;
-    ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                          0, r.v + 16, r.v, r.v + 4, r.v + 8),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
+            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 16, r.v, r.v + 4, r.v + 8),
+        RJ_INTERNAL_ARITH_SUCCESS);
     for (int row = 0; row < 16; ++row) {
       for (int col = 0; col < 16; ++col) {
         EXPECT_EQ(rocjitsu::arith::test::wmma_gfx12_acc<32>(r.v + 16, row, col),
@@ -187,7 +189,7 @@ TEST(WmmaF32BF16W32Gfx12, LastPairAfterEmptyRows) {
 // Check selected finite overflow cancellation and exponent-gap boundaries.
 TEST(WmmaF32BF16W32Gfx12, ExactIntermediateOverflowCancellation) {
   rocjitsu::arith::test::expect_bf16_overflow_cancellation<32>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
 }
 
 // The magnitude on the final grid is (2^26 - 5) * 2^-152. Rounding
@@ -207,9 +209,10 @@ TEST(WmmaF32BF16W32Gfx12, FinalStageRoundsOnceBelowMinimumNormal) {
         set_wmma_gfx12_half<32>(r.v, i, 12, 0x8da0U ^ (sign >> 16));
         set_wmma_gfx12_half<32>(r.v + 4, i, 12, 0x2680U);
       }
-      ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
-                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 8, r.v, r.v + 4, r.v + 8),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 8, r.v, r.v + 4,
+                    r.v + 8),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = 8; reg < 16; ++reg) {
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(r.v[reg][lane], sign | 0x007fffffU);
@@ -220,7 +223,8 @@ TEST(WmmaF32BF16W32Gfx12, FinalStageRoundsOnceBelowMinimumNormal) {
 }
 
 TEST(WmmaF32BF16W32Gfx12, ExactExponentGaps) {
-  rocjitsu::arith::test::expect_bf16_exponent_gaps<32>(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
+  rocjitsu::arith::test::expect_bf16_exponent_gaps<32>(
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
 }
 
 } // namespace

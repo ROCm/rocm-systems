@@ -43,7 +43,7 @@
 #define DEFAULT_TRACE_BUFFER_SIZE (3 << 26)
 
 inline rocprof_trace_decoder_gfx9_header_t
-getHeaderPacket(int SE, int CU, int SIMD, aql_profile::gpu_id_t id, bool double_buffer)
+getHeaderPacket(int SE, int CU, int simd_mask, aql_profile::gpu_id_t id, bool double_buffer)
 {
     rocprof_trace_decoder_gfx9_header_t header{.raw = 0};
     // Requires decoder version 0.1.2 or higher
@@ -57,7 +57,7 @@ getHeaderPacket(int SE, int CU, int SIMD, aql_profile::gpu_id_t id, bool double_
     header.legacy_version = 0x11;
     header.SEID           = SE;
     header.DCU            = CU;
-    header.DSIMDM         = SIMD;
+    header.DSIMDM         = simd_mask;
     header.DSA            = 0;
     header.double_buffer  = double_buffer ? 1 : 0;
     return header;
@@ -223,7 +223,7 @@ _internal_aqlprofile_att_iterate_data(aqlprofile_handle_t            handle,
         {
             auto* header = reinterpret_cast<rocprof_trace_decoder_gfx9_header_t*>(cpu_sample);
             *header      = getHeaderPacket(
-                se_index, target_cu, memorymgr->GetSimdMask(), pm4_factory->GetGpuId(), false);
+                se_index, target_cu, memorymgr->config.simd_sel, pm4_factory->GetGpuId(), false);
             sample_data_ptr += gfx9_header_size;
             sample_size_plus_header = sample_size + gfx9_header_size;
         }
@@ -612,7 +612,7 @@ _internal_aqlprofile_att_get_buffer_packets(uint64_t*                      heade
     if(pm4_factory->GetGpuId() < aql_profile::GFX10_GPU_ID)
         *header = getHeaderPacket(shader_engine_id,
                                   manager->config.GetTargetCU(shader_engine_id),
-                                  manager->GetSimdMask(),
+                                  manager->config.simd_sel,
                                   pm4_factory->GetGpuId(),
                                   true)
                       .raw;
