@@ -4034,6 +4034,13 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     total *= counts[i];
   }
   dp.total_wgs = total;
+  // WGP placement runs all of a workgroup's waves on one compute unit of an
+  // allowed pair, so one such compute unit must hold both register counts.
+  if (wgp_mode && total != 0 && std::ranges::none_of(spis_, [&](const ShaderProcessorInput *spi) {
+        return spi->has_wgp_half_for_registers(dp);
+      })) {
+    return emit_error.emit() << "PM4 launch has no WGP compute unit that holds its registers";
+  }
   if (dp.pm4_scratch_pool && dp.total_wgs) {
     if (!dp.pm4_scratch_pool->available(dp.wfs_per_workgroup)) {
       return emit_error.emit() << "PM4 scratch cannot accommodate one workgroup";

@@ -446,6 +446,18 @@ public:
         std::min<uint64_t>(*max_bytes, std::numeric_limits<uint32_t>::max()));
   }
 
+  /// @brief Whether a WGP whose compute units the queue of @p entry allows has
+  /// one compute unit with register blocks wide enough for the waves of
+  /// @p entry, which allocate_workgroup() runs on one of the WGP's halves.
+  /// @details Unlike can_place_wgp_workgroups(), ignores LDS and wave slots.
+  bool has_wgp_half_for_registers(const DispatchEntry &entry) const {
+    return std::ranges::any_of(wgps_, [&](const auto &wgp) {
+      return entry.allows_cu(wgp->cu0) && entry.allows_cu(wgp->cu1) &&
+             (wgp->cu0->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) ||
+              wgp->cu1->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf));
+    });
+  }
+
   /// @brief Whether a WGP of this SPI could hold one WGP-mode workgroup of
   /// @p entry once idle, as allocate_workgroup() places it.
   /// @details The queue's mask must allow both halves of the WGP and the

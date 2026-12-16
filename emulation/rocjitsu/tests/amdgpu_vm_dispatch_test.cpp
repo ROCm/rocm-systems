@@ -1252,6 +1252,7 @@ struct ShaderEngineOutsideAnXcd {
   amdgpu::CommandProcessor *cp = nullptr;
   amdgpu::L2Cache *l2 = nullptr;
   amdgpu::GpuMemory *memory = nullptr;
+  amdgpu::AddressSpaceHandle address_space;
 
   /// @param cus The two compute units' topology entries.
   void initialize(std::string_view arch, Layout layout, bool declared_wgp,
@@ -1303,7 +1304,7 @@ struct ShaderEngineOutsideAnXcd {
                 declared_wgp);
     }
     memory = loaded.memory();
-    const amdgpu::AddressSpaceHandle address_space = vm.register_unrouted_address_space(
+    address_space = vm.register_unrouted_address_space(
         0, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
         std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*memory), {}, true);
     ASSERT_TRUE(address_space);
@@ -1647,6 +1648,116 @@ TEST(RdnaDispatchTest, WgpModePm4LaunchNeedsAnSgprBlockThatHoldsItsSgprs) {
       EXPECT_TRUE(f.halts->snapshots().empty());
     }
   }
+}
+
+TEST(RdnaDispatchTest, WgpModePm4LaunchNeedsOneCuThatHoldsBothRegisterCounts) {
+  // The WGP's first CU has 128-SGPR and 128-VGPR blocks, and its second
+  // 64-SGPR and 256-VGPR blocks. The shader's implicit 106 SGPRs fit only the
+  // first and its 184 VGPRs only the second, so neither runs its waves. The
+  // launch fails before the CP accepts it, on a DRM queue and on a native
+  // ring, whose read pointer stays at DISPATCH_DIRECT.
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kCode = 0x8000, kIb = 0x4000, kReadPointer = 0x5000;
+  constexpr uint32_t kQueue = 71;
+  constexpr uint32_t kRingDwords = 32;
+  const auto cu = [](const std::string &name, uint32_t sgprs, uint32_t vgprs) {
+    return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
+        {"key": "sgprs_per_wf", "value": ")" +
+           std::to_string(sgprs) + R"("},
+        {"key": "vgprs_per_wf", "value": ")" +
+           std::to_string(vgprs) + R"("}]})";
+  };
+  for (const bool native : {false, true}) {
+    SCOPED_TRACE(native ? "native ring" : "DRM queue");
+    ShaderEngineOutsideAnXcd f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", ShaderEngineOutsideAnXcd::Layout::Root, true,
+                                         cu("cu0", 128, 128) + ", " + cu("cu1", 64, 256)));
+    const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+    ASSERT_TRUE(end.succeeded());
+    const uint32_t code = end.value();
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(&code), sizeof(code), kCode);
+    uint32_t rsrc1 = 0;
+    // Wave32 VGPRs are allocated in granules of 8.
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT, 184 / 8 - 1);
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, 1);
+    std::vector<uint32_t> words;
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, 32, 1, 1});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg,
+               {amdgpu::kPm4ComputePgmLo, uint32_t(kCode >> 8), 0});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc1, rsrc1, 0});
+    const auto dispatch = static_cast<uint32_t>(words.size());
+    append_pm4(words, amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (1u << 15)});
+    ASSERT_LE(words.size(), kRingDwords);
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(words.data()), words.size() * 4, kIb);
+    std::vector<bool> completions;
+    if (native) {
+      f.memory->write32(kReadPointer, 0);
+      const uint64_t registration =
+          f.cp->register_queue({.address_space = f.address_space,
+                                .queue_id = kQueue,
+                                .ring_base_va = kIb,
+                                .ring_size = kRingDwords * sizeof(uint32_t),
+                                .read_ptr_va = kReadPointer,
+                                .packet_format = amdgpu::QueuePacketFormat::Pm4});
+      ASSERT_NE(registration, 0u);
+      ASSERT_EQ(f.cp->notify_pm4_queue_doorbell(registration, words.size()),
+                amdgpu::QueueSubmissionStatus::Accepted);
+    } else {
+      amdgpu::ComputeQueueConfig queue;
+      queue.queue_id = kQueue;
+      ASSERT_TRUE(f.cp->register_drm_queue(std::move(queue)));
+      amdgpu::Pm4Submission submission;
+      submission.buffers.push_back({kIb, uint32_t(words.size())});
+      submission.complete = [&](bool ok) { completions.push_back(ok); };
+      ASSERT_TRUE(f.cp->submit_pm4(kQueue, 0, std::move(submission)));
+    }
+    f.engine->run();
+    EXPECT_TRUE(f.cp->queue_faulted_for_test(kQueue, 0));
+    if (native) {
+      EXPECT_EQ(f.memory->read32(kReadPointer), dispatch);
+    } else {
+      EXPECT_EQ(completions, std::vector<bool>{false});
+    }
+    EXPECT_EQ(f.cp->dispatched_count(), 0u);
+    EXPECT_EQ(f.cp->dispatched_workgroups(), 0u);
+    EXPECT_TRUE(f.halts->snapshots().empty());
+  }
+}
+
+TEST(RdnaDispatchTest, WgpModeAqlDispatchNeedsOneCuThatHoldsBothRegisterCounts) {
+  // The register split of the PM4 case above: no CU of the pair holds both
+  // the 106 SGPRs and the 184 VGPRs, so admission faults the queue.
+  using namespace rocjitsu::amdhsa;
+  const auto cu = [](const std::string &name, uint32_t sgprs, uint32_t vgprs) {
+    return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
+        {"key": "sgprs_per_wf", "value": ")" +
+           std::to_string(sgprs) + R"("},
+        {"key": "vgprs_per_wf", "value": ")" +
+           std::to_string(vgprs) + R"("}]})";
+  };
+  ShaderEngineOutsideAnXcd f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", ShaderEngineOutsideAnXcd::Layout::Root, true,
+                                       cu("cu0", 128, 128) + ", " + cu("cu1", 64, 256)));
+  constexpr uint64_t kKernel = 0x1000;
+  kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kd);
+  RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                     184 / 8 - 1);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, 1);
+  const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+  ASSERT_TRUE(end.succeeded());
+  const uint32_t code = end.value();
+  f.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
+  f.memory->load_image(reinterpret_cast<const uint8_t *>(&code), sizeof(code),
+                       kKernel + sizeof(kd));
+  test::AqlQueue queue(f.memory, f.cp);
+  queue.dispatch(kKernel, 32, 32);
+  f.engine->run();
+  EXPECT_TRUE(f.cp->queue_faulted_for_test(1, 0));
+  EXPECT_EQ(f.memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 0u);
+  EXPECT_EQ(f.cp->dispatched_workgroups(), 0u);
+  EXPECT_TRUE(f.halts->snapshots().empty());
 }
 
 TEST(RdnaDispatchTest, RetirementReleasesOnlyTheIssuingShaderEngine) {
