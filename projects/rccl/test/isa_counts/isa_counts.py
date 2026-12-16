@@ -149,10 +149,11 @@ class Toolchain:
         return cmd + ["--offload-device-only", *args]
 
     def codegen_command(self, arch, flags, out, ir):
-        """Assembly from the device IR that command() wrote, as rccl-device-compile --ir-codegen does.
+        """Assembly from the device IR that command() wrote.
 
         ROCm 7's clang writes IR for -fgpu-rdc --offload-device-only -S, even with
-        -fno-offload-lto. The IR is already optimized, so only codegen runs.
+        -fno-offload-lto. The IR is already optimized, so only codegen runs, as newer
+        clang does for -S.
         """
         return [
             self.hipcxx,

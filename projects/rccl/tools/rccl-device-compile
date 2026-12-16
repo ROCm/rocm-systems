@@ -23,7 +23,8 @@ Link mode (--link):
 
 IR codegen mode (--ir-codegen):
     rccl-device-compile --ir-codegen --arch=gfx942 -O3 -o out.o in.bc
-    Codegens optimized device bitcode to an object (see ir_codegen_cmd).
+    Links device bitcode through full LTO into a relocatable object (see
+    ir_codegen_cmd).
 
 Target selection (--arch / --target-id):
     --arch is the bare processor name (gfx942); --target-id is the full target
@@ -607,29 +608,77 @@ def _codegen_flags(forwarded_flags):
 
 
 def ir_codegen_cmd(clang, target_id, forwarded_flags, out, bitcode):
-    """Codegen of device bitcode that the compile step already optimized.
+    """Relocatable object from a fat object's device bitcode, through full LTO.
 
-    The device halves of the fat objects are compiled to bitcode and then
-    codegened here, because ROCm 7.0's clang emits bitcode for
-    -fgpu-rdc --offload-device-only -c even with -fno-offload-lto.
+    A fat object without -fgpu-rdc gets its device code through full LTO when
+    clang-linker-wrapper links it, and AMDGPU's LTO passes prove kernel pointer
+    arguments global. Codegen alone leaves flat loads and stores in the DDA
+    kernels. ld.lld -r runs the same LTO on one fat object's bitcode, which the
+    compile step already optimized and internalized. The clang driver turns the
+    target ID into the LTO plugin's options, which ld.lld cannot do itself.
     """
-    return [
+    flags = _codegen_flags(forwarded_flags)
+    cmd = [
         clang,
-        '-target', 'amdgcn-amd-amdhsa',
+        '--target=amdgcn-amd-amdhsa',
         f'-mcpu={target_id}',
-        '-x', 'ir',
-        '-w',
-    ] + _codegen_flags(forwarded_flags) + [
+        '-flto=full', '-r', '-nostdlib', '-w',
         '-Xclang', '-disable-llvm-passes',
-        '-c', '-o', out, bitcode,
-    ]
+    ] + [f for f in flags if f.startswith('-O')]
+    it = iter(f for f in flags if not f.startswith('-O'))
+    for flag in it:
+        cmd += ['-Xlinker', flag, '-Xlinker', next(it, '')]
+    return cmd + ['-o', out, bitcode]
+
+
+_ODR_LDS_RE = re.compile(
+    r'^(@\S+ = )(?:linkonce_odr|weak_odr) hidden (.*\baddrspace\(3\) global )')
+_COMDAT_RE = re.compile(r', comdat(?:\(\$[^)]*\))?(?=,|$)')
+
+
+def internalize_odr_lds(lines):
+    """Make hidden linkonce_odr/weak_odr LDS variables internal.
+
+    A __shared__ variable in an inline or template function is a hidden ODR
+    global. The final link of a fat object internalizes it, after which the
+    optimizer deletes LDS that only dead code touches. ld.lld -r must keep it,
+    so some kernels would allocate LDS they never use. LDS is per workgroup and
+    no relocatable object can share it with another, so a private copy per
+    object is what the fat object's own image had.
+    """
+    for line in lines:
+        if _ODR_LDS_RE.match(line):
+            line = _COMDAT_RE.sub('', _ODR_LDS_RE.sub(r'\1internal \2', line),
+                                  count=1)
+        yield line
 
 
 def do_ir_codegen(args, forwarded_flags):
     clang, _ = discover_tools(args.clang)
-    run(ir_codegen_cmd(clang, args.target_id, forwarded_flags, args.output,
-                       args.bitcode),
-        f"codegen {os.path.basename(args.bitcode)}")
+    llvm_dis = find_tool('llvm-dis', [
+        os.path.dirname(os.path.realpath(clang)),
+        os.path.join(os.path.dirname(os.path.realpath(clang)),
+                     '..', 'lib', 'llvm', 'bin')])
+    base = os.path.splitext(args.output)[0]
+    if args.keep_temps:
+        tmpdir = None
+        ll_file = base + '.ll'
+        int_file = base + '.internal.ll'
+    else:
+        tmpdir = make_scratch_dir(args.output, 'rccl-cg-')
+        ll_file = os.path.join(tmpdir, 'in.ll')
+        int_file = os.path.join(tmpdir, 'internal.ll')
+    try:
+        run([llvm_dis, '-o', ll_file, args.bitcode],
+            f"disassemble {os.path.basename(args.bitcode)}")
+        with open(ll_file) as src, open(int_file, 'w') as dst:
+            dst.writelines(internalize_odr_lds(src))
+        run(ir_codegen_cmd(clang, args.target_id, forwarded_flags, args.output,
+                           int_file),
+            f"codegen {os.path.basename(args.bitcode)}")
+    finally:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def build_link_cmd(lld, output, rsp_path, arch, profile_rt):
