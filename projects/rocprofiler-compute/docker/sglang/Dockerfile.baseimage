@@ -12,20 +12,26 @@ ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
 # Empty ROCM_VERSION: image SDK only. latest: nightly wheels. Else pin that id.
 RUN if [ -z "${ROCM_VERSION}" ]; then \
         :; \
-    elif [ "${ROCM_VERSION}" = latest ]; then \
-        /opt/venv/bin/pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
-            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]"; \
     else \
-        /opt/venv/bin/pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
-            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"; \
+        if [ "${ROCM_VERSION}" = latest ]; then \
+            /opt/venv/bin/pip install --upgrade \
+                --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+                "rocm[profiler,devel,libraries,device-${GFX_ARCH}]"; \
+        else \
+            /opt/venv/bin/pip install --upgrade \
+                --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+                "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"; \
+        fi && \
+        /opt/venv/bin/python -m rocm_sdk init && \
+        ln -sfn "$(/opt/venv/bin/python -c 'import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path("purelib")) / "_rocm_sdk_devel")')" \
+            /opt/rocm-sdk-devel; \
     fi
-RUN /opt/venv/bin/rocm-sdk init
 
-ENV ROCM_PATH=/opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel \
-    HIP_PATH=/opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel \
-    HIP_DEVICE_LIB_PATH=/opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel/lib/llvm/amdgcn/bitcode \
-    PATH="/opt/venv/bin:/opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel/bin:${PATH}" \
-    LD_LIBRARY_PATH="/opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel/lib:/opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel/lib/rocm_sysdeps/lib:${LD_LIBRARY_PATH}" \
+ENV ROCM_PATH=/opt/rocm-sdk-devel \
+    HIP_PATH=/opt/rocm-sdk-devel \
+    HIP_DEVICE_LIB_PATH=/opt/rocm-sdk-devel/lib/llvm/amdgcn/bitcode \
+    PATH="/opt/venv/bin:/opt/rocm-sdk-devel/bin:${PATH}" \
+    LD_LIBRARY_PATH="/opt/rocm-sdk-devel/lib:/opt/rocm-sdk-devel/lib/rocm_sysdeps/lib:${LD_LIBRARY_PATH}" \
     BENCHMARK_RESULTS=/results \
     HF_HOME=/models \
     TRITON_CACHE_DIR=/root/.cache/triton
