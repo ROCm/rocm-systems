@@ -20,8 +20,8 @@
  * column serves several peers.
  *
  * LL128UpTo64MiBKeepsData runs the 24, 32 and 64 MiB totals on the tables whose AlltoAll LL128 ceiling
- * reaches 64 MiB (gfx1250 SPX): each must take LL128 and move every byte exactly. It skips when the
- * comm's scratch slot cannot carry a 64 MiB total (e.g. a smaller RCCL_DDA_FABRIC_BUFFER_SIZE).
+ * reaches 64 MiB (gfx1250 SPX): each must take LL128 and move every byte exactly. It skips only when a
+ * user-set RCCL_DDA_FABRIC_BUFFER_SIZE leaves the scratch slot too small for a 64 MiB total.
  */
 
 #ifdef MPI_TESTS_ENABLED
@@ -202,8 +202,7 @@ TEST_F(DdaAlltoAllInPlaceMPI, OffsetsStayOnDda)
     runAllCases();
 }
 
-// Ranks skip unless the active table runs AlltoAll LL128 up to 64 MiB. Per-peer bytes are whole 16-byte lines,
-// so with a rank count that does not divide the total the call stays just under it.
+// Per-peer bytes are whole 16-byte lines, so a rank count that does not divide the total stays just under it.
 TEST_F(DdaAlltoAllInPlaceMPI, LL128UpTo64MiBKeepsData)
 {
     const ncclComm_t comm = getActiveCommunicator();
@@ -214,16 +213,18 @@ TEST_F(DdaAlltoAllInPlaceMPI, LL128UpTo64MiBKeepsData)
     {
         GTEST_SKIP() << skip;
     }
-    // The eligibility gate ignores the buffers; it refuses a chunk the comm's LL128 slot cannot carry.
+    // Only a user-set RCCL_DDA_FABRIC_BUFFER_SIZE may leave the LL128 slot too small for a 64 MiB total.
     const size_t topPerPeer = topTotal / static_cast<size_t>(nRanks_) / 16 * 16;
-    const bool slotTooSmall
-        = !ncclAllToAllDdaFabricLL128Eligible(comm, nullptr, nullptr, topPerPeer / sizeof(float), ncclFloat32);
+    const bool slotFits
+        = ncclAllToAllDdaFabricLL128Eligible(comm, nullptr, nullptr, topPerPeer / sizeof(float), ncclFloat32);
+    const bool bufferSizeSet = std::getenv("RCCL_DDA_FABRIC_BUFFER_SIZE") != nullptr;
     const std::string slotSkip = mpiCoordinatedSkipReason(
-        slotTooSmall, "DDA scratch cannot carry a 64 MiB AlltoAll LL128 total (RCCL_DDA_FABRIC_BUFFER_SIZE)");
+        bufferSizeSet && !slotFits, "RCCL_DDA_FABRIC_BUFFER_SIZE leaves no room for a 64 MiB AlltoAll LL128 total");
     if(!slotSkip.empty())
     {
         GTEST_SKIP() << slotSkip;
     }
+    ASSERT_MPI_EQ(true, slotFits);
 
     void* base = nullptr;
     ASSERT_MPI_EQ(hipSuccess, hipMalloc(&base, topTotal + kSlack));
@@ -241,7 +242,7 @@ TEST_F(DdaAlltoAllInPlaceMPI, LL128UpTo64MiBKeepsData)
                   RCCL_DDA_FABRIC_LL128)
             << "Rank " << rank_ << " of " << nRanks_;
         runCase(static_cast<uint8_t*>(base), static_cast<uint8_t*>(recvBase), perPeer, aligned);
-        if(HasFatalFailure())
+        if(HasFatalFailure() || IsSkipped())
         {
             return;
         }
