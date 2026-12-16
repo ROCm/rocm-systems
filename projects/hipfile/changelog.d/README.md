@@ -150,9 +150,9 @@ hipFile from one release to the next, with
 [`util/hipfile-release.py`](../util/hipfile-release.py):
 
 1. **About a week before the announced snap,** run `hipFile release: mark
-   ready` with the ROCm version, such as `10.3.0`. Its pull request renames
-   the newest release from `## (Unreleased) hipFile 0.7.0` to
-   `## hipFile 0.7.0 for ROCm 10.3.0` and folds the fragments into it. Merge
+   ready` with the ROCm version, such as `10.4.0`. Its pull request renames
+   the newest release from `## (Unreleased) hipFile 0.8.0` to
+   `## hipFile 0.8.0 for ROCm 10.4.0` and folds the fragments into it. Merge
    it right away. Until the next version starts, the fold workflow keeps
    folding new fragments into the ready release, so merge its pull request
    promptly too: the release branch gets `CHANGELOG.md` as it is at the
@@ -161,26 +161,26 @@ hipFile from one release to the next, with
    before the next version starts. If the snap comes first, skip this step
    and give the next one the ROCm version.
 2. **Soon after the snap,** run `hipFile release: start the next version` with
-   the release branch, such as `release/therock-10.3`, and the next version,
-   such as `0.8.0`. The next version has to have the same major version,
+   the release branch, such as `release/therock-10.4`, and the next version,
+   such as `0.9.0`. The next version has to have the same major version,
    since the major version is the shared library's `SOVERSION`; check
    `allow-major` to start a new major version that breaks the ABI. Its pull
-   request adds `## (Unreleased) hipFile 0.8.0`, and sets the version in
-   `include/hipfile.h`, `python/pyproject.toml` (as `0.8.0.dev0`, unless you
+   request adds `## (Unreleased) hipFile 0.9.0`, and sets the version in
+   `include/hipfile.h`, `python/pyproject.toml` (as `0.9.0.dev0`, unless you
    give the Python bindings' version, which has to be in PEP 440's
-   normalized form and start with `0.8.0`, such as `0.8.0.dev1`), and
+   normalized form and start with `0.9.0`, such as `0.9.0.dev1`), and
    `python/CHANGELOG.md`. It also sorts the ready release on `develop` by
    what the release branch has: entries merged after the snap move to
-   `0.8.0`, and fragments that the branch has unfolded are folded into the
+   `0.9.0`, and fragments that the branch has unfolded are folded into the
    release, so that `develop`'s changelog is complete. An entry added to one
-   of those fragments after the snap moves to `0.8.0` like any other. Two
+   of those fragments after the snap moves to `0.9.0` like any other. Two
    kinds of entries that the branch doesn't have stay in the release
    instead, for you to check: an entry that's like one in the same section
    on the release branch, but not the same, which is probably that entry
    reworded after the snap, and an entry in a section other than the five
    standard ones, which the workflow can't move. Its description lists the
    moved, folded, and to-check entries; move any of the to-check entries
-   that were really merged after the snap to `0.8.0` by hand. If the release
+   that were really merged after the snap to `0.9.0` by hand. If the release
    wasn't marked ready before the snap, give this workflow the ROCm version
    too, and it marks the release ready as well. If the first workflow's pull
    request is still open, merge or close it first; this workflow fails until
@@ -222,9 +222,9 @@ Or with the GitHub CLI, from any directory:
 
 ```bash
 gh workflow run hipfile-release-ready.yml --repo ROCm/rocm-systems \
-  --ref develop -f rocm-version=10.3.0
+  --ref develop -f rocm-version=10.4.0
 gh workflow run hipfile-release-start.yml --repo ROCm/rocm-systems \
-  --ref develop -f release-branch=release/therock-10.3 -f next-version=0.8.0
+  --ref develop -f release-branch=release/therock-10.4 -f next-version=0.9.0
 ```
 
 The start workflow also takes `python-version`, `allow-major` (as
@@ -244,7 +244,7 @@ fold pull request promptly, above all in the weeks before a snap.
 
 ### BKC branches
 
-ROCm also makes BKC branches, such as `release/bkc/therock-10.3-20261117`,
+ROCm also makes BKC branches, such as `release/bkc/therock-10.4-20261215`,
 from `develop` every few weeks. They aren't releases, and nothing marks a
 release ready for them, so each one carries `CHANGELOG.md` as it was on
 `develop` that day: usually with the `(Unreleased)` heading, and with any
