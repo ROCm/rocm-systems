@@ -165,7 +165,9 @@ Notes:
     fastpath and once with only fallback in `HIPFILE_CAPABLE_DIR`. The
     `hipfileread-cpu-visibility` tests are skipped on GPUs whose VRAM the CPU
     can't map, and `-DHIPFILE_ALLOW_SKIP_FASTPATH_TESTS=ON` also skips its
-    fastpath run where fastpath is unavailable. The stress tests can pass for
+    fastpath run where fastpath is unavailable. A build with
+    `-DHIPFILE_USE_SANITIZERS=ON` runs them without `gdb`, since
+    LeakSanitizer can't run under ptrace. The stress tests can pass for
     a while after a bug lands, so a failure may not come from the change
     you're looking at.
 
@@ -611,7 +613,8 @@ warnings have their own suppression mechanism, described under
   with `ASAN_OPTIONS`, `TSAN_OPTIONS`, and the rest. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
   with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
-  under ThreadSanitizer with both, and the `state_mt` stress test with
+  under AddressSanitizer and ThreadSanitizer with both, and the `state_mt`
+  stress test under ThreadSanitizer with
   `amdclang++` on an AIS runner, since it needs a GPU.
 - **Valgrind-clean.** Valgrind's memcheck finds reads of uninitialized
   memory, which the sanitizers don't look for. Run it on the unit tests in a
