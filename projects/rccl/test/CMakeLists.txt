@@ -528,6 +528,7 @@ if(BUILD_TESTS)
       device/SymkWorldPointerGetterTests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
+      device/FindWindowDeviceTests.cpp
       DeviceApiTests.cpp
       DeviceApiFlowTests.cpp
       common/main_fixtures.cpp
