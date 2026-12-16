@@ -6759,9 +6759,10 @@ amdsmi_status_t amdsmi_get_afids_from_cper(char* cper_buffer, uint32_t buf_size,
  *  @param[out] json_buffer a pointer to the buffer that receives the NUL-terminated JSON text.
  *  It may be NULL to query the size.
  *
- *  @param[in,out] json_buffer_size As input, the capacity of @p json_buffer in bytes. On return,
- *  the number of bytes the report needs when @p json_buffer is NULL or too small; the number of
- *  bytes written otherwise. Both counts include the terminating NUL.
+ *  @param[in,out] json_buffer_size As input, the capacity of @p json_buffer in bytes; ignored
+ *  when @p json_buffer is NULL, so a size query needs no initialized value. On return, the number
+ *  of bytes the report needs when @p json_buffer is NULL or too small; the number of bytes
+ *  written otherwise. Both counts include the terminating NUL.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  *  @retval ::AMDSMI_STATUS_INVAL @p cper_buffer or @p json_buffer_size is NULL, or @p buf_size
