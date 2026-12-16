@@ -2296,11 +2296,12 @@ void expect_cdna5_fanout_scratch_round_trip(const std::string &config,
   EXPECT_EQ(fx.soc->dispatched_workgroups_per_xcd(), std::vector<uint64_t>(num_xcds, 1));
   EXPECT_FALSE(cp->queue_faulted_for_test(1, 0));
   // Every XCD sizes the pool for the device: as many engines per XCD as the
-  // XCD with the most, each with the largest bound.
+  // XCD with the most, each with the largest bound. A queue without a
+  // scratch wave size gives each wave a 1 KiB slice.
   const uint64_t slots = uint64_t{num_xcds} * std::ranges::max(engines) * std::ranges::max(bounds);
   ASSERT_FALSE(pool_sizes[0].empty());
   const size_t pool_size = pool_sizes[0][0];
-  EXPECT_EQ(pool_size % slots, 0u);
+  EXPECT_EQ(pool_size, slots * 1024u);
   for (uint32_t xcd = 0; xcd < num_xcds; ++xcd) {
     EXPECT_FALSE(pool_sizes[xcd].empty()) << "XCD " << xcd;
     for (const size_t size : pool_sizes[xcd]) {
