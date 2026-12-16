@@ -21,6 +21,7 @@ env_arch="${GFX_ARCH-}"
 config_rocm=""
 config_arch=""
 COMPUTE=""
+IMAGE=""
 while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -z "${line}" || "${line}" == \#* ]] && continue
     key="${line%%=*}"
@@ -29,11 +30,17 @@ while IFS= read -r line || [[ -n "${line}" ]]; do
         ROCM_VERSION) config_rocm="${val}" ;;
         GFX_ARCH) config_arch="${val}" ;;
         COMPUTE) COMPUTE="${val}" ;;
+        IMAGE) IMAGE="${val}" ;;
     esac
 done < "${CONFIG}"
 
 if [[ -n "${COMPUTE}" && "${COMPUTE}" != "working-tree" ]]; then
     echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2
+    exit 2
+fi
+
+if [[ -n "${IMAGE}" && "${IMAGE}" != "tarball" && "${IMAGE}" != "baseimage" ]]; then
+    echo "IMAGE must be empty, tarball, or baseimage, got '${IMAGE}'." >&2
     exit 2
 fi
 
@@ -67,14 +74,24 @@ ROCM="${cli:-${env_rocm:-${config_rocm}}}"
 GFX_ARCH="${env_arch:-${config_arch:-gfx950}}"
 
 no_dist() {
-    echo "No nightly dist for ROCM_VERSION=${1} GFX_ARCH=${GFX_ARCH} at ${DIST}/." >&2
+    local msg="No nightly dist for ROCM_VERSION=${1} GFX_ARCH=${GFX_ARCH} at ${DIST}/."
+    if [[ "${IMAGE}" == "tarball" ]]; then
+        msg="${msg} Set IMAGE=baseimage in .env.config and re-run select."
+    fi
+    echo "${msg}" >&2
+    exit 2
+}
+
+not_series() {
+    echo "ROCM_VERSION=${ROCM} is not a product series. Set IMAGE=tarball in .env.config and re-run select." >&2
     exit 2
 }
 
 write_env() {
     local resolved="$1" dockerfile="$2" base="$3" dist_name="$4"
     local tag="${resolved}"
-    [[ "${COMPUTE}" == "working-tree" ]] && tag="${resolved}-working-tree"
+    [[ -n "${IMAGE}" ]] && tag="${resolved}-${IMAGE}"
+    [[ "${COMPUTE}" == "working-tree" ]] && tag="${tag}-working-tree"
     {
         while IFS= read -r line || [[ -n "${line}" ]]; do
             if [[ "${line}" == ROCM_VERSION=* ]]; then
@@ -149,9 +166,12 @@ is_tarball_key() {
 
 [[ -n "${ROCM}" ]] || unrecognized
 
-if is_tarball_key "${ROCM}"; then
+if [[ "${IMAGE}" != "baseimage" ]] && is_tarball_key "${ROCM}"; then
     pin_tarball
+elif [[ "${ROCM}" == "latest" ]]; then
+    not_series
 elif [[ "${ROCM}" =~ ^[0-9]+\.[0-9]+\.[0-9]+a[0-9]{8}$ ]]; then
+    [[ "${IMAGE}" == "baseimage" ]] && not_series
     overlay_from_id "${ROCM}"
 elif [[ "${ROCM}" =~ ^[0-9]+\.[0-9]+$ || "${ROCM}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     if [[ "${ROCM}" =~ ^[0-9]+\.[0-9]+$ ]]; then
@@ -161,17 +181,25 @@ elif [[ "${ROCM}" =~ ^[0-9]+\.[0-9]+$ || "${ROCM}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]
         needle="rocm${ROCM}_"
         padded="${ROCM}"
     fi
-    st=0
-    tag="$(hub_tag "${needle}")" || st=$?
-    if [[ "${st}" -ne 0 ]]; then
-        echo "Failed to list rocm/vllm tags from Docker Hub." >&2
-        exit 2
+    if [[ "${IMAGE}" != "tarball" ]]; then
+        st=0
+        tag="$(hub_tag "${needle}")" || st=$?
+        if [[ "${st}" -ne 0 ]]; then
+            echo "Failed to list rocm/vllm tags from Docker Hub." >&2
+            exit 2
+        fi
+        if [[ -n "${tag}" ]]; then
+            ver="${tag#rocm}"
+            ver="${ver%%_*}"
+            write_env "${ver}" "Dockerfile.baseimage" "rocm/vllm:${tag}" ""
+            exit 0
+        fi
+        if [[ "${IMAGE}" == "baseimage" ]]; then
+            echo "No rocm/vllm tag matching ${needle}. Set IMAGE=tarball in .env.config and re-run select." >&2
+            exit 2
+        fi
     fi
-    if [[ -n "${tag}" ]]; then
-        ver="${tag#rocm}"
-        ver="${ver%%_*}"
-        write_env "${ver}" "Dockerfile.baseimage" "rocm/vllm:${tag}" ""
-    else
+    if [[ "${IMAGE}" != "baseimage" ]]; then
         overlay_from_prefix "${padded}"
     fi
 else
