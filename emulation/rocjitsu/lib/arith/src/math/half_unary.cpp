@@ -54,12 +54,12 @@ static const uint64_t fp_flags =
 // Evaluate FP16 unary math for the selected lanes. Reject invalid controls before changing
 // outputs.
 template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
-[[gnu::noinline]] int unary_exact(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  uint32_t *status = nullptr, uint32_t encoded = 0) {
+[[gnu::noinline]] int unary_exact(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
+                                  const uint32_t *a, uint32_t *status = nullptr,
+                                  uint32_t encoded = 0) {
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return unary_exact<Op, Rdna3, PreserveClampNan>(flags, exec_mask, uint32_t(mode), d,
                                                           source, status, encoded);
         });
@@ -78,9 +78,9 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
         (!Rdna3 || ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
                     !(encoded & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)))) {
       return rocjitsu::arith::classify_sfu_wave<true, rocjitsu::arith::sfu_input_causes<Op, true>>(
-          flags, exec_mask, encoded, d[0], a[0], status, [&](uint32_t *out) {
+          flags, exec_mask, encoded, d, a, status, [&](uint32_t *out) {
             return unary_exact<Op, Rdna3, PreserveClampNan>(
-                rocjitsu::arith::without_fp_status(flags), exec_mask, mode, &out, a);
+                rocjitsu::arith::without_fp_status(flags), exec_mask, mode, out, a);
           });
     }
   }
@@ -91,7 +91,7 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
       const unsigned shift = (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0;
       unsigned causes = 0;
       for (uint32_t active = exec_mask; active; active &= active - 1) {
-        const auto input = uint16_t(a[0][__builtin_ctz(active)] >> shift);
+        const auto input = uint16_t(a[__builtin_ctz(active)] >> shift);
         causes |= rocjitsu::arith::sqrt_input_causes<16>(input, flags, encoded);
       }
       *status |= causes;
@@ -112,15 +112,15 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
     [[maybe_unused]] const bool quiet_snan = !Rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-      rocjitsu::arith::half_trans_exact_x86_64_v4<Op>(clamp_flags, exec_mask, uint32_t(mode), d[0],
-                                                      a[0], quiet_snan);
+      rocjitsu::arith::half_trans_exact_x86_64_v4<Op>(clamp_flags, exec_mask, uint32_t(mode), d, a,
+                                                      quiet_snan);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-      rocjitsu::arith::half_trans_exact_x86_64_v3<Op>(clamp_flags, exec_mask, uint32_t(mode), d[0],
-                                                      a[0], quiet_snan);
+      rocjitsu::arith::half_trans_exact_x86_64_v3<Op>(clamp_flags, exec_mask, uint32_t(mode), d, a,
+                                                      quiet_snan);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
@@ -133,8 +133,7 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
          !(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK)) &&
         !status && rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::half_unary_exact_x86_64_v4<Op>(
-          flags | (Rdna3 ? 0 : RJ_INTERNAL_ARITH_FP_IEEE_MODE), exec_mask, uint32_t(mode), d[0],
-          a[0]);
+          flags | (Rdna3 ? 0 : RJ_INTERNAL_ARITH_FP_IEEE_MODE), exec_mask, uint32_t(mode), d, a);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
@@ -143,8 +142,7 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
          !(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK)) &&
         !status && rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
       rocjitsu::arith::half_unary_x86_64_v3<Op, true, Op == rocjitsu::arith::Unary::Fract>(
-          flags | (Rdna3 ? 0 : RJ_INTERNAL_ARITH_FP_IEEE_MODE), exec_mask, uint32_t(mode), d[0],
-          a[0]);
+          flags | (Rdna3 ? 0 : RJ_INTERNAL_ARITH_FP_IEEE_MODE), exec_mask, uint32_t(mode), d, a);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
@@ -155,23 +153,23 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
   for (int lane = 0; lane < 32; ++lane) {
     if constexpr (rocjitsu::arith::unary_rounds_f32<Op>) {
       if (status) {
-        *status |= rocjitsu::arith::integral_causes<16>(a[0][lane] >> a_shift,
-                                                        (exec_mask >> lane) & 1, flags, mode);
+        *status |= rocjitsu::arith::integral_causes<16>(a[lane] >> a_shift, (exec_mask >> lane) & 1,
+                                                        flags, mode);
       }
     }
     if constexpr (Op == rocjitsu::arith::Unary::FrexpMant) {
       if (status) {
         *status |= rocjitsu::arith::frexp_causes(
-            rocjitsu::arith::classify_input<16>(a[0][lane] >> a_shift), (exec_mask >> lane) & 1,
+            rocjitsu::arith::classify_input<16>(a[lane] >> a_shift), (exec_mask >> lane) & 1,
             flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
       }
     }
     result[lane] = rocjitsu::arith::half_unary_exact_value<Op, Rdna3, PreserveClampNan>(
-        flags, uint32_t(mode), uint16_t(a[0][lane] >> a_shift));
+        flags, uint32_t(mode), uint16_t(a[lane] >> a_shift));
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = (d[0][lane] & ~(65535U << d_shift)) | (uint32_t(result[lane]) << d_shift);
+      d[lane] = (d[lane] & ~(65535U << d_shift)) | (uint32_t(result[lane]) << d_shift);
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -183,12 +181,12 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
 // captures pass AcceptExact so strict exact runs this path.
 template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveClampNan = false,
           bool AcceptExact = false>
-[[gnu::noinline]] int unary(uint64_t flags, uint32_t exec_mask, uint64_t modifiers,
-                            uint32_t *const *d, const uint32_t *const *a) {
+[[gnu::noinline]] int unary(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *d,
+                            const uint32_t *a) {
   if (modifiers >> 32) {
     return rocjitsu::arith::execute_dpp(
         routing_level<Op>(flags), exec_mask, modifiers, a,
-        [&](uint32_t exec_mask, const uint32_t *const *source) {
+        [&](uint32_t exec_mask, const uint32_t *source) {
           return unary<Op, GuestDenormals, PreserveClampNan, AcceptExact>(
               flags, exec_mask, uint32_t(modifiers), d, source);
         });
@@ -219,8 +217,7 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
   if constexpr (Op == rocjitsu::arith::Unary::Fract) {
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       // The exact FRACT kernel is also the cheapest Loose implementation.
-      rocjitsu::arith::half_unary_exact_x86_64_v4<Op>(flags, exec_mask, uint32_t(modifiers), d[0],
-                                                      a[0]);
+      rocjitsu::arith::half_unary_exact_x86_64_v4<Op>(flags, exec_mask, uint32_t(modifiers), d, a);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
@@ -229,8 +226,7 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
   if constexpr (rocjitsu::arith::half_unary_rcp_rsq_sqrt<Op> || Op == rocjitsu::arith::Unary::Exp ||
                 Op == rocjitsu::arith::Unary::Log) {
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-      rocjitsu::arith::half_unary_loose_x86_64_v4<Op>(flags, exec_mask, uint32_t(modifiers), d[0],
-                                                      a[0]);
+      rocjitsu::arith::half_unary_loose_x86_64_v4<Op>(flags, exec_mask, uint32_t(modifiers), d, a);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
@@ -239,15 +235,14 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
   if constexpr (Op == rocjitsu::arith::Unary::Fract) {
     if ((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) &&
         rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-      rocjitsu::arith::half_unary_x86_64_v3<Op, GuestDenormals, true>(
-          flags, exec_mask, uint32_t(modifiers), d[0], a[0]);
+      rocjitsu::arith::half_unary_x86_64_v3<Op, GuestDenormals, true>(flags, exec_mask,
+                                                                      uint32_t(modifiers), d, a);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
   if (!(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) &&
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::half_unary_x86_64_v3<Op, GuestDenormals>(flags, exec_mask, modifiers, d[0],
-                                                              a[0]);
+    rocjitsu::arith::half_unary_x86_64_v3<Op, GuestDenormals>(flags, exec_mask, modifiers, d, a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -262,7 +257,7 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
   int d_shift = modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   uint16_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
-    uint16_t input = uint16_t(a[0][lane] >> a_shift);
+    uint16_t input = uint16_t(a[lane] >> a_shift);
     if constexpr (rocjitsu::arith::half_unary_rcp_rsq_sqrt<Op> ||
                   Op == rocjitsu::arith::Unary::Fract || Op == rocjitsu::arith::Unary::Exp ||
                   Op == rocjitsu::arith::Unary::Log) {
@@ -355,7 +350,7 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
                              unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24))
                        : rocjitsu::arith::float_to_f16(output, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
     if constexpr (Op == rocjitsu::arith::Unary::Fract) {
-      uint16_t raw = uint16_t(a[0][lane] >> a_shift);
+      uint16_t raw = uint16_t(a[lane] >> a_shift);
       if (modifiers & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         raw &= 0x7fff;
       }
@@ -370,7 +365,7 @@ template <rocjitsu::arith::Unary Op, bool GuestDenormals = true, bool PreserveCl
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = (d[0][lane] & ~(0xffffU << d_shift)) | (uint32_t(result[lane]) << d_shift);
+      d[lane] = (d[lane] & ~(0xffffU << d_shift)) | (uint32_t(result[lane]) << d_shift);
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -381,7 +376,7 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool QuietNan = false,
           bool AcceptExact = false, bool OlderProfile = false, bool Gfx950 = false,
           bool Report = false>
 [[gnu::always_inline]] inline int run(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                      uint32_t *const *d, const uint32_t *const *a, uint32_t *state,
+                                      uint32_t *d, const uint32_t *a, uint32_t *state,
                                       bool allow_sqrt_status = false) {
   uint32_t *status = nullptr;
   const uint32_t encoded = uint32_t(mode);
@@ -456,8 +451,8 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool QuietNan = false,
 template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool QuietNan = false,
           bool AcceptExact = false, bool OlderProfile = false, bool Gfx950 = false,
           bool Report = false>
-int unary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                 const uint32_t *const *a, uint32_t *state, bool allow_sqrt_status = false) {
+int unary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                 uint32_t *state, bool allow_sqrt_status = false) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = run<Op, Rdna3, QuietNan, AcceptExact, OlderProfile, Gfx950, Report>(
           flags, 0, mode, nullptr, nullptr, state, allow_sqrt_status)) {
@@ -474,11 +469,11 @@ int unary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *co
       half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
                                (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source = a[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source = a + half * 32;
     if (int error = run<Op, Rdna3, QuietNan, AcceptExact, OlderProfile, Gfx950, Report>(
-            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, &dest, &source,
-            state, allow_sqrt_status)) {
+            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, dest, source, state,
+            allow_sqrt_status)) {
       return error;
     }
   }
@@ -504,8 +499,8 @@ int prepare_older_half_trans_flags(uint64_t &flags) {
 }
 
 template <rocjitsu::arith::Unary Op, typename Mask>
-int gfx950_half_unary(uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-                      uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
+int gfx950_half_unary(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                      const uint32_t *a, uint32_t *trapsts) {
   const bool requested_mode2 =
       (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
 
@@ -541,8 +536,8 @@ int gfx950_half_unary(uint64_t flags, Mask exec_mask, uint64_t instruction_flags
 
 // GFX10/11 share the numerical core; the GFX10 public entry also accepts SDWA.
 template <FpArch Arch, bool Report, typename Mask>
-int sqrt_f16(uint64_t flags, Mask exec, uint64_t encoded, uint32_t *const *d,
-             const uint32_t *const *a, uint32_t *status) {
+int sqrt_f16(uint64_t flags, Mask exec, uint64_t encoded, uint32_t *d, const uint32_t *a,
+             uint32_t *status) {
   constexpr bool pre_gfx12 = Arch == FpArch::PreGfx12;
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -561,8 +556,8 @@ int sqrt_f16(uint64_t flags, Mask exec, uint64_t encoded, uint32_t *const *d,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_trunc_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -575,8 +570,8 @@ int rj_internal_arith_v_trunc_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_trunc_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -587,8 +582,8 @@ int rj_internal_arith_v_trunc_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_trunc_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -600,8 +595,7 @@ int rj_internal_arith_v_trunc_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_ceil_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     uint32_t *trapsts) {
+                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -614,8 +608,8 @@ int rj_internal_arith_v_ceil_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_ceil_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -626,8 +620,8 @@ int rj_internal_arith_v_ceil_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_ceil_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -639,8 +633,8 @@ int rj_internal_arith_v_ceil_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rndne_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -653,8 +647,8 @@ int rj_internal_arith_v_rndne_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rndne_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -665,8 +659,8 @@ int rj_internal_arith_v_rndne_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_rndne_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -678,8 +672,8 @@ int rj_internal_arith_v_rndne_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_floor_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -692,8 +686,8 @@ int rj_internal_arith_v_floor_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_floor_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -704,8 +698,8 @@ int rj_internal_arith_v_floor_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_floor_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -717,8 +711,8 @@ int rj_internal_arith_v_floor_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_sqrt_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, core, d, a, trapsts);
@@ -726,8 +720,7 @@ int rj_internal_arith_v_sqrt_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_sqrt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     uint32_t *trapsts) {
+                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
@@ -735,8 +728,8 @@ int rj_internal_arith_v_sqrt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_sqrt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *excp_flag_user) {
   return sqrt_f16<FpArch::Gfx12, true>(flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
@@ -744,8 +737,7 @@ int rj_internal_arith_v_sqrt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rcp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -753,8 +745,8 @@ int rj_internal_arith_v_rcp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_rcp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_rcp_f16_w32(flags, exec_mask, core, d, a, trapsts);
@@ -765,8 +757,8 @@ int rj_internal_arith_v_rcp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rcp_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -778,8 +770,7 @@ int rj_internal_arith_v_rcp_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rsq_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -787,8 +778,8 @@ int rj_internal_arith_v_rsq_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_rsq_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_rsq_f16_w32(flags, exec_mask, core, d, a, trapsts);
@@ -799,8 +790,8 @@ int rj_internal_arith_v_rsq_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rsq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -812,8 +803,8 @@ int rj_internal_arith_v_rsq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_exp_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -825,8 +816,8 @@ int rj_internal_arith_v_exp_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_log_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -838,8 +829,8 @@ int rj_internal_arith_v_log_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fract_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -851,9 +842,8 @@ int rj_internal_arith_v_fract_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rocjitsu::arith::gfx12_fract_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 uint32_t *excp_flag_user) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -862,15 +852,15 @@ int rocjitsu::arith::gfx12_fract_f16_w32_numeric(uint64_t flags, uint32_t exec_m
 }
 
 int rj_internal_arith_v_fract_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rj_internal_arith_v_fract_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a,
                                                    excp_flag_user);
 }
 
 int rj_internal_arith_v_fract_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::gfx12_fract_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a,
                                                       excp_flag_user);
 }
@@ -879,8 +869,8 @@ int rj_internal_arith_v_fract_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_frexp_mant_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::resolve_frexp_flags<true>(flags, exec_mask, instruction_flags,
                                                              trapsts)) {
     return error;
@@ -893,9 +883,8 @@ int rj_internal_arith_v_frexp_mant_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_frexp_mant_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 uint32_t *excp_flag_user) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::resolve_frexp_flags<false>(flags, exec_mask, instruction_flags,
                                                               excp_flag_user)) {
     return error;
@@ -908,8 +897,8 @@ int rj_internal_arith_v_frexp_mant_f16_w32_gfx12(uint64_t flags, uint32_t exec_m
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_trunc_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -922,8 +911,8 @@ int rj_internal_arith_v_trunc_f16_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_trunc_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -934,8 +923,8 @@ int rj_internal_arith_v_trunc_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_trunc_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -947,8 +936,7 @@ int rj_internal_arith_v_trunc_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_ceil_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     uint32_t *trapsts) {
+                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -961,8 +949,8 @@ int rj_internal_arith_v_ceil_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_ceil_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -973,8 +961,8 @@ int rj_internal_arith_v_ceil_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_ceil_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -986,8 +974,8 @@ int rj_internal_arith_v_ceil_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rndne_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -1000,8 +988,8 @@ int rj_internal_arith_v_rndne_f16_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rndne_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -1012,8 +1000,8 @@ int rj_internal_arith_v_rndne_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_rndne_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1025,8 +1013,8 @@ int rj_internal_arith_v_rndne_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_floor_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   return rocjitsu::arith::rdna_integral<true, true>(
       flags, exec_mask, instruction_flags, trapsts,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -1039,8 +1027,8 @@ int rj_internal_arith_v_floor_f16_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_floor_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::rdna_integral<false, true>(
       flags, exec_mask, instruction_flags, excp_flag_user,
       [&](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *status) {
@@ -1051,8 +1039,8 @@ int rj_internal_arith_v_floor_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 
 // Keep the inherited CDNA5 arithmetic and validation policy.
 int rj_internal_arith_v_floor_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1064,8 +1052,8 @@ int rj_internal_arith_v_floor_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_sqrt_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, core, d, a, trapsts);
@@ -1073,8 +1061,7 @@ int rj_internal_arith_v_sqrt_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_sqrt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     uint32_t *trapsts) {
+                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
@@ -1082,8 +1069,8 @@ int rj_internal_arith_v_sqrt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_sqrt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *excp_flag_user) {
   return sqrt_f16<FpArch::Gfx12, true>(flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
@@ -1091,8 +1078,7 @@ int rj_internal_arith_v_sqrt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rcp_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1101,8 +1087,8 @@ int rj_internal_arith_v_rcp_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_rcp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_rcp_f16_w64(flags, exec_mask, core, d, a, trapsts);
@@ -1113,8 +1099,8 @@ int rj_internal_arith_v_rcp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rcp_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1126,8 +1112,7 @@ int rj_internal_arith_v_rcp_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rsq_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1136,8 +1121,8 @@ int rj_internal_arith_v_rsq_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_rsq_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_rsq_f16_w64(flags, exec_mask, core, d, a, trapsts);
@@ -1148,8 +1133,8 @@ int rj_internal_arith_v_rsq_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_rsq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1161,8 +1146,8 @@ int rj_internal_arith_v_rsq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_exp_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1174,8 +1159,8 @@ int rj_internal_arith_v_exp_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_log_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1187,8 +1172,8 @@ int rj_internal_arith_v_log_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fract_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1200,9 +1185,8 @@ int rj_internal_arith_v_fract_f16_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rocjitsu::arith::gfx12_fract_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 uint32_t *excp_flag_user) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1211,15 +1195,15 @@ int rocjitsu::arith::gfx12_fract_f16_w64_numeric(uint64_t flags, uint64_t exec_m
 }
 
 int rj_internal_arith_v_fract_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return rj_internal_arith_v_fract_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a,
                                                    excp_flag_user);
 }
 
 int rj_internal_arith_v_fract_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t *excp_flag_user) {
   return rocjitsu::arith::gfx12_fract_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a,
                                                       excp_flag_user);
 }
@@ -1228,8 +1212,8 @@ int rj_internal_arith_v_fract_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_frexp_mant_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::resolve_frexp_flags<true>(flags, exec_mask, instruction_flags,
                                                              trapsts)) {
     return error;
@@ -1242,9 +1226,8 @@ int rj_internal_arith_v_frexp_mant_f16_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_frexp_mant_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 uint32_t *excp_flag_user) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::resolve_frexp_flags<false>(flags, exec_mask, instruction_flags,
                                                               excp_flag_user)) {
     return error;
@@ -1257,8 +1240,7 @@ int rj_internal_arith_v_frexp_mant_f16_w64_gfx12(uint64_t flags, uint64_t exec_m
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_exp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1266,8 +1248,8 @@ int rj_internal_arith_v_exp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_exp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_exp_f16_w32(flags, exec_mask, core, d, a, trapsts);
@@ -1278,8 +1260,7 @@ int rj_internal_arith_v_exp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_log_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1287,8 +1268,8 @@ int rj_internal_arith_v_log_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_log_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_log_f16_w32(flags, exec_mask, core, d, a, trapsts);
@@ -1299,8 +1280,7 @@ int rj_internal_arith_v_log_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_exp_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1309,8 +1289,8 @@ int rj_internal_arith_v_exp_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_exp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_exp_f16_w64(flags, exec_mask, core, d, a, trapsts);
@@ -1321,8 +1301,7 @@ int rj_internal_arith_v_exp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_log_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1331,8 +1310,8 @@ int rj_internal_arith_v_log_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 }
 
 int rj_internal_arith_v_log_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, uint32_t *trapsts) {
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
         return rj_internal_arith_v_log_f16_w64(flags, exec_mask, core, d, a, trapsts);
@@ -1341,8 +1320,8 @@ int rj_internal_arith_v_log_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate trunc with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_trunc_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1360,8 +1339,8 @@ int rj_internal_arith_v_trunc_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate trunc with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_trunc_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1379,8 +1358,8 @@ int rj_internal_arith_v_trunc_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate ceil with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_ceil_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1398,8 +1377,8 @@ int rj_internal_arith_v_ceil_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate ceil with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_ceil_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1417,8 +1396,8 @@ int rj_internal_arith_v_ceil_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate floor with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_floor_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1436,8 +1415,8 @@ int rj_internal_arith_v_floor_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate floor with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_floor_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1455,8 +1434,8 @@ int rj_internal_arith_v_floor_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate rndne with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_rndne_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1474,8 +1453,8 @@ int rj_internal_arith_v_rndne_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate rndne with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_rndne_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1493,8 +1472,8 @@ int rj_internal_arith_v_rndne_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate frexp_mant with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_frexp_mant_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1512,8 +1491,8 @@ int rj_internal_arith_v_frexp_mant_f16_w32_gfx942(uint64_t flags, uint32_t exec_
 
 // Evaluate frexp_mant with the inherited CDNA NaN and guest-mode policy.
 int rj_internal_arith_v_frexp_mant_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -1531,8 +1510,8 @@ int rj_internal_arith_v_frexp_mant_f16_w64_gfx942(uint64_t flags, uint64_t exec_
 
 // Fractional part with inherited CDNA guest rounding and NaN policy.
 int rj_internal_arith_v_fract_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   // Keep inherited guest rounding distinguishable from actual Loose's native narrowing.
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
@@ -1547,8 +1526,8 @@ int rj_internal_arith_v_fract_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Fractional part with inherited CDNA guest rounding and NaN policy.
 int rj_internal_arith_v_fract_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   // Keep inherited guest rounding distinguishable from actual Loose's native narrowing.
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
@@ -1563,8 +1542,8 @@ int rj_internal_arith_v_fract_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile TRUNC keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_trunc_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1574,8 +1553,8 @@ int rj_internal_arith_v_trunc_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile CEIL keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_ceil_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1585,8 +1564,8 @@ int rj_internal_arith_v_ceil_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile RNDNE keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_rndne_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1596,8 +1575,8 @@ int rj_internal_arith_v_rndne_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile FLOOR keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_floor_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1607,8 +1586,8 @@ int rj_internal_arith_v_floor_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile TRUNC keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_trunc_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1618,8 +1597,8 @@ int rj_internal_arith_v_trunc_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile CEIL keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_ceil_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1629,8 +1608,8 @@ int rj_internal_arith_v_ceil_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile RNDNE keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_rndne_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1640,8 +1619,8 @@ int rj_internal_arith_v_rndne_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile FLOOR keeps legacy NaN quieting and guest output controls.
 int rj_internal_arith_v_floor_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1651,8 +1630,8 @@ int rj_internal_arith_v_floor_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile FREXP mantissas keep legacy NaN quieting and output controls.
 int rj_internal_arith_v_frexp_mant_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1662,8 +1641,8 @@ int rj_internal_arith_v_frexp_mant_f16_w32_gfx908(uint64_t flags, uint32_t exec_
 
 // Older-profile FREXP mantissas keep legacy NaN quieting and output controls.
 int rj_internal_arith_v_frexp_mant_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1673,8 +1652,8 @@ int rj_internal_arith_v_frexp_mant_f16_w64_gfx908(uint64_t flags, uint64_t exec_
 
 // Older-profile RCP reuses the inherited mapping without strict target qualification.
 int rj_internal_arith_v_rcp_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1686,8 +1665,8 @@ int rj_internal_arith_v_rcp_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile RCP reuses the inherited mapping without strict target qualification.
 int rj_internal_arith_v_rcp_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1700,8 +1679,8 @@ int rj_internal_arith_v_rcp_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile RSQ reuses the inherited mapping without strict target qualification.
 int rj_internal_arith_v_rsq_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1713,8 +1692,8 @@ int rj_internal_arith_v_rsq_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile RSQ reuses the inherited mapping without strict target qualification.
 int rj_internal_arith_v_rsq_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1727,8 +1706,8 @@ int rj_internal_arith_v_rsq_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile SQRT reuses the inherited mapping without strict target qualification.
 int rj_internal_arith_v_sqrt_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1740,8 +1719,8 @@ int rj_internal_arith_v_sqrt_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile SQRT reuses the inherited mapping without strict target qualification.
 int rj_internal_arith_v_sqrt_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1753,8 +1732,8 @@ int rj_internal_arith_v_sqrt_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_exp_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1765,8 +1744,8 @@ int rj_internal_arith_v_exp_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_exp_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1778,8 +1757,8 @@ int rj_internal_arith_v_exp_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_log_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1790,8 +1769,8 @@ int rj_internal_arith_v_log_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_log_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   if (int error = prepare_older_half_trans_flags(flags)) {
     return error;
   }
@@ -1804,8 +1783,8 @@ int rj_internal_arith_v_log_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 
 // Older-profile FRACT preserves guest rounding, denormals and rounded-result output controls.
 int rj_internal_arith_v_fract_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1815,8 +1794,8 @@ int rj_internal_arith_v_fract_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 
 // Older-profile FRACT preserves guest rounding, denormals and rounded-result output controls.
 int rj_internal_arith_v_fract_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1825,94 +1804,93 @@ int rj_internal_arith_v_fract_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_trunc_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Trunc>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 int rj_internal_arith_v_trunc_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Trunc>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 int rj_internal_arith_v_ceil_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Ceil>(flags, exec_mask, instruction_flags, d, a,
                                                          trapsts);
 }
 
 int rj_internal_arith_v_ceil_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Ceil>(flags, exec_mask, instruction_flags, d, a,
                                                          trapsts);
 }
 
 int rj_internal_arith_v_floor_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Floor>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 int rj_internal_arith_v_floor_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Floor>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 int rj_internal_arith_v_rndne_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Rndne>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 int rj_internal_arith_v_rndne_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Rndne>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 int rj_internal_arith_v_frexp_mant_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::FrexpMant>(flags, exec_mask, instruction_flags,
                                                               d, a, trapsts);
 }
 
 int rj_internal_arith_v_frexp_mant_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::FrexpMant>(flags, exec_mask, instruction_flags,
                                                               d, a, trapsts);
 }
 
 int rj_internal_arith_v_fract_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Fract>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 int rj_internal_arith_v_fract_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   return gfx950_half_unary<rocjitsu::arith::Unary::Fract>(flags, exec_mask, instruction_flags, d, a,
                                                           trapsts);
 }
 
 // Retain the inherited CDNA5 arithmetic and status contract.
 int rj_internal_arith_v_frexp_mant_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   uint32_t *excp_flag_user) {
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1921,9 +1899,8 @@ int rj_internal_arith_v_frexp_mant_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 }
 
 int rj_internal_arith_v_frexp_mant_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 uint32_t *excp_flag_user) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *excp_flag_user) {
   // Bit-exact modes use the RDNA model; the inherited gfx908 one quiets sNaNs with IEEE clear.
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
     return rj_internal_arith_v_frexp_mant_f16_w32_gfx908(flags, exec_mask, instruction_flags, d, a,
@@ -1935,9 +1912,8 @@ int rj_internal_arith_v_frexp_mant_f16_w32_gfx10(uint64_t flags, uint32_t exec_m
 
 // Retain the inherited CDNA5 arithmetic and status contract.
 int rj_internal_arith_v_frexp_mant_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   uint32_t *excp_flag_user) {
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -1946,9 +1922,8 @@ int rj_internal_arith_v_frexp_mant_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 }
 
 int rj_internal_arith_v_frexp_mant_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 uint32_t *excp_flag_user) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t *excp_flag_user) {
   // Bit-exact modes use the RDNA model; the inherited gfx908 one quiets sNaNs with IEEE clear.
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
     return rj_internal_arith_v_frexp_mant_f16_w64_gfx908(flags, exec_mask, instruction_flags, d, a,
@@ -1959,12 +1934,12 @@ int rj_internal_arith_v_frexp_mant_f16_w64_gfx10(uint64_t flags, uint64_t exec_m
 }
 
 namespace rocjitsu::arith {
-int cdna_sqrt_f16_w32(uint64_t flags, uint32_t mask, uint64_t mode, uint32_t *const *d,
-                      const uint32_t *const *a, uint32_t *status) {
+int cdna_sqrt_f16_w32(uint64_t flags, uint32_t mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                      uint32_t *status) {
   return sqrt_f16<FpArch::PreGfx12, false>(flags, mask, mode, d, a, status);
 }
-int cdna_sqrt_f16_w64(uint64_t flags, uint64_t mask, uint64_t mode, uint32_t *const *d,
-                      const uint32_t *const *a, uint32_t *status) {
+int cdna_sqrt_f16_w64(uint64_t flags, uint64_t mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                      uint32_t *status) {
   return sqrt_f16<FpArch::PreGfx12, false>(flags, mask, mode, d, a, status);
 }
 } // namespace rocjitsu::arith

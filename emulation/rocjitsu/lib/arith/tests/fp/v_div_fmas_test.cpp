@@ -3,6 +3,7 @@
 
 // Tests for conditionally scaled division FMA and FP-status expectations.
 
+#include "common/registers.h"
 #include "fp/div_fmas_test.h"
 #include "fp/div_omod_gfx11_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -122,8 +123,10 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
           }
           uint32_t status = 0x80000000U;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ieee,
-                         Mask(1) << (Lanes - 1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, Mask(0),
-                         &status),
+                         Mask(1) << (Lanes - 1), 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                         r.template operand < Width == 64 ? 2 : 1 > (0),
+                         r.template operand < Width == 64 ? 2 : 1 > (2),
+                         r.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000000U);
           EXPECT_EQ(read_fp(r.v + 6, Lanes - 1, Width), snan | (ieee ? quiet : 0));
@@ -157,9 +160,11 @@ static void check_gfx950_div_fmas_mode3(Call call, const Cases &cases) {
           const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                                  RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                  (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
-          ASSERT_EQ(
-              call(flags, Mask(1) << lane, 0, r.v + 6, r.v, r.v + 2, r.v + 4, Mask(0), &status),
-              RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, Mask(1) << lane, 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                         r.template operand < Width == 64 ? 2 : 1 > (0),
+                         r.template operand < Width == 64 ? 2 : 1 > (2),
+                         r.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), &status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, init_status | (dx10_off ? test.causes : 0U));
         }
       }
@@ -177,7 +182,10 @@ static void check_gfx950_div_fmas_mode3(Call call, const Cases &cases) {
     uint32_t status = 0;
     ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                        RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                   Mask(1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, Mask(0), &status),
+                   Mask(1), 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                   r.template operand < Width == 64 ? 2 : 1 > (0),
+                   r.template operand < Width == 64 ? 2 : 1 > (2),
+                   r.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(read_fp(r.v + 6, 0, Width), snan);
     EXPECT_EQ(status, 0U);
@@ -187,7 +195,10 @@ static void check_gfx950_div_fmas_mode3(Call call, const Cases &cases) {
     status = 0;
     ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                        RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_ROUND_ZERO,
-                   Mask(1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, Mask(0), &status),
+                   Mask(1), 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                   r.template operand < Width == 64 ? 2 : 1 > (0),
+                   r.template operand < Width == 64 ? 2 : 1 > (2),
+                   r.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(read_fp(r.v + 6, 0, Width), max_fin);
     EXPECT_EQ(status, RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
@@ -203,12 +214,18 @@ static void check_gfx950_div_fmas_mode3(Call call, const Cases &cases) {
     const uint64_t rne_mode3 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                                RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     status = 0;
-    ASSERT_EQ(call(rne_mode3, active, 0, r.v + 6, r.v, r.v + 2, r.v + 4, Mask(0), &status),
+    ASSERT_EQ(call(rne_mode3, active, 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                   r.template operand < Width == 64 ? 2 : 1 > (0),
+                   r.template operand < Width == 64 ? 2 : 1 > (2),
+                   r.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(read_fp(r.v + 6, last, Width), scaled_half_ulp);
     EXPECT_EQ(status, 0U);
     status = 0;
-    ASSERT_EQ(call(rne_mode3, active, 0, r.v + 6, r.v, r.v + 2, r.v + 4, active, &status),
+    ASSERT_EQ(call(rne_mode3, active, 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                   r.template operand < Width == 64 ? 2 : 1 > (0),
+                   r.template operand < Width == 64 ? 2 : 1 > (2),
+                   r.template operand < Width == 64 ? 2 : 1 > (4), active, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(read_fp(r.v + 6, last, Width), 0U);
     EXPECT_EQ(status, RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
@@ -226,13 +243,19 @@ static void check_gfx950_div_fmas_mode3(Call call, const Cases &cases) {
       write_fp(r.v + 2, last, Width, near_b);
       write_fp(r.v + 4, last, Width, 0);
       status = 0;
-      ASSERT_EQ(call(rne_mode3, active, 0, r.v + 6, r.v, r.v + 2, r.v + 4, Mask(0), &status),
+      ASSERT_EQ(call(rne_mode3, active, 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 6, last, Width), min_norm | s);
       EXPECT_EQ(status, RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
       status = 0;
-      ASSERT_EQ(call(rne_mode3 | RJ_INTERNAL_ARITH_FP_ROUND_ZERO, active, 0, r.v + 6, r.v, r.v + 2,
-                     r.v + 4, Mask(0), &status),
+      ASSERT_EQ(call(rne_mode3 | RJ_INTERNAL_ARITH_FP_ROUND_ZERO, active, 0,
+                     r.template operand < Width == 64 ? 2 : 1 > (6),
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 6, last, Width), max_sub | s);
       EXPECT_EQ(status,
@@ -266,7 +289,7 @@ TEST(FpDivFmasGfx950, SignalingNanAndGuards) {
                          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       EXPECT_EQ(rj_internal_arith_v_div_fmas_f32_w32_gfx950(
                     cpu | sem | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1U,
-                    RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, &status),
+                    RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[6], r.v[0], r.v[2], r.v[4], 0U, &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     }
     for (uint64_t bad_fp :
@@ -274,7 +297,7 @@ TEST(FpDivFmasGfx950, SignalingNanAndGuards) {
           RJ_INTERNAL_ARITH_FP_ROUND_UP, RJ_INTERNAL_ARITH_FP_ROUND_DOWN}) {
       EXPECT_EQ(rj_internal_arith_v_div_fmas_f32_w32_gfx950(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | bad_fp, 1U,
-                    0, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, &status),
+                    0, r.v[6], r.v[0], r.v[2], r.v[4], 0U, &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
     for (uint64_t bad_mod :
@@ -282,15 +305,15 @@ TEST(FpDivFmasGfx950, SignalingNanAndGuards) {
       EXPECT_EQ(rj_internal_arith_v_div_fmas_f32_w32_gfx950(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                         RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-                    1U, bad_mod, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, &status),
+                    1U, bad_mod, r.v[6], r.v[0], r.v[2], r.v[4], 0U, &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
     EXPECT_EQ(r.v[6][0], 0xdeadbeefU);
     EXPECT_EQ(status, 0xa5U);
     // DX10_CLAMP=1 (default without DX10_CLAMP_OFF) suppresses TRAPSTS and permits null trapsts.
     ASSERT_EQ(rj_internal_arith_v_div_fmas_f32_w32_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U, 0, r.v + 6,
-                  r.v, r.v + 2, r.v + 4, 0U, nullptr),
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U, 0, r.v[6],
+                  r.v[0], r.v[2], r.v[4], 0U, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[6][0], 0x3f800000U);
   }
@@ -358,7 +381,10 @@ void check_tiny(Call call, const Cases &cases) {
         write_fp(r.v + 4, lane, Width, sample.c);
       }
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | sample.flags,
-                     ~Mask(0), 0, r.v + 6, r.v, r.v + 2, r.v + 4,
+                     ~Mask(0), 0, r.template operand < Width == 64 ? 2 : 1 > (6),
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4),
                      sample.post_scale ? ~Mask(0) : Mask(0), nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
@@ -406,11 +432,17 @@ template <int Width, int Lanes, bool Older, typename Call> static void check_cdn
       const int destination = sample & 1 ? 0 : 6;
       auto expected = input, actual = input;
       uint32_t status = 0x55;
-      ASSERT_EQ(call(flags, exec_mask, mode, expected.v + destination, expected.v, expected.v + 2,
-                     expected.v + 4, condition, nullptr),
+      ASSERT_EQ(call(flags, exec_mask, mode,
+                     expected.template operand < Width == 64 ? 2 : 1 > (destination),
+                     expected.template operand < Width == 64 ? 2 : 1 > (0),
+                     expected.template operand < Width == 64 ? 2 : 1 > (2),
+                     expected.template operand < Width == 64 ? 2 : 1 > (4), condition, nullptr),
                 0);
-      ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v + destination, actual.v, actual.v + 2,
-                     actual.v + 4, condition, &status),
+      ASSERT_EQ(call(flags | cpu, exec_mask, mode,
+                     actual.template operand < Width == 64 ? 2 : 1 > (destination),
+                     actual.template operand < Width == 64 ? 2 : 1 > (0),
+                     actual.template operand < Width == 64 ? 2 : 1 > (2),
+                     actual.template operand < Width == 64 ? 2 : 1 > (4), condition, &status),
                 0);
       EXPECT_EQ(status, 0x55U);
       actual.expect_preserved(input, destination, Width / 32);
@@ -438,8 +470,10 @@ template <int Width, int Lanes, bool Older, typename Call> static void check_cdn
         }
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                            RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
-                       Mask(~Mask(0)), mode, boundary.v + 6, boundary.v, boundary.v + 2,
-                       boundary.v + 4, Mask(0), nullptr),
+                       Mask(~Mask(0)), mode, boundary.template operand < Width == 64 ? 2 : 1 > (6),
+                       boundary.template operand < Width == 64 ? 2 : 1 > (0),
+                       boundary.template operand < Width == 64 ? 2 : 1 > (2),
+                       boundary.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), nullptr),
                   0);
         for (int lane = 0; lane < Lanes; ++lane) {
           const uint64_t negative = lane & 1 ? sign : 0;
@@ -461,8 +495,11 @@ template <int Width, int Lanes, bool Older, typename Call> static void check_cdn
     write_fp(boundary.v + 4, 0, Width, hidden - 1);
     ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                   Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, boundary.v + 6, boundary.v,
-                   boundary.v + 2, boundary.v + 4, Mask(0), nullptr),
+                   Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2,
+                   boundary.template operand < Width == 64 ? 2 : 1 > (6),
+                   boundary.template operand < Width == 64 ? 2 : 1 > (0),
+                   boundary.template operand < Width == 64 ? 2 : 1 > (2),
+                   boundary.template operand < Width == 64 ? 2 : 1 > (4), Mask(0), nullptr),
               0);
     EXPECT_EQ(read_fp(boundary.v + 6, 0, Width), 2 * hidden);
   }
@@ -642,8 +679,8 @@ template <int Lanes, typename Call> static void check_omod_flushed_lane(Call cal
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                          RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                     ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v + 6, r.v, r.v + 2,
-                     r.v + 4, WaveMask<Lanes>(0), nullptr),
+                     ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v[6], r.v[0], r.v[2],
+                     r.v[4], WaveMask<Lanes>(0), nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[6][lane], lane % 32 == 19 ? 0x00000000U : 0x3f000000U)
@@ -669,8 +706,8 @@ TEST(FpDivFmasGfx12, DirectedTinyResultAndExactFlushAtLane63) {
     uint32_t status = RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
     const uint64_t policy = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
     ASSERT_EQ(rj_internal_arith_v_div_fmas_f32_w64_gfx12(policy | RJ_INTERNAL_ARITH_FP_ROUND_UP,
-                                                         1ULL << 63, 0, r.v + 3, r.v, r.v + 1,
-                                                         r.v + 2, 1, &status),
+                                                         1ULL << 63, 0, r.v[3], r.v[0], r.v[1],
+                                                         r.v[2], 1, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[3][63], 0x807fffffu);
     EXPECT_EQ(status, RJ_INTERNAL_ARITH_EXCEPTION_INVALID | RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW |
@@ -679,8 +716,8 @@ TEST(FpDivFmasGfx12, DirectedTinyResultAndExactFlushAtLane63) {
     r.v[2][63] = 0x807fffff;
     status = 0;
     ASSERT_EQ(rj_internal_arith_v_div_fmas_f32_w64_gfx12(
-                  policy | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1ULL << 63, 0, r.v + 2, r.v,
-                  r.v + 1, r.v + 2, 1, &status),
+                  policy | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1ULL << 63, 0, r.v[2],
+                  r.v[0], r.v[1], r.v[2], 1, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[2][63], 0x80000000u);
     EXPECT_EQ(status, RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
@@ -764,7 +801,7 @@ template <int Lanes, typename Call> void check_vcc_witnesses(Call call, uint64_t
         uint32_t status = 0;
         ASSERT_EQ(
             call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | mode_flags,
-                 ~Mask(0), 0, r.v + 6, r.v, r.v + 2, r.v + 4, vcc ? ~Mask(0) : Mask(0), &status),
+                 ~Mask(0), 0, r.v[6], r.v[0], r.v[2], r.v[4], vcc ? ~Mask(0) : Mask(0), &status),
             RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, row.status[vcc]);
         for (int lane = 0; lane < Lanes; ++lane) {
@@ -789,8 +826,8 @@ TEST(FpDivFmasGfx12, StrictScalingBoundaries) {
     for (uint64_t rounding : {uint64_t{0}, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
       r.v[0][12] = (127u + 100) << 23;
       r.v[2][12] = (127u + 50) << 23;
-      ASSERT_EQ(rj_internal_arith_v_div_fmas_f32_w32_gfx12(flags | rounding, 1u << 12, 0, r.v + 6,
-                                                           r.v, r.v + 2, r.v + 4, 1u << 12,
+      ASSERT_EQ(rj_internal_arith_v_div_fmas_f32_w32_gfx12(flags | rounding, 1u << 12, 0, r.v[6],
+                                                           r.v[0], r.v[2], r.v[4], 1u << 12,
                                                            nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][12], (127u + 86) << 23);
@@ -849,10 +886,16 @@ TEST(FpDivFmasGfx11, ConditionalScalingWitnesses) {
 // bit-exact mode returns the RDNA3 result (tininess before rounding flushes to +0); only mode 3
 // adds UNDERFLOW and INEXACT for the flushed result.
 TEST(FpDivFmasGfx10, BitExactModesUseRdnaModel) {
-  using Op32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, const uint32_t *const *, uint32_t, uint32_t *);
-  using Op64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, const uint32_t *const *, uint64_t, uint32_t *);
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t, uint32_t *);
+  using CaseCall64 = int (*)(uint64_t, uint64_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                             RegisterOperand<const uint32_t>, uint64_t, uint32_t *);
+  using Op32 = CaseCall32;
+  using Op64 = CaseCall64;
   struct Case {
     Op32 w32;
     Op64 w64;
@@ -863,8 +906,8 @@ TEST(FpDivFmasGfx10, BitExactModesUseRdnaModel) {
   constexpr uint64_t tiny =
       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_ROUND_UP;
   const Case cases[] = {
-      {rj_internal_arith_v_div_fmas_f32_w32_gfx10,
-       rj_internal_arith_v_div_fmas_f32_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_div_fmas_f32_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_div_fmas_f32_w64_gfx10>,
        0,
        1,
        {0x7f800001},
@@ -873,8 +916,8 @@ TEST(FpDivFmasGfx10, BitExactModesUseRdnaModel) {
        {0x7fc00001},
        {0x7f800001},
        0x100},
-      {rj_internal_arith_v_div_fmas_f32_w32_gfx10,
-       rj_internal_arith_v_div_fmas_f32_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_div_fmas_f32_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_div_fmas_f32_w64_gfx10>,
        tiny,
        1,
        {0x3f7fffff},
@@ -883,8 +926,8 @@ TEST(FpDivFmasGfx10, BitExactModesUseRdnaModel) {
        {0x00800000},
        {0},
        0x130},
-      {rj_internal_arith_v_div_fmas_f64_w32_gfx10,
-       rj_internal_arith_v_div_fmas_f64_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_div_fmas_f64_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_div_fmas_f64_w64_gfx10>,
        tiny,
        2,
        {0xffffffff, 0x3fefffff},

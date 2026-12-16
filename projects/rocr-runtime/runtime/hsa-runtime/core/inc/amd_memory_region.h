@@ -122,7 +122,9 @@ class MemoryRegion : public core::MemoryRegion {
 
   void Trim() const;
 
-  HSAuint64 GetCacheSize() const { return fragment_allocator_.cache_size(); }
+  HSAuint64 GetCacheSize() const {
+    return fragment_allocator_.cache_size() + signal_fragment_allocator_.cache_size();
+  }
 
   __forceinline bool IsLocalMemory() const {
     return ((mem_props_.HeapType == HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE) ||
@@ -187,6 +189,8 @@ class MemoryRegion : public core::MemoryRegion {
   size_t fragment_block_size() const { return fragment_allocator_.default_block_size(); }
   bool fragment_free(void *mem) const { return fragment_allocator_.free(mem); }
 
+  void *signal_fragment_alloc(size_t size) const { return signal_fragment_allocator_.alloc(size); }
+
 private:
   const HsaMemoryProperties mem_props_;
 
@@ -220,8 +224,11 @@ private:
    private:
     MemoryRegion& region_;
     static const size_t block_size_ = 2 * 1024 * 1024;  // 2MB blocks.
+    const core::MemoryRegion::AllocateFlags flags_;  // Added to every block allocation
    public:
-    explicit BlockAllocator(MemoryRegion& region) : region_(region) {}
+    explicit BlockAllocator(MemoryRegion& region,
+                            core::MemoryRegion::AllocateFlags flags = 0)
+        : region_(region), flags_(flags) {}
     void* alloc(size_t request_size, size_t& allocated_size) const;
     void free(void* ptr, size_t length) const {
       // Fragment blocks are KFD/virtio-only; for those backends the driver handle
@@ -235,6 +242,10 @@ private:
   };
 
   mutable SimpleHeap<BlockAllocator> fragment_allocator_;
+
+  // Signal batch arenas (AllocateSignalArena). Not in fragment_allocator_: these blocks are
+  // uncached, and AllowAccess on an arena maps its whole block, so only signal arenas share them.
+  mutable SimpleHeap<BlockAllocator> signal_fragment_allocator_;
 };
 
 }  // namespace amd

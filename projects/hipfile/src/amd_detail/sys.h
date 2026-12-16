@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <linux/stat.h>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -35,7 +36,11 @@ struct Sys {
 
     virtual ssize_t readlink(const char *pathname, char *buf, size_t bufsize) const;
 
-    virtual void syslog(int priority, const char *msg) const;
+    /// @brief Write msg, up to INT_MAX bytes of it, to the system log
+    ///
+    /// Taking a view means a string literal doesn't allocate, so destructors
+    /// can call it.
+    virtual void syslog(int priority, std::string_view msg) const;
 
     virtual struct stat  fstat(int fd) const;
     virtual struct statx statx(int dirfd, const char *pathname, int flags, unsigned int mask) const;
