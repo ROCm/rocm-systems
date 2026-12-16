@@ -438,8 +438,10 @@ beyond the active CU count. It also fails if the mask sets a bit past the pair
 walk but within the advertised active CU count, such as one for the last compute
 unit of an odd-sized shader array. Only once these checks pass are bits at or
 beyond the active CU count ignored. With six active compute units, `0x40` fails
-and keeps the previous mask, while `0xc0` succeeds with an empty selection and
-pauses the queue, as an all-zero mask does.
+and keeps the previous mask, while `0xc0` succeeds with an empty selection. As
+with an all-zero mask, the queue's next AQL kernel dispatch then waits until a
+mask that selects compute units is installed. AQL barrier packets ahead of it
+and SDMA transfers still complete.
 
 ### CPU arithmetic policy
 

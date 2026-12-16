@@ -1948,6 +1948,10 @@ protected:
     /// Low words of CU masks to set after @c cu_mask, in order, each with the
     /// result its AMDKFD_IOC_SET_CU_MASK call must return.
     std::vector<std::pair<uint32_t, int>> cu_masks = {};
+    /// Precede the kernel with an AQL barrier-AND packet, then set these CU
+    /// masks, each with the result its call must return, once the barrier
+    /// has completed and the queue has had time to dispatch the kernel.
+    std::optional<std::vector<std::pair<uint32_t, int>>> cu_masks_after_barrier = {};
   };
 
   struct OwnerResult {
@@ -1960,6 +1964,12 @@ protected:
     /// What register_overlap_kernel() or scratch_round_trip_kernel() stored
     /// for each work-item.
     std::vector<uint32_t> output;
+    /// With @c cu_masks_after_barrier, the barrier's completion signal, which
+    /// starts at 1, and the queue's read ID and the workgroups each XCD
+    /// dispatched before those masks were set.
+    uint64_t barrier_signal = 1;
+    uint64_t read_id_before_masks = 0;
+    std::vector<uint64_t> workgroups_before_masks;
   };
 
   /// A kernel that stores, for each work-item of the grid, its flat ID plus 1
@@ -2133,6 +2143,7 @@ protected:
     const auto arguments_address = reinterpret_cast<uint64_t>(arguments.data());
     const auto output_address = reinterpret_cast<uint64_t>(output.data());
     const uint64_t signal_address = arguments_address + 64;
+    const uint64_t barrier_signal_address = arguments_address + 128;
     const uint32_t lanes = dispatch.workgroups * dispatch.workgroup_size;
     const bool stores_output = dispatch.overlap_kernel || dispatch.scratch_kernel;
     if (stores_output) {
@@ -2182,15 +2193,18 @@ protected:
         args.cu_mask_ptr = reinterpret_cast<uint64_t>(mask.data());
         ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args), 0);
       }
-      for (const auto &[word, expected] : dispatch.cu_masks) {
-        SCOPED_TRACE(word);
-        std::array<uint32_t, 8> mask{word};
-        kfd_ioctl_set_cu_mask_args args{};
-        args.queue_id = queue.queue_id;
-        args.num_cu_mask = mask.size() * 32;
-        args.cu_mask_ptr = reinterpret_cast<uint64_t>(mask.data());
-        EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args), expected);
-      }
+      const auto set_cu_masks = [&](const std::vector<std::pair<uint32_t, int>> &masks) {
+        for (const auto &[word, expected] : masks) {
+          SCOPED_TRACE(word);
+          std::array<uint32_t, 8> mask{word};
+          kfd_ioctl_set_cu_mask_args args{};
+          args.queue_id = queue.queue_id;
+          args.num_cu_mask = mask.size() * 32;
+          args.cu_mask_ptr = reinterpret_cast<uint64_t>(mask.data());
+          EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args), expected);
+        }
+      };
+      set_cu_masks(dispatch.cu_masks);
       const std::vector<uint64_t> before = soc_->dispatched_workgroups_per_xcd();
 
       output.fill(0);
@@ -2199,7 +2213,17 @@ protected:
       // The lane count scratch_round_trip_kernel() waits for.
       arguments[1] = lanes;
       arguments[(signal_address - arguments_address) / 8 + 1] = 1; // amd_signal_t::value
-      auto &packet = ring[0];
+      arguments[(barrier_signal_address - arguments_address) / 8 + 1] = 1;
+      const bool leading_barrier = dispatch.cu_masks_after_barrier.has_value();
+      if (leading_barrier) {
+        hsa_barrier_and_packet_t barrier{};
+        barrier.completion_signal.handle = barrier_signal_address;
+        std::memcpy(&ring[0], &barrier, sizeof(barrier));
+        std::atomic_ref<uint16_t>(ring[0].header)
+            .store(static_cast<uint16_t>(HSA_PACKET_TYPE_BARRIER_AND), std::memory_order_release);
+      }
+      const uint64_t packets = leading_barrier ? 2 : 1;
+      auto &packet = ring[packets - 1];
       packet.setup = 1;
       packet.workgroup_size_x = static_cast<uint16_t>(dispatch.workgroup_size);
       packet.workgroup_size_y = packet.workgroup_size_z = 1;
@@ -2215,9 +2239,9 @@ protected:
                      (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
                      (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE)),
                  std::memory_order_release);
-      std::atomic_ref<uint64_t>(write_id).store(1, std::memory_order_release);
+      std::atomic_ref<uint64_t>(write_id).store(packets, std::memory_order_release);
       std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell))
-          .store(0, std::memory_order_release);
+          .store(packets - 1, std::memory_order_release);
       const auto faulted = [&] {
         bool found = false;
         soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
@@ -2227,17 +2251,38 @@ protected:
       };
       const uint32_t vmid = driver_->local_process_id();
       const auto signal = [&] { return vm_read64(signal_address + 8, vmid); };
+      const auto barrier_signal = [&] { return vm_read64(barrier_signal_address + 8, vmid); };
+      const auto step = [&] {
+        (void)engine_->step();
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+      };
+      OwnerResult &result = results.emplace_back();
+      if (leading_barrier) {
+        for (unsigned i = 0; i < 2000 && barrier_signal() != 0 && !faulted(); ++i) {
+          step();
+        }
+        // Give the queue time to dispatch the kernel if its mask allows it.
+        for (unsigned i = 0; i < 200 && signal() != 0 && !faulted(); ++i) {
+          step();
+        }
+        result.barrier_signal = barrier_signal();
+        result.read_id_before_masks =
+            std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire);
+        const std::vector<uint64_t> now = soc_->dispatched_workgroups_per_xcd();
+        for (size_t xcd = 0; xcd < now.size(); ++xcd) {
+          result.workgroups_before_masks.push_back(now[xcd] - before[xcd]);
+        }
+        set_cu_masks(*dispatch.cu_masks_after_barrier);
+      }
       for (unsigned i = 0;
            i < 2000 &&
-           (std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1 ||
+           (std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != packets ||
             signal() != 0) &&
            !faulted();
            ++i) {
-        (void)engine_->step();
-        std::this_thread::sleep_for(std::chrono::microseconds(50));
+        step();
       }
 
-      OwnerResult &result = results.emplace_back();
       result.read_id = std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire);
       result.faulted = faulted();
       result.signal = signal();
@@ -2677,6 +2722,29 @@ TEST_F(KfdWgpTrailingCuTest, UnreachableMaskBitsDoNotPauseTheQueue) {
       EXPECT_FALSE(results[owner].faulted);
       EXPECT_EQ(results[owner].signal, 0u);
       EXPECT_EQ(results[owner].workgroups_per_xcd, expected);
+    }
+  }
+}
+
+TEST_F(KfdWgpTrailingCuTest, EmptyMaskDefersKernelDispatchesButNotBarriers) {
+  // Bits 6 and 7 are past the six advertised compute units, so 0xc0 selects
+  // none of them, as 0 does.
+  for (const uint32_t empty : {0u, 0xc0u}) {
+    SCOPED_TRACE(empty);
+    std::vector<OwnerResult> results;
+    ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(
+        {.cu_masks = {{empty, 0}}, .cu_masks_after_barrier = {{{0x0fu, 0}}}}, results));
+    ASSERT_EQ(results.size(), 2u);
+    for (uint32_t owner = 0; owner < results.size(); ++owner) {
+      SCOPED_TRACE(owner);
+      // The barrier completes while the kernel waits for a usable mask.
+      EXPECT_EQ(results[owner].barrier_signal, 0u);
+      EXPECT_EQ(results[owner].read_id_before_masks, 1u);
+      EXPECT_EQ(results[owner].workgroups_before_masks, (std::vector<uint64_t>{0, 0}));
+      EXPECT_EQ(results[owner].read_id, 2u);
+      EXPECT_FALSE(results[owner].faulted);
+      EXPECT_EQ(results[owner].signal, 0u);
+      EXPECT_EQ(results[owner].workgroups_per_xcd, (std::vector<uint64_t>{1, 1}));
     }
   }
 }
