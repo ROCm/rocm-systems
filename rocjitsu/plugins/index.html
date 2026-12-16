@@ -1416,6 +1416,45 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lds-banks-plugin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS Banks Plugin
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="LDS Banks Plugin">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurements
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#output" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Output
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#kernel-logging-plugin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2041,6 +2080,45 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lds-banks-plugin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS Banks Plugin
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="LDS Banks Plugin">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurements
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#output" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Output
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#kernel-logging-plugin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2316,6 +2394,11 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.</p>
 <td>Records which ISA mnemonics a run executed and how often, per dispatch and in aggregate, for instruction-mix and instruction-coverage reporting.</td>
 </tr>
 <tr>
+<td><code>LdsBanksPlugin</code></td>
+<td><code>lds_banks/</code></td>
+<td>Reports the LDS bank-conflict cycles of each DS instruction on gfx950 and gfx1250, by kernel and PC. See <a href="#lds-banks-plugin">LDS Banks Plugin</a>.</td>
+</tr>
+<tr>
 <td><code>PerfsimPlugin</code></td>
 <td><code>perfsim/</code></td>
 <td>Adapts gfx1250 execution observations to an external Perfsim backend implementing FFM observer APIs v8 through v13. Built only when explicitly enabled. See the <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md">Perfsim adapter README</a>.</td>
@@ -2463,6 +2546,619 @@ freed memory;
 <code>InstructionMixPluginTest.OwnsMnemonicStorageWhenTheSourceIsNotStatic</code> pins the
 behaviour. See <a href="#retaining-instruction-information">Retaining instruction information</a>
 for the other borrowed parts of an <code>Instruction</code>.</p>
+<h3 id="lds-banks-plugin">LDS Banks Plugin<a class="headerlink" href="#lds-banks-plugin" title="Permanent link">&para;</a></h3>
+<p>The plugin supports gfx950 and gfx1250 only; use a configuration such as
+<code>configs/gfx950_mi350x.json</code> or <code>configs/gfx1250_mi455x.json</code>. On any other
+target, such as gfx942 or gfx1251, it writes no records; it logs one warning,
+at the first such dispatch. Tensor DMA instructions, which write most of the
+LDS data in many gfx1250 GEMM kernels, have no bank model: the plugin counts
+them per PC and marks them <code>unmodelled</code>.</p>
+<p>The LDS banks plugin applies the bank model of a dispatch's code target to
+every DS instruction that addresses LDS in dispatches of gfx950 and gfx1250
+code objects, and reports the cycles each instruction spends at the LDS beyond
+a conflict-free access. Dispatches of other code objects, gfx1251 included, are
+not observed; neither are FLAT instructions that access LDS. Each lane is
+costed on the bytes transferred for it within the workgroup's LDS allocation. On gfx950, and for atomics on gfx1250, a lane's whole request is
+transferred or nothing; on gfx1250 a load transfers whole elements of up to 4
+bytes and a store whole bytes. A lane that transfers nothing is not costed, and
+its instruction still counts as an issue.</p>
+<p>A dispatch's code target comes from the <code>target</code> entry of the configuration's
+<code>vm</code> section, or, without that entry, from the ISA family's default target.
+CDNA 5 defaults to gfx1250; CDNA 4 has no default, so a configuration without
+the entry, such as <code>gfx950_mi350x.json</code>, leaves the code target of a dispatch
+of a gfx950 code object invalid. The plugin treats a dispatch with an invalid
+code target and a <code>KernelDispatchInfo::isa_family</code> (the ISA family of the
+compute units that run it) of CDNA 4 as gfx950, the only CDNA 4 target. It does
+not observe a dispatch with an invalid code target and an <code>isa_family</code> of
+CDNA 5.</p>
+<p>Both targets have 64 banks of 4 bytes. An opcode's conflict period P, in
+dwords, determines its banks: dword d falls in bank d mod P. An instruction issues its lanes in phases. A
+phase accesses at most one dword per bank per cycle. It therefore takes as many
+cycles as the largest number of distinct dwords that fall in one bank. Lanes
+that access the same dword receive it by broadcast, without conflict. A
+dual-address instruction (<code>ds_read2*</code> and <code>ds_write2*</code> on gfx950,
+<code>ds_load_2addr*</code> and <code>ds_store_2addr*</code> on gfx1250) issues each address set as a
+separate pass, so lanes that collide only across the two sets do not conflict.</p>
+<p>On gfx950 a phase function of the lane index assigns each lane of the wave64 to
+a phase. <code>bitN</code> is bit N of the lane index; two lanes share a phase when their
+tuples are equal.</p>
+<table>
+<thead>
+<tr>
+<th>Opcode</th>
+<th style="text-align: right;">Conflict period (dwords)</th>
+<th style="text-align: right;">Phases</th>
+<th style="text-align: right;">Lanes per phase</th>
+<th>Phase function</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ds_read_b32</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read_b64</code></td>
+<td style="text-align: right;">64</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read_b64_tr_b16</code></td>
+<td style="text-align: right;">64</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read_b96</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">8</td>
+<td><code>(bit5, bit4 ^ bit2, bit3)</code></td>
+</tr>
+<tr>
+<td><code>ds_read_b128</code></td>
+<td style="text-align: right;">64</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+<td><code>(bit5, bit4 ^ bit3 ^ bit2)</code></td>
+</tr>
+<tr>
+<td><code>ds_write_b32</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_write_b64</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+<td><code>(bit5, bit4)</code></td>
+</tr>
+<tr>
+<td><code>ds_write_b96</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">8</td>
+<td><code>(bit5, bit4, bit3)</code></td>
+</tr>
+<tr>
+<td><code>ds_write_b128</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">8</td>
+<td><code>(bit5, bit4, bit3)</code></td>
+</tr>
+<tr>
+<td><code>ds_read_u8</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read_i8</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read_u16</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read_i16</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_write_b8</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_write_b16</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read2_b32</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read2_b64</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+<td><code>(bit5, bit4)</code></td>
+</tr>
+<tr>
+<td><code>ds_read2st64_b32</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_read2st64_b64</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+<td><code>(bit5, bit4)</code></td>
+</tr>
+<tr>
+<td><code>ds_write2_b32</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_write2_b64</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+<td><code>(bit5, bit4)</code></td>
+</tr>
+<tr>
+<td><code>ds_write2st64_b32</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+<td><code>bit5</code></td>
+</tr>
+<tr>
+<td><code>ds_write2st64_b64</code></td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+<td><code>(bit5, bit4)</code></td>
+</tr>
+</tbody>
+</table>
+<p>On gfx1250 each phase is a run of consecutive lanes of the wave32, and the
+conflict period is 64 dwords. For loads and stores (<code>ds_load_b*</code>, <code>ds_load_u*</code>,
+<code>ds_load_i*</code>, <code>ds_store_b*</code>), the number of lanes per phase depends on the
+request size and on the largest power of two, up to 16, that divides the
+address of every active lane:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">Request (bits)</th>
+<th>Access</th>
+<th style="text-align: right;">Alignment (bytes)</th>
+<th style="text-align: right;">Lanes per phase</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">128</td>
+<td>load</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">2</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2</td>
+</tr>
+<tr>
+<td style="text-align: right;">96</td>
+<td>load</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2</td>
+</tr>
+<tr>
+<td style="text-align: right;">64</td>
+<td>load</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr>
+<td style="text-align: right;">32</td>
+<td>load</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;">16</td>
+<td>load</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>load</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td style="text-align: right;">8</td>
+<td>load</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td style="text-align: right;"></td>
+<td>store</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">32</td>
+</tr>
+</tbody>
+</table>
+<p>A 96-bit load at 4- or 8-byte alignment accesses one dword of every lane per
+cycle, in three phases of 32 lanes.</p>
+<p>The transposing loads, the dual-address opcodes and the atomics have these
+phases:</p>
+<table>
+<thead>
+<tr>
+<th>Opcode</th>
+<th style="text-align: right;">Alignment (bytes)</th>
+<th style="text-align: right;">Lanes per phase</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ds_load_tr16_b128</code></td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td><code>ds_load_tr8_b64</code></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td><code>ds_load_2addr_b32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_load_2addr_b64</code></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_load_2addr_stride64_b32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_load_2addr_stride64_b64</code></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_store_2addr_b32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_store_2addr_b64</code></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_store_2addr_stride64_b32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_store_2addr_stride64_b64</code></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">32 per address set</td>
+</tr>
+<tr>
+<td><code>ds_add_u32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td><code>ds_add_rtn_u32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td><code>ds_max_u32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">32</td>
+</tr>
+<tr>
+<td><code>ds_add_f32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td><code>ds_cmpstore_b32</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td><code>ds_add_u64</code></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">16</td>
+</tr>
+<tr>
+<td><code>ds_add_rtn_u64</code></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">16</td>
+</tr>
+</tbody>
+</table>
+<p>The packed 16-bit atomics <code>ds_pk_add_f16</code> and <code>ds_pk_add_bf16</code> have no phases.
+They process one lane at an even dword and one at an odd dword per cycle,
+whichever banks the dwords fall in. With M the larger of the number of active
+lanes at even dwords and the number at odd dwords, an instruction takes M
+cycles for M of 10 or more, and max(6, M + 1) cycles below that.</p>
+<h4 id="measurements">Measurements<a class="headerlink" href="#measurements" title="Permanent link">&para;</a></h4>
+<p>Every row of the three tables was measured. Both targets were measured with
+the same lane-pair layout: two lanes on distinct dwords of one bank, and every
+other lane on one shared address in other banks, for every pair of lanes at 32
+and at 64 dwords apart. On gfx950 the phases and periods come from the
+<code>SQ_LDS_BANK_CONFLICT</code> counter, read with <code>rocprofv3</code> for one wave64 workgroup
+per dispatch. The counter is nonzero exactly for the pairs that share a phase,
+and also at 32 dwords apart when the period is 32.
+<a href="https://arxiv.org/abs/2511.08083">HipKittens</a> (Appendix D.2, Table 5) found the
+phases of <code>ds_read_b64</code>, <code>ds_read_b96</code>, <code>ds_read_b128</code> and <code>ds_write_b64</code> on
+MI355X with a lane-pair search; its phases and bank counts agree with the table.</p>
+<p>On gfx1250 the per-instruction cost was timed with <code>s_get_shader_cycles_u64</code>
+around 256 copies of one DS instruction in each of 16 wave32s. In the lane-pair
+layout, a pair that shares a phase adds one cycle per instruction. The atomics
+and the 8- and 16-bit stores issue at 6 cycles per instruction, which hides one
+extra cycle, so their phases were measured with a second layout: lanes 0 to
+H - 1 access distinct dwords of one bank, and the other lanes access
+conflict-free banks. The cost is then H plus one cycle for each phase that
+holds none of lanes 0 to H - 1, which gives the phase size. Opcodes with phases
+of 32, 16 and 8 lanes in the lane-pair layout calibrate this layout.</p>
+<p>The packed 16-bit atomics take 16 cycles per instruction when every lane
+accesses its own bank. Their cost was timed over 96 layouts that vary the
+number of lanes at even and odd dwords, the banks within each parity, the
+active lanes and the bank count. In every layout whose lanes access distinct
+dwords, the rule for packed 16-bit atomics gives the measured cycles to within
+0.5 cycle. Lanes of <code>ds_add_u32</code> or <code>ds_add_f32</code> that access one dword
+serialize: m such lanes take 6m cycles. The model omits this cost and marks
+every atomic with several lanes on one dword <code>unmodelled</code>.</p>
+<p>A request that no row covers takes the phases of a measured request and is
+marked <code>inferred</code>:</p>
+<ul>
+<li>on gfx950, an opcode missing from the table takes the row of the opcode with
+  the same direction and request size;</li>
+<li>on gfx1250, a store at an alignment that the table lists for loads only takes
+  the load's phases;</li>
+<li>on gfx1250, a dual-address opcode below its natural alignment takes the
+  phases of a load or store of its size at that alignment;</li>
+<li>on gfx1250, a transposing load below 4-byte alignment takes the phases of a
+  load of its size at that alignment;</li>
+<li>on gfx1250, an atomic missing from the table takes 32 lanes per phase if its
+  decoded operation is a 32-bit integer operation other than compare-swap, and
+  16 otherwise; a packed 16-bit atomic other than <code>ds_pk_add_f16</code> and
+  <code>ds_pk_add_bf16</code> follows their rule;</li>
+<li>on gfx1250, a load or store of which the LDS transfers only part is costed
+  on the bytes it transfers.</li>
+</ul>
+<h4 id="output">Output<a class="headerlink" href="#output" title="Permanent link">&para;</a></h4>
+<p>Global and buffer loads that write LDS, stores that read LDS, and tensor DMA
+instructions (<code>tensor_load_to_lds</code>, <code>tensor_store_from_lds</code>) have no bank
+model; the plugin counts their issues per PC and marks them <code>unmodelled</code>.
+<code>ds_append</code> and <code>ds_consume</code>, which perform one read-modify-write of a counter
+for the whole wave, count as DS issues without a cost and are marked
+<code>unmodelled</code> as well. The plugin emits one JSON object per line using the
+<code>rocjitsu.lds_banks.v1</code> schema: one <code>"record":"dispatch"</code> object per dispatch,
+followed by one <code>"record":"pc"</code> object per instruction of the dispatched kernel
+that accesses LDS, sorted by extra cycles. Only the dispatch record carries
+<code>kernel_name</code> and <code>kernel_symbol</code>.</p>
+<p>A <code>"record":"dispatch"</code> object carries <code>complete</code>, which is false for a
+dispatch that had not finished at shutdown: a running dispatch (its totals omit
+the waves still running), a dispatch waiting to start, or a dispatch whose queue
+was cancelled.
+It also carries the dispatch's DS <code>issues</code>, <code>cycles</code>
+(the modelled cost), <code>ideal_cycles</code> (the cost of the same dwords without
+conflicts), <code>extra_cycles</code> (their difference) and <code>conflicted_issues</code>. A
+<code>"record":"pc"</code> object carries the instruction's <code>pc</code>, its <code>offset</code> from the
+kernel symbol, its <code>mnemonic</code>, the same totals, the <code>inferred</code>, <code>misaligned</code> and
+<code>unmodelled</code> flags, <code>ds</code>, which is true for a DS instruction, whose issues
+count in the dispatch's <code>issues</code>, and <code>worst</code>: the phase with the most extra cycles over all
+issues, the bank in that phase with the most distinct dwords (<code>residue</code>), and up
+to 8 of that bank's lanes with their offsets into the workgroup's LDS
+allocation. The phases of the second address set of a two-address instruction, such as
+<code>ds_read2_b32</code> or <code>ds_load_2addr_b32</code>, are numbered after those of the first. On gfx1250, <code>ds_pk_add_f16</code> and <code>ds_pk_add_bf16</code> have no phases:
+<code>phase</code> is 0, <code>residue</code> is the parity of the dwords with more active lanes (0
+even, 1 odd), and the lanes are up to 8 lanes at dwords of that parity; the
+extra cycles come from the imbalance between even and odd dwords, whatever
+their banks. <code>offset</code> is negative, such as <code>-0x40</code>, for an instruction placed
+before the kernel symbol, such as one in a device function. Adding <code>offset</code> to
+the kernel symbol's address in <code>llvm-objdump -d</code> output of the code object
+locates the instruction, including in a kernel that preloads kernel arguments,
+whose waves start 256 bytes past the symbol.
+<code>misaligned</code> (gfx950 only) marks an instruction in which a lane's address is
+not a multiple of its request size, or of 4 for a 96-bit request.</p>
+<p>To enable the plugin, add these entries to a complete configuration, such as
+<code>configs/gfx1250_mi455x.json</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"lds-banks"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"sinks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"types"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"file"</span><span class="p">],</span><span class="w"> </span><span class="nt">"dir"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/tmp/rocjitsu-lds-banks"</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>The report is then written to <code>/tmp/rocjitsu-lds-banks/lds-banks.log</code>. Create
+the directory before the run; if it does not exist, the report goes to standard
+error.</p>
 <h3 id="kernel-logging-plugin">Kernel Logging Plugin<a class="headerlink" href="#kernel-logging-plugin" title="Permanent link">&para;</a></h3>
 <p>The logging plugin records kernel dispatch metadata and detects MMA
 (matrix multiply-accumulate) instruction usage:</p>
@@ -2645,7 +3341,9 @@ group's fanout boundary, including writes from asynchronous plugin workers.
 If no group configures a sink, the default is stderr.</p>
 <p><code>KernelDispatchInfo</code> reports the effective LDS allocation in
 <code>lds_size_bytes</code>, the descriptor-selected <code>wave_size</code>, the configured
-execution <code>code_target</code>, and the workgroup-cluster dimensions. The code target
+execution <code>code_target</code>, the ISA family (<code>isa_family</code>) of the compute units,
+the workgroup-cluster dimensions, and both the kernel's <code>code_entry_pc</code>, where
+its symbol is, and the <code>entry_pc</code> its waves start at. The code target
 describes the simulator ISA selected for execution; it is not source-code-object
 or translation provenance.</p>
 <h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
