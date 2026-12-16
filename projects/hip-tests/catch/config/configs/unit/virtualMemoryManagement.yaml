@@ -245,6 +245,7 @@ virtualMemoryManagement:
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
+  Unit_hipMemSetAccess_Negative_InvalidSecondDescriptor: *level_default
   Unit_hipMemSetGetAccess_Capture: *level_default
   Unit_hipMemSetAccessHostDevice_hostalloc:
     <<: *level_default

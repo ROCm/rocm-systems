@@ -1435,6 +1435,61 @@ HIP_TEST_CASE(Unit_hipMemSetAccess_negative) {
   CTX_DESTROY();
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - `hipMemSetAccess` must reject an out-of-range device ID in the second descriptor.
+ *  - On AMD, the first descriptor must not upgrade read-only access to read-write.
+ *
+ * BACKEND-DIFF: CUDA does not specify whether rejection preserves earlier permissions.
+ * Test source
+ * ------------------------
+ *  - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccess_Negative_InvalidSecondDescriptor) {
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  checkVMMSupported(device);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location = {hipMemLocationTypeDevice, device};
+  size_t size = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&size, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(size > 0);
+
+  hipMemGenericAllocationHandle_t handle{};
+  void* addr = nullptr;
+  HIP_CHECK(hipMemCreate(&handle, size, &prop, 0));
+  HIP_CHECK(hipMemAddressReserve(&addr, size, 0, nullptr, 0));
+  HIP_CHECK(hipMemMap(addr, size, 0, handle, 0));
+  HIP_CHECK(hipMemRelease(handle));
+
+  const hipMemAccessDesc readOnly{prop.location, hipMemAccessFlagsProtRead};
+  HIP_CHECK(hipMemSetAccess(addr, size, &readOnly, 1));
+
+  int deviceCount = 0;
+  HIP_CHECK(hipGetDeviceCount(&deviceCount));
+  const hipMemAccessDesc desc[] = {
+      {prop.location, hipMemAccessFlagsProtReadWrite},
+      {{hipMemLocationTypeDevice, deviceCount}, hipMemAccessFlagsProtReadWrite},
+  };
+  HIP_CHECK_ERROR(hipMemSetAccess(addr, size, desc, 2), hipErrorInvalidValue);
+  consumeLastError();
+
+#if HT_AMD
+  unsigned long long flags = hipMemAccessFlagsProtNone;
+  HIP_CHECK(hipMemGetAccess(&flags, &prop.location, addr));
+  REQUIRE(flags == hipMemAccessFlagsProtRead);
+#endif  // HT_AMD
+
+  HIP_CHECK(hipMemUnmap(addr, size));
+  HIP_CHECK(hipMemAddressFree(addr, size));
+}
+
 HIP_TEST_CASE(Unit_hipMemSetGetAccess_Capture) {
   CTX_CREATE();
 
