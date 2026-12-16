@@ -24,10 +24,10 @@ uint32_t integer_compare_x86_64_v3(uint32_t mode, const uint32_t *const *a,
     auto bv = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b[Bits == 64 ? 1 : 0] + lane));
     if constexpr (Bits == 16) {
       av = _mm256_and_si256(
-          _mm256_srl_epi32(av, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)),
+          _mm256_srl_epi32(av, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)),
           _mm256_set1_epi32(65535));
       bv = _mm256_and_si256(
-          _mm256_srl_epi32(bv, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0)),
+          _mm256_srl_epi32(bv, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0)),
           _mm256_set1_epi32(65535));
     }
     constexpr uint32_t flip = Bits == 16 ? (Signed ? 0x8000 : 0) : (Signed ? 0 : 0x80000000);

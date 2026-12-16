@@ -69,13 +69,13 @@ template <int Width> __m512i add(__m512i a, __m512i b) {
 template <int Width> __m512i prepare(__m512i value, uint64_t flags, uint32_t mode) {
   using F = IeeeFormat<Width>;
   auto sign = splat<Width>(F::sign), magnitude = splat<Width>(F::sign - 1);
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     value = _mm512_and_si512(value, magnitude);
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     value = _mm512_xor_si512(value, sign);
   }
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     auto tiny = less<Width>(_mm512_and_si512(value, magnitude), splat<Width>(1ULL << F::fraction));
     value = select<Width>(value, tiny, _mm512_and_si512(value, sign));
   }
@@ -145,7 +145,7 @@ __m512i pick(__m512i a, __m512i b, uint64_t flags, bool maximum, bool legacy, bo
   value = select<Width>(value, bn, a);
   auto chosen_nan = first_nan ? a : b;
   value = select<Width>(value, an & bn, legacy ? chosen_nan : _mm512_or_si512(a, q));
-  if (legacy && (flags & RJ_ARITH_FP_IEEE_MODE)) {
+  if (legacy && (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
     auto as = an & equal<Width>(_mm512_and_si512(a, q), zero);
     auto bs = bn & equal<Width>(_mm512_and_si512(b, q), zero);
     value = select<Width>(value, bs, _mm512_or_si512(b, q));
@@ -178,12 +178,12 @@ template <int Width> __m512i finish(__m512i value, uint64_t flags, uint32_t mode
       scaled = select<Width>(scaled, underflow, _mm512_and_si512(value, sign_bits));
     } else {
       auto overflow = ~less<Width>(mag, splat<Width>(infinity - (uint64_t(omod) << fraction)));
-      unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+      unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
       auto negative = equal<Width>(_mm512_and_si512(value, sign_bits), sign_bits);
       auto to_inf = rounding == 0 ? ~0U : rounding == 1 ? ~negative : rounding == 2 ? negative : 0;
       if constexpr (Width == 16) {
         // FP16_OVFL saturates finite overflow even when rounding would select infinity.
-        if (flags & RJ_ARITH_FP16_OVFL) {
+        if (flags & RJ_INTERNAL_ARITH_FP16_OVFL) {
           to_inf = 0;
         }
       }
@@ -193,7 +193,7 @@ template <int Width> __m512i finish(__m512i value, uint64_t flags, uint32_t mode
     }
     value = select<Width>(value, normal, scaled);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     auto mag = _mm512_and_si512(value, magnitude);
     auto nan = less<Width>(inf, mag);
     auto negative = equal<Width>(_mm512_and_si512(value, sign_bits), sign_bits);
@@ -207,7 +207,7 @@ template <int Width> __m512i finish(__m512i value, uint64_t flags, uint32_t mode
     } else {
       clamped = ordered_pair<Width>(zero, ordered_pair<Width>(one, value, false), true);
     }
-    value = select<Width>(clamped, nan, flags & RJ_ARITH_FP_DX10_CLAMP_OFF ? value : zero);
+    value = select<Width>(clamped, nan, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF ? value : zero);
   }
   return value;
 }
@@ -233,9 +233,9 @@ template <int Width, auto op>
   bool first_nan = op != Op::MinLegacyCdna && op != Op::MaxLegacyCdna;
   bool propagate = op == Op::Minimum || op == Op::Maximum;
   if constexpr (Width == 32) {
-    if ((mode &
-         (RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B)) &&
-        !(mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP))) {
+    if ((mode & (RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
+                 RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B)) &&
+        !(mode & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP))) {
       // MIN/MAX with suppressed exceptions selects normal values directly. Handle
       // zeros, denormals and NaNs by encoding to preserve guest ties and payloads.
       __m512i result[2];
@@ -304,7 +304,7 @@ template <int Width, Minmax3 Op>
     auto load = [&](const uint32_t *v, int operand) {
       auto bits = _mm512_loadu_si512(v + lane);
       if constexpr (Width == 16) {
-        if (mode & (RJ_ARITH_ALU_HIGH_A << operand)) {
+        if (mode & (RJ_INTERNAL_ARITH_ALU_HIGH_A << operand)) {
           bits = _mm512_srli_epi32(bits, 16);
         }
         bits = _mm512_and_si512(bits, _mm512_set1_epi32(0xffff));
@@ -320,7 +320,7 @@ template <int Width, Minmax3 Op>
     auto nx = nan(x), ny = nan(y), nz = nan(z);
     bool sensitive = false;
     if constexpr (P::legacy) {
-      if (flags & RJ_ARITH_FP_IEEE_MODE) {
+      if (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) {
         auto signaling = [&](auto v, unsigned n) {
           return n &
                  equal<Width>(_mm512_and_si512(v, splat<Width>(F::quiet)), _mm512_setzero_si512());
@@ -393,7 +393,7 @@ template <int Width, Minmax3 Op>
     }
     value = finish<Width>(value, flags, mode);
     if constexpr (Width == 16) {
-      bool high = mode & RJ_ARITH_ALU_HIGH_D;
+      bool high = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D;
       auto previous = _mm512_and_si512(_mm512_loadu_si512(d + lane),
                                        _mm512_set1_epi32(high ? 0xffff : int(0xffff0000U)));
       value = _mm512_or_si512(previous, high ? _mm512_slli_epi32(value, 16) : value);
@@ -479,9 +479,10 @@ void selection_f32_x86_64_v4(Binary op, uint64_t flags, uint32_t exec_mask, uint
 namespace {
 // Pack the two selected source halves and their independent sign modifiers.
 __m512i prepare_packed(__m512i v, uint32_t lo, uint32_t hi) {
-  auto even = lo & RJ_ARITH_ALU_HIGH_A ? _mm512_srli_epi32(v, 16) : v;
-  auto odd = hi & RJ_ARITH_ALU_HIGH_A ? v : _mm512_slli_epi32(v, 16);
-  int sign = (lo & RJ_ARITH_ALU_NEG_A ? 0x8000 : 0) | (hi & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  auto even = lo & RJ_INTERNAL_ARITH_ALU_HIGH_A ? _mm512_srli_epi32(v, 16) : v;
+  auto odd = hi & RJ_INTERNAL_ARITH_ALU_HIGH_A ? v : _mm512_slli_epi32(v, 16);
+  int sign = (lo & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x8000 : 0) |
+             (hi & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
   return _mm512_xor_si512(_mm512_mask_blend_epi16(0xaaaaaaaau, even, odd), _mm512_set1_epi32(sign));
 }
 
@@ -491,7 +492,7 @@ __m512i pick_halfword(__m512i x, __m512i y, Binary op, uint64_t flags, bool clam
   constexpr int inf = Bf16 ? 0x7f80 : 0x7c00, quiet = Bf16 ? 0x40 : 0x200;
   auto zero = _mm512_setzero_si512(), mag = _mm512_set1_epi16(0x7fff);
   auto mx = _mm512_and_si512(x, mag), my = _mm512_and_si512(y, mag);
-  if (!Bf16 && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+  if (!Bf16 && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
     x = _mm512_mask_mov_epi16(x, _mm512_cmplt_epu16_mask(mx, _mm512_set1_epi16(0x400)),
                               _mm512_andnot_si512(mag, x));
     y = _mm512_mask_mov_epi16(y, _mm512_cmplt_epu16_mask(my, _mm512_set1_epi16(0x400)),
@@ -519,7 +520,7 @@ __m512i pick_halfword(__m512i x, __m512i y, Binary op, uint64_t flags, bool clam
       auto both = legacy ? (op == Binary::MinLegacyCdna || op == Binary::MaxLegacyCdna ? y : x)
                          : _mm512_or_si512(x, q);
       chosen = _mm512_mask_mov_epi16(chosen, nx & ny, both);
-      if (legacy && (flags & RJ_ARITH_FP_IEEE_MODE)) {
+      if (legacy && (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
         auto sx = nx & _mm512_cmpeq_epi16_mask(_mm512_and_si512(x, q), zero);
         auto sy = ny & _mm512_cmpeq_epi16_mask(_mm512_and_si512(y, q), zero);
         chosen = _mm512_mask_mov_epi16(chosen, sy, _mm512_or_si512(y, q));
@@ -531,7 +532,8 @@ __m512i pick_halfword(__m512i x, __m512i y, Binary op, uint64_t flags, bool clam
     auto n = _mm512_cmpgt_epu16_mask(_mm512_and_si512(chosen, mag), _mm512_set1_epi16(inf));
     auto bounded =
         _mm512_max_epi16(zero, _mm512_min_epi16(chosen, _mm512_set1_epi16(Bf16 ? 0x3f80 : 0x3c00)));
-    chosen = _mm512_mask_mov_epi16(bounded, n, flags & RJ_ARITH_FP_DX10_CLAMP_OFF ? chosen : zero);
+    chosen = _mm512_mask_mov_epi16(bounded, n,
+                                   flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF ? chosen : zero);
   }
   return chosen;
 }
@@ -545,7 +547,7 @@ void packed_selection(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t mo
   for (int part = 0; part < 2; ++part) {
     auto x = prepare_packed(_mm512_loadu_si512(a + 16 * part), lo, hi);
     auto y = prepare_packed(_mm512_loadu_si512(b + 16 * part), lo >> 1, hi >> 1);
-    results[part] = pick_halfword<Bf16>(x, y, op, flags, mode & RJ_ARITH_PK_CLAMP);
+    results[part] = pick_halfword<Bf16>(x, y, op, flags, mode & RJ_INTERNAL_ARITH_PK_CLAMP);
   }
   for (int part = 0; part < 2; ++part) {
     _mm512_mask_storeu_epi32(d + 16 * part, __mmask16(exec_mask >> (16 * part)), results[part]);
@@ -591,29 +593,30 @@ void selection_f16_x86_64_v4(Binary op, bool packed, uint64_t flags, uint32_t ex
   if (packed) {
     return packed_selection<false>(op, flags, exec_mask, mode, d, a, b);
   }
-  if (!(mode & RJ_ARITH_ALU_OMOD_MASK)) {
+  if (!(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)) {
     auto source = [](const uint32_t *v, uint32_t m) {
       auto low = _mm512_loadu_si512(v), high = _mm512_loadu_si512(v + 16);
-      if (m & RJ_ARITH_ALU_HIGH_A) {
+      if (m & RJ_INTERNAL_ARITH_ALU_HIGH_A) {
         low = _mm512_srli_epi32(low, 16);
         high = _mm512_srli_epi32(high, 16);
       }
       auto bits = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi32_epi16(low)),
                                      _mm512_cvtepi32_epi16(high), 1);
-      if (m & RJ_ARITH_ALU_ABS_A) {
+      if (m & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         bits = _mm512_and_si512(bits, _mm512_set1_epi16(0x7fff));
       }
-      return m & RJ_ARITH_ALU_NEG_A ? _mm512_xor_si512(bits, _mm512_set1_epi16(short(0x8000)))
-                                    : bits;
+      return m & RJ_INTERNAL_ARITH_ALU_NEG_A
+                 ? _mm512_xor_si512(bits, _mm512_set1_epi16(short(0x8000)))
+                 : bits;
     };
     auto bits = pick_halfword<false>(source(a, mode), source(b, mode >> 1), op, flags,
-                                     mode & RJ_ARITH_ALU_CLAMP);
+                                     mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
     auto low = _mm512_cvtepu16_epi32(_mm512_castsi512_si256(bits));
     auto high = _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(bits, 1));
     for (int part = 0; part < 2; ++part) {
       auto v = part ? high : low;
       auto old = _mm512_loadu_si512(d + 16 * part);
-      auto out = mode & RJ_ARITH_ALU_HIGH_D
+      auto out = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D
                      ? _mm512_mask_blend_epi16(0xaaaaaaaau, old, _mm512_slli_epi32(v, 16))
                      : _mm512_mask_blend_epi16(0xaaaaaaaau, v, old);
       _mm512_mask_storeu_epi32(d + 16 * part, __mmask16(exec_mask >> (16 * part)), out);
@@ -626,14 +629,14 @@ void selection_f16_x86_64_v4(Binary op, bool packed, uint64_t flags, uint32_t ex
                       op == Binary::MinLegacyCdna || op == Binary::MaxLegacyCdna;
   const bool first_nan = op != Binary::MinLegacyCdna && op != Binary::MaxLegacyCdna;
   const bool propagate = op == Binary::Minimum || op == Binary::Maximum;
-  const bool high = mode & RJ_ARITH_ALU_HIGH_D;
+  const bool high = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D;
   uint32_t result[32];
   for (int lane = 0; lane < 32; lane += 16) {
     auto x = _mm512_loadu_si512(a + lane), y = _mm512_loadu_si512(b + lane);
-    if (mode & RJ_ARITH_ALU_HIGH_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) {
       x = _mm512_srli_epi32(x, 16);
     }
-    if (mode & RJ_ARITH_ALU_HIGH_B) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B) {
       y = _mm512_srli_epi32(y, 16);
     }
     auto mask = _mm512_set1_epi32(0xffff);
@@ -674,8 +677,9 @@ bool packed_f16_has_nan_x86_64_v4(uint64_t exec_mask, int lanes, uint32_t mode,
   const auto mag16 = _mm512_set1_epi16(0x7fff);
   // Without half selectors every operand contributes both halves. The loop below would derive
   // the same magnitude mask for each of them; hoisting it lets one pass cover all operands.
-  if (!(mode & (RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_LO_C_HIGH |
-                RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_HI_B_LOW | RJ_ARITH_PK_HI_C_LOW))) {
+  if (!(mode & (RJ_INTERNAL_ARITH_PK_LO_A_HIGH | RJ_INTERNAL_ARITH_PK_LO_B_HIGH |
+                RJ_INTERNAL_ARITH_PK_LO_C_HIGH | RJ_INTERNAL_ARITH_PK_HI_A_LOW |
+                RJ_INTERNAL_ARITH_PK_HI_B_LOW | RJ_INTERNAL_ARITH_PK_HI_C_LOW))) {
     auto peak = _mm512_setzero_si512();
     for (int lane = 0; lane < lanes; lane += 16) {
       const __mmask16 active = __mmask16(exec_mask >> lane);
@@ -725,7 +729,7 @@ void packed_minmax3_f16_x86_64_v4(bool maximum, bool propagate, bool canonical_n
   const uint32_t hi = packed_half_instruction_flags(mode, true);
   const Binary op = propagate ? (maximum ? Binary::Maximum : Binary::Minimum)
                               : (maximum ? Binary::MaxNum : Binary::MinNum);
-  const bool clamp = (mode & RJ_ARITH_PK_CLAMP) != 0;
+  const bool clamp = (mode & RJ_INTERNAL_ARITH_PK_CLAMP) != 0;
   const auto zero = _mm512_setzero_si512();
   const auto mag = _mm512_set1_epi16(0x7fff);
   const auto inf = _mm512_set1_epi16(0x7c00);
@@ -750,8 +754,8 @@ void packed_minmax3_f16_x86_64_v4(bool maximum, bool propagate, bool canonical_n
       const auto one = _mm512_set1_epi16(0x3c00);
       auto n = _mm512_cmpgt_epu16_mask(_mm512_and_si512(chosen, mag), inf);
       auto bounded = _mm512_max_epi16(zero, _mm512_min_epi16(chosen, one));
-      chosen =
-          _mm512_mask_mov_epi16(bounded, n, (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? chosen : zero);
+      chosen = _mm512_mask_mov_epi16(bounded, n,
+                                     (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ? chosen : zero);
     }
     results[part] = chosen;
   }

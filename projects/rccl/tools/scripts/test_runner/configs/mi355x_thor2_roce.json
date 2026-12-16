@@ -4847,6 +4847,11 @@
           "test_filter": "DdaIpcMPI_Simple.*:DdaIpcMPI_Numerics.*"
         },
         {
+          "name": "DDA_IpcAlltoAllIndexData_8Ranks",
+          "description": "DDA IPC AlltoAll from one block to multi-pass grids, with in-kernel staging and, past 512 KiB per peer under a lifted table cap, the host pre-copy; fp32/bf16, out-of-place and in-place, three back-to-back calls with new data each, every word checked on every rank",
+          "test_filter": "DdaIpcMPI_IndexData.AlltoAll*"
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",
@@ -4881,6 +4886,41 @@
             "RCCL_DDA_BC_IPC_MAX_BYTES": "67108864",
             "RCCL_DDA_BC_IPC_PIPE_MIN_BYTES": "2097152"
           }
+        }
+      ]
+    },
+    "ce_rma_internal_ctx_uneven_nodes": {
+      "extends": "ce_base",
+      "num_ranks": 12,
+      "num_nodes": 2,
+      "num_gpus": 8,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_RMA_EAGER_INIT": "1",
+        "NCCL_WIN_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "CE_RmaInternalCtx_UnevenNodes_NonSymmetric",
+          "description": "8 + 4 ranks on 2 nodes, non-symmetric comm, CTA policy ZERO, eager RMA connect: no rank builds internal RMA contexts, the connect completes on the 8-rank node, and the comm runs an AllGather (AICOMRCCL-4266)",
+          "test_filter": "CeRmaInternalCtxUnevenNodesTest.*"
+        }
+      ]
+    },
+    "ce_rma_internal_ctx_uneven_nodes_symmetric": {
+      "extends": "ce_base",
+      "num_ranks": 12,
+      "num_nodes": 2,
+      "num_gpus": 8,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_RMA_EAGER_INIT": "1"
+      },
+      "tests": [
+        {
+          "name": "CE_RmaInternalCtx_UnevenNodes_RanksAgree",
+          "description": "8 + 4 ranks on 2 nodes with symmetric windows left at their default: every rank decides alike whether to build internal RMA contexts and the comm runs an AllGather",
+          "test_filter": "CeRmaInternalCtxUnevenNodesTest.AllRanksAgreeOnInternalContexts"
         }
       ]
     },
@@ -8107,6 +8147,18 @@
       "name": "CE Tests - Hierarchical AlltoAllv (multi-node)",
       "description": "Hierarchical CE AlltoAllv on 2 nodes (2 ranks/node): MultiNodeHierarchical, ChunkBoundary, and Sparse. Skips when scale-out CE prerequisites are absent.",
       "config": "ce_hier_alltoallv",
+      "enabled": true
+    },
+    {
+      "name": "CE Tests - Internal RMA contexts, uneven nodes (8+4 ranks, non-symmetric)",
+      "description": "Internal RMA contexts must be gated identically on every rank when two nodes hold different rank counts and the comm is non-symmetric (NCCL_WIN_ENABLE=0, eager RMA connect). Needs 2 nodes with 8 GPUs on the first; skips when host RMA is unavailable.",
+      "config": "ce_rma_internal_ctx_uneven_nodes",
+      "enabled": true
+    },
+    {
+      "name": "CE Tests - Internal RMA contexts, uneven nodes (8+4 ranks, symmetric)",
+      "description": "Same 8 + 4 layout with symmetric windows at their default: all ranks must agree on the internal RMA context decision. Needs 2 nodes with 8 GPUs on the first.",
+      "config": "ce_rma_internal_ctx_uneven_nodes_symmetric",
       "enabled": true
     },
     {

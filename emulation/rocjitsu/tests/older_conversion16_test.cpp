@@ -49,20 +49,21 @@ uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned 
     const unsigned destination_denorm =
         wide ? wave.fp_denorm_mode_f32() : wave.fp_denorm_mode_f16_f64();
     const unsigned rounding = wide ? wave.fp_round_mode_f32() : wave.fp_round_mode_f16_f64();
-    uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24);
-    flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
-    flags |= wave.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF;
-    flags |= !wide && wave.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
-    flags |= operation >= 4 && !(source_denorm & 1) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
-    flags |= (destination_denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-    uint64_t modifiers = (uint64_t(omod) << 6) | (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                         (operation >= 4 && absolute ? RJ_ARITH_ALU_ABS_A : 0) |
-                         (operation >= 4 && negate ? RJ_ARITH_ALU_NEG_A : 0);
-    modifiers |= sdwa ? RJ_ARITH_CVT_SDWA : 0;
-    const auto function = operation == 0   ? rj_arith_v_cvt_f16_i16_w32_gfx942
-                          : operation == 1 ? rj_arith_v_cvt_f16_u16_w32_gfx942
-                          : operation == 4 ? rj_arith_v_cvt_f16_f32_w32_gfx942
-                                           : rj_arith_v_cvt_f32_f16_w32;
+    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24);
+    flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
+    flags |= wave.dx10_clamp() ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= !wide && wave.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0;
+    flags |=
+        operation >= 4 && !(source_denorm & 1) ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
+    flags |= (destination_denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    uint64_t modifiers = (uint64_t(omod) << 6) | (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                         (operation >= 4 && absolute ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                         (operation >= 4 && negate ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
+    modifiers |= sdwa ? RJ_INTERNAL_ARITH_CVT_SDWA : 0;
+    const auto function = operation == 0   ? rj_internal_arith_v_cvt_f16_i16_w32_gfx942
+                          : operation == 1 ? rj_internal_arith_v_cvt_f16_u16_w32_gfx942
+                          : operation == 4 ? rj_internal_arith_v_cvt_f16_f32_w32_gfx942
+                                           : rj_internal_arith_v_cvt_f32_f16_w32;
     return uint32_t(rocjitsu::test::conversion_binding(function, flags, modifiers, raw));
   }
   raw = (absolute ? raw & 0x7fffU : raw) ^ (negate ? 0x8000U : 0);

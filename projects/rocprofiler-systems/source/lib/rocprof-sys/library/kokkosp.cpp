@@ -30,6 +30,7 @@
 #include <timemory/utility/procfs/maps.hpp>
 #include <timemory/utility/types.hpp>
 
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "logger/debug.hpp"
@@ -725,8 +726,8 @@ extern "C"
                                  fmt::format("[{}]", src_ptr), size);
 
         auto const name =
-            fmt::format("{} {} <- {} [deep_copy]", _kp_prefix, dst_handle.name, dst_name,
-                        src_handle.name, src_name);
+            fmt::format("{} {} [{}] <- {} [{}] [deep_copy]", _kp_prefix, dst_name,
+                        dst_handle.name, src_name, src_handle.name);
 
         auto& _data = kokkosp::get_profiler_stack<kokkosp_region>();
         _data.emplace_back(name);
