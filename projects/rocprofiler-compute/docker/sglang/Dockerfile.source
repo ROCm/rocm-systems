@@ -1,14 +1,12 @@
 # ROCm SGLang validation image. SGLang is built from git on TheRock wheels.
 # Not an AMD-certified SGLang product. Index: https://nightly.repo.amd.com/rocm/whl-next/
 # GFX_ARCH selects the wheel extra (gfx942, gfx950, gfx1250). Default is gfx950.
-# Override ROCM_DIST_NAME for another GPU. The dist is for cmake only. It is not on PATH.
 FROM ubuntu:24.04
 
 ARG COMPUTE=
-ARG ROCM_VERSION=10.3.0a20261202
+ARG ROCM_VERSION=latest
 ARG GFX_ARCH=gfx950
 ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:<tag>
-ARG ROCM_DIST_NAME=<tarball_name>
 ARG SGLANG_GIT_REF=37b34bee50ed714fae7cd419b68051ba65c4c335
 ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
 
@@ -26,22 +24,27 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # AITER pin from sgl-project/sglang docker/rocm.Dockerfile (gfx950 ROCm 10 flavor).
 ARG AITER_REPO=https://github.com/ROCm/aiter.git
 
+# Empty ROCM_VERSION: no wheels. latest: nightly wheels. Else pin that id.
 RUN python3.12 -m venv /rocm-venv && \
     /rocm-venv/bin/pip install --upgrade pip && \
-    /rocm-venv/bin/pip install \
-        --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
-        "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}" \
-        "torch[device-${GFX_ARCH}]==2.14.0+rocm${ROCM_VERSION}" \
-        "torchvision[device-${GFX_ARCH}]==0.29.0+rocm${ROCM_VERSION}" \
-        "torchaudio==2.11.0.3+rocm${ROCM_VERSION}"
-
-RUN /rocm-venv/bin/rocm-sdk init
-
-# Matching dist: cmake packages and headers for the native tool. Not on PATH.
-ARG ROCM_DIST_URL=https://nightly.repo.amd.com/rocm/core/tarball
-RUN mkdir -p /opt/rocm && \
-    curl -fL "${ROCM_DIST_URL}/${ROCM_DIST_NAME}" | tar -xz -C /opt/rocm && \
-    printf '%s\n' "${ROCM_VERSION}" > /opt/rocm.version
+    if [ -z "${ROCM_VERSION}" ]; then \
+        :; \
+    elif [ "${ROCM_VERSION}" = latest ]; then \
+        /rocm-venv/bin/pip install \
+            --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]" \
+            "torch[device-${GFX_ARCH}]" \
+            "torchvision[device-${GFX_ARCH}]" \
+            torchaudio; \
+    else \
+        /rocm-venv/bin/pip install \
+            --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}" \
+            "torch[device-${GFX_ARCH}]==2.14.0+rocm${ROCM_VERSION}" \
+            "torchvision[device-${GFX_ARCH}]==0.29.0+rocm${ROCM_VERSION}" \
+            "torchaudio==2.11.0.3+rocm${ROCM_VERSION}"; \
+    fi && \
+    if [ -n "${ROCM_VERSION}" ]; then /rocm-venv/bin/rocm-sdk init; fi
 
 ENV VIRTUAL_ENV=/rocm-venv \
     PATH="/opt/sglang-benchmarks:/rocm-venv/bin:/rocm-venv/lib/python3.12/site-packages/_rocm_sdk_devel/bin:${PATH}" \
