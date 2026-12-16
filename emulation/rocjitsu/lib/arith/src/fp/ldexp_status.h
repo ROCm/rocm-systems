@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/validation.h"
+#include "common/vgpr.h"
 #include "fp/float_output.h"
 #include "register/dpp.h"
 
@@ -47,13 +48,14 @@ uint32_t ldexp_causes(typename IeeeFormat<Width>::Bits raw, int32_t adjustment, 
 }
 
 template <int Width, bool Legacy, bool AllowDpp = true, typename Mask, typename Numeric>
-int rdna_ldexp(uint64_t flags, Mask exec, uint64_t mod, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b, uint32_t *status,
+int rdna_ldexp(uint64_t flags, Mask exec, uint64_t mod,
+               rocjitsu::arith::VgprOperand<Width, uint32_t> d,
+               rocjitsu::arith::VgprSource<Width> a, const uint32_t *b, uint32_t *status,
                Numeric numeric) {
   if constexpr (AllowDpp && Width != 64) {
     if (mod >> 32) {
       return execute_routed_wave(flags, exec, mod, a, status,
-                                 [&](Mask lanes, const uint32_t *const *source) {
+                                 [&](Mask lanes, const uint32_t *source) {
                                    return rdna_ldexp<Width, Legacy>(flags, lanes, uint32_t(mod), d,
                                                                     source, b, status, numeric);
                                  });
@@ -80,12 +82,11 @@ int rdna_ldexp(uint64_t flags, Mask exec, uint64_t mod, uint32_t *const *d,
       (!Legacy || (!scale && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)))) {
     for (Mask active = exec; active; active &= active - 1) {
       const int lane = __builtin_ctzll(active);
-      typename IeeeFormat<Width>::Bits raw = a[0][lane];
-      int32_t adj = bit_cast<int32_t>(b[0][lane]);
+      typename IeeeFormat<Width>::Bits raw = vgpr_word(a, 0)[lane];
+      int32_t adj = bit_cast<int32_t>(b[lane]);
       if constexpr (Width == 16) {
         raw = uint16_t(raw >> (mod & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
-        adj = bit_cast<int16_t>(
-            uint16_t(b[0][lane] >> (mod & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0)));
+        adj = bit_cast<int16_t>(uint16_t(b[lane] >> (mod & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0)));
       } else if constexpr (Width == 64) {
         raw |= uint64_t(a[1][lane]) << 32;
       }

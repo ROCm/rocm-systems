@@ -46,8 +46,8 @@ TEST(FpBinaryF32Gfx1250, Arithmetic) {
           // ADD/SUB do not report status, so their output pointer remains unused.
           uint32_t *status_output = c.op == 3 ? &status : nullptr;
           const int error =
-              wave64 ? calls64[c.op](cpu | semantics, 1, c.modifiers, &d, &x, &y, status_output)
-                     : calls32[c.op](cpu | semantics, 1, c.modifiers, &d, &x, &y, status_output);
+              wave64 ? calls64[c.op](cpu | semantics, 1, c.modifiers, d, x, y, status_output)
+                     : calls32[c.op](cpu | semantics, 1, c.modifiers, d, x, y, status_output);
           const bool strict =
               semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
               semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;

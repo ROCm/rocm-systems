@@ -558,12 +558,12 @@ TEST(NormalizedHalfStatus, ClassifiesSelectedHalfBeforeAnAliasedWrite) {
   uint32_t state = 0x40;
   const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
   ASSERT_EQ(rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx12(flags, 1, RJ_INTERNAL_ARITH_ALU_HIGH_A,
-                                                           &d, &a, &state),
+                                                           d, a, &state),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(state, 0x40u | RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
   words[0] = 0xabcd0001;
   ASSERT_EQ(rj_internal_arith_v_cvt_norm_i16_f16_w32(flags | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1,
-                                                     0, &d, &a, &state),
+                                                     0, d, a, &state),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(state,
             0x40u | RJ_INTERNAL_ARITH_EXCEPTION_INVALID | RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM);
@@ -572,8 +572,7 @@ TEST(NormalizedHalfStatus, ClassifiesSelectedHalfBeforeAnAliasedWrite) {
 // MODE 0xf0 captures of v_cvt_norm_i16_f16_e64 (gfx1100, gfx1201): every nonzero OMOD suppresses
 // INVALID and INPUT_DENORM on gfx1100 only; CLAMP suppresses them on both.
 TEST(NormalizedHalfStatus, OmodSuppressesOnlyBeforeGfx12AndClampSuppressesEverywhere) {
-  using Entry =
-      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  using Entry = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
   const Entry entries[] = {rj_internal_arith_v_cvt_norm_i16_f16_w32,
                            rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx12};
   for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
@@ -587,8 +586,7 @@ TEST(NormalizedHalfStatus, OmodSuppressesOnlyBeforeGfx12AndClampSuppressesEveryw
             const uint32_t *a = words;
             uint32_t state = 0;
             ASSERT_EQ(entries[gfx12](semantics | (gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF),
-                                     1, omod * RJ_INTERNAL_ARITH_ALU_OMOD_2 | clamp, &d, &a,
-                                     &state),
+                                     1, omod * RJ_INTERNAL_ARITH_ALU_OMOD_2 | clamp, d, a, &state),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(words[0] & 0xffffu, 0u);
             EXPECT_EQ(state, clamp || (omod && !gfx12) ? 0u : cause)

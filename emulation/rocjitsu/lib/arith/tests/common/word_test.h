@@ -90,9 +90,8 @@ template <typename Mask> bool integer_source(uint64_t mode, Mask exec_mask, int 
 // Same one-word ALU contract for unary, binary and ternary instructions.
 // Only argument count differs; numerical behavior stays in family references.
 template <int Operands, typename Call, typename Mask>
-int call_integer_word(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
-                      const uint32_t *const *a, const uint32_t *const *b,
-                      const uint32_t *const *c) {
+int call_integer_word(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
+                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if constexpr (Operands == 1) {
     return call(flags, exec_mask, mode, d, a);
   } else if constexpr (Operands == 2) {
@@ -112,8 +111,8 @@ void check_integer_word(Call call, Reference reference, uint64_t low_modifiers,
   expect_alu_invalid_flags<SupportsDpp>(
       [&](uint64_t flags, uint64_t mode) {
         auto r = input;
-        int error = call_integer_word<Operands>(call, flags, ~Mask(0), mode, r.v + 8, r.v, r.v + 2,
-                                                r.v + 4);
+        int error = call_integer_word<Operands>(call, flags, ~Mask(0), mode, r.v[8], r.v[0], r.v[2],
+                                                r.v[4]);
         expect_integer_registers(r, input);
         EXPECT_EQ(call_integer_word<Operands>(call, flags, ~Mask(0), mode, nullptr, nullptr,
                                               nullptr, nullptr),
@@ -145,9 +144,9 @@ void check_integer_word(Call call, Reference reference, uint64_t low_modifiers,
           }
           uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
           ASSERT_EQ(call_integer_word<Operands>(
-                        call, flags, exec_mask, mode, exec_mask ? r.v + aliasing_offset : nullptr,
-                        exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr,
-                        exec_mask ? r.v + 4 : nullptr),
+                        call, flags, exec_mask, mode, exec_mask ? r.v[aliasing_offset] : nullptr,
+                        exec_mask ? r.v[0] : nullptr, exec_mask ? r.v[2] : nullptr,
+                        exec_mask ? r.v[4] : nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           expect_integer_registers(r, expected);
         }

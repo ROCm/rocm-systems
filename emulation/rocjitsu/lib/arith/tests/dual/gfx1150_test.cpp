@@ -43,7 +43,7 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
                           cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                               RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                               (uint64_t(rounding) << 24),
-                          exec_mask, 0, input.v + aliasing_offset, input.v, input.v + 1, &status),
+                          exec_mask, 0, input.v[aliasing_offset], input.v[0], input.v[1], &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 32; ++lane) {
               EXPECT_EQ(input.v[aliasing_offset][lane], (exec_mask & (1U << lane))
@@ -75,7 +75,7 @@ TEST(DualGfx1150, LooseDx9OutputFlushing) {
         ASSERT_EQ(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
                       cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                      exec_mask, 0, actual.v + aliasing_offset, actual.v, actual.v + 1, &status),
+                      exec_mask, 0, actual.v[aliasing_offset], actual.v[0], actual.v[1], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(actual.v[aliasing_offset][lane],

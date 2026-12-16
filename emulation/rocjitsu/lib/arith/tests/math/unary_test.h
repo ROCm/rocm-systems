@@ -83,11 +83,11 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
         WaveMask<Lanes> exec_mask =
             scenario & 2 ? WaveMask<Lanes>(0xaaaaaaaaaaaaaaaaULL) : ~WaveMask<Lanes>(0);
         auto expected = input;
-        ASSERT_EQ(call(flags, exec_mask, mode, expected.v + dest, expected.v, nullptr),
+        ASSERT_EQ(call(flags, exec_mask, mode, expected.v[dest], expected.v[0], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (uint64_t cpu : cpus) {
           auto actual = input;
-          ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v + dest, actual.v, nullptr),
+          ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v[dest], actual.v[0], nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             ASSERT_EQ(actual.v[dest][lane], expected.v[dest][lane])
@@ -195,13 +195,13 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
         auto expected = input;
         uint32_t expected_status = 0x80000000U;
         ASSERT_EQ(
-            call(flags, exec_mask, mode, expected.v + destination, expected.v, &expected_status),
+            call(flags, exec_mask, mode, expected.v[destination], expected.v[0], &expected_status),
             RJ_INTERNAL_ARITH_SUCCESS);
         for (auto cpu : cpus) {
           auto actual = input;
           uint32_t status = 0x80000000U;
           SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu);
-          ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v + destination, actual.v, &status),
+          ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v[destination], actual.v[0], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, expected_status);
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -281,7 +281,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
               : !accepts_exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
                   ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                   : RJ_INTERNAL_ARITH_SUCCESS;
-          ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, &status),
+          ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v[d], actual.v[0], &status),
                     wanted);
           if (wanted) {
             actual.expect_preserved(input, 0, 0);
@@ -350,8 +350,8 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
   expect_alu_invalid_flags<true>(
       [&](auto f, auto m) {
         uint32_t status = 0x80000040U;
-        int error =
-            call(f, WaveMask<Lanes>(~WaveMask<Lanes>(0)), m, unchanged.v + 1, unchanged.v, &status);
+        int error = call(f, WaveMask<Lanes>(~WaveMask<Lanes>(0)), m, unchanged.v[1], unchanged.v[0],
+                         &status);
         unchanged.expect_preserved(random_input, 0, 0);
         EXPECT_EQ(status, 0x80000040U);
         return error;
@@ -371,7 +371,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           }
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                              RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-                         WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
+                         WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v[1], r.v[0], nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             hash = capture_hash_word(hash, uint16_t(r.v[1][lane]));
@@ -413,7 +413,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           uint32_t status = 0x80000040U;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                              (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF),
-                         exec_mask, 0, r.v + 1, r.v, &status),
+                         exec_mask, 0, r.v[1], r.v[0], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000040U | (exec_mask & 0x80 ? sample.causes : 0));
         }
@@ -435,7 +435,8 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
             auto exec_mask = exec_mask_for_case<Lanes>(scenario);
             uint32_t status = 0x80000000U;
             ASSERT_EQ(call(cpu | semantics | (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF),
-                           exec_mask, clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0, r.v, r.v, &status),
+                           exec_mask, clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0, r.v[0], r.v[0],
+                           &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             bool report = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             bool exceptional = (exec_mask & 1) || ((exec_mask >> (Lanes - 1)) & 1);
@@ -451,8 +452,8 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
 // IEEE clear. Keep the existing arithmetic/aliasing checks and pin down that delta.
 template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Call call, int op) {
   // The direct strict rejection is checked below.
-  auto numeric = [call](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode,
-                        uint32_t *const *d, const uint32_t *const *a, uint32_t *status) {
+  auto numeric = [call](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode, uint32_t *d,
+                        const uint32_t *a, uint32_t *status) {
     if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
       flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
@@ -474,7 +475,7 @@ template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Ca
         const bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
         uint32_t status = 0x80;
         ASSERT_EQ(call(cpu | semantics | ieee | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                       ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v, r.v, &status),
+                       ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[0], r.v[0], &status),
                   strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                          : RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80U);

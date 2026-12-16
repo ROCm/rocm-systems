@@ -12,10 +12,8 @@ template <int Bits, int Lanes, typename Call> void check_packed(Call call) {
   constexpr int Words = Bits / 2, LowWords = Bits == 4 ? 1 : 2;
   rocjitsu::arith::test::check_register<Lanes, false, 12>(
       [call](auto f, auto e, auto m, auto &r, int d, int) {
-        const uint32_t *a[] = {r.v[0], r.v[1]};
-        const uint32_t *b[] = {r.v[2], r.v[3]};
-        const uint32_t *c[] = {r.v[4], r.v[5]};
-        return call(f, e, m, r.v + d, a, b, c);
+        return call(f, e, m, r.v + d, r.template operand<Words - LowWords>(0),
+                    r.template operand<LowWords>(2), r.v + 4);
       },
       [](auto &out, const auto &in, auto e, auto, int d, int) {
         for (int lane = 0; lane < Lanes; ++lane) {

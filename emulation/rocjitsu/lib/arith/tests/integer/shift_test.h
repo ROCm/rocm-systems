@@ -26,7 +26,8 @@ template <int Width, int Lanes, typename Call> void check_shift(Call call, Shift
   expect_alu_invalid_flags<Width == 32>(
       [&](uint64_t flags, uint64_t mode) {
         auto r = input;
-        int error = call(flags, ~Mask(0), mode, r.v + 8, r.v, r.v + 2);
+        int error = call(flags, ~Mask(0), mode, r.template operand < Width == 64 ? 2 : 1 > (8),
+                         r.v[0], r.template operand < Width == 64 ? 2 : 1 > (2));
         expect_integer_registers(r, input);
         EXPECT_EQ(call(flags, ~Mask(0), mode, nullptr, nullptr, nullptr),
                   RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
@@ -60,8 +61,10 @@ template <int Width, int Lanes, typename Call> void check_shift(Call call, Shift
             }
           }
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode,
-                         exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
-                         exec_mask ? r.v + 2 : nullptr),
+                         exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset)
+                                   : nullptr,
+                         exec_mask ? r.v[0] : nullptr,
+                         exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (2) : nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           expect_integer_registers(r, expected);
         }
