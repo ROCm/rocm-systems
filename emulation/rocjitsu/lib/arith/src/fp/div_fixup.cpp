@@ -5,6 +5,7 @@
 // Owns public entry points and their validation/dispatch policy.
 
 #include "common/validation.h"
+#include "common/vgpr.h"
 #include "fp/div_fixup_impl.h"
 #include "fp/float_output.h"
 #include "register/dpp.h"
@@ -12,6 +13,24 @@
 #include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
+
+static int rj_arith_v_div_fixup_f16_w32_gfx12_numeric(uint64_t flags, uint32_t exec_mask,
+                                                      uint64_t instruction_flags, uint32_t *d,
+                                                      const uint32_t *a, const uint32_t *b,
+                                                      const uint32_t *c, uint32_t *excp_flag_user);
+static int rj_arith_v_div_fixup_f32_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *trapsts);
+static int rj_arith_v_div_fixup_f64_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *const *c, uint32_t *trapsts);
+static int rj_arith_v_div_fixup_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c,
+                                                [[maybe_unused]] uint32_t *trapsts);
 
 namespace {
 // Fix up division results and special values for the selected lanes. Requires validated
@@ -44,7 +63,7 @@ template <int Width, bool Rdna3, bool Cdna, bool Gfx950 = false>
       }
       unsigned shift = 0;
       if constexpr (Width == 16) {
-        shift = mode & (RJ_ARITH_ALU_HIGH_B << operand) ? 16 : 0;
+        shift = mode & (RJ_INTERNAL_ARITH_ALU_HIGH_B << operand) ? 16 : 0;
         value = (value >> shift) & 65535;
       }
       if (!(value & F::infinity)) {
@@ -61,21 +80,24 @@ template <int Width, bool Rdna3, bool Cdna, bool Gfx950 = false>
       sources[operand][reg] = words[operand][reg];
     }
   }
-  return run<Width, Rdna3, Cdna, Gfx950>(flags & ~RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, exec_mask,
-                                         mode, d, a, sources[0], sources[1], excp_flag_user);
+  return run<Width, Rdna3, Cdna, Gfx950>(flags & ~RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                                         exec_mask, mode, d, a, sources[0], sources[1],
+                                         excp_flag_user);
 }
 
 // Validate controls independently of the requested numerical/reporting policy.
 template <int Width, bool Rdna3> int validate_controls(uint64_t flags, uint32_t mode) {
-  constexpr uint64_t fp_flags = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE |
-                                RJ_ARITH_FP_ROUND_MASK | (Rdna3 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+  constexpr uint64_t fp_flags = RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_ROUND_MASK |
+                                (Rdna3 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
   constexpr uint32_t instruction_controls =
-      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_NEG_A |
-      RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP |
-      (Width == 16
-           ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_HIGH_D
-           : 0);
+      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_ABS_C |
+      RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C |
+      RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP |
+      (Width == 16 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B |
+                         RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_ALU_HIGH_D
+                   : 0);
   return rocjitsu::arith::validate(flags, mode & ~instruction_controls, fp_flags);
 }
 
@@ -85,31 +107,43 @@ template <int Width, bool Rdna3, bool Cdna, bool Gfx950>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t *excp_flag_user) {
+  // gfx950 keeps its calibrated status routing, which may omit storage when TRAPSTS is suppressed.
+  if (!Cdna && !Gfx950 && exec_mask && !excp_flag_user &&
+      rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = validate_controls<Width, Rdna3>(flags, mode)) {
     return error;
   }
-  if (Width == 16 && (flags & RJ_ARITH_FP_ROUND_MASK) &&
+  if (Width == 16 && (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) &&
+      (!Gfx950 || (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) != RJ_INTERNAL_ARITH_FP_ROUND_ZERO) &&
       rocjitsu::arith::reports_fp_status(flags) && rocjitsu::arith::is_exact(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   constexpr bool cdna_numeric = Cdna && !Gfx950;
-  bool cdna_vector = false;
+  constexpr bool cdna_legacy = Cdna && !Gfx950;
+  [[maybe_unused]] const bool simd_width =
+      Width != 16 || cdna_numeric || !(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK);
+  bool simd_flushes = false;
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  cdna_vector = Cdna && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3);
+  simd_flushes = (cdna_legacy || (Gfx950 && simd_width)) &&
+                 rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3);
 #elif defined(RJ_ARITH_HAVE_X86_64_V4)
-  cdna_vector = Cdna && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4);
+  simd_flushes = (cdna_legacy || (Gfx950 && simd_width)) &&
+                 rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4);
 #endif
-  if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && !cdna_vector) {
+  if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && !simd_flushes) {
     return run_flushed<Width, Rdna3, Cdna, Gfx950>(flags, exec_mask, mode, d, a, b, c,
                                                    excp_flag_user);
   }
-  bool report = rocjitsu::arith::reports_fp_status(flags);
+  bool report = rocjitsu::arith::reports_fp_status(flags) &&
+                (!Gfx950 || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF));
   uint32_t exceptions = 0;
-  if constexpr (Rdna3 && Width != 16) {
-    if (report && !cdna_vector) {
+  if constexpr (Rdna3 && Width != 16 && !Gfx950) {
+    if (report && !simd_flushes) {
       for (int lane = 0; lane < 32; ++lane) {
         if (!((exec_mask >> lane) & 1)) {
           continue;
@@ -122,21 +156,22 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
           cv |= T(c[1][lane]) << 32;
         }
         if constexpr (Cdna) {
-          // Legacy CDNA classifies modified sources regardless of CLAMP/DX10.
+          // Legacy CDNA classifies modified sources before CLAMP.
           T values[] = {av, bv, cv};
           using F = rocjitsu::arith::IeeeFormat<Width>;
           for (int i = 0; i < 3; ++i) {
-            if (mode & (RJ_ARITH_ALU_ABS_A << i)) {
+            if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
               values[i] &= F::sign - 1;
             }
-            if (mode & (RJ_ARITH_ALU_NEG_A << i)) {
+            if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
               values[i] ^= F::sign;
             }
           }
           exceptions |= rocjitsu::arith::fixup_legacy_exceptions<Width>(
               values[0], values[1], values[2],
-              mode & ~(RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
-                       RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C),
+              mode & ~(RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+                       RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                       RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C),
               flags);
         } else {
           exceptions |= rocjitsu::arith::fixup_rdna3_exceptions<Width>(av, bv, cv, mode, flags);
@@ -144,40 +179,38 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       }
     }
   }
-  bool saturate = flags & RJ_ARITH_FP16_OVFL;
+  bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
   // Older CDNA/gfx1250 always quiet selected NaNs; gfx950 honors MODE.IEEE like RDNA3.
   // FP16 SIMD final packing uses nearest rounding; directed modes use the scalar packer.
   [[maybe_unused]] const uint64_t numeric_flags =
-      flags | (cdna_numeric ? RJ_ARITH_FP_IEEE_MODE : 0);
+      flags | (cdna_numeric ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if ((Width != 16 || Cdna || !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (simd_width && rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     // Read status operands before the numeric stores, which may alias sources.
-    if (report && (!Rdna3 || Cdna)) {
-      exceptions =
-          rocjitsu::arith::fixup_exceptions_x86_64_v4<Width>(exec_mask, mode, a, b, c, flags, Cdna);
+    if (report && (!Rdna3 || cdna_legacy || Gfx950)) {
+      exceptions = rocjitsu::arith::fixup_exceptions_x86_64_v4<Width>(exec_mask, mode, a, b, c,
+                                                                      flags, cdna_legacy);
     }
     rocjitsu::arith::fixup_x86_64_v4<Width, Rdna3>(exec_mask, mode, numeric_flags, d, a, b, c,
                                                    cdna_numeric);
     if (report) {
       *excp_flag_user |= exceptions;
     }
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if ((Width != 16 || Cdna || !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-    if (report && (!Rdna3 || Cdna)) {
-      exceptions =
-          rocjitsu::arith::fixup_exceptions_x86_64_v3<Width>(exec_mask, mode, a, b, c, flags, Cdna);
+  if (simd_width && rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
+    if (report && (!Rdna3 || cdna_legacy || Gfx950)) {
+      exceptions = rocjitsu::arith::fixup_exceptions_x86_64_v3<Width>(exec_mask, mode, a, b, c,
+                                                                      flags, cdna_legacy);
     }
     rocjitsu::arith::fixup_x86_64_v3<Width, Rdna3>(exec_mask, mode, numeric_flags, d, a, b, c,
                                                    cdna_numeric);
     if (report) {
       *excp_flag_user |= exceptions;
     }
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   using T = typename rocjitsu::arith::IeeeFormat<Width>::Bits;
@@ -190,15 +223,16 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       cv |= T(c[1][lane]) << 32;
     }
     if constexpr (Width == 16) {
-      av = (av >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) & 65535;
-      bv = (bv >> (mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0)) & 65535;
-      cv = (cv >> (mode & RJ_ARITH_ALU_HIGH_C ? 16 : 0)) & 65535;
+      av = (av >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)) & 65535;
+      bv = (bv >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0)) & 65535;
+      cv = (cv >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0)) & 65535;
     }
     result[lane] = rocjitsu::arith::fixup_value<Width, Rdna3>(
-        av, bv, cv, mode, saturate, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24),
-        flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, flags & RJ_ARITH_FP_DX10_CLAMP_OFF,
-        cdna_numeric || (flags & RJ_ARITH_FP_IEEE_MODE), cdna_numeric);
-    if (report && !Rdna3 && ((exec_mask >> lane) & 1)) {
+        av, bv, cv, mode, saturate, unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24),
+        flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+        flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+        cdna_numeric || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE), cdna_numeric);
+    if (report && (!Rdna3 || Gfx950) && ((exec_mask >> lane) & 1)) {
       exceptions |= rocjitsu::arith::fixup_exceptions<Width>(av, bv, cv, mode);
     }
   }
@@ -206,7 +240,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
     for (int lane = 0; lane < 32; ++lane) {
       if ((exec_mask >> lane) & 1) {
         if constexpr (Width == 16) {
-          unsigned shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+          unsigned shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
           d[0][lane] = (d[0][lane] & ~(65535u << shift)) | (result[lane] << shift);
         } else {
           d[reg][lane] = uint32_t(result[lane] >> (Width == 64 ? 32 * reg : 0));
@@ -217,7 +251,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   if (report) {
     *excp_flag_user |= exceptions;
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Fix up division results and special values for Wave64. Reject invalid controls before
@@ -226,20 +260,31 @@ template <int Width, bool Rdna3 = false, bool Cdna = false>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
                uint32_t *excp_flag_user) {
-  constexpr auto instruction =
-      Cdna          ? (Width == 16   ? rj_arith_v_div_fixup_f16_w32_gfx942
-                       : Width == 32 ? rj_arith_v_div_fixup_f32_w32_gfx942
-                                     : rj_arith_v_div_fixup_f64_w32_gfx942)
-      : Width == 16 ? (Rdna3 ? rj_arith_v_div_fixup_f16_w32 : rj_arith_v_div_fixup_f16_w32_gfx12)
-      : Width == 32 ? (Rdna3 ? rj_arith_v_div_fixup_f32_w32 : rj_arith_v_div_fixup_f32_w32_gfx12)
-                    : (Rdna3 ? rj_arith_v_div_fixup_f64_w32 : rj_arith_v_div_fixup_f64_w32_gfx12);
+  if (!Cdna && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  constexpr auto instruction = [] {
+    if constexpr (Width == 16) {
+      return Cdna    ? rj_internal_arith_v_div_fixup_f16_w32_gfx942
+             : Rdna3 ? rj_arith_v_div_fixup_f16_w32_numeric
+                     : rj_arith_v_div_fixup_f16_w32_gfx12_numeric;
+    } else if constexpr (Width == 32) {
+      return Cdna    ? rj_internal_arith_v_div_fixup_f32_w32_gfx942
+             : Rdna3 ? rj_arith_v_div_fixup_f32_w32_numeric
+                     : rj_internal_arith_v_div_fixup_f32_w32_gfx12;
+    } else {
+      return Cdna    ? rj_internal_arith_v_div_fixup_f64_w32_gfx942
+             : Rdna3 ? rj_arith_v_div_fixup_f64_w32_numeric
+                     : rj_internal_arith_v_div_fixup_f64_w32_gfx12;
+    }
+  }();
 
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = instruction(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, excp_flag_user)) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   bool report = !(Width == 16 && Rdna3) && rocjitsu::arith::reports_fp_status(flags);
 
@@ -247,11 +292,11 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   uint32_t exceptions = 0;
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags = mode;
-    if (mode & RJ_ARITH_DPP16) {
+    if (mode & RJ_INTERNAL_ARITH_DPP16) {
       // Each half-wave uses only its own two DPP16 rows.
-      uint64_t rows = (mode & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT;
-      half_instruction_flags =
-          (mode & ~RJ_ARITH_DPP_ROW_MASK) | (((rows >> (half * 2)) & 3) << RJ_ARITH_DPP_ROW_SHIFT);
+      uint64_t rows = (mode & RJ_INTERNAL_ARITH_DPP_ROW_MASK) >> RJ_INTERNAL_ARITH_DPP_ROW_SHIFT;
+      half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
+                               (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
     uint32_t *dest[Width == 64 ? 2 : 1];
     const uint32_t *av[Width == 64 ? 2 : 1], *bv[Width == 64 ? 2 : 1], *cv[Width == 64 ? 2 : 1];
@@ -262,14 +307,18 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
       cv[reg] = c[reg] + half * 32;
     }
     if (int error = instruction(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                                dest, av, bv, cv, report ? &exceptions : nullptr)) {
+                                rocjitsu::arith::vgpr_operand < Width == 64 ? 2 : 1 > (dest),
+                                rocjitsu::arith::vgpr_operand < Width == 64 ? 2 : 1 > (av),
+                                rocjitsu::arith::vgpr_operand < Width == 64 ? 2 : 1 > (bv),
+                                rocjitsu::arith::vgpr_operand < Width == 64 ? 2 : 1 > (cv),
+                                report ? &exceptions : nullptr)) {
       return error;
     }
   }
   if (report) {
     *excp_flag_user |= exceptions;
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Resolve inherited CDNA behavior without advertising a new hardware-qualified model. Older CDNA
@@ -278,77 +327,146 @@ template <int Width, bool Older>
 int run_cdna(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
              const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
              uint32_t *status) {
-  const auto semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  const auto semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (mode >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = validate_controls<Width, Older>(flags, uint32_t(mode))) {
     return error;
   }
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  if (Older && (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE))) {
-    mode &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
+  if (Older && (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+                (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE))) {
+    mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
   }
   return run<Width, true, true>(flags, exec_mask, uint32_t(mode), d, a, b, c, status);
 }
+
+// Classify the original quotient, denominator and numerator before aliased
+// destinations can overwrite any of the three. Input FTZ applies to B and C.
+template <int Width, bool Legacy, typename Mask, typename Numeric>
+int rdna_fixup(uint64_t flags, Mask exec, uint64_t mode,
+               rocjitsu::arith::VgprOperand<Width, uint32_t> d,
+               rocjitsu::arith::VgprSource<Width> a, rocjitsu::arith::VgprSource<Width> b,
+               rocjitsu::arith::VgprSource<Width> c, uint32_t *status, Numeric numeric) {
+  using namespace rocjitsu::arith;
+  if constexpr (Width == 16) {
+    if (mode >> 32) {
+      return execute_routed_wave(flags, exec, mode, a, status,
+                                 [&](Mask lanes, const uint32_t *source) {
+                                   return rdna_fixup<Width, Legacy>(flags, lanes, uint32_t(mode), d,
+                                                                    source, b, c, status, numeric);
+                                 });
+    }
+  }
+  if (mode >> 32) {
+    return numeric(flags, exec, mode, d, a, b, c, status);
+  }
+  if (!reports_fp_status(flags)) {
+    return numeric(flags, exec, mode, d, a, b, c, nullptr);
+  }
+  flags = without_fp_status(flags);
+  if (int error = numeric(flags, Mask{0}, mode, nullptr, nullptr, nullptr, nullptr, nullptr)) {
+    return error;
+  }
+  if (exec && !status) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  using F = IeeeFormat<Width>;
+  uint32_t causes = 0;
+  if (!(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+      (!Legacy || ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
+                   !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)))) {
+    for (Mask active = exec; active; active &= active - 1) {
+      const int lane = __builtin_ctzll(active);
+      auto read = [&](rocjitsu::arith::VgprSource<Width> src, unsigned index) {
+        typename F::Bits raw = vgpr_word(src, 0)[lane];
+        if constexpr (Width == 64) {
+          raw |= uint64_t(src[1][lane]) << 32;
+        } else if constexpr (Width == 16) {
+          raw = uint16_t(raw >> (mode & (RJ_INTERNAL_ARITH_ALU_HIGH_A << index) ? 16 : 0));
+        }
+        if (index && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && !(raw & F::infinity)) {
+          raw &= F::sign;
+        }
+        return raw;
+      };
+      causes |= fixup_exceptions<Width>(read(a, 0), read(b, 1), read(c, 2), uint32_t(mode));
+    }
+  }
+  const int error = numeric(flags, exec, mode, d, a, b, c, nullptr);
+  if (!error && exec) {
+    *status |= causes;
+  }
+  return error;
+}
+
 } // namespace
 
 // Execute DIV_FIXUP_F16 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
+static int rj_arith_v_div_fixup_f16_w32_gfx12_numeric(uint64_t flags, uint32_t exec_mask,
+                                                      uint64_t instruction_flags, uint32_t *d,
+                                                      const uint32_t *a, const uint32_t *b,
+                                                      const uint32_t *c, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
-                                        [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                          return run<16>(flags, exec_mask,
-                                                         uint32_t(instruction_flags), d, source, b,
-                                                         c, excp_flag_user);
-                                        });
+    return rocjitsu::arith::execute_dpp(
+        flags, exec_mask, instruction_flags, a, [&](uint32_t exec_mask, const uint32_t *source) {
+          return run<16>(flags, exec_mask, uint32_t(instruction_flags), &d, &source, &b, &c,
+                         excp_flag_user);
+        });
   }
-  return run<16>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+  return run<16>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, excp_flag_user);
+}
+
+int rj_internal_arith_v_div_fixup_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *excp_flag_user) {
+  return rdna_fixup<16, false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user,
+                               rj_arith_v_div_fixup_f16_w32_gfx12_numeric);
 }
 
 // Execute DIV_FIXUP_F32 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_div_fixup_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return run<32>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+  return run<32>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, excp_flag_user);
 }
 
 // Execute DIV_FIXUP_F64 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_div_fixup_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *const *c,
+                                                uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return run<64>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
@@ -356,36 +474,45 @@ int rj_arith_v_div_fixup_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Execute DIV_FIXUP_F16 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
+static int rj_arith_v_div_fixup_f16_w64_gfx12_numeric(uint64_t flags, uint64_t exec_mask,
+                                                      uint64_t instruction_flags, uint32_t *d,
+                                                      const uint32_t *a, const uint32_t *b,
+                                                      const uint32_t *c, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run_wave64<16>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+  return run_wave64<16>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, excp_flag_user);
+}
+
+int rj_internal_arith_v_div_fixup_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *excp_flag_user) {
+  return rdna_fixup<16, false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user,
+                               rj_arith_v_div_fixup_f16_w64_gfx12_numeric);
 }
 
 // Execute DIV_FIXUP_F32 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_div_fixup_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run_wave64<32>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+  return run_wave64<32>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, excp_flag_user);
 }
 
 // Execute DIV_FIXUP_F64 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_div_fixup_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *const *c,
+                                                uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -395,96 +522,133 @@ int rj_arith_v_div_fixup_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Execute DIV_FIXUP_F32 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c,
-                                 uint32_t *trapsts) {
+static int rj_arith_v_div_fixup_f32_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *trapsts) {
   // The legacy classifier is not qualified for strict reporting with DX10 clear.
   // Validate all controls first, without reading operands or writing outputs.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-      (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
+          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+      (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
     if (instruction_flags >> 32) {
-      return RJ_ARITH_ERROR_INVALID_FLAGS;
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
     if (int error = run<32, true>(flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr,
                                   nullptr)) {
       return error;
     }
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)) {
-    instruction_flags &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
+  if (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+      (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
+    instruction_flags &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
   }
-  return run<32, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+  return run<32, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, trapsts);
+}
+
+int rj_internal_arith_v_div_fixup_f32_w32(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                          uint32_t *trapsts) {
+  return rdna_fixup<32, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts,
+                              rj_arith_v_div_fixup_f32_w32_numeric);
 }
 
 // Execute DIV_FIXUP_F32 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c,
-                                 uint32_t *trapsts) {
-  return run_wave64<32, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+static int rj_arith_v_div_fixup_f32_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *trapsts) {
+  return run_wave64<32, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, trapsts);
+}
+
+int rj_internal_arith_v_div_fixup_f32_w64(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                          uint32_t *trapsts) {
+  return rdna_fixup<32, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts,
+                              rj_arith_v_div_fixup_f32_w64_numeric);
 }
 
 // Execute DIV_FIXUP_F64 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c,
-                                 uint32_t *trapsts) {
+static int rj_arith_v_div_fixup_f64_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *const *c, uint32_t *trapsts) {
   // The legacy classifier is not qualified for strict reporting with DX10 clear.
   // Validate all controls first, without reading operands or writing outputs.
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-      (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
+          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+      (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
     if (instruction_flags >> 32) {
-      return RJ_ARITH_ERROR_INVALID_FLAGS;
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
     if (int error = run<64, true>(flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr,
                                   nullptr)) {
       return error;
     }
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)) {
-    instruction_flags &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
+  if (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+      (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
+    instruction_flags &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
   }
   return run<64, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_internal_arith_v_div_fixup_f64_w32(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *trapsts) {
+  return rdna_fixup<64, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts,
+                              rj_arith_v_div_fixup_f64_w32_numeric);
 }
 
 // Execute DIV_FIXUP_F64 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c,
-                                 uint32_t *trapsts) {
+static int rj_arith_v_div_fixup_f64_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *const *c, uint32_t *trapsts) {
   return run_wave64<64, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_internal_arith_v_div_fixup_f64_w64(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c, uint32_t *trapsts) {
+  return rdna_fixup<64, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts,
+                              rj_arith_v_div_fixup_f64_w64_numeric);
 }
 
 // Execute DIV_FIXUP_F16 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c,
-                                 [[maybe_unused]] uint32_t *trapsts) {
+static int rj_arith_v_div_fixup_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c,
+                                                [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -492,203 +656,244 @@ int rj_arith_v_div_fixup_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
     return error;
   }
   if (!rocjitsu::arith::valid_dpp(instruction_flags)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   // RDNA3 applies OMOD only with outputs flushed and IEEE clear; W7900 captures match the shared
   // model there (round, then scale, FP16_OVFL saturating the recovered overflow first).
-  if (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)) {
-    instruction_flags &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
+  if (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+      (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
+    instruction_flags &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
   }
   if (instruction_flags >> 32) {
-    return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
-                                        [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                          return run<16, true>(flags, exec_mask,
-                                                               uint32_t(instruction_flags), d,
-                                                               source, b, c, nullptr);
-                                        });
+    return rocjitsu::arith::execute_dpp(
+        flags, exec_mask, instruction_flags, a, [&](uint32_t exec_mask, const uint32_t *source) {
+          return run<16, true>(flags, exec_mask, uint32_t(instruction_flags), &d, &source, &b, &c,
+                               nullptr);
+        });
   }
-  return run<16, true>(flags, exec_mask, instruction_flags, d, a, b, c, nullptr);
+  return run<16, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, nullptr);
+}
+
+int rj_internal_arith_v_div_fixup_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                          [[maybe_unused]] uint32_t *trapsts) {
+  return rdna_fixup<16, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts,
+                              rj_arith_v_div_fixup_f16_w32_numeric);
 }
 
 // Execute DIV_FIXUP_F16 for the selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_div_fixup_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c,
-                                 uint32_t *trapsts) {
+static int rj_arith_v_div_fixup_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *trapsts) {
   // Wave32 masks OMOD from the guest MODE before running each half.
-  return run_wave64<16, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+  return run_wave64<16, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, trapsts);
+}
+
+int rj_internal_arith_v_div_fixup_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                          uint32_t *trapsts) {
+  return rdna_fixup<16, true>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts,
+                              rj_arith_v_div_fixup_f16_w64_numeric);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *fp_status) {
-  return run_cdna<16, true>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+int rj_internal_arith_v_div_fixup_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *fp_status) {
+  return run_cdna<16, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *fp_status) {
-  return run_wave64<16, true, true>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+int rj_internal_arith_v_div_fixup_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *fp_status) {
+  return run_wave64<16, true, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c, uint32_t *fp_status) {
-  return run_cdna<16, false>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+int rj_internal_arith_v_div_fixup_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c, uint32_t *fp_status) {
+  return run_cdna<16, false>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *fp_status) {
-  return run_cdna<32, true>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+int rj_internal_arith_v_div_fixup_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *fp_status) {
+  return run_cdna<32, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *fp_status) {
-  return run_wave64<32, true, true>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+int rj_internal_arith_v_div_fixup_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *fp_status) {
+  return run_wave64<32, true, true>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c, uint32_t *fp_status) {
-  return run_cdna<32, false>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+int rj_internal_arith_v_div_fixup_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c, uint32_t *fp_status) {
+  return run_cdna<32, false>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *fp_status) {
+int rj_internal_arith_v_div_fixup_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *const *d,
+                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 const uint32_t *const *c, uint32_t *fp_status) {
   return run_cdna<64, true>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *fp_status) {
+int rj_internal_arith_v_div_fixup_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *const *d,
+                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 const uint32_t *const *c, uint32_t *fp_status) {
   return run_wave64<64, true, true>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
 // Repair provisional quotients using the inherited CDNA policy.
-int rj_arith_v_div_fixup_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c, uint32_t *fp_status) {
+int rj_internal_arith_v_div_fixup_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *const *d,
+                                                  const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c, uint32_t *fp_status) {
   return run_cdna<64, false>(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
 // The inherited legacy and ordinary CDNA half FIXUP paths use identical arithmetic.
-int rj_arith_v_div_fixup_legacy_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_div_fixup_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b, c,
-                                             trapsts);
+int rj_internal_arith_v_div_fixup_legacy_f16_w32(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
+  return rj_internal_arith_v_div_fixup_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b,
+                                                      c, trapsts);
 }
 
 // The inherited legacy and ordinary CDNA half FIXUP paths use identical arithmetic.
-int rj_arith_v_div_fixup_legacy_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_div_fixup_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b, c,
-                                             trapsts);
+int rj_internal_arith_v_div_fixup_legacy_f16_w64(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
+  return rj_internal_arith_v_div_fixup_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b,
+                                                      c, trapsts);
 }
 
 namespace {
-template <typename Call, typename Mask>
-int gfx950_fixup_f16(Call call, Call fallback, uint64_t flags, Mask exec_mask, uint64_t mode,
-                     uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                     const uint32_t *const *c, uint32_t *trapsts) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const bool active_omod = (mode & RJ_ARITH_ALU_OMOD_MASK) &&
-                           (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
-                           !(flags & RJ_ARITH_FP_IEEE_MODE);
-  if (active_omod) {
-    if (int error = call(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, nullptr)) {
-      return error;
-    }
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-    }
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
-    }
-    if (mode >> 32) {
-      return call(flags, exec_mask, mode, d, a, b, c, trapsts);
-    }
-    return fallback(flags, exec_mask, mode, d, a, b, c, trapsts);
-  }
-  return call(flags, exec_mask, mode, d, a, b, c, trapsts);
-}
 
 template <int Width>
-int run_gfx950_wide(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-                    uint32_t *trapsts) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+int run_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
+               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
+               uint32_t *trapsts) {
+  const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
+  const bool suppress_trapsts =
+      (mode & (RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK)) != 0;
   uint64_t resolved = flags;
   if (int error = rocjitsu::arith::validate_semantics(resolved)) {
     return error;
   }
-  if (mode >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  if (int error = validate_controls<Width, true>(resolved, uint32_t(mode))) {
-    return error;
-  }
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  const bool active_omod = (mode & RJ_ARITH_ALU_OMOD_MASK) &&
-                           (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
-                           !(flags & RJ_ARITH_FP_IEEE_MODE);
-  if (active_omod) {
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if constexpr (Width == 16) {
+    if (int error = validate_controls<16, true>(resolved, uint32_t(mode))) {
+      return error;
     }
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-      resolved = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
+    if (!rocjitsu::arith::valid_dpp(mode)) {
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
   } else {
-    mode &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
+    if (mode >> 32) {
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+    }
+    if (int error = validate_controls<Width, true>(resolved, uint32_t(mode))) {
+      return error;
+    }
   }
-  return run<Width, true, true, true>(resolved, exec_mask, uint32_t(mode), d, a, b, c, trapsts);
+  const bool active_omod = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
+                           (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+                           !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
+  if (active_omod) {
+    if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+        semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+    }
+    uint64_t omod_flags = flags;
+    if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+      omod_flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
+      resolved = omod_flags;
+    }
+    if constexpr (Width == 16) {
+      if (mode >> 32) {
+        // Use the plain numeric RDNA3 path; its public wrapper adds RDNA mode-3 status.
+        return rj_arith_v_div_fixup_f16_w32_numeric(
+            omod_flags, exec_mask, mode, rocjitsu::arith::vgpr_operand<1>(d),
+            rocjitsu::arith::vgpr_operand<1>(a), rocjitsu::arith::vgpr_operand<1>(b),
+            rocjitsu::arith::vgpr_operand<1>(c), trapsts);
+      }
+      return rj_internal_arith_v_div_fixup_f16_w32_gfx942(
+          omod_flags, exec_mask, mode, rocjitsu::arith::vgpr_operand<1>(d),
+          rocjitsu::arith::vgpr_operand<1>(a), rocjitsu::arith::vgpr_operand<1>(b),
+          rocjitsu::arith::vgpr_operand<1>(c), trapsts);
+    }
+    return run<Width, true, false, true>(resolved, exec_mask, uint32_t(mode), d, a, b, c, nullptr);
+  }
+  // Encoded CLAMP/OMOD suppress TRAPSTS on MI350X; reject them and DPP/RUP/RDN in explicit mode 3.
+  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+      ((mode >> 32) || suppress_trapsts ||
+       ((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) &&
+        (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) != RJ_INTERNAL_ARITH_FP_ROUND_ZERO))) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
+  if constexpr (Width == 16) {
+    if (mode >> 32) {
+      return rocjitsu::arith::execute_dpp(
+          resolved, exec_mask, mode, a && exec_mask ? a[0] : nullptr,
+          [&](uint32_t selected, const uint32_t *source) {
+            return run<16, true, false, true>(resolved, selected, uint32_t(mode), d, &source, b, c,
+                                              nullptr);
+          });
+    }
+  }
+  return run<Width, true, false, true>(resolved, exec_mask, uint32_t(mode), d, a, b, c, trapsts);
 }
 
 template <int Width>
-int run_gfx950_wide_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                           const uint32_t *const *a, const uint32_t *const *b,
-                           const uint32_t *const *c, uint32_t *trapsts) {
-  if (int error =
-          run_gfx950_wide<Width>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, trapsts)) {
+int run_gfx950_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
+                      const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
+                      uint32_t *trapsts) {
+  if (int error = run_gfx950<Width>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, trapsts)) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
-  const bool report = rocjitsu::arith::reports_fp_status(flags);
+  const bool report =
+      rocjitsu::arith::reports_fp_status(flags) && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   uint32_t exceptions = 0;
   for (int half = 0; half < 2; ++half) {
+    uint64_t half_mode = mode;
+    if constexpr (Width == 16) {
+      if (mode & RJ_INTERNAL_ARITH_DPP16) {
+        uint64_t rows = (mode & RJ_INTERNAL_ARITH_DPP_ROW_MASK) >> RJ_INTERNAL_ARITH_DPP_ROW_SHIFT;
+        half_mode = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
+                    (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
+      }
+    }
     uint32_t *dest[Width == 64 ? 2 : 1];
     const uint32_t *av[Width == 64 ? 2 : 1], *bv[Width == 64 ? 2 : 1], *cv[Width == 64 ? 2 : 1];
     for (int reg = 0; reg < (Width == 64 ? 2 : 1); ++reg) {
@@ -697,74 +902,140 @@ int run_gfx950_wide_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, ui
       bv[reg] = b[reg] + half * 32;
       cv[reg] = c[reg] + half * 32;
     }
-    if (int error = run_gfx950_wide<Width>(flags, uint32_t(exec_mask >> (half * 32)), mode, dest,
-                                           av, bv, cv, report ? &exceptions : nullptr)) {
+    if (int error = run_gfx950<Width>(flags, uint32_t(exec_mask >> (half * 32)), half_mode, dest,
+                                      av, bv, cv, report ? &exceptions : nullptr)) {
       return error;
     }
   }
   if (report) {
     *trapsts |= exceptions;
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
-int rj_arith_v_div_fixup_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return gfx950_fixup_f16(rj_arith_v_div_fixup_f16_w32, rj_arith_v_div_fixup_f16_w32_gfx942, flags,
-                          exec_mask, instruction_flags, d, a, b, c, trapsts);
+int rj_internal_arith_v_div_fixup_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
+  return run_gfx950<16>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, trapsts);
 }
 
-int rj_arith_v_div_fixup_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return gfx950_fixup_f16(rj_arith_v_div_fixup_f16_w64, rj_arith_v_div_fixup_f16_w64_gfx942, flags,
-                          exec_mask, instruction_flags, d, a, b, c, trapsts);
+int rj_internal_arith_v_div_fixup_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
+  return run_gfx950_wave64<16>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, trapsts);
 }
 
-int rj_arith_v_div_fixup_legacy_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_div_fixup_f16_w32_gfx950(flags, exec_mask, instruction_flags, d, a, b, c,
-                                             trapsts);
+int rj_internal_arith_v_div_fixup_legacy_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                        uint64_t instruction_flags, uint32_t *d,
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        const uint32_t *c, uint32_t *trapsts) {
+  return rj_internal_arith_v_div_fixup_f16_w32_gfx950(flags, exec_mask, instruction_flags, d, a, b,
+                                                      c, trapsts);
 }
 
-int rj_arith_v_div_fixup_legacy_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_div_fixup_f16_w64_gfx950(flags, exec_mask, instruction_flags, d, a, b, c,
-                                             trapsts);
+int rj_internal_arith_v_div_fixup_legacy_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                        uint64_t instruction_flags, uint32_t *d,
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        const uint32_t *c, uint32_t *trapsts) {
+  return rj_internal_arith_v_div_fixup_f16_w64_gfx950(flags, exec_mask, instruction_flags, d, a, b,
+                                                      c, trapsts);
 }
 
-int rj_arith_v_div_fixup_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return run_gfx950_wide<32>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+int rj_internal_arith_v_div_fixup_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
+  return run_gfx950<32>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, trapsts);
 }
 
-int rj_arith_v_div_fixup_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return run_gfx950_wide_wave64<32>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+int rj_internal_arith_v_div_fixup_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
+  return run_gfx950_wave64<32>(flags, exec_mask, instruction_flags, &d, &a, &b, &c, trapsts);
 }
 
-int rj_arith_v_div_fixup_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return run_gfx950_wide<64>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+int rj_internal_arith_v_div_fixup_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *const *d,
+                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950<64>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
 
-int rj_arith_v_div_fixup_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return run_gfx950_wide_wave64<64>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+int rj_internal_arith_v_div_fixup_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *const *d,
+                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950_wave64<64>(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_internal_arith_v_div_fixup_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *fp_status) {
+  if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
+    return rj_arith_v_div_fixup_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a, b, c,
+                                                fp_status);
+  }
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_internal_arith_v_div_fixup_f16_w32_gfx942
+                           : rj_internal_arith_v_div_fixup_f16_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+}
+
+int rj_internal_arith_v_div_fixup_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *fp_status) {
+  if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
+    return rj_arith_v_div_fixup_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a, b, c,
+                                                fp_status);
+  }
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_internal_arith_v_div_fixup_f16_w64_gfx942
+                           : rj_internal_arith_v_div_fixup_f16_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+}
+
+int rj_internal_arith_v_div_fixup_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_internal_arith_v_div_fixup_f32_w32_gfx942
+                           : rj_internal_arith_v_div_fixup_f32_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+}
+
+int rj_internal_arith_v_div_fixup_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c, uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_internal_arith_v_div_fixup_f32_w64_gfx942
+                           : rj_internal_arith_v_div_fixup_f32_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+}
+
+int rj_internal_arith_v_div_fixup_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *const *c, uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_internal_arith_v_div_fixup_f64_w32_gfx942
+                           : rj_internal_arith_v_div_fixup_f64_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
+}
+
+int rj_internal_arith_v_div_fixup_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                                uint64_t instruction_flags, uint32_t *const *d,
+                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *const *c, uint32_t *fp_status) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_internal_arith_v_div_fixup_f64_w64_gfx942
+                           : rj_internal_arith_v_div_fixup_f64_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }

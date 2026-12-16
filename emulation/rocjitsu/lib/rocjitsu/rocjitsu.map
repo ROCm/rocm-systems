@@ -1,0 +1,10 @@
+# Execution plugins use the read observers through inline register accessors.
+# Only the test executable needs to export the delegate counter to its module.
+{
+  local:
+    extern "C++" {
+      "rocjitsu::ScopedOperandDelegate::active_count()";
+      rocjitsu::amdgpu::ComputeUnitCore::observe_scalar_register_write*;
+      rocjitsu::amdgpu::ComputeUnitCore::observe_vgpr_write*;
+    };
+};

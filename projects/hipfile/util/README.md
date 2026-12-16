@@ -24,9 +24,9 @@ match. Used by CI after it installs the hipFile packages.
 
 ## codeql-filter-sarif.py
 
-Removes the CodeQL results that come from how GoogleTest works, such as the
-unused static functions that `INSTANTIATE_TEST_SUITE_P` defines, from SARIF
-files before CI uploads them. Each exclusion covers one query in one
+Removes the CodeQL results for findings that can't be fixed in the code, such
+as the unused static functions that GoogleTest's `INSTANTIATE_TEST_SUITE_P`
+defines, from SARIF files before CI uploads them. Each exclusion covers one query in one
 directory, and the script says why each one is there. Used by CI.
 
 ## files-changed.sh

@@ -285,6 +285,11 @@ public:
     detector_->barrierWaitPassed(WaveId{wave}, round);
   }
 
+  /// `wave` reads the signal count of `round`, which has not completed.
+  void stateRead(int wave, BarrierRoundId round) {
+    detector_->barrierStateRead(WaveId{wave}, round);
+  }
+
   /// End a wave: apply s_endpgm's implicit wait for every counter, as the
   /// plugin does when a wave halts, then report the end.
   void endWave(int wave) {

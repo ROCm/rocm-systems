@@ -37,19 +37,20 @@ inline void execute_fmac64(Wavefront &wave, uint64_t modifiers, const Operand &d
         if constexpr (OldCdna) {
           if (wave.cu().arch() == rocjitsu::IsaFamily::Cdna3) {
             return wave.wf_size() == 32
-                       ? rj_arith_v_fmac_f64_w32_gfx942(flags, uint32_t(mask), modifiers, d,
-                                                        a.data.data(), b.data.data(), &state)
-                       : rj_arith_v_fmac_f64_w64_gfx942(flags, mask, modifiers, d, a.data.data(),
-                                                        b.data.data(), &state);
+                       ? rj_internal_arith_v_fmac_f64_w32_gfx942(flags, uint32_t(mask), modifiers,
+                                                                 d, a.data.data(), b.data.data(),
+                                                                 &state)
+                       : rj_internal_arith_v_fmac_f64_w64_gfx942(
+                             flags, mask, modifiers, d, a.data.data(), b.data.data(), &state);
           }
           return wave.wf_size() == 32
-                     ? rj_arith_v_fmac_f64_w32_gfx950(flags, uint32_t(mask), modifiers, d,
-                                                      a.data.data(), b.data.data(), &state)
-                     : rj_arith_v_fmac_f64_w64_gfx950(flags, mask, modifiers, d, a.data.data(),
-                                                      b.data.data(), &state);
+                     ? rj_internal_arith_v_fmac_f64_w32_gfx950(flags, uint32_t(mask), modifiers, d,
+                                                               a.data.data(), b.data.data(), &state)
+                     : rj_internal_arith_v_fmac_f64_w64_gfx950(
+                           flags, mask, modifiers, d, a.data.data(), b.data.data(), &state);
         } else {
-          return rj_arith_v_fmac_f64_w32_gfx1250(flags, uint32_t(mask), modifiers, d, a.data.data(),
-                                                 b.data.data(), &state);
+          return rj_internal_arith_v_fmac_f64_w32_gfx1250(flags, uint32_t(mask), modifiers, d,
+                                                          a.data.data(), b.data.data(), &state);
         }
       });
   if (success) {
@@ -75,11 +76,11 @@ inline void execute_literal_fma64(Wavefront &wave, const Operand &destination, c
   const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t mask) {
         if constexpr (Multiply) {
-          return rj_arith_v_fmamk_f64_w32_gfx1250(flags, uint32_t(mask), 0, d, a.data.data(),
-                                                  constant, b.data.data(), &state);
+          return rj_internal_arith_v_fmamk_f64_w32_gfx1250(
+              flags, uint32_t(mask), 0, d, a.data.data(), constant, b.data.data(), &state);
         } else {
-          return rj_arith_v_fmaak_f64_w32_gfx1250(flags, uint32_t(mask), 0, d, a.data.data(),
-                                                  b.data.data(), constant, &state);
+          return rj_internal_arith_v_fmaak_f64_w32_gfx1250(
+              flags, uint32_t(mask), 0, d, a.data.data(), b.data.data(), constant, &state);
         }
       });
   if (success) {

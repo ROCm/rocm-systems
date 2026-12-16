@@ -16,8 +16,10 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
+#include <system_error>
 
 namespace hipFile::test {
 
@@ -57,10 +59,11 @@ AisCapability::detectKernelAis()
                 continue;
             }
 
-            uint64_t value = 0;
-            auto [last, parse_error] =
-                std::from_chars(value_text.data(), value_text.data() + value_text.size(), value);
-            if (parse_error != std::errc{} || last != value_text.data() + value_text.size()) {
+            uint64_t    value = 0;
+            const char *first{value_text.data()};
+            const char *last{std::to_address(value_text.end())};
+            auto [parsed_end, parse_error] = std::from_chars(first, last, value);
+            if (parse_error != std::errc{} || parsed_end != last) {
                 continue;
             }
 

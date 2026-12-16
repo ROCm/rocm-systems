@@ -2968,11 +2968,10 @@ TEST_F(GinMPIDeviceTests, Barrier_TwoRanks) {
   constexpr int kIters = 16;
 
   // railGinBarrierCount=1 covers our 1-CTA launch (barrierIndex=0). The
-  // barrier session uses the rail-team GIN barrier pool that the runtime
-  // allocates via ncclGinBarrierCreateRequirement, which reserves
-  // nBarriers*railTeam.nRanks cells -- one per source rank per barrier -- so
-  // a cell lives at
-  // (handle.signal0 + barrierIndex*railTeam.nRanks + srcRank). That pool is
+  // barrier session uses the rail-team GIN barrier pool, which reserves
+  // ncclGinBarrierSlots() cells per barrier (one per source rank, at least 2),
+  // so a cell lives at (handle.signal0 + barrierIndex*slots + srcRank) and a
+  // 1-rank rail team strides by 2. That pool is
   // appended after the user-facing ginSignalCount range, so it never shifts
   // user signal indices.
   //

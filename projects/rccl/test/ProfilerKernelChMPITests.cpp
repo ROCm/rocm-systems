@@ -47,6 +47,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef MPI_TESTS_ENABLED
@@ -418,20 +419,19 @@ protected:
 
     // Send and receive buffers from ncclMemAlloc, each registered as a symmetric
     // window. Registration is collective, so allocation is agreed on first.
-    std::string allocSymmetricBuffers(ncclComm_t comm, size_t count)
+    std::string allocSymmetricBuffers(ncclComm_t comm, size_t sendBytes, size_t recvBytes)
     {
-        count_ = count;
-        bool failed = ncclMemAlloc(&symSend_, count * sizeof(float)) != ncclSuccess ||
-                      ncclMemAlloc(&symRecv_, count * sizeof(float)) != ncclSuccess ||
-                      hipMemset(symSend_, 0, count * sizeof(float)) != hipSuccess;
+        bool failed = ncclMemAlloc(&symSend_, sendBytes) != ncclSuccess ||
+                      ncclMemAlloc(&symRecv_, recvBytes) != ncclSuccess ||
+                      hipMemset(symSend_, 0, sendBytes) != hipSuccess;
         std::string reason = agreeOn(failed, "symmetric buffer allocation failed");
         if(!reason.empty()) return reason;
         symComm_ = comm;
         // Both calls are collective, so every rank makes both whatever the first returns.
         ncclResult_t sendRes =
-            ncclCommWindowRegister(comm, symSend_, count * sizeof(float), &symWins_[0], NCCL_WIN_COLL_SYMMETRIC);
+            ncclCommWindowRegister(comm, symSend_, sendBytes, &symWins_[0], NCCL_WIN_COLL_SYMMETRIC);
         ncclResult_t recvRes =
-            ncclCommWindowRegister(comm, symRecv_, count * sizeof(float), &symWins_[1], NCCL_WIN_COLL_SYMMETRIC);
+            ncclCommWindowRegister(comm, symRecv_, recvBytes, &symWins_[1], NCCL_WIN_COLL_SYMMETRIC);
         return agreeOn(sendRes != ncclSuccess || recvRes != ncclSuccess, "symmetric window registration failed");
     }
 
@@ -451,7 +451,8 @@ protected:
     }
 
     void runGinAllGatherPhases();
-    void checkSymmetricPhases(const std::vector<RcclKchRecord>& recs, const KernelChStats& stats);
+    void checkSymmetricPhases(const std::vector<RcclKchRecord>& recs, const KernelChStats& stats,
+                              const char* caseName, const char* expectedKernel);
 
     ProfilerRecorder recorder_;
     long callerTid_ = 0;
@@ -937,13 +938,37 @@ TEST_F(ProfilerKernelChMPITest, TimersAreWallClockTicks)
     freeBuffers();
 }
 
+// One row of SymmetricKernelPhasesTileKernelCh: a collective over symmetric
+// windows, and the symmetric kernel it must take.
+struct SymPhaseCase {
+    std::string name;      // test name suffix
+    ncclFunc_t func;       // ncclFuncAllReduce, ncclFuncAllGather or ncclFuncReduceScatter
+    ncclDataType_t type;
+    ncclRedOp_t op;        // AllReduce and ReduceScatter; AllGather ignores it
+    size_t bytesPerRank;   // AllReduce: the whole buffer; AllGather and ReduceScatter: one rank's slice
+    std::string kernel;    // expected symmetric kernel, e.g. "AllGather_LL"
+};
+
+class ProfilerKernelChSymMPITest : public ProfilerKernelChMPITest,
+                                   public ::testing::WithParamInterface<SymPhaseCase>
+{};
+
 // KernelPhase events split a KernelCh into the kernel's barrier phases and come
 // from the same profiler thread, just before their parent stops. Only the
 // symmetric kernels stamp phase boundaries, so this needs symmetric support and
 // both buffers in symmetric windows. The kernel takes the outer boundaries from
 // the KernelCh start and stop stamps, so the phases must tile their parent's span.
-TEST_F(ProfilerKernelChMPITest, SymmetricKernelPhasesTileKernelCh)
+//
+// On one gfx950 node of 8 ranks, where the row sizes were chosen, each row pins
+// its kernel through the profiler's Coll event (func "AllGather", algo "LL" for
+// AllGather_LL), so a row that falls back to another kernel fails instead of
+// testing nothing new. Elsewhere any symmetric kernel passes. AllGather rows
+// also check the gathered data.
+// The rows reach the profiler build of each kernel, which only runs with a
+// profiler plugin that asks for KernelCh events.
+TEST_P(ProfilerKernelChSymMPITest, SymmetricKernelPhasesTileKernelCh)
 {
+    const SymPhaseCase& c = GetParam();
     RECORDER_REQUIRE(recorder_);
     if(!validateTestPrerequisites(2)) GTEST_SKIP() << "needs at least 2 ranks";
 
@@ -965,37 +990,100 @@ TEST_F(ProfilerKernelChMPITest, SymmetricKernelPhasesTileKernelCh)
     KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(!props.deviceApiSupport,
                                                 "communicator has no symmetric support (needs cuMem and "
                                                 "all-P2P peers)"));
-    KCH_SKIP_IF_NEEDED(allocSymmetricBuffers(comm, 1 << 18));
+
+    const int rank = MPIEnvironment::world_rank;
+    const int nRanks = MPIEnvironment::world_size;
+    const bool allGather = c.func == ncclFuncAllGather;
+    const bool reduceScatter = c.func == ncclFuncReduceScatter;
+    const size_t count = c.bytesPerRank / ncclTypeSize(c.type);
+    const size_t sendBytes = reduceScatter ? c.bytesPerRank * nRanks : c.bytesPerRank;
+    const size_t recvBytes = allGather ? c.bytesPerRank * nRanks : c.bytesPerRank;
+    KCH_SKIP_IF_NEEDED(allocSymmetricBuffers(comm, sendBytes, recvBytes));
+
+    // AllGather moves bytes whatever the type, so each 32-bit word of a slice
+    // carries its rank and word index (bytesPerRank / 4 fits in 24 bits), and a
+    // pack stored at the wrong peer or offset fails. The reductions keep the zero
+    // input.
+    const size_t wordsPerRank = c.bytesPerRank / sizeof(uint32_t);
+    auto patternWord = [](int r, size_t w) { return ((uint32_t)r << 24) | (uint32_t)(w & 0xffffff); };
+    if(allGather)
+    {
+        std::vector<uint32_t> in(wordsPerRank);
+        for(size_t w = 0; w < in.size(); w++) in[w] = patternWord(rank, w);
+        KCH_SKIP_IF_NEEDED(agreeOn(hipMemcpy(symSend_, in.data(), c.bytesPerRank, hipMemcpyHostToDevice) != hipSuccess,
+                                   "filling the send buffer failed"));
+    }
 
     constexpr int kIters = 8;
     for(int i = 0; i < kIters; i++)
-        EXPECT_EQ(ncclSuccess, ncclAllReduce(symSend_, symRecv_, count_, ncclFloat, ncclSum, comm, stream));
+    {
+        ncclResult_t res =
+            allGather       ? ncclAllGather(symSend_, symRecv_, count, c.type, comm, stream)
+            : reduceScatter ? ncclReduceScatter(symSend_, symRecv_, count, c.type, c.op, comm, stream)
+                            : ncclAllReduce(symSend_, symRecv_, count, c.type, c.op, comm, stream);
+        EXPECT_EQ(ncclSuccess, res);
+    }
     EXPECT_EQ(hipSuccess, hipStreamSynchronize(stream));
 
+    if(allGather)
+    {
+        // No early return on a failed read: every rank must reach the collective
+        // skip vote below.
+        std::vector<uint32_t> out(wordsPerRank * nRanks);
+        const bool readOk = hipMemcpy(out.data(), symRecv_, recvBytes, hipMemcpyDeviceToHost) == hipSuccess;
+        EXPECT_TRUE(readOk) << "reading back the AllGather output failed";
+        size_t bad = 0, firstBad = 0;
+        for(size_t w = 0; readOk && w < out.size(); w++)
+        {
+            if(out[w] == patternWord((int)(w / wordsPerRank), w % wordsPerRank)) continue;
+            if(bad++ == 0) firstBad = w;
+        }
+        EXPECT_EQ(0u, bad) << bad << " wrong words in " << c.name << ", first at word " << firstBad
+                           << " (slice of rank " << firstBad / wordsPerRank << ")";
+    }
+
+    hipDeviceProp_t prop{};
+    int dev = 0;
+    const bool pinned = hipGetDevice(&dev) == hipSuccess &&
+                        hipGetDeviceProperties(&prop, dev) == hipSuccess &&
+                        std::string(prop.gcnArchName).rfind("gfx950", 0) == 0 && nRanks == 8;
+
     auto recs = waitForDrain(kIters);
+    const char* funcName = allGather ? "AllGather" : reduceScatter ? "ReduceScatter" : "AllReduce";
     size_t symColls = 0;
     for(const auto& r : recs)
-        if(r.type == ncclProfileColl && r.isSymColl) ++symColls;
-    KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(symColls == 0, "AllReduce over symmetric windows did not take a "
-                                                               "symmetric kernel"));
-    EXPECT_EQ((size_t)kIters, symColls) << "only some AllReduces took a symmetric kernel";
-    KernelChStats s = checkBalanced(recs, "symmetric AllReduce");
+    {
+        if(r.type != ncclProfileColl || !r.isSymColl) continue;
+        ++symColls;
+    }
+    const std::string noSymk = std::string(funcName) + " over symmetric windows did not take a symmetric kernel";
+    KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(symColls == 0 && !pinned, noSymk.c_str()));
+    EXPECT_EQ((size_t)kIters, symColls) << "only " << symColls << " of " << kIters << " " << funcName
+                                        << " calls took a symmetric kernel";
+    KernelChStats s = checkBalanced(recs, c.name.c_str());
     EXPECT_EQ((size_t)kIters, s.tasks);
 
-    checkSymmetricPhases(recs, s);
+    checkSymmetricPhases(recs, s, c.name.c_str(), pinned ? c.kernel.c_str() : nullptr);
     freeSymmetricBuffers();
 }
 
 
 void ProfilerKernelChMPITest::checkSymmetricPhases(
-    const std::vector<RcclKchRecord>& recs, const KernelChStats& stats)
+    const std::vector<RcclKchRecord>& recs, const KernelChStats& stats,
+    const char* caseName, const char* expectedKernel)
 {
+    SCOPED_TRACE(caseName);
     std::map<int64_t, std::vector<const RcclKchRecord*>> phasesOf;  // KernelCh index -> its phases
     for(size_t i = 0; i < recs.size(); i++)
         if(recs[i].type == ncclProfileKernelCh) phasesOf[(int64_t)i];
     size_t phases = 0;
     for(const auto& r : recs)
     {
+        if(expectedKernel && r.type == ncclProfileColl && r.isSymColl)
+        {
+            EXPECT_EQ(std::string(expectedKernel), std::string(r.func) + "_" + r.algo)
+                << "took another symmetric kernel";
+        }
         if(r.type != ncclProfileKernelPhase) continue;
         ++phases;
         EXPECT_EQ(1, r.stopEvents) << "KernelPhase " << r.phaseId << " stopped " << r.stopEvents << " times";
@@ -1065,9 +1153,9 @@ void ProfilerKernelChMPITest::runGinAllGatherPhases()
         comm->archName, rcclParamSymKMinBytes(), rcclParamSymKMaxBytes(),
         kCount * nRanks * sizeof(float), comm->spansTrays);
     KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(!windowReason.empty(), windowReason.c_str()));
-    KCH_SKIP_IF_NEEDED(allocSymmetricBuffers(comm, kCount * nRanks));
     const size_t sendCount = kCount;
     const size_t recvCount = kCount * nRanks;
+    KCH_SKIP_IF_NEEDED(allocSymmetricBuffers(comm, sendCount * sizeof(float), recvCount * sizeof(float)));
     std::vector<float> send(sendCount), recv(recvCount);
     auto pattern = [](int source, int call, size_t i) {
         return static_cast<float>(source * 4 + call + i % 17);
@@ -1106,7 +1194,7 @@ void ProfilerKernelChMPITest::runGinAllGatherPhases()
     for(const auto& record : recs)
         if(record.type == ncclProfileColl && record.isSymColl) ++symmetricCalls;
     EXPECT_EQ(static_cast<size_t>(kCalls), symmetricCalls);
-    checkSymmetricPhases(recs, stats);
+    checkSymmetricPhases(recs, stats, "GinAllGatherPhases", kernel);
     freeSymmetricBuffers();
 }
 
@@ -1114,5 +1202,54 @@ TEST_F(ProfilerKernelChMPITest, GinAllGatherPhases)
 {
     runGinAllGatherPhases();
 }
+
+// Every row is one type from kSymPhaseTypes at one size. AllReduce: an LL size
+// (16 KiB, AllReduce_AGxLL_R) and a deep-loop size (4 MiB, AllReduce_RSxLD_AGxST).
+// AllGather: 4 KiB per rank (AllGather_LL) and 1 MiB per rank (AllGather_ST,
+// 8 MiB on the bus at 8 ranks, past the gfx950 LL/ST switch at 1 MB).
+// ReduceScatter, sum and avg: 4 KiB per rank (ReduceScatter_LL) and 16 MiB per
+// rank (ReduceScatter_LD). The kernels are the ones one gfx950 node of 8 ranks
+// picks. Row names are listed in the runner configs, so keep them stable.
+std::vector<SymPhaseCase> symPhaseCases()
+{
+    struct Type {
+        const char* name;
+        ncclDataType_t type;
+    };
+    static const Type kSymPhaseTypes[] = {{"bf16", ncclBfloat16},
+                                          {"f16", ncclFloat16},
+                                          {"f32", ncclFloat32},
+                                          {"f8e4m3", ncclFloat8e4m3},
+                                          {"f8e5m2", ncclFloat8e5m2}};
+    struct Size {
+        const char* tag;  // name suffix
+        size_t bytesPerRank;
+        const char* algo;  // kernel suffix
+    };
+    static const Size kAllReduce[] = {{"AGxLL_R", 16 << 10, "AGxLL_R"}, {"RSxLD_AGxST", 4 << 20, "RSxLD_AGxST"}};
+    static const Size kAllGather[] = {{"LL", 4 << 10, "LL"}, {"ST", 1 << 20, "ST"}};
+    static const Size kReduceScatter[] = {{"LL", 4 << 10, "LL"}, {"LD", 16 << 20, "LD"}};
+    static const std::pair<const char*, ncclRedOp_t> kReduceScatterOps[] = {{"sum", ncclSum}, {"avg", ncclAvg}};
+
+    std::vector<SymPhaseCase> rows;
+    for(const Size& z : kAllReduce)
+        for(const Type& t : kSymPhaseTypes)
+            rows.push_back({std::string("AllReduce_") + t.name + "_" + z.tag, ncclFuncAllReduce, t.type, ncclSum,
+                            z.bytesPerRank, std::string("AllReduce_") + z.algo});
+    for(const Size& z : kAllGather)
+        for(const Type& t : kSymPhaseTypes)
+            rows.push_back({std::string("AllGather_") + t.name + "_" + z.tag, ncclFuncAllGather, t.type, ncclSum,
+                            z.bytesPerRank, std::string("AllGather_") + z.algo});
+    for(const Size& z : kReduceScatter)
+        for(const auto& [opName, op] : kReduceScatterOps)
+            for(const Type& t : kSymPhaseTypes)
+                rows.push_back({std::string("ReduceScatter_") + t.name + "_" + opName + "_" + z.tag,
+                                ncclFuncReduceScatter, t.type, op, z.bytesPerRank,
+                                std::string("ReduceScatter_") + z.algo});
+    return rows;
+}
+
+INSTANTIATE_TEST_SUITE_P(Sym, ProfilerKernelChSymMPITest, ::testing::ValuesIn(symPhaseCases()),
+                         [](const ::testing::TestParamInfo<SymPhaseCase>& i) { return i.param.name; });
 
 #endif  // MPI_TESTS_ENABLED

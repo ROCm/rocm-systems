@@ -22,17 +22,19 @@ inline uint32_t exceptions(uint32_t input, uint32_t result, bool cosine, uint32_
   constexpr unsigned fraction = Width == 16 ? 10 : 23, bias = Width == 16 ? 15 : 127;
   constexpr uint32_t sign = 1U << (Width - 1), infinity = (2 * bias + 1) << fraction;
   input &= sign - 1;
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     return 0;
   }
   if (input >= infinity) {
-    return input == infinity || !(input & (1U << (fraction - 1))) ? RJ_ARITH_EXCEPTION_INVALID : 0;
+    return input == infinity || !(input & (1U << (fraction - 1)))
+               ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
+               : 0;
   }
   if (!input || (Width == 32 && cosine && input < (1U << fraction))) {
     return 0;
   }
-  uint32_t flags = input < (1U << fraction) ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0;
-  if (mode & RJ_ARITH_ALU_OMOD_MASK) {
+  uint32_t flags = input < (1U << fraction) ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM : 0;
+  if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
     return flags;
   }
 
@@ -42,11 +44,24 @@ inline uint32_t exceptions(uint32_t input, uint32_t result, bool cosine, uint32_
   if (shift <= 0 || (shift <= int(fraction) && !(input & ((1U << shift) - 1)))) {
     return flags;
   }
-  flags |= RJ_ARITH_EXCEPTION_INEXACT;
+  flags |= RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
   if (!cosine && (result & (sign - 1)) < (1U << fraction)) {
-    flags |= RJ_ARITH_EXCEPTION_UNDERFLOW;
+    flags |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW;
   }
   return flags;
+}
+
+// Flushed subnormal angles follow the status of zero. An unmodified result
+// and the published result classify identically when OMOD or CLAMP is encoded.
+template <int Width, bool Cosine>
+inline uint32_t input_causes(uint64_t flags, uint32_t mode, uint32_t input, uint32_t result) {
+  constexpr uint32_t magnitude_mask = Width == 16 ? 0x7fffU : 0x7fffffffU;
+  constexpr uint32_t min_normal = Width == 16 ? 0x400U : 0x800000U;
+  if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) &&
+      (input & magnitude_mask) < min_normal) {
+    return 0;
+  }
+  return exceptions<Width>(input, result, Cosine, mode);
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::trig
