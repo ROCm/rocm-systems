@@ -295,6 +295,7 @@
  * - gfx1201
  * - gfx1250
  * - gfx1250-strict
+ * - gfx1251
  *
  * The following generic AMD GPU architectures are supported:
  *

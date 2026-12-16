@@ -2639,6 +2639,31 @@
           "test_filter": "SendRecv.UserBufferRegister"
         },
         {
+          "name": "SendRecv.LegacyLLExtendsPastPerChannelThreshold",
+          "description": "Legacy LL extends past the per-channel P2P_LL_THRESHOLD when the payload fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep",
+          "description": "Legacy LL stays SIMPLE when the payload no longer fits one LL step (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap",
+          "description": "Legacy LL stays SIMPLE above the channel-bound cap even though one LL step still fits (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap"
+        },
+        {
+          "name": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits",
+          "description": "Legacy LL extends when the LL channel plan carries exactly the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits"
+        },
+        {
+          "name": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload",
+          "description": "Legacy LL stays SIMPLE when the LL plan carries half the payload (NCCL 2.32.6)",
+          "test_filter": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload"
+        },
+        {
           "name": "SendRecv.SingleRankGroupedSendRecvToSelf",
           "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer",
           "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"
@@ -2899,6 +2924,26 @@
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
         },
         {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock",
+          "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC",
+          "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"
+        },
+        {
+          "name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock",
+          "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter",
+          "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"
+        },
+        {
+          "name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents",
+          "description": "Verify a NetPlugin-only profiler mask starts no ProxyOp/ProxyStep events (NCCL 2.32.6 decoupling)",
+          "test_filter": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents"
+        },
+        {
           "name": "IbTypedParam",
           "description": "NCCL_IB_* connection settings are typed params: AUTO/-1 named values, out-of-range rejection, boolean spellings",
           "test_filter": "IbTypedParam.*"
@@ -2942,6 +2987,31 @@
           "name": "InspectorCollAlgo.WritesCollRecords",
           "description": "Inspector profiler plugin writes coll_perf records for grouped AllReduces",
           "test_filter": "InspectorCollAlgo.WritesCollRecords"
+        },
+        {
+          "name": "GinRmaPluginVersion.LoadsGinPluginV15",
+          "description": "NCCL 2.32.6 GIN plugin API v15: an external GIN plugin exporting only ncclGinPlugin_v15 is loaded and initialized",
+          "test_filter": "GinRmaPluginVersion.LoadsGinPluginV15"
+        },
+        {
+          "name": "GinRmaPluginVersion.LoadsRmaPluginV17",
+          "description": "NCCL 2.32.6 RMA plugin API v17: an external RMA plugin exporting only ncclRmaPlugin_v17 is loaded and initialized",
+          "test_filter": "GinRmaPluginVersion.LoadsRmaPluginV17"
+        },
+        {
+          "name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13",
+          "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path",
+          "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"
+        },
+        {
+          "name": "Nccl4pyVersion.BindingsMatchLibrary",
+          "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl",
+          "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"
+        },
+        {
+          "name": "Nccl4pyVersion.RecordsAtLeast_2_32_6",
+          "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later",
+          "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"
         }
       ]
     },
@@ -3615,6 +3685,11 @@
           "name": "DdaAlltoAllInPlace_OffsetsStayOnDda_8rank",
           "description": "AlltoAll at buffer offsets down to 1 byte stays on DDA LL or LL128 with exact data out of place and takes Direct p2p in place (8 ranks)",
           "test_filter": "DdaAlltoAllInPlaceMPI.OffsetsStayOnDda"
+        },
+        {
+          "name": "DdaAlltoAllInPlace_LL128UpTo64MiBKeepsData_8rank",
+          "description": "AlltoAll at 24, 32 and 64 MiB total takes DDA LL128 on the gfx1250 SPX table with exact data (8 ranks)",
+          "test_filter": "DdaAlltoAllInPlaceMPI.LL128UpTo64MiBKeepsData"
         },
         {
           "name": "DdaAlltoAllPeerColumns_ColumnsServeSeveralPeers_8rank",
@@ -7505,7 +7580,8 @@
         "NCCL_GIN_ENABLE": "1",
         "NCCL_GIN_TYPE": "2",
         "RCCL_DDA_ENABLE": "0",
-        "NCCL_DEBUG_SUBSYS": "INIT,COLL,REG"
+        "NCCL_DEBUG_SUBSYS": "INIT,COLL,REG",
+        "NCCL_MNNVL_ENABLE": "0"
       },
       "tests": [
         {
@@ -7544,7 +7620,8 @@
         "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
         "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
         "RCCL_MSEG_SQ_STRESS": "1",
-        "NCCL_IB_QPS_PER_CONNECTION": "1"
+        "NCCL_IB_QPS_PER_CONNECTION": "1",
+        "NCCL_MNNVL_ENABLE": "0"
       },
       "tests": [
         {
@@ -7599,7 +7676,8 @@
         "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
-        "RCCL_MPI_LOG_ALL_RANKS": "1"
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_MNNVL_ENABLE": "0"
       },
       "tests": [
         {

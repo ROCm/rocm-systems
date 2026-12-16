@@ -1,4 +1,4 @@
-site_name: Rocjitsu
+site_name: rocjitsu
 site_description: User and developer documentation for the ROCm Just-in-Time Suite.
 site_url: https://rocm.github.io/rocm-systems/rocjitsu/
 repo_url: https://github.com/ROCm/rocm-systems/tree/develop/emulation/rocjitsu
@@ -19,7 +19,8 @@ theme:
   custom_dir: overrides
   icon:
     repo: fontawesome/brands/github
-  favicon: "data:,"
+  logo: assets/rocjitsu.svg
+  favicon: assets/rocjitsu-rock.svg
   font: false
   palette:
     - media: "(prefers-color-scheme: light)"
@@ -88,6 +89,7 @@ nav:
       - QEMU VFIO-user compute: qemu-vfio.md
       - Vulkan compute: vulkan-compute.md
       - Memory wait diagnostics: memory-wait-diagnostics.md
+      - Static wait checking: waitcheck/README.md
       - ISA diagnostics: isa-diagnostics.md
   - Developer guide:
       - Architecture: architecture.md

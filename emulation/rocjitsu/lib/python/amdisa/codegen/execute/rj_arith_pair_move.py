@@ -21,8 +21,8 @@ def gen_pair_move(ctx: ExecuteContext) -> str | None:
     if packed:
         low, _ = ctx.opsel_exprs
         modifiers = (
-            f'(({low} & 1) ? RJ_ARITH_PK_LO_A_HIGH : 0u) | '
-            f'(({low} & 2) ? RJ_ARITH_PK_LO_B_HIGH : 0u)'
+            f'(({low} & 1) ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0u) | '
+            f'(({low} & 2) ? RJ_INTERNAL_ARITH_PK_LO_B_HIGH : 0u)'
         )
     else:
         modifiers = '0'

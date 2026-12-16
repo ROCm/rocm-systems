@@ -299,8 +299,9 @@ protected:
 
     bool isMultiSegmentRegisterEnabled()
     {
+        // Unset is off, as the library defaults it on HIP.
         const char* mseg = getenv("NCCL_MULTI_SEGMENT_REGISTER");
-        return (!mseg || std::string(mseg) != "0");
+        return mseg != nullptr && std::atoi(mseg) != 0;
     }
 
     // Only the Simple protocol registers user buffers.

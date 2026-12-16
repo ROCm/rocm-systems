@@ -29,6 +29,10 @@ inline constexpr std::array kTargetModes = {
     TargetMode{"gfx1250", 32},
 };
 
+inline std::string xyz_fixture_name(bool packed, unsigned version) {
+  return std::string(packed ? "group-packed-xyz-v" : "group-wg-xyz-v") + std::to_string(version);
+}
+
 inline std::filesystem::path target_fixture_path(TargetMode mode, std::string_view fixture) {
 #ifdef CONSAN_FIXTURE_DIR
   return std::filesystem::path(CONSAN_FIXTURE_DIR) / "targets" / mode.target /

@@ -333,9 +333,13 @@ if(BUILD_TESTS)
     device/DdaAllReduceFabricLL128PeerParTests.cpp
     # Also in rccl-UnitTestsFixtures; this copy runs the production b128 user-buffer loads and stores.
     device/DdaAllGatherFabricLL128Tests.cpp
+    # Also in rccl-UnitTestsFixtures; built here without DWORDX4_INTRINSICS_FORCE_OFF, so it runs the b128 paths.
+    device/DdaAllGatherAllToAllFabricLLTests.cpp
     NetPluginReloadTests.cpp
     GinPluginInitFailTests.cpp
+    GinRmaPluginVersionTests.cpp
     plugin/net_reload_plugin.cpp
+    ProfilerV8TimestampTests.cpp
     ProfilerPluginCloseTests.cpp
     InspectorRingDropTests.cpp
     ProfilerApiEventRankTests.cpp
@@ -352,6 +356,7 @@ if(BUILD_TESTS)
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
     IbTypedParamTests.cpp
+    Nccl4pyVersionTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
@@ -407,6 +412,16 @@ if(BUILD_TESTS)
   target_compile_options(rccl-UnitTests PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden)
 
+  # ProfilerV8TimestampTests: a working plugin that exports ncclProfiler_v8 only, so it has to be
+  # loaded by path like the stub rather than through STATIC_PLUGIN, where the v7 test plugins live.
+  add_library(rccl-test-profiler-v8 SHARED plugin/profiler_v8_stamp_plugin.cpp)
+  add_dependencies(rccl-UnitTests rccl-test-profiler-v8)
+  target_compile_definitions(rccl-UnitTests PRIVATE
+    RCCL_TEST_PROFILER_V8_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-v8>")
+  install(TARGETS rccl-test-profiler-v8
+    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT tests)
+
   # External test profiler, built from standalone plugin headers and installed beside the test.
   add_library(rccl-test-profiler-multi SHARED plugin/profiler_multi_plugin.cpp)
   target_include_directories(rccl-test-profiler-multi PRIVATE
@@ -418,6 +433,20 @@ if(BUILD_TESTS)
     LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
     COMPONENT tests)
 
+  # GinRmaPluginVersionTests' plugin: built beside rccl-UnitTests, installed to the library directory.
+  add_library(rccl-test-gin-rma-latest-plugin SHARED plugin/gin_rma_latest_plugin.cpp)
+  target_include_directories(rccl-test-gin-rma-latest-plugin PRIVATE ${RCCL_COMMON_INCLUDE_DIRS})
+  target_link_libraries(rccl-test-gin-rma-latest-plugin PRIVATE hip::host)
+  if(TARGET rccl)
+    add_dependencies(rccl-test-gin-rma-latest-plugin rccl)
+  endif()
+  add_dependencies(rccl-UnitTests rccl-test-gin-rma-latest-plugin)
+  set_source_files_properties(GinRmaPluginVersionTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_TEST_GIN_RMA_LATEST_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-test-gin-rma-latest-plugin>\"")
+  install(TARGETS rccl-test-gin-rma-latest-plugin
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT tests)
+
   # A real shared library, unlike the net plugin above: ProfilerPluginCloseTests checks
   # that RCCL unloads an external profiler plugin, so it needs a separately loadable
   # object. It lands beside rccl-UnitTests in the build tree and is installed beside it
@@ -427,6 +456,18 @@ if(BUILD_TESTS)
   target_compile_definitions(rccl-UnitTests PRIVATE
     RCCL_TEST_PROFILER_STUB_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-stub>"
     RCCL_TEST_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}")
+
+  # Nccl4pyVersionTests reads the generated nccl4py bindings from the source tree; it skips
+  # in an installed run, where they are absent. Check the path at configure time so that a
+  # moved or renamed bindings directory fails the build-tree configure instead of turning
+  # both tests into skips that the runners count as a pass.
+  set(RCCL_NCCL4PY_BINDINGS_DIR "${PROJECT_SOURCE_DIR}/bindings/nccl4py/nccl/bindings")
+  if(NOT EXISTS "${RCCL_NCCL4PY_BINDINGS_DIR}/nccl.pyx")
+    message(FATAL_ERROR "Nccl4pyVersionTests: nccl4py bindings not found at "
+      "${RCCL_NCCL4PY_BINDINGS_DIR}; update RCCL_NCCL4PY_BINDINGS_DIR if they moved.")
+  endif()
+  set_source_files_properties(Nccl4pyVersionTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_NCCL4PY_BINDINGS_DIR=\"${RCCL_NCCL4PY_BINDINGS_DIR}\"")
 
   # The test suite also runs from an install: TheRock CI executes the packaged
   # rccl-UnitTests with no build tree present, so the stub has to ship with it.
@@ -486,6 +527,7 @@ if(BUILD_TESTS)
       device/DdaLL128ArchGeometryTests.cpp
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
       device/DdaAllGatherFabricLL128Tests.cpp
+      device/DdaAllGatherAllToAllFabricLLTests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp
@@ -493,12 +535,14 @@ if(BUILD_TESTS)
       device/TestLdsTransfer.cpp
       device/GinDeviceTests.cpp
       device/GinBackendMaskDispatch_test.cpp
+      device/GinBarrierFlushOrderTests.cpp
       device/HierarchicalShuffleTests.cpp
       device/NcclUtilityDeviceTests.cpp
       device/SymkWorldPointerGetterTests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
       DeviceApiTests.cpp
+      DeviceApiFlowTests.cpp
       common/main_fixtures.cpp
       common/EnvVars.cpp
       common/GpuCountProbe.cpp
@@ -514,8 +558,6 @@ if(BUILD_TESTS)
       # foreign -I (e.g. an unrelated /opt/rocm rccl) satisfy the include and mask
       # a genuinely non-GIN build.
       list(APPEND TEST_FIXTURE_SOURCE_FILES
-        gin/GinAnvilIpcTableHost_test.cpp
-        ../src/gin/gin_anvil_ipc_table_host.cc
         device/sdma/anvil_stub_quiet_count.cpp
         device/GinAnvilIpcDevice_test.cpp
         device/GinRocshmemGdaTemplate_test.cpp
@@ -533,6 +575,8 @@ if(BUILD_TESTS)
     # The gfx942 b128 global-aperture builtins fault on those pointers; use the
     # nontemporal dword-pair fallback in op128.h for this target only.
     target_compile_definitions(rccl-UnitTestsFixtures PRIVATE DWORDX4_INTRINSICS_FORCE_OFF)
+    # Except the Flow tests: they build the device API as an application kernel does, so they run its b128 LL path.
+    set_source_files_properties(DeviceApiFlowTests.cpp PROPERTIES COMPILE_OPTIONS -UDWORDX4_INTRINSICS_FORCE_OFF)
 
     target_include_directories(rccl-UnitTestsFixtures PRIVATE
       ${PROJECT_BINARY_DIR}/hipify/src/device
@@ -581,7 +625,6 @@ if(BUILD_TESTS)
     # device pass cannot see. Compile the hipified copies host-only, as librccl does.
     set(_GIN_ANVIL_PLUGIN_SRCS
       ${PROJECT_BINARY_DIR}/hipify/src/gin/gin_plugin_anvil_sdma.cc
-      ${PROJECT_BINARY_DIR}/hipify/src/gin/gin_anvil_ipc_table_host.cc
     )
     set_source_files_properties(${_GIN_ANVIL_PLUGIN_SRCS} PROPERTIES GENERATED TRUE)
 
@@ -1209,9 +1252,11 @@ if(BUILD_TESTS)
       ImplicitLaunchOrderMPITests.cpp
       CommMPITests.cpp
       PatForcedMPITests.cpp
+      DirectAllGatherProfilerMPITests.cpp
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp
       NChannelsPerNetPeerMPITests.cpp
+      A2aNetPeerEnvelopeMPITests.cpp
       MaxP2pPeersMPITests.cpp
       GdrFlushFlagProtoSwitchMPITests.cpp
       RegistrationMPITests.cpp
@@ -1251,6 +1296,7 @@ if(BUILD_TESTS)
       DdaAlltoAllLLBankMPITests.cpp
       HostHierAllReduceMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
+      Fp8WidenedReduceScatterMPITests.cpp
     )
 
     # rccl_ep has no library target by default, so the test binary compiles its
@@ -1303,8 +1349,9 @@ if(BUILD_TESTS)
 
     list(APPEND RCCL_TEST_EXECUTABLES rccl-UnitTestsMPI)
 
-    # Recorder profiler plugin for ProfilerKernelChMPITests and PatForcedMPITests. Unlike
-    # rccl-test-profiler-stub it is a working profiler: it records what RCCL
+    # Recorder profiler plugin for ProfilerKernelChMPITests, PatForcedMPITests and
+    # DirectAllGatherProfilerMPITests. Unlike rccl-test-profiler-stub it is a
+    # working profiler: it records what RCCL
     # delivers so the test can check it. It builds against the standalone headers
     # an external plugin ships with rather than RCCL's own, and it lands and
     # installs beside the test binary, which is where the test looks for it.

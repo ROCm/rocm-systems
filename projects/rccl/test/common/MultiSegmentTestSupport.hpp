@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "DeviceBufferHelpers.hpp"
 #include "MPIHelpers.hpp"
 #include "MultiSegmentVmmHelpers.hpp"
 #include "SegPattern.hpp"
@@ -127,19 +128,28 @@ inline bool ReachesLaterSegment(const MultiSegmentVmmBuffer& src, size_t srcOff,
     return size > 0 && (SegmentIndexOf(src, srcOff + size - 1) > 0 || SegmentIndexOf(dst, dstOff + size - 1) > 0);
 }
 
-// Writes SegPatternByte(seed, i) into device or host-mapped buf[0, size).
+// Writes SegPatternByte(seed, i) into device or host-mapped buf[0, size). A failure is recorded but not fatal: a
+// rank that returned alone would leave its peers in the next collective.
 inline void FillSegPattern(void* buf, size_t size, int seed)
 {
-    std::vector<uint8_t> tmp(size);
+    if (size == 0) return;
+    PinnedHostStaging<uint8_t> tmp(size);
+    if (tmp.data() == nullptr)
+    {
+        ADD_FAILURE() << "pinned staging allocation of " << size << " bytes failed";
+        return;
+    }
     for (size_t i = 0; i < size; ++i) tmp[i] = SegPatternByte(seed, i);
-    ASSERT_EQ(hipSuccess, hipMemcpy(buf, tmp.data(), size, hipMemcpyHostToDevice));
-    ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+    EXPECT_EQ(hipSuccess, hipMemcpy(buf, tmp.data(), size, hipMemcpyHostToDevice));
+    EXPECT_EQ(hipSuccess, hipDeviceSynchronize());
 }
 
 // Checks buf[0, size) holds the pattern from `seed`; on a mismatch reports the first offset and the mismatch count.
 inline ::testing::AssertionResult VerifySegPattern(const void* buf, size_t size, int seed)
 {
-    std::vector<uint8_t> got(size);
+    if (size == 0) return ::testing::AssertionSuccess();
+    PinnedHostStaging<uint8_t> got(size);
+    if (got.data() == nullptr) return ::testing::AssertionFailure() << "pinned staging allocation failed";
     if (hipMemcpy(got.data(), buf, size, hipMemcpyDeviceToHost) != hipSuccess || hipDeviceSynchronize() != hipSuccess)
         return ::testing::AssertionFailure() << "hipMemcpy D2H failed";
     size_t nBad = 0, first = 0;
@@ -159,7 +169,9 @@ inline ::testing::AssertionResult VerifySegPattern(const void* buf, size_t size,
 inline ::testing::AssertionResult VerifySentinelAround(const void* buf, size_t total, size_t off, size_t size,
                                                        uint8_t sentinel)
 {
-    std::vector<uint8_t> got(total);
+    if (total == 0) return ::testing::AssertionSuccess();
+    PinnedHostStaging<uint8_t> got(total);
+    if (got.data() == nullptr) return ::testing::AssertionFailure() << "pinned staging allocation failed";
     if (hipMemcpy(got.data(), buf, total, hipMemcpyDeviceToHost) != hipSuccess || hipDeviceSynchronize() != hipSuccess)
         return ::testing::AssertionFailure() << "hipMemcpy D2H failed";
     for (size_t i = 0; i < total; ++i)

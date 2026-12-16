@@ -85,6 +85,15 @@ def test_AllGatherSingleProcess(nthreads, ngpus_single, byte_range, op, step_fac
     assert rccl_test.returncode == 0
 
 
+# --timer 2/3 here: the lead-in is the comm's first all-reduce, so its one-time warm-up runs before the AllGather.
+@pytest.mark.parametrize("timer", ["2", "3"])
+def test_AllGatherTimerLeadIn(timer):
+    args = [executable, "-g", ngpus_single[-1], "-b", "4K", "-e", "1M", "-f", "16", "-n", "5", "-c", "1",
+            "--timer", timer]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+
+
 # ---------------------------------------------------------------------------
 # GIN-SDMA AllGather multi-segment regression tests (parity with the >1 GiB
 # SDMA hang fix validated for AllToAll in test_AllToAll.py / PR #9927).

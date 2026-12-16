@@ -32,6 +32,7 @@ namespace {
 std::string statistics_vm_config(const std::string &directory, bool enabled = true,
                                  uint32_t num_gpus = 2) {
   return std::format(R"({{
+    "config_version": 1,
     "num_threads":1,"cpu_dispatch_threads":1,
     "statistics":{{"enabled":{},"output":{{"directory":"{}"}}}},
     "vm":{{"arch":"cdna3","gpu":{{"num_gpus":{},"device":{{

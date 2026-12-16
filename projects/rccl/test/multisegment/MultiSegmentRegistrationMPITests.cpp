@@ -119,7 +119,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
     ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
     ASSERT_TRUE(isMultiSegmentRegisterEnabled())
-        << "NCCL_MULTI_SEGMENT_REGISTER must not be 0";
+        << "NCCL_MULTI_SEGMENT_REGISTER must be set to 1";
     ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
 
     int dev = 0;
@@ -150,7 +150,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
             sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
             getActiveCommunicator(), getActiveStream()));
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
         ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
         if (iteration == 0) {
             ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, halfSize));
@@ -240,12 +240,7 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
     ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
 
-    std::vector<uint8_t> tail(tailSize);
-    ASSERT_MPI_EQ(hipSuccess,
-                  hipMemcpy(tail.data(), base + registeredBytes, tailSize,
-                            hipMemcpyDeviceToHost));
-    EXPECT_TRUE(std::all_of(tail.begin(), tail.end(),
-                            [](uint8_t byte) { return byte == kSentinel; }))
+    EXPECT_TRUE(RCCLTestHelpers::VerifySentinelAround(base + registeredBytes, tailSize, 0, 0, kSentinel))
         << "NET transfer wrote past the receive buffer";
 
     struct ncclReg* reg = nullptr;
@@ -297,7 +292,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse)
      ASSERT_TRUE(isCuMemEnabled())
          << "NCCL_CUMEM_ENABLE must be set to 1 (gates the multi-segment IPC branch in p2p.cc:1071)";
      ASSERT_TRUE(isMultiSegmentRegisterEnabled())
-         << "NCCL_MULTI_SEGMENT_REGISTER must not be 0 (gates the multi-segment IPC branch in p2p.cc:1071)";
+         << "NCCL_MULTI_SEGMENT_REGISTER must be set to 1 (gates the multi-segment IPC branch in p2p.cc:1071)";
      ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
  
      int dev = 0;
@@ -323,13 +318,13 @@ TEST_F(UBR_MultiSegment, Generic_Reuse)
      ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
  
      ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count,getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
      ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
  
      ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, halfSize));
  
      ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
      ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
  
      REGLogChecker checker = getLogChecker();
@@ -843,7 +838,7 @@ TEST_F(UBR_MultiSegment, NetSegmentCountOddSizedHipMalloc)
     }
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
-    ASSERT_TRUE(isMultiSegmentRegisterEnabled()) << "NCCL_MULTI_SEGMENT_REGISTER must not be 0";
+    ASSERT_TRUE(isMultiSegmentRegisterEnabled()) << "NCCL_MULTI_SEGMENT_REGISTER must be set to 1";
 
     auto* comm = reinterpret_cast<struct ncclComm*>(getActiveCommunicator());
     for (const size_t size : {size_t{1000001}, size_t{2 * 1024 * 1024 + 1}}) {

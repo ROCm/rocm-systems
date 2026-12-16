@@ -1460,8 +1460,8 @@ TEST_F(NetIbMPITest, SendRecvDifferentMemoryTypes) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(2);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     ncclNetProperties_t mProps;
@@ -1588,8 +1588,8 @@ TEST_F(NetIbMPITest, SendRecvMultipleSizesFusion) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(3);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     // Build test size list
@@ -1712,8 +1712,8 @@ TEST_F(NetIbMPITest, MultidirectionalTransfer) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedSendDev = CreateMergedDevice(4);
-    if (mergedSendDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedSendDev == -1)) {
+        GTEST_SKIP() << (mergedSendDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
     int mergedRecvDev = mergedSendDev;
 
@@ -1851,8 +1851,8 @@ TEST_F(NetIbMPITest, MultipleOutstandingSendRecv) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(2);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     // --- Parameters ---

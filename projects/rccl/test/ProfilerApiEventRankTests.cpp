@@ -6,6 +6,7 @@
 
 // ProfilerApiEventRank: group/collective/P2P API and kernel-launch event descriptors must carry
 // the rank of the communicator they were issued on, not rank 0 (NVIDIA/nccl#2300).
+// ProfilerNetPluginEvents: with a v6+ plugin, NetPlugin no longer switches on ProxyOp/ProxyStep events.
 // ProfilerBatchedBroadcast: a broadcast batched through the AllGatherV path keeps its profiler
 // activation mask, user tag and API event handles when it collapses into a regular collective task.
 
@@ -14,6 +15,7 @@
 #include <hip/hip_runtime.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -33,6 +35,11 @@ constexpr uint64_t kApiEvents =
 // the one that context was created for.
 std::atomic<uint64_t> seenOnNonZeroRank{0}, wrongRank{0};
 
+// The mask init() hands RCCL, the word RCCL gave it, and the proxy events started so far.
+std::atomic<int> initMask{static_cast<int>(kApiEvents | ncclProfileColl)};
+std::atomic<int*> maskPtr{nullptr};
+std::atomic<uint64_t> proxyEvents{0};
+
 // Handed out for every GroupApi event, so a KernelLaunch event can name its parent, and for every
 // Broadcast CollApi event, so a Broadcast Coll event can name its.
 int groupApiHandle;
@@ -45,6 +52,7 @@ constexpr uint64_t kBcastUserTag = 0x0123456789abcdefull;
 
 ncclResult_t rankStartEvent(void* context, void** eHandle, ncclProfilerEventDescr_v7_t* eDescr) {
   const int rank = *static_cast<int*>(context);
+  if (eDescr->type & (ncclProfileProxyOp | ncclProfileProxyStep)) proxyEvents++;
   const uint64_t type = eDescr->type & kApiEvents;
   *eHandle = context;
   if (rank != 0) seenOnNonZeroRank |= type;
@@ -76,7 +84,8 @@ extern "C" __attribute__((visibility("default"))) ncclProfiler_v7_t ncclProfiler
     "RankCheck",
     [](void** context, uint64_t, int* eActivationMask, const char*, int, int, int rank, ncclDebugLogger_t) {
       *context = new int(rank);
-      *eActivationMask = static_cast<int>(kApiEvents | ncclProfileColl);
+      *eActivationMask = initMask.load();
+      maskPtr = eActivationMask;
       return ncclSuccess;
     },
     rankStartEvent, [](void*) { return ncclSuccess; },
@@ -84,100 +93,140 @@ extern "C" __attribute__((visibility("default"))) ncclProfiler_v7_t ncclProfiler
     [](void* context) { delete static_cast<int*>(context); return ncclSuccess; }};
 
 namespace RcclUnitTesting {
-
 namespace {
 
 constexpr int kRanks = 2;
+constexpr char kSkipFileEnv[] = "RCCL_UT_PROFILER_EVENTS_SKIP_FILE";
 
-// The parent scores a GTEST_SKIP in its isolated child as a pass, so the child hands its skip back
-// through this file.
-constexpr char kSkipFileEnv[] = "RCCL_UT_PROFILER_API_SKIP_FILE";
-
-// In the child: whether two GPUs are visible; if not, the skip goes to the parent.
-bool hasTwoGpus() {
-  int n = 0;
-  if (hipGetDeviceCount(&n) == hipSuccess && n >= kRanks) return true;
-  SkipOrHandToParent(kSkipFileEnv, "requires at least 2 GPUs");
-  return false;
-}
-
-// Two communicators over the first two GPUs, each with a stream and a zeroed buffer of
-// floatsPerRank floats. Void so that it can ASSERT; call it under ASSERT_NO_FATAL_FAILURE.
-struct TwoRankComms {
+struct CollectiveResources {
   ncclComm_t comms[kRanks] = {};
   hipStream_t streams[kRanks] = {};
-  float* bufs[kRanks] = {};
+  float* buffers[kRanks] = {};
+  bool completed = false;
 
-  void SetUp(size_t floatsPerRank) {
+  void Initialize(size_t count) {
     ASSERT_EQ(ncclCommInitAll(comms, kRanks, nullptr), ncclSuccess);
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(hipSetDevice(r), hipSuccess);
-      ASSERT_EQ(hipStreamCreate(&streams[r]), hipSuccess);
-      ASSERT_EQ(hipMalloc(&bufs[r], floatsPerRank * sizeof(float)), hipSuccess);
-      ASSERT_EQ(hipMemset(bufs[r], 0, floatsPerRank * sizeof(float)), hipSuccess);
+    for (int rank = 0; rank < kRanks; ++rank) {
+      ASSERT_EQ(hipSetDevice(rank), hipSuccess);
+      ASSERT_EQ(hipStreamCreate(&streams[rank]), hipSuccess);
+      ASSERT_EQ(hipMalloc(&buffers[rank], count * sizeof(float)), hipSuccess);
+      ASSERT_EQ(hipMemset(buffers[rank], 0, count * sizeof(float)), hipSuccess);
     }
   }
 
-  // Both streams first: one rank's kernels can still reach another rank's buffer after that
-  // rank's stream is done.
-  void TearDown() {
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(hipStreamSynchronize(streams[r]), hipSuccess);
+  void Synchronize() {
+    for (int rank = 0; rank < kRanks; ++rank) {
+      ASSERT_EQ(hipSetDevice(rank), hipSuccess);
+      ASSERT_EQ(hipStreamSynchronize(streams[rank]), hipSuccess);
     }
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(ncclCommDestroy(comms[r]), ncclSuccess);
-      ASSERT_EQ(hipStreamDestroy(streams[r]), hipSuccess);
-      ASSERT_EQ(hipFree(bufs[r]), hipSuccess);
+  }
+
+  void AllReduce(size_t count) {
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(ncclAllReduce(buffers[rank], buffers[rank], count, ncclFloat, ncclSum,
+                             comms[rank], streams[rank]), ncclSuccess);
+    }
+    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+    ASSERT_FALSE(::testing::Test::HasFailure());
+    ASSERT_NO_FATAL_FAILURE(Synchronize());
+  }
+
+  ~CollectiveResources() {
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(hipSetDevice(rank), hipSuccess);
+      if (comms[rank]) {
+        EXPECT_EQ(completed ? ncclCommDestroy(comms[rank]) : ncclCommAbort(comms[rank]), ncclSuccess);
+      }
+    }
+    for (int rank = 0; rank < kRanks; ++rank) {
+      EXPECT_EQ(hipSetDevice(rank), hipSuccess);
+      if (streams[rank]) EXPECT_EQ(hipStreamDestroy(streams[rank]), hipSuccess);
+      if (buffers[rank]) EXPECT_EQ(hipFree(buffers[rank]), hipSuccess);
     }
   }
 };
 
-// Runs body in an isolated child and raises here a skip the child handed back.
-void runIsolated(const std::string& name, const std::function<void()>& body,
-                 std::unordered_map<std::string, std::string> env) {
-  const std::string skipFile = "/tmp/rccl_ut_profiler_api_skip_" + std::to_string(getpid());
+void RunIsolated(const std::string& name, const std::function<void()>& body,
+                 std::unordered_map<std::string, std::string> environment = {}) {
+  const std::string skipFile = "/tmp/rccl_ut_profiler_events_skip_" + std::to_string(getpid());
   std::remove(skipFile.c_str());
-  env.emplace(kSkipFileEnv, skipFile);
-  RUN_ISOLATED_TEST_WITH_ENV(name, body, env);
+  environment[kSkipFileEnv] = skipFile;
+  environment["NCCL_PROFILER_PLUGIN"] = "STATIC_PLUGIN";
+  RUN_ISOLATED_TEST_WITH_ENV(name, [body]() {
+    int devices = 0;
+    if (hipGetDeviceCount(&devices) != hipSuccess || devices < kRanks) {
+      SkipOrHandToParent(kSkipFileEnv, "requires at least 2 GPUs");
+      return;
+    }
+    body();
+  }, environment);
   const std::string reason = TakeHandedSkip(skipFile);
   if (!reason.empty()) GTEST_SKIP() << reason;
 }
 
-} // namespace
+}
 
 // Isolated because the profiler plugin is loaded once per process, at the first communicator.
 TEST(ProfilerApiEventRank, ApiEventsCarryCommRank) {
-  runIsolated("ProfilerApiEventRank.ApiEventsCarryCommRank", []() {
-    if (!hasTwoGpus()) return;
+  RunIsolated("ProfilerApiEventRank.ApiEventsCarryCommRank", []() {
     constexpr size_t kCount = 1024;
-    TwoRankComms fx;
-    ASSERT_NO_FATAL_FAILURE(fx.SetUp(3 * kCount));
-    // Highest rank first, so the outermost group API event is opened on rank 1's communicator.
-    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-    for (int r = kRanks - 1; r >= 0; --r) {
-      const int peer = kRanks - 1 - r;
-      ASSERT_EQ(ncclAllReduce(fx.bufs[r], fx.bufs[r], kCount, ncclFloat, ncclSum, fx.comms[r], fx.streams[r]),
-                ncclSuccess);
-      ASSERT_EQ(ncclSend(fx.bufs[r] + kCount, kCount, ncclFloat, peer, fx.comms[r], fx.streams[r]), ncclSuccess);
-      ASSERT_EQ(ncclRecv(fx.bufs[r] + 2 * kCount, kCount, ncclFloat, peer, fx.comms[r], fx.streams[r]), ncclSuccess);
+    {
+      CollectiveResources resources;
+      ASSERT_NO_FATAL_FAILURE(resources.Initialize(3 * kCount));
+      // Highest rank first, so the outermost group API event is opened on rank 1's communicator.
+      ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+      for (int rank = kRanks - 1; rank >= 0; --rank) {
+        const int peer = kRanks - 1 - rank;
+        EXPECT_EQ(ncclAllReduce(resources.buffers[rank], resources.buffers[rank], kCount, ncclFloat, ncclSum,
+                               resources.comms[rank], resources.streams[rank]), ncclSuccess);
+        EXPECT_EQ(ncclSend(resources.buffers[rank] + kCount, kCount, ncclFloat, peer,
+                          resources.comms[rank], resources.streams[rank]), ncclSuccess);
+        EXPECT_EQ(ncclRecv(resources.buffers[rank] + 2 * kCount, kCount, ncclFloat, peer,
+                          resources.comms[rank], resources.streams[rank]), ncclSuccess);
+      }
+      ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+      ASSERT_FALSE(::testing::Test::HasFailure());
+      // Both streams first: rank 1's kernels can still reach rank 0's buffer after rank 0's stream is done.
+      ASSERT_NO_FATAL_FAILURE(resources.Synchronize());
+      resources.completed = true;
     }
-    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
-    ASSERT_NO_FATAL_FAILURE(fx.TearDown());
 
     // Without this the rank check below would also pass for events that never arrived.
     ASSERT_EQ(seenOnNonZeroRank.load(), kApiEvents) << "API event types seen from rank 1 (bitmask)";
     EXPECT_EQ(wrongRank.load(), 0u) << "API event types reported with the wrong rank (bitmask)";
-  }, {{"NCCL_PROFILER_PLUGIN", "STATIC_PLUGIN"}});
+  });
+}
+
+// NetPlugin alone must not start ProxyOp/ProxyStep events; asking for ProxyOp afterwards proves the
+// collective did run through the net proxy, so the first check is not vacuous.
+TEST(ProfilerNetPluginEvents, NetPluginMaskStartsNoProxyEvents) {
+  RunIsolated("ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents", []() {
+    constexpr size_t kCount = 1 << 20;
+    initMask = ncclProfileNetPlugin;
+    uint64_t netOnly = 0;
+    {
+      CollectiveResources resources;
+      ASSERT_NO_FATAL_FAILURE(resources.Initialize(kCount));
+      ASSERT_NE(maskPtr.load(), nullptr) << "RCCL did not load the in-binary profiler";
+      ASSERT_NO_FATAL_FAILURE(resources.AllReduce(kCount));
+      netOnly = proxyEvents.load();
+      // RCCL reads the mask through this pointer on every operation.
+      __atomic_store_n(maskPtr.load(), ncclProfileNetPlugin | ncclProfileProxyOp, __ATOMIC_RELAXED);
+      ASSERT_NO_FATAL_FAILURE(resources.AllReduce(kCount));
+      resources.completed = true;
+    }
+    const uint64_t withProxyOp = proxyEvents.load() - netOnly;
+    ASSERT_GT(withProxyOp, 0u) << "no ProxyOp events: the allreduce did not use the net transport";
+    EXPECT_EQ(netOnly, 0u) << "ProxyOp/ProxyStep events started for a NetPlugin-only mask";
+  }, {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}});
 }
 
 // NCCL_ALLGATHERV_ENABLE batches the broadcast and one root turns it back into a Broadcast task;
 // NCCL_ALGO=Ring keeps it off the DDA path that skips enqueue.
 TEST(ProfilerBatchedBroadcast, CollEventKeepsApiParent) {
-  runIsolated("ProfilerBatchedBroadcast.CollEventKeepsApiParent", []() {
-    if (!hasTwoGpus()) return;
+  RunIsolated("ProfilerBatchedBroadcast.CollEventKeepsApiParent", []() {
     constexpr size_t kCount = 1024;
-    TwoRankComms fx;
-    ASSERT_NO_FATAL_FAILURE(fx.SetUp(kCount));
     // Only userProfilerTag carries meaning here, so coll.userTag below can only come from the
     // batched task. CTAPolicy has to be spelled out even though it names the comm default:
     // collTaskAppend admits a config onto the batched path only when it is schedule-neutral, and
@@ -189,14 +238,19 @@ TEST(ProfilerBatchedBroadcast, CollEventKeepsApiParent) {
     ncclCollConfig_t config = NCCL_COLLCONFIG_INITIALIZER;
     config.userProfilerTag = kBcastUserTag;
     config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
-    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-    for (int r = 0; r < kRanks; ++r) {
-      ASSERT_EQ(ncclBroadcastConfig(fx.bufs[r], fx.bufs[r], kCount, ncclFloat, /*root=*/0, fx.comms[r],
-                                    fx.streams[r], &config),
-                ncclSuccess);
+    {
+      CollectiveResources resources;
+      ASSERT_NO_FATAL_FAILURE(resources.Initialize(kCount));
+      ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+      for (int rank = 0; rank < kRanks; ++rank) {
+        EXPECT_EQ(ncclBroadcastConfig(resources.buffers[rank], resources.buffers[rank], kCount, ncclFloat,
+                                     0, resources.comms[rank], resources.streams[rank], &config), ncclSuccess);
+      }
+      ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+      ASSERT_FALSE(::testing::Test::HasFailure());
+      ASSERT_NO_FATAL_FAILURE(resources.Synchronize());
+      resources.completed = true;
     }
-    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
-    ASSERT_NO_FATAL_FAILURE(fx.TearDown());
 
     EXPECT_EQ(bcastColl.load(), kRanks) << "Broadcast Coll events (one per rank expected)";
     EXPECT_EQ(bcastCollWrongParent.load(), 0) << "Broadcast Coll events not parented to the Broadcast CollApi event";
@@ -206,7 +260,7 @@ TEST(ProfilerBatchedBroadcast, CollEventKeepsApiParent) {
     ASSERT_GT(kernelLaunch.load(), 0) << "no KernelLaunch events arrived";
     EXPECT_EQ(kernelLaunchNoParent.load(), 0) << "KernelLaunch events with a null parent (lost groupApiEventHandle)";
     EXPECT_EQ(kernelLaunchWrongParent.load(), 0) << "KernelLaunch events parented to something other than the GroupApi event";
-  }, {{"NCCL_PROFILER_PLUGIN", "STATIC_PLUGIN"}, {"NCCL_ALLGATHERV_ENABLE", "1"}, {"NCCL_ALGO", "Ring"},
+  }, {{"NCCL_ALLGATHERV_ENABLE", "1"}, {"NCCL_ALGO", "Ring"},
       {"NCCL_CTA_POLICY", "0"}});
 }
 
