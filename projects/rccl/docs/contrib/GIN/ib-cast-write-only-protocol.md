@@ -17,9 +17,10 @@ progress thread.
 
 Flush (`iflush`) is a local GDR visibility fence (loopback READ of GPU memory).
 WRITE_WITH_IMM cannot replace it. A write-only NIC that still completes RDMA
-READ (only FETCH_ADD failed) keeps that READ. Otherwise there is no real fence
-for a GPU window, and a GPU-window flush is declined unless
-`RCCL_IB_WRITE_ONLY=1` was set explicitly. See [Flush](#flush).
+READ (only FETCH_ADD failed) keeps that READ. Otherwise RCCL has no fence of its
+own for a GPU window: on AINIC with the default `NCCL_GDR_FLUSH_DISABLE=1` the
+flush completes at once and relies on the driver's GDR flush, and anywhere else
+it is declined. See [Flush](#flush).
 
 ## Native vs write-only verbs
 
@@ -28,7 +29,7 @@ for a GPU window, and a GPU-window flush is declined unless
 | Put | `IBV_WR_RDMA_WRITE` | unchanged |
 | Signal / putSignal | unsignaled WRITE (payload) + `ATOMIC_FETCH_AND_ADD` | unsignaled WRITE (payload) + `WRITE_WITH_IMM` mailbox `ATOMIC`; target CPU `atomic_fetch_add` |
 | Get | `IBV_WR_RDMA_READ` | `WRITE_WITH_IMM` mailbox `GET`; target reverse-WRITEs the payload with plain writes, then sends a `GET_DATA` mailbox slot |
-| Flush | loopback `IBV_WR_RDMA_READ` of the signals MR | host window: no work request, completes at once; GPU window: the same loopback READ if this NIC passed the READ probe, else declined (`ncclInvalidUsage`), or with `RCCL_IB_WRITE_ONLY=1` a best-effort one-byte device-to-host copy (see [Flush](#flush)) |
+| Flush | loopback `IBV_WR_RDMA_READ` of the signals MR | host window: no work request, completes at once; GPU window: the same loopback READ if this NIC passed the READ probe, else completes at once on AINIC with the default `NCCL_GDR_FLUSH_DISABLE=1` (relies on the driver's GDR flush), else declined with `ncclInvalidUsage` (see [Flush](#flush)) |
 
 All-or-nothing: if **either** READ **or** FETCH_ADD is missing, **both** Get and
 Signal take the write-only path. Do not mix native atomics with emulated Get.
@@ -242,22 +243,27 @@ because FETCH_ADD failed, or forced with `RCCL_IB_WRITE_ONLY=1`). The flush QP
 shares the recv comm's CQ, so the READ completion is reaped by the write-only
 progress loop and matched to the recv comm's request.
 
-Without a working READ there is no real fence for a GPU window. The only thing available is to copy
-the first byte of the local window to the host with `cudaMemcpyAsync` on a
-private non-blocking stream and wait for it. That is **not** equivalent to the
-READ fence: it does not order earlier inbound PCIe writes. Not a dummy RO=0
-WRITE CQE, and not WRITE_WITH_IMM either. Reporting it as a completed flush
-could let a kernel read stale put or get data, so the policy is:
+Without a working READ RCCL has no fence of its own for a GPU window. WRITE_WITH_IMM
+cannot replace the READ (it cannot snoop shader L2), and a device-to-host copy
+of the window is not a fence either: it does not order earlier inbound PCIe
+writes. What is left is the NIC driver. On AINIC the driver does the GDR flush,
+and `NCCL_GDR_FLUSH_DISABLE` (default `1`) is the setting that says to rely on
+it; the IB-CAST P2P path already does. The policy for a GPU window with no
+working READ is:
 
-| `RCCL_IB_WRITE_ONLY` | GPU-window `iflush` |
+| NIC and `NCCL_GDR_FLUSH_DISABLE` | GPU-window `iflush` |
 |---|---|
-| `-1` (auto, probe selected write-only) or `0` | Declined: `ncclInvalidUsage` and a `WARN` naming the variable. No copy is issued and no request is taken. |
-| `1` (forced) | Best-effort copy as above, with a one-time `WARN` per context saying the flush does not order earlier writes. |
+| AINIC, `1` (default) | Completes on its first `test`. No work request, no copy. A one-time `INFO` per context says it relies on the driver's GDR flush. |
+| AINIC with `0`, or any other NIC | Declined: `ncclInvalidUsage` and a `WARN`. No request is taken. |
 
-(This table applies only when the READ probe did not pass.)
+(This table applies only when the READ probe did not pass. It does not depend on
+`RCCL_IB_WRITE_ONLY`.)
 
-Setting `RCCL_IB_WRITE_ONLY=1` is therefore an explicit opt-in to the weaker
-flush.
+Relying on the driver here is the same assumption the CPU-applied signals make:
+they bump the signal after a host-memory completion, which by itself does not
+show that relaxed-ordered payload writes into GPU memory have landed. Both
+need the driver guarantee. Native GIN is unaffected: RMA comms always create
+the flush QP, so it keeps the loopback READ on AINIC.
 
 ## CPU signal apply
 

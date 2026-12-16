@@ -1185,11 +1185,11 @@ internal slot.
           ``NET/IB/GIN: write-only protocol enabled`` at ``INFO``.
         | ``iflush`` of a GPU window keeps the RDMA READ fence when the NIC
           passed the READ probe (only FETCH_ADD failed). Without a working
-          READ there is nothing to fence writes into GPU memory with, so it
-          fails with ``ncclInvalidUsage`` when write-only was selected by the
-          probe. With ``1`` it instead issues a best-effort device-to-host
-          copy that does not order earlier inbound writes, and logs a one-time
-          ``WARN``. Host windows are unaffected.
+          READ RCCL has no fence of its own for GPU memory. On AINIC with the
+          default ``NCCL_GDR_FLUSH_DISABLE=1`` it then completes at once and
+          relies on the driver's GDR flush, as the ``IB-CAST`` P2P path does.
+          On other NICs, or with ``NCCL_GDR_FLUSH_DISABLE=0``, it fails with
+          ``ncclInvalidUsage``. Host windows are unaffected.
         | Default: ``-1``
 
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``

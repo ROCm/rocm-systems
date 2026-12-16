@@ -506,7 +506,7 @@ struct IbCastRmaIbProxyCtx {
   int nContexts;
   bool writeOnly;
   bool readFlush;       // write-only, but this NIC completes RDMA READ: iflush keeps the loopback READ fence
-  bool gpuFlushWarned;  // the weak write-only GPU flush has been reported once on this context
+  bool driverFlushNoted;  // the write-only GPU flush that relies on the AINIC driver has been logged once
   ncclResult_t error;   // first write-only progress failure, returned by every later progress and test call
   struct CastIbGinCollComm* cComm;
   struct IbCastGinPeerCtrl* peers;
@@ -980,23 +980,22 @@ ncclResult_t IbCastRmaIbProxyTest(void* collComm, void* request, int* done) {
 
 // GDR visibility fence: loopback RDMA READ of local GPU memory. Write-only mode keeps that READ when this NIC
 // completes it (only FETCH_ADD failed, see readFlush). Otherwise it posts no READ, and WRITE_WITH_IMM cannot replace it
-// (it cannot snoop shader L2), so there is no real fence for a GPU window. The best it can do is touch the window with
-// a device-to-host copy, which does not order earlier inbound PCIe writes. Reporting that as a completed flush would
-// let a kernel read stale put or get data, so it is only done when the user asked for write-only mode explicitly
-// (RCCL_IB_WRITE_ONLY=1). When the NIC probe selected write-only, such a GPU-window flush is declined with an error.
-static ncclResult_t IbCastRmaFlushReadGpu(void* ptr);
-
+// (it cannot snoop shader L2), so RCCL has no fence of its own for a GPU window. A device-to-host copy would not be one
+// either: it does not order earlier inbound PCIe writes. On AINIC the driver does the GDR flush, and the GDR flush
+// setting (NCCL_GDR_FLUSH_DISABLE, default 1) says to rely on it, the same as the P2P path does, so the flush then
+// completes at once and posts nothing. Anywhere else, or when the user asked for the flush back with
+// NCCL_GDR_FLUSH_DISABLE=0, there is nothing to rely on and the flush is declined with an error.
 static ncclResult_t IbCastRmaWriteOnlyGpuFlushAllowed(struct IbCastRmaIbProxyCtx* ctx) {
-  if (rcclParamIbCastWriteOnly() != 1) {
+  if (!(IbCastAinicRoce && IbCastGdrFlushDisable)) {
     WARN("NET/IB/GIN: iflush of a GPU window is not supported in write-only mode: there is no RDMA READ to fence the "
-         "NIC's earlier writes into GPU memory with. Set RCCL_IB_WRITE_ONLY=1 to accept a weaker flush (a one-byte "
-         "device-to-host copy that does not order them), or use a NIC that completes RDMA READ");
+         "NIC's earlier writes into GPU memory with. Use a NIC that completes RDMA READ, or on AINIC leave "
+         "NCCL_GDR_FLUSH_DISABLE at 1 to rely on the driver's GDR flush");
     return ncclInvalidUsage;
   }
-  if (!ctx->gpuFlushWarned) {
-    ctx->gpuFlushWarned = true;
-    WARN("NET/IB/GIN: write-only mode forced with RCCL_IB_WRITE_ONLY=1: iflush of a GPU window is a device-to-host copy "
-         "and does not order the NIC's earlier writes into GPU memory");
+  if (!ctx->driverFlushNoted) {
+    ctx->driverFlushNoted = true;
+    INFO(NCCL_NET, "NET/IB/GIN: write-only mode has no RDMA READ: iflush of a GPU window completes at once and relies on "
+                   "the AINIC driver's GDR flush (NCCL_GDR_FLUSH_DISABLE=1)");
   }
   return ncclSuccess;
 }
@@ -1021,7 +1020,6 @@ ncclResult_t IbCastRmaIbProxyIFlush(void* ginCtx, int context, void* mhandle, ui
 
   if (noRead) {
     // No WR is posted: the request carries no events and completes on its first test.
-    if (gpuWindow) NCCLCHECK(IbCastRmaFlushReadGpu((void*)ginMrHandle->base_vas[ginProxyCtx->rank]));
     *request = req;
     return ncclSuccess;
   }
@@ -1251,32 +1249,6 @@ static ncclResult_t IbCastRmaPrivateStream(int dev, cudaStream_t* stream) {
   return ncclSuccess;
 }
 
-// Write-only flush: the NIC rejects the loopback RDMA READ, so touch the first byte of the local window with a
-// device-to-host copy on the private stream instead. This is NOT equivalent to the READ fence (it does not order
-// earlier inbound PCIe writes); it only provides what is available without an RDMA READ. IbCastRmaIbProxyIFlush
-// reaches it only when write-only mode was forced (see IbCastRmaWriteOnlyGpuFlushAllowed).
-static ncclResult_t IbCastRmaFlushReadGpu(void* ptr) {
-  int prevDev = -1;
-  CUDACHECK(cudaGetDevice(&prevDev));
-  int dev = prevDev;
-  cudaPointerAttributes attr;
-  if (cudaPointerGetAttributes(&attr, ptr) == cudaSuccess) {
-    dev = attr.device;
-  } else {
-    (void)cudaGetLastError();
-  }
-  if (dev != prevDev) CUDACHECK(cudaSetDevice(dev));
-  ncclResult_t res = ncclSuccess;
-  cudaStream_t stream;
-  uint8_t sink = 0;
-  NCCLCHECKGOTO(IbCastRmaPrivateStream(dev, &stream), res, restore);
-  CUDACHECKGOTO(cudaMemcpyAsync(&sink, ptr, sizeof(sink), cudaMemcpyDeviceToHost, stream), res, restore);
-  CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
-restore:
-  if (dev != prevDev) (void)cudaSetDevice(prevDev);
-  return res;
-}
-
 static ncclResult_t IbCastRmaCpuSignalAdd(uint64_t cellAddr, uint64_t addend, uint32_t isCuda) {
   if (isCuda) {
     // Serialize the read-modify-write across progress threads: two contexts can signal the same cell.
@@ -1413,7 +1385,8 @@ static ncclResult_t IbCastRmaProgressPass(struct IbCastRmaIbProxyCtx* gc) {
 
 // A failed pass may have consumed the completion of a request that now never finishes, and the GIN proxy drops what
 // rmaProgress returns. So the first failure sticks: every later progress and test call on the context returns it, and
-// queryLastError reports it.
+// queryLastError reports it. The latch is deliberate and one-way. Nothing clears gc->error, so the context stays failed
+// until it is destroyed; recovering would mean rebuilding it.
 static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc) {
   if (gc == NULL || gc->peers == NULL) return ncclSuccess;
   if (gc->error != ncclSuccess) return gc->error;

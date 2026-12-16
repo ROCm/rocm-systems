@@ -1615,60 +1615,57 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_PostsNoReadAndCompletesOnTheFirstT
   EXPECT_TRUE(posted_.empty());
 }
 
-// With write-only mode forced (RCCL_IB_WRITE_ONLY=1) a GPU-window flush is a one-byte device-to-host copy of the first
-// byte of the local window on the private stream, waited for before the request is handed back. (It does not order
-// earlier inbound writes; see the comment on IbCastRmaFlushReadGpu.) Dropping the touch, copying a different range, or
-// not waiting would fail here.
-TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_ForcedMode_CopiesTheFirstByteOfTheLocalWindowAndWaitsForIt) {
-  params_.Set("RCCL_IB_WRITE_ONLY", 1);
-  dst_.type = NCCL_PTR_CUDA;
-  struct Copy {
-    void* dst;
-    const void* src;
-    size_t bytes;
-    hipMemcpyKind kind;
-    hipStream_t stream;
-  };
-  std::vector<Copy> copies;
-  std::vector<hipStream_t> syncs;
-  // The private stream is created on first use, once per thread and device.
-  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
-    *s = reinterpret_cast<hipStream_t>(0x7e57);
-    return hipSuccess;
-  });
-  ScopedHook copy(g_hipMemcpyAsync, [&](void* d, const void* s, size_t n, hipMemcpyKind k, hipStream_t st) {
-    copies.push_back({d, s, n, k, st});
-    EXPECT_TRUE(syncs.empty()) << "the wait must follow the copy";
-    return hipSuccess;
-  });
-  ScopedHook sync(g_hipStreamSynchronize, [&](hipStream_t st) {
-    syncs.push_back(st);
-    return hipSuccess;
-  });
-  void* request = nullptr;
-  ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclSuccess);
-  ASSERT_NE(request, nullptr);
-  ASSERT_EQ(copies.size(), 1u);
-  EXPECT_EQ(copies[0].src, reinterpret_cast<const void*>(dst_.base_vas[proxyCtx_[0].rank]));  // our own entry
-  EXPECT_EQ(copies[0].bytes, 1u);
-  EXPECT_EQ(copies[0].kind, hipMemcpyDeviceToHost);
-  EXPECT_NE(copies[0].dst, nullptr);
-  EXPECT_NE(copies[0].stream, nullptr);
-  ASSERT_EQ(syncs.size(), 1u);
-  EXPECT_EQ(syncs[0], copies[0].stream);
-  EXPECT_TRUE(posted_.empty());  // no work request either
-  auto* req = static_cast<struct ncclIbRequest*>(request);
-  EXPECT_EQ(req->type, NCCL_NET_IB_REQ_FLUSH);
-  EXPECT_EQ(req->events[0], 0);
+// No RDMA READ and no RCCL fence for a GPU window, but on AINIC the driver does the GDR flush and
+// NCCL_GDR_FLUSH_DISABLE=1 (the default) says to rely on it. The flush then completes on its first test and posts
+// nothing, in every RCCL_IB_WRITE_ONLY mode (the probe-selected auto mode and the forced one alike). No device-to-host
+// copy is made: it would not order earlier inbound writes, so it would only add a stream sync to the progress thread.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_AinicWithGdrFlushDisabled_CompletesAtOnceAndPostsNothing) {
+  for (int64_t pref : {int64_t(-1), int64_t(1)}) {
+    SCOPED_TRACE(::testing::Message() << "RCCL_IB_WRITE_ONLY=" << pref);
+    params_.Set("RCCL_IB_WRITE_ONLY", pref);
+    IbCastAinicRoce = true;
+    IbCastGdrFlushDisable = 1;
+    proxyCtx_[0].driverFlushNoted = false;
+    dst_.type = NCCL_PTR_CUDA;
+    ScopedHook copy(g_hipMemcpyAsync,
+                    [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; });
+    ScopedHook sync(g_hipStreamSynchronize, [](hipStream_t) { return hipSuccess; });
+    void* request = nullptr;
+    ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclSuccess);
+    ASSERT_NE(request, nullptr);
+    EXPECT_TRUE(posted_.empty());
+    EXPECT_EQ(copy.calls, 0);
+    EXPECT_EQ(sync.calls, 0);
+    auto* req = static_cast<struct ncclIbRequest*>(request);
+    EXPECT_EQ(req->type, NCCL_NET_IB_REQ_FLUSH);
+    EXPECT_EQ(req->events[0], 0);
+    EXPECT_TRUE(proxyCtx_[0].driverFlushNoted);
+
+    int done = -1;
+    ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc*) { return 0; });
+    ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, request, &done), ncclSuccess);
+    EXPECT_EQ(done, 1);
+  }
 }
 
-// The probe (auto mode, or the param left unset) selected write-only, and there is no READ to fence a GPU window with.
-// Reporting the flush as done would let a kernel read stale data, so it is declined: an error, no copy, and no request
-// taken. A host window needs no fence and is unaffected (IFlush_PostsNoReadAndCompletesOnTheFirstTest).
-TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_AutoMode_IsDeclinedAndTakesNoRequest) {
-  for (int64_t pref : {int64_t(-1), int64_t(0)}) {
-    SCOPED_TRACE(::testing::Message() << "RCCL_IB_WRITE_ONLY=" << pref);
-    params_.Set("RCCL_IB_WRITE_ONLY", pref);  // 0 cannot reach write-only through the vtable, but must not allow it
+// Nothing to rely on: not AINIC, or the user asked for the GDR flush back with NCCL_GDR_FLUSH_DISABLE=0. Reporting the
+// flush as done would let a kernel read stale data, so it is declined: an error, no copy, and no request taken. A host
+// window needs no fence and is unaffected (IFlush_PostsNoReadAndCompletesOnTheFirstTest). RCCL_IB_WRITE_ONLY does not
+// change this, including the forced mode.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_NothingToRelyOn_IsDeclinedAndTakesNoRequest) {
+  struct Case {
+    bool ainic;
+    int gdrFlushDisable;
+    int64_t pref;
+  };
+  for (const Case& c :
+       {Case{false, 1, -1}, Case{false, 1, 1}, Case{false, 0, -1}, Case{true, 0, -1}, Case{true, 0, 1}}) {
+    SCOPED_TRACE(::testing::Message() << "ainic=" << c.ainic << " NCCL_GDR_FLUSH_DISABLE=" << c.gdrFlushDisable
+                                      << " RCCL_IB_WRITE_ONLY=" << c.pref);
+    params_.Set("RCCL_IB_WRITE_ONLY", c.pref);
+    IbCastAinicRoce = c.ainic;
+    IbCastGdrFlushDisable = c.gdrFlushDisable;
+    proxyCtx_[0].driverFlushNoted = false;
     dst_.type = NCCL_PTR_CUDA;
     ScopedHook copy(g_hipMemcpyAsync,
                     [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; });
@@ -1681,40 +1678,20 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_AutoMode_IsDeclinedAndTa
     EXPECT_EQ(copy.calls, 0);
     EXPECT_EQ(sync.calls, 0);
     EXPECT_TRUE(posted_.empty());
-    EXPECT_TRUE(LogHas(log, "RCCL_IB_WRITE_ONLY=1")) << log;
+    EXPECT_FALSE(proxyCtx_[0].driverFlushNoted);
+    EXPECT_TRUE(LogHas(log, "NCCL_GDR_FLUSH_DISABLE")) << log;
   }
 }
 
 // A declined flush must not consume a request slot: the next request handed out is the same one.
-TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_AutoMode_DoesNotLeakARequest) {
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_Declined_DoesNotLeakARequest) {
+  IbCastAinicRoce = false;
   dst_.type = NCCL_PTR_CUDA;
   void* request = nullptr;
   ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclInvalidUsage);
   dst_.type = NCCL_PTR_HOST;
   ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclSuccess);
   EXPECT_EQ(static_cast<struct ncclIbRequest*>(request), &recv_->base.reqs[0]);
-}
-
-// Forced mode is an explicit opt-in to the weaker flush, and says so once per context rather than on every flush.
-TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_GpuWindow_ForcedMode_WarnsOncePerContext) {
-  params_.Set("RCCL_IB_WRITE_ONLY", 1);
-  dst_.type = NCCL_PTR_CUDA;
-  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
-    *s = reinterpret_cast<hipStream_t>(0x7e57);
-    return hipSuccess;
-  });
-  ScopedHook copy(g_hipMemcpyAsync, [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; });
-  ScopedHook sync(g_hipStreamSynchronize, [](hipStream_t) { return hipSuccess; });
-  void* r1 = nullptr;
-  void* r2 = nullptr;
-  ncclResult_t res1 = ncclSuccess, res2 = ncclSuccess;
-  const std::string first = CaptureLog([&] { res1 = IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &r1); });
-  const std::string second = CaptureLog([&] { res2 = IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &r2); });
-  ASSERT_EQ(res1, ncclSuccess);
-  ASSERT_EQ(res2, ncclSuccess);
-  EXPECT_TRUE(LogHas(first, "does not order the NIC's earlier writes")) << first;
-  EXPECT_FALSE(LogHas(second, "does not order the NIC's earlier writes")) << second;
-  EXPECT_EQ(copy.calls, 2);
 }
 
 // Only FETCH_ADD failed: the NIC still completes RDMA READ, so a GPU-window flush keeps the real loopback READ fence
@@ -3012,6 +2989,9 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMi
     released.push_back(mr);
     return ncclSuccess;
   });
+  // The failed create closes the peer comms it connected before setup ran.
+  ScopedHook closeRecv(g_ibCastCloseRecv, [](void*) { return ncclSuccess; });
+  ScopedHook closeSend(g_ibCastCloseSend, [](void*) { return ncclSuccess; });
   void* ctx = reinterpret_cast<void*>(0x1);
   EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);
   EXPECT_EQ(ctx, nullptr);
