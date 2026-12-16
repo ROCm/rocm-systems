@@ -676,9 +676,9 @@ void runProcessorChain(int nRanks, std::vector<FlowProcStep> const& steps) {
         ASSERT_NO_FATAL_FAILURE(world.upload(r, inputs[r]));
       }
       for (int r = 0; r < nRanks; r++) {
-        ASSERT_EQ(hipSetDevice(r), hipSuccess);
+        EXPECT_EQ(hipSetDevice(r), hipSuccess);
         launchChainStep(world, r, step, reduce);
-        ASSERT_EQ(hipGetLastError(), hipSuccess) << name << ": launch on rank " << r;
+        EXPECT_EQ(hipGetLastError(), hipSuccess) << name << ": launch on rank " << r;
       }
       // A hang leaves the persistent connection state mid-transfer, so later steps would not mean anything.
       if (world.wait(name) != FlowE2EWait::kDone) return;
