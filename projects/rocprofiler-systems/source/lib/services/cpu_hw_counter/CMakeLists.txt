@@ -24,3 +24,7 @@ if(ROCPROFSYS_USE_PAPI)
             rocprofiler-systems::rocprofiler-systems-timemory
     )
 endif()
+
+if(ROCPROFSYS_BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
