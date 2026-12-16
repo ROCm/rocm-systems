@@ -1138,6 +1138,38 @@ INSTANTIATE_TEST_SUITE_P(
         FailCase{"ZeroFillSync", [] { FailFabricZeroFillSync(); }, kInitGathers}),
     ParamName<FailCase>);
 
+// A rank whose LL or LL128 peer table fails after the Simple region's tables are built still makes every gather,
+// votes not-ready, and frees the regions it built.
+class FabricInitRegionFailMicrotest : public FabricInitMicrotest, public ::testing::WithParamInterface<int> {};
+
+TEST_P(FabricInitRegionFailMicrotest, CommInit_LaterRegionTableFails_MakesTheAgreedGathersAndFreesEveryRegion) {
+  llBytes_ = kPage;
+  ll128Bytes_ = kPage;
+  // Init allocates one kPeerTableBytes table per region, Simple then LL then LL128, before the barrier's.
+  const int failAt = GetParam();
+  FailWhen(
+      g_hipMalloc,
+      [failAt, calls = 0](void**, size_t size) mutable { return size == kPeerTableBytes && ++calls == failAt; },
+      hipErrorOutOfMemory);
+  std::string gathers;
+  auto mirror = g_bootstrapAllGather;
+  ScopedHook gather(g_bootstrapAllGather, [&gathers, mirror](void* state, void* allData, int size) {
+    gathers += GatherKind(size);
+    return mirror(state, allData, size);
+  });
+
+  EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+
+  EXPECT_EQ(gathers, kInitGathers);  // the failure goes into the ready vote
+  ExpectNoFabricState(*comm_);
+  EXPECT_TRUE(AllReleased());
+}
+
+INSTANTIATE_TEST_SUITE_P(FabricInitRegionFail, FabricInitRegionFailMicrotest, ::testing::Values(2, 3),
+                         [](const ::testing::TestParamInfo<int>& info) {
+                           return std::string(info.param == 2 ? "LLPeerTable" : "LL128PeerTable");
+                         });
+
 // ---------------------------------------------------------------------------
 // ncclDdaFabricCommFini
 // ---------------------------------------------------------------------------

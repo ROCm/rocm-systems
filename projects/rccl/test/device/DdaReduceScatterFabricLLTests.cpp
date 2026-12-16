@@ -42,10 +42,14 @@ constexpr unsigned kBlocks = (kPackets + kThreads - 1) / kThreads;
 constexpr uint32_t kFlag = 2;  // epoch cells start at 1, so the kernel uses flag 2 and bank 0
 constexpr float kUntouched = -1.0f;
 
-// One bank holding a 1 MiB-payload slot per rank; the kernel derives its slot from the bank it is given.
+// One bank holding a 1.5 MiB-payload slot per rank. The kernel derives its slot from the bank (196608 packets),
+// which differs from the removed fixed stride (131072) and is larger, so a kernel that went back to the fixed stride
+// reads the wrong lines without leaving the peer buffers.
 constexpr size_t rsBankBytes(int nRanks) {
-  return (size_t)nRanks * ((1u << 20) / 8) * sizeof(LLPacket16);
+  return (size_t)nRanks * ((3u << 19) / 8) * sizeof(LLPacket16);
 }
+static_assert(dda::common::ddaLLPeerSlotPkts(rsBankBytes(kRanks), kRanks) != 131072,
+              "the slot must differ from the removed fixed stride");
 constexpr auto kWatchdog = std::chrono::seconds(30);
 constexpr auto kSettle = std::chrono::milliseconds(20);  // lets every thread finish its first read of the late lines
 constexpr auto kPrefetchFaultWait = std::chrono::milliseconds(500);  // a prefetch VM fault is reported asynchronously

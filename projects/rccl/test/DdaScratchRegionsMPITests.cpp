@@ -38,7 +38,7 @@ namespace
 {
 constexpr size_t kKiB          = 1ull << 10;
 constexpr size_t kMiB          = 1ull << 20;
-constexpr size_t kMaxLL128     = 4 * kMiB;  // total
+constexpr size_t kMaxLL128     = 64 * kMiB; // total; DPX keeps AllReduce on LL to 8 MiB at 8 ranks, 32 MiB at 32
 constexpr size_t kMinLL128     = 64 * kKiB; // must cover the LL call's slot 0 with LL128 payload
 constexpr size_t kMaxLL        = 64 * kKiB;
 constexpr size_t kMinLL        = 1 * kKiB;

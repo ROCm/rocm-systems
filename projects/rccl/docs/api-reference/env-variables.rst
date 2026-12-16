@@ -1841,7 +1841,10 @@ threshold table introduced for gfx1250.
           region run a kernel instead of CE-scratch; register the buffers or raise
           this size to keep them on the Copy Engine. Rounded up to 4 KiB. Must
           match on every rank: when the region sizes differ, every rank skips the
-          fabric DDA path.
+          fabric DDA path. Together with the LL and LL128 sizes below, this
+          replaces ``RCCL_DDA_FABRIC_BUFFER_SIZE``, which is no longer read; to
+          turn the fabric DDA path off, set ``RCCL_DDA_ENABLE=0`` or all three
+          sizes to ``0``.
       - | ``536870912`` (512 MiB, default)
         | ``0``: No Simple region; the DDA VMM tier and CE-scratch are not used.
 
