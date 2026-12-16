@@ -6,6 +6,8 @@
 #
 # https://clang.llvm.org/docs/DiagnosticsReference.html
 
+include_guard(GLOBAL)
+
 include(CheckCXXSourceCompiles)
 include(CMakePushCheckState)
 include(HipFileFortifySource)

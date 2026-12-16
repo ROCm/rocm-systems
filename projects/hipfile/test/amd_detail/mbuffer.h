@@ -7,7 +7,9 @@
 
 #include "buffer.h"
 
+#include <cstddef>
 #include <gmock/gmock.h>
+#include <span>
 
 /*
  * A place to create mocks for the buffer module.
@@ -22,6 +24,7 @@ public:
     MOCK_METHOD(int, getFlags, (), (const, override));
     MOCK_METHOD(hipMemoryType, getType, (), (const, override));
     MOCK_METHOD(int, getGpuId, (), (const, override));
+    MOCK_METHOD(std::span<std::byte>, bytes, (), (const, override));
 };
 
 class MBufferMap : public BufferMap {

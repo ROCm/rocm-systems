@@ -2354,7 +2354,10 @@ target_link_libraries(
 # Allow the VM config tests to fail creation of the synthetic DRM directory.
 target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=mkdtemp")
 # Observe the CPU level used by generated and staged VGPR reads in the config test.
-target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=rj_array_copy_u32")
+target_link_options(
+    rocjitsu_tests
+    PRIVATE "LINKER:--wrap=rj_internal_array_copy_u32"
+)
 target_include_directories(rocjitsu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 rj_configure_target(rocjitsu_tests TEST)
 # GCC 14.3, GCC 15.2, and GCC 16.0.1 (20260322) emit a false-positive
@@ -2880,6 +2883,7 @@ add_executable(
     patch/fault_injection/cdna_lds_wrong_address_test.cpp
     patch/fault_injection/atomic_ds_test.cpp
     patch/fault_injection/atomic_legacy_test.cpp
+    patch/fault_injection/ordinary_acquire_test.cpp
 )
 target_include_directories(
     rocjitsu_fault_injection_tests
@@ -7542,6 +7546,6 @@ if(TARGET rj_array_test_dispatch)
     )
     target_link_options(
         rocjitsu_coalesced_lane_runs_test
-        PRIVATE -Wl,--wrap=rj_array_strided_prefix_u64
+        PRIVATE -Wl,--wrap=rj_internal_array_strided_prefix_u64
     )
 endif()

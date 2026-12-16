@@ -49,17 +49,17 @@ TEST(WmmaF64Gfx1251, Arithmetic) {
       for (int col = 0; col < 16; ++col) {
         const int reg = 2 * (row % 8), lane = col + 16 * (row / 8);
         double acc = read(input, 8 + reg, lane);
-        if (modifiers & RJ_ARITH_WMMA_ABS_C) {
+        if (modifiers & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
           acc = std::abs(acc);
         }
-        if (modifiers & RJ_ARITH_WMMA_NEG_C) {
+        if (modifiers & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
           acc = -acc;
         }
         for (int k = 0; k < 4; ++k) {
           double a = read(input, 2 * (k % 2), row + 16 * (k / 2));
           double b = read(input, 4 + 2 * (k % 2), col + 16 * (k / 2));
-          acc = std::fma((modifiers & RJ_ARITH_WMMA_NEG_LO_A) ? -a : a,
-                         (modifiers & RJ_ARITH_WMMA_NEG_LO_B) ? -b : b, acc);
+          acc = std::fma((modifiers & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A) ? -a : a,
+                         (modifiers & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B) ? -b : b, acc);
         }
         expected[reg / 2][lane] = acc;
       }
@@ -79,14 +79,14 @@ TEST(WmmaF64Gfx1251, Arithmetic) {
             d[reg] = storage.v[aliasing_offset + reg];
           }
           const int status =
-              rj_arith_v_wmma_f64_16x16x4_f64_w32(cpu | semantics, modifiers, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+              rj_internal_arith_v_wmma_f64_16x16x4_f64_w32(cpu | semantics, modifiers, d, a, b, c);
+          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             storage.expect_preserved(input, 0, 0);
             continue;
           }
-          ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+          ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < 16; reg += 2) {
             for (int lane = 0; lane < 32; ++lane) {
               const double actual = read(storage, aliasing_offset + reg, lane);
@@ -110,9 +110,10 @@ TEST(WmmaF64Gfx1251, Arithmetic) {
 TEST(WmmaF64Gfx1251, ApiContract) {
   expect_invalid_flags(
       [](uint64_t flags, uint64_t modifiers) {
-        return rj_arith_v_wmma_f64_16x16x4_f64_w32(flags, modifiers, nullptr, nullptr, nullptr,
-                                                   nullptr);
+        return rj_internal_arith_v_wmma_f64_16x16x4_f64_w32(flags, modifiers, nullptr, nullptr,
+                                                            nullptr, nullptr);
       },
-      RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_LO_B | RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C);
+      RJ_INTERNAL_ARITH_WMMA_NEG_LO_A | RJ_INTERNAL_ARITH_WMMA_NEG_LO_B |
+          RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_ABS_C);
 }
 } // namespace
