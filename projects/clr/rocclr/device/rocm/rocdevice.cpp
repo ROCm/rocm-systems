@@ -3701,8 +3701,12 @@ bool Device::CreateHwEvents(int count, std::vector<void*>& hw_events) const {
   hw_events.resize(count, nullptr);
   for (int i = 0; i < count; ++i) {
     ProfilingSignal* ps = new ProfilingSignal();
+    // HSA_AMD_SIGNAL_AMD_GPU_ONLY allocates from the fine-grained pool, which is mapped
+    // MTYPE_NC on gfx950. The CP spinning in an AQL barrier-AND packet cannot see value
+    // updates to MTYPE_NC memory, causing an infinite stall. Use hsa_signal_create (no GPU-only
+    // flag) which allocates from the system pool (MTYPE_UC) that the CP can read.
     if (HSA_STATUS_SUCCESS !=
-        Hsa::signal_create(1, 0, nullptr, HSA_AMD_SIGNAL_AMD_GPU_ONLY, &ps->signal_)) {
+        Hsa::signal_create(1, 0, nullptr, &ps->signal_)) {
       delete ps;
       for (int j = 0; j < i; ++j) {
         reinterpret_cast<ProfilingSignal*>(hw_events[j])->release();
