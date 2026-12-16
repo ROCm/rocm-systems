@@ -2578,13 +2578,14 @@ protected:
   bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
            !pending_wg_completions_.empty() || !pending_wg_withdrawals_.empty() ||
-           pending_capacity_change_ || pending_dispatch_wakeup_ ||
+           pending_capacity_change_ || !pending_dispatch_wakeups_.empty() ||
            !pending_execution_failures_.empty();
   }
 
   /// @brief Decide how a dispatch that reserved a wave wakes this CU.
   /// @details Call under the wave-state lock. When an enclosing WaveStateGuard
-  /// of this thread holds the lock, queues the wakeup for that guard's flush.
+  /// of this thread holds the lock, queues the wakeup for that guard's flush,
+  /// which delivers it on this thread.
   /// @retval false The caller wakes the CU itself once it releases the lock.
   bool defer_dispatch_wakeup();
 
@@ -2654,8 +2655,9 @@ protected:
   /// A completion turned into a withdrawal keeps its owner.
   std::vector<PendingWorkgroupNotice> pending_wg_withdrawals_;
   bool pending_capacity_change_ = false;
-  /// @brief A dispatch under an enclosing guard reserved a wave; wake the CU.
-  bool pending_dispatch_wakeup_ = false;
+  /// @brief Threads whose dispatch under an enclosing guard reserved a wave.
+  /// @details Each wakes the CU from its own flush; see defer_dispatch_wakeup().
+  std::vector<std::thread::id> pending_dispatch_wakeups_;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
     uint32_t process_id = 0;

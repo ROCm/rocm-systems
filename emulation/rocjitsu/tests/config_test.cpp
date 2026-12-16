@@ -5661,6 +5661,41 @@ TEST(ConfigLoaderTest, PoolReadyWakeupRunsOutsideTheWaveStateLock) {
   EXPECT_EQ(locked_wakeups, 0u) << "a dispatch woke the CU under its wave-state lock";
 }
 
+TEST(ConfigLoaderTest, DeferredDispatchWakeupStaysWithItsThread) {
+  // A dispatch under with_wave_state_locked() leaves the CU's wakeup to that
+  // call's flush. Another thread that takes and releases the wave-state lock
+  // before that flush must leave the wakeup to the dispatching thread, as it
+  // leaves that thread's notifications: a serially driven CU schedules its
+  // driver only from its engine thread.
+  TwoSpiDispatch params;
+  params.layout = TwoCuLayout::XcdShaderEngines;
+  TwoCuSoc two;
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  amdgpu::ComputeUnitCore *cu = two.cus.at(0);
+  ASSERT_TRUE(cu->pool_driven());
+  std::vector<std::thread::id> wakeup_threads;
+  cu->set_on_pool_ready([&] { wakeup_threads.push_back(std::this_thread::get_id()); });
+  std::optional<size_t> wakeups_before_flush;
+  std::thread::id other_thread;
+  cu->set_notification_flush_hook_for_testing([&] {
+    std::thread other([&] { cu->with_wave_state_locked([] {}); });
+    other_thread = other.get_id();
+    other.join();
+    wakeups_before_flush = wakeup_threads.size();
+  });
+  cu->with_wave_state_locked([&] {
+    ASSERT_NE(cu->dispatch_wf(0, 0x2000, params.sgprs_per_wf[0], params.vgprs_per_wf[0]), nullptr);
+  });
+  ASSERT_TRUE(wakeups_before_flush.has_value()) << "the dispatching thread did not flush";
+  EXPECT_EQ(*wakeups_before_flush, 0u) << "another thread woke the CU first";
+  ASSERT_EQ(wakeup_threads.size(), 1u);
+  EXPECT_EQ(wakeup_threads[0], std::this_thread::get_id())
+      << (wakeup_threads[0] == other_thread ? "the other thread woke the CU"
+                                            : "an unknown thread woke the CU");
+}
+
 /// From a new queue, run one single-wave workgroup of the kernel tagged 1 that
 /// write_tagged_shader_engine_kernels() wrote at @p kd_addr on @p two, whose
 /// engine has not run yet. Returns the shader engine the workgroup read from

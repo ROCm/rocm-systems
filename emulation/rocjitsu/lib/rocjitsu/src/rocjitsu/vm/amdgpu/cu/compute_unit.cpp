@@ -716,11 +716,16 @@ bool ComputeUnitCore::defer_dispatch_wakeup() {
   // A pool-driven CU's wakeup takes the command processor's queue lock, which
   // ranks above the wave-state lock, so it runs only once this thread holds
   // the wave-state lock no more. When an enclosing guard still holds it, that
-  // guard's flush delivers the wakeup.
+  // guard's flush delivers the wakeup on this thread, like the notifications
+  // this thread queues: a serially driven CU schedules its driver only from
+  // its engine thread.
   if (wave_state_depth_ == 0) {
     return false;
   }
-  pending_dispatch_wakeup_ = true;
+  const std::thread::id self = std::this_thread::get_id();
+  if (std::ranges::find(pending_dispatch_wakeups_, self) == pending_dispatch_wakeups_.end()) {
+    pending_dispatch_wakeups_.push_back(self);
+  }
   return true;
 }
 
@@ -1059,7 +1064,7 @@ void ComputeUnitCore::flush_execution_notifications() {
         take_owned_notices(pending_wg_withdrawals_, withdrawn, self);
         take_owned_notices(pending_wg_completions_, completions, self);
         capacity_changed = std::exchange(pending_capacity_change_, false);
-        dispatch_wakeup = std::exchange(pending_dispatch_wakeup_, false);
+        dispatch_wakeup = std::erase(pending_dispatch_wakeups_, self) != 0;
         if (withdrawn.empty() && completions.empty() && !capacity_changed && !dispatch_wakeup) {
           return;
         }
