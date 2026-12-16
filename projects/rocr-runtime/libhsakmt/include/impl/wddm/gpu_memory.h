@@ -70,7 +70,8 @@ union GpuMemoryCreateFlags {
     uint64_t alloc_va                   : 1; // allocate va. 0 for vmem import
     uint64_t blit_kernel_object         : 1; // allocate executable blit kernel object
     uint64_t kmt_handle_importer        : 1; // import from KMT handle
-    uint64_t unused                     : 54;
+    uint64_t host_access_vram           : 1; // host accessible vram
+    uint64_t unused                     : 53;
   };
   uint64_t reserved;
 };
@@ -276,6 +277,9 @@ public:
   // the allocation lifetime to prevent KMD-side eviction/trim of backing pages.
   ErrorCode LockSystemMemory();
   ErrorCode UnlockSystemMemory();
+  // Lock visible vram and move its cpu mapping onto the gpu address
+  ErrorCode LockVramAtGpuAddress();
+  ErrorCode UnlockVramAtGpuAddress();
   ErrorCode CreatePhysicalMemory();
   ErrorCode FreePhysicalMemory();
 
@@ -318,6 +322,7 @@ private:
 
   bool is_phymem_created = false; // status of physical memory allocation
   bool is_sysmem_locked_ = false; // kSystem allocation pinned via D3DKMTLock2
+  bool is_vram_locked_ = false;    // vram locked for cpu access
 
   // Number of outstanding GPU mappings of a user pointer.
   uint32_t mapping_count_ = 1;

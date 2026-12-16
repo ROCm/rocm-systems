@@ -1308,6 +1308,19 @@ bool Device::populateOCLDeviceConstants() {
       break;
     }
   }
+
+  // Older ROCr doesn't know this query
+  bool host_access_alloc = false;
+  info_.hostAccessAllocSupported_ =
+      gpuvm_segment_.handle != 0 &&
+      Hsa::memory_pool_get_info(gpuvm_segment_,
+                                HSA_AMD_MEMORY_POOL_INFO_HOST_ACCESS_ALLOC_SUPPORTED,
+                                &host_access_alloc) == HSA_STATUS_SUCCESS &&
+      host_access_alloc;
+
+  ClPrint(amd::LOG_INFO, amd::LOG_INIT, "Host-access VRAM allocations supported: %d",
+          info_.hostAccessAllocSupported_);
+
   // The host writes these signals through the BAR. A profiler tool's host atomics on them are not
   // atomic over PCIe, and its reads after destroy hit an unmapped batch arena.
   const bool tool_attached = amd::activity_prof::tool_attached.load(std::memory_order_relaxed);
@@ -2758,7 +2771,7 @@ void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool a
   // The kernarg pool is coarse grained, so it cannot serve a request that also
   // needs atomics or pseudo fine grain.
   const bool use_kernarg_pool = flags.executable_ && !flags.atomics_ && !flags.pseudo_fine_grain_ &&
-                                gpu_kernarg_segment_.handle != 0;
+                                !flags.host_access_ && gpu_kernarg_segment_.handle != 0;
 
   const hsa_amd_memory_pool_t& pool =
       use_kernarg_pool ? gpu_kernarg_segment_
@@ -2780,6 +2793,9 @@ void* Device::deviceLocalAlloc(size_t size, const AllocationFlags& flags, bool a
   }
   if (flags.executable_ && !use_kernarg_pool) {
     hsa_mem_flags |= HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG;
+  }
+  if (flags.host_access_) {
+    hsa_mem_flags |= HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG;
   }
 
   // gfx120x does not support extended-scope fine-grained memory. So explicitly force the uncached flag.

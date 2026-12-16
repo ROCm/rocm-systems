@@ -690,6 +690,9 @@ struct Info : public amd::EmbeddedObject {
   //! large bar support.
   bool largeBar_;
 
+  //! VRAM allocations can be made host accessible on request.
+  bool hostAccessAllocSupported_;
+
   //! CPU supports MOVDIR64B (atomic 64-byte write with WC buffer close).
   bool movdir64b_;
 
@@ -2051,7 +2054,8 @@ class Device : public RuntimeObject {
       uint32_t contiguous_ : 1;        //!< True if contiguous memory allocation is required
       uint32_t executable_ : 1;        //!< True if executable memory is required
       uint32_t uncached_ : 1;          //!< True if uncached memory is required
-      uint32_t reserved_ : 27;         //!< Reserved for future use
+      uint32_t host_access_ : 1;       //!< True if host access is required
+      uint32_t reserved_ : 26;         //!< Reserved for future use
     };
     uint32_t data_;
   } AllocationFlags;

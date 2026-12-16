@@ -3977,13 +3977,20 @@ bool VirtualGPU::ManagedBuffer::Create(Device::MemorySegment mem_segment) {
   pool_chunk_end_ = pool_size_ / num_chunk_signals_;
   active_chunk_ = 0;
   // Allocate memory for managed buffer
-  if (mem_segment == Device::MemorySegment::kKernArg &&
-      (gpu_.dev().settings().kernel_arg_impl_ != KernelArgImpl::HostKernelArgs) &&
-      gpu_.dev().info().largeBar_) {
+  const bool dev_kernarg = mem_segment == Device::MemorySegment::kKernArg &&
+      (gpu_.dev().settings().kernel_arg_impl_ != KernelArgImpl::HostKernelArgs);
+
+  const bool large_bar = gpu_.dev().info().largeBar_;
+  const bool host_access = dev_kernarg && !large_bar && gpu_.dev().info().hostAccessAllocSupported_;
+
+  if (dev_kernarg == true && (large_bar == true || host_access == true)) {
     amd::Device::AllocationFlags flags = {};
     flags.executable_ = true;
+    flags.host_access_ = host_access;
     pool_base_ = reinterpret_cast<address>(gpu_.dev().deviceLocalAlloc(pool_size_, flags, false));
+
     if (pool_base_ != nullptr) {
+      in_device_memory_ = true;
       // @note Workaround first access penalty.
       // KFD/TTM maps CPU PTEs lazily, and TTM prefaults 16 4KiB pages
       // from the faulting address.
@@ -3993,9 +4000,12 @@ bool VirtualGPU::ManagedBuffer::Create(Device::MemorySegment mem_segment) {
         ptr[offset] = 0;
       }
     }
-  } else {
+  }
+
+  if (pool_base_ == nullptr && (dev_kernarg == false || large_bar == false)) {
     pool_base_ = reinterpret_cast<address>(gpu_.dev().hostAlloc(pool_size_, 0, mem_segment, nullptr, false));
   }
+
   if (pool_base_ == nullptr) {
     return false;
   }
@@ -6421,7 +6431,7 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     // write ordering guarantees the kernargs arrive before the dispatch
     // header, so no HDP flush or readback workaround is needed — the sfence
     // before packet_store_release is sufficient.
-    if (roc_device_.info().largeBar_ && !isGraphCapture && !device_mem_ring_buf_) {
+    if (managed_kernarg_buffer_.InDeviceMemory() && !isGraphCapture && !device_mem_ring_buf_) {
       // Settings choose the readback mode only when ROCr reports that host stores to device
       // memory need a flush (PcieStoresNeedFlush()); over coherent xGMI they don't
       const auto kernArgImpl = dev().settings().kernel_arg_impl_;
