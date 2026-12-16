@@ -515,8 +515,12 @@ increment and decrement the reference counter, respectively.
 `coll.nChannels` and `p2p.nChannels` are the number of `ncclProfileKernelCh` events the operation
 will deliver, not just a statistic. A plugin that releases its per-operation record when the
 operation stops and its children have all stopped must take `nChannels` as the child count to wait
-for. Releasing earlier is a use-after-free: `stopEvent` for a collective only means it was enqueued,
-and the `ncclProfileKernelCh` events are delivered afterwards, from the profiler thread.
+for. `stopEvent` for a collective only means it was enqueued, and the `ncclProfileKernelCh` events
+are delivered afterwards, from the profiler thread, so releasing the record earlier means those
+events arrive for a record the plugin has already let go. What that costs depends on how the
+plugin holds its records: it is a use-after-free in a plugin that frees them, and a
+mis-attribution, where the events are charged to whichever operation holds the record now, in a
+plugin that reuses them from a pool.
 
 This is a child count only for a plugin whose activation mask sets `ncclProfileKernelCh`. The field
 is filled whenever the collective or point-to-point event itself is enabled, while the channel
@@ -598,9 +602,14 @@ descriptor already wrapped, whatever the descriptor field can hold.
 then distinguishes those channels, so a plugin keyed on the count expects at most its own maximum,
 sees events for every channel with the upper half aliased onto the lower half, completes once that
 maximum has reported, and takes the remaining events into a record it has already released — the
-very failure the unknown value removes at 256 channels and below. An id range check does not
-help, since a `uint8_t` cannot hold a value of 256 or more in the first place. Closing this needs
-wider count and id fields, which means a new descriptor version. Reaching it needs both a
+very failure the unknown value removes at 256 channels and below. For the two in-tree plugins the
+cost of that is a mis-attribution and not a use-after-free, because their records come from a pool
+that lives as long as the communicator: a late event is charged to whichever operation holds the
+record then, which can complete that operation an event early and gives it a channel reading that
+belongs to another one. A plugin that frees its records instead would be reading freed memory. An
+id range check does not help, since a `uint8_t` cannot hold a value of 256 or more in the first
+place. Closing this needs wider count and id fields, which means a new descriptor version.
+Reaching it needs both a
 512-channel build and `NCCL_MAX_NCHANNELS` above 256; note that `ENABLE_WARP_SPEED` defaults off in
 CMake but `install.sh` enables it for the architectures that support it, so such a build is not
 necessarily a deliberate choice.
