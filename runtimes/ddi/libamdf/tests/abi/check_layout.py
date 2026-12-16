@@ -61,6 +61,7 @@ def check_mirror(source: Path) -> None:
 
 def rust_probe(c_lines: list[str]) -> str:
     source = [
+        "//! Compare the AMDF C and Rust ABI records.",
         '#[path = "amdf.rs"] mod abi;',
         "use abi::*;",
         "use std::mem::{align_of, size_of, MaybeUninit};",
@@ -112,12 +113,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hrx-system", type=Path, help="verify against this HRX System checkout")
     parser.add_argument("--c-probe", type=Path, help="use the C layout probe built by CMake")
+    parser.add_argument(
+        "--work-dir", type=Path, help="existing directory for temporary probe files"
+    )
+    parser.add_argument("--rustc-cwd", type=Path, help="working directory for the Rust compiler")
     args = parser.parse_args()
     headers = HEADERS
     if args.hrx_system:
         headers = args.hrx_system.resolve() / "libamdf/include"
         check_mirror(headers / "amdf")
-    with tempfile.TemporaryDirectory(prefix="rocddi-amdf-layout-") as temporary:
+    work_dir = args.work_dir.resolve() if args.work_dir else None
+    with tempfile.TemporaryDirectory(prefix="rocddi-amdf-layout-", dir=work_dir) as temporary:
         output = Path(temporary)
         c_binary = output / ("c_layout.exe" if os.name == "nt" else "c_layout")
         rust_binary = output / ("rust_layout.exe" if os.name == "nt" else "rust_layout")
@@ -134,15 +140,20 @@ def main() -> int:
         shutil.copyfile(BINDINGS, output / "amdf.rs")
         rust_source.write_text(rust_probe(c_lines))
         flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS", "")
+        # Keep a predictable executable even when the build requests extra outputs.
         run(
             [
                 os.environ.get("RUSTC", "rustc"),
                 *(flags.split("\x1f") if flags else []),
                 "--edition=2024",
-                str(rust_source),
+                "--crate-type=bin",
+                "--emit=link",
+                "-Cextra-filename=",
                 "-o",
                 str(rust_binary),
-            ]
+                str(rust_source),
+            ],
+            cwd=args.rustc_cwd,
         )
         rust_lines = run([str(rust_binary)]).splitlines()
     if c_lines != rust_lines:

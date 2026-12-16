@@ -35,14 +35,15 @@ if(BUILD_TESTING)
     endif()
     add_test(
         NAME amdf.layout
-        COMMAND "${CMAKE_COMMAND}" -E env ${_runtime_rust_environment}
+        COMMAND "${CMAKE_COMMAND}" -E env ${_runtime_rust_environment} --
             "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/check_layout.py" ${layout_input}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/check_layout.py"
+            --work-dir "${CMAKE_CURRENT_BINARY_DIR}"
+            --rustc-cwd "${_runtime_source_dir}" ${layout_input}
     )
     set_tests_properties(amdf.layout PROPERTIES
         LABELS "host;abi"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        ENVIRONMENT "CC=${CMAKE_C_COMPILER};RUSTC=${ROCM_RUNTIMES_RUSTC}"
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         foreach(kind IN ITEMS memory queue)
