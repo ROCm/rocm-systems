@@ -999,6 +999,13 @@ target_link_libraries(
         $<BUILD_INTERFACE:timemory::timemory-cxx-static>
 )
 
+# timemory's backtrace.hpp uses std::result_of, which libstdc++ 13 marks deprecated and
+# clang reports for any TU that includes it; suppress it since the project builds with
+# -Werror.
+add_target_cxx_flag_if_avail(
+    rocprofiler-systems-timemory "-Wno-deprecated-declarations"
+)
+
 target_link_libraries(
     rocprofiler-systems-bfd
     INTERFACE $<BUILD_INTERFACE:timemory::timemory-bfd>
