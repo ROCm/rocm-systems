@@ -232,12 +232,13 @@ public:
   /// waits that require them.
   void setNamedBarrierPlan(std::shared_ptr<const NamedBarrierPlan> plan);
   bool hasNamedBarrierPlan() const { return bool(namedProgress_); }
-  /// The wave at `site` signalled or left a named barrier: release everything
-  /// it has completed or acquired into each planned wait that requires the site.
-  void namedReleaseAt(NamedBarrierSite site);
-  /// The wave at `site` passed a named wait: acquire what the wait's required
+  /// `wave` signalled or left a named barrier at `site`: release everything it
+  /// has completed or acquired into each planned wait that requires the site.
+  /// The site's wave index locates the plan entry; `wave` identifies the clock.
+  void namedReleaseAt(WaveId wave, NamedBarrierSite site);
+  /// `wave` passed the named wait at `site`: acquire what the wait's required
   /// releases published. A wait the plan does not list acquires nothing.
-  void namedWaitAt(NamedBarrierSite site);
+  void namedWaitAt(WaveId wave, NamedBarrierSite site);
 
   /// `wave`'s signal was counted toward `round`: release into the round
   /// everything the wave has completed or acquired.

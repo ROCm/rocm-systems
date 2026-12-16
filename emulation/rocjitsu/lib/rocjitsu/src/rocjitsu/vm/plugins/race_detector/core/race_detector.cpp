@@ -216,8 +216,7 @@ void RaceDetector::setNamedBarrierPlan(std::shared_ptr<const NamedBarrierPlan> p
   namedProgress_->plan = std::move(plan);
 }
 
-void RaceDetector::namedReleaseAt(NamedBarrierSite site) {
-  WaveId wave{static_cast<int>(site.wave)};
+void RaceDetector::namedReleaseAt(WaveId wave, NamedBarrierSite site) {
   bool published = false;
   for (size_t i = 0; i < namedProgress_->plan->waits.size(); ++i) {
     const auto &releases = namedProgress_->plan->waits[i].releases;
@@ -237,7 +236,7 @@ void RaceDetector::namedReleaseAt(NamedBarrierSite site) {
   }
 }
 
-void RaceDetector::namedWaitAt(NamedBarrierSite site) {
+void RaceDetector::namedWaitAt(WaveId wave, NamedBarrierSite site) {
   refreshStaleCoverage();
   const auto &waits = namedProgress_->plan->waits;
   const auto found = std::ranges::find(waits, site, &NamedBarrierPlan::Wait::site);
@@ -246,7 +245,7 @@ void RaceDetector::namedWaitAt(NamedBarrierSite site) {
   }
   auto clock = std::move(namedProgress_->waitClocks[found - waits.begin()]);
   if (!clock.empty()) {
-    acquire(WaveId{static_cast<int>(site.wave)}, clock);
+    acquire(wave, clock);
   }
 }
 
