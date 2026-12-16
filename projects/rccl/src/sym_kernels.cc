@@ -74,7 +74,8 @@ constexpr ncclSymkKernelMask kernelMask_AR =
   1ull << ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST | 1ull << ncclSymkKernelId_AllReduce_Ring_Simple |
   1ull << ncclSymkKernelId_AllReduce_Tree_Simple | 1ull << ncclSymkKernelId_AllReduce_Ring_LL |
   1ull << ncclSymkKernelId_AllReduce_Tree_LL | 1ull << ncclSymkKernelId_AllReduce_Ring_LL128 |
-  1ull << ncclSymkKernelId_AllReduce_Tree_LL128 | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST;
+  1ull << ncclSymkKernelId_AllReduce_Tree_LL128 | 1ull << ncclSymkKernelId_AllReduce_Hier2LsaLDST |
+  1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST;
 
 constexpr ncclSymkKernelMask kernelMask_RS =
   1ull << ncclSymkKernelId_ReduceScatter_LD | 1ull << ncclSymkKernelId_ReduceScatter_LDMC |
@@ -130,7 +131,8 @@ constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin = kernelMask_GinOnly & 
 constexpr ncclSymkKernelMask kernelMask_Hier = 1ull << ncclSymkKernelId_AllGather_HierLsaST |
                                                1ull << ncclSymkKernelId_AllGather_HierLsaTmaST |
                                                1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST |
-                                               1ull << ncclSymkKernelId_AllReduce_HierLsaLDST;
+                                               1ull << ncclSymkKernelId_AllReduce_Hier2LsaLDST |
+                                               1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST;
 
 constexpr ncclSymkKernelMask kernelMask_Symk = (kernelMask_AG | kernelMask_AR | kernelMask_RS) & ~kernelMask_Genk;
 
@@ -270,8 +272,6 @@ NCCL_PARAM(SymRsGinChunkSize, "SYM_RS_GIN_CHUNK_SIZE", -1)
 NCCL_PARAM(SymGinBuffMaxSize, "SYM_GINBUFF_MAX_SIZE", 0)
 // Pipelining in the hierarchical AllReduce. -1 = tuned, 0 or 1 = forced.
 NCCL_PARAM(SymHierPipeline, "SYM_HIER_PIPELINE", -1)
-// Levels of the hierarchical AllReduce. -1 = tuned, 2 or 3 = forced; 3 needs a comm of whole nodes of packages.
-NCCL_PARAM(SymHierArLevels, "SYM_HIER_AR_LEVELS", -1)
 // Blocks and chunk bytes of the hierarchical kernels. 0 = tuned.
 NCCL_PARAM(SymHierCtas, "SYM_HIER_CTAS", 0)
 NCCL_PARAM(SymHierChunkBytes, "SYM_HIER_CHUNK_BYTES", 0)
@@ -538,12 +538,11 @@ static uint32_t ncclSymkHierFitChunk(struct ncclComm* comm, size_t want) {
 
 // Launch settings of the hierarchical kernels, one case per kernel. The hierarchical AllReduce is tuned by sweeps
 // of threads, pipeline, blocks and chunk on float sum with registered buffers. NCCL_SYM_HIER_CHUNK_BYTES overrides
-// the ReduceScatter and AllReduce chunk, NCCL_SYM_HIER_PIPELINE the AllReduce pipeline, and NCCL_SYM_HIER_AR_LEVELS
-// the AllReduce levels, of which 3 runs only where the comm spans whole nodes of packages. The AllGather picks its
+// the ReduceScatter and AllReduce chunk and NCCL_SYM_HIER_PIPELINE the AllReduce pipeline. The AllGather picks its
 // chunk on the device, under the cap init took from NCCL_SYM_HIER_CHUNK_BYTES.
 bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kernelId, size_t nBytes, int nBlocks,
                               struct ncclSymkHierTuning* tuning) {
-  *tuning = ncclSymkHierTuning{nBlocks, 0, false, comm->symkState.kcomm.hierChunkSize, 2};
+  *tuning = ncclSymkHierTuning{nBlocks, 0, false, comm->symkState.kcomm.hierChunkSize};
   size_t chunkOverride = ncclSymkHierChunkBytes();
   switch (kernelId) {
   case ncclSymkKernelId_AllGather_HierLsaST:
@@ -567,18 +566,13 @@ bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kerne
     }
     return true;
   }
-  case ncclSymkKernelId_AllReduce_HierLsaLDST: {
+  case ncclSymkKernelId_AllReduce_Hier2LsaLDST:
+  case ncclSymkKernelId_AllReduce_Hier3LsaLDST: {
     if (!ncclSymkHierAvailable(comm)) return false;
     bool big = nBytes > (size_t(64) << 20);
     tuning->pipeline = big;
-    int hierNodeSize = comm->symkState.kcomm.hierNodeSize;
-    int nHierNodes = hierNodeSize > 0 ? comm->nRanks / hierNodeSize : 1;
-    int levels = nHierNodes >= 4 && nBytes >= (size_t(32) << 20) ? 3 : 2;
-    int64_t levelsOverride = ncclParamSymHierArLevels();
-    if (levelsOverride == 2 || levelsOverride == 3) levels = int(levelsOverride);
-    tuning->levels = levels == 3 && hierNodeSize > 0 ? 3 : 2;
     size_t chunkBytes;
-    if (tuning->levels == 3) {
+    if (kernelId == ncclSymkKernelId_AllReduce_Hier3LsaLDST) {
       tuning->blocks = nBytes > (size_t(256) << 20) ? 88 : 64;
       tuning->threads = ncclSymkMaxThreads;
       chunkBytes = 32 << 10;
@@ -972,8 +966,11 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   }
 
   if (ncclSymkHierGroups(comm) == 0) kmask &= ~kernelMask_Hier;
+  // Three levels need whole nodes of packages.
+  if (comm->symkState.kcomm.hierNodeSize == 0) kmask &= ~(1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST);
   if (red != ncclDevSum || (ty != ncclFloat32 && ty != ncclBfloat16)) {
-    kmask &= ~(1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST | 1ull << ncclSymkKernelId_AllReduce_HierLsaLDST);
+    kmask &= ~(1ull << ncclSymkKernelId_ReduceScatter_HierLsaLDST | 1ull << ncclSymkKernelId_AllReduce_Hier2LsaLDST |
+               1ull << ncclSymkKernelId_AllReduce_Hier3LsaLDST);
   }
   return kmask;
 }

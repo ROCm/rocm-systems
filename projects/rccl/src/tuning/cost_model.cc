@@ -318,7 +318,8 @@ Enable order: Broadcast, Reduce, AllGather, ReduceScatter, AllReduce, AlltoAll
   {nullptr, ncclTuningSymkModelSim, nullptr, {0, 0, 1, 0, 0}, {}}, // AllGather_HierLsaST
   {nullptr, ncclTuningSymkModelSim, nullptr, {0, 0, 1, 0, 0}, {}}, // AllGather_HierLsaTmaST
   {nullptr, ncclTuningSymkModelSim, nullptr, {0, 0, 0, 1, 0}, {}}, // ReduceScatter_HierLsaLDST
-  {nullptr, ncclTuningSymkModelSim, nullptr, {0, 0, 0, 0, 1}, {}}, // AllReduce_HierLsaLDST
+  {nullptr, ncclTuningSymkModelSim, nullptr, {0, 0, 0, 0, 1}, {}}, // AllReduce_Hier2LsaLDST
+  {nullptr, ncclTuningSymkModelSim, nullptr, {0, 0, 0, 0, 1}, {}}, // AllReduce_Hier3LsaLDST
   {nullptr, ncclTuningCeModelSim, nullptr, {0, 0, 1, 0, 0}, {}}, // CE AllGather Unicast
   {nullptr, ncclTuningCeModelSim, nullptr, {0, 0, 1, 0, 0}, {}}, // CE AllGather Multicast
 };

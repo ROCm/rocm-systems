@@ -12318,7 +12318,6 @@ struct Tr_AllGatherInfo {
   int symHierCtas;
   int64_t symHierChunkBytes;
   int64_t symHierPipeline;
-  int64_t symHierArLevels;
 };
 
 // One GPU node per rank, so ncclTopoRankToIndex (:1869) resolves and every rank carries an arch string.
@@ -13235,7 +13234,6 @@ TEST_F(InitMicrotest, InitTransportsRank_HierSizingMismatch_FailsOnlyWhereHierKe
         EXPECT_EQ(row.symHierCtas, 0);
         EXPECT_EQ(row.symHierChunkBytes, 0);
         EXPECT_EQ(row.symHierPipeline, -1);
-        EXPECT_EQ(row.symHierArLevels, -1);
       }
       if (r == 2 && patch) patch(row);
     });
@@ -13250,7 +13248,6 @@ TEST_F(InitMicrotest, InitTransportsRank_HierSizingMismatch_FailsOnlyWhereHierKe
       [](Tr_AllGatherInfo& row) { row.symHierCtas += 1; },
       [](Tr_AllGatherInfo& row) { row.symHierChunkBytes += 4096; },
       [](Tr_AllGatherInfo& row) { row.symHierPipeline = 1; },
-      [](Tr_AllGatherInfo& row) { row.symHierArLevels = 3; },
   };
   EXPECT_TRUE(reachesPostset(/*hierAvailable=*/true, nullptr)) << "matching values";
   for (size_t i = 0; i < std::size(patches); i++) {

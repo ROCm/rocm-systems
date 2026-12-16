@@ -589,7 +589,6 @@ static ncclResult_t ncclSymmetricTaskSchedulerImpl(
     if (curChannel > 0 && ncclSymkHierLaunchTuning(comm, kernelId, size_t(plan->workBytes), curChannel, &tuned)) {
       argsBuf->kcomm.hierChunkSize = tuned.chunkBytes;
       argsBuf->kcomm.hierPipeline = tuned.pipeline;
-      argsBuf->kcomm.hierLevels = tuned.levels;
     }
   }
   for (int c = 0; c < curChannel; c++) {

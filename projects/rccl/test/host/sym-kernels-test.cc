@@ -635,7 +635,8 @@ TEST_F(SymKernelMicrotest, HierLimits_UnsetEnvKeepsEachKernelsCap) {
   EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaST), ncclSymkAgHierMaxBlocks);
   EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaTmaST), ncclSymkAgHierTmaMaxBlocks);
   EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_ReduceScatter_HierLsaLDST), ncclSymkHierMaxBlocks);
-  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_HierLsaLDST), ncclSymkHierMaxBlocks);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_Hier2LsaLDST), ncclSymkHierMaxBlocks);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_Hier3LsaLDST), ncclSymkHierMaxBlocks);
   EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_ST), 0);
   EXPECT_EQ(ncclSymkHierRows(), ncclSymkHierMaxBlocks);
 }
@@ -646,7 +647,8 @@ TEST_F(SymKernelMicrotest, HierLimits_EnvOverridesAndClamps) {
   EXPECT_EQ(ncclSymkHierChunkBytes(), size_t(64 << 10));
   EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaST), 40);
   EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllGather_HierLsaTmaST), 40);
-  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_HierLsaLDST), 40);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_Hier2LsaLDST), 40);
+  EXPECT_EQ(ncclSymkHierMaxBlocksLimit(ncclSymkKernelId_AllReduce_Hier3LsaLDST), 40);
   EXPECT_EQ(ncclSymkHierRows(), 40);
 
   // The TDM AllGather never exceeds its own cap.
@@ -742,6 +744,65 @@ TEST_F(SymKernelMicrotest, HierFlags_ThreeLevelLayoutDisjointWithinTheRow) {
   }
 }
 
+TEST_F(SymKernelMicrotest, HierOwner_IsOurCounterpartOnTheGivenNodeAndPackage) {
+  for (int P : {1, 2, 4}) {
+    for (int nPkgs : {1, 2, 4}) {
+      for (int nNodes : {1, 2, 4, 8}) {
+        int const nodeSize = P * nPkgs;
+        for (int rank = 0; rank < nNodes * nodeSize; rank++) {
+          int const p = rank % P;
+          // The kernel's teams for this rank: rail = OuterFactor(lsa, nodeSize), nodeX = packages of our node.
+          ncclTeam const rail{nNodes, rank / nodeSize, nodeSize};
+          ncclTeam const nodeX{nPkgs, rank % nodeSize / P, P};
+          for (int n = 0; n < nNodes; n++) {
+            for (int q = 0; q < nPkgs; q++) {
+              EXPECT_EQ(ncclSymkHierOwner(rank, rail, nodeX, n, q), n * nodeSize + q * P + p)
+                << "rank " << rank << ", " << nNodes << "x" << nPkgs << "x" << P;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(SymKernelMicrotest, HierSlots_ThreeLevelSlotsFillTheRoundOnce) {
+  for (int nNodeGroups = 1; nNodeGroups <= 8; nNodeGroups++) {
+    for (int nNodes = 1; nNodes <= 16; nNodes++) {
+      int const nGroups = nNodeGroups * nNodes;
+      int const nodePeers = nNodeGroups - 1, railPeers = nNodes - 1;
+      std::vector<int> slots;
+      for (int s = 0; s < nodePeers; s++) {
+        for (int n = 0; n < nNodes; n++) slots.push_back(ncclSymkHierNodeSlot(nNodes, s, n));
+      }
+      for (int s = 0; s < railPeers; s++) slots.push_back(ncclSymkHierRailSlot(nNodes, nodePeers, s));
+      std::sort(slots.begin(), slots.end());
+      std::vector<int> all(nGroups - 1);
+      std::iota(all.begin(), all.end(), 0);
+      EXPECT_EQ(slots, all) << nNodes << "x" << nNodeGroups;
+    }
+  }
+}
+
+TEST_F(SymKernelMicrotest, HierWarpCounts_EveryRoleGetsAWarpAndTheRestRoleTheRemainder) {
+  int const weights[][3] = {{0, 0, 0}, {1, 1, 1}, {1, 100, 1}, {100, 1, 1}, {1, 1, 100}, {5, 3, 2}};
+  for (auto const& weight : weights) {
+    for (int nWarps = 3; nWarps <= 32; nWarps++) {
+      int count[3];
+      ncclSymkHierWarpCounts(nWarps, 3, weight, /*rest=*/1, count);
+      EXPECT_GE(count[0], 1);
+      EXPECT_GE(count[1], 1);
+      EXPECT_GE(count[2], 1);
+      EXPECT_EQ(count[0] + count[1] + count[2], nWarps);
+    }
+  }
+  int const weight[] = {1, 3};
+  int count[2];
+  ncclSymkHierWarpCounts(16, 2, weight, /*rest=*/1, count);
+  EXPECT_EQ(count[0], 4);
+  EXPECT_EQ(count[1], 12);
+}
+
 TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePackages) {
   struct {
     const char* name;
@@ -773,9 +834,9 @@ TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePac
     ncclSymkKernelMask rsAvg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
     EXPECT_FALSE(KernelBitSet(rsAvg, ncclSymkKernelId_ReduceScatter_HierLsaLDST)) << c.name;
     ncclSymkKernelMask arSum = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
-    EXPECT_EQ(KernelBitSet(arSum, ncclSymkKernelId_AllReduce_HierLsaLDST), c.offered) << c.name;
+    EXPECT_EQ(KernelBitSet(arSum, ncclSymkKernelId_AllReduce_Hier2LsaLDST), c.offered) << c.name;
     ncclSymkKernelMask arAvg = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
-    EXPECT_FALSE(KernelBitSet(arAvg, ncclSymkKernelId_AllReduce_HierLsaLDST)) << c.name;
+    EXPECT_FALSE(KernelBitSet(arAvg, ncclSymkKernelId_AllReduce_Hier2LsaLDST)) << c.name;
   }
 }
 
@@ -817,7 +878,7 @@ TEST_F(SymKernelMicrotest, HierLaunch_AllReduceSettings) {
   comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
   struct ncclSymkHierTuning t;
   auto arTuning = [&](size_t nBytes) {
-    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_HierLsaLDST, nBytes, /*nBlocks=*/1, &t);
+    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_Hier2LsaLDST, nBytes, /*nBlocks=*/1, &t);
   };
   ASSERT_TRUE(arTuning(size_t(64) << 20));
   EXPECT_EQ(t.blocks, 64);
@@ -844,27 +905,21 @@ TEST_F(SymKernelMicrotest, HierLaunch_AllReduceSettings) {
   EXPECT_FALSE(arTuning(1 << 20));
 }
 
-// Four nodes and up take three levels from 32 MiB; two nodes only when NCCL_SYM_HIER_AR_LEVELS asks.
+// Blocks switch above 256 MiB and the pipeline above 64 MiB. The chunk and pipeline overrides apply as for two levels.
 TEST_F(SymKernelMicrotest, HierLaunch_AllReduceThreeLevelSettings) {
   SetTdmCapableArch(comm_.get());
   comm_->hasMloPart = true;
   comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
-  comm_->symkState.kcomm.hierNodeSize = 8;
-  comm_->nRanks = 32;
   struct ncclSymkHierTuning t;
   auto arTuning = [&](size_t nBytes) {
-    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_HierLsaLDST, nBytes, /*nBlocks=*/1, &t);
+    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_Hier3LsaLDST, nBytes, /*nBlocks=*/1, &t);
   };
-  ASSERT_TRUE(arTuning((size_t(32) << 20) - 1));
-  EXPECT_EQ(t.levels, 2);
-  ASSERT_TRUE(arTuning(size_t(32) << 20));
-  EXPECT_EQ(t.levels, 3);
+  ASSERT_TRUE(arTuning(size_t(64) << 20));
   EXPECT_EQ(t.blocks, 64);
   EXPECT_EQ(t.threads, 256);
   EXPECT_FALSE(t.pipeline);
   EXPECT_EQ(t.chunkBytes, 32u << 10);
   ASSERT_TRUE(arTuning(size_t(256) << 20));
-  EXPECT_EQ(t.levels, 3);
   EXPECT_EQ(t.blocks, 64);
   EXPECT_TRUE(t.pipeline);
   ASSERT_TRUE(arTuning((size_t(256) << 20) + 1));
@@ -872,56 +927,28 @@ TEST_F(SymKernelMicrotest, HierLaunch_AllReduceThreeLevelSettings) {
   EXPECT_EQ(t.threads, 256);
   EXPECT_EQ(t.chunkBytes, 32u << 10);
 
-  comm_->nRanks = 16;
+  g_loadParam = ParamOverride({{"SYM_HIER_CHUNK_BYTES", 64 << 10}, {"SYM_HIER_PIPELINE", 0}});
   ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 2);
-  EXPECT_EQ(t.blocks, 88);
-  EXPECT_EQ(t.threads, 512);
-  g_loadParam = ParamOverride({{"SYM_HIER_AR_LEVELS", 3}});
-  ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 3);
-  EXPECT_EQ(t.threads, 256);
-}
-
-TEST_F(SymKernelMicrotest, HierLaunch_AllReduceLevelsOverrideAndFallback) {
-  SetTdmCapableArch(comm_.get());
-  comm_->hasMloPart = true;
-  comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
-  comm_->symkState.kcomm.hierNodeSize = 8;
-  struct ncclSymkHierTuning t;
-  auto arTuning = [&](size_t nBytes) {
-    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_HierLsaLDST, nBytes, /*nBlocks=*/1, &t);
-  };
-  comm_->nRanks = 24;
-  ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 2) << "three nodes";
-
-  comm_->nRanks = 32;
-  g_loadParam = ParamOverride({{"SYM_HIER_AR_LEVELS", 2}});
-  ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 2);
-  EXPECT_EQ(t.threads, 512);
-
-  g_loadParam =
-      ParamOverride({{"SYM_HIER_AR_LEVELS", 3}, {"SYM_HIER_CHUNK_BYTES", 64 << 10}, {"SYM_HIER_PIPELINE", 0}});
-  ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 3);
   EXPECT_EQ(t.chunkBytes, 64u << 10);
   EXPECT_FALSE(t.pipeline);
 
-  comm_->nRanks = 8;
-  ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 3) << "one node";
-  g_loadParam = ParamOverride({});
-  ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 2) << "one node, size schedule";
+  comm_->hasMloPart = false;
+  EXPECT_FALSE(arTuning(1 << 20));
+}
 
-  comm_->symkState.kcomm.hierNodeSize = 0;
-  g_loadParam = ParamOverride({{"SYM_HIER_AR_LEVELS", 3}});
-  ASSERT_TRUE(arTuning(size_t(1) << 30));
-  EXPECT_EQ(t.levels, 2) << "no whole nodes of packages";
-  EXPECT_EQ(t.threads, 512);
-  EXPECT_EQ(t.chunkBytes, 32u << 10);
+// The three-level AllReduce also needs the comm to span whole nodes of packages.
+TEST_F(SymKernelMaskTest, HierKernels_ThreeLevelAllReduceOnlyOnWholeNodes) {
+  SetTdmCapableArch(comm_.get());
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;
+  for (int nodeSize : {0, 4}) {
+    comm_->symkState.kcomm.hierNodeSize = nodeSize;
+    ncclSymkKernelMask sum = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
+    EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_AllReduce_Hier2LsaLDST)) << "node size " << nodeSize;
+    EXPECT_EQ(KernelBitSet(sum, ncclSymkKernelId_AllReduce_Hier3LsaLDST), nodeSize > 0) << "node size " << nodeSize;
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
+    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_AllReduce_Hier3LsaLDST)) << "node size " << nodeSize;
+  }
 }
 
 // The mask drops the hierarchical kernels across LSA teams, so the groups that open their window must be 0 too.

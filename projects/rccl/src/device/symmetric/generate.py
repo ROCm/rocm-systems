@@ -121,7 +121,7 @@ def enumerate_kernels():
              (["TmaST", "HierLsaTmaST"] if have_tdm else [])
   # AllGather_TmaSTMC and the other *MC algos need multimem, which ROCm has no
   # equivalent for, so they stay out regardless of the target.
-  ar_algos = ["AGxLL_R","RSxLD_AGxST","HierLsaLDST"] + (["RSxTmaLD_AGxTmaST"] if have_tdm else [])
+  ar_algos = ["AGxLL_R","RSxLD_AGxST","Hier2LsaLDST","Hier3LsaLDST"] + (["RSxTmaLD_AGxTmaST"] if have_tdm else [])
   rs_algos = ["LL","LD","RailA2A_LsaLD","HierLsaLDST"] + (["TmaLD"] if have_tdm else [])
   for algo in ag_algos:
     yield Rec(coll="AllGather", algo=algo)
@@ -133,7 +133,7 @@ def enumerate_kernels():
         # AllReduce implements sum only; skip avg (matches upstream).
         if red == "avg":
           continue
-        if algo == "HierLsaLDST" and ty not in ("f32", "bf16"):
+        if algo in ("Hier2LsaLDST", "Hier3LsaLDST") and ty not in ("f32", "bf16"):
           continue
         yield Rec(coll="AllReduce", algo=algo, red=red, ty=ty)
       for algo in rs_algos:
@@ -241,7 +241,7 @@ def instantiate(k, profile):
   start = '  ncclSymkProfilerStart(&args4K.args);\n' if profile else ''
   stop  = '  ncclSymkProfilerStop(&args4K.args);\n' if profile else ''
   bounds = ''
-  if k.algo == "HierLsaLDST":
+  if k.algo in ("HierLsaLDST", "Hier2LsaLDST", "Hier3LsaLDST"):
     bounds = '__launch_bounds__(ncclSymkHierArMaxThreads) ' if k.coll == "AllReduce" else \
              '__launch_bounds__(ncclSymkMaxThreads) '
   if k.coll in reductions:

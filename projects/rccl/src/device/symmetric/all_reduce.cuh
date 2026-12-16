@@ -440,16 +440,6 @@ __device__ __forceinline__ void ncclSymkRun_AllReduce_RSxTmaLD_AGxTmaST(ncclSymk
   ncclSymkRun_AllReduce_RSxLD_AGxST_impl<EnableProfiler, Red, T, /*EnableTma=*/true>(args);
 }
 
-// Batched copy: a one-source reduceBatch, exact through Red's accumulator.
-template <typename T, typename Red, typename GetDst, typename GetSrc>
-static __device__ void arHierCopyBatch(ncclCoopWarpSpan role, Red red, int nBatch, int nElts, bool aligned,
-                                       GetDst getDst, GetSrc getSrc) {
-  reduceBatch</*PostOp=*/false, hierCopyMode>(
-    role, /*inPlace=*/false, nBatch, nElts, GMemApertureTag(), /*dstAlignMin=*/16, getDst, red, /*nSrcs=*/1,
-    /*getSrc=*/[&] __device__(int b, int) -> T* { return getSrc(b); },
-    /*srcPtrCommonMask=*/aligned ? 15u : 0u, /*getSrcPtrMasked=*/[&] __device__(int) -> unsigned { return 0u; });
-}
-
 // The rounds of the hierarchical AllReduce: the message splits into one piece per rank, a block's share of the
 // message maps to the same share of every piece, and each round takes up to roundElts of it. runRound gets
 // (input, outLocal, outLsa, pieceElts, lo, nElts, round, aligned). The elements past the last whole pack per
@@ -494,74 +484,58 @@ static __device__ __forceinline__ uint64_t arHierRounds(ncclSymkArgsHandler& han
   return round;
 }
 
-// Splits the block's warps between NRoles concurrent roles in proportion to weight (the loads and stores each role
-// does per element), at least one warp each, in role order. Role Rest takes the warps the others leave.
+// Splits the block's warps between NRoles concurrent roles by weight, the loads and stores each role does per element
+// (ncclSymkHierWarpCounts), and sets this warp's role.
 template <int NRoles, int Rest>
 static __device__ __forceinline__ void arHierSplitWarps(int const (&weight)[NRoles], int& roleId,
                                                         ncclCoopWarpSpan& role) {
-  int const nWarps = blockDim.x / WARP_SIZE;
-  int const warp = threadIdx.x / WARP_SIZE;
-  int all = 0;
-  NVCC_PRAGMA_UNROLL(NRoles)
-  for (int i = 0; i < NRoles; i++) all += weight[i];
   int count[NRoles];
-  int left = nWarps, unset = NRoles - 1;
+  ncclSymkHierWarpCounts(blockDim.x / WARP_SIZE, NRoles, weight, Rest, count);
+  int const warp = threadIdx.x / WARP_SIZE;
+  int first = 0, n = 0;
   NVCC_PRAGMA_UNROLL(NRoles)
   for (int i = 0; i < NRoles; i++) {
-    if (i == Rest) continue;
-    unset--;
-    count[i] = min(max((2 * nWarps * weight[i] + all) / (2 * all), 1), left - unset - 1);
-    left -= count[i];
-  }
-  count[Rest] = left;
-  int first = 0, n = 0, start = 0;
-  NVCC_PRAGMA_UNROLL(NRoles)
-  for (int i = 0; i < NRoles; i++) {
-    if (start <= warp && warp < start + count[i]) roleId = i, first = start, n = count[i];
-    start += count[i];
+    if (warp < first + count[i]) {
+      roleId = i;
+      n = count[i];
+      break;
+    }
+    first += count[i];
   }
   role = ncclCoopWarpSpan(first, n, roleId);
 }
 
-// One round of a three-level AllReduce phase, as arHierRounds hands it out.
-template <typename T>
-struct ncclSymkHierThreeLevelRound {
-  ncclSymPtr<T> input;
-  T* outLocal;
-  ncclLsaPointerGetter<T>* outLsa;
-  size_t pieceElts;
-  size_t lo;
-  int n;
-  uint64_t round;
-  bool aligned;
-};
+// Opens a hierarchical AllReduce launch. Call it after the setup: setup done after the barrier needs more registers.
+template <bool EnableProfiler>
+static __device__ __forceinline__ void arHierOpen(ncclSymkDevWorkArgs const* args,
+                                                  ncclLsaBarrierSession<ncclCoopCta>& bar) {
+  ncclCoopNamedBarrierInit();
+  bar.sync(ncclCoopCta(), cuda::memory_order_acquire);
+  if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
+}
 
-// Three-level AllReduce, the three steps of the host-split hierarchical AllReduce in one launch: reduce-scatter
-// within each node, AllReduce across the nodes on each rail (the ranks with our place in their node), then allgather
-// within each node. Every load stays in our package; everything crossing packages is a store. A block runs the three
-// phases in turn over its share of the message, two roles each:
-//   Phase 1, node: store our package's partial sums of the pieces our node peers own to them (role 0), and sum the
-//   partials of our column's pieces into our output (role 1). The output then holds the node sums.
-//   Phase 2, rail: store our node sums of the other rails' pieces to those rails (role 0), and finish our own piece
-//   from its node sum and the rail's, then store it to our rail peers (role 1).
-//   Phase 3, node: store our finished piece to our node and package peers (role 0), and forward the pieces our rail
-//   peers finished to our node and package peers, then the pieces our node peers got from their rail peers to our
-//   package peers (role 1). The tail elements no piece covers are reduced last.
-// A rank handles only the pieces of its own place in a package; its package peers handle the rest. Without the
-// pipeline every warp takes both roles of a phase in turn; with it, they run concurrently on their own warps, each on
-// its own round.
-template <typename T, typename Red>
+// LSA rank of the node allgather's destination d: our node peers, then our package peers.
+static __device__ __forceinline__ int arHierAgPeerLsa(ncclDevComm const& comm, ncclTeam nodeX, ncclTeam pkg, int d) {
+  int const nNodePeers = nodeX.nRanks - 1;
+  return d < nNodePeers ? hierCopyLsa(comm, nodeX, 1 + d) : hierCopyLsa(comm, pkg, 1 + d - nNodePeers);
+}
+
+// Three-level AllReduce over nodes of packages: reduce-scatter within each node, AllReduce across the nodes on each
+// rail (the ranks with our place in their node), then allgather within each node. Every load stays in our package;
+// everything crossing packages is a store. A rank handles only the pieces of its own place in a package; its package
+// peers handle the rest. Each phase has two roles; with the pipeline they run concurrently on their own warps, each on
+// its own round, and without it every warp takes both in turn.
+template <bool EnableProfiler, typename T, typename Red>
 static __device__ __forceinline__ uint64_t arHierThreeLevel(ncclSymkDevWorkArgs const* args,
-                                                            ncclSymkArgsHandler& handler, Red red, uint64_t* flags,
-                                                            uint64_t seq) {
-  using Round = ncclSymkHierThreeLevelRound<T>;
+                                                            ncclSymkArgsHandler& handler,
+                                                            ncclLsaBarrierSession<ncclCoopCta>& bar, Red red,
+                                                            uint64_t* flags, uint64_t seq) {
   size_t const chunkBytes = args->kcomm.hierChunkSize;
-  size_t const slotElts = chunkBytes / sizeof(T);
   ncclDevComm const& comm = handler.comm;
 
   int const& rank = comm.rank;
   ncclTeam lsa = ncclTeamLsa(comm);
-  // Our package, our counterparts on the node's packages, and our counterparts on every node.
+  // Our package, our counterparts on our node's packages, and our counterparts on every node.
   ncclTeam pkg = ncclTeamInnerFactor(lsa, args->kcomm.hierScaleInSize);
   ncclTeam nodeX = ncclTeamOuterFactor(ncclTeamInnerFactor(lsa, args->kcomm.hierNodeSize), pkg.nRanks);
   ncclTeam rail = ncclTeamOuterFactor(lsa, args->kcomm.hierNodeSize);
@@ -570,214 +544,153 @@ static __device__ __forceinline__ uint64_t arHierThreeLevel(ncclSymkDevWorkArgs 
   int const nNodePeers = nodeX.nRanks - 1;
   int const nRailPeers = nNodes - 1;
   int const nFwd = pkg.nRanks - 1;
+  int const nOut = nNodePeers + nFwd;
   ncclSymkHierThreeLevelFlagLayout const fl = ncclSymkHierThreeLevelFlags(nGroups, nodeX.nRanks);
   ncclDevResourceHandle slotsBuf = args->kcomm.hierSlotsBuf;
   ncclDevResourceHandle flagsBuf = args->kcomm.hierFlagsBuf;
-
-  // The world and LSA ranks of our counterpart on node n's package q, which owns that rank's piece.
-  auto ownerWorld = [&] __device__(int n, int q) -> int {
-    return rank + (n - rail.rank) * rail.stride + (q - nodeX.rank) * nodeX.stride;
-  };
-  auto ownerLsa = [&] __device__(int n, int q) -> int {
-    return comm.lsaRank + (n - rail.rank) * rail.stride + (q - nodeX.rank) * nodeX.stride;
-  };
-  // Within a round's slot set: node peer s's sums for node n's pieces, then rail peer s's node sum.
-  auto nodeSlot = [&] __device__(int s, int n) -> size_t { return size_t(s * nNodes + n) * slotElts; };
-  auto railSlot = [&] __device__(int s) -> size_t { return size_t(nNodePeers * nNodes + s) * slotElts; };
-  auto noMask = [&] __device__(int) -> unsigned { return 0u; };
 
   int const nWarps = blockDim.x / WARP_SIZE;
   bool const pipeline = args->kcomm.hierPipeline && nWarps >= 2;
   int roleId = 0;
   ncclCoopWarpSpan role(0, nWarps, 0);
-  bool leader = threadIdx.x == 0;
-  // With the pipeline, splits the warps between a phase's two roles.
-  auto setPhase = [&] __device__(int weight0, int weight1) {
-    if (!pipeline) return;
-    arHierSplitWarps<2, /*Rest=*/1>({weight0, weight1}, roleId, role);
-    leader = role.thread_rank() == 0;
-  };
-  // Runs a phase's rounds, each role on its warps. Returns the block's round count, the same for every phase.
-  auto runPhase = [&] __device__(auto&& role0, auto&& role1, bool tail) -> uint64_t {
-    return arHierRounds<T>(
-      handler, red, slotElts,
-      [&] __device__(ncclSymPtr<T> input, T* outLocal, ncclLsaPointerGetter<T>& outLsa, size_t pieceElts, size_t lo,
-                     int n, uint64_t round, bool aligned) {
-        Round q{input, outLocal, &outLsa, pieceElts, lo, n, round, aligned};
-        if (!pipeline || roleId == 0) role0(q);
-        if (!pipeline || roleId == 1) role1(q);
-      },
-      tail);
-  };
-
-  // Phase 1, role 0: the package's partial sums of the pieces our node peers own, stored to them.
-  auto nodeSend = [&] __device__(Round const& q) {
-    // A slot set is reused every other round, once its owner has summed it.
-    if (q.round >= 2) {
-      if (leader) hierWaitFlags(comm, flags + fl.nodeCredit, nNodePeers, seq + q.round - 1);
-      role.sync();
-    }
-    ncclLsaPointerGetter<T> inLsa(q.input + q.lo);
-    reduceBatch</*PostOp=*/false, hierBatchMode>(
-      role, /*inPlace=*/false, /*nBatch=*/nNodePeers * nNodes, q.n, GMemApertureTag(), /*dstAlignMin=*/16,
-      /*getDst=*/
-      [&] __device__(int b) -> T* {
-        int s = b / nNodes;
-        char* slots =
-          hierSlotsLsa(comm, slotsBuf, nGroups, ownerLsa(rail.rank, hierPeerUp(nodeX, s)), q.round, chunkBytes);
-        return (T*)slots + nodeSlot(s, b % nNodes);
-      },
-      red, /*nSrcs=*/pkg.nRanks,
-      /*getSrc=*/
-      [&] __device__(int b, int j) -> T* {
-        return inLsa(hierCopyLsa(comm, pkg, j)) +
-               size_t(ownerWorld(b % nNodes, hierPeerUp(nodeX, b / nNodes))) * q.pieceElts;
-      },
-      q.aligned ? 15u : 0u, noMask);
-    role.sync();
-    if (leader) hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeReady, seq + q.round + 1);
-  };
-
-  // Phase 1, role 1: the node sums of every rail's piece in our column, into our output.
-  auto nodeSum = [&] __device__(Round const& q) {
-    char* mySlots = hierSlotsLsa(comm, slotsBuf, nGroups, comm.lsaRank, q.round, chunkBytes);
-    if (leader) hierWaitFlags(comm, flags + fl.nodeReady, nNodePeers, seq + q.round + 1);
-    role.sync();
-    ncclLsaPointerGetter<T> inLsa(q.input + q.lo);
-    reduceBatch</*PostOp=*/false, hierBatchMode>(
-      role, /*inPlace=*/false, /*nBatch=*/nNodes, q.n, GMemApertureTag(), /*dstAlignMin=*/16,
-      /*getDst=*/
-      [&] __device__(int m) -> T* { return q.outLocal + size_t(ownerWorld(m, nodeX.rank)) * q.pieceElts + q.lo; },
-      red, /*nSrcs=*/pkg.nRanks + nNodePeers,
-      /*getSrc=*/
-      [&] __device__(int m, int j) -> T* {
-        return j < pkg.nRanks ? inLsa(hierCopyLsa(comm, pkg, j)) + size_t(ownerWorld(m, nodeX.rank)) * q.pieceElts :
-                                (T*)mySlots + nodeSlot(j - pkg.nRanks, m);
-      },
-      q.aligned ? 15u : 0u, noMask);
-    role.sync();
-    if (leader) hierRaise</*Up=*/false>(comm, nodeX, flagsBuf, nGroups, fl.nodeCredit, seq + q.round + 1);
-  };
-
-  // Phase 2, role 0: our node sums of the other rails' pieces, stored to their rail slots.
-  auto railSend = [&] __device__(Round const& q) {
-    if (q.round >= 2) {
-      if (leader) hierWaitFlags(comm, flags + fl.railCredit, nRailPeers, seq + q.round - 1);
-      role.sync();
-    }
-    arHierCopyBatch<T>(
-      role, red, /*nBatch=*/nRailPeers, q.n, q.aligned,
-      /*getDst=*/
-      [&] __device__(int s) -> T* {
-        char* slots =
-          hierSlotsLsa(comm, slotsBuf, nGroups, ownerLsa(hierPeerUp(rail, s), nodeX.rank), q.round, chunkBytes);
-        return (T*)slots + railSlot(s);
-      },
-      /*getSrc=*/
-      [&] __device__(int s) -> T* {
-        return q.outLocal + size_t(ownerWorld(hierPeerUp(rail, s), nodeX.rank)) * q.pieceElts + q.lo;
-      });
-    role.sync();
-    if (leader) hierRaise</*Up=*/true>(comm, rail, flagsBuf, nGroups, fl.railReady, seq + q.round + 1);
-  };
-
-  // Phase 2, role 1: our piece, from our node sum (already in our output) and the rail peers' node sums, then stored
-  // to our rail peers.
-  auto railFinish = [&] __device__(Round const& q) {
-    size_t const myOff = rank * q.pieceElts + q.lo;
-    char* mySlots = hierSlotsLsa(comm, slotsBuf, nGroups, comm.lsaRank, q.round, chunkBytes);
-    if (leader) hierWaitFlags(comm, flags + fl.railReady, nRailPeers, seq + q.round + 1);
-    role.sync();
-    reduceBatch</*PostOp=*/true, hierBatchMode>(
-      role, /*inPlace=*/true, /*nBatch=*/1, q.n, GMemApertureTag(), /*dstAlignMin=*/16,
-      /*getDst=*/[&] __device__(int) -> T* { return q.outLocal + myOff; }, red, /*nSrcs=*/nRailPeers,
-      /*getSrc=*/[&] __device__(int, int j) -> T* { return (T*)mySlots + railSlot(j); }, q.aligned ? 15u : 0u,
-      noMask);
-    role.sync();
-    if (leader) hierRaise</*Up=*/false>(comm, rail, flagsBuf, nGroups, fl.railCredit, seq + q.round + 1);
-    arHierCopyBatch<T>(
-      role, red, /*nBatch=*/nRailPeers, q.n, q.aligned,
-      /*getDst=*/
-      [&] __device__(int b) -> T* { return (*q.outLsa)(ownerLsa(hierPeerUp(rail, b), nodeX.rank)) + myOff; },
-      /*getSrc=*/[&] __device__(int) -> T* { return q.outLocal + myOff; });
-    role.sync();
-    if (leader) hierRaise</*Up=*/true>(comm, rail, flagsBuf, nGroups, fl.railAgReady, seq + q.round + 1);
-  };
-
-  // Phase 3, role 0: our finished piece to our node and package peers.
-  auto nodeAgOwn = [&] __device__(Round const& q) {
-    size_t const myOff = rank * q.pieceElts + q.lo;
-    arHierCopyBatch<T>(
-      role, red, /*nBatch=*/nNodePeers + nFwd, q.n, q.aligned,
-      /*getDst=*/
-      [&] __device__(int b) -> T* {
-        int lsaPeer =
-          b < nNodePeers ? ownerLsa(rail.rank, hierPeerUp(nodeX, b)) : hierCopyLsa(comm, pkg, 1 + b - nNodePeers);
-        return (*q.outLsa)(lsaPeer) + myOff;
-      },
-      /*getSrc=*/[&] __device__(int) -> T* { return q.outLocal + myOff; });
-    role.sync();
-    if (leader) hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeAgOwn, seq + q.round + 1);
-  };
-
-  // Phase 3, role 1: the pieces our rail peers finished, to our node and package peers, then the pieces our node peers
-  // got from their rail peers, to our package peers.
-  auto nodeAgRelay = [&] __device__(Round const& q) {
-    uint64_t const done = seq + q.round + 1;
-    int const nOut = nNodePeers + nFwd;
-    auto railOff = [&] __device__(int s) -> size_t {
-      return size_t(ownerWorld(hierPeerDown(rail, s), nodeX.rank)) * q.pieceElts + q.lo;
-    };
-    auto outPeer = [&] __device__(int d) -> int {
-      return d < nNodePeers ? ownerLsa(rail.rank, hierPeerUp(nodeX, d)) : hierCopyLsa(comm, pkg, 1 + d - nNodePeers);
-    };
-    if (leader) hierWaitFlags(comm, flags + fl.railAgReady, nRailPeers, done);
-    role.sync();
-    arHierCopyBatch<T>(
-      role, red, /*nBatch=*/nRailPeers * nOut, q.n, q.aligned,
-      /*getDst=*/[&] __device__(int b) -> T* { return (*q.outLsa)(outPeer(b % nOut)) + railOff(b / nOut); },
-      /*getSrc=*/[&] __device__(int b) -> T* { return q.outLocal + railOff(b / nOut); });
-    role.sync();
-    if (leader) {
-      if (nRailPeers > 0) hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeAgRail, done);
-      hierWaitFlags(comm, flags + fl.nodeAgOwn, nNodePeers, done);
-      if (nRailPeers > 0) hierWaitFlags(comm, flags + fl.nodeAgRail, nNodePeers, done);
-    }
-    role.sync();
-    auto nodeOff = [&] __device__(int p) -> size_t {
-      return size_t(ownerWorld(p % nNodes, hierPeerDown(nodeX, p / nNodes))) * q.pieceElts + q.lo;
-    };
-    arHierCopyBatch<T>(
-      role, red, /*nBatch=*/nNodePeers * nNodes * nFwd, q.n, q.aligned,
-      /*getDst=*/
-      [&] __device__(int b) -> T* { return (*q.outLsa)(hierCopyLsa(comm, pkg, 1 + b % nFwd)) + nodeOff(b / nFwd); },
-      /*getSrc=*/[&] __device__(int b) -> T* { return q.outLocal + nodeOff(b / nFwd); });
-  };
 
   int const P = pkg.nRanks;
-  setPhase(max((P + 1) * nNodePeers * nNodes, 1), max((P + nNodePeers) * nNodes, 1));
-  uint64_t nRounds = runPhase(nodeSend, nodeSum, /*tail=*/false);
+  if (pipeline) {
+    arHierSplitWarps<2, /*Rest=*/1>({(P + 1) * nNodePeers * nNodes, (P + nNodePeers) * nNodes}, roleId, role);
+  }
+  arHierOpen<EnableProfiler>(args, bar);
+  uint64_t const nRounds = arHierRounds<T>(
+    handler, red, chunkBytes / sizeof(T),
+    [&] __device__(ncclSymPtr<T> input, T* outLocal, ncclLsaPointerGetter<T>&, size_t pieceElts, size_t lo, int n,
+                   uint64_t round, bool aligned) {
+      uint64_t const done = seq + round + 1;
+      bool const leader = role.thread_rank() == 0;
+      if (!pipeline || roleId == 0) {
+        // Node reduce-scatter into the owners' slots. A slot set is reused every other round.
+        if (round >= 2) {
+          if (leader) hierWaitFlags(comm, flags + fl.nodeCredit, nNodePeers, seq + round - 1);
+          role.sync();
+        }
+        hierReduceSend<T>(comm, pkg, nodeX, rail, red, role, input + lo, pieceElts, slotsBuf, round, n, chunkBytes,
+                          aligned);
+        role.sync();
+        if (leader) hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeReady, done);
+      }
+      if (!pipeline || roleId == 1) {
+        // Node sums of every rail's piece in our column, into our output.
+        char const* slots = hierSlotsLsa(comm, slotsBuf, nGroups, comm.lsaRank, round, chunkBytes);
+        if (leader) hierWaitFlags(comm, flags + fl.nodeReady, nNodePeers, done);
+        role.sync();
+        hierReduceFinish</*PostOp=*/false, T>(comm, pkg, nodeX, rail, red, role, input + lo, pieceElts, slots,
+                                              outLocal + rank * pieceElts + lo, n, chunkBytes, aligned);
+        role.sync();
+        if (leader) hierRaise</*Up=*/false>(comm, nodeX, flagsBuf, nGroups, fl.nodeCredit, done);
+      }
+    },
+    /*tail=*/false);
   // The next phase's warps read what this one's other role wrote to our output.
-  __syncthreads();
+  ncclCoopCta().sync();
+
   // On one node the node sums are already the result.
   if (nRailPeers > 0) {
-    setPhase(max(2 * nRailPeers, 1), max(1 + 3 * nRailPeers, 1));
-    runPhase(railSend, railFinish, /*tail=*/false);
-    __syncthreads();
+    if (pipeline) arHierSplitWarps<2, /*Rest=*/1>({2 * nRailPeers, 1 + 3 * nRailPeers}, roleId, role);
+    arHierRounds<T>(
+      handler, red, chunkBytes / sizeof(T),
+      [&] __device__(ncclSymPtr<T>, T* outLocal, ncclLsaPointerGetter<T>& outLsa, size_t pieceElts, size_t lo, int n,
+                     uint64_t round, bool aligned) {
+        uint64_t const done = seq + round + 1;
+        bool const leader = role.thread_rank() == 0;
+        size_t const myOff = rank * pieceElts + lo;
+        if (!pipeline || roleId == 0) {
+          // Rail reduce-scatter of our node sums into the owners' rail slots.
+          if (round >= 2) {
+            if (leader) hierWaitFlags(comm, flags + fl.railCredit, nRailPeers, seq + round - 1);
+            role.sync();
+          }
+          hierRailSend<T>(comm, nodeX, rail, red, role, outLocal + myOff, pieceElts, slotsBuf, round, n, chunkBytes,
+                          aligned);
+          role.sync();
+          if (leader) hierRaise</*Up=*/true>(comm, rail, flagsBuf, nGroups, fl.railReady, done);
+        }
+        if (!pipeline || roleId == 1) {
+          // Finish our piece, then store it to our rail peers.
+          char const* slots = hierSlotsLsa(comm, slotsBuf, nGroups, comm.lsaRank, round, chunkBytes);
+          if (leader) hierWaitFlags(comm, flags + fl.railReady, nRailPeers, done);
+          role.sync();
+          hierRailReduce<T>(nodeX, rail, red, role, slots, outLocal + myOff, n, chunkBytes, aligned);
+          role.sync();
+          if (leader) hierRaise</*Up=*/false>(comm, rail, flagsBuf, nGroups, fl.railCredit, done);
+          hierStoreToTeam<T>(comm, rail, red, role, outLsa, outLocal, myOff, n, aligned);
+          role.sync();
+          if (leader) hierRaise</*Up=*/true>(comm, rail, flagsBuf, nGroups, fl.railAgReady, done);
+        }
+      },
+      /*tail=*/false);
+    ncclCoopCta().sync();
   }
-  setPhase(max(2 * (nNodePeers + nFwd), 1),
-           max(2 * nRailPeers * (nNodePeers + nFwd) + 2 * nNodePeers * nNodes * nFwd, 1));
-  runPhase(nodeAgOwn, nodeAgRelay, /*tail=*/true);
+
+  if (pipeline) {
+    arHierSplitWarps<2, /*Rest=*/1>({2 * nOut, 2 * nRailPeers * nOut + 2 * nNodePeers * nNodes * nFwd}, roleId, role);
+  }
+  arHierRounds<T>(
+    handler, red, chunkBytes / sizeof(T),
+    [&] __device__(ncclSymPtr<T>, T* outLocal, ncclLsaPointerGetter<T>& outLsa, size_t pieceElts, size_t lo, int n,
+                   uint64_t round, bool aligned) {
+      uint64_t const done = seq + round + 1;
+      bool const leader = role.thread_rank() == 0;
+      if (!pipeline || roleId == 0) {
+        // Node allgather of our finished piece, to our node and package peers.
+        size_t const myOff = rank * pieceElts + lo;
+        hierCopyBatch<T>(
+          role, red, /*nBatch=*/nOut, n, aligned,
+          /*getDst=*/[&] __device__(int d) -> T* { return outLsa(arHierAgPeerLsa(comm, nodeX, pkg, d)) + myOff; },
+          /*getSrc=*/[&] __device__(int) -> T* { return outLocal + myOff; });
+        role.sync();
+        if (leader) hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeAgOwn, done);
+      }
+      if (!pipeline || roleId == 1) {
+        // Relay the pieces our rail peers finished to our node and package peers, then the pieces our node peers got
+        // from their rail peers to our package peers.
+        if (leader) hierWaitFlags(comm, flags + fl.railAgReady, nRailPeers, done);
+        role.sync();
+        hierCopyBatch<T>(
+          role, red, /*nBatch=*/nRailPeers * nOut, n, aligned,
+          /*getDst=*/
+          [&] __device__(int b) -> T* {
+            return outLsa(arHierAgPeerLsa(comm, nodeX, pkg, b % nOut)) +
+                   hierPeerPieceOff(comm, rail, b / nOut, pieceElts, lo);
+          },
+          /*getSrc=*/
+          [&] __device__(int b) -> T* { return outLocal + hierPeerPieceOff(comm, rail, b / nOut, pieceElts, lo); });
+        role.sync();
+        if (leader) {
+          if (nRailPeers > 0) hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeAgRail, done);
+          hierWaitFlags(comm, flags + fl.nodeAgOwn, nNodePeers, done);
+          if (nRailPeers > 0) hierWaitFlags(comm, flags + fl.nodeAgRail, nNodePeers, done);
+        }
+        role.sync();
+        auto nodeOff = [&] __device__(int p) -> size_t {
+          return ncclSymkHierOwner(rank, rail, nodeX, p % nNodes, hierPeerDown(nodeX, p / nNodes)) * pieceElts + lo;
+        };
+        hierCopyBatch<T>(
+          role, red, /*nBatch=*/nNodePeers * nNodes * nFwd, n, aligned,
+          /*getDst=*/
+          [&] __device__(int b) -> T* { return outLsa(hierCopyLsa(comm, pkg, 1 + b % nFwd)) + nodeOff(b / nFwd); },
+          /*getSrc=*/[&] __device__(int b) -> T* { return outLocal + nodeOff(b / nFwd); });
+      }
+    },
+    /*tail=*/true);
   return nRounds;
 }
 
 // Two-level AllReduce: the hierarchical ReduceScatter's send and finish over one piece per rank, then
 // ST each reduced piece to the other packages and forward it within the package. When pipelined, sender,
 // finisher and forwarder warps run concurrently, each on its own round.
-template <typename T, typename Red>
+template <bool EnableProfiler, typename T, typename Red>
 static __device__ __forceinline__ uint64_t arHierTwoLevel(ncclSymkDevWorkArgs const* args,
-                                                          ncclSymkArgsHandler& handler, Red red, uint64_t* flags,
-                                                          uint64_t seq) {
+                                                          ncclSymkArgsHandler& handler,
+                                                          ncclLsaBarrierSession<ncclCoopCta>& bar, Red red,
+                                                          uint64_t* flags, uint64_t seq) {
   size_t const chunkBytes = args->kcomm.hierChunkSize;
   ncclDevComm const& comm = handler.comm;
 
@@ -807,67 +720,51 @@ static __device__ __forceinline__ uint64_t arHierTwoLevel(ncclSymkDevWorkArgs co
   }
   bool leader = role.thread_rank() == 0;
 
+  arHierOpen<EnableProfiler>(args, bar);
   return arHierRounds<T>(
     handler, red, chunkBytes / sizeof(T),
     [&] __device__(ncclSymPtr<T> input, T* outLocal, ncclLsaPointerGetter<T>& outLsa, size_t pieceElts, size_t lo,
                    int n, uint64_t round, bool aligned) {
       uint64_t const done = seq + round + 1;
       size_t const myOff = rank * pieceElts + lo;
-      auto runRole = [&] __device__(int id) {
-        if (id == 0) {
-          // Scale-in reduce-scatter into the owners' slots. A slot set is reused every other round.
-          if (round >= 2) {
-            if (leader) hierWaitFlags(comm, credit, nPeers, seq + round - 1);
-            role.sync();
-          }
-          hierReduceSend<T>(comm, scaleIn, scaleUp, red, role, input + lo, pieceElts, slotsBuf, round, n, chunkBytes,
-                            aligned);
+      if (!pipeline || roleId == 0) {
+        // Scale-in reduce-scatter into the owners' slots. A slot set is reused every other round.
+        if (round >= 2) {
+          if (leader) hierWaitFlags(comm, credit, nPeers, seq + round - 1);
           role.sync();
-          if (leader) hierRaiseUp(comm, scaleUp, flagsBuf, /*base=*/0, done);
-        } else if (id == 1) {
-          // Scale-up reduce-scatter into our output, then ST our piece to our counterparts and package peers.
-          char const* slots = hierSlots(comm, scaleUp, slotsBuf, scaleUp.rank, round, chunkBytes);
-          if (leader) hierWaitFlags(comm, ready, nPeers, done);
-          role.sync();
-          hierReduceFinish<T>(comm, scaleIn, scaleUp, red, role, input + lo, pieceElts, slots, outLocal + myOff, n,
-                              chunkBytes, aligned);
-          role.sync();
-          if (leader) hierRaiseDown(comm, scaleUp, flagsBuf, /*base=*/scaleUp.nRanks, done);
-          arHierCopyBatch<T>(
-            role, red, /*nBatch=*/nPeers, n, aligned,
-            /*getDst=*/
-            [&] __device__(int s) -> T* {
-              return outLsa(ncclTeamRankToLsa(comm, scaleUp, hierPeerUp(scaleUp, s))) + myOff;
-            },
-            /*getSrc=*/[&] __device__(int) -> T* { return outLocal + myOff; });
-          role.sync();
-          if (leader) hierRaiseUp(comm, scaleUp, flagsBuf, /*base=*/2 * scaleUp.nRanks, done);
-          arHierCopyBatch<T>(
-            role, red, /*nBatch=*/nFwd, n, aligned,
-            /*getDst=*/
-            [&] __device__(int b) -> T* { return outLsa(hierCopyLsa(comm, scaleIn, 1 + b)) + myOff; },
-            /*getSrc=*/[&] __device__(int) -> T* { return outLocal + myOff; });
-        } else {
-          // Scale-in allgather of our counterparts' pieces once they land.
-          if (leader) hierWaitFlags(comm, agReady, nPeers, done);
-          role.sync();
-          auto pieceOff = [&] __device__(int b) -> size_t {
-            return ncclTeamRankToWorld(comm, scaleUp, hierPeerDown(scaleUp, b / nFwd)) * pieceElts + lo;
-          };
-          arHierCopyBatch<T>(
-            role, red, /*nBatch=*/nPeers * nFwd, n, aligned,
-            /*getDst=*/
-            [&] __device__(int b) -> T* {
-              return outLsa(hierCopyLsa(comm, scaleIn, 1 + b % nFwd)) + pieceOff(b);
-            },
-            /*getSrc=*/[&] __device__(int b) -> T* { return outLocal + pieceOff(b); });
         }
-      };
-      if (pipeline) {
-        runRole(roleId);
-      } else {
-        NVCC_PRAGMA_UNROLL_DISABLED
-        for (int id = 0; id < 3; id++) runRole(id);
+        hierReduceSend<T>(comm, scaleIn, scaleUp, hierNoRail(), red, role, input + lo, pieceElts, slotsBuf, round, n,
+                          chunkBytes, aligned);
+        role.sync();
+        if (leader) hierRaiseUp(comm, scaleUp, flagsBuf, /*base=*/0, done);
+      }
+      if (!pipeline || roleId == 1) {
+        // Scale-up reduce-scatter into our output, then store our piece to our counterparts and package peers.
+        char const* slots = hierSlots(comm, scaleUp, slotsBuf, scaleUp.rank, round, chunkBytes);
+        if (leader) hierWaitFlags(comm, ready, nPeers, done);
+        role.sync();
+        hierReduceFinish</*PostOp=*/true, T>(comm, scaleIn, scaleUp, hierNoRail(), red, role, input + lo, pieceElts,
+                                             slots, outLocal + myOff, n, chunkBytes, aligned);
+        role.sync();
+        if (leader) hierRaiseDown(comm, scaleUp, flagsBuf, /*base=*/scaleUp.nRanks, done);
+        hierStoreToTeam<T>(comm, scaleUp, red, role, outLsa, outLocal, myOff, n, aligned);
+        role.sync();
+        if (leader) hierRaiseUp(comm, scaleUp, flagsBuf, /*base=*/2 * scaleUp.nRanks, done);
+        hierStoreToTeam<T>(comm, scaleIn, red, role, outLsa, outLocal, myOff, n, aligned);
+      }
+      if (!pipeline || roleId == 2) {
+        // Scale-in allgather of our counterparts' pieces once they land.
+        if (leader) hierWaitFlags(comm, agReady, nPeers, done);
+        role.sync();
+        hierCopyBatch<T>(
+          role, red, /*nBatch=*/nPeers * nFwd, n, aligned,
+          /*getDst=*/
+          [&] __device__(int b) -> T* {
+            return outLsa(hierCopyLsa(comm, scaleIn, 1 + b % nFwd)) +
+                   hierPeerPieceOff(comm, scaleUp, b / nFwd, pieceElts, lo);
+          },
+          /*getSrc=*/
+          [&] __device__(int b) -> T* { return outLocal + hierPeerPieceOff(comm, scaleUp, b / nFwd, pieceElts, lo); });
       }
     });
 }
@@ -885,15 +782,11 @@ static __device__ __forceinline__ void arHierRun(ncclSymkDevWorkArgs const* args
                     blockIdx.x * ncclSymkHierFlagsPerBlock(nGroups);
   uint64_t const seq = flags[nGroups - 1];
 
-  ncclCoopNamedBarrierInit();
-  bar.sync(ncclCoopCta(), cuda::memory_order_acquire);
-  if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
-
   uint64_t nRounds;
   if NCCL_IF_CONSTEXPR (Levels == 3) {
-    nRounds = arHierThreeLevel<T>(args, handler, red, flags, seq);
+    nRounds = arHierThreeLevel<EnableProfiler, T>(args, handler, bar, red, flags, seq);
   } else {
-    nRounds = arHierTwoLevel<T>(args, handler, red, flags, seq);
+    nRounds = arHierTwoLevel<EnableProfiler, T>(args, handler, bar, red, flags, seq);
   }
   if (threadIdx.x == 0) flags[nGroups - 1] = seq + nRounds;
 
@@ -902,12 +795,13 @@ static __device__ __forceinline__ void arHierRun(ncclSymkDevWorkArgs const* args
 }
 
 template <bool EnableProfiler, template <typename> typename Red, typename T>
-__device__ __forceinline__ void ncclSymkRun_AllReduce_HierLsaLDST(ncclSymkDevWorkArgs const* args) {
-  if (args->kcomm.hierLevels == 3) {
-    arHierRun</*Levels=*/3, EnableProfiler, Red, T>(args);
-  } else {
-    arHierRun</*Levels=*/2, EnableProfiler, Red, T>(args);
-  }
+__device__ __forceinline__ void ncclSymkRun_AllReduce_Hier2LsaLDST(ncclSymkDevWorkArgs const* args) {
+  arHierRun</*Levels=*/2, EnableProfiler, Red, T>(args);
+}
+
+template <bool EnableProfiler, template <typename> typename Red, typename T>
+__device__ __forceinline__ void ncclSymkRun_AllReduce_Hier3LsaLDST(ncclSymkDevWorkArgs const* args) {
+  arHierRun</*Levels=*/3, EnableProfiler, Red, T>(args);
 }
 
 template <typename Red, typename T>
