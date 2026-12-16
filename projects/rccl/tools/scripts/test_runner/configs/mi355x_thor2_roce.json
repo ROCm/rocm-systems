@@ -5749,7 +5749,7 @@
         },
         {
           "name": "PxnRecv_Local_AllReduce_SendPxn",
-          "description": "RCCL_PXN_RECV=1 with send-side PXN (NCCL_PXN_DISABLE=0): ring and tree receives are relayed too",
+          "description": "RCCL_PXN_RECV=1 with send-side PXN (NCCL_PXN_DISABLE=0): ring and tree receives follow send-side PXN, which relays none on two nodes, so AllReduce must run as with 0",
           "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
           "env_variables": {
             "RCCL_PXN_RECV": "1",
@@ -5758,7 +5758,7 @@
         },
         {
           "name": "PxnRecv_Proxy_AllReduce_SendPxn",
-          "description": "RCCL_PXN_RECV=2 with send-side PXN (NCCL_PXN_DISABLE=0): ring and tree receives are relayed too",
+          "description": "RCCL_PXN_RECV=2 with send-side PXN (NCCL_PXN_DISABLE=0): ring and tree receives follow send-side PXN, which relays none on two nodes, so AllReduce must run as with 0",
           "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
           "env_variables": {
             "RCCL_PXN_RECV": "2",
@@ -8260,7 +8260,7 @@
     },
     {
       "name": "rccl-tests - Receive-side PXN",
-      "description": "rccl-tests on two nodes with one NIC for every two GPUs: RCCL_PXN_RECV 0, 1 and 2 for AlltoAll, 1 and 2 with send-side PXN for AllReduce",
+      "description": "rccl-tests on two nodes with one NIC for every two GPUs: RCCL_PXN_RECV 0, 1 and 2 for AlltoAll (half of the receives relayed), 1 and 2 with send-side PXN for AllReduce (no ring or tree receive relayed at this size)",
       "config": "pxn_recv",
       "enabled": true
     },
