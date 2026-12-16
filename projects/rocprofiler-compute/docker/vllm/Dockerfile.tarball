@@ -3,10 +3,9 @@
 FROM ubuntu:24.04
 
 ARG COMPUTE=
-ARG ROCM_VERSION=10.3.0a20261202
+ARG ROCM_VERSION=latest
 ARG GFX_ARCH=gfx950
 ARG TARBALL_NAME=<tarball_name>
-ARG ROCM_DIST_NAME=<tarball_name>
 ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 
 RUN apt-get update && apt-get install -y \
@@ -31,16 +30,24 @@ RUN curl -fL "${TARBALL_URL}/${TARBALL_NAME}" | tar -xz -C /rocm-venv
 RUN echo "/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core/share/amd_smi" \
         > /rocm-venv/lib/python3.14/site-packages/amdsmi.pth
 
-# rocprofv3 and the ROCm libraries come from the vLLM tarball above.
-# Matching dist: cmake packages and headers for the native tool. Not on PATH.
-ARG ROCM_DIST_URL=https://nightly.repo.amd.com/rocm/core/tarball
-RUN mkdir -p /opt/rocm && \
-    curl -fL "${ROCM_DIST_URL}/${ROCM_DIST_NAME}" | tar -xz -C /opt/rocm
+# Empty ROCM_VERSION: tarball SDK only. latest: nightly wheels. Else pin that id.
+RUN if [ -z "${ROCM_VERSION}" ]; then \
+        :; \
+    elif [ "${ROCM_VERSION}" = latest ]; then \
+        /rocm-venv/bin/pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]"; \
+    else \
+        /rocm-venv/bin/pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"; \
+    fi
+RUN /rocm-venv/bin/rocm-sdk init
 
 ENV VIRTUAL_ENV=/rocm-venv \
-    PATH="/opt/vllm-benchmarks:/rocm-venv/bin:${PATH}" \
-    LD_LIBRARY_PATH="/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core/lib:/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_libraries/lib" \
-    ROCM_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core \
+    PATH="/opt/vllm-benchmarks:/rocm-venv/bin:/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_devel/bin:${PATH}" \
+    LD_LIBRARY_PATH="/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_devel/lib:/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_devel/lib/rocm_sysdeps/lib" \
+    ROCM_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_devel \
+    HIP_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_devel \
+    HIP_DEVICE_LIB_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_devel/lib/llvm/amdgcn/bitcode \
     BENCHMARK_RESULTS=/results \
     HF_HOME=/models \
     TRITON_CACHE_DIR=/root/.cache/triton \
