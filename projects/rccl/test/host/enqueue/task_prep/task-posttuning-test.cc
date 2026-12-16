@@ -2058,24 +2058,24 @@ TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_PxnCannotCarryTheTransfer_Regi
 }
 
 // Receive-side PXN (RCCL_PXN_RECV) relays receives into a staging buffer of another GPU; which ones is
-// decided per connection, so the switch alone turns registration off, for sends and receives alike.
-TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_RecvPxnSwitchedOn_RegistersNothingOnEitherEnd) {
-  for (int64_t value : {1, 2}) {
-    for (bool isSendNotRecv : {kIsSend, kIsRecv}) {
-      TaskPostTuning_P2pNetRegister reg(isSendNotRecv);
-      ScopedHook param(g_loadParam, TaskPostTuning_ParamOverride("RCCL_PXN_RECV", value));
+// decided per connection. The ranks agree during init on whether any of them may relay
+// (comm->pxnRecvUsed); that alone turns registration off, for sends and receives alike.
+TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_ARankRelaysReceives_RegistersNothingOnEitherEnd) {
+  for (bool isSendNotRecv : {kIsSend, kIsRecv}) {
+    TaskPostTuning_P2pNetRegister reg(isSendNotRecv);
+    reg.comm()->pxnRecvUsed = true;
 
-      EXPECT_EQ(ncclSuccess, reg.Run()) << "value " << value << " send " << isSendNotRecv;
+    EXPECT_EQ(ncclSuccess, reg.Run()) << "send " << isSendNotRecv;
 
-      EXPECT_EQ(0, reg.calls()) << "value " << value << " send " << isSendNotRecv;
-    }
+    EXPECT_EQ(0, reg.calls()) << "send " << isSendNotRecv;
   }
 }
 
-TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_RecvPxnSwitchedOff_RegistersAsBefore) {
+// The switch is off, or it is set with one NIC per GPU: no rank relays and both ends register as before.
+TEST_F(TaskPostTuningMicrotest, P2pRegisterBuffer_NoRankRelaysReceives_RegistersAsBefore) {
   for (bool isSendNotRecv : {kIsSend, kIsRecv}) {
     TaskPostTuning_P2pNetRegister reg(isSendNotRecv);
-    ScopedHook param(g_loadParam, TaskPostTuning_ParamOverride("RCCL_PXN_RECV", 0));
+    ASSERT_FALSE(reg.comm()->pxnRecvUsed);
 
     ASSERT_EQ(ncclSuccess, reg.Run()) << "send " << isSendNotRecv;
 

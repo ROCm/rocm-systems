@@ -596,19 +596,8 @@ static const char* ncclTopoFlushTypeStr(enum ncclTopoFlushType flush) {
   }
 }
 
-// Receive-side PXN. A GPU without a NIC of its own receives through the NIC of a neighbour GPU. The
-// receive staging buffers are then allocated on that neighbour (the GPU next to the NIC), so the NIC
-// writes into its local GPU and the receiving kernel reads the data across the GPU-to-GPU link.
-//   RCCL_PXN_RECV=1  the receiving rank keeps its own proxy and allocates the staging buffers on the
-//                    neighbour GPU, which must be visible in the receiving process;
-//   RCCL_PXN_RECV=2  the proxy of the rank that owns the neighbour GPU receives on behalf of this rank
-//                    and shares its staging buffers (the mirror image of send-side PXN).
-// Every rank of a node must use the same value.
-// The relay is the proxy rank the topology returns when send-side PXN is on (NCCL_PXN_DISABLE=0). When
-// it returns none (NCCL_PXN_DISABLE=1, or a P2P PXN level that only relays sends), P2P receives look for
-// the GPU next to their NIC themselves (rcclTopoGetRecvPxnRank), so the send path stays as it is and
-// only receives are relayed. User buffers are not registered for P2P network transfers while this is set
-// (pxnUsed in the enqueue code), because both ends of a transfer must agree on registration.
+// Receive-side PXN (see RCCL_PXN_RECV in env-variables.rst): 1 stages receives on the GPU next to the NIC
+// from this process, 2 receives through the proxy of the rank that owns that GPU.
 RCCL_PARAM(PxnRecv, "PXN_RECV", 0);
 
 // A receive that is not relayed writes into the receiving GPU. With send-side PXN the topology may answer
@@ -718,16 +707,19 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
   req.pxnDev = -1;
   req.pxnTpLocalRank = -1;
   req.pxnRemote = 0;
+  // A P2P receive is only relayed when the ranks agreed on it during init (pxnRecvUsed): the senders
+  // then leave their user buffers unregistered, as this end does (pxnUsed in the enqueue code).
+  int64_t pxnRecv = (graph == NULL && !comm->pxnRecvUsed) ? 0 : rcclParamPxnRecv();
   // Relay rank and the GDR mode of the GPU the NIC would then write into.
   int relayRank = proxyRank;
   enum ncclTopoGdrMode relayGdr = req.useGdr;
-  if (rcclParamPxnRecv() != 0 && graph == NULL && relayRank == myInfo->rank) {
+  if (pxnRecv != 0 && graph == NULL && relayRank == myInfo->rank) {
     // The topology names no relay: send-side PXN is off (NCCL_PXN_DISABLE=1) or only relays sends. The
     // receive side then picks the GPU next to its NIC by itself, which leaves the send path as it is.
     NCCLCHECK(rcclTopoGetRecvPxnRank(comm, myInfo->rank, netId, &relayRank));
     if (relayRank != myInfo->rank) NCCLCHECK(ncclTopoCheckGdr(comm->topo, relayRank, netId, 0, &relayGdr));
   }
-  if (rcclParamPxnRecv() == 1 && relayRank != myInfo->rank && relayGdr) {
+  if (pxnRecv == 1 && relayRank != myInfo->rank && relayGdr) {
     NCCLCHECK(rcclRecvPxnDevice(comm, relayRank, &req.pxnDev, &req.pxnTpLocalRank));
     if (req.pxnDev < 0) {
       INFO(NCCL_INIT | NCCL_NET,
@@ -738,11 +730,11 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
       req.pxnDev = -1;
     }
     if (req.pxnDev < 0) req.pxnTpLocalRank = -1;
-  } else if (rcclParamPxnRecv() == 2 && relayRank != myInfo->rank && relayGdr &&
+  } else if (pxnRecv == 2 && relayRank != myInfo->rank && relayGdr &&
              comm->peerInfo[relayRank].hostHash == myInfo->hostHash && comm->ncclNetVer != 4) {
     // Net v4 plugins have no non-blocking connect/accept, which a remote proxy needs (see ncclPxnDisable).
-    // The op pool of a proxy can only be attached during init (initTransportsRank does it for the relays
-    // it expects); a relay that was missed then is not used.
+    // The op pool of a proxy can only be attached during init (initTransportsRank does it for the relay
+    // of every NIC); a relay that was missed then is not used.
     struct ncclProxyOps* relayOps = comm->proxyState->proxyOps;
     if (relayOps != NULL && relayOps[comm->topParentRanks[relayRank]].pool != NULL) {
       req.pxnRemote = 1;
@@ -750,6 +742,11 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
       INFO(NCCL_INIT | NCCL_NET,
            "Channel %02d/%d : receive-side PXN through rank %d not used, its proxy was not attached during init",
            channelId, connIndex, relayRank);
+      if (comm->pxnRecvFallbacks++ == 0) {
+        WARN("RCCL_PXN_RECV=2: rank %d receives without the relay of rank %d, its proxy was not attached during "
+             "init. Further receives of this communicator are reported with NCCL_DEBUG=INFO only.",
+             myInfo->rank, relayRank);
+      }
     }
   }
   if (req.pxnDev >= 0 || req.pxnRemote) {

@@ -6124,6 +6124,7 @@ class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
   int deviceCountCalls_ = 0;
   int hdpDev_ = -1, hdpCalls_ = 0;
   std::vector<std::string> log_;
+  std::vector<std::string> warnings_;  // the lines of log_ that are warnings
   uint32_t savedLevelMask_ = 0;
 
   static int64_t BusId(const std::string& text) {
@@ -6139,6 +6140,7 @@ class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
     comm_.localRankToRank = localRankToRank_;
     comm_.proxyState = &proxyState_;
     comm_.ncclNetVer = 11;
+    comm_.pxnRecvUsed = true;  // a rank reported during init that it may relay P2P receives
     proxyState_.proxyOps = proxyOps_.data();
     for (int r = 0; r < kRanks; r++) {
       peerInfo_[r].cudaDev = r;
@@ -6193,8 +6195,9 @@ class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
       *usable = usable_;
       return ncclSuccess;
     };
-    g_ncclDebugLog = [this](ncclDebugLogLevel, unsigned long, const char*, int, const char* msg) {
+    g_ncclDebugLog = [this](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
       log_.push_back(msg);
+      if (level == NCCL_LOG_WARN) warnings_.push_back(msg);
     };
     savedLevelMask_ = ncclDebugLevelMask;
     ncclDebugLevelMask = NCCL_DEBUG_LEVEL_MASK_UNINITIALIZED;  // every INFO reaches the hook
@@ -6213,6 +6216,7 @@ class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
     req_ = {};
     connectProxyRank_ = -1;
     log_.clear();
+    warnings_.clear();
     gdrAsked_.clear();
     return RecvSetup(p2p ? nullptr : &graph_, connIndex);
   }
@@ -6265,7 +6269,9 @@ TEST_F(NetRecvPxnSetupMicrotest, Off_RelayNamedByTheTopologyIsNotUsed) {
   EXPECT_EQ(hdpDev_, kMyRank);
 }
 
-TEST_F(NetRecvPxnSetupMicrotest, RingAndTreeReceives_NeverPickARelay) {
+// --- Ring and tree receives: the relay is the one send-side PXN names for the NIC of the graph
+
+TEST_F(NetRecvPxnSetupMicrotest, RingAndTreeReceives_NeverPickARelayThemselves) {
   for (int value : {1, 2}) {
     SCOPED_TRACE(value);
     ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", value}}));
@@ -6276,6 +6282,91 @@ TEST_F(NetRecvPxnSetupMicrotest, RingAndTreeReceives_NeverPickARelay) {
     ExpectNotRelayed();
     EXPECT_EQ(relayCalls_, 0);
     EXPECT_EQ(req_.isP2p, 0);
+  }
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, RingReceive_RelayNamedByTheTopology_StagesOnItsGpu) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+  proxyRank_ = kRelayRank;  // send-side PXN routes the ring through the GPU next to the NIC
+
+  ASSERT_EQ(Recv(/*p2p=*/false, /*connIndex=*/0), ncclSuccess);
+
+  EXPECT_EQ(relayCalls_, 0);  // the graph decides, not the receive side
+  EXPECT_EQ(req_.pxnDev, 0);
+  EXPECT_EQ(req_.pxnTpLocalRank, topParentLocalRanks_[0]);
+  EXPECT_EQ(req_.pxnRemote, 0);
+  EXPECT_EQ(connectProxyRank_, kMyRank);
+  EXPECT_EQ(req_.isP2p, 0);
+  EXPECT_EQ(req_.shared, 0);
+  EXPECT_EQ(req_.sameDevice, 0);
+  EXPECT_EQ(hdpDev_, 0);
+  EXPECT_EQ(usableCalls_, 0);
+  EXPECT_TRUE(Logged("Channel 02/0 : 3[0] -> 1[0] [receive] via NET/FakeNet/1(0)/PXNRECV/GDRDMA"));
+  EXPECT_FALSE(Logged("PXNRECV/proxy"));
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, RingReceive_RelayNamedByTheTopology_GoesThroughItsProxy) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 2}}));
+  AttachRelayProxy();
+  proxyRank_ = kRelayRank;
+  connectSameProcess_ = 0;
+
+  ASSERT_EQ(Recv(/*p2p=*/false, /*connIndex=*/0), ncclSuccess);
+
+  EXPECT_EQ(relayCalls_, 0);
+  EXPECT_EQ(req_.pxnRemote, 1);
+  EXPECT_EQ(req_.pxnDev, -1);
+  EXPECT_EQ(connectProxyRank_, kRelayRank);
+  EXPECT_EQ(connectSend_, 0);
+  EXPECT_EQ(req_.isP2p, 0);
+  EXPECT_EQ(req_.shared, 0);
+  EXPECT_EQ(hdpCalls_, 0);
+  EXPECT_EQ(usableCalls_, 0);
+  EXPECT_EQ(comm_.pxnRecvFallbacks, 0);
+  EXPECT_TRUE(Logged("Channel 02/0 : 3[0] -> 1[0] [receive] via NET/FakeNet/1(0)/PXNRECV/proxy/GDRDMA"));
+}
+
+// The agreement of the ranks (comm->pxnRecvUsed) is about the user buffers of P2P transfers; a ring or
+// tree receive is relayed without it.
+TEST_F(NetRecvPxnSetupMicrotest, RingReceive_RelayedWhateverTheRanksAgreedOnForP2p) {
+  comm_.pxnRecvUsed = false;
+  proxyRank_ = kRelayRank;
+  AttachRelayProxy();
+  {
+    ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
+    ASSERT_EQ(Recv(/*p2p=*/false, /*connIndex=*/0), ncclSuccess);
+    EXPECT_EQ(req_.pxnDev, 0);
+  }
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 2}}));
+  ASSERT_EQ(Recv(/*p2p=*/false, /*connIndex=*/0), ncclSuccess);
+  EXPECT_EQ(req_.pxnRemote, 1);
+}
+
+// --- P2P receives: only relayed when the ranks agreed on it during init
+
+// No rank reported a receive it may relay, so the senders register their user buffers. A receive that
+// was relayed all the same would not match them: it stays on the own proxy and the own GPU.
+TEST_F(NetRecvPxnSetupMicrotest, P2pReceive_NoRankAgreedToRelay_ReceivesItself) {
+  comm_.pxnRecvUsed = false;
+  AttachRelayProxy();
+  for (int value : {1, 2}) {
+    for (int named : {kMyRank, kRelayRank}) {  // the relay the topology names (send-side PXN), if any
+      SCOPED_TRACE(testing::Message() << "RCCL_PXN_RECV=" << value << " topology names " << named);
+      ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", value}}));
+      proxyRank_ = named;
+      usableCalls_ = 0;
+
+      ASSERT_EQ(Recv(), ncclSuccess);
+
+      ExpectNotRelayed();
+      EXPECT_EQ(relayCalls_, 0);
+      EXPECT_EQ(deviceCountCalls_, 0);
+      EXPECT_EQ(gdrAsked_, std::vector<int>{kMyRank});
+      EXPECT_EQ(hdpDev_, kMyRank);
+      EXPECT_EQ(usableCalls_, 1);  // the own GPU takes the write: the guard still follows the switch
+      EXPECT_EQ(comm_.pxnRecvFallbacks, 0);
+      EXPECT_TRUE(warnings_.empty());
+    }
   }
 }
 
@@ -6512,11 +6603,30 @@ TEST_F(NetRecvPxnSetupMicrotest, Remote_ProxyNotAttachedDuringInit_ReceivesItsel
   EXPECT_TRUE(Logged("Channel 02/1 : receive-side PXN through rank 0 not used, its proxy was not attached"));
   EXPECT_EQ(hdpDev_, kMyRank);
   EXPECT_EQ(usableCalls_, 1);
+  // Visible without NCCL_DEBUG=INFO, once per communicator.
+  ASSERT_EQ(warnings_.size(), 1u);
+  EXPECT_NE(warnings_[0].find("RCCL_PXN_RECV=2: rank 1 receives without the relay of rank 0"), std::string::npos);
+  EXPECT_EQ(comm_.pxnRecvFallbacks, 1);
 
   proxyState_.proxyOps = nullptr;  // no proxy connection was ever made
   ASSERT_EQ(Recv(), ncclSuccess);
   ExpectNotRelayed();
   EXPECT_TRUE(Logged("its proxy was not attached"));
+  EXPECT_TRUE(warnings_.empty());
+  EXPECT_EQ(comm_.pxnRecvFallbacks, 2);
+}
+
+// A ring receive whose relay was not attached falls back the same way.
+TEST_F(NetRecvPxnSetupMicrotest, Remote_RingRelayNotAttachedDuringInit_ReceivesItselfAndSaysSo) {
+  ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 2}}));
+  proxyRank_ = kRelayRank;
+
+  ASSERT_EQ(Recv(/*p2p=*/false, /*connIndex=*/0), ncclSuccess);
+
+  ExpectNotRelayed();
+  EXPECT_TRUE(Logged("Channel 02/0 : receive-side PXN through rank 0 not used, its proxy was not attached"));
+  EXPECT_EQ(warnings_.size(), 1u);
+  EXPECT_EQ(comm_.pxnRecvFallbacks, 1);
 }
 
 TEST_F(NetRecvPxnSetupMicrotest, Remote_EachMissingPreconditionKeepsTheOwnProxy) {
@@ -7485,6 +7595,28 @@ class NetRecvPxnConnectMicrotest : public NetConnectMicrotest {
     conn_.conn = {};
   }
   connectMap* Map() { return static_cast<connectMap*>(conn_.transportResources); }
+
+  // Lets recvFree release a bank that was imported with cuMem; `freed` is the address range it gives back.
+  struct CuMemReleaseHooks {
+    void* freed = nullptr;
+    ScopedHook<ncclResult_t(ncclIpcDesc*)> ipcFree{g_ncclP2pFreeShareableBuffer,
+                                                   [](ncclIpcDesc*) { return ncclSuccess; }};
+    ScopedHook<hipError_t(hipMemGenericAllocationHandle_t*, void*)> retain{
+        g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t*, void*) { return hipSuccess; }};
+    ScopedHook<hipError_t(hipMemGenericAllocationHandle_t)> release{
+        g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; }};
+    ScopedHook<hipError_t(hipDeviceptr_t*, size_t*, hipDeviceptr_t)> range{
+        g_hipMemGetAddressRange, [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t p) {
+          *base = p;
+          *size = kSimpleBytes;
+          return hipSuccess;
+        }};
+    ScopedHook<hipError_t(void*, size_t)> unmap{g_hipMemUnmap, [](void*, size_t) { return hipSuccess; }};
+    ScopedHook<hipError_t(void*, size_t)> addrFree{g_hipMemAddressFree, [this](void* p, size_t) {
+                                                     freed = p;
+                                                     return hipSuccess;
+                                                   }};
+  };
 };
 
 TEST_F(NetRecvPxnConnectMicrotest, NotRelayed_UsesTheBuffersOfTheOwnProxyAsTheyAre) {
@@ -7775,28 +7907,15 @@ TEST_F(NetRecvPxnConnectMicrotest, RecvFree_LocalRelayCuMem_ReleasesTheImportedB
   ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", 1}}));
   map_.cudaDev = 3;
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
-  ScopedHook ipcFree(g_ncclP2pFreeShareableBuffer, [](ncclIpcDesc*) { return ncclSuccess; });
   ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
-  ScopedHook retain(g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t*, void*) { return hipSuccess; });
-  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
-  ScopedHook range(g_hipMemGetAddressRange, [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t p) {
-    *base = p;
-    *size = kSimpleBytes;
-    return hipSuccess;
-  });
-  ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipSuccess; });
-  void* freed = nullptr;
-  ScopedHook addrFree(g_hipMemAddressFree, [&](void* p, size_t) {
-    freed = p;
-    return hipSuccess;
-  });
+  CuMemReleaseHooks bank;
   conn_.transportResources = HeapMap();
 
   EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
   conn_.transportResources = nullptr;
 
-  EXPECT_EQ(ipcFree.calls, 1);
-  EXPECT_EQ(freed, devMem_.data());
+  EXPECT_EQ(bank.ipcFree.calls, 1);
+  EXPECT_EQ(bank.freed, devMem_.data());
   EXPECT_EQ(shmClose.calls, 0);
 }
 
@@ -7852,29 +7971,16 @@ TEST_F(NetRecvPxnConnectMicrotest, RecvFree_Remote_ClosesOnlyWhatTheConnectionIm
 TEST_F(NetRecvPxnConnectMicrotest, RecvFree_RemoteCuMem_ReleasesTheShareableBank) {
   map_.sameProcess = 0;
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
-  ScopedHook ipcFree(g_ncclP2pFreeShareableBuffer, [](ncclIpcDesc*) { return ncclSuccess; });
   ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
   ScopedHook ipcClose(g_hipIpcCloseMemHandle, [](void*) { return hipSuccess; });
-  ScopedHook retain(g_hipMemRetainAllocationHandle, [](hipMemGenericAllocationHandle_t*, void*) { return hipSuccess; });
-  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
-  ScopedHook range(g_hipMemGetAddressRange, [](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t p) {
-    *base = p;
-    *size = kSimpleBytes;
-    return hipSuccess;
-  });
-  ScopedHook unmap(g_hipMemUnmap, [](void*, size_t) { return hipSuccess; });
-  void* freed = nullptr;
-  ScopedHook addrFree(g_hipMemAddressFree, [&](void* p, size_t) {
-    freed = p;
-    return hipSuccess;
-  });
+  CuMemReleaseHooks bank;
   conn_.transportResources = HeapMap();
 
   EXPECT_EQ(recvFree(&comm_, &conn_), ncclSuccess);
   conn_.transportResources = nullptr;
 
-  EXPECT_EQ(ipcFree.calls, 1);
-  EXPECT_EQ(freed, devMem_.data());
+  EXPECT_EQ(bank.ipcFree.calls, 1);
+  EXPECT_EQ(bank.freed, devMem_.data());
   EXPECT_EQ(ipcClose.calls, 0);
   EXPECT_EQ(shmClose.calls, 1);
 }

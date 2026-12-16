@@ -822,9 +822,11 @@ internal slot.
           path as it is. Ring and tree connections are relayed only when
           send-side PXN is enabled and routes the connection through another
           GPU; that GPU is then the relay.
-        | With a non-zero value, network send and receive operations do not
-          register user buffers and always use the staging buffers. Set the
-          same value on every rank.
+        | When a rank of the communicator can relay a point-to-point receive,
+          the network send and receive operations of that communicator do not
+          register user buffers and always use the staging buffers. When no
+          rank can, for example with one NIC per GPU, they register user
+          buffers as with ``0``. Set the same value on every rank.
         | A relayed connection is reported as ``/PXNRECV`` (``1``) or
           ``/PXNRECV/proxy`` (``2``) in the channel lines of
           ``NCCL_DEBUG=INFO`` with ``NCCL_DEBUG_SUBSYS=INIT``.
@@ -832,10 +834,15 @@ internal slot.
         | ``1``: The proxy thread of the receiving rank allocates the staging
           buffer on the relay GPU and serves the receive. The relay GPU must be
           visible to the process of the receiving rank; if it is not, the rank
-          receives into its own GPU.
+          receives into its own GPU. Every process that receives through a
+          relay GPU opens a context on it, and receives can stall when several
+          processes share one relay GPU (several GPUs per NIC, one process per
+          GPU). RCCL warns during initialization from four processes on one
+          GPU; use ``2`` in that case.
         | ``2``: The proxy thread of the rank that owns the relay GPU serves
-          the receive. That rank must be on the same host and in the same
-          communicator. Not available with network plugins of API version 4.
+          the receive, so no other process opens a context on the relay GPU.
+          That rank must be on the same host and in the same communicator. Not
+          available with network plugins of API version 4.
 
     * - | ``RCCL_PXN_RECV_GDR_GUARD``
         | Applies when PXN gives a GPU a path to a NIC through another GPU. A
