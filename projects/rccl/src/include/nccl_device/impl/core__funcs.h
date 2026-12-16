@@ -242,7 +242,8 @@ NCCL_DEVICE_INLINE ncclWindow_t ncclFindWindow(Coop coop, ncclDevComm const& com
     // RCCL: keep the ballot in ncclCoopMask_t. On wave64 a uint32_t mask drops lanes 32-63.
     ncclCoopMask_t mask = __ballot_sync(ncclCoopGetLaneMask(coalesced), found);
     if (mask != 0) {
-      int source = ncclCoopPopc(mask - 1);
+      // RCCL: lowest lane that found ptr. Overlapping windows can match in more than one lane.
+      int source = ncclCoopPopc(~mask & (mask - 1));
       index = __shfl_sync(ncclCoopGetLaneMask(coalesced), index, source);
       return loadConst(&t->entries[index].window);
     }
