@@ -1,10 +1,31 @@
+/*************************************************************************
+ * Modifications Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ ************************************************************************/
 #include "gin_context.h"
 #include "common.h"
 
 #include <cuda.h>
 
+/*
+ * Host-backed buffers need VMM host locations: CUDA 12.2 or later, or a HIP that
+ * defines hipMemLocationTypeHost. The build probes the latter and passes
+ * RCCL_TESTS_HIP_MEM_LOCATION_HOST, as common.cu relies on. Without support the
+ * allocation returns ncclSystemError, so --local_mem_type/--remote_mem_type host
+ * fails at run time instead of the whole benchmark failing to compile.
+ */
+#if defined(__HIP_PLATFORM_AMD__)
+#ifndef RCCL_TESTS_HIP_MEM_LOCATION_HOST
+#define RCCL_TESTS_HIP_MEM_LOCATION_HOST 0
+#endif
+#define GIN_HOST_ALLOC_SUPPORTED RCCL_TESTS_HIP_MEM_LOCATION_HOST
+#else
+#define GIN_HOST_ALLOC_SUPPORTED (CUDART_VERSION >= 12020)
+#endif
+
 static ncclResult_t ncclTestGinHostAlloc(void** ptr, size_t size) {
-#if defined(__HIP_PLATFORM_AMD__) || CUDART_VERSION >= 12020
+#if GIN_HOST_ALLOC_SUPPORTED
   size_t granularity = 0;
   CUmemAllocationProp prop = {};
   CUmemAccessDesc accessDesc = {};
@@ -45,15 +66,15 @@ static ncclResult_t ncclTestGinHostAlloc(void** ptr, size_t size) {
   CUCHECK(cuMemSetAccess((CUdeviceptr)*ptr, size, &accessDesc, 1));
 
   return ncclSuccess;
-#else /* CUDART_VERSION >= 12020 */
+#else /* !GIN_HOST_ALLOC_SUPPORTED */
   (void)ptr;
   (void)size;
   return ncclSystemError;
-#endif /* CUDART_VERSION >= 12020 */
+#endif /* GIN_HOST_ALLOC_SUPPORTED */
 }
 
 static ncclResult_t ncclTestGinHostFree(void* ptr) {
-#if defined(__HIP_PLATFORM_AMD__) || CUDART_VERSION >= 12020
+#if GIN_HOST_ALLOC_SUPPORTED
   if (ptr == nullptr) return ncclSuccess;
 
   CUmemGenericAllocationHandle handle;
@@ -68,10 +89,10 @@ static ncclResult_t ncclTestGinHostFree(void* ptr) {
   CUCHECK(cuMemRelease(handle));
   CUCHECK(cuMemAddressFree((CUdeviceptr)ptr, size));
   return ncclSuccess;
-#else /* CUDART_VERSION >= 12020 */
+#else /* !GIN_HOST_ALLOC_SUPPORTED */
   (void)ptr;
   return ncclSystemError;
-#endif /* CUDART_VERSION >= 12020 */
+#endif /* GIN_HOST_ALLOC_SUPPORTED */
 }
 
 /*

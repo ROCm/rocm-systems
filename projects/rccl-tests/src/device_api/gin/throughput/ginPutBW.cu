@@ -1,3 +1,8 @@
+/*************************************************************************
+ * Modifications Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ ************************************************************************/
 #include <cuda_runtime.h>
 #include "nccl.h"
 #include "nccl_device.h"

@@ -1,3 +1,8 @@
+/*************************************************************************
+ * Modifications Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ ************************************************************************/
 #pragma once
 
 #include <stdio.h>
@@ -78,18 +83,8 @@ __device__ static const GinPutFn ginPutFns[2][2] = {
 
 #if defined(__HIP_DEVICE_COMPILE__)
 /*
- * Same selection as ginGetFns/ginPutFns, as a branch on the (grid-uniform)
- * buffer placement instead of a call through the table.
- *
- * AMDGPU cannot inline an indirect call, and it sizes a kernel that makes one
- * for the worst callee in the module: the throughput kernels end up needing
- * 156 registers with --gin_skip_credit_check (120 VGPRs + 36 AGPRs). A
- * 1024-thread CTA can use at most 128, so such a CTA fails to launch and the
- * queue aborts with HSA_STATUS_ERROR_INVALID_ISA; anything above 768 threads is
- * affected. Calling the functions directly lets them inline (at most 75
- * registers). There is no hipcc equivalent of nvcc's -maxrregcount that would
- * cap the callees instead, and the latency kernels, which stay on the tables,
- * only run with a single thread.
+ * Same selection as ginGetFns/ginPutFns, as a branch so AMDGPU can inline the
+ * callees; see "RCCL on AMD GPUs" in README.md for the register limit.
  */
 NCCL_DEVICE_INLINE void ginGetSegment(bool isLocalBufDev, bool isRemoteBufDev, ncclGin& gin, ncclTeam team, int peer,
                                       ncclWindow_t remoteWnd, size_t remoteOffset, ncclWindow_t localWnd,
@@ -139,12 +134,12 @@ NCCL_DEVICE_INLINE void ginPutSegment(bool isSourceBufDev, bool isDestBufDev, nc
 }
 #endif // __HIP_DEVICE_COMPILE__
 
-#else // __CUDA_ARCH__ >= 700
+#else // !(defined(__HIP_DEVICE_COMPILE__) || __CUDA_ARCH__ >= 700)
 
 __device__ static const GinGetFn ginGetFns[2][2] = {};
 __device__ static const GinPutFn ginPutFns[2][2] = {};
 
-#endif // __CUDA_ARCH__ >= 700
+#endif // defined(__HIP_DEVICE_COMPILE__) || __CUDA_ARCH__ >= 700
 #endif // __CUDACC__
 
 /* Pre-MPI: use plain exit so the caller sees a clean error before MPI is up. */

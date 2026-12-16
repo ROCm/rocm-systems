@@ -122,7 +122,10 @@ function(add_gin_perf_category CATEGORY_DIR)
         target_link_libraries(${TARGET_NAME} PRIVATE ${TESTS_LIB})
         set_target_properties(${TARGET_NAME} PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/device_api/gin/${CATEGORY_DIR}
+            # Same rpath as the other rccl-tests binaries (add_rccl_test in src/CMakeLists.txt).
+            INSTALL_RPATH "${CMAKE_INSTALL_PREFIX}/lib;${ROCM_PATH}/lib"
         )
+        rocm_install(TARGETS ${TARGET_NAME})
     endforeach()
 endfunction()
 

@@ -149,6 +149,10 @@ $ mpirun -np 2 ./build/device_api/gin/throughput/ginPutBW_perf \
 * HIP does not accept `HOST_NUMA` allocations, so `host` memory is allocated
   as plain host memory rather than on the NUMA node closest to the GPU. Bind
   each rank (for example `mpirun --bind-to numa`) to control where it lands.
+  Host memory also needs a HIP that defines `hipMemLocationTypeHost`; the build
+  probes it as `RCCL_TESTS_HIP_MEM_LOCATION_HOST`. On an older HIP the
+  benchmarks still build and `--local_mem_type host` / `--remote_mem_type host`
+  fail at run time with `ncclSystemError`.
 * Upstream picks the put/get segment type (device, mixed or host memory)
   through a table of device function pointers. AMDGPU compiles that as a real
   indirect call and sizes the kernel for the largest function in the module,
