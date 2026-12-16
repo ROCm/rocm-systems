@@ -19,18 +19,18 @@ template <bool Bf16, bool Gfx11, typename V>
 void half_dot_exact(bool saturate, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
                     const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   constexpr int Width = sizeof(V) / sizeof(uint32_t);
-  const int c_shift = instruction_flags & RJ_ARITH_ALU_HIGH_C ? 16 : 0;
-  const int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int c_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0;
+  const int d_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const auto keep = constant<V>(d_shift ? 0xffff : ~0xffff);
 
   // Each operand carries one ABS/NEG pair: A at bits 0 and 3, B and C one and
   // two bits above, which is why the callers pass shifted controls.
   const auto select = [](V words, int shift, uint32_t controls) {
     auto bits = bit_and(shift_right(words, shift), constant<V>(0xffff));
-    if (controls & RJ_ARITH_ALU_ABS_A) {
+    if (controls & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       bits = bit_and(bits, constant<V>(0x7fff));
     }
-    if (controls & RJ_ARITH_ALU_NEG_A) {
+    if (controls & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       bits = bit_xor(bits, constant<V>(0x8000));
     }
     return bits;

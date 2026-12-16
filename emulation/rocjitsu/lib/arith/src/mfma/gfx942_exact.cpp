@@ -390,7 +390,7 @@ template <int M, int K, bool Half>
 static void smfmac_gfx942_exact_shape(MfmaGfx942Format format,
                                       const Cdna3MfmaArithmetic &arithmetic, uint64_t controls,
                                       bool no_inf_nan, uint32_t *const *d, const uint32_t *const *a,
-                                      const uint32_t *const *b, const uint32_t *const *index) {
+                                      const uint32_t *const *b, const uint32_t *index) {
   constexpr auto layout = Half ? SmfmacLayout::Cdna3F16 : SmfmacLayout::Cdna3Fp8;
   constexpr int per_word = Half ? 2 : 4;
   constexpr int set_bits = M * K / 64;
@@ -398,7 +398,7 @@ static void smfmac_gfx942_exact_shape(MfmaGfx942Format format,
   const int shift = (controls & 3) == 0 ? set_bits * int((controls >> 3) & (32 / set_bits - 1)) : 0;
   uint32_t selected_index[64];
   for (int lane = 0; lane < 64; ++lane) {
-    selected_index[lane] = index[0][lane] >> shift;
+    selected_index[lane] = index[lane] >> shift;
   }
   float left[M * K / 2], raw_right[M * K], right[K][M];
   for (int i = 0; i < M * K / 2; ++i) {
@@ -451,7 +451,7 @@ static void smfmac_gfx942_exact_shape(MfmaGfx942Format format,
 
 void smfmac_gfx942_exact(MfmaGfx942Format format, int m, uint64_t controls, bool no_inf_nan,
                          uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                         const uint32_t *const *index) {
+                         const uint32_t *index) {
   const auto arithmetic =
       format == MfmaGfx942Format::F16 ? kCdna3MfmaF16
       : format == MfmaGfx942Format::Bf16

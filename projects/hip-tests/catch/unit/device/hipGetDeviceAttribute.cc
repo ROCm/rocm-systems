@@ -268,13 +268,17 @@ HIP_TEST_CASE(Unit_hipGetDeviceAttribute_hipDevAttrHostRegisterSupported) {
 
 HIP_TEST_CASE(Unit_hipGetDeviceAttribute_hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported) {
   int hipVmmSupported = 0, hipDmaBufSupported = 0, hipRDMAWithHipVMMSupported = 0;
+  int hipRDMASupported = 0;
   HIP_CHECK(hipDeviceGetAttribute(&hipRDMAWithHipVMMSupported, hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported, 0));
   HIP_CHECK(hipDeviceGetAttribute(&hipVmmSupported, hipDeviceAttributeVirtualMemoryManagementSupported, 0));
   HIP_CHECK(hipDeviceGetAttribute(&hipDmaBufSupported, hipDeviceAttributeDmaBufSupported, 0));
+  HIP_CHECK(hipDeviceGetAttribute(&hipRDMASupported, hipDeviceAttributeGPUDirectRDMASupported, 0));
   INFO("hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported: " << hipRDMAWithHipVMMSupported);
   INFO("hipDeviceAttributeVirtualMemoryManagementSupported: " << hipVmmSupported);
   INFO("hipDeviceAttributeDmaBufSupported: " << hipDmaBufSupported);
-  REQUIRE(hipRDMAWithHipVMMSupported == (hipVmmSupported && hipDmaBufSupported));
+  INFO("hipDeviceAttributeGPUDirectRDMASupported: " << hipRDMASupported);
+  REQUIRE(hipRDMAWithHipVMMSupported ==
+          (hipVmmSupported && hipDmaBufSupported && hipRDMASupported));
 }
 
 HIP_TEST_CASE(Unit_hipGetDeviceAttribute_hipDeviceAttributeHostAllocDmaBufSupported) {

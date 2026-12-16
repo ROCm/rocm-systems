@@ -73,7 +73,10 @@ set(RDCI_EXE "rdci")
 link_directories(${AMD_SMI_LIB_DIR})
 
 add_executable(${RDCI_EXE} "${RDCI_SRC_LIST}")
-target_compile_definitions(${RDCI_EXE} PRIVATE CURRENT_GIT_HASH=${GIT_HASH})
+target_compile_definitions(
+    ${RDCI_EXE}
+    PRIVATE CURRENT_GIT_HASH=${GIT_HASH} ${RDC_VERSION_DEFINITIONS}
+)
 
 # help find librdc_bootstrap.so at runtime
 set_target_properties(

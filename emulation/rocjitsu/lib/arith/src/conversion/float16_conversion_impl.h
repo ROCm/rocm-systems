@@ -100,15 +100,16 @@ template <typename V> inline V widen_bf16_gfx950(V raw, uint64_t flags, uint32_t
   // (words `0x7e00b6f9, 0x00054601`, bits 15:14 = `01` for `mul:2`) on `0x40003c00` (+2.0 in
   // WORD_1) at `MODE = 0x000` returns unscaled `0x40000000` (not `0x40800000`), matching plain and
   // `div:2` (`11`) across all 10 captured MODE presets; ignoring `mul:4` (`10`) is inferred.
-  if (mode & RJ_ARITH_CVT_SDWA) {
-    mode &= ~RJ_ARITH_ALU_OMOD_MASK;
+  if (mode & RJ_INTERNAL_ARITH_CVT_SDWA) {
+    mode &= ~RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
   }
   const uint32_t effective = uint32_t(rdna3_output_modifiers(flags, mode));
-  V x = (raw >> V(uint32_t((effective & RJ_ARITH_ALU_HIGH_A) ? 16 : 0))) << V(uint32_t{16});
-  if (effective & RJ_ARITH_ALU_ABS_A) {
+  V x = (raw >> V(uint32_t((effective & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0)))
+        << V(uint32_t{16});
+  if (effective & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     x = x & V(0x7fffffffU);
   }
-  if (effective & RJ_ARITH_ALU_NEG_A) {
+  if (effective & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     x = x ^ V(0x80000000U);
   }
   // MI350X keeps BF16 subnormal inputs when only FP32 input denormals are flushed: in the
@@ -117,10 +118,10 @@ template <typename V> inline V widen_bf16_gfx950(V raw, uint64_t flags, uint32_t
   // denormals are flushed (MODE = 0x250, 0x200). Only FLUSH_OUTPUT_DENORMALS applies.
   x = choose((x & V(0x7fffffffU)) > V(0x7f800000U), x | V(0x00400000U), x);
   const conversion_model::output_modifier::Policy out{
-      (effective >> 6) & 3U, bool(effective & RJ_ARITH_ALU_CLAMP),
-      !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF), uint32_t((flags >> 24) & 3U), false};
+      (effective >> 6) & 3U, bool(effective & RJ_INTERNAL_ARITH_ALU_CLAMP),
+      !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF), uint32_t((flags >> 24) & 3U), false};
   x = conversion_model::output_modifier::apply<F32>(x, out);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     x = conversion_model::denormal::flush<F32>(x);
   }
   return x;
@@ -177,8 +178,8 @@ template <typename V> inline V narrow_f16_pk_gfx950(V raw, uint64_t flags) {
   using F16 = conversion_model::fp_format::F16;
   conversion_model::conversion::FloatRounding policy;
   policy.direction = conversion_model::conversion::mode_rounding(uint32_t(flags >> 24));
-  policy.flush_tiny = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
-  policy.saturate = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  policy.flush_tiny = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
+  policy.saturate = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
   return conversion_model::conversion::narrow<F32, F16>(raw, policy);
 }
 

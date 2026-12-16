@@ -749,10 +749,28 @@ private:
     return SdmaPacketExecutionOutcome::Complete;
   }
 
+  // KFD routes ordinary peer reads through the fabric. Only a local
+  // counter can use read ingress or carry HSA signal metadata. Let atomic
+  // preflight report any denied operand at its own address.
+  bool local_counter(uint64_t address, std::size_t size) const {
+    return !access_->info().legacy_cache_compatible ||
+           access_->classify_data_route(address, size, VmAccessKind::Read,
+                                        /*report_fault=*/false) == VmDataRoute::Local;
+  }
+
   MemoryIngressAdmission admit_memory_ingress(uint64_t address, std::size_t size,
                                               VmAccessKind access) const {
     if (!callbacks_.admit_memory_ingress) {
       return {};
+    }
+    // KFD alias ingress can return Unavailable for both a closed gate and
+    // an unsupported peer route. Check the atomic operand before entering
+    // that gate so a permanent denial cannot stall the ring indefinitely.
+    if (access == VmAccessKind::Atomic && access_->info().legacy_cache_compatible) {
+      const VmAccessOutcome outcome = access_->probe_atomic_load(address, size);
+      if (outcome != VmAccessOutcome::Complete) {
+        return {.outcome = outcome, .permit = {}};
+      }
     }
     const std::array spans{MemoryIngressSpan{address, size, access}};
     return callbacks_.admit_memory_ingress(*access_, spans);
@@ -1153,7 +1171,11 @@ private:
       return SdmaPacketExecutionOutcome::Complete;
     }
     const uint64_t signal_base = operation.address - sizeof(uint64_t);
-    if (operation.completes_signal && operation.phase == 0) {
+    if (operation.phase == 0 &&
+        (!operation.completes_signal || !local_counter(operation.address, operation.count))) {
+      operation.phase = 2;
+    }
+    if (operation.phase == 0) {
       MemoryIngressAdmission admitted =
           admit_memory_ingress(signal_base + 16, sizeof(uint64_t), VmAccessKind::Read);
       if (admitted.outcome != VmAccessOutcome::Complete) {
@@ -1167,7 +1189,7 @@ private:
       std::memcpy(&operation.mailbox, operation.mailbox_bytes.data(), sizeof(operation.mailbox));
       operation.phase = 1;
     }
-    if (operation.completes_signal && operation.phase == 1) {
+    if (operation.phase == 1) {
       MemoryIngressAdmission admitted =
           admit_memory_ingress(signal_base + 24, sizeof(uint32_t), VmAccessKind::Read);
       if (admitted.outcome != VmAccessOutcome::Complete) {
@@ -1179,9 +1201,6 @@ private:
         return map_outcome(outcome);
       }
       std::memcpy(&operation.event_id, operation.event_bytes.data(), sizeof(operation.event_id));
-      operation.phase = 2;
-    }
-    if (!operation.completes_signal) {
       operation.phase = 2;
     }
     if (operation.phase == 2) {
@@ -1286,8 +1305,10 @@ private:
     case Kind::Poll: {
       uint64_t value = 0;
       if (operation.value32 != 0) {
-        MemoryIngressAdmission admitted = admit_memory_ingress(
-            operation.address, static_cast<std::size_t>(operation.count), VmAccessKind::Read);
+        const auto kind = local_counter(operation.address, operation.count) ? VmAccessKind::Read
+                                                                            : VmAccessKind::Atomic;
+        MemoryIngressAdmission admitted =
+            admit_memory_ingress(operation.address, operation.count, kind);
         if (admitted.outcome != VmAccessOutcome::Complete) {
           return map_outcome(admitted.outcome);
         }

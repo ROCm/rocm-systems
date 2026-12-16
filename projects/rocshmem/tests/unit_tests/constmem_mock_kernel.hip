@@ -17,12 +17,12 @@ __constant__ constmem_t constmem;
 __device__ rocshmem_ctx_t ROCSHMEM_CTX_DEFAULT{};
 
 namespace device {
-extern "C" __constant__ rocshmem_team_t ROCSHMEM_TEAM_WORLD = nullptr;
+extern "C" __constant__ rocshmem_team_t ROCSHMEM_TEAM_WORLD  = nullptr;
 extern "C" __constant__ rocshmem_team_t ROCSHMEM_TEAM_SHARED = nullptr;
 }  // namespace device
 
 }  // namespace rocshmem
 
-extern "C" __global__ void read_constmem(rocshmem::constmem_t *out) {
+extern "C" __global__ void read_constmem(rocshmem::constmem_t* out) {
   *out = rocshmem::constmem;
 }
