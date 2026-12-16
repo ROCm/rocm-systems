@@ -50,6 +50,7 @@ else()
         system/amd/io-data-modification.cpp
         system/amd/io-data-modification-kernel.hip
         system/amd/open-flags.cpp
+        system/amd/queue-sharing.cpp
     )
     list(APPEND SHARED_SOURCE_FILES common/ais-capability.cpp)
     list(APPEND TEST_INCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_AMD_TEST_PATH})
