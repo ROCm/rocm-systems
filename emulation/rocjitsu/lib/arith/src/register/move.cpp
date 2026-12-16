@@ -36,12 +36,22 @@ int move_words(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
-  if (exec_mask == (Lanes == 32 ? UINT32_MAX : UINT64_MAX) && !instruction_flags) {
-    // Identical VGPRs need no copy; distinct VGPRs do not overlap.
-    if (d[0] != a[0]) {
-      std::memcpy(d[0], a[0], Lanes * sizeof(*d[0]));
+  if (!instruction_flags) {
+    if (d[0] == a[0]) {
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
-    return RJ_INTERNAL_ARITH_SUCCESS;
+    if (exec_mask == (Lanes == 32 ? UINT32_MAX : UINT64_MAX)) {
+      std::memcpy(d[0], a[0], Lanes * sizeof(*d[0]));
+      return RJ_INTERNAL_ARITH_SUCCESS;
+    }
+    // CDNA half-wave swaps lower to one contiguous move per half.
+    if constexpr (Lanes == 64) {
+      if (exec_mask == UINT32_MAX || exec_mask == (uint64_t{UINT32_MAX} << 32)) {
+        const unsigned first = exec_mask == UINT32_MAX ? 0 : 32;
+        std::memcpy(d[0] + first, a[0] + first, 32 * sizeof(*d[0]));
+        return RJ_INTERNAL_ARITH_SUCCESS;
+      }
+    }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
