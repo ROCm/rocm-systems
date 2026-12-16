@@ -6,7 +6,7 @@
 
 #include "integer/integer16_ternary.h"
 #include "integer/x86_64/packed_integer_x86_64_v3.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_integer.h"
 
 #include <immintrin.h>
 #include <stdint.h>
@@ -44,16 +44,19 @@ template <bool Signed, bool High> __m256i saturated(__m256i a, __m256i b, __m256
 template <bool Signed, Integer16Ternary Op, bool Packed>
 void integer16_ternary_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                                  const uint32_t *b, const uint32_t *c) {
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   if constexpr (!Packed) {
-    mode = (mode & RJ_ARITH_ALU_HIGH_A ? RJ_ARITH_PK_LO_A_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_HIGH_B ? RJ_ARITH_PK_LO_B_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_HIGH_C ? RJ_ARITH_PK_LO_C_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_CLAMP ? RJ_ARITH_PK_CLAMP : 0);
+    mode = (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? RJ_INTERNAL_ARITH_PK_LO_B_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_HIGH_C ? RJ_INTERNAL_ARITH_PK_LO_C_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? RJ_INTERNAL_ARITH_PK_CLAMP : 0);
   }
-  auto sa = packed_integer_selection(mode & RJ_ARITH_PK_LO_A_HIGH, mode & RJ_ARITH_PK_HI_A_LOW);
-  auto sb = packed_integer_selection(mode & RJ_ARITH_PK_LO_B_HIGH, mode & RJ_ARITH_PK_HI_B_LOW);
-  auto sc = packed_integer_selection(mode & RJ_ARITH_PK_LO_C_HIGH, mode & RJ_ARITH_PK_HI_C_LOW);
+  auto sa = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_A_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_A_LOW);
+  auto sb = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_B_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_B_LOW);
+  auto sc = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_C_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_C_LOW);
   for (int lane = 0; lane < 32; lane += 8) {
     auto x =
         _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)), sa);
@@ -63,12 +66,24 @@ void integer16_ternary_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d,
         _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane)), sc);
     __m256i result;
     if constexpr (Op == Integer16Ternary::Mad) {
-      if (mode & RJ_ARITH_PK_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
         auto low = saturated<Signed, false>(x, y, z), high = saturated<Signed, true>(x, y, z);
         result = _mm256_or_si256(_mm256_and_si256(low, _mm256_set1_epi32(65535)),
                                  _mm256_slli_epi32(high, 16));
       } else {
         result = _mm256_add_epi16(_mm256_mullo_epi16(x, y), z);
+      }
+    } else if constexpr (Op == Integer16Ternary::AddMin || Op == Integer16Ternary::AddMax) {
+      auto sum = Signed ? _mm256_adds_epi16(x, y) : _mm256_adds_epu16(x, y);
+      if constexpr (Op == Integer16Ternary::AddMin) {
+        result = Signed ? _mm256_min_epi16(sum, z) : _mm256_min_epu16(sum, z);
+      } else {
+        result = Signed ? _mm256_max_epi16(sum, z) : _mm256_max_epu16(sum, z);
+      }
+      if constexpr (Signed) {
+        if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
+          result = _mm256_max_epi16(result, _mm256_setzero_si256());
+        }
       }
     } else if constexpr (Op == Integer16Ternary::Min) {
       result = Signed ? _mm256_min_epi16(_mm256_min_epi16(x, y), z)
@@ -81,6 +96,12 @@ void integer16_ternary_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d,
       auto upper = Signed ? _mm256_max_epi16(x, y) : _mm256_max_epu16(x, y);
       auto limited = Signed ? _mm256_min_epi16(upper, z) : _mm256_min_epu16(upper, z);
       result = Signed ? _mm256_max_epi16(lower, limited) : _mm256_max_epu16(lower, limited);
+    }
+    if constexpr (Packed && Signed &&
+                  (Op == Integer16Ternary::Min || Op == Integer16Ternary::Max)) {
+      if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
+        result = _mm256_max_epi16(result, _mm256_setzero_si256());
+      }
     }
     if constexpr (!Packed) {
       auto output_mask = _mm256_set1_epi32(int(65535U << d_shift));
@@ -116,6 +137,23 @@ template void integer16_ternary_x86_64_v3<true, Integer16Ternary::Max, false>(
 template void integer16_ternary_x86_64_v3<false, Integer16Ternary::Median, false>(
     uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
 template void integer16_ternary_x86_64_v3<true, Integer16Ternary::Median, false>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+
+template void integer16_ternary_x86_64_v3<false, Integer16Ternary::AddMin, true>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+template void integer16_ternary_x86_64_v3<true, Integer16Ternary::AddMin, true>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+template void integer16_ternary_x86_64_v3<false, Integer16Ternary::AddMax, true>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+template void integer16_ternary_x86_64_v3<true, Integer16Ternary::AddMax, true>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+template void integer16_ternary_x86_64_v3<false, Integer16Ternary::Min, true>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+template void integer16_ternary_x86_64_v3<true, Integer16Ternary::Min, true>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+template void integer16_ternary_x86_64_v3<false, Integer16Ternary::Max, true>(
+    uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
+template void integer16_ternary_x86_64_v3<true, Integer16Ternary::Max, true>(
     uint32_t, uint32_t, uint32_t *, const uint32_t *, const uint32_t *, const uint32_t *);
 
 } // namespace rocjitsu::arith

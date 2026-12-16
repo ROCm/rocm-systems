@@ -406,7 +406,9 @@ begin(rocprofiler_callback_tracing_kernel_replay_data_t* payload,
     constexpr auto app_dispatch_end =
         offsetof(rocprofiler_kernel_replay_dispatch_t, private_segment_size) + sizeof(uint32_t);
     const auto& info = payload->dispatch_info;
-    if(payload->size < setter_end || payload->app_dispatch == nullptr ||
+    if(payload->size < setter_end || payload->replay_options == nullptr ||
+       payload->replay_options->size < sizeof(rocprofiler_kernel_replay_options_t) ||
+       payload->app_dispatch == nullptr ||
        payload->app_dispatch->size < app_dispatch_end)
     {
         ROCP_ERROR << "--att-remap: dispatch " << info.dispatch_id
@@ -468,6 +470,9 @@ begin(rocprofiler_callback_tracing_kernel_replay_data_t* payload,
     user_data->ptr = s;
     tl_session     = s;
 
+    // The snapshot includes the remapper's control buffers. Restore them before pass_enter
+    // writes the new plan and starts tracing, so the restore cannot erase it or enter the trace.
+    payload->replay_options->flags |= ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER;
     payload->replay_pass_count = pass_count;
     payload->replay_continue   = continue_loop;
     ROCP_INFO << "--att-remap: remapping dispatch " << info.dispatch_id << " ("

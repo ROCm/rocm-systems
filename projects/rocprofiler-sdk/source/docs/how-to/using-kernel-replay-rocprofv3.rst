@@ -64,10 +64,15 @@ counter group against the same inputs.
 Collecting counters with kernel replay
 ======================================
 
-``--replay-mode kernel`` requires counter collection (``--pmc``, input-file ``pmc``, or
+For counters, ``--replay-mode kernel`` requires a counter list (``--pmc``, input-file ``pmc``, or
 ``pmc_groups``) and ``--kernel-replay-beta-enabled``. The number of replay passes is the number of
 counter groups (one pass per group). There is no separate pass-count flag. ``rocprofv3`` uses
 callback dispatch counting for counter records; ``replay_pass`` is emitted on that path.
+
+``--kernel-replay-beta-enabled`` only acknowledges the beta; it does not select kernel replay.
+Passing it without ``--replay-mode kernel`` or an input-file job with ``replay_mode: kernel`` is
+rejected rather than ignored, so a command line that asks only for the acknowledgement cannot
+quietly fall back to application replay.
 
 .. code-block:: bash
 
@@ -192,14 +197,33 @@ Default ``rocpd``
 The default output format is ``rocpd``. Convert with ``rocpd convert`` as described in
 :ref:`using-rocpd-output-format`.
 
+The ``counters_collection`` view, which ``rocpd convert`` uses for counter CSV and Perfetto output,
+has one row per dispatch and counter. A counter repeated across groups is collected by every pass
+whose group lists it, and the view reports the mean of those passes, so a sanity counter such as
+``SQ_WAVES`` in every group reads the same as it does in a single pass. The individual passes stay
+in the database: a ``rocpd_pmc_event`` row from a pass after the first carries the pass index as
+``replay_pass`` in its ``extdata`` column, and a row without it belongs to pass 0. The
+``pmc_events`` view, which has one row per counter instance and pass, reports it as a
+``replay_pass`` column.
+
+The mean counts only passes that contain that counter. A replay pass dedicated to another service,
+such as ATT, has no PMC row and therefore does not change the counter's denominator. For a run
+without kernel replay, all PMC rows are untagged, so ``counters_collection`` retains its existing
+columns and continues to report the sum across hardware instances.
+
 What is snapshotted
 ===================
 
-Snapshot and restore are implemented in the SDK. Between passes, kernel replay restores
-coarse-grained device VRAM and module-scope ``__device__`` / ``__constant__`` variables. Unified,
-managed, ``hipMallocAsync``, host, fine-grained, kernarg, and executable allocations are not
-restored. Capture is a full in-memory copy; cost is ``O(tracked_bytes × passes)``. See
-:ref:`kernel-replay-memory-snapshot` and :ref:`using-kernel-replay`.
+Between passes, kernel replay restores tracked coarse-grained device VRAM and module-scope
+``__device__`` / ``__constant__`` variables exposed as HSA variable symbols. Internal or static
+state not exposed as symbols is not restored. Detected unsupported argument memory, failed
+snapshot capture, or failed required memory checks cause the dispatch to run once without replay.
+Capture is a full in-memory copy; cost is ``O(tracked_bytes × passes)``.
+
+The guard is best effort: it checks metadata-described pointers, ``by_value`` arguments of at
+least 16 bytes, and printf/hostcall/heap pointers. Other hidden arguments, smaller aggregates,
+pointer fields off the eight-byte scan stride, and indirect pointers can be missed.
+See :ref:`kernel-replay-memory-snapshot` and :ref:`using-kernel-replay`.
 
 The last executed pass is **not** restored, so the application sees the memory the kernel actually
 produced.
@@ -208,17 +232,15 @@ Limitations (CLI)
 =================
 
 * **Beta.** The flag, the SDK API, and the output schema may change.
-* **Requires** ``--pmc`` **or** ``--att``. The flag is an alternative to application replay for
-  counter groups and thread trace targets, not a general "replay my kernel N times" switch.
-* **Each** ``--pmc`` **group must fit one hardware pass.**
-* **Fixed pass count** equal to the number of collectable groups on that agent, or to the number of
-  thread trace targets. No ``replay_continue`` and no per-pass local-context toggles from the CLI.
-* **Counters or thread trace, not both.** ``--att`` together with ``--pmc``, PC sampling, and
-  ``--spm`` are rejected alongside ``--replay-mode kernel``. Because the CLI has no per-pass
-  toggles, any other service would remain enabled for every pass and report each kernel once per
-  pass, all under the single dispatch ID that replay reuses. The SDK itself is not restricted this
-  way -- a custom tool can enable and disable services per pass through the local-context API (see
-  :ref:`using-kernel-replay`) -- so this is a CLI limitation, not a hardware or SDK one.
+* **Requires** counter collection or ``--att`` with ``--att-remap``. Each ``--pmc`` group must fit
+  one hardware pass.
+* **Pass count.** Counter collection uses one pass per collectable group on the agent.
+  With ``--att-remap``, the remapper uses ``replay_continue`` to end the loop after the
+  application's original dispatch runs.
+* **Incompatible services.** Kernel replay rejects combining counters and thread trace.
+  It also rejects PC sampling and ``--spm``, which would report every pass under the same
+  dispatch ID. Custom tools can control services per pass through the local-context API
+  (see :ref:`using-kernel-replay`).
 * **HIP graph launches are not replayed.** A graph seen while replay is active warns once and
   runs un-replayed (not a hard error).
 * **Only single-packet, single-dispatch submissions** are replayed.

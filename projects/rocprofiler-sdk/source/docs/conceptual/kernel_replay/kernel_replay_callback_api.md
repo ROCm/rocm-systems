@@ -61,17 +61,20 @@ typedef struct rocprofiler_callback_tracing_kernel_replay_data_t
     uint64_t                           size;
     rocprofiler_kernel_dispatch_info_t dispatch_info;   // always populated by the SDK
 
-    // [CONFIG] tool-provided; the tool sets these during CONFIG PHASE_ENTER
-    rocprofiler_kernel_replay_pass_count_cb_t replay_pass_count;
-    rocprofiler_kernel_replay_continue_cb_t   replay_continue;
-
     // [PASS] read-only, populated by the SDK
     uint64_t current_pass;    // 0-indexed
     uint64_t total_passes;    // 0 for an indefinite loop
 
+    // [CONFIG] tool-provided; the tool sets these during CONFIG PHASE_ENTER
+    rocprofiler_kernel_replay_pass_count_cb_t replay_pass_count;
+    rocprofiler_kernel_replay_continue_cb_t   replay_continue;
+
     // [PASS] SDK-provided; the tool calls these during PASS PHASE_ENTER
     rocprofiler_kernel_replay_context_cb_t replay_start_context;
     rocprofiler_kernel_replay_context_cb_t replay_stop_context;
+
+    // [CONFIG] SDK-owned snapshot options, writable during CONFIG PHASE_ENTER
+    rocprofiler_kernel_replay_options_t* replay_options;
 
     // [CONFIG/PASS] read-only, populated by the SDK: the dispatch the application submitted
     const rocprofiler_kernel_replay_dispatch_t* app_dispatch;
@@ -336,9 +339,9 @@ rocprofv3 --pmc <counters...> --replay-mode kernel --kernel-replay-beta-enabled 
 rocprofv3 --att --att-remap --replay-mode kernel --kernel-replay-beta-enabled -- <app>
 ```
 
-- `--replay-mode kernel` requires `--pmc`, or `--att` with `--att-remap`, and
-  `--kernel-replay-beta-enabled`, and the CLI fails with a diagnostic if either is missing. `--pmc`
-  and `--att` cannot be combined under replay.
+- Kernel replay requires `--kernel-replay-beta-enabled` and either `--pmc` or `--att` with
+  `--att-remap`. The CLI rejects combining counters and thread trace under replay.
+  Passing `--kernel-replay-beta-enabled` alone fails unless an input-file job selects kernel replay.
 - The tool library creates the kernel replay context when the flag is given, and not otherwise.
 - There is no pass-count knob. With `--pmc` the tool derives the pass count from the number of
   counter groups collectable on the dispatch's agent. With `--att-remap` the remapper runs an

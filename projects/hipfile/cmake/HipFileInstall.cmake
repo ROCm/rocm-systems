@@ -71,21 +71,13 @@ endif()
 
 # AMD ROCm Runtime + Dev Dependencies
 if(CMAKE_HIP_PLATFORM STREQUAL "amd")
-    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)" _rocm_mm "${ROCM_VERSION}")
-    if(NOT _rocm_mm)
-        message(FATAL_ERROR
-            "ROCM_VERSION='${ROCM_VERSION}' does not match the expected "
-            "MAJOR.MINOR[.PATCH] form (e.g., 7.13.0).")
-    endif()
-    set(_rocm_major "${CMAKE_MATCH_1}")
-    set(_rocm_minor "${CMAKE_MATCH_2}")
-    if(_rocm_major GREATER 7 OR (_rocm_major EQUAL 7 AND _rocm_minor GREATER_EQUAL 11))
+    if(ROCM_VERSION VERSION_GREATER_EQUAL 7.11)
         # rocm-core is a meta-package all legacy ROCm packages depend on. It does not
         # exist in the current ROCm package repository.
         # Suppress rocm-cmake's auto-added rocm-core dependency.
         set(ROCM_DEP_ROCMCORE OFF CACHE BOOL "" FORCE)
-        rocm_package_add_deb_dependencies(DEPENDS "amdrocm-runtime-dev${_rocm_major}.${_rocm_minor}")
-        rocm_package_add_rpm_dependencies(DEPENDS "amdrocm-runtime-devel${_rocm_major}.${_rocm_minor}")
+        rocm_package_add_deb_dependencies(DEPENDS "amdrocm-runtime-dev${HIPFILE_ROCM_VERSION_MAJOR}.${HIPFILE_ROCM_VERSION_MINOR}")
+        rocm_package_add_rpm_dependencies(DEPENDS "amdrocm-runtime-devel${HIPFILE_ROCM_VERSION_MAJOR}.${HIPFILE_ROCM_VERSION_MINOR}")
     else()
         rocm_package_add_dependencies(DEPENDS hip-runtime-amd) # Need minimum version
         rocm_package_add_deb_dependencies(DEPENDS hip-dev) # Need minimum version

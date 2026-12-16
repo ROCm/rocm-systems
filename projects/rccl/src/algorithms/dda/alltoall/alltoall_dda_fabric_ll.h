@@ -30,9 +30,6 @@
 
 namespace dda::common {
 
-// LL is for small-message, so the full payload is well under the staging cap.
-constexpr size_t kDdaLLA2ASlotStridePkts = kDdaLLMaxBytes / sizeof(LLPacket16);
-
 // LL all-to-all kernel. 2D grid: grid.x == nRanks selects the peer (column b
 // owns peer b); grid.y == blocksPerPeer splits that peer's packets into gridDim.y
 // contiguous chunks (chunk == blockIdx.y). grid.y == 1 is one block per peer.
@@ -40,7 +37,10 @@ constexpr size_t kDdaLLA2ASlotStridePkts = kDdaLLMaxBytes / sizeof(LLPacket16);
 // The self column copies sendbuff[self] -> recvbuff[self] locally; other columns
 // scatter this rank's chunk-for-peer-b (sendbuff[b]) into peer b's slot, then
 // poll their own slot b for the chunk peer b sent to us (-> recvbuff[b]).
-template <typename T, int NRANKS_CT>
+//
+// kInPlace: sendbuff == recvbuff. The kernel then reads every outgoing chunk through recvbuff, skips the self copy and
+// never dereferences sendbuff, so __restrict__ holds. A thread reads its packets of chunk b before it overwrites them.
+template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -51,6 +51,7 @@ __launch_bounds__(512)
                                       int selfRank, int nRanksRt,
                                       uint32_t* __restrict__ epochDev,       // per-block LL epoch cells
                                       int epochLen,                          // number of cells in epochDev
+                                      size_t bankSize,                       // scratch bank size (from host)
                                       DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
@@ -61,13 +62,13 @@ __launch_bounds__(512)
   const int tid = threadIdx.x;
   const int nthreads = blockDim.x;
   const size_t nPk = perChunkBytes >> 3;   // 8 payload bytes per packet
-  const size_t slot = kDdaLLA2ASlotStridePkts;
+  const size_t slot = ddaLLPeerSlotPkts(bankSize, nRanks);
 
-  // On-device, graph-safe flag/bank derivation. bank = flag & 1.
+  // On-device, graph-safe flag/bank derivation. bank = flag & 1, and bank 1 starts at bankSize.
   const int flatBlockId = blockIdx.x * gridDim.y + blockIdx.y;
   const int total = gridDim.x * gridDim.y;
   const uint32_t flag = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
-  const size_t bankOffsetPkts = (size_t)(flag & 1u) * (size_t)nRanks * slot;
+  const size_t bankOffsetPkts = (size_t)(flag & 1u) * (bankSize / sizeof(LLPacket16));
 
   // This block's packet range [pkBegin, pkEnd); [0, nPk) when nChunks == 1.
   const size_t pkPerChunk = (nPk + (size_t)nChunks - 1) / (size_t)nChunks;
@@ -76,6 +77,11 @@ __launch_bounds__(512)
   if (pkEnd > nPk) pkEnd = nPk;
 
   if (peer == selfRank) {
+    if (kInPlace) {
+      // In place recvbuff[self] already holds sendbuff[self]; there is nothing to copy.
+      ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, flag);
+      return;
+    }
     // self column: local copy sendbuff[self] -> recvbuff[self].
     const uint4* s4 =
       reinterpret_cast<const uint4*>(reinterpret_cast<const char*>(sendbuff) + (size_t)selfRank * perChunkBytes);
@@ -100,8 +106,9 @@ __launch_bounds__(512)
     }
   } else {
     // scatter: write my chunk-for-peer (sendbuff[peer]) into peer's slot (== selfRank).
+    const T* const in = kInPlace ? recvbuff : sendbuff;
     const uint32_t* sw =
-      reinterpret_cast<const uint32_t*>(reinterpret_cast<const char*>(sendbuff) + (size_t)peer * perChunkBytes);
+      reinterpret_cast<const uint32_t*>(reinterpret_cast<const char*>(in) + (size_t)peer * perChunkBytes);
     LLPacket16* dst = reinterpret_cast<LLPacket16*>(peerScratch[peer]) + (size_t)selfRank * slot + bankOffsetPkts;
     for (size_t pk = pkBegin + tid; pk < pkEnd; pk += nthreads) {
       ddaLLStoreLineB128(reinterpret_cast<uint32_t*>(&dst[pk]), sw[2 * pk], flag, sw[2 * pk + 1], flag);

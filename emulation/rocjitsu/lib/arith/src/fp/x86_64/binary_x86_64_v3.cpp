@@ -8,7 +8,7 @@
 #include "fp/binary.h"
 #include "fp/binary_impl.h"
 #include "fp/x86_64/minmax_x86_64_v3.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_fp.h"
 
 #include <immintrin.h>
 #include <stdint.h>
@@ -47,16 +47,20 @@ inline __m256 scale_omod(__m256 value, uint32_t instruction_flags, unsigned roun
 template <Binary Op>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
          const uint32_t *a, const uint32_t *b) {
-  const auto ka = _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  const auto kb = _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_B ? INT32_MAX : -1);
-  const auto na = _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
-  const auto nb = _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_B ? INT32_MIN : 0);
+  const auto ka =
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  const auto kb =
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_B ? INT32_MAX : -1);
+  const auto na =
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  const auto nb =
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_B ? INT32_MIN : 0);
   for (int lane = 0; lane < 32; lane += 8) {
     auto x = _mm256_castsi256_ps(_mm256_xor_si256(
         _mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)), ka), na));
     auto y = _mm256_castsi256_ps(_mm256_xor_si256(
         _mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane)), kb), nb));
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       x = flush_denorm_f32(x);
       y = flush_denorm_f32(y);
     }
@@ -91,21 +95,24 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     if constexpr (Op == Binary::Maximum) {
       value = minmax<true, true>(x, y);
     }
-    if constexpr (Op == Binary::MinLegacy || Op == Binary::MaxLegacy) {
-      value = minmax_rdna3<Op == Binary::MaxLegacy>(x, y, flags & RJ_ARITH_FP_IEEE_MODE);
+    if constexpr (Op == Binary::MinLegacyCdna || Op == Binary::MaxLegacyCdna ||
+                  Op == Binary::MinLegacy || Op == Binary::MaxLegacy) {
+      value = minmax_legacy < Op == Binary::MaxLegacy || Op == Binary::MaxLegacyCdna,
+      Op != Binary::MinLegacyCdna &&
+          Op != Binary::MaxLegacyCdna > (x, y, flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
     }
-    if (instruction_flags & RJ_ARITH_ALU_OMOD_HALF) {
-      value =
-          scale_omod(value, instruction_flags, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24));
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
+      value = scale_omod(value, instruction_flags,
+                         unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24));
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1));
-      value = flags & RJ_ARITH_FP_DX10_CLAMP_OFF
+      value = flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
                   ? _mm256_blendv_ps(clamped, value, _mm256_cmp_ps(value, value, _CMP_UNORD_Q))
                   : clamped;
     }
     constexpr bool arithmetic = rocjitsu::arith::is_arithmetic(Op);
-    if (arithmetic && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+    if (arithmetic && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
       value = flush_denorm_f32(value);
     }
     auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
@@ -132,6 +139,10 @@ void binary_x86_64_v3(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t in
     return run<Binary::Mul>(flags, exec_mask, instruction_flags, d, a, b);
   case Binary::MulDx9Zero:
     return run<Binary::MulDx9Zero>(flags, exec_mask, instruction_flags, d, a, b);
+  case Binary::MinLegacyCdna:
+    return run<Binary::MinLegacyCdna>(flags, exec_mask, instruction_flags, d, a, b);
+  case Binary::MaxLegacyCdna:
+    return run<Binary::MaxLegacyCdna>(flags, exec_mask, instruction_flags, d, a, b);
   case Binary::MinLegacy:
     return run<Binary::MinLegacy>(flags, exec_mask, instruction_flags, d, a, b);
   case Binary::MaxLegacy:
@@ -153,7 +164,7 @@ void binary_x86_64_v3(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t in
 bool binary_exact_x86_64_v3(Binary op, uint64_t flags, uint32_t exec_mask,
                             uint32_t instruction_flags, uint32_t *d, const uint32_t *a,
                             const uint32_t *b) {
-  if (flags & RJ_ARITH_FP_ROUND_MASK) {
+  if (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
     return false;
   }
   const uint32_t *inputs[] = {a, b};

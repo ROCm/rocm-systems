@@ -123,10 +123,13 @@ mod tests {
     /// there: `--profile` defaults to `mi350x`, the shipped topologies
     /// name `MI350X` and `MI300X`, and users have all three on disk.
     #[test]
-    fn the_established_names_survive_reading_the_whole_directory() {
-        let names: Vec<&str> = agents().into_iter().map(|(name, _)| name).collect();
-        for established in ["mi300x", "mi350x", "mi450x"] {
-            assert!(names.contains(&established), "{established} in {names:?}");
+    fn established_names_select_their_original_targets() {
+        for (name, target) in [("mi300x", 90402), ("mi350x", 90500), ("mi450x", 120500)] {
+            assert_eq!(
+                agent(name).unwrap().vm.gpu.device.gfx_target_version,
+                target,
+                "{name}"
+            );
         }
     }
 

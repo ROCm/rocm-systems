@@ -101,6 +101,7 @@ TEST_P(HipFileBackendWithFallback, IOFailureWithRegisteredFallbackRefusingTheIO)
 TEST_P(HipFileBackendWithFallback, IOFailureWithGoodFallback)
 {
     default_backend->register_fallback_backend(fallback_backend);
+
     EXPECT_CALL(*default_backend, _io_impl).WillOnce(Throw(std::runtime_error("IO failure")));
     EXPECT_CALL(*fallback_backend, io).WillOnce(Return(successful_io_size));
 

@@ -5,7 +5,7 @@
 // CPU-specific arithmetic stays here; public entry points select this backend.
 
 #include "integer/carry.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_integer.h"
 
 #include <immintrin.h>
 #include <stdint.h>
@@ -44,7 +44,7 @@ uint32_t carry_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       }
     }
     output_carry |= uint32_t(co) << lane;
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       result = _mm512_mask_mov_epi32(result, co, _mm512_set1_epi32(Op == CarryOp::Add ? -1 : 0));
     }
     _mm512_mask_storeu_epi32(d[0] + lane, __mmask16(exec_mask >> lane), result);

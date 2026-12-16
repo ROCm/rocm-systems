@@ -24,10 +24,12 @@
 #include <vector>
 
 using dda::common::kDdaMaxNranks;
+using nccl_dda_detail::ddaFabricAgreedBlocks;
 using nccl_dda_detail::ddaFabricMaxNBlocksForScratch;
 using nccl_dda_detail::ddaFabricScratchSizing;
 using nccl_dda_detail::ddaLLEpochCount;
 using nccl_dda_detail::DdaFabricBarrierState;
+using nccl_dda_detail::DdaFabricInitInfo;
 using nccl_dda_detail::DdaFabricMaxBlocksOverride;
 
 RCCL_PARAM(DdaFabricBufferSizeForScratch, "DDA_FABRIC_BUFFER_SIZE", -1);
@@ -41,6 +43,19 @@ bool ncclDdaUseFabricPath(ncclComm* comm) {
     return false;
   }
   return comm->MNNVL == 1 && IsArchMatch(comm->archName, "gfx1250");
+}
+
+// Device and host copies of the per-rank scratch pointers. On error, the caller frees what was allocated.
+static ncclResult_t ddaFabricPeerTables(ncclFabricMemHandler* handler, int nRanks, std::vector<void*>& h_ptrs,
+                                        void** peerDev, void*** peerHost) {
+  CUDACHECK(cudaMalloc(peerDev, nRanks * sizeof(void*)));
+  for (int i = 0; i < nRanks; ++i) {
+    NCCLCHECK(handler->getPeerDeviceMemPtr(i, &h_ptrs[i]));
+  }
+  CUDACHECK(cudaMemcpy(*peerDev, h_ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToDevice));
+  NCCLCHECK(ncclCalloc(peerHost, nRanks));
+  CUDACHECK(cudaMemcpy(*peerHost, h_ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToHost));
+  return ncclSuccess;
 }
 
 ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
@@ -79,50 +94,55 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
 
   // Right-sized from the DDA thresholds and nRanks (env-overridable) instead of
   // a fixed 10 GiB. RCCL_DDA_FABRIC_BUFFER_SIZE=0 disables the fabric DDA path.
-  size_t bytes = ddaFabricScratchSizing(nRanks, fabricScratchOverride, rcclParamDdaEnable(), simpleThresh, llEnabled,
-                                        ll128Enabled, ll128Thresh);
+  const size_t bytes = ddaFabricScratchSizing(nRanks, fabricScratchOverride, rcclParamDdaEnable(), simpleThresh,
+                                              llEnabled, ll128Enabled, ll128Thresh);
+
+  // The checks below are local (env, VMM), so they only set what this rank
+  // publishes. Returning here would leave the peers blocked in the gather.
+  DdaFabricInitInfo localInfo{};
+  int localBlocksMax = 0;
   if (bytes == 0) {
-    return ncclSuccess;
+    INFO(NCCL_INIT, "ncclDdaFabricCommInit: fabric scratch size is 0 (RCCL_DDA_FABRIC_BUFFER_SIZE=0 or DDA disabled)");
+  } else if (!ncclCuMemEnable()) {
+    // Scratch (temp) buffer via VMM: the fabric path requires a fabric-capable
+    // (cuMem) allocation so the handle can be exported across the clique.
+    // ncclCuMemAlloc rounds size up to the allocation granularity.
+    INFO(NCCL_INIT, "ncclDdaFabricCommInit: VMM unavailable on this rank");
+  } else {
+    const char* fabricMaxBlocksOverride = getenv("RCCL_DDA_FABRIC_MAXBLOCKS");
+    DdaFabricMaxBlocksOverride parsedOverride;
+    localBlocksMax = ddaFabricMaxNBlocksForScratch(comm->cuCount, fabricMaxBlocksOverride, &parsedOverride);
+
+    if (parsedOverride.specified && !parsedOverride.valid) {
+      WARN("ncclDdaFabricCommInit: Ignoring invalid RCCL_DDA_FABRIC_MAXBLOCKS='%s'; using CU-derived cap %d.",
+           fabricMaxBlocksOverride, localBlocksMax);
+    } else if (parsedOverride.valid && parsedOverride.requested < 1) {
+      WARN("ncclDdaFabricCommInit: RCCL_DDA_FABRIC_MAXBLOCKS=%ld is below the minimum; using 1.",
+           parsedOverride.requested);
+    } else if (parsedOverride.valid && parsedOverride.requested > localBlocksMax) {
+      WARN("ncclDdaFabricCommInit: RCCL_DDA_FABRIC_MAXBLOCKS=%ld exceeds CU-derived cap (%d); using %d. "
+           "The override can only lower the block count, not raise it.",
+           parsedOverride.requested, localBlocksMax, localBlocksMax);
+    }
+    localInfo.scratchBytes = bytes;
+    localInfo.blocksCap = localBlocksMax;
   }
 
-  // Scratch (temp) buffer via VMM: the fabric path requires a fabric-capable
-  // (cuMem) allocation so the handle can be exported across the clique. If VMM
-  // is unavailable the fabric path is skipped (DDA disabled, normal RCCL path
-  // used). ncclCuMemAlloc rounds size up to the allocation granularity.
-  if (!ncclCuMemEnable()) {
-    INFO(NCCL_INIT, "ncclDdaFabricCommInit: VMM unavailable; skipping fabric DDA path");
-    return ncclSuccess;
-  }
-
-  const char* fabricMaxBlocksOverride = getenv("RCCL_DDA_FABRIC_MAXBLOCKS");
-  DdaFabricMaxBlocksOverride parsedOverride;
-  const int localBlocksMax =
-    ddaFabricMaxNBlocksForScratch(comm->cuCount, fabricMaxBlocksOverride, &parsedOverride);
-
-  if (parsedOverride.specified && !parsedOverride.valid) {
-    WARN("ncclDdaFabricCommInit: Ignoring invalid RCCL_DDA_FABRIC_MAXBLOCKS='%s'; using CU-derived cap %d.",
-         fabricMaxBlocksOverride, localBlocksMax);
-  } else if (parsedOverride.valid && parsedOverride.requested < 1) {
-    WARN("ncclDdaFabricCommInit: RCCL_DDA_FABRIC_MAXBLOCKS=%ld is below the minimum; using 1.",
-         parsedOverride.requested);
-  } else if (parsedOverride.valid && parsedOverride.requested > localBlocksMax) {
-    WARN("ncclDdaFabricCommInit: RCCL_DDA_FABRIC_MAXBLOCKS=%ld exceeds CU-derived cap (%d); using %d. "
-         "The override can only lower the block count, not raise it.",
-         parsedOverride.requested, localBlocksMax, localBlocksMax);
-  }
-
-  std::vector<int> blockCaps(nRanks, 0);
-  blockCaps[comm->rank] = localBlocksMax;
   // Fabric cliques are normally homogeneous, but harvested or disabled CUs
   // can produce different local caps. Every rank must launch the same number
   // of blocks because the barrier pairs participants by blockIdx.
-  NCCLCHECK(bootstrapAllGather(comm->bootstrap, blockCaps.data(), sizeof(int)));
-
-  int nBlocksMax = localBlocksMax;
-  for (int rank = 0; rank < nRanks; ++rank) {
-    if (blockCaps[rank] < nBlocksMax) {
-      nBlocksMax = blockCaps[rank];
-    }
+  std::vector<DdaFabricInitInfo> infos(nRanks);
+  infos[comm->rank] = localInfo;
+  NCCLCHECK(bootstrapAllGather(comm->bootstrap, infos.data(), sizeof(DdaFabricInitInfo)));
+  int badRank = -1;
+  const int nBlocksMax = ddaFabricAgreedBlocks(infos.data(), nRanks, &badRank);
+  if (nBlocksMax == 0) {
+    INFO(NCCL_INIT,
+         "ncclDdaFabricCommInit: rank %d published scratch %llu bytes, block cap %d (rank 0: %llu bytes); "
+         "skipping fabric DDA path on every rank",
+         badRank, (unsigned long long)infos[badRank].scratchBytes, (int)infos[badRank].blocksCap,
+         (unsigned long long)infos[0].scratchBytes);
+    return ncclSuccess;
   }
 
   const size_t eagerVmmAr = rcclDdaVmmThreshold(comm, ncclFuncAllReduce);
@@ -145,32 +165,29 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   std::vector<void*> h_ptrs(nRanks, nullptr);
   const size_t epochLen = ddaLLEpochCount(nRanks, nBlocksMax);
   ncclResult_t res = ncclSuccess;
+  // Every rank must make the same bootstrap calls: agree on local failures before
+  // the scratch exchange, and fold later ones into the ready flag.
+  bool allOk = false;
 
   res = ncclCuMemAlloc(&scratch, &scratchHandle, ncclCuMemHandleType, bytes, comm->memManager);
   if (res != ncclSuccess || scratch == nullptr) {
     INFO(NCCL_INIT, "ncclDdaFabricCommInit: VMM scratch alloc failed; skipping fabric DDA path");
     scratch = nullptr;
-    goto fail;
+  } else {
+    handler = new (std::nothrow) ncclFabricMemHandler(comm->bootstrap, comm->rank, nRanks, comm->memManager);
+    if (handler == nullptr) {
+      WARN("ncclDdaFabricCommInit: OOM allocating ncclFabricMemHandler");
+    } else {
+      res = handler->addSelfDeviceMem(scratch, scratchHandle, bytes);
+    }
   }
+  NCCLCHECKGOTO(ncclFabricAllRanksOk(comm->bootstrap, comm->rank, nRanks, handler != nullptr && res == ncclSuccess,
+                                     &allOk),
+                res, fail);
+  if (!allOk) goto fail;
 
-  handler = new (std::nothrow) ncclFabricMemHandler(comm->bootstrap, comm->rank, nRanks, comm->memManager);
-  if (handler == nullptr) {
-    WARN("ncclDdaFabricCommInit: OOM allocating ncclFabricMemHandler");
-    goto fail;
-  }
-
-  NCCLCHECKGOTO(handler->addSelfDeviceMem(scratch, scratchHandle, bytes), res, fail);
+  // exchangeMemPtrs fails on every rank together.
   NCCLCHECKGOTO(handler->exchangeMemPtrs(), res, fail);
-
-  CUDACHECKGOTO(cudaMalloc(&peerDev, nRanks * sizeof(void*)), res, fail);
-
-  for (int i = 0; i < nRanks; ++i) {
-    NCCLCHECKGOTO(handler->getPeerDeviceMemPtr(i, &h_ptrs[i]), res, fail);
-  }
-
-  CUDACHECKGOTO(cudaMemcpy(peerDev, h_ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToDevice), res, fail);
-  NCCLCHECKGOTO(ncclCalloc(&peerHost, nRanks), res, fail);
-  CUDACHECKGOTO(cudaMemcpy(peerHost, h_ptrs.data(), nRanks * sizeof(void*), cudaMemcpyHostToHost), res, fail);
 
   {
     auto cudaOk = [](cudaError_t err, const char* what) {
@@ -180,8 +197,8 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
       }
       return true;
     };
-    // Past the barrier's pointer exchange, failures set !ready so every rank still reaches the allgather.
-    bool ready = true;
+    // Past the scratch exchange, failures set !ready so every rank still reaches the allgather.
+    bool ready = ddaFabricPeerTables(handler, nRanks, h_ptrs, &peerDev, &peerHost) == ncclSuccess;
     auto barrierPair =
       dda::common::FabricGpuBarrier::mallocAndInit(nRanks, nBlocksMax, comm->rank, comm->bootstrap, comm->memManager,
                                                    dda::common::DdaKernelParams{comm->abortFlagDev});

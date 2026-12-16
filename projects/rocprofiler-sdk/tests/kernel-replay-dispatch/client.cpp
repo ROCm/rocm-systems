@@ -367,6 +367,16 @@ config_enter(rocprofiler_callback_tracing_kernel_replay_data_t* p)
     std::memcpy(&g_app_out, host.data(), sizeof(g_app_out));
     std::memcpy(&g_n, host.data() + sizeof(int*), sizeof(g_n));
 
+    // Exercise the same restore ordering as --att-remap in the ATT variant.
+    if(g_att)
+    {
+        if(!p->replay_options || p->replay_options->size < sizeof(*p->replay_options))
+        {
+            fail("CONFIG payload has no replay options");
+            return;
+        }
+        p->replay_options->flags |= ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER;
+    }
     p->replay_pass_count = replay_pass_count;
     g_replayed.fetch_add(1);
 }
@@ -380,6 +390,12 @@ pass_enter(rocprofiler_callback_tracing_kernel_replay_data_t* p)
     {
         fail("PASS payload has no replay_set_dispatch");
         return;
+    }
+    if(g_att && p->current_pass > 0)
+    {
+        int value = -1;
+        if(hsa_memory_copy(&value, g_app_out, sizeof(value)) != HSA_STATUS_SUCCESS || value != 0)
+            fail("PASS PHASE_ENTER did not see the restored input");
     }
     if(p->current_pass != kSubstitutePass) return;
 
