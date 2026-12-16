@@ -304,7 +304,7 @@ document.getElementById("subtitle").textContent = [
 ].filter(Boolean).join(" · ");
 
 const chips = document.getElementById("chips");
-for (const p of D.phases) {
+for (const p of D.phases.concat(D.phases_no_data || [])) {
   const c = el("span", "chip", p.name);
   c.append(el("b", null, p.status || "merged"));
   chips.append(c);
@@ -422,6 +422,14 @@ if (!C || D.phases.length === 0) {
         fmtPct(pct(p.covered, C.instrumented)) + " covered alone"));
     ptiles.append(tile);
   });
+  for (const p of D.phases_no_data || []) {
+    const tile = el("div", "tile");
+    const lab = el("div", "tile-label");
+    lab.append(el("span", null, p.name));
+    if (p.status) lab.append(el("span", p.status === "PASSED" ? "status-pass" : "status-fail", "· " + p.status));
+    tile.append(lab, el("div", "tile-value", "no data"), el("div", "muted", "no profile was written; not in the numbers below"));
+    ptiles.append(tile);
+  }
   if (D.phases.length > 1) {
     const t = el("div", "tile");
     const lab = el("div", "tile-label");
@@ -557,8 +565,10 @@ function section(title, color, items, wide) {
   assess.append(section("Needs improvement (< 60% lines or < 45% branches)", "var(--low)", weak));
 
   // Test phases
+  const noData = (D.phases_no_data || []).map((p) => [{ b: p.name }, " (" + (p.status || "no result") +
+    ") wrote no coverage data, so it is missing from every number here; check its log in logs/."]);
   if (C && D.phases.length > 1) {
-    const items = [];
+    const items = noData.slice();
     const merged = C.merged;
     const redundant = D.phases.filter((p) => p.unique < 0.01 * merged);
     if (redundant.length) {
@@ -604,7 +614,7 @@ function section(title, color, items, wide) {
     assess.append(section("Test phases", "var(--series-1)", items, true));
   } else if (D.phases.length === 1) {
     assess.append(section("Test phases", "var(--series-1)",
-      [["Only one phase (" + D.phases[0].name + ") in this report; run or merge more phases to compare what each contributes."]], true));
+      noData.concat([["Only one phase with coverage data (" + D.phases[0].name + ") in this report; run or merge more phases to compare what each contributes."]]), true));
   }
 
   // How to read

@@ -64,6 +64,7 @@ COV_BASE = Path(
     os.environ.get("ROCDECODE_COVERAGE_DIR", str(Path.home() / "rocDecode_coverage"))
 )
 DEFAULT_BUILD_DIR = COV_BASE / "build"
+REGULAR_BUILD_DIR = PROJECT_ROOT / "build"
 INSTALLED_LIB = ROCM / "lib" / "librocdecode.so"
 VIDEODECODE = PROJECT_ROOT / "samples" / "videoDecode" / "build" / "videodecode"
 COV_FLAGS = "-fprofile-instr-generate -fcoverage-mapping"
@@ -277,6 +278,28 @@ def cmd_build(args):
     print("Instrumented librocdecode installed: %s" % lib)
 
 
+def cmd_restore(args):
+    """Reinstall the regular library over the instrumented one, and verify it."""
+    if not os.access(str(ROCM), os.W_OK):
+        raise CoverageError("ROCM_PATH=%s is not writable" % ROCM)
+    build_dir = Path(args.build_dir)
+    # The regular build dir has the same stale-cache trap as the coverage one: if it
+    # was configured for another ROCm, it would restore that tree and leave this one
+    # instrumented.
+    check_build_cache(build_dir)
+    run_checked(
+        ["cmake", "-S", PROJECT_ROOT, "-B", build_dir, "-DENABLE_EXTENDED_TESTS=ON"]
+    )
+    run_checked(["make", "-j", "-C", build_dir])
+    run_checked(["make", "-C", build_dir, "install"])
+    lib = INSTALLED_LIB.resolve()
+    if is_instrumented(lib):
+        raise CoverageError(
+            "%s is still instrumented after reinstalling from %s" % (lib, build_dir)
+        )
+    print("Regular librocdecode restored: %s" % lib)
+
+
 # --- run ---------------------------------------------------------------------
 
 
@@ -472,7 +495,8 @@ def cmd_report(args):
         # Leftover profiles in out/profdata would be merged into this report.
         if out.exists() and (not out.is_dir() or any(out.iterdir())):
             raise CoverageError(
-                "--out %s exists and is not an empty directory; pass a new or empty one" % out
+                "--out %s exists and is not an empty directory; pass a new or empty one"
+                % out
             )
     else:
         out = new_dir("merged_")
@@ -575,12 +599,23 @@ def generate_report(out, lib, total, phase_dir, src_root):
     with open(str(out / "total_summary.json")) as f:
         summary = json.load(f)
     contrib = contribution(src, phase_lcovs) if phase_lcovs else None
+    meta = read_meta_all(out / "meta.txt")
+    # A phase that failed before writing a profile has a result but no lcov; keep it
+    # visible instead of dropping it from the report.
+    names = set(contrib["names"]) if contrib else set()
+    no_data = sorted(
+        (k[len("phase_") :] for k in meta if k.startswith("phase_")),
+        key=phase_key,
+    )
+    no_data = [n for n in no_data if n not in names]
     text = summarize(src, summary, contrib, out / "phase_contribution.csv")
+    if no_data:
+        text += "Phases without coverage data (no profile written): %s\n" % ", ".join(
+            "%s (%s)" % (n, phase_status(n, meta, {})) for n in no_data
+        )
     with open(str(out / "summary.txt"), "w") as f:
         f.write(text)
-    write_dashboard(
-        out / "dashboard.html", src, summary, contrib, read_meta_all(out / "meta.txt")
-    )
+    write_dashboard(out / "dashboard.html", src, summary, contrib, meta, no_data)
     print(text)
     print("Dashboard:          %s" % (out / "dashboard.html"))
     print("HTML report:        %s" % (out / "html" / "index.html"))
@@ -811,7 +846,20 @@ def source_page(source_path):
     return "html/coverage" + urllib.parse.quote(Path(source_path).as_posix()) + ".html"
 
 
-def write_dashboard(path, src_dir, summary, contrib, meta):
+def phase_status(name, meta, missing):
+    """Merged result of a phase: FAILED if any run failed; INCOMPLETE if codecs are
+    still missing after merging; otherwise PASSED ("" when no run recorded it)."""
+    results = meta.get("phase_" + name, [])
+    if not results:
+        return ""
+    if "FAILED" in results:
+        return "FAILED"
+    if name in missing:
+        return "INCOMPLETE"
+    return "PASSED"
+
+
+def write_dashboard(path, src_dir, summary, contrib, meta, no_data=()):
     """Fill the dashboard template with this report's data."""
 
     def metrics(s):
@@ -832,19 +880,9 @@ def write_dashboard(path, src_dir, summary, contrib, meta):
         sets = [set(v.split(",")) - {""} for v in meta.get("missing_" + name, [])]
         if sets and set.intersection(*sets):
             missing[name] = sorted(set.intersection(*sets))
-    # Merged phase status: FAILED if any run failed; INCOMPLETE if codecs are still
-    # missing after merging; otherwise PASSED.
     phases = []
     for i, name in enumerate(names):
-        results = meta.get("phase_" + name, [])
-        if not results:
-            status = ""
-        elif "FAILED" in results:
-            status = "FAILED"
-        elif name in missing:
-            status = "INCOMPLETE"
-        else:
-            status = "PASSED"
+        status = phase_status(name, meta, missing)
         phases.append(
             {
                 "name": name,
@@ -885,6 +923,9 @@ def write_dashboard(path, src_dir, summary, contrib, meta):
             for rel, s in source_files(summary, src_dir)
         ],
         "phases": phases,
+        "phases_no_data": [
+            {"name": n, "status": phase_status(n, meta, missing)} for n in no_data
+        ],
         "contribution": None,
     }
     if contrib:
@@ -973,6 +1014,16 @@ def main():
     )
 
     p = sub.add_parser(
+        "restore",
+        help="reinstall the regular library from the regular build dir and verify it",
+    )
+    p.add_argument(
+        "--build-dir",
+        default=str(REGULAR_BUILD_DIR),
+        help="regular build dir (default: %(default)s)",
+    )
+
+    p = sub.add_parser(
         "report", help="merge run directories into one accumulated report"
     )
     p.add_argument("runs", nargs="+", metavar="RUN_DIR")
@@ -987,6 +1038,8 @@ def main():
             cmd_build(args)
         elif args.command == "run":
             cmd_run(args)
+        elif args.command == "restore":
+            cmd_restore(args)
         elif args.command == "report":
             cmd_report(args)
         else:

@@ -226,6 +226,7 @@ coverage would lose without it). Linux only.
 test/code_coverage.py --check
 test/code_coverage.py build  [--build-dir DIR]
 test/code_coverage.py run    [--build-dir DIR] [--skip-ctest] [--skip-conformance] [--mem-type LIST]
+test/code_coverage.py restore [--build-dir DIR]
 test/code_coverage.py report RUN_DIR [RUN_DIR...] [--out DIR]
 ```
 
@@ -234,6 +235,7 @@ test/code_coverage.py report RUN_DIR [RUN_DIR...] [--out DIR]
 | `--check` | Verify `ROCM_PATH`, `llvm-profdata`/`llvm-cov` and the profile runtime under `$ROCM_PATH/lib/llvm`, and report which conformance stream folders exist under `ROCDECODE_CONFORMANCE_DIR`. |
 | `build` | Instrumented Debug build (`-fprofile-instr-generate -fcoverage-mapping`, host decoder off) in `$ROCDECODE_COVERAGE_DIR/build`, **installed into `ROCM_PATH`**. It replaces the regular library until that is reinstalled (`make install -C build`); don't run `perf_regression.py` meanwhile. |
 | `run` | Run the phases against the installed instrumented library, then report. Phases: `ctest`, then `conformance` (or one `conformance_m<N>` phase per `--mem-type` entry). Each phase is a `validate.sh` run with its own `LLVM_PROFILE_FILE` directory. Refuses to start if the samples would load a different `librocdecode` (e.g. via `LD_LIBRARY_PATH`), or if no conformance streams are found (unless `--skip-conformance`). When only some codecs' streams are found, the conformance phase is marked `INCOMPLETE`, and the report names the missing codecs. |
+| `restore` | Reinstall the regular library from the regular build dir (default `build/`) and verify the installed library is no longer instrumented. Stops before installing if that dir was configured for another ROCm install. |
 | `report` | Merge runs into accumulated coverage. Same-named phases are summed. `--out` must be a new or empty directory. Runs merge only if they used the same instrumented library (same sha256); a rebuild from changed sources starts a new series. |
 
 Each run writes a directory under `$ROCDECODE_COVERAGE_DIR` (default
@@ -343,8 +345,7 @@ Defined in `.claude/skills/coverage/SKILL.md`. Linux only. Runs:
 2. `test/code_coverage.py build` — build and install the instrumented library.
 3. `test/build_samples.sh` — build all sample apps.
 4. `test/code_coverage.py run` — run CTest and conformance as phases and report.
-5. `cmake -B build -DENABLE_EXTENDED_TESTS=ON`, `make -j -C build`, `make install -C build`
-   — reinstall the regular library.
+5. `test/code_coverage.py restore` — reinstall the regular library and verify it.
 
 Invoke it by typing `/coverage` in a Claude Code session started from the project root.
 Optional arguments:

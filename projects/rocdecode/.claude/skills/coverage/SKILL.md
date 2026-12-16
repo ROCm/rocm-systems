@@ -81,9 +81,12 @@ For `merge`: run `test/code_coverage.py report <run_dir>...` instead.
 
 Reinstall the normal build so later `/validate` and `/perf-check` runs use it:
 
-1. `cmake -B build -DENABLE_EXTENDED_TESTS=ON`
-2. `make -j -C build`
-3. `make install -C build`
+Run: `test/code_coverage.py restore`
+
+It configures, builds and installs the regular `build/` dir, then verifies the installed
+library is no longer instrumented. If `build/` was configured for a different ROCm
+install, it stops before installing (it would restore that tree and leave this one
+instrumented): tell the developer, and on their go-ahead delete `build/` and re-run.
 
 ### Report
 
@@ -103,6 +106,7 @@ Report to the user:
 - Phase PASSED/FAILED/INCOMPLETE lines. A failing test phase still contributes coverage;
   mention failures but do not treat them as a coverage error. INCOMPLETE means conformance
   ran without some codecs' streams: name them, and say their coverage is understated.
-- Any `WARNING: phase ... produced no profile data`; that usually means the samples
-  loaded a different library.
+- Any `WARNING: phase ... produced no profile data`; such a phase is listed as having no
+  coverage data. After a FAILED phase it usually means the tests failed early (check its
+  log); otherwise that the samples loaded a different library.
 - Whether the regular library was restored.
