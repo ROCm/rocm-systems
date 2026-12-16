@@ -224,11 +224,11 @@ def test_AllGatherGinSdma4GiBTotalHangGuard(request):
     assert rc == 0, "AllGather 4 GiB-total data check failed (nonzero exit)"
 
 
-def _check_ag_tiers(request, cases, ll_max_bytes):
+def _check_ag_tiers(request, cases, ll_max_bytes, nthreads=1):
     for total, expect_tier in cases:
         rc, out = _run_ag_gin_sdma(
             request, total, "int8", force_sdma_tier=False, device_timing=True,
-            ll_max_bytes=ll_max_bytes)
+            ll_max_bytes=ll_max_bytes, nthreads=nthreads)
         assert rc == 0, "AllGather tier crossover failed at total={} bytes".format(total)
         m = _AG_DEVTIME_TIER_RE.search(out or "")
         assert m, "missing #[ag-devtime] tier line at total={} bytes".format(total)
@@ -262,17 +262,18 @@ def test_AllGatherGinSdmaLLTier(request):
 
 
 # -t 2 without -p 1: the second host thread's ranks must take thread 0's LL buffer and
-# cap, or they pick the LSA tier while thread 0's ranks wait in LL, and the ranks hang.
-# 1 and 16 KiB/rank take LL under the 16 KiB cap; 32 KiB/rank takes LSA on every rank.
+# cap. Without the buffer they pick the LSA tier while thread 0's ranks wait in LL and
+# the ranks hang; with the cap still agreed by MIN, every rank silently drops to LSA,
+# which the tier line catches. 1 and 16 KiB/rank take LL under the 16 KiB cap.
 @_ag_skip
-@pytest.mark.parametrize("per_rank_kib", [1, 16, 32])
-def test_AllGatherGinSdmaLLThreads(request, per_rank_kib):
+def test_AllGatherGinSdmaLLThreads(request):
     if AG_NP % 2:
         pytest.skip("-t 2 needs an even rank count")
-    rc, _ = _run_ag_gin_sdma(
-        request, AG_NP * per_rank_kib * 1024, "int32", force_sdma_tier=False,
-        ll_max_bytes=16 * 1024, nthreads=2)
-    assert rc == 0, "AllGather -t 2 data check failed at {} KiB/rank".format(per_rank_kib)
+    _check_ag_tiers(request, [
+        (AG_NP * 1024, "LL"),         # 1 KiB/rank
+        (AG_NP * 16 * 1024, "LL"),    # 16 KiB/rank == cap
+        (AG_NP * 32 * 1024, "LSA"),   # above the cap, <= 32 KiB default
+    ], ll_max_bytes=16 * 1024, nthreads=2)
 
 
 @pytest.mark.parametrize("nthreads, nprocs, ngpus_mpi, byte_range, op, step_factor, datatype",
