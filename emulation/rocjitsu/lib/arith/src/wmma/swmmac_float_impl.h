@@ -19,7 +19,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 template <bool Bf16, int WaveSize, bool Packed>
 inline void swmmac16_prepare(SwmmacFloatInputs &input, uint32_t mode, uint32_t *const *d,
                              const uint32_t *const *a, const uint32_t *const *b,
-                             const uint32_t *const *index) {
+                             const uint32_t *index) {
   // Widen one raw FP16/BF16 value without applying operand modifiers.
   auto decode = [](uint16_t x) { return Bf16 ? bf16_to_float(x) : f16_to_float(x); };
   int key = rocjitsu::arith::SwmmacIndex<16, 32, WaveSize>::shift(mode);
@@ -29,7 +29,7 @@ inline void swmmac16_prepare(SwmmacFloatInputs &input, uint32_t mode, uint32_t *
     for (int ck = 0; ck < 16; ++ck) {
       int slot = ck % 2;
       uint16_t value = uint16_t(swmmac_a_field<16, WaveSize>(row, ck).read(a));
-      if (mode & (slot ? RJ_ARITH_WMMA_NEG_HI_A : RJ_ARITH_WMMA_NEG_LO_A)) {
+      if (mode & (slot ? RJ_INTERNAL_ARITH_WMMA_NEG_HI_A : RJ_INTERNAL_ARITH_WMMA_NEG_LO_A)) {
         value ^= 0x8000;
       }
       input.a[row][ck] = decode(value);
@@ -54,10 +54,10 @@ inline void swmmac16_prepare(SwmmacFloatInputs &input, uint32_t mode, uint32_t *
         input.acc[row][col] = as_float(d[reg][lane]);
       }
       uint32_t acc = as_bits(input.acc[row][col]);
-      if (mode & RJ_ARITH_WMMA_ABS_C) {
+      if (mode & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
         acc &= 0x7fffffffU;
       }
-      if (mode & RJ_ARITH_WMMA_NEG_C) {
+      if (mode & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
         acc ^= 0x80000000U;
       }
       input.acc[row][col] = as_float(acc);

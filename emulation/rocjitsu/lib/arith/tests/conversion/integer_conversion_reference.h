@@ -14,7 +14,7 @@ namespace rocjitsu::arith::test {
 // Compute the selected integer narrowing/extension operation from raw source words.
 inline uint32_t integer_conversion_reference(int op, uint32_t a, uint32_t b, uint32_t mode) {
   if (op < 2) {
-    unsigned half = (a >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) & 65535;
+    unsigned half = (a >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)) & 65535;
     int64_t value = half;
     if (op == 0 && half >= 32768) {
       value -= 65536;

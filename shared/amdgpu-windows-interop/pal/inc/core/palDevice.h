@@ -773,6 +773,9 @@ struct PalPublicSettings
     /// Disables VM page fault reporting to OS. This public setting is needed to give UMDs control
     /// of page fault reporting and app-specific workarounds.
     bool disableVmPageFaultReporting;
+
+    // Disables CWSR functionality for preemption on ACE queues.
+    bool disableCwsr;
 };
 
 /// Defines the modes that the GPU Profiling layer can use when its buffer fills.
@@ -1169,8 +1172,13 @@ struct DeviceProperties
                 /// Indicates support for allocating memory that is zero initialized
                 uint32 supportZeroInitializeMemory      : 1;
 
+                /// When 1, set the new topDownCaptureReplayAllocator flag (SEE GpuMemoryCreateFlags)
+                /// and leave the VaRange at default.
+                /// When 0, manually choose the CaptureReplay partition (SEE GpuMemoryCreateInfo::vaRange)
+                uint32 useTopDownCaptureReplay          : 1;
+
                 /// Reserved for future use.
-                uint32 reserved : 17;
+                uint32 reserved : 16;
             };
             uint32 u32All;           ///< Flags packed as 32-bit uint.
         } flags;                     ///< GPU memory property flags.
@@ -1275,17 +1283,11 @@ struct DeviceProperties
         /// any compute shader on any queue.
         uint32 maxAsyncComputeThreadGroupSize;
 
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION >= 951
         DispatchDims maxComputeThreadGroupCount;  ///< Maximum number of thread groups supported for compute pipelines
         DispatchDims maxTaskMeshThreadGroupCount; ///< Maximum number of thread groups supported for task+mesh pipelines
         DispatchDims maxMeshThreadGroupCount;     ///< Maximum number of thread groups supported for mesh-only pipelines
 
-        uint32 maxTaskPayloadSize; ///< Maximum size in bytes of payload passed from task shader to mesh shader
-#else
-        uint32 maxComputeThreadGroupCountX; ///< Maximum number of thread groups supported
-        uint32 maxComputeThreadGroupCountY; ///< Maximum number of thread groups supported
-        uint32 maxComputeThreadGroupCountZ; ///< Maximum number of thread groups supported
-#endif
+        uint32 maxTaskPayloadSize;  ///< Maximum size in bytes of payload passed from task shader to mesh shader
 
         uint32 maxBufferViewStride; ///< Maximum stride, in bytes, that can be specified in a buffer view.
 
@@ -1415,7 +1417,14 @@ struct DeviceProperties
                 uint64 supportEiIncConst                  :  1;
                 uint64 supportLiveDebugging               :  1; ///< PAL will install the 2nd-level debugger
                                                                 ///  trap handler; shader live debugging is supported.
-                uint64 reserved                           :  59; ///< Reserved for future use.
+                uint64 placeholder15                      :  1;
+                uint64 supportPerpLineEndCaps             :  1; ///< HW can rasterize lines with perpendicular end caps
+                                                                ///  (i.e., as true rectangles).
+                                                                ///  @see RasterizerState::perpLineEndCapsEnable.
+                uint64 supportLineStipple                 :  1; ///< HW supports fixed-function line stippling.
+                                                                ///  @see MsaaStateCreateInfo::flags::enableLineStipple
+                                                                ///  and ICmdBuffer::CmdSetLineStippleState.
+                uint64 reserved                           :  56; ///< Reserved for future use.
             };
             uint64 u64All[2];           ///< Flags packed as 32-bit uint.
         } flags;                     ///< Device IP property flags.
@@ -5354,6 +5363,15 @@ public:
     ///          + ErrorUnknown if an unexpected internal error occurs.
     virtual Result SetMlPowerOptimization(
         bool enableOptimization) const = 0;
+
+    /// Notifies the KMD of the current process's in-game frame rate cap for power optimization.
+    /// This function does not enforce the cap or guarantee that power optimizations are applied.
+    ///
+    /// @param [in] fpsCap Frame rate limit in frames per second; zero removes the process's cap notification.
+    ///
+    /// @returns Success if the notification is accepted by the KMD; otherwise, an appropriate error code.
+    virtual Result NotifyInGameFpsCap(
+        uint32 fpsCap) const = 0;
 
     /// Queries workstation caps on this device.
     ///

@@ -203,7 +203,8 @@ class AnalysisDriver(Driver):
         case = self.args.case
         if case in PUBLICATION_CASES:
             sampled_out = case == 'publication_sampled_out'
-            unresolved = case == 'publication_earlier_ds_wait'
+            upper_exec = case == 'publication_upper_exec'
+            unresolved = case == 'publication_earlier_ds_wait' or upper_exec
             wrong_token = case == 'publication_wrong_token'
             conflict = case == 'publication_no_release' or wrong_token
             order = {
@@ -215,17 +216,26 @@ class AnalysisDriver(Driver):
             assert first == self.run('analyze-replay', command, expected=int(conflict))
             (execution,) = json.loads(first)['executions']
             assert (
-                execution['publication_modifiers_closed']
-                and execution['publication_isolated']
+                execution['publication_isolated']
                 and execution['publication_addend_proven']
                 and execution['publication_outcomes_usable']
             )
+            assert execution['publication_modifiers_closed'] == (not upper_exec)
             assert execution['cross_wave_pairs'] == int(conflict)
             assert execution['ordered_pairs'] == int(case == 'publication')
             assert execution['ordering_unresolved_pairs'] == int(unresolved)
             assert execution['ordering_uncertain'] is unresolved
             assert execution['coverage_complete'] == (not (unresolved or sampled_out))
             assert len(execution['possible_token_stores']) == 4
+            if upper_exec:
+                assert execution['publication_outcomes'] == []
+                assert execution['integrity_events'] == 2
+                assert {
+                    issue['wave']
+                    for issue in execution['issues']
+                    if issue['reason'] == 'invalid_publication_outcome'
+                } == {0, 1}
+                return
             if sampled_out:
                 assert execution['workgroup_selection'] == {
                     'stride': 2,
