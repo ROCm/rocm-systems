@@ -50,10 +50,10 @@ inline V load_c_row(uint32_t mode, int col, int row, const uint32_t *const *dest
   if constexpr (Packed) {
     bits = bit_and(shift_right(bits, 16 * (reg % 2)), constant<V>(0xffff));
   }
-  if (mode & RJ_ARITH_WMMA_ABS_C) {
+  if (mode & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
     bits = bit_and(bits, constant<V>(int(~Sign)));
   }
-  if (mode & RJ_ARITH_WMMA_NEG_C) {
+  if (mode & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
     bits = bit_xor(bits, constant<V>(int(Sign)));
   }
   return bits;
@@ -65,14 +65,18 @@ template <class Stage, int WaveSize, bool Packed>
 [[gnu::noinline]] void repair_slice(uint32_t row_mask, int col, uint32_t mode, bool saturate,
                                     typename Stage::V (&acc)[16], uint32_t *const *dest,
                                     const uint32_t *const *a, const uint32_t *const *b,
-                                    const uint32_t *const *index) {
+                                    const uint32_t *index) {
   using namespace exact_dot;
   using V = typename Stage::V;
   using Factor = typename Stage::Factor;
   const int key = SwmmacIndex<16, 32, WaveSize>::shift(mode);
   const uint32_t negate[2] = {
-      bool(mode & RJ_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_ARITH_WMMA_NEG_LO_B) ? 0x8000U : 0,
-      bool(mode & RJ_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_ARITH_WMMA_NEG_HI_B) ? 0x8000U : 0};
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B)
+          ? 0x8000U
+          : 0,
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B)
+          ? 0x8000U
+          : 0};
 
   for (uint32_t m = row_mask; m; m &= m - 1) {
     int row = __builtin_ctz(m);
@@ -97,7 +101,7 @@ template <class Stage, int WaveSize, bool Packed>
     for (uint32_t m = row_mask; m; m &= m - 1) {
       int row = __builtin_ctz(m);
       SparseField first = swmmac_a_field<16, WaveSize>(row, step);
-      uint32_t selectors = index[0][first.lane] >> (key + 2 * slot_base);
+      uint32_t selectors = index[first.lane] >> (key + 2 * slot_base);
       Factor left[4]{}, right[4]{};
       int amax = 0;
       RJ_ARITH_UNROLL(4)
@@ -124,10 +128,10 @@ template <class Stage, int WaveSize, bool Packed>
 
 // Decode A for one DOT4 stage (single load per packed pair).
 template <class Stage, int WaveSize>
-[[gnu::always_inline]] inline void
-decode_a_stage(int step, int key, const uint32_t (&negate)[2], const uint32_t *const *a,
-               const uint32_t *const *index, LeftRows (&columns)[4], uint32_t &a_nan_rows,
-               uint32_t &a_inf_rows) {
+[[gnu::always_inline]] inline void decode_a_stage(int step, int key, const uint32_t (&negate)[2],
+                                                  const uint32_t *const *a, const uint32_t *index,
+                                                  LeftRows (&columns)[4], uint32_t &a_nan_rows,
+                                                  uint32_t &a_inf_rows) {
   using namespace exact_dot;
   using V = typename Stage::V;
   constexpr int Width = sizeof(V) / sizeof(uint32_t);
@@ -140,7 +144,7 @@ decode_a_stage(int step, int key, const uint32_t (&negate)[2], const uint32_t *c
     V a_mags[4];
     SparseField first = swmmac_a_field<16, WaveSize>(base, step);
     int slot_base = swmmac_index_slot<16, WaveSize>(step);
-    V selectors = shift_right(load<V>(index[0] + first.lane), key + 2 * slot_base);
+    V selectors = shift_right(load<V>(index + first.lane), key + 2 * slot_base);
     RJ_ARITH_UNROLL(2)
     for (int p = 0; p < 2; ++p) {
       SparseField field = swmmac_a_field<16, WaveSize>(base, step + 2 * p);
@@ -210,7 +214,7 @@ decode_b_stage(int step, int col, int bias, const uint32_t *const *b,
 
 template <class Stage, int WaveSize, bool Packed>
 void tile(uint32_t mode, bool saturate, uint32_t *const *dest, const uint32_t *const *a,
-          const uint32_t *const *b, const uint32_t *const *index) {
+          const uint32_t *const *b, const uint32_t *index) {
   using namespace exact_dot;
   using V = typename Stage::V;
   using Mask = typename Stage::Mask;
@@ -221,12 +225,16 @@ void tile(uint32_t mode, bool saturate, uint32_t *const *dest, const uint32_t *c
   // FP16 and AVX2 Packed BF16 stay on the single-load staged DOT4 loop.
   constexpr bool UseUnpacked = !Packed || (Stage::Bf16 && Width == 16);
   constexpr unsigned Sign = Packed ? 0x8000U : 0x80000000U;
-  const V keep = constant<V>(mode & RJ_ARITH_WMMA_ABS_C ? int(~Sign) : -1);
-  const V sign = constant<V>(mode & RJ_ARITH_WMMA_NEG_C ? int(Sign) : 0);
+  const V keep = constant<V>(mode & RJ_INTERNAL_ARITH_WMMA_ABS_C ? int(~Sign) : -1);
+  const V sign = constant<V>(mode & RJ_INTERNAL_ARITH_WMMA_NEG_C ? int(Sign) : 0);
   const int key = SwmmacIndex<16, 32, WaveSize>::shift(mode);
   const uint32_t negate[2] = {
-      bool(mode & RJ_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_ARITH_WMMA_NEG_LO_B) ? 0x8000U : 0,
-      bool(mode & RJ_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_ARITH_WMMA_NEG_HI_B) ? 0x8000U : 0};
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B)
+          ? 0x8000U
+          : 0,
+      bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A) != bool(mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B)
+          ? 0x8000U
+          : 0};
 
   V acc[Slices][16];
 
@@ -331,7 +339,7 @@ void tile(uint32_t mode, bool saturate, uint32_t *const *dest, const uint32_t *c
         V amax = constant<V>(0);
         SparseField first = swmmac_a_field<16, WaveSize>(base, step);
         int slot_base = swmmac_index_slot<16, WaveSize>(step);
-        V selectors = shift_right(load<V>(index[0] + first.lane), key + 2 * slot_base);
+        V selectors = shift_right(load<V>(index + first.lane), key + 2 * slot_base);
         RJ_ARITH_UNROLL(2)
         for (int p = 0; p < 2; ++p) {
           SparseField field = swmmac_a_field<16, WaveSize>(base, step + 2 * p);

@@ -32,19 +32,19 @@ template <int Width> uint64_t gfx11_guest_flags(uint32_t mode) {
   constexpr int shift = Width == 32 ? 0 : 2;
   uint64_t flags = uint64_t((mode >> shift) & 3) << 24;
   if (!(mode & 0x100)) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(mode & (0x10U << shift))) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(mode & (0x20U << shift))) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   if (mode & 0x200) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (mode & 0x800000) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   return flags;
 }
@@ -59,14 +59,14 @@ template <int Width> uint64_t gfx12_guest_flags(uint32_t mode) {
 template <typename Fn, typename Mask>
 int call_sources(Fn fn, uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  using Out = uint32_t *const *;
-  using In = const uint32_t *const *;
+  using Out = RegisterOperand<uint32_t>;
+  using In = RegisterOperand<const uint32_t>;
   if constexpr (std::is_invocable_v<Fn, uint64_t, Mask, uint64_t, Out, In, uint32_t *>) {
-    return fn(flags, exec, modifiers, d, a, nullptr);
+    return fn(flags, exec, modifiers, Out{d}, In{a}, nullptr);
   } else if constexpr (std::is_invocable_v<Fn, uint64_t, Mask, uint64_t, Out, In, In, uint32_t *>) {
-    return fn(flags, exec, modifiers, d, a, b, nullptr);
+    return fn(flags, exec, modifiers, Out{d}, In{a}, In{b}, nullptr);
   } else {
-    return fn(flags, exec, modifiers, d, a, b, c, nullptr);
+    return fn(flags, exec, modifiers, Out{d}, In{a}, In{b}, In{c}, nullptr);
   }
 }
 
@@ -76,7 +76,7 @@ int call_sources(Fn fn, uint64_t flags, Mask exec, uint64_t modifiers, uint32_t 
 template <int Lanes, int Width, bool Gfx12 = false, typename Fn, size_t N>
 void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
                           std::initializer_list<uint64_t> semantics = {
-                              RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
   for (const CapturedGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
@@ -93,7 +93,7 @@ void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
             Gfx12 ? gfx12_guest_flags<Width>(c.mode) : gfx11_guest_flags<Width>(c.mode);
         ASSERT_EQ(call_sources(fn, cpu | mode | guest, ~WaveMask<Lanes>(0), c.modifiers, r.v + 6,
                                r.v, r.v + 2, r.v + 4),
-                  RJ_ARITH_SUCCESS)
+                  RJ_INTERNAL_ARITH_SUCCESS)
             << cpu << '/' << mode;
         for (int lane = 0; lane < Lanes; ++lane) {
           uint64_t result = r.v[6][lane];
@@ -110,12 +110,13 @@ void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
 // A faster loose path cannot then change default-mode results.
 template <int Lanes, int Width, typename Fn, size_t N>
 void check_captured_gfx11_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
-  check_captured_gfx11<Lanes, Width>(fn, lanes, {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT});
+  check_captured_gfx11<Lanes, Width>(fn, lanes, {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }
 
 // The gfx1201 form of check_captured_gfx11_exact.
 template <int Lanes, int Width, typename Fn, size_t N>
 void check_captured_gfx12_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
-  check_captured_gfx11<Lanes, Width, true>(fn, lanes, {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT});
+  check_captured_gfx11<Lanes, Width, true>(fn, lanes,
+                                           {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }
 } // namespace rocjitsu::arith::test

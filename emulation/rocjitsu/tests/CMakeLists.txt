@@ -119,6 +119,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 
+# The LDS bank model has no simulator dependencies, so its test builds without the simulator.
+add_executable(
+    lds_banks_model_test
+    lds-banks/bank_model_test.cpp
+    ../lib/rocjitsu/src/rocjitsu/vm/plugins/lds_banks/bank_model.cpp
+)
+target_include_directories(lds_banks_model_test PRIVATE ../lib/rocjitsu/src)
+target_link_libraries(lds_banks_model_test PRIVATE GTest::gtest_main)
+rj_configure_target(lds_banks_model_test WARNINGS)
+rj_add_gtest_tests(lds_banks_model_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"lds_banks_model_test.cmake\")\n"
+    )
+endif()
+
 # Device kernels (compiled from HIP sources for simulator testing).
 add_subdirectory(kernels)
 
@@ -139,6 +156,7 @@ set(RJ_OBJECT_LIBS
     rocjitsu_plugin_race_detector
     rocjitsu_plugin_throughput
     rocjitsu_plugin_instruction_mix
+    rocjitsu_plugin_lds_banks
     rocjitsu_plugin_loader
     rocjitsu_vm_risc_v
     rocjitsu_config
@@ -2224,6 +2242,7 @@ add_executable(
     execution_plugin_register_test.cpp
     execution_plugin_memory_test.cpp
     execution_plugin_race_test.cpp
+    lds-banks/plugin_test.cpp
     race_report_test.cpp
     plugin_config_resolver_test.cpp
     plugin_loader_test.cpp
@@ -2354,7 +2373,10 @@ target_link_libraries(
 # Allow the VM config tests to fail creation of the synthetic DRM directory.
 target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=mkdtemp")
 # Observe the CPU level used by generated and staged VGPR reads in the config test.
-target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=rj_array_copy_u32")
+target_link_options(
+    rocjitsu_tests
+    PRIVATE "LINKER:--wrap=rj_internal_array_copy_u32"
+)
 target_include_directories(rocjitsu_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 rj_configure_target(rocjitsu_tests TEST)
 # GCC 14.3, GCC 15.2, and GCC 16.0.1 (20260322) emit a false-positive
@@ -2880,6 +2902,8 @@ add_executable(
     patch/fault_injection/cdna_lds_wrong_address_test.cpp
     patch/fault_injection/atomic_ds_test.cpp
     patch/fault_injection/atomic_legacy_test.cpp
+    patch/fault_injection/ordinary_acquire_test.cpp
+    patch/fault_injection/ordinary_wrong_address_test.cpp
 )
 target_include_directories(
     rocjitsu_fault_injection_tests
@@ -2934,6 +2958,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         patch/fault_injection/gfx1100_lds_cli_test.cpp
         patch/fault_injection/cdna_lds_cli_test.cpp
         patch/fault_injection/atomic_legacy_cli_test.cpp
+        patch/fault_injection/ordinary_wrong_address_cli_test.cpp
     )
     target_include_directories(
         rocjitsu_fault_mutation_cli_tests
@@ -4375,7 +4400,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             NAME RocjitsuLibraryAbi.PrivateRegisterAccessors
             COMMAND
                 ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
-                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared> -P
+                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared>
+                -DVPTR=$<AND:$<BOOL:${RJ_ENABLE_UBSAN}>,$<BOOL:${RJ_UBSAN_VPTR}>>
+                -P
                 ${CMAKE_CURRENT_SOURCE_DIR}/check_private_register_exports.cmake
         )
     endif()
@@ -7540,6 +7567,6 @@ if(TARGET rj_array_test_dispatch)
     )
     target_link_options(
         rocjitsu_coalesced_lane_runs_test
-        PRIVATE -Wl,--wrap=rj_array_strided_prefix_u64
+        PRIVATE -Wl,--wrap=rj_internal_array_strided_prefix_u64
     )
 endif()

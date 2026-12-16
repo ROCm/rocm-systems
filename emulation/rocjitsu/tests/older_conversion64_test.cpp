@@ -5,7 +5,6 @@
 // split VGPR layout, overlapping operands and inactive destination preservation.
 
 #include "compute_unit_test_util.h"
-#include "conversion_binding.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "rj_arith/rj_arith.h"
@@ -27,6 +26,7 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "unary_binding.h"
 
 #include <array>
 #include <bit>
@@ -76,15 +76,17 @@ uint64_t reference(int operation, uint64_t raw, const Wavefront &wave, unsigned 
   if (operation == 3) {
     // Build controls independently of the VM's flag translator. Scalar API evaluation
     // also checks the decoded wave64 operations against the same public contract.
-    uint64_t flags =
-        RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(wave.fp_round_mode_f32()) << 24);
-    flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
-    flags |= wave.dx10_clamp() ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF;
-    flags |= (wave.fp_denorm_mode_f16_f64() & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-    flags |= (wave.fp_denorm_mode_f32() & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-    uint64_t modifiers = (uint64_t(omod) << 6) | (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                         (absolute ? RJ_ARITH_ALU_ABS_A : 0) | (negate ? RJ_ARITH_ALU_NEG_A : 0);
-    return rocjitsu::test::conversion_binding(rj_arith_v_cvt_f32_f64_w32, flags, modifiers, raw);
+    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                     (uint64_t(wave.fp_round_mode_f32()) << 24);
+    flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
+    flags |= wave.dx10_clamp() ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= (wave.fp_denorm_mode_f16_f64() & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= (wave.fp_denorm_mode_f32() & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    uint64_t modifiers = (uint64_t(omod) << 6) | (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                         (absolute ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                         (negate ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
+    return rocjitsu::test::evaluate_unary32(rj_internal_arith_v_cvt_f32_f64_w32, flags, modifiers,
+                                            raw);
   }
   raw = (absolute ? raw & 0x7fffffffffffffffULL : raw) ^ (negate ? 0x8000000000000000ULL : 0);
   const double x = std::bit_cast<double>(raw);

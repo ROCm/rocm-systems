@@ -27,8 +27,8 @@ __m256i clamp64(__m256i value, int low, int high) {
 template <bool GuestDenormals>
 void run64(uint64_t flags, uint32_t instruction_flags, uint32_t result[2][32],
            const uint32_t *const *a, const uint32_t *b) {
-  auto keep = _mm256_set1_epi64x(instruction_flags & RJ_ARITH_ALU_ABS_A ? INT64_MAX : -1);
-  auto flip = _mm256_set1_epi64x(instruction_flags & RJ_ARITH_ALU_NEG_A ? INT64_MIN : 0);
+  auto keep = _mm256_set1_epi64x(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT64_MAX : -1);
+  auto flip = _mm256_set1_epi64x(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT64_MIN : 0);
   const double scales[] = {1, 2, 4, 0.5};
   for (int lane = 0; lane < 32; lane += 4) {
     auto low =
@@ -40,7 +40,7 @@ void run64(uint64_t flags, uint32_t instruction_flags, uint32_t result[2][32],
     power = _mm_min_epi32(_mm_max_epi32(power, _mm_set1_epi32(-4096)), _mm_set1_epi32(4096));
     auto adjustment = _mm256_cvtepi32_epi64(power);
     raw = _mm256_xor_si256(_mm256_and_si256(raw, keep), flip);
-    if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+    if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
       raw = _mm256_castpd_si256(flush_denorm_f64(_mm256_castsi256_pd(raw)));
     }
     auto magnitude = _mm256_and_si256(raw, _mm256_set1_epi64x(INT64_MAX));
@@ -78,27 +78,27 @@ void run64(uint64_t flags, uint32_t instruction_flags, uint32_t result[2][32],
         _mm256_set1_epi64x(INT64_C(0x8000000000000)));
     bits = _mm256_blendv_epi8(bits, _mm256_or_si256(raw, quiet), special);
     auto value = _mm256_castsi256_pd(bits);
-    if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) ||
-        (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
+    if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) ||
+        (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
       auto finite = _mm256_cmpgt_epi64(_mm256_set1_epi64x(INT64_C(0x7ff0000000000000)), magnitude);
       auto tiny_before_rounding =
           _mm256_and_si256(finite, _mm256_cmpgt_epi64(_mm256_set1_epi64x(1), exponent));
-      auto zero = instruction_flags & RJ_ARITH_ALU_OMOD_HALF ? _mm256_setzero_pd()
-                                                             : _mm256_castsi256_pd(sign);
+      auto zero = instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF ? _mm256_setzero_pd()
+                                                                      : _mm256_castsi256_pd(sign);
       value = _mm256_blendv_pd(value, zero, _mm256_castsi256_pd(tiny_before_rounding));
     }
-    if (instruction_flags & RJ_ARITH_ALU_OMOD_HALF) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
       value = prepare_omod_f64(value, instruction_flags);
       value = _mm256_mul_pd(value, _mm256_set1_pd(scales[(instruction_flags >> 6) & 3]));
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto clamped = _mm256_min_pd(_mm256_max_pd(value, _mm256_setzero_pd()), _mm256_set1_pd(1));
-      if (GuestDenormals && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
         clamped = _mm256_blendv_pd(clamped, value, _mm256_cmp_pd(value, value, _CMP_UNORD_Q));
       }
       value = clamped;
     }
-    if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+    if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
       value = flush_denorm_f64(value);
     }
     bits = _mm256_castpd_si256(value);
@@ -169,7 +169,7 @@ void run64(uint64_t flags, uint32_t instruction_flags, uint32_t result[2][32],
   const auto to_zero = _mm256_or_si256(is_neg, is_nan);
   clo = _mm256_andnot_si256(to_zero, clo);
   chi = _mm256_andnot_si256(to_zero, chi);
-  if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
     lo = _mm256_blendv_epi8(clo, lo, is_nan);
     hi = _mm256_blendv_epi8(chi, hi, is_nan);
   } else {
@@ -214,10 +214,10 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     const auto a_hi = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[1] + lane));
     const auto b_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
     auto hi = a_hi;
-    if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       hi = _mm256_and_si256(hi, _mm256_set1_epi32(INT32_MAX));
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       hi = _mm256_xor_si256(hi, _mm256_set1_epi32(INT32_MIN));
     }
     const auto mag_hi = _mm256_and_si256(hi, _mm256_set1_epi32(INT32_MAX));
@@ -237,7 +237,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     auto out_hi = _mm256_add_epi32(hi, _mm256_slli_epi32(total_adj, 20));
     auto is_zero =
         _mm256_and_si256(_mm256_cmpeq_epi32(mag_hi, zero), _mm256_cmpeq_epi32(a_lo, zero));
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       const auto tiny = _mm256_cmpeq_epi32(exp, zero);
       out_lo = _mm256_andnot_si256(tiny, out_lo);
       is_zero = _mm256_or_si256(is_zero, tiny);
@@ -254,7 +254,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
         const auto is_nan = _mm256_and_si256(is_inf_nan, frac_nz);
         spec_hi = _mm256_or_si256(spec_hi, _mm256_and_si256(is_nan, _mm256_set1_epi32(0x00080000)));
       }
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         spec_hi = _mm256_blendv_epi8(
             spec_hi, _mm256_and_si256(spec_hi, _mm256_set1_epi32(INT32_MIN)), is_zero);
       }
@@ -263,7 +263,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       }
       out_hi = _mm256_blendv_epi8(out_hi, spec_hi, special);
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       clamp_f64_cold(out_lo, out_hi, flags);
     }
     const uint32_t repairs =
@@ -295,13 +295,13 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     const auto a_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
     const auto b_orig = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
     auto raw = a_orig;
-    if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       raw = _mm256_and_si256(raw, _mm256_set1_epi32(INT32_MAX));
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       raw = _mm256_xor_si256(raw, _mm256_set1_epi32(INT32_MIN));
     }
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       raw = _mm256_castps_si256(flush_denorm_f32(_mm256_castsi256_ps(raw)));
     }
     const auto magnitude = _mm256_and_si256(raw, _mm256_set1_epi32(INT32_MAX));
@@ -329,9 +329,9 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       }
       value = _mm256_blendv_epi8(value, special_value, special);
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       value = _mm256_castps_si256(
-          clamp_f32(_mm256_castsi256_ps(value), flags & RJ_ARITH_FP_DX10_CLAMP_OFF));
+          clamp_f32(_mm256_castsi256_ps(value), flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF));
     }
     const uint32_t repairs =
         (~unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(normal, special))))) &
@@ -349,7 +349,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
 // Frameless AVX2 exact FP64 scaling in native 32-bit word lanes (8 lanes/iter).
 void ldexp_f64_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a, const uint32_t *b) {
-  if (instruction_flags || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+  if (instruction_flags || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
     return ldexp_f64_exact_cold_v3(flags, exec_mask, instruction_flags, d, a, b);
   }
   const auto zero = _mm256_setzero_si256();
@@ -403,7 +403,7 @@ void ldexp_f64_loose_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t inst
 // Frameless AVX2 exact FP32 scaling: zero pushes, zero stack spills, true jmp tail call.
 void ldexp_f32_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                                uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (instruction_flags || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+  if (instruction_flags || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
     return ldexp_f32_exact_cold_v3(flags, exec_mask, instruction_flags, d, a, b);
   }
   const auto zero = _mm256_setzero_si256(), infinity = _mm256_set1_epi32(0x7f800000);

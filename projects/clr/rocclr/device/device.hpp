@@ -2408,6 +2408,9 @@ class Device : public RuntimeObject {
     uint8_t* flat_packet; // pointer into flatPacketData (patched directly at launch)
     int hw_event_index;   // index into the launch's hw_events, or kExternalHwEvent
     int dep_slot;  // kCompletionSignal, kExtDispatchDepSignal, or 0-4 for barrier dep_signal[slot]
+    //! The metadata-prefetch packet of flat_packet, index-aligned in the flat metadata buffer.
+    //! A kCompletionSignal patch writes the signal's event_id there. Null with flat_packet.
+    uint8_t* flat_metadata = nullptr;
   };
 
   //! Create a barrier packet that waits on num_deps signals. num_deps == 1

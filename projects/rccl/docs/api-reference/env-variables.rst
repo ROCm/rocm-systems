@@ -893,11 +893,11 @@ internal slot.
           write-with-immediate.
       - | Integer bytes. Default: ``-1`` (unset).
         | A positive value explicitly sets the cap, overriding the automatic
-          gfx1250 and port limits. The result is raised to at least 1 MiB and
+          gfx1250 and port limits. The result is raised to at least 128 MiB and
           rounded down to a multiple of 128 bytes.
         | When unset, gfx1250 is limited to 256 MiB and every architecture is
           limited by the smallest non-zero port ``max_msg_sz`` across devices.
-          A port that reports 0 does not participate. The same 1 MiB floor and
+          A port that reports 0 does not participate. The same 128 MiB floor and
           128-byte rounding apply. ``0`` is treated as unset.
 
     * - | ``RCCL_NET_SHARED_HOST_HUGEPAGES``
@@ -1162,6 +1162,35 @@ internal slot.
         | All listed backends connect together, so if one fails to connect,
           GIN fails on that communicator for every backend in the list.
         | Default: unset (every backend except rocSHMEM GDA may be active)
+
+    * - | ``RCCL_IB_WRITE_ONLY``
+        | Selects the write-only protocol for the ``IB-CAST`` RMA backend. The
+          protocol emulates RDMA READ and FETCH_ADD with RDMA WRITE and
+          WRITE_WITH_IMM, so GIN works on NICs that cannot complete those
+          verbs. Put stays an RDMA WRITE; Signal and Get are emulated. The
+          setting applies to both users of that backend, the GIN proxy and the
+          host RMA proxy (one-sided put and signal), because they share one
+          context type. RCCL-specific. Has no effect on other transports or GIN
+          backends.
+      - | ``-1``: Auto. Use write-only if a loopback probe on this rank reports
+          that READ or FETCH_ADD is missing. Otherwise use native verbs
+          (default). A probe that could not run is not a failure. Every rank
+          must end up in the same mode, or context creation fails with
+          ``ncclInvalidUsage``; set ``1`` on all ranks if the NICs differ.
+        | ``0``: Force native RDMA READ and FETCH_ADD.
+        | ``1``: Force write-only, even on NICs that support native verbs.
+        | Every rank must use the same mode. A communicator with mixed modes
+          fails with ``ncclInvalidUsage``.
+        | When write-only is enabled, RCCL logs
+          ``NET/IB/GIN: write-only protocol enabled`` at ``INFO``.
+        | ``iflush`` of a GPU window keeps the RDMA READ fence when the NIC
+          passed the READ probe (only FETCH_ADD failed). Without a working
+          READ RCCL has no fence of its own for GPU memory. On AINIC with the
+          default ``NCCL_GDR_FLUSH_DISABLE=1`` it then completes at once and
+          relies on the driver's GDR flush, as the ``IB-CAST`` P2P path does.
+          On other NICs, or with ``NCCL_GDR_FLUSH_DISABLE=0``, it fails with
+          ``ncclInvalidUsage``. Host windows are unaffected.
+        | Default: ``-1``
 
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``
         | GIN-SDMA AllGather on a single node. Compiled only in the

@@ -1883,6 +1883,16 @@
           "name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13",
           "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path",
           "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"
+        },
+        {
+          "name": "Nccl4pyVersion.BindingsMatchLibrary",
+          "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl",
+          "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"
+        },
+        {
+          "name": "Nccl4pyVersion.RecordsAtLeast_2_32_6",
+          "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later",
+          "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"
         }
       ]
     },
@@ -4835,6 +4845,11 @@
           "name": "DDA_IpcSimpleOneShots_8Ranks",
           "description": "DDA IPC Simple one-shots at the tuned grids, interleaved collectives on grids of 1 to 24 blocks, graph replays, and bf16 fp32 accumulation with bit-identical results on every rank",
           "test_filter": "DdaIpcMPI_Simple.*:DdaIpcMPI_Numerics.*"
+        },
+        {
+          "name": "DDA_IpcAlltoAllIndexData_8Ranks",
+          "description": "DDA IPC AlltoAll from one block to multi-pass grids, with in-kernel staging and, past 512 KiB per peer under a lifted table cap, the host pre-copy; fp32/bf16, out-of-place and in-place, three back-to-back calls with new data each, every word checked on every rank",
+          "test_filter": "DdaIpcMPI_IndexData.AlltoAll*"
         },
         {
           "name": "DDA_IpcCommLifecycle_8Ranks",
