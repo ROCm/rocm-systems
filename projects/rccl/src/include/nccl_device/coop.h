@@ -161,7 +161,8 @@ struct ncclCoopLanes { // Some lanes of this warp.
     : lmask(lmask & ncclCoopLaneWindow) {}
 
   NCCL_DEVICE_INLINE int thread_rank() const {
-    return ncclCoopPopc(lmask & static_cast<ncclCoopMask_t>(nccl::utility::lanemask_lt()));
+    // RCCL: lanemask_lt() is 32-bit, so wave64 lanes 32-63 would all get one rank. Build the mask at full width.
+    return ncclCoopPopc(lmask & ((ncclCoopMask_t(1) << nccl::utility::lane()) - 1));
   }
   NCCL_DEVICE_INLINE int size() const {
     return ncclCoopPopc(lmask);
@@ -400,8 +401,14 @@ NCCL_DEVICE_INLINE T ncclCoopBcast(ncclCoopTile<nThreads>, T value, int root, bo
 }
 template <typename T>
 NCCL_DEVICE_INLINE T ncclCoopBcast(ncclCoopLanes coop, T value, int root, bool entrySync = true) {
+#if defined(__HIP_PLATFORM_AMD__)
+  // RCCL: __ffs and __fns only see lanes 0-31; find the root over the full wave64 mask.
+  ncclCoopMask_t m = coop.lmask;
+  int r = root == 0 ? __ffsll((unsigned long long)m) - 1 : __fns64(m, 0, 1 + root);
+#else
   uint32_t m = coop.lmask;
   uint32_t r = root == 0 ? __ffs(m) - 1 : __fns(m, 0, 1 + root);
+#endif
   constexpr int n = (sizeof(T) + 4 - 1) / 4;
   union {
     uint32_t u[n];
