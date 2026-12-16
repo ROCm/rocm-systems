@@ -1638,7 +1638,7 @@ if(ENABLE_CODE_COVERAGE)
   # Force-link the HIP device-data drain symbol so the host profile RT's
   # InstrProfilingPlatformROCm.cpp.o gets pulled in (it's only included on
   # demand). That .o registers the atexit hook which walks loaded HSA code
-  # objects, reads each device.elf's __llvm_prf_cnts via HSA introspection,
+  # objects, reads each one's __llvm_prf_cnts via HSA introspection,
   # and merges device counters into the same .profraw the host writes.
   # Without this, .profraw contains host counters only and llvm-cov reports
   # 0% on every device kernel.
