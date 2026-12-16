@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Extract, align, merge and audit verified multi-SIMD ATT replays (Python 3 + numpy)."""
 
 import argparse

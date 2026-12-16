@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Placement tables and fail-closed record/placement validation.
 use super::manifest::Manifest;
 use anyhow::{bail, Context, Result};

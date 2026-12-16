@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 .include "common.inc"
 
 // Leave exactly s32 and s105 free for logical rank and X. A live M0

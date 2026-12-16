@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 // Independent encoding samples for the LLVM vs. ISA table test. This stream
 // exercises instruction lengths and operands, and is never dispatched.
 .text

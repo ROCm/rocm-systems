@@ -98,3 +98,30 @@ python3 projects/remapper/scripts/gen_isa_table.py \
     projects/remapper/crates/remapper-rewrite/src/isa_gfx1250.json
 git diff -- projects/remapper/crates/remapper-rewrite/src/isa_gfx1250.json
 ```
+
+## CI and SDK integration
+
+The standalone CI job installs Rust 1.85.0 and stable in separate Ubuntu 24.04 jobs.
+Each job installs pytest, NumPy and the ROCm SDK core wheel in a virtual environment.
+The wheel supplies the HSA runtime, assembler, disassembler and linker. CMake passes
+the wheel root to Cargo, and CI adds its `lib` directory to `LD_LIBRARY_PATH` for the
+test executables. Set `REMAPPER_LOG=info` to see the resolved LLVM tool paths.
+
+For SDK integration, install the remapper first. From the repository root after the
+build above, run the following commands. The SDK loads the library at runtime.
+
+```bash
+cmake --install build/remapper --prefix "$PWD/build/remapper-install"
+cmake -S projects/rocprofiler-sdk -B build/sdk -DROCPROFILER_BUILD_TESTS=ON \
+    -Dremapper_ROOT="$PWD/build/remapper-install"
+```
+
+The SDK integration tests require a gfx1250 device and the ATT decoder.
+
+## License and provenance
+
+This project uses the [MIT license](LICENSE). The kernel analysis, prologue and
+placement table code originated in the Aegis kernel-replayer workspace under
+`crates/detr-cli/src/remap`. The crate inherits the workspace's
+`MIT OR Apache-2.0` license. This port uses the MIT option. The remapper builds
+and tests using the sources in this directory.

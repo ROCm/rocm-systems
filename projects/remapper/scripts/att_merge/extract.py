@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Reduce kept ATT traces to compact per-cell event files for alignment.
 
 Per cell (one replay tracing one SIMD of CU 0 on every shader engine), per shader engine:

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 // gfx1250 wave32 test kernels. Keep .text page-aligned with room for downward growth.
 .macro kernel name, preload=0, prefetch=255, args=64
     .text

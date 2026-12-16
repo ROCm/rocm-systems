@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! The HSA runtime functions the remapper calls, declared by hand from `hsa/hsa.h` and `hsa/hsa_ext_amd.h`.
 //!
 //! The remapper runs inside a process whose HSA runtime is already initialized (it is driven from a rocprofiler-sdk

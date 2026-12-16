@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Binary workgroup remap for multi-SIMD ATT on gfx1250: the code-object rewrite and the placement tables.
 //!
 //! A kernel's code object is rewritten statically: a prologue appended after the kernel picks each workgroup's
@@ -60,10 +63,14 @@ pub fn llvm_tool(name: &str) -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path).map(|d| d.join(name)));
     }
-    candidates
+    let tool = candidates
         .into_iter()
         .find(|p| p.is_file())
-        .with_context(|| format!("could not find {name}; set REMAPPER_LLVM_BIN or ROCM_PATH"))
+        .with_context(|| format!("could not find {name}; set REMAPPER_LLVM_BIN or ROCM_PATH"))?;
+    // Preserve symlink names (ld.lld selects its driver by argv[0]).
+    let tool = std::path::absolute(tool)?;
+    log::info!("{name}: {}", tool.display());
+    Ok(tool)
 }
 
 /// `llvm-objdump -d --mcpu=gfx1250` of a code object.

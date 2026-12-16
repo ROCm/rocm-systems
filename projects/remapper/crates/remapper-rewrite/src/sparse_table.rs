@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Sparse launch model: probe validation, assignment of logical workgroups to locations, the one-entry-per-location
 //! table, and placement checks. Fail closed: a launch that does not put exactly one workgroup on every WGP, or a
 //! replay whose workgroups did not run where they were assigned, invalidates the run.

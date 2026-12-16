@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Assembly templates and checked, byte-preserving operand substitution.
 use super::{
     analyze::Analysis,

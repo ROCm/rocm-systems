@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 // Shared by the rewrite and runtime unit tests. Build in a private directory
 // so concurrent Cargo tests never share intermediate files.
 use super::{llvm_tool, MCPU};

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Validate the merged timeline between barriers against ATT's same-run partner-SIMD stream.
 
 Replay j traces SIMD j in detail and also records the issue times of its partner SIMD p = j ^ 2 on the same CU

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Device memory and code-object loading through the process's HSA runtime.
 //!
 //! Every transfer is a host access or an `hsa_memory_copy`: the remapper runs inside kernel replay callbacks and

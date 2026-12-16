@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Minimal ELF64 little-endian access for AMDGPU code objects, and the two ways of adding the remap prologue
 //! without moving any existing virtual address: growing `.text` upward into the slack before the next allocated
 //! section, or downward into the unmapped gap below it.

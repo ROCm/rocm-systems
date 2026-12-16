@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Arrange rocprofv3's per-pass thread trace output of a remapped dispatch into the layout the merge reads.
 
 Usage: layout.py DISPATCH_DIR ROCPROF_OUTPUT_DIR [--merge] [--no-sequence-check]

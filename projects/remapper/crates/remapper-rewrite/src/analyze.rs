@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Static analysis of a gfx1250 kernel for the binary workgroup remap.
 //!
 //! Finds every instruction that reads the architected workgroup-id registers (ttmp9 = X, ttmp7 = Y | Z << 16) or

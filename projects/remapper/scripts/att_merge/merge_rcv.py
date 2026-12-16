@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Write one RCV-loadable rocprofv3 UI directory holding all four SIMDs of CU 0 on every shader engine.
 
 The reference replay (one sweep's SIMD-REF cell) is copied as-is: its occupancy, markers, realtime, partner-SIMD

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 .include "common.inc"
 
 // Reads for data offsets must be patched. Shift counts that construct

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Generate the remapper's gfx1250 instruction table from AMD's machine-readable ISA.
 
 Usage: gen_isa_table.py AMDGPU_ISA_CDNA5_XML OUT_JSON

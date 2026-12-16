@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 .include "common.inc"
 
 // X-only dispatch with sixteen argument dwords after the kernarg pointer.

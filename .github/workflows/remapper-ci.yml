@@ -49,6 +49,9 @@ jobs:
           "$sdk/lib/llvm/bin/llvm-mc" --version
           "$sdk/lib/llvm/bin/llvm-objdump" --version
           "$sdk/lib/llvm/bin/ld.lld" --version
+          # Cargo links against the wheel via ROCM_PATH. Its test executables
+          # also need the HSA runtime on the loader path on CPU-only runners.
+          echo "LD_LIBRARY_PATH=$sdk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "REMAPPER_LLVM_BIN=$sdk/lib/llvm/bin" >> "$GITHUB_ENV"
           cmake -S projects/remapper -B build/remapper -DROCM_PATH="$sdk" \
             -DPython3_EXECUTABLE="$VIRTUAL_ENV/bin/python" -DBUILD_TESTING=ON -DREMAPPER_LINT_TESTS=ON

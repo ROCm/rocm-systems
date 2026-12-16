@@ -78,6 +78,7 @@ add_custom_target(
 )
 
 install(FILES ${_remapper_lib} DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/remapper)
 install(
     FILES ${CMAKE_CURRENT_SOURCE_DIR}/include/remapper.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/remapper

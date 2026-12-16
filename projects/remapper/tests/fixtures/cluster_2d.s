@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 .include "common.inc"
 
 // A zero-size FUNC symbol forces analysis to infer the end from .text.

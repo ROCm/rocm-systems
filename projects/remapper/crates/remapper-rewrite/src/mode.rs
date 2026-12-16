@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! What the remap prologue does in one replay (the control block's mode word), and what that replay left in the
 //! tool buffers.
 

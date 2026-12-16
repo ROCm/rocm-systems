@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! gfx1250 instructions decoded from AMD's machine-readable ISA, for words LLVM's disassembler rejects.
 //!
 //! LLVM's AMDGPU disassembler requires fields an instruction does not use to hold the values its own assembler writes

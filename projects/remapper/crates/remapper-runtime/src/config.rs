@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};

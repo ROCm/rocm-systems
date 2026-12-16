@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Static code-object rewriting; the original body retains its addresses and all non-operand bytes.
 use super::{
     analyze::analyze_code_object,

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Rewrite the application's kernel for one dispatch and lay out its launch.
 
 use std::path::Path;

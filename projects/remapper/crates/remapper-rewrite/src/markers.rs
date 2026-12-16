@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Opt-in loop markers. Selected barrier instructions in the body become an `s_branch` to an out-of-line stub placed
 //! after the prologue, which writes an `s_ttracedata` word, runs the original instruction and branches back. ATT
 //! records the words of every wave on a shader engine, not only the traced WGP's, so each replay shows when every

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! Kernel replay side of the workgroup remapper: the pass schedule that turns one application dispatch into the
 //! record, check and ATT passes of the remap, the device buffers those passes use, and the report and pass list the
 //! ATT merge reads.

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Audit kept ATT traces and the merged RCV views of one campaign.
 
 1. Same work: for every (SE, SIMD), the traced wave has the same identity (A1 uid) and the same executed

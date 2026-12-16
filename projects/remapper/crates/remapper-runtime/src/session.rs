@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! One remapped dispatch: the pass schedule of a kernel replay loop.
 //!
 //! The replay loop submits one pass at a time. Before each, [`Session::pass_enter`] writes the control block (mode,

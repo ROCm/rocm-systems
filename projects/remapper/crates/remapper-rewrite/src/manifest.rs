@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! `manifest.json` of a remap run directory: the rewritten kernel's layout, the tool buffers the replayer allocates,
 //! and (once a record run has been turned into one) the placement table.
 

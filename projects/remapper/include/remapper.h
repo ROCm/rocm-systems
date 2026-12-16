@@ -159,7 +159,8 @@ const char *remapper_session_dir(remapper_session_t *session);
 /**
  * Free a session.
  *
- * @return 0 if every stage succeeded, 1 if the remap failed (see the report),
+ * @return 0 if every stage succeeded, 1 if the remap failed (see
+ * @ref remapper_last_error for the reason recorded in report.json),
  * -1 if the loop ended before the schedule did.
  */
 int remapper_end_dispatch(remapper_session_t *session);

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! `libremapper.so`: the C ABI in `include/remapper.h`.
 #![allow(non_camel_case_types)]
 #![allow(unsafe_code)] // This crate implements the C ABI.
@@ -248,7 +251,8 @@ pub unsafe extern "C" fn remapper_wants_dispatch(remapper: *mut remapper_t) -> c
 }
 
 /// # Safety
-/// Non-null handles must be live. A non-null `kernel` must be an initialized record with a
+/// Non-null handles must be live. A non-null `kernel` must have a readable u64 size prefix.
+/// If large enough for the current ABI, it must be an initialized record with a
 /// NUL-terminated name and a single readable code object allocation of `code_object_size` bytes
 /// (at most `isize::MAX`). Keep the record and its data unchanged for the call.
 #[no_mangle]
@@ -259,15 +263,20 @@ pub unsafe extern "C" fn remapper_begin_dispatch(
     guard(std::ptr::null_mut(), || {
         // SAFETY: The caller keeps the handle live. All access to its contents goes through the mutex.
         let r = unsafe { remapper.as_ref() }.context("remapper is NULL")?;
-        // SAFETY: The caller keeps the initialized kernel record readable and immutable for this call.
-        let k = unsafe { kernel.as_ref() }.context("kernel is NULL")?;
-        if (k.size as usize) < std::mem::size_of::<remapper_kernel_t>() {
+        if kernel.is_null() {
+            bail!("kernel is NULL");
+        }
+        // SAFETY: All ABI versions start with a readable u64 size. An older
+        // caller may have allocated only this prefix, so do not borrow the full record yet.
+        let size = unsafe { kernel.cast::<u64>().read() };
+        if size < std::mem::size_of::<remapper_kernel_t>() as u64 {
             bail!(
-                "remapper_kernel_t size {} is smaller than {}",
-                k.size,
+                "remapper_kernel_t size {size} is smaller than {}",
                 std::mem::size_of::<remapper_kernel_t>()
             );
         }
+        // SAFETY: The checked size covers the record, which the caller lends immutably.
+        let k = unsafe { &*kernel };
         // SAFETY: The kernel record owns or borrows a C string that stays valid through begin_dispatch.
         let name = unsafe { opt_str(k.kernel_name) }?.context("kernel_name is NULL")?;
         if k.code_object.is_null() || k.code_object_size == 0 {
@@ -298,8 +307,8 @@ pub unsafe extern "C" fn remapper_begin_dispatch(
 }
 
 /// # Safety
-/// Non-null arguments must give exclusive access to a live session and an initialized
-/// `remapper_pass_plan_t` with `size` set for the duration of this call.
+/// Non-null arguments must give exclusive access to a live session and a readable u64 size
+/// prefix, followed by the rest of the initialized plan if the size covers the current ABI.
 #[no_mangle]
 pub unsafe extern "C" fn remapper_pass_enter(
     session: *mut remapper_session_t,
@@ -307,15 +316,20 @@ pub unsafe extern "C" fn remapper_pass_enter(
     plan: *mut remapper_pass_plan_t,
 ) -> c_int {
     guard(-1, || {
-        // SAFETY: The caller provides exclusive access to the initialized output record for this call.
-        let plan = unsafe { plan.as_mut() }.context("plan is NULL")?;
-        if (plan.size as usize) < std::mem::size_of::<remapper_pass_plan_t>() {
+        if plan.is_null() {
+            bail!("plan is NULL");
+        }
+        // SAFETY: All ABI versions start with a readable u64 size. An older
+        // caller may have allocated only this prefix, so do not borrow the full record yet.
+        let size = unsafe { plan.cast::<u64>().read() };
+        if size < std::mem::size_of::<remapper_pass_plan_t>() as u64 {
             bail!(
-                "remapper_pass_plan_t size {} is smaller than {}",
-                plan.size,
+                "remapper_pass_plan_t size {size} is smaller than {}",
                 std::mem::size_of::<remapper_pass_plan_t>()
             );
         }
+        // SAFETY: The checked size covers the record, which the caller lends exclusively.
+        let plan = unsafe { &mut *plan };
         plan.set(&PassPlan {
             dispatch: None,
             trace: None,
@@ -361,7 +375,13 @@ pub unsafe extern "C" fn remapper_end_dispatch(session: *mut remapper_session_t)
     guard(-1, move || {
         Ok(match (s.session.done(), s.session.failed()) {
             (false, _) => -1,
-            (true, true) => 1,
+            (true, true) => {
+                let reason = s.session.report()["reason"]
+                    .as_str()
+                    .unwrap_or("remap failed");
+                set_error(reason.to_owned());
+                1
+            }
             (true, false) => 0,
         })
     })
@@ -426,12 +446,28 @@ mod tests {
             assert!(!r.is_null());
             assert_eq!(remapper_wants_dispatch(r), 1);
             assert!(remapper_begin_dispatch(r, std::ptr::null()).is_null());
+            // Model an old caller that allocated only the size field.
+            let mut prefix = 8_u64;
+            assert!(remapper_begin_dispatch(r, std::ptr::addr_of!(prefix).cast()).is_null());
+            assert!(CStr::from_ptr(remapper_last_error())
+                .to_bytes()
+                .starts_with(b"remapper_kernel_t size 8"));
+            assert_eq!(
+                remapper_pass_enter(
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::addr_of_mut!(prefix).cast()
+                ),
+                -1
+            );
+            assert!(CStr::from_ptr(remapper_last_error())
+                .to_bytes()
+                .starts_with(b"remapper_pass_plan_t size 8"));
+            assert_eq!(prefix, 8);
             let mut plan = remapper_pass_plan_t {
-                size: 8,
+                size: size_of::<remapper_pass_plan_t>() as u64,
                 ..Default::default()
             };
-            assert_eq!(remapper_pass_enter(std::ptr::null_mut(), 0, &mut plan), -1);
-            plan.size = size_of::<remapper_pass_plan_t>() as u64;
             assert_eq!(remapper_pass_enter(std::ptr::null_mut(), 0, &mut plan), -1);
             assert_eq!((plan.replace_dispatch, plan.trace), (0, 0));
             assert_eq!(remapper_pass_exit(std::ptr::null_mut(), 0), -1);

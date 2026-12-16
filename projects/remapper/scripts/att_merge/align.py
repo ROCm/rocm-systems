@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
 """Cross-replay timeline alignment on CU 0 of every shader engine, scored on held-out shared events.
 
 Replay r traces SIMD r. For an ordered replay pair (r, q) and one shader engine, a method maps r's shader clock

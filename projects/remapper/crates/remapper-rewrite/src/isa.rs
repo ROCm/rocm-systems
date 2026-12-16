@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 //! gfx1250 instructions as printed by `llvm-objdump -d`, with the scalar-register reads and writes the remap
 //! analysis needs. Only scalar registers are modeled; everything the model is unsure about is treated
 //! conservatively by the caller (as a read that keeps a value live, never as a kill).
