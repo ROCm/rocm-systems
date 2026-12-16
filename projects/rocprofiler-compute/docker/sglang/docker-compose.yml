@@ -6,13 +6,12 @@ services:
       args:
         # Empty: no pip. working-tree: pip deps. CMake /app/projects/rocprofiler-compute.
         COMPUTE: ${COMPUTE:-}
-        ROCM_VERSION: ${ROCM_VERSION:-latest}
+        ROCM_VERSION: ${ROCM_VERSION}
         GFX_ARCH: ${GFX_ARCH:-gfx950}
         SGLANG_BASE_IMAGE: ${SGLANG_BASE_IMAGE}
-        ROCM_DIST_NAME: ${ROCM_DIST_NAME}
         SGLANG_GIT_REF: ${SGLANG_GIT_REF}
         AITER_COMMIT: ${AITER_COMMIT}
-    image: "rocprofiler-compute-sglang-<username>:${ROCM_VERSION}-${IMAGE:-source}"
+    image: "rocprofiler-compute-sglang-<username>:${ROCM_VERSION:-none}-${IMAGE:-source}"
     devices:
       - /dev/kfd
       - /dev/dri
