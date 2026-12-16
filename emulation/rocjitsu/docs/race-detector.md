@@ -344,9 +344,10 @@ tensor, asynchronous or cluster access to LDS. LLVM inserts the flush before
 each such access under the subtarget feature
 `needs-lds-flush-for-async-lds-access`
 ([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
-LLVM emits the flush as a `ds_or_b32` of zero from six lanes to one dword,
-followed by `s_wait_dscnt 0`. The check treats a 32-bit DS OR from six or more
-lanes to one dword as a flush; a FLAT atomic is not a flush.
+LLVM emits the flush as a `ds_or_b32` of zero from lanes 0 to 5 to one dword,
+followed by `s_wait_dscnt 0`. The check recognizes only that `ds_or_b32` as a
+flush. Any other instruction that writes LDS, such as an OR from other lanes, an
+OR of a nonzero value or a FLAT atomic, is a write.
 
 With the `lds_flush` option enabled, the plugin reports a tensor or asynchronous
 copy that accesses LDS bytes stored by an earlier DS or FLAT write, when no
@@ -358,12 +359,14 @@ checks report. A flush by the writing wave is ordered after the wave's earlier
 writes; a flush by another wave needs a barrier or barrier cell between the
 write and the flush. A flush is ordered before a copy by the flushing wave once
 a DS wait completes it, and before a copy by another wave once a barrier or
-barrier cell orders it. A write whose bytes a later write of the same wave
-covers entirely is not checked. A copy ordered after the earlier write and not
-after the later one races with the later write. The race checks report that
+barrier cell orders it. A byte that a later write of the same wave overwrites is
+checked only against the later write. A copy ordered after the earlier write and
+not after the later one races with the later write. The race checks report that
 race, except a write-after-write race with a tensor or asynchronous load, which
-they report only with `lds_waw` enabled. The check applies to CDNA 5. It is off
-by default; enable it with:
+they report only with `lds_waw` enabled. The check applies to the LDS of the
+workgroup that issues the copy on CDNA 5; it does not check the LDS of a peer
+workgroup that a cluster load multicasts to. It is off by default; enable it
+with:
 
 ```json
 { "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true } } }

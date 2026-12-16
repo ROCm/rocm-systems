@@ -37,6 +37,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <ios>
@@ -119,6 +120,33 @@ IntervalSet lds_range_bytes(const RaceDetector &detector, std::span<const LdsByt
   }
   bytes.finalize();
   return bytes;
+}
+
+/// Whether a DS access is the LDS flush LLVM emits: a `ds_or_b32` of zero from
+/// lanes 0 to 5 to one dword (docs/race-detector.md, "LDS flush reporting").
+bool is_lds_flush(const Instruction &inst, const amdgpu::VectorMemState &d,
+                  std::span<const uint32_t, 64> laneBytes, std::span<const uint64_t> addresses) {
+  constexpr uint32_t kLanes = 6;
+  if (inst.mnemonic() != "ds_or_b32" || d.wf_size < kLanes) {
+    return false;
+  }
+  const size_t stride = d.store_data.size() / d.wf_size;
+  if (stride < sizeof(uint32_t)) {
+    return false;
+  }
+  for (uint32_t lane = 0; lane < laneBytes.size(); ++lane) {
+    if ((laneBytes[lane] != 0) != (lane < kLanes)) {
+      return false;
+    }
+  }
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    uint32_t operand = 0;
+    std::memcpy(&operand, &d.store_data[lane * stride], sizeof(operand));
+    if (laneBytes[lane] != 4 || addresses[lane] != addresses[0] || operand != 0) {
+      return false;
+    }
+  }
+  return addresses[0] % 4 == 0;
 }
 
 void warn_cluster_peer_writes_ignored_once() {
@@ -935,7 +963,14 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessCancelled(const Instruction &inst,
                                                        amdgpu::Wavefront &wf) {
   if (wf.has_plugin_state(slot_index())) {
     auto *state = get_state(wf);
-    state->mixed_lds.reset();
+    // Cancelling an issue other than the pending mixed FLAT access leaves that
+    // access pending.
+    if (state->mixed_lds && state->mixed_lds->instruction == &inst) {
+      state->mixed_lds.reset();
+    } else if (state->mixed_lds && state->mixed_lds->flush_after_instruction == &inst) {
+      state->mixed_lds->flush_after = EventId{};
+      state->mixed_lds->flush_after_instruction = nullptr;
+    }
     state->race_state->cancelRoutedIssue(inst);
   }
 }
@@ -973,6 +1008,12 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
   }
   if (pending.acquires_barrier_cells) {
     detector.acquireBarrierCells(wave, pending.intervals);
+  }
+  // A flush issued after the access (flush_after), as LLVM places it, covers
+  // the write.
+  if (auto *tracker = detector.ldsFlush(); tracker && pending.flush_writer) {
+    tracker->recordLateWrite(wave, pending.event, pending.intervals, *pending.flush_writer,
+                             pending.flush_after);
   }
   detector.attachLdsIntervals(pending.event, std::move(pending.intervals));
   s->mixed_lds.reset();
@@ -1249,6 +1290,7 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
         mixedFlat && d.routed_issue_info && !intervals.empty() && !obligations.empty();
     if (defer_lds) {
       auto &pending = s->mixed_lds.emplace(RaceWavefrontState::MixedLdsAccess{});
+      pending.instruction = &inst;
       pending.order = ldsOrder;
       pending.reads = d.is_load || ldsAccess.read_modify_write;
       pending.writes = !d.is_load || ldsAccess.read_modify_write;
@@ -1318,36 +1360,26 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     if (defer_lds) {
       s->mixed_lds->intervals = std::exchange(intervals, IntervalSet{});
     }
-    // A mixed FLAT access writes its LDS lanes after its global lanes complete,
-    // possibly after a later flush issues. The flush follows the access in
-    // program order, as LLVM places it, so it covers the write.
-    const bool flush_check = detector->ldsFlush() && !ldsAccess.barrier_arrive;
-    const bool flush_write = flush_check && (!d.is_load || d.atomic_op != amdgpu::AtomicOp::NONE);
-    IntervalSet flush_bytes;
-    if (flush_write) {
-      flush_bytes = defer_lds ? s->mixed_lds->intervals : intervals;
-    }
     const auto event =
         rs->registerEventWithIntervals(instruction, type, std::move(intervals), obligations,
                                        memoryOrder, ldsAccess, defer_lds || d.ds_src2);
-    if (flush_write) {
-      // The aligned dword updated by every lane of a DS atomic, if all update one dword.
-      std::optional<int> dword;
-      bool one_dword = native_ds && numAddressSets == 1 && inst.data()->tag() == amdgpu::LOCAL_MEM;
-      int lanes = 0;
-      for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-        if (laneBytes[0][lane] == 0) {
-          continue;
+    if (auto *tracker = detector->ldsFlush();
+        tracker && event.isValid() && !ldsAccess.barrier_arrive &&
+        (!d.is_load || d.atomic_op != amdgpu::AtomicOp::NONE)) {
+      if (defer_lds) {
+        // A mixed FLAT access writes its LDS lanes after its global lanes
+        // complete, if its issue is not cancelled, possibly after a later flush
+        // issues; onAmdgpuMixedFlatLdsAccess() records the write.
+        s->mixed_lds->flush_writer = instruction;
+      } else if (numAddressSets == 1 && is_lds_flush(inst, d, laneBytes[0], addressSets[0])) {
+        tracker->recordFlush(waveId, event);
+        if (s->mixed_lds && s->mixed_lds->flush_writer && !s->mixed_lds->flush_after.isValid()) {
+          s->mixed_lds->flush_after = event;
+          s->mixed_lds->flush_after_instruction = &inst;
         }
-        ++lanes;
-        const int lane_dword = static_cast<int>(addressSets[0][lane] / 4);
-        one_dword = one_dword && laneBytes[0][lane] == 4 && addressSets[0][lane] % 4 == 0 &&
-                    (!dword || *dword == lane_dword);
-        dword = lane_dword;
+      } else {
+        tracker->recordWrite(waveId, event, detector->events().ldsIntervals(event), instruction);
       }
-      record_lds_flush_write(wf, instruction, event, flush_bytes,
-                             d.atomic_op == amdgpu::AtomicOp::OR, one_dword ? dword : std::nullopt,
-                             lanes);
     }
     if (event.isValid() && d.ds_src2) {
       src2Reads.finalize();
@@ -1534,7 +1566,7 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
         std::vector<LdsByteRange> sources;
         for (uint64_t lanes = sourceLanes; lanes; lanes &= lanes - 1) {
           sources.push_back(
-              {.address = access.lds_source_addresses[std::countr_zero(lanes)], .bytes = bytes});
+              {.address = d.per_lane_lds_addr[std::countr_zero(lanes)], .bytes = bytes});
         }
         check_lds_flush(wf, instruction, lds_range_bytes(*detector, sources));
       }
@@ -1662,8 +1694,8 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   s->tensor_transfer = rs->registerLdsRangeEvent(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
       ranges, obligations, memoryOrder);
-  if (detector->ldsFlush()) {
-    check_lds_flush(wf, instruction, lds_range_bytes(*detector, ranges));
+  if (detector->ldsFlush() && s->tensor_transfer.isValid()) {
+    check_lds_flush(wf, instruction, detector->events().ldsIntervals(s->tensor_transfer));
   }
 }
 
@@ -1723,26 +1755,6 @@ void RaceDetectorPlugin::check_lds_flush(const amdgpu::Wavefront &wf,
     text += "END_MISSING_FLUSH\n";
     std::lock_guard<std::mutex> lock(report_mutex_);
     sink().write(text);
-  }
-}
-
-void RaceDetectorPlugin::record_lds_flush_write(const amdgpu::Wavefront &wf,
-                                                const InstructionSnapshot &instruction,
-                                                EventId event, const IntervalSet &bytes, bool is_or,
-                                                std::optional<int> or_dword, int or_lanes) {
-  auto *s = get_state(wf);
-  if (!s || !s->race_state) {
-    return;
-  }
-  auto *rs = s->race_state.get();
-  LdsFlushTracker *tracker = rs->getDetector()->ldsFlush();
-  if (!tracker) {
-    return;
-  }
-  if (is_or) {
-    tracker->recordAtomic(rs->getWaveId(), event, or_dword, or_lanes, bytes, instruction);
-  } else {
-    tracker->recordWrite(rs->getWaveId(), event, bytes, instruction);
   }
 }
 

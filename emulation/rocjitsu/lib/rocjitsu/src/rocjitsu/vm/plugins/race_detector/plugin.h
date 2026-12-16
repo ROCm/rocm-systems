@@ -130,6 +130,8 @@ struct RaceWavefrontState : WavefrontState {
       int bytes;
       uint8_t atomic_bytes;
     };
+    /// The FLAT instruction whose LDS lanes are pending.
+    const Instruction *instruction = nullptr;
     EventId event;
     MemoryOrderClass order;
     bool reads;
@@ -139,6 +141,12 @@ struct RaceWavefrontState : WavefrontState {
     bool acquires_barrier_cells = false;
     std::vector<Lane> lanes;
     IntervalSet intervals;
+    /// For the LDS flush check: the pending store or atomic, the first flush
+    /// its wave issued after that access, and the flush's instruction, which
+    /// identifies the flush if its issue is cancelled.
+    std::optional<InstructionSnapshot> flush_writer;
+    EventId flush_after;
+    const Instruction *flush_after_instruction = nullptr;
   };
   std::optional<MixedLdsAccess> mixed_lds;
 
@@ -293,13 +301,6 @@ private:
   /// Report the earlier writes that need a flush before `instruction`, a copy of `bytes`.
   void check_lds_flush(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
                        const IntervalSet &bytes);
-  /// Record a DS or FLAT write to LDS for the flush check.
-  ///
-  /// `or_dword` is the dword addressed by all lanes of a DS OR, and `or_lanes` the number of
-  /// lanes; both are unused for another write.
-  void record_lds_flush_write(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
-                              EventId event, const IntervalSet &bytes, bool is_or,
-                              std::optional<int> or_dword, int or_lanes);
 };
 
 } // namespace rocjitsu::plugins::race_detector

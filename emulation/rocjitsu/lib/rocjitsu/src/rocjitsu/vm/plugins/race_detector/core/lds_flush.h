@@ -19,8 +19,8 @@ namespace rocjitsu::plugins::race_detector {
 /// earlier DS or FLAT write, when no LDS flush is ordered between the write and
 /// the copy.
 ///
-/// A flush is a 32-bit DS OR from six or more lanes to one dword
-/// (docs/race-detector.md, "LDS flush reporting").
+/// The plugin passes recordFlush() only the flush that docs/race-detector.md,
+/// "LDS flush reporting", describes.
 ///
 /// A write by the copying wave is checked whenever it issued before the copy.
 /// A write by another wave is checked only once a barrier or an LDS barrier
@@ -31,30 +31,73 @@ public:
   /// Whether `event`, an LDS access, is ordered before an access by `accessor`.
   using OrderedBefore = std::function<bool(WaveId accessor, EventId event)>;
 
-  /// An atomic with fewer active lanes is not a flush.
-  static constexpr int kFlushLanes = 6;
-
   LdsFlushTracker(int waves, OrderedBefore orderedBefore)
       : waves_(static_cast<size_t>(waves)), orderedBefore_(std::move(orderedBefore)) {}
 
   /// @brief Record a DS or FLAT store or atomic to LDS.
   void recordWrite(WaveId wave, EventId event, const IntervalSet &bytes,
                    const InstructionSnapshot &instruction) {
-    addWrite(wave, event, bytes, instruction);
+    if (!event.isValid() || bytes.empty()) {
+      return;
+    }
+    // Only the last write to a byte can need a flush: a copy ordered after an
+    // earlier write and not after the later one races with the later write,
+    // and the race checks report it (a write-after-write race with a tensor or
+    // asynchronous load only with lds_waw).
+    Wave &w = waves_[wave.value];
+    if (w.late) {
+      normalize(w);
+    }
+    for (const auto &saved : w.overwritten) {
+      release(saved);
+    }
+    w.overwritten.clear();
+    w.latest = event;
+    overwrite(w, event, bytes, /*save=*/true);
+    w.writes.push_back({event, bytes, instruction, {}});
   }
 
-  /// @brief Record a DS OR, as a flush or as a write.
+  /// @brief Record a late write: a write recorded at its issue position once
+  /// it accesses LDS, after later writes of its wave, such as the LDS lanes of
+  /// a mixed FLAT store.
   ///
-  /// `dword` is the LDS dword every active lane addresses, or nullopt when the
-  /// lanes address more than one. Returns whether the atomic is a flush.
-  bool recordAtomic(WaveId wave, EventId event, std::optional<int> dword, int lanes,
-                    const IntervalSet &bytes, const InstructionSnapshot &instruction) {
-    if (!dword || lanes < kFlushLanes || !event.isValid()) {
-      addWrite(wave, event, bytes, instruction);
-      return false;
+  /// `flush`, if valid, is the first flush its wave issued after the write.
+  void recordLateWrite(WaveId wave, EventId event, const IntervalSet &bytes,
+                       const InstructionSnapshot &instruction, EventId flush) {
+    if (!event.isValid()) {
+      return;
     }
-    const int flush = static_cast<int>(flushes_.size());
-    int refs = 0;
+    Wave &w = waves_[wave.value];
+    IntervalSet rest = bytes;
+    // The latest write may still be cancelled, so the late write keeps the
+    // bytes it shares with the latest write until the wave's next write or a
+    // cancel.
+    for (const auto &later : w.writes) {
+      if (later.event.value > event.value && later.event != w.latest) {
+        rest = subtract(rest, later.bytes);
+      }
+    }
+    if (rest.empty()) {
+      return;
+    }
+    overwrite(w, event, rest, /*save=*/false);
+    std::vector<int> flushes;
+    if (flush.isValid()) {
+      const int f = allocateFlush(flush, wave);
+      flushes_[static_cast<size_t>(f)].refs = 1;
+      unreleased_.push_back(f);
+      flushes.push_back(f);
+    }
+    w.writes.push_back({event, std::move(rest), instruction, std::move(flushes)});
+    w.late = w.late || (w.latest.isValid() && w.latest.value > event.value);
+  }
+
+  /// @brief Record an LDS flush.
+  void recordFlush(WaveId wave, EventId event) {
+    if (!event.isValid()) {
+      return;
+    }
+    const int flush = allocateFlush(event, wave);
     for (size_t i = 0; i < waves_.size(); ++i) {
       const bool own = static_cast<int>(i) == wave.value;
       for (auto &write : waves_[i].writes) {
@@ -65,30 +108,43 @@ public:
           continue;
         }
         write.flushes.push_back(flush);
-        ++refs;
+        ++flushes_[static_cast<size_t>(flush)].refs;
       }
     }
-    std::erase_if(unreleased_, [&](int f) { return flushes_[static_cast<size_t>(f)].refs == 0; });
     // A flush covers only earlier writes, so one that covers none never will.
-    if (refs != 0) {
-      flushes_.push_back({event, wave, refs});
+    if (flushes_[static_cast<size_t>(flush)].refs == 0) {
+      free_.push_back(flush);
+    } else {
       unreleased_.push_back(flush);
     }
-    return true;
   }
 
   /// @brief Forget the writes and flushes that `wave` recorded at event `from`
   /// or later, for an issue that was cancelled.
   void cancel(WaveId wave, EventId from) {
     const auto cancelled = [&](EventId event) { return event.value >= from.value; };
-    const auto cancelledFlush = [&](int flush) {
+    std::vector<int> gone;
+    std::erase_if(unreleased_, [&](int flush) {
       const Flush &f = flushes_[static_cast<size_t>(flush)];
-      return f.wave == wave && cancelled(f.event);
-    };
-    std::erase_if(unreleased_, cancelledFlush);
-    for (auto &w : waves_) {
-      for (auto &write : w.writes) {
-        std::erase_if(write.flushes, cancelledFlush);
+      const bool drop = f.wave == wave && cancelled(f.event);
+      if (drop) {
+        gone.push_back(flush);
+      }
+      return drop;
+    });
+    if (!gone.empty()) {
+      const auto isGone = [&](int flush) { return std::ranges::find(gone, flush) != gone.end(); };
+      for (auto &w : waves_) {
+        for (auto &write : w.writes) {
+          std::erase_if(write.flushes, isGone);
+        }
+        for (auto &write : w.overwritten) {
+          std::erase_if(write.flushes, isGone);
+        }
+      }
+      for (const int flush : gone) {
+        flushes_[static_cast<size_t>(flush)].refs = 0;
+        free_.push_back(flush);
       }
     }
     Wave &w = waves_[wave.value];
@@ -100,18 +156,18 @@ public:
       return drop;
     });
     if (w.latest.isValid() && cancelled(w.latest)) {
-      for (auto &write : w.overwritten) {
-        std::erase_if(write.flushes, cancelledFlush);
-        for (const int flush : write.flushes) {
-          if (flushes_[static_cast<size_t>(flush)].refs++ == 0 &&
-              std::ranges::find(unreleased_, flush) == unreleased_.end()) {
-            unreleased_.push_back(flush);
-          }
+      for (auto &saved : w.overwritten) {
+        auto rest = std::ranges::find(w.writes, saved.event, &Write::event);
+        if (rest == w.writes.end()) {
+          w.writes.push_back(std::move(saved));
+        } else {
+          rest->bytes = std::move(saved.bytes);
+          release(saved);
         }
-        w.writes.push_back(std::move(write));
       }
       w.overwritten.clear();
       w.latest = EventId{};
+      normalize(w);
     }
   }
 
@@ -158,12 +214,11 @@ public:
 
   /// Writes of `wave` that the tracker holds.
   size_t trackedWrites(WaveId wave) const { return waves_[wave.value].writes.size(); }
-  /// Flushes that cover a write the tracker holds and are not yet ordered
-  /// before every wave.
-  size_t trackedFlushes() const {
-    return static_cast<size_t>(std::ranges::count_if(
-        unreleased_, [&](int flush) { return flushes_[static_cast<size_t>(flush)].refs > 0; }));
-  }
+  /// Flushes that cover a write the tracker holds, or a write it keeps to
+  /// restore if the overwriting issue is cancelled.
+  size_t trackedFlushes() const { return unreleased_.size(); }
+  /// Flush records allocated, in use or free.
+  size_t flushCapacity() const { return flushes_.size(); }
   /// Calls to the OrderedBefore function so far.
   uint64_t orderingQueries() const { return orderingQueries_; }
 
@@ -178,15 +233,20 @@ private:
   };
   struct Wave {
     std::vector<Write> writes;
-    /// The writes that the wave's latest write overwrote, kept until the
-    /// wave's next write so that cancelling the latest write restores them.
+    /// The wave's writes as they were before its latest write overwrote some
+    /// of their bytes, kept until the wave's next write so that cancelling the
+    /// latest write restores them.
     std::vector<Write> overwritten;
     EventId latest;
+    /// A late write was recorded after the latest write, so a byte may belong
+    /// to two writes until normalize() runs.
+    bool late = false;
   };
   struct Flush {
     EventId event;
     WaveId wave;
-    /// The number of held writes whose `flushes` include this flush.
+    /// The number of writes in Wave::writes and Wave::overwritten whose
+    /// `flushes` include this flush. The record is free when it is zero.
     int refs;
   };
 
@@ -206,45 +266,86 @@ private:
     });
   }
 
-  void addWrite(WaveId wave, EventId event, const IntervalSet &bytes,
-                const InstructionSnapshot &instruction) {
-    if (!event.isValid() || bytes.empty()) {
-      return;
+  int allocateFlush(EventId event, WaveId wave) {
+    if (free_.empty()) {
+      flushes_.push_back({event, wave, 0});
+      return static_cast<int>(flushes_.size() - 1);
     }
-    // Only the last write to a byte can need a flush: a copy ordered after an
-    // earlier write and not after the later one races with the later write,
-    // and the race checks report it (a write-after-write race with a tensor or
-    // asynchronous load only with lds_waw).
-    Wave &w = waves_[wave.value];
-    w.overwritten.clear();
-    w.latest = event;
-    std::erase_if(w.writes, [&](Write &older) {
-      const bool drop = covers(bytes, older.bytes);
+    const int flush = free_.back();
+    free_.pop_back();
+    flushes_[static_cast<size_t>(flush)] = {event, wave, 0};
+    return flush;
+  }
+
+  /// Remove `bytes` from the writes of `w` issued before `event`, saving each
+  /// changed write in Wave::overwritten if `save`.
+  void overwrite(Wave &w, EventId event, const IntervalSet &bytes, bool save) {
+    for (auto &older : w.writes) {
+      if (older.event.value < event.value && overlaps(older.bytes, bytes)) {
+        if (save) {
+          w.overwritten.push_back(older);
+          acquire(older);
+        }
+        older.bytes = subtract(older.bytes, bytes);
+      }
+    }
+    std::erase_if(w.writes, [&](const Write &older) {
+      const bool drop = older.bytes.empty();
       if (drop) {
         release(older);
-        w.overwritten.push_back(std::move(older));
       }
       return drop;
     });
-    w.writes.push_back({event, bytes, instruction, {}});
+  }
+
+  /// Give each byte of `w` to its last write in issue order, after a late
+  /// write or a restore by cancel() left a byte in two writes.
+  void normalize(Wave &w) {
+    w.late = false;
+    std::vector<Write *> order;
+    for (auto &write : w.writes) {
+      order.push_back(&write);
+    }
+    std::ranges::sort(order, std::ranges::greater{},
+                      [](const Write *write) { return write->event.value; });
+    IntervalSet taken;
+    for (Write *write : order) {
+      IntervalSet bytes = write->bytes;
+      write->bytes = subtract(write->bytes, taken);
+      for (const auto &iv : bytes) {
+        taken.append(iv.start, iv.end);
+      }
+      taken.finalize();
+    }
+    std::erase_if(w.writes, [&](const Write &write) {
+      const bool drop = write.bytes.empty();
+      if (drop) {
+        release(write);
+      }
+      return drop;
+    });
+  }
+
+  void acquire(const Write &write) {
+    for (const int flush : write.flushes) {
+      ++flushes_[static_cast<size_t>(flush)].refs;
+    }
   }
 
   void release(const Write &write) {
     for (const int flush : write.flushes) {
-      --flushes_[static_cast<size_t>(flush)].refs;
+      if (--flushes_[static_cast<size_t>(flush)].refs == 0) {
+        std::erase(unreleased_, flush);
+        free_.push_back(flush);
+      }
     }
   }
 
-  /// Drop the flushes that cover no write the tracker holds, and the writes
-  /// covered by a flush that is ordered before every wave.
+  /// Drop the writes covered by a flush that is ordered before every wave.
   void retireFlushes() {
     std::vector<int> released;
     std::erase_if(unreleased_, [&](int flush) {
-      const Flush &f = flushes_[static_cast<size_t>(flush)];
-      if (f.refs == 0) {
-        return true;
-      }
-      const bool done = orderedBeforeEveryWave(f.event);
+      const bool done = orderedBeforeEveryWave(flushes_[static_cast<size_t>(flush)].event);
       if (done) {
         released.push_back(flush);
       }
@@ -253,28 +354,47 @@ private:
     if (released.empty()) {
       return;
     }
-    for (auto &w : waves_) {
-      std::erase_if(w.writes, [&](const Write &write) {
-        const bool drop = std::ranges::any_of(write.flushes, [&](int flush) {
-          return std::ranges::find(released, flush) != released.end();
-        });
-        if (drop) {
-          release(write);
-        }
-        return drop;
+    // A write kept for a cancel is dropped too: the flush covers it if restored.
+    const auto covered = [&](const Write &write) {
+      const bool drop = std::ranges::any_of(write.flushes, [&](int flush) {
+        return std::ranges::find(released, flush) != released.end();
       });
+      if (drop) {
+        release(write);
+      }
+      return drop;
+    };
+    for (auto &w : waves_) {
+      std::erase_if(w.writes, covered);
+      std::erase_if(w.overwritten, covered);
     }
   }
 
-  /// Whether `outer` covers every byte of `inner`. Both are finalized.
-  static bool covers(const IntervalSet &outer, const IntervalSet &inner) {
-    for (const auto &iv : inner) {
-      auto it = std::ranges::upper_bound(outer, iv.start, {}, &Interval::start);
-      if (it == outer.begin() || std::prev(it)->end < iv.end) {
-        return false;
+  static bool overlaps(const IntervalSet &a, const IntervalSet &b) {
+    return std::ranges::any_of(
+        b, [&](const Interval &iv) { return a.overlapsRange(iv.start, iv.end); });
+  }
+
+  /// The bytes of `a` not in `b`. Both are finalized.
+  static IntervalSet subtract(const IntervalSet &a, const IntervalSet &b) {
+    IntervalSet rest;
+    auto next = b.begin();
+    for (const auto &iv : a) {
+      while (next != b.end() && next->end <= iv.start) {
+        ++next;
+      }
+      int start = iv.start;
+      for (auto cut = next; cut != b.end() && cut->start < iv.end; ++cut) {
+        if (cut->start > start) {
+          rest.append(start, cut->start);
+        }
+        start = std::max(start, cut->end);
+      }
+      if (start < iv.end) {
+        rest.append(start, iv.end);
       }
     }
-    return true;
+    return rest;
   }
 
   static std::optional<Interval> firstOverlap(const IntervalSet &a, const IntervalSet &b) {
@@ -291,10 +411,11 @@ private:
   }
 
   std::vector<Wave> waves_;
-  /// Flushes that covered a write when they issued, indexed by Write::flushes.
+  /// Flush records, indexed by Write::flushes.
   std::vector<Flush> flushes_;
-  /// Flushes that cover a write the tracker holds and are not yet ordered
-  /// before every wave.
+  /// Indices of the flush records not in use.
+  std::vector<int> free_;
+  /// Flushes that some held write references, which retireFlushes() checks.
   std::vector<int> unreleased_;
   OrderedBefore orderedBefore_;
   uint64_t orderingQueries_ = 0;
