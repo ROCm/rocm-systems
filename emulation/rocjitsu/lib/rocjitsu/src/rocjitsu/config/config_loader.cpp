@@ -866,7 +866,24 @@ using FactoryFn = std::function<ComponentResult(const std::string &name, const C
                                                 const ComponentContext &context,
                                                 util::DiagnosticEmitter emit_error)>;
 
-using FactoryMap = std::unordered_map<std::string, FactoryFn>;
+/// What a factory builds, for queries that read the topology without building it.
+enum class ComponentKind : uint8_t {
+  Other,
+  WorkgroupProcessor, ///< A amdgpu::WorkgroupProcessor.
+};
+
+/// A component type's factory and the kind of component it builds.
+struct ComponentFactory {
+  ComponentFactory() = default;
+  template <typename Fn>
+  ComponentFactory(Fn fn, ComponentKind kind = ComponentKind::Other)
+      : make(std::move(fn)), kind(kind) {}
+
+  FactoryFn make;
+  ComponentKind kind = ComponentKind::Other;
+};
+
+using FactoryMap = std::unordered_map<std::string, ComponentFactory>;
 
 class ValidatedComputeUnit final : public simdojo::CompositeComponent {
 public:
@@ -881,7 +898,7 @@ private:
 
 const FactoryMap &factories(BuildMode build_mode) {
   static const FactoryMap full_factories = [] {
-    std::unordered_map<std::string, FactoryFn> f;
+    FactoryMap f;
     f["composite"] = [](const std::string &n, const CfgMap &, const ComponentContext &,
                         util::DiagnosticEmitter) -> ComponentResult {
       auto c = std::make_unique<simdojo::CompositeComponent>(n);
@@ -902,10 +919,13 @@ const FactoryMap &factories(BuildMode build_mode) {
                             util::DiagnosticEmitter) -> ComponentResult {
       return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::ShaderEngine>(n));
     };
-    f["wgp"] = [](const std::string &n, const CfgMap &, const ComponentContext &,
-                  util::DiagnosticEmitter) -> ComponentResult {
-      return std::unique_ptr<simdojo::Component>(std::make_unique<amdgpu::WorkgroupProcessor>(n));
-    };
+    f["wgp"] = ComponentFactory(
+        [](const std::string &n, const CfgMap &, const ComponentContext &,
+           util::DiagnosticEmitter) -> ComponentResult {
+          return std::unique_ptr<simdojo::Component>(
+              std::make_unique<amdgpu::WorkgroupProcessor>(n));
+        },
+        ComponentKind::WorkgroupProcessor);
 
     f["gpu_memory"] = [](const std::string &n, const CfgMap &, const ComponentContext &,
                          util::DiagnosticEmitter) -> ComponentResult {
@@ -1160,12 +1180,15 @@ build_children(simdojo::CompositeComponent *parent,
         if (it == fmap.end()) {
           return emit_error.emit() << "Unknown type: " << tp;
         }
-        auto maybe_comp =
-            it->second(n, cfg, {mode, arch, target, mem, resources, execution, l2}, emit_error);
+        auto maybe_comp = it->second.make(
+            n, cfg, {mode, arch, target, mem, resources, execution, l2}, emit_error);
         if (maybe_comp.failed()) {
           return util::Result::failure();
         }
         comp = std::move(maybe_comp).value();
+        // Topology queries that build nothing take the kind from the table.
+        assert((it->second.kind == ComponentKind::WorkgroupProcessor) ==
+               (dynamic_cast<amdgpu::WorkgroupProcessor *>(comp.get()) != nullptr));
       }
       auto *raw = comp.get();
       if (auto *gm = dynamic_cast<amdgpu::GpuMemory *>(raw)) {
@@ -1503,7 +1526,7 @@ util::FailureOr<TopologyBuildResult> build_topology(
   if (it == f.end()) {
     return emit_error.emit() << "Unknown component type for root: " << rt;
   }
-  auto maybe_root_comp = it->second(
+  auto maybe_root_comp = it->second.make(
       rn, root_cfg, {mode, arch, target, nullptr, resources, execution, nullptr}, emit_error);
   if (maybe_root_comp.failed()) {
     return util::Result::failure();
@@ -1640,21 +1663,13 @@ struct ExecutionTopology {
 
 /// Whether the loader builds a component of @p type as a WGP, whose compute
 /// units for_each_shader_engine_compute_unit() numbers in its shader engine.
-bool builds_workgroup_processor(std::string_view type, rocjitsu::IsaFamily arch) {
+bool builds_workgroup_processor(std::string_view type) {
   const FactoryMap &fmap = factories(BuildMode::Validate);
   const auto it = fmap.find(std::string(type));
-  if (it == fmap.end()) {
-    return false;
-  }
-  const AsyncResources no_resources;
-  auto probe =
-      it->second("probe", {},
-                 {simdojo::ExecMode::FUNCTIONAL, arch, {}, nullptr, no_resources, {}, nullptr}, {});
-  return !probe.failed() && dynamic_cast<amdgpu::WorkgroupProcessor *>(probe.value().get());
+  return it != fmap.end() && it->second.kind == ComponentKind::WorkgroupProcessor;
 }
 
 util::FailureOr<ExecutionTopology> execution_topology(const fb::ComponentDef *root,
-                                                      rocjitsu::IsaFamily arch,
                                                       util::DiagnosticEmitter emit_error) {
   auto type = [](const fb::ComponentDef *c) -> std::string_view {
     return c->type() ? c->type()->string_view() : "composite";
@@ -1678,7 +1693,7 @@ util::FailureOr<ExecutionTopology> execution_topology(const fb::ComponentDef *ro
   auto is_wgp = [&](std::string_view member_type) {
     auto [it, inserted] = wgp_types.try_emplace(member_type, false);
     if (inserted) {
-      it->second = builds_workgroup_processor(member_type, arch);
+      it->second = builds_workgroup_processor(member_type);
     }
     return it->second;
   };
@@ -1810,7 +1825,7 @@ execution_thread_settings(const fb::SimulationConfig *config, uint32_t gpus,
   if (settings.arch == rocjitsu::IsaFamily::Invalid) {
     return emit_error.emit() << "Invalid vm.arch for thread allocation";
   }
-  auto topology = execution_topology(config->topology()->root(), settings.arch, emit_error);
+  auto topology = execution_topology(config->topology()->root(), emit_error);
   if (topology.failed()) {
     return util::Result::failure();
   }
@@ -2264,11 +2279,8 @@ load_node_device_identity_from_string(const std::string &json, const std::string
           return util::Result::failure();
         }
         const SystemNode &node = *selection.value();
-        const rocjitsu::IsaFamily arch = config->vm() && config->vm()->arch()
-                                             ? parse_arch(config->vm()->arch()->str())
-                                             : rocjitsu::IsaFamily::Invalid;
         auto topology = execution_topology(
-            config->topology() ? config->topology()->root() : nullptr, arch, emit_error);
+            config->topology() ? config->topology()->root() : nullptr, emit_error);
         if (topology.failed()) {
           return util::Result::failure();
         }

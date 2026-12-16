@@ -10348,6 +10348,37 @@ TEST(ConfigLoaderTest, WgpComputeUnitsUseTheirL2WhicheverIsDeclaredFirst) {
   }
 }
 
+TEST(ConfigLoaderTest, ThreadSettingsCountWgpComputeUnitsWithoutBuildingComponents) {
+  // Two compute units in a WGP give the same dispatch capacity as two directly
+  // in the shader engine, and reading the settings constructs no component,
+  // so it takes no component ID.
+  const auto topology = [](std::string_view se_children) {
+    return std::string(R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[)") +
+           std::string(se_children) + "]}]}]}}}";
+  };
+  std::vector<std::vector<uint32_t>> capacities;
+  for (const std::string &json :
+       {topology(wgp_test_cu("cu[0:2]")), topology(wgp("wgp0", "cu[0:2]"))}) {
+    const simdojo::Component before("before");
+    util::StringDiagnostic diagnostic;
+    const auto settings = config::load_execution_thread_settings_from_string(json, kEmbeddedSchema,
+                                                                             diagnostic.emitter());
+    const simdojo::Component after("after");
+    ASSERT_TRUE(settings.succeeded()) << diagnostic.message();
+    EXPECT_EQ(after.id(), before.id() + 1);
+    capacities.push_back(settings.value().dispatch_capacities);
+  }
+  ASSERT_EQ(capacities.size(), 2u);
+  EXPECT_EQ(capacities[0], std::vector<uint32_t>{2});
+  EXPECT_EQ(capacities[1], capacities[0]);
+}
+
 TEST(ConfigLoaderTest, ComputeUnitsOutsideAWgpDoNotCountTowardDispatchCapacity) {
   // The CP dispatches only to a shader engine's direct compute units and those
   // of its WGPs, so three compute units in an ordinary group add no capacity.

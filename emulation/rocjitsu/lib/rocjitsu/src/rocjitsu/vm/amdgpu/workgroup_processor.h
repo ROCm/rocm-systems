@@ -35,9 +35,9 @@ class L2Cache;
 ///
 /// The functional model executes each compute unit on its own, so its WGP
 /// only groups them. A model of the resources the compute units share may
-/// derive from WorkgroupProcessor. The configuration loader recognizes any
-/// component that a component type's factory builds as a WGP by this class,
-/// and builds the compute units it declares with make_compute_unit().
+/// derive from WorkgroupProcessor. The configuration loader treats a component
+/// type as a WGP when its factory table entry marks it as one, and builds the
+/// compute units it declares with make_compute_unit().
 class WorkgroupProcessor : public simdojo::CompositeComponent {
 public:
   /// The most compute units a WGP holds.
