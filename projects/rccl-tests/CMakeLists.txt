@@ -141,6 +141,29 @@ if(NOT "${HIP_COMPILER}" MATCHES "clang")
   message(FATAL_ERROR "RCCL requires clang-based compiler (amdclang++ or hipcc)")
 endif()
 
+## Check for HIP VMM features used by --buffer_layout (same probes as RCCL)
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_LIBRARIES hip::device)
+check_cxx_source_compiles("
+  #include <hip/hip_runtime_api.h>
+  int main() { hipMemLocationType t = hipMemLocationTypeHost; (void)t; return 0; }
+" RCCL_TESTS_HIP_MEM_LOCATION_HOST)
+check_cxx_source_compiles("
+  #include <hip/hip_runtime_api.h>
+  int main() { hipMemAllocationType t = hipMemAllocationTypeUncached; (void)t; return 0; }
+" RCCL_TESTS_HIP_VMM_UNCACHED)
+check_cxx_source_compiles("
+  #include <hip/hip_runtime_api.h>
+  int main() { hipMemFabricHandle_t h; (void)h; hipMemAllocationHandleType t = hipMemHandleTypeFabric; (void)t;
+               return (int)hipDeviceAttributeHandleTypeFabricSupported; }
+" RCCL_TESTS_HIP_FABRIC_HANDLE)
+unset(CMAKE_REQUIRED_LIBRARIES)
+foreach(_probe RCCL_TESTS_HIP_MEM_LOCATION_HOST RCCL_TESTS_HIP_VMM_UNCACHED RCCL_TESTS_HIP_FABRIC_HANDLE)
+  if(${_probe})
+    add_definitions(-D${_probe}=1)
+  endif()
+endforeach()
+
 ## Check for compiler version
 find_program(compiler_executable ${COMPILER_EXE_NAME})
 message(STATUS "${COMPILER_EXE_NAME} executable: ${compiler_executable}")

@@ -114,7 +114,7 @@ hipfile_gtest_discover_tests(
 #
 # Configures a small project with every deprecated AIS_* option set and checks
 # that each one was mapped to its HIPFILE_* replacement. Remove these tests
-# along with cmake/HipFileDeprecatedAISOptions.cmake.
+# along with the AIS_* section of cmake/HipFileDeprecatedOptions.cmake.
 # ----------------------------------------
 set(_ais_compat_build_dir "${CMAKE_CURRENT_BINARY_DIR}/ais-compat")
 set(_ais_compat_args)
@@ -140,6 +140,31 @@ set_tests_properties(hipfile_ais_compat_clean PROPERTIES
 )
 set_tests_properties(hipfile_ais_compat PROPERTIES
     FIXTURES_REQUIRED hipfile_ais_compat
+    LABELS "unit;hipfile"
+)
+# ----------------------------------------
+
+# Removed safe buffer options
+#
+# Configures a small project with HIPFILE_WARN_UNSAFE_BUFFER_OPS and
+# AIS_WARN_UNSAFE_BUFFER_OPS set, and checks that each one gets a deprecation
+# warning and is removed from the cache. PASS_REGULAR_EXPRESSION ignores the
+# exit code, so FAIL_REGULAR_EXPRESSION catches a failed configure. --fresh
+# discards the cache from an earlier run. Remove this test along with the
+# removed options section of cmake/HipFileDeprecatedOptions.cmake.
+# ----------------------------------------
+add_test(NAME hipfile_safe_buffers_compat
+    COMMAND ${CMAKE_COMMAND} --fresh -Wdeprecated
+        -G "${CMAKE_GENERATOR}"
+        -S "${CMAKE_CURRENT_SOURCE_DIR}/cmake/safe-buffers-compat"
+        -B "${CMAKE_CURRENT_BINARY_DIR}/safe-buffers-compat"
+        -D HIPFILE_WARN_UNSAFE_BUFFER_OPS=ON
+        -D AIS_WARN_UNSAFE_BUFFER_OPS=ON
+)
+set_tests_properties(hipfile_safe_buffers_compat PROPERTIES
+    PASS_REGULAR_EXPRESSION
+        "HIPFILE_WARN_UNSAFE_BUFFER_OPS is deprecated and has no effect.*AIS_WARN_UNSAFE_BUFFER_OPS is deprecated and has no effect"
+    FAIL_REGULAR_EXPRESSION "CMake Error"
     LABELS "unit;hipfile"
 )
 # ----------------------------------------

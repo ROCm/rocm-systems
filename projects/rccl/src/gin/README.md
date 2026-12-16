@@ -61,6 +61,7 @@ enable GIN plugins.
 | `NCCL_DMABUF_ENABLE` | `0` | Recommended: enables dmabuf-based MR registration |
 | `NCCL_P2P_DISABLE` | `0` | Set to `1` to force inter-GPU traffic over the network (useful for single-node GIN testing) |
 | `NCCL_IB_MERGE_NICS` | `1` | No effect on GIN: every backend keeps using physical devices and never receives a fused vNIC. Fusion applies to the regular transport only, so it does not need to be disabled |
+| `RCCL_IB_WRITE_ONLY` | `-1` | IB-CAST GIN PROXY only. `-1` auto (write-only if a READ or FETCH_ADD probe failed), `0` force native verbs, `1` force WRITE_WITH_IMM emulation of Get/Signal. See [ib-cast-write-only-protocol](../../docs/contrib/GIN/ib-cast-write-only-protocol.md). |
 
 ### Example: AlltoAll with SDMA backend (8 GPUs, single node)
 
@@ -141,11 +142,11 @@ when its ranks form a fabric pod (`ginAnvilFabricMemCapable`), which MI300X and
 MI350 never do. The 72-rank bound is an 18-host, 72-GPU pod. It fits a GIN
 context's flush mask (`NCCL_GIN_ANVIL_SDMA_DIRTY_BITS`: two 64-bit words, one bit
 per peer at one SDMA channel), and a communicator of up to 64 ranks only uses the
-first word. Anvil's IPC table holds 16 peers per buffer (`NCCL_GIN_ANVIL_IPC_MAX_RANKS`).
-A pod's windows never use it, and a larger pod leaves its signals out of it: the
-device reaches them through the context's `signal_remote_addrs`. A single-host
-communicator still registers every buffer in the table, so on one host Anvil SDMA
-serves at most 16 ranks and registration fails past that.
+first word. The device reaches a peer's signals through the context's
+`signal_remote_addrs` and its windows through each window handle (`vmmStride` or
+`remote_vas`). Outside a pod Anvil SDMA serves at most 16 ranks
+(`kGinAnvilSingleHostMaxRanks`): it has not run wider than that on one host, so
+registration fails past it.
 
 In an MI450 pod, peers on other hosts are written through their fabric-mapped
 memory using this host's SDMA engines. Each such peer has its own SDMA queue: a
@@ -237,9 +238,9 @@ as ordinary whole-program device code — no `-fgpu-rdc`/`--hip-link` required.
 |------|------|
 | `gin_host.cc` | GIN framework: backend selection, type negotiation |
 | `gin_host_proxy.cc` | IB proxy backend (upstream, type 2) |
+| `../transport/net_ib_cast/gin.cc` | IB-CAST RMA PROXY, including the write-only Signal/Get path |
 | `gin_plugin_rocshmem_gda.cc` | rocSHMEM GDA plugin vtable (`NCCL_GIN_TYPE=6`) |
 | `gin_plugin_anvil_sdma.cc` | Anvil SDMA plugin vtable (`NCCL_GIN_TYPE=7`) |
 | `gin_rocshmem_gda_factory.cc` | QueuePair creation, MR registration, topology discovery |
 | `gin_rocshmem_gda_ibv_shim.cc` | rccl-native IB verbs backend for the factory |
-| `gin_anvil_ipc_table_host.cc` | IPC table management for SDMA |
 | `gin_anvil_conn_check_device.cc` | LSA signal connectivity self-test kernels (device-linked) |

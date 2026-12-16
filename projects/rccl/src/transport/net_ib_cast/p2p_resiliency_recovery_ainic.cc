@@ -52,6 +52,8 @@ ncclResult_t IbCastPortRecoveryQpsRestoreAinic(struct ncclIbPortRecoveryContext*
     IbCastBuildDataQpCreateAttr(recoveryContext->resCtx->baseComm, recoveryContext->devIndex, &createAttr);
     createAttr.channelId = localQp->channelId;
     createAttr.isDataQp = localQp->isDataQp;
+    createAttr.isRMA = localQp->isRMA;
+    createAttr.rmaIdx = localQp->rmaIdx;
     // isCtsEnabled and ctsQpSlot are left at 0 (from memset in IbCastBuildDataQpCreateAttr).
     // CTS offload is disabled when resiliency features are enabled (init.cc).
     // TODO - QP sharing:
@@ -94,6 +96,8 @@ ncclResult_t IbCastPortRecoveryQpsRestoreAinic(struct ncclIbPortRecoveryContext*
         flushCreateAttr.maxSendWorkRequest = NET_IB_MAX_REQUESTS;
         flushCreateAttr.channelId = flushQp->channelId;
         flushCreateAttr.isDataQp = flushQp->isDataQp;
+        flushCreateAttr.isRMA = flushQp->isRMA;
+        flushCreateAttr.rmaIdx = flushQp->rmaIdx;
         // Loopback flush QP carries no classification, as at connect time.
         flushCreateAttr.isP2p = 0;
         // TODO - QP sharing:

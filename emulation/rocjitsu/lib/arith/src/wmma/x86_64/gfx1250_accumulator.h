@@ -60,7 +60,7 @@ inline void gfx1250_load_sparse_accumulators(const uint32_t *const *c, uint64_t 
   constexpr int width = sizeof(Words) / sizeof(uint32_t);
   constexpr bool packed = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   if constexpr (packed) {
-    if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_INTERNAL_ARITH_WMMA_INLINE_C) {
       const auto value = gfx1250_accumulator(c[0][0], controls);
       for (int row = 0; row < 16; ++row) {
         for (int col = 0; col < 16; ++col) {
@@ -70,8 +70,8 @@ inline void gfx1250_load_sparse_accumulators(const uint32_t *const *c, uint64_t 
       return;
     }
   }
-  const uint32_t keep = (controls & RJ_ARITH_WMMA_ABS_C) ? 0x7fffffffu : 0xffffffffu;
-  const uint32_t negate = (controls & RJ_ARITH_WMMA_NEG_C) ? 0x80000000u : 0;
+  const uint32_t keep = (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? 0x7fffffffu : 0xffffffffu;
+  const uint32_t negate = (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? 0x80000000u : 0;
   for (int row = 0; row < 16; ++row) {
     const int reg = (row % 8) / (packed ? 2 : 1);
     const int group = row / 8;
@@ -107,7 +107,7 @@ inline void gfx1250_load_accumulators(const uint32_t *const *c, uint64_t control
   constexpr int width = sizeof(Words) / sizeof(uint32_t);
   constexpr bool packed = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   if constexpr (packed) {
-    if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_INTERNAL_ARITH_WMMA_INLINE_C) {
       const auto value = gfx1250_accumulator(c[0][0], controls);
       for (int row = 0; row < 16; ++row) {
         for (int col = 0; col < 16; ++col) {
@@ -117,8 +117,9 @@ inline void gfx1250_load_accumulators(const uint32_t *const *c, uint64_t control
       return;
     }
   }
-  const uint32_t keep_scalar = (controls & RJ_ARITH_WMMA_ABS_C) ? 0x7fffffffu : 0xffffffffu;
-  const uint32_t negate_scalar = (controls & RJ_ARITH_WMMA_NEG_C) ? 0x80000000u : 0;
+  const uint32_t keep_scalar =
+      (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? 0x7fffffffu : 0xffffffffu;
+  const uint32_t negate_scalar = (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? 0x80000000u : 0;
   const Words keep = Words{} + keep_scalar;
   const Words negate = Words{} + negate_scalar;
   if constexpr (packed) {
@@ -199,7 +200,7 @@ inline void gfx1250_store_results(uint64_t flags, uint32_t *const *d, const floa
     constexpr int width = sizeof(Words) / sizeof(uint32_t);
 
     const bool saturate =
-        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_ARITH_FP16_OVFL));
+        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_INTERNAL_ARITH_FP16_OVFL));
     for (int reg = 0; reg < 4; ++reg) {
       for (int group = 0; group < 2; ++group) {
         int row = 2 * reg + 8 * group;
@@ -224,7 +225,7 @@ template <Wmma1250Form Form>
   using Words = Gfx1250PackedWords;
   constexpr bool packed = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   if constexpr (packed) {
-    if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_INTERNAL_ARITH_WMMA_INLINE_C) {
       const __m512 value = _mm512_set1_ps(gfx1250_accumulator(c[0][0], controls));
       RJ_ARITH_UNROLL(16)
       for (int row = 0; row < 16; ++row) {
@@ -233,8 +234,9 @@ template <Wmma1250Form Form>
       return;
     }
   }
-  const uint32_t keep_scalar = (controls & RJ_ARITH_WMMA_ABS_C) ? 0x7fffffffu : 0xffffffffu;
-  const uint32_t negate_scalar = (controls & RJ_ARITH_WMMA_NEG_C) ? 0x80000000u : 0;
+  const uint32_t keep_scalar =
+      (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? 0x7fffffffu : 0xffffffffu;
+  const uint32_t negate_scalar = (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? 0x80000000u : 0;
   const Words keep = Words{} + keep_scalar;
   const Words negate = Words{} + negate_scalar;
   if constexpr (packed) {
@@ -275,7 +277,7 @@ template <Wmma1250Form Form, bool Sparse = false>
     }
   } else {
     const bool saturate =
-        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_ARITH_FP16_OVFL));
+        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_INTERNAL_ARITH_FP16_OVFL));
     RJ_ARITH_UNROLL(4)
     for (int reg = 0; reg < 4; ++reg) {
       RJ_ARITH_UNROLL(2)
@@ -290,22 +292,5 @@ template <Wmma1250Form Form, bool Sparse = false>
   }
 }
 
-// Vectorized AVX-512 ordered FMA preserving Rocjitsu NaN priority (A, then B, then accumulator).
-inline __m512 gfx1250_matrix_nan_fma_v4(__m512 a, __m512 b, __m512 c) {
-  const __m512 res = _mm512_fmadd_ps(a, b, c);
-  const __mmask16 res_nan = _mm512_cmp_ps_mask(res, res, _CMP_UNORD_Q);
-  if (!res_nan) {
-    return res;
-  }
-  const __m512i quiet = _mm512_set1_epi32(0x00400000);
-  const __mmask16 c_nan = _mm512_cmp_ps_mask(c, c, _CMP_UNORD_Q);
-  const __mmask16 b_nan = _mm512_cmp_ps_mask(b, b, _CMP_UNORD_Q);
-  const __mmask16 a_nan = _mm512_cmp_ps_mask(a, a, _CMP_UNORD_Q);
-  __m512i fix = _mm512_set1_epi32(int(0xffc00000U));
-  fix = _mm512_mask_or_epi32(fix, c_nan, _mm512_castps_si512(c), quiet);
-  fix = _mm512_mask_or_epi32(fix, b_nan, _mm512_castps_si512(b), quiet);
-  fix = _mm512_mask_or_epi32(fix, a_nan, _mm512_castps_si512(a), quiet);
-  return _mm512_castsi512_ps(_mm512_mask_mov_epi32(_mm512_castps_si512(res), res_nan, fix));
-}
 #endif
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

@@ -377,10 +377,10 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
             break;
           }
         }
-        if (not_supported) {
-          if (!notifications_->is_notification_event(it->second)) {
-            unsupported_fields++;
-          }
+        // Event fields come from the notifications, not from the telemetry module: they stay,
+        // so that the watch's limits apply to their cached samples, and are never read.
+        if (not_supported && !notifications_->is_notification_event(it->second)) {
+          unsupported_fields++;
           it = fields_in_watch.erase(it);
         } else {
           it++;
@@ -410,6 +410,13 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
         f_in_table.update_freq = update_freq;
       }
     }
+    // The cache keeps the field's samples within its limits from now on, not only after the
+    // next clean-up. These are the merged limits of all the field's watches, not this call's: a
+    // watch with tighter limits, such as a job's (0, 0), must not drop the samples that another
+    // watch keeps.
+    const FieldSettings& settings = fields_to_watch_.at(*f_in_watch_iter);
+    cache_mgr_->evict_cache(f_in_watch_iter->first, f_in_watch_iter->second,
+                            settings.max_keep_samples, settings.max_keep_age);
   }
 
   // Add to the watch table
@@ -420,7 +427,8 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
     std::vector<rdc_gpu_field_t> fields;
     auto fields_to_watch_iter = fields_to_watch_.begin();
     for (; fields_to_watch_iter != fields_to_watch_.end(); fields_to_watch_iter++) {
-      if (fields_to_watch_iter->second.is_watching) {
+      if (fields_to_watch_iter->second.is_watching &&
+          !notifications_->is_notification_event(fields_to_watch_iter->first.second)) {
         fields.push_back({fields_to_watch_iter->first.first, fields_to_watch_iter->first.second});
       }
     }
@@ -1213,7 +1221,9 @@ rdc_status_t RdcWatchTableImpl::rdc_field_update_all() {
   for (; fite != fields_to_watch_.end(); fite++) {
     // Is this field need to be updated?
     uint64_t track_freq = fite->second.update_freq / 1000;
-    if (!fite->second.is_watching || fite->second.last_update_time + track_freq > now) {
+    // Event fields are not read: their samples come with the events.
+    if (!fite->second.is_watching || fite->second.last_update_time + track_freq > now ||
+        notifications_->is_notification_event(fite->first.second)) {
       continue;
     }
     // Due again one interval from now, also when no module returns a value for it, as for a
@@ -1253,10 +1263,11 @@ uint64_t RdcWatchTableImpl::ms_until_next_update() {
   uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
 
   // As rdc_field_update_all() decides: the clean-up runs once more than a second has
-  // passed, and a field falls due update_freq microseconds after its last update.
+  // passed, and a field falls due update_freq microseconds after its last update. Event fields
+  // are never due: their samples come with the events.
   uint64_t next = last_cleanup_time_ + 1001;
   for (const auto& field : fields_to_watch_) {
-    if (field.second.is_watching) {
+    if (field.second.is_watching && !notifications_->is_notification_event(field.first.second)) {
       next = std::min(next, field.second.last_update_time + field.second.update_freq / 1000);
     }
   }
@@ -1285,8 +1296,10 @@ rdc_status_t RdcWatchTableImpl::rdc_notif_update_cache(rdc_evnt_notification_t* 
       continue;
     }
 
-    // Update the cache
-    cache_mgr_->rdc_update_cache(gpu_index, events[i].field);
+    // Update the cache, for a watch that holds the event field: its limits evict the samples
+    if (ite != fields_to_watch_.end() && ite->second.is_watching) {
+      cache_mgr_->rdc_update_cache(gpu_index, events[i].field);
+    }
 
     // Update the stats cache of every job, and of every health watch, that holds the field
     for (const auto& job_id : jobs_holding(gpu_index, field_id)) {
@@ -1324,10 +1337,16 @@ void RdcWatchTableImpl::clean_up() {
   // Clean the cache and the fields_to_watch_ table
   auto fite = fields_to_watch_.begin();
   while (fite != fields_to_watch_.end()) {
-    cache_mgr_->evict_cache(fite->first.first, fite->first.second, fite->second.max_keep_samples,
-                            fite->second.max_keep_age);
+    const bool none_cached = cache_mgr_->evict_cache(fite->first.first, fite->first.second,
+                                                     fite->second.max_keep_samples,
+                                                     fite->second.max_keep_age) == RDC_ST_NOT_FOUND;
+    // An unwatched field leaves the table only once the cache holds none of its samples: only
+    // the samples of a field in the table are evicted, and the cache can date a sample later
+    // than the field's last update (rdc_update_cache). The eviction's result tells; a
+    // latest-value read would hide a sample that turned older than max_keep_age just after the
+    // eviction, which would then stay cached.
     if (!fite->second.is_watching &&
-        fite->second.last_update_time + fite->second.max_keep_age * 1000 < now) {
+        fite->second.last_update_time + fite->second.max_keep_age * 1000 < now && none_cached) {
       fite = fields_to_watch_.erase(fite);
     } else {
       ++fite;

@@ -46,6 +46,13 @@ bool InAsyncSignalHandler();
 // Initial HSA signal value
 constexpr static hsa_signal_value_t kInitSignalValueOne = 1;
 
+//! Offset of event_id in a metadata-prefetch packet. The CP takes the completion signal's
+//! event_id from there, and trusts 0 to mean the signal has no event.
+constexpr static size_t kMetadataEventIdOffset =
+    offsetof(hsa_amd_metadata_kernel_dispatch_packet_t, event_id);
+static_assert(kMetadataEventIdOffset == offsetof(hsa_amd_metadata_barrier_packet_t, event_id),
+              "kernel dispatch and barrier metadata packets must place event_id alike");
+
 // Timeouts for HSA signal wait
 constexpr static uint64_t kTimeout100us = 100 * K;
 constexpr static uint64_t kUnlimitedWait = std::numeric_limits<uint64_t>::max();
@@ -1087,13 +1094,14 @@ class VirtualGPU : public device::VirtualDevice {
 
   //! Fast-path dispatch: pre-built flat contiguous buffer
   bool dispatchGraphForkWait(amd::Command* wait_cmd, amd::AccumulateCommand* anchor) override;
-  bool dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
+  bool dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatPacketData,
                                   const std::vector<uint32_t>& validFullHeaders,
                                   amd::AccumulateCommand* vcmd = nullptr,
                                   bool attach_signal = false,
                                   bool pre_patched = false,
                                   bool blocking = false,
-                                  const std::vector<uint8_t>* flatMetadataData = nullptr) override;
+                                  const std::vector<uint8_t>* flatMetadataData = nullptr,
+                                  bool hasLaunchDescriptors = true) override;
 
   template <typename AqlPacket> bool dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header,
                                                               uint16_t rest, bool blocking,

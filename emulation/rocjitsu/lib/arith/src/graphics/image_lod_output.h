@@ -14,8 +14,9 @@ inline double round_even8(double value) {
 }
 // Resolve the inherited footprint, bias, residency and mip-filter selection order.
 template <bool Gfx10, typename Footprint>
-inline void lod_values(const Footprint &footprint, const rj_arith_image_gradients &input,
-                       const rj_arith_image_lod_controls &control, float &selected, float &raw) {
+inline void lod_values(const Footprint &footprint, const rj_internal_arith_image_gradients &input,
+                       const rj_internal_arith_image_lod_controls &control, float &selected,
+                       float &raw) {
   const bool zero = footprint.norms[0] == 0 && footprint.norms[1] == 0;
   int32_t fixed = footprint.lods[0];
   if (control.max_anisotropy && control.dimensions < 3) {

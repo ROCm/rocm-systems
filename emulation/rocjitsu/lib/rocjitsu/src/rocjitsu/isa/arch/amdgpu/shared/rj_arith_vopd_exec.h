@@ -4,9 +4,8 @@
 #pragma once
 
 #include "rj_arith/detail/rj_arith_dual.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_control.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <array>
 #include <cstdint>
@@ -34,8 +33,8 @@ inline void execute_dual_zero_moves(Wavefront &wave, const Operand &x, const Ope
   alignas(64) std::array<uint32_t, 32> result{};
   const uint32_t *src = zero.data();
   uint32_t *dst = result.data();
-  if (rj_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, &dst, &src) !=
-      RJ_ARITH_SUCCESS) {
+  if (rj_internal_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, dst, src) !=
+      RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -61,8 +60,8 @@ inline void execute_dual_pair(Wavefront &wave, const Slot &x, const Slot &y, Inv
   static_assert(ResultWords == 1 || ResultWords == 2);
   std::array<uint32_t, 32 * ResultWords> x_result{}, y_result{};
   uint32_t causes = 0;
-  if (invoke(x, registers, exec_mask, x_result.data(), &causes) != RJ_ARITH_SUCCESS ||
-      invoke(y, registers, exec_mask, y_result.data(), &causes) != RJ_ARITH_SUCCESS) {
+  if (invoke(x, registers, exec_mask, x_result.data(), &causes) != RJ_INTERNAL_ARITH_SUCCESS ||
+      invoke(y, registers, exec_mask, y_result.data(), &causes) != RJ_INTERNAL_ARITH_SUCCESS) {
     if (!wave.instruction_execution_failed()) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }

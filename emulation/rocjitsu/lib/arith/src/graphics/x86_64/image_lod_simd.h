@@ -94,8 +94,8 @@ inline I logarithm(I value, I exponent, int zero_lod) {
                          _mm_cmpeq_epi32(value, zero()));
 }
 // Evaluate normalized gradient precision stages, then SIMD integer norms/logarithms.
-inline void footprints(int count, const rj_arith_image_gradients *input, const uint32_t *extents,
-                       int dimensions, ImageLodAxes *output) {
+inline void footprints(int count, const rj_internal_arith_image_gradients *input,
+                       const uint32_t *extents, int dimensions, ImageLodAxes *output) {
   int extent_exponents[3]{};
   double extent_mantissas[3]{};
   for (int axis = 0; axis < dimensions; ++axis) {
