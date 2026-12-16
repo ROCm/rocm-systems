@@ -38,4 +38,3 @@ _toc.yml
 
 # Backup directories
 .backups/
-/docker/sglang/.env
