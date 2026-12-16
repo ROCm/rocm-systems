@@ -33,13 +33,15 @@ the prototype, how to supply the registers and how to read back the matrix.
 
 ### Operands, masks and errors
 
-Scalar inputs are values and scalar outputs are pointers. Most vector operands
-are arrays of VGPR pointers. Each pointer names 32 or 64 contiguous lane
-words in lane order. A word is a `uint32_t` carrying the register's raw bits,
-including packed elements. Separate VGPRs need not be adjacent. The family
-declarations specify exceptions: in-place CNDMASK takes a single lane buffer,
-and IMAGE_GET_LOD takes one gradient record per four lanes. Explicit operands
-follow assembly order, followed by implicit inputs.
+Scalar inputs are values and scalar outputs are pointers. An operand that names
+one VGPR takes a pointer to its 32 or 64 contiguous lane words. A word is a
+`uint32_t` carrying the register's raw bits, including packed elements. An
+operand that can span multiple VGPRs takes a table of pointers, one per
+register in ISA order. Each operand has its own width and separate VGPRs need
+not be adjacent. Relative moves and swaps take bounded register-file tables
+because M0 selects the register. The family declarations describe decoded
+inputs such as the gradient records for IMAGE_GET_LOD. Explicit operands follow
+assembly order, followed by implicit inputs.
 
 A source and destination can name the same whole VGPR. Reads observe the
 original sources. Distinct VGPRs must not partially overlap. The

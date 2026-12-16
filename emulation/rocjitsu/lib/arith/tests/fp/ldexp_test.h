@@ -76,21 +76,22 @@ template <int Width, int Lanes, typename Call> void check_ldexp(Call call) {
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
   Registers input = make_ldexp_inputs<Width, Lanes>();
 
-  rocjitsu::arith::test::expect_invalid_fp_requests([&](uint64_t flags,
-                                                        uint64_t instruction_flags) {
-    Registers r = input;
-    int aliasing_offset = 6;
-    Mask exec_mask = ~Mask(0);
-    uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
+  rocjitsu::arith::test::expect_invalid_fp_requests(
+      [&](uint64_t flags, uint64_t instruction_flags) {
+        Registers r = input;
+        int aliasing_offset = 6;
+        Mask exec_mask = ~Mask(0);
+        uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-    int result =
-        call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2, &fp_status);
-    r.expect_preserved(input, 0, 0);
-    EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
-    EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, &fp_status),
-              result);
-    return result;
-  });
+        int result = call(flags, exec_mask, instruction_flags,
+                          r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                          r.template operand < Width == 64 ? 2 : 1 > (0), r.v[2], &fp_status);
+        r.expect_preserved(input, 0, 0);
+        EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
+        EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, &fp_status),
+                  result);
+        return result;
+      });
 
   std::vector<uint64_t> instruction_flag_cases = {0, RJ_INTERNAL_ARITH_ALU_NEG_A,
                                                   RJ_INTERNAL_ARITH_ALU_CLAMP};
@@ -125,8 +126,9 @@ template <int Width, int Lanes, typename Call> void check_ldexp(Call call) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, &fp_status);
+            int result = call(flags, exec_mask, instruction_flags,
+                              r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                              r.template operand < Width == 64 ? 2 : 1 > (0), r.v[2], &fp_status);
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(fp_status, 0x80000000U);
             compute_ldexp_expected<Width>(input, exec_mask, instruction_flags, aliasing_offset,

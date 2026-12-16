@@ -58,9 +58,8 @@ void check_integer_dot(Call call) {
     input.v[0][1] = input.v[2][1] = input.v[4][1] = 0xffffffffU;
   }
   // An unmeasured CLAMP must be refused in strict modes; the arithmetic check then uses mode 1.
-  auto checked = [call](uint64_t flags, auto exec_mask, uint64_t instruction_flags,
-                        uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                        const uint32_t *const *c) {
+  auto checked = [call](uint64_t flags, auto exec_mask, uint64_t instruction_flags, uint32_t *d,
+                        const uint32_t *a, const uint32_t *b, const uint32_t *c) {
     if constexpr (IgnoreClamp) {
       if ((instruction_flags & RJ_INTERNAL_ARITH_DOT_CLAMP) &&
           (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >=
@@ -110,7 +109,7 @@ void check_integer_dot(Call call) {
         ASSERT_EQ(call(cpu | semantics, Bits == 8 ? 3 : 1,
                        RJ_INTERNAL_ARITH_DOT_SIGNED_A | RJ_INTERNAL_ARITH_DOT_SIGNED_B |
                            RJ_INTERNAL_ARITH_DOT_CLAMP,
-                       r.v + 3, r.v, r.v + 1, r.v + 2),
+                       r.v[3], r.v[0], r.v[1], r.v[2]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[3][0], 0x7ffffff0U);
         if constexpr (Bits == 8) {
@@ -186,8 +185,8 @@ TEST(Dot8I32I4W32, Arithmetic) {
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot2CI32I16W32, Arithmetic) {
   check_integer_dot<32, 16, false, true, true, false>(
-      [](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *) {
+      [](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         const uint32_t *b, const uint32_t *) {
         return rj_internal_arith_v_dot2c_i32_i16_w32(flags, exec_mask, mode, d, a, b);
       });
 }
@@ -195,8 +194,8 @@ TEST(Dot2CI32I16W32, Arithmetic) {
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot4CI32I8W32, Arithmetic) {
   check_integer_dot<32, 8, false, true, true, false>(
-      [](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *) {
+      [](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         const uint32_t *b, const uint32_t *) {
         return rj_internal_arith_v_dot4c_i32_i8_w32(flags, exec_mask, mode, d, a, b);
       });
 }
@@ -204,8 +203,8 @@ TEST(Dot4CI32I8W32, Arithmetic) {
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot8CI32I4W32, Arithmetic) {
   check_integer_dot<32, 4, false, true, true, false>(
-      [](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *) {
+      [](uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         const uint32_t *b, const uint32_t *) {
         return rj_internal_arith_v_dot8c_i32_i4_w32(flags, exec_mask, mode, d, a, b);
       });
 }
@@ -240,8 +239,8 @@ template <int Lanes, typename Call> void check_gfx1250_dot4_iu8_clamp(Call call)
             r.v[2][lane] = row[2];
           }
           ASSERT_EQ(call(cpu | semantics, ~Mask(0),
-                         row[3] | (clamp ? RJ_INTERNAL_ARITH_DOT_CLAMP : 0), r.v + 3, r.v, r.v + 1,
-                         r.v + 2),
+                         row[3] | (clamp ? RJ_INTERNAL_ARITH_DOT_CLAMP : 0), r.v[3], r.v[0], r.v[1],
+                         r.v[2]),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             EXPECT_EQ(r.v[3][lane], row[clamp ? 4 : 5]) << std::hex << row[0] << " " << row[1];
@@ -285,8 +284,8 @@ template <int Lanes, typename Call> void check_gfx1250_dot4_u8_clamp(Call call) 
             r.v[2][lane] = row[2];
             r.v[3][lane] = 0xcdcdcdcdU;
           }
-          ASSERT_EQ(call(cpu | semantics, ~Mask(0), clamp ? RJ_INTERNAL_ARITH_DOT_CLAMP : 0,
-                         r.v + 3, r.v, r.v + 1, r.v + 2),
+          ASSERT_EQ(call(cpu | semantics, ~Mask(0), clamp ? RJ_INTERNAL_ARITH_DOT_CLAMP : 0, r.v[3],
+                         r.v[0], r.v[1], r.v[2]),
                     refused ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                             : RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -326,8 +325,8 @@ TEST(Dot8I32I4W64, Arithmetic) {
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot2CI32I16W64, Arithmetic) {
   check_integer_dot<64, 16, false, true, true, false>(
-      [](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *) {
+      [](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         const uint32_t *b, const uint32_t *) {
         return rj_internal_arith_v_dot2c_i32_i16_w64(flags, exec_mask, mode, d, a, b);
       });
 }
@@ -335,8 +334,8 @@ TEST(Dot2CI32I16W64, Arithmetic) {
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot4CI32I8W64, Arithmetic) {
   check_integer_dot<64, 8, false, true, true, false>(
-      [](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *) {
+      [](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         const uint32_t *b, const uint32_t *) {
         return rj_internal_arith_v_dot4c_i32_i8_w64(flags, exec_mask, mode, d, a, b);
       });
 }
@@ -344,8 +343,8 @@ TEST(Dot4CI32I8W64, Arithmetic) {
 // Check arithmetic, controls, aliases and inactive lanes for this instruction form.
 TEST(Dot8CI32I4W64, Arithmetic) {
   check_integer_dot<64, 4, false, true, true, false>(
-      [](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *) {
+      [](uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         const uint32_t *b, const uint32_t *) {
         return rj_internal_arith_v_dot8c_i32_i4_w64(flags, exec_mask, mode, d, a, b);
       });
 }

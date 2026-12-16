@@ -27,7 +27,7 @@ int validate(uint64_t flags, uint64_t mode) {
 // Return errors before changing outputs.
 int rj_internal_arith_v_readfirstlane_b32_w32(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a) {
+                                              const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -35,35 +35,35 @@ int rj_internal_arith_v_readfirstlane_b32_w32(uint64_t flags, uint32_t exec_mask
     return error;
   }
   int lane = exec_mask ? rocjitsu::arith::bit_count_zero<true>(exec_mask) : 0;
-  *d = a[0][lane];
+  *d = a[lane];
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Read the selected VGPR lane into a scalar value.
 // Return errors before changing outputs.
 int rj_internal_arith_v_readlane_b32_w32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
-                                         const uint32_t *const *a, uint32_t lane) {
+                                         const uint32_t *a, uint32_t lane) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (int error = validate(flags, instruction_flags)) {
     return error;
   }
-  *d = a[0][lane & 31];
+  *d = a[lane & 31];
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Write a scalar value to the selected VGPR lane.
 // Return errors before changing outputs.
-int rj_internal_arith_v_writelane_b32_w32(uint64_t flags, uint64_t instruction_flags,
-                                          uint32_t *const *d, uint32_t a, uint32_t lane) {
+int rj_internal_arith_v_writelane_b32_w32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                          uint32_t a, uint32_t lane) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (int error = validate(flags, instruction_flags)) {
     return error;
   }
-  d[0][lane & 31] = a;
+  d[lane & 31] = a;
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
@@ -71,7 +71,7 @@ int rj_internal_arith_v_writelane_b32_w32(uint64_t flags, uint64_t instruction_f
 // Return errors before changing outputs.
 int rj_internal_arith_v_readfirstlane_b32_w64(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a) {
+                                              const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -79,34 +79,34 @@ int rj_internal_arith_v_readfirstlane_b32_w64(uint64_t flags, uint64_t exec_mask
     return error;
   }
   int lane = exec_mask ? rocjitsu::arith::bit_count_zero<true>(exec_mask) : 0;
-  *d = a[0][lane];
+  *d = a[lane];
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Read the selected VGPR lane into a scalar value.
 // Return errors before changing outputs.
 int rj_internal_arith_v_readlane_b32_w64(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
-                                         const uint32_t *const *a, uint32_t lane) {
+                                         const uint32_t *a, uint32_t lane) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (int error = validate(flags, instruction_flags)) {
     return error;
   }
-  *d = a[0][lane & 63];
+  *d = a[lane & 63];
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Write a scalar value to the selected VGPR lane.
 // Return errors before changing outputs.
-int rj_internal_arith_v_writelane_b32_w64(uint64_t flags, uint64_t instruction_flags,
-                                          uint32_t *const *d, uint32_t a, uint32_t lane) {
+int rj_internal_arith_v_writelane_b32_w64(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                          uint32_t a, uint32_t lane) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (int error = validate(flags, instruction_flags)) {
     return error;
   }
-  d[0][lane & 63] = a;
+  d[lane & 63] = a;
   return RJ_INTERNAL_ARITH_SUCCESS;
 }

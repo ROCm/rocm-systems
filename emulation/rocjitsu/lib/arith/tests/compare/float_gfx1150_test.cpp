@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "common/registers.h"
 #include "compare/rdna_float_compare_test.h"
 
 namespace {
@@ -971,16 +972,23 @@ TEST(CompareCmpxTF64W64Gfx1150, Arithmetic) {
 
 // Literal upper-half NaNs independently check the new full-wave SIMD mask width.
 TEST(CompareGfx1150UpperNaN, Arithmetic) {
-  using Call = decltype(&rj_internal_arith_v_cmp_u_f16_w64_gfx1150);
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall64 =
+      int (*)(uint64_t, uint64_t, uint64_t, uint64_t *, RegisterOperand<const uint32_t>,
+              RegisterOperand<const uint32_t>, uint32_t *);
+  using Call = CaseCall64;
   struct Format {
     int bits;
     Call call;
     uint64_t one, quiet;
   };
   const Format formats[] = {
-      {16, rj_internal_arith_v_cmp_u_f16_w64_gfx1150, 0x3c00, 0x7e01},
-      {32, rj_internal_arith_v_cmp_u_f32_w64_gfx1150, 0x3f800000, 0x7fc00001},
-      {64, rj_internal_arith_v_cmp_u_f64_w64_gfx1150, 0x3ff0000000000000ULL, 0x7ff8000000000001ULL},
+      {16, register_case<CaseCall64, rj_internal_arith_v_cmp_u_f16_w64_gfx1150>, 0x3c00, 0x7e01},
+      {32, register_case<CaseCall64, rj_internal_arith_v_cmp_u_f32_w64_gfx1150>, 0x3f800000,
+       0x7fc00001},
+      {64, register_case<CaseCall64, rj_internal_arith_v_cmp_u_f64_w64_gfx1150>,
+       0x3ff0000000000000ULL, 0x7ff8000000000001ULL},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (const auto &format : formats) {

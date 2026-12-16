@@ -69,11 +69,11 @@ template <rocjitsu::arith::Bitfield Op> uint32_t evaluate(uint32_t a, uint32_t b
 // Extract, insert, or align bitfields for the selected lanes. Reject invalid controls before
 // changing outputs.
 template <rocjitsu::arith::Bitfield Op>
-int bitfield(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-             const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int bitfield(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+             const uint32_t *b, const uint32_t *c) {
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return bitfield<Op>(flags, exec_mask, uint32_t(mode), d, source, b, c);
         });
   }
@@ -90,10 +90,10 @@ int bitfield(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
   }
   const uint32_t *bp = nullptr, *cp = nullptr;
   if constexpr (Op != rocjitsu::arith::Bitfield::Reverse) {
-    bp = b[0];
+    bp = b;
   }
   if constexpr (Op != rocjitsu::arith::Bitfield::Reverse && Op != rocjitsu::arith::Bitfield::Mask) {
-    cp = c[0];
+    cp = c;
   }
   uint32_t high_counts[32];
   if constexpr (is_align) {
@@ -106,16 +106,16 @@ int bitfield(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
   }
   [[maybe_unused]] const auto level = rocjitsu::arith::wave_cpu_level(
       flags, Op == rocjitsu::arith::Bitfield::Permute || Op == rocjitsu::arith::Bitfield::Reverse ||
-                 Op == rocjitsu::arith::Bitfield::Mask || rocjitsu::arith::aligned_for_512(a[0]));
+                 Op == rocjitsu::arith::Bitfield::Mask || rocjitsu::arith::aligned_for_512(a));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
-    rocjitsu::arith::bitfield_x86_64_v4<Op>(exec_mask, d[0], a[0], bp, cp);
+    rocjitsu::arith::bitfield_x86_64_v4<Op>(exec_mask, d, a, bp, cp);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
-    rocjitsu::arith::bitfield_x86_64_v3<Op>(exec_mask, d[0], a[0], bp, cp);
+    rocjitsu::arith::bitfield_x86_64_v3<Op>(exec_mask, d, a, bp, cp);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -128,16 +128,16 @@ int bitfield(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
 #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
 #endif
     for (int lane = 0; lane < 32; ++lane) {
-      result[lane] = evaluate<Op>(a[0][lane], bp[lane], cp[lane]);
+      result[lane] = evaluate<Op>(a[lane], bp[lane], cp[lane]);
     }
   } else {
     for (int lane = 0; lane < 32; ++lane) {
-      result[lane] = evaluate<Op>(a[0][lane], bp ? bp[lane] : 0, cp ? cp[lane] : 0);
+      result[lane] = evaluate<Op>(a[lane], bp ? bp[lane] : 0, cp ? cp[lane] : 0);
     }
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -146,8 +146,8 @@ int bitfield(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
 // Extract, insert, or align bitfields for Wave64. Reject invalid controls before changing
 // outputs.
 template <rocjitsu::arith::Bitfield Op>
-int bitfield_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int bitfield_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = bitfield<Op>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
@@ -163,17 +163,17 @@ int bitfield_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t 
       half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
                                (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source_a = a[0] + half * 32, *source_b = nullptr, *source_c = nullptr;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source_a = a + half * 32, *source_b = nullptr, *source_c = nullptr;
     if constexpr (Op != rocjitsu::arith::Bitfield::Reverse) {
-      source_b = b[0] + half * 32;
+      source_b = b + half * 32;
     }
     if constexpr (Op != rocjitsu::arith::Bitfield::Reverse &&
                   Op != rocjitsu::arith::Bitfield::Mask) {
-      source_c = c[0] + half * 32;
+      source_c = c + half * 32;
     }
     if (int error = bitfield<Op>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                                 &dest, &source_a, &source_b, &source_c)) {
+                                 dest, source_a, source_b, source_c)) {
       return error;
     }
   }
@@ -223,10 +223,10 @@ int perm_b32_uniform(uint64_t flags, Mask exec_mask, uint32_t *d, const uint32_t
   }
   const uint32_t *uniform = control;
   if constexpr (Lanes == 32) {
-    return bitfield<rocjitsu::arith::Bitfield::Permute>(flags, exec_mask, 0, &d, &a, &b, &uniform);
+    return bitfield<rocjitsu::arith::Bitfield::Permute>(flags, exec_mask, 0, d, a, b, uniform);
   } else {
-    return bitfield_wave64<rocjitsu::arith::Bitfield::Permute>(flags, exec_mask, 0, &d, &a, &b,
-                                                               &uniform);
+    return bitfield_wave64<rocjitsu::arith::Bitfield::Permute>(flags, exec_mask, 0, d, a, b,
+                                                               uniform);
   }
 }
 } // namespace
@@ -234,8 +234,8 @@ int perm_b32_uniform(uint64_t flags, Mask exec_mask, uint32_t *d, const uint32_t
 // Extract a bitfield for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfe_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -246,8 +246,8 @@ int rj_internal_arith_v_bfe_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Extract a bitfield for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfe_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -258,8 +258,8 @@ int rj_internal_arith_v_bfe_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Insert a bitfield for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfi_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -270,8 +270,7 @@ int rj_internal_arith_v_bfi_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Construct a bitfield mask for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfm_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -282,8 +281,7 @@ int rj_internal_arith_v_bfm_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Reverse the bits for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfrev_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -294,9 +292,8 @@ int rj_internal_arith_v_bfrev_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Align concatenated source words by a bit offset for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_alignbit_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -307,9 +304,8 @@ int rj_internal_arith_v_alignbit_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Align concatenated source words by a byte offset for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_alignbyte_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -320,8 +316,8 @@ int rj_internal_arith_v_alignbyte_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Permute source bytes for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_perm_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, const uint32_t *const *c) {
+                                     uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                     const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -332,8 +328,8 @@ int rj_internal_arith_v_perm_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Extract a bitfield for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfe_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -344,8 +340,8 @@ int rj_internal_arith_v_bfe_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Extract a bitfield for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfe_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -356,8 +352,8 @@ int rj_internal_arith_v_bfe_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Insert a bitfield for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfi_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -368,8 +364,7 @@ int rj_internal_arith_v_bfi_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Construct a bitfield mask for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfm_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -380,8 +375,7 @@ int rj_internal_arith_v_bfm_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Reverse the bits for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_bfrev_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -392,9 +386,8 @@ int rj_internal_arith_v_bfrev_b32_w64(uint64_t flags, uint64_t exec_mask,
 // Align concatenated source words by a bit offset for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_alignbit_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -405,9 +398,8 @@ int rj_internal_arith_v_alignbit_b32_w64(uint64_t flags, uint64_t exec_mask,
 // Align concatenated source words by a byte offset for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_alignbyte_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -430,8 +422,8 @@ int rj_internal_arith_v_perm_b32_uniform_w64(uint64_t flags, uint64_t exec_mask,
 // Permute source bytes for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_perm_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, const uint32_t *const *c) {
+                                     uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                     const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

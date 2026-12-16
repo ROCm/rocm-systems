@@ -117,7 +117,7 @@ TEST(WmmaF32FP8FP8W64Gfx12, Arithmetic) {
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = input;
           ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 1, r.v + 2),
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v[0], r.v[1], r.v + 2),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {

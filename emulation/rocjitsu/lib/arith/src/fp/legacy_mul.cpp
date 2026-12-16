@@ -42,8 +42,8 @@ uint32_t rocjitsu::arith::legacy_mul_value(uint64_t flags, uint32_t mode, uint32
 namespace {
 // Validate one wave block before access, then execute the inherited arithmetic.
 template <bool Older>
-int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b) {
+int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+        const uint32_t *b) {
   if constexpr (Older) {
     if (mode & RJ_INTERNAL_ARITH_ALU_SDWA) {
       mode = rocjitsu::arith::rdna3_output_modifiers(flags, mode);
@@ -67,7 +67,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t active, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t active, const uint32_t *source) {
           return run<Older>(flags, active, uint32_t(mode), d, source, b);
         });
   }
@@ -79,23 +79,23 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::legacy_mul_x86_64_v4(flags, exec_mask, uint32_t(mode), d[0], a[0], b[0]);
+    rocjitsu::arith::legacy_mul_x86_64_v4(flags, exec_mask, uint32_t(mode), d, a, b);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::legacy_mul_x86_64_v3(flags, exec_mask, uint32_t(mode), d[0], a[0], b[0]);
+    rocjitsu::arith::legacy_mul_x86_64_v3(flags, exec_mask, uint32_t(mode), d, a, b);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
-    result[lane] = rocjitsu::arith::legacy_mul_value(flags, uint32_t(mode), a[0][lane], b[0][lane]);
+    result[lane] = rocjitsu::arith::legacy_mul_value(flags, uint32_t(mode), a[lane], b[lane]);
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -103,8 +103,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 
 // Validate once before either Wave64 block can write, keeping DPP row selection.
 template <bool Older>
-int wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-           const uint32_t *const *a, const uint32_t *const *b) {
+int wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+           const uint32_t *b) {
   if (int error = run<Older>(flags, 0, mode, nullptr, nullptr, nullptr)) {
     return error;
   }
@@ -112,11 +112,11 @@ int wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
   for (int half = 0; half < 2; ++half) {
-    uint32_t *dest = d[0] + 32 * half;
-    const uint32_t *x = a[0] + 32 * half, *y = b[0] + 32 * half;
+    uint32_t *dest = d + 32 * half;
+    const uint32_t *x = a + 32 * half, *y = b + 32 * half;
     const int error =
         run<Older>(flags, uint32_t(exec_mask >> (32 * half)),
-                   rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half), &dest, &x, &y);
+                   rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half), dest, x, y);
     if (error) {
       return error;
     }
@@ -125,9 +125,8 @@ int wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d
 }
 
 template <typename Mask, typename Entry>
-int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-               uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-               uint32_t *trapsts) {
+int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+               const uint32_t *a, const uint32_t *b, uint32_t *trapsts) {
   const bool requested_mode2 =
       (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
 
@@ -151,52 +150,50 @@ int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction
 
 // Multiply selected lanes with inherited gfx942 policy; FP status remains unchanged.
 int rj_internal_arith_v_mul_legacy_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
                                            [[maybe_unused]] uint32_t *trapsts) {
   return run<true>(flags, exec_mask, instruction_flags, d, a, b);
 }
 
 // Multiply selected lanes with inherited gfx942 policy; FP status remains unchanged.
 int rj_internal_arith_v_mul_legacy_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
                                            [[maybe_unused]] uint32_t *trapsts) {
   return wave64<true>(flags, exec_mask, instruction_flags, d, a, b);
 }
 
 // Multiply selected lanes with calibrated gfx950 DX9-zero rules; DPP and status remain unqualified.
 int rj_internal_arith_v_mul_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  uint32_t *trapsts) {
   return run_gfx950(rj_internal_arith_v_mul_dx9_zero_f32_w32, flags, exec_mask, instruction_flags,
                     d, a, b, trapsts);
 }
 
 // Multiply selected lanes with calibrated gfx950 DX9-zero rules; DPP and status remain unqualified.
 int rj_internal_arith_v_mul_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  uint32_t *trapsts) {
   return run_gfx950(rj_internal_arith_v_mul_dx9_zero_f32_w64, flags, exec_mask, instruction_flags,
                     d, a, b, trapsts);
 }
 
 // Multiply selected lanes with inherited gfx1250 policy; FP status remains unchanged.
 int rj_internal_arith_v_mul_dx9_zero_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b,
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
                                                      [[maybe_unused]] uint32_t *excp_flag_user) {
   return run<false>(flags, exec_mask, instruction_flags, d, a, b);
 }
 
 // Multiply selected lanes with inherited gfx1250 policy; FP status remains unchanged.
 int rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b,
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
                                                      [[maybe_unused]] uint32_t *excp_flag_user) {
   return wave64<false>(flags, exec_mask, instruction_flags, d, a, b);
 }
