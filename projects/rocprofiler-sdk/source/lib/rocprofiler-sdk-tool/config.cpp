@@ -244,8 +244,8 @@ config::config()
       get_env("ROCPROF_KERNEL_FILTER_RANGE", std::string{}))}
 , counters{parse_counter_envs()}
 , spm_counters({parse_counters(get_env("ROCPROF_SPM_COUNTERS", std::string()), "spm:")})
-, att_param_perfcounters{
-      parse_att_counters(get_env("ROCPROF_ATT_PARAM_PERFCOUNTERS", std::string{}))}
+, att_param_perfcounters{parse_att_counters(
+      get_env("ROCPROF_ATT_PARAM_PERFCOUNTERS", std::string{}))}
 , att_replay_passes{parse_att_replay_passes(get_env("ROCPROF_ATT_REPLAY_PASS", std::string{}))}
 {
     // SECURITY: ROCPROF_ATT_LIBRARY_PATH selects the directory from which the
