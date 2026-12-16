@@ -47,9 +47,10 @@ public:
   /// objects are loaded from by explicit path (`<plugin_dir>/librocjitsu_plugin_<name>.so`).
   /// It is required in daemon mode, where the process is not re-`exec`'d and so
   /// cannot rely on a launcher-populated `LD_LIBRARY_PATH`. When empty, a
-  /// shared-library host first checks beside its own canonical image. The CLI
-  /// checks its configured build output or installed prefix. Both then fall
-  /// back to a bare soname through the standard dynamic-linker search path.
+  /// shared-library host first checks beside its own canonical image. An
+  /// adjacent file wins even when loading it fails. The CLI checks its
+  /// configured build output or installed prefix. Both then fall back to a
+  /// bare soname through the standard dynamic-linker search path.
   ///
   /// Every dynamically loaded plugin instance retains its image through its
   /// destruction callback. The loader also retains each image until an
@@ -69,6 +70,12 @@ public:
   /// change its working directory or loader-path symlinks. The interposer
   /// calls this after initializing its libc pass-throughs.
   static void prepare_load_origin();
+
+  /// Pin an executable's canonical origin from an authoritative path.
+  /// @details The CLI passes `/proc/self/exe` before resource discovery so a
+  /// PATH launch cannot make a working-directory file look like the executable.
+  /// @returns True when @p module_path names an existing object.
+  static bool prepare_load_origin(const char *module_path);
 
   /// Build a fully configured plugin group from @p config_json: wires output
   /// sinks (`"sinks"` object) and loads the plugins (`"plugins"` object). Shared by

@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,11 @@ struct ModuleOrigin {
   bool is_executable = false;
 };
 
+ModuleOrigin module_origin_from_path(const char *path, bool is_executable) {
+  const std::filesystem::path module = util::canonical_host_path(path);
+  return module.empty() ? ModuleOrigin{} : ModuleOrigin{module.parent_path(), is_executable};
+}
+
 ModuleOrigin capture_module_origin() {
   Dl_info info{};
   if (dladdr(reinterpret_cast<const void *>(&capture_module_origin), &info) == 0 ||
@@ -54,6 +60,11 @@ ModuleOrigin capture_module_origin() {
   return {module.parent_path(), !executable.empty() && module == executable};
 }
 
+std::optional<ModuleOrigin> &prepared_module_origin() {
+  static std::optional<ModuleOrigin> origin;
+  return origin;
+}
+
 // Explicit hosts own libc entry points and can resolve the exact loader path
 // during DSO initialization. The interposer prepares its origin immediately
 // after resolving libc, before application code can change loader symlinks.
@@ -62,6 +73,9 @@ const ModuleOrigin kModuleOrigin = capture_module_origin();
 #endif
 
 const ModuleOrigin &resolve_module_origin() {
+  if (const auto &prepared = prepared_module_origin()) {
+    return *prepared;
+  }
 #if defined(RJ_DISABLE_INTERPOSER)
   return kModuleOrigin;
 #else
@@ -419,6 +433,23 @@ report_missing_required_plugins(const std::vector<std::string> &missing,
 void PluginLoader::prepare_load_origin() {
 #if defined(__linux__)
   static_cast<void>(resolve_module_origin());
+#endif
+}
+
+bool PluginLoader::prepare_load_origin(const char *module_path) {
+#if defined(__linux__)
+  if (!module_path) {
+    return false;
+  }
+  ModuleOrigin origin = module_origin_from_path(module_path, true);
+  if (origin.directory.empty()) {
+    return false;
+  }
+  prepared_module_origin() = std::move(origin);
+  return true;
+#else
+  static_cast<void>(module_path);
+  return false;
 #endif
 }
 

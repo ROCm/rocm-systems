@@ -34,6 +34,7 @@ RJ_DIAGNOSTIC_POP
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <poll.h>
@@ -232,6 +233,43 @@ void expect_new_memory_keeper_executable(const std::filesystem::path &expected,
   std::error_code error;
   EXPECT_TRUE(std::filesystem::equivalent(started.front(), expected, error))
       << "expected " << expected << ", got " << started.front() << ": " << error.message();
+}
+
+void exercise_origin_lifecycle(const std::filesystem::path &library_path,
+                               const std::filesystem::path &expected_memory_keeper,
+                               const std::function<void()> &after_load) {
+  const KeeperProcesses previous_keepers = memory_keeper_processes();
+  std::unique_ptr<void, int (*)(void *)> library(
+      dlopen(library_path.c_str(), RTLD_NOW | RTLD_LOCAL), dlclose);
+  ASSERT_NE(library, nullptr) << dlerror();
+  after_load();
+
+  const auto create =
+      load_function<decltype(&rj_vm_create_from_string)>(library.get(), "rj_vm_create_from_string");
+  const auto load_plugins =
+      load_function<decltype(&rj_vm_load_plugins)>(library.get(), "rj_vm_load_plugins");
+  const auto open_device =
+      load_function<decltype(&rj_vm_device_open)>(library.get(), "rj_vm_device_open");
+  const auto close_device =
+      load_function<decltype(&rj_vm_device_close)>(library.get(), "rj_vm_device_close");
+  const auto destroy =
+      load_function<decltype(&rj_vm_destroy_checked)>(library.get(), "rj_vm_destroy_checked");
+  ASSERT_FALSE(::testing::Test::HasFailure());
+
+  rj_vm_t *raw = nullptr;
+  ASSERT_EQ(create(kConfig, RJ_VM_MODE_LOCAL, &raw), ROCJITSU_STATUS_SUCCESS);
+  std::unique_ptr<rj_vm_t, decltype(destroy)> vm(raw, destroy);
+  constexpr const char *kPluginConfig =
+      R"({"require_all_plugins":true,"plugins":{"instruction-mix":{}}})";
+  ASSERT_EQ(load_plugins(vm.get(), kPluginConfig, nullptr), ROCJITSU_STATUS_SUCCESS);
+  uint32_t process_id = 0;
+  ASSERT_EQ(open_device(vm.get(), 0, &process_id), ROCJITSU_STATUS_SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(
+      expect_new_memory_keeper_executable(expected_memory_keeper, previous_keepers));
+  ASSERT_EQ(close_device(vm.get(), process_id), ROCJITSU_STATUS_SUCCESS);
+  ASSERT_EQ(destroy(vm.get()), ROCJITSU_STATUS_SUCCESS);
+  (void)vm.release();
+  ASSERT_EQ(dlclose(library.release()), 0);
 }
 
 void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Commands,
@@ -937,6 +975,53 @@ TEST(VmEmbeddingApi, ResolvesMemoryHelperFromLoadTimeOrigin) {
                       .load_working_directory = load_directory.path(),
                       .working_directory_after_load = changed_directory.path(),
                       .expected_memory_keeper = memory_helper_path()});
+}
+
+TEST(VmEmbeddingApi, PinsHelperAndPluginBeforeLoadPathSymlinkChanges) {
+  rocjitsu::test::ScopedTempDirectory directory;
+  ASSERT_TRUE(directory.initialize("rj-embed-symlink-origin-"));
+  const std::filesystem::path root = directory.path();
+  const std::filesystem::path first_prefix = root / "first";
+  const std::filesystem::path second_prefix = root / "second";
+  const std::filesystem::path current_prefix = root / "current";
+  const std::filesystem::path library_name =
+      std::filesystem::path(vm_api_library_path()).filename();
+  const std::filesystem::path plugin_name =
+      std::filesystem::path(RJ_VM_API_PLUGIN_LIBRARY).filename();
+  std::error_code error;
+
+  const auto populate_prefix = [&](const std::filesystem::path &prefix, const char *plugin_source) {
+    const std::filesystem::path library = prefix / "lib" / library_name;
+    std::filesystem::create_directories(library.parent_path(), error);
+    ASSERT_FALSE(error) << error.message();
+    ASSERT_TRUE(std::filesystem::copy_file(
+        vm_api_library_path(), library, std::filesystem::copy_options::overwrite_existing, error))
+        << error.message();
+    const std::filesystem::path helper =
+        (library.parent_path() / RJ_VM_API_KEEPER_INSTALL_PATH).lexically_normal();
+    std::filesystem::create_directories(helper.parent_path(), error);
+    ASSERT_FALSE(error) << error.message();
+    ASSERT_TRUE(std::filesystem::copy_file(
+        memory_helper_path(), helper, std::filesystem::copy_options::overwrite_existing, error))
+        << error.message();
+    ASSERT_EQ(access(helper.c_str(), X_OK), 0);
+    ASSERT_TRUE(std::filesystem::copy_file(plugin_source, library.parent_path() / plugin_name,
+                                           std::filesystem::copy_options::overwrite_existing,
+                                           error))
+        << error.message();
+  };
+  ASSERT_NO_FATAL_FAILURE(populate_prefix(first_prefix, RJ_VM_API_PLUGIN_LIBRARY));
+  ASSERT_NO_FATAL_FAILURE(populate_prefix(second_prefix, RJ_VM_API_DECOY_PLUGIN_LIBRARY));
+  std::filesystem::create_directory_symlink(first_prefix.filename(), current_prefix, error);
+  ASSERT_FALSE(error) << error.message();
+
+  const std::filesystem::path first_helper =
+      (first_prefix / "lib" / RJ_VM_API_KEEPER_INSTALL_PATH).lexically_normal();
+  exercise_origin_lifecycle(current_prefix / "lib" / library_name, first_helper, [&] {
+    ASSERT_TRUE(std::filesystem::remove(current_prefix, error)) << error.message();
+    std::filesystem::create_directory_symlink(second_prefix.filename(), current_prefix, error);
+    ASSERT_FALSE(error) << error.message();
+  });
 }
 
 TEST(VmEmbeddingApi, IgnoresPluginInLibraryAncestor) {
