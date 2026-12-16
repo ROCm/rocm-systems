@@ -52,22 +52,21 @@ RUN mkdir -p /results /models && \
         echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
         exit 1; \
     elif [ "${COMPUTE}" = "working-tree" ]; then \
-        /usr/bin/python3 -m venv /opt/rocprofiler-compute-venv && \
-        /opt/rocprofiler-compute-venv/bin/pip install --upgrade pip && \
-        /opt/rocprofiler-compute-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
+        /rocm-venv/bin/pip install --upgrade pip && \
+        /rocm-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
         sdk_config="$(find /opt/rocm -name rocprofiler-sdkConfig.cmake -print -quit)" && \
         if [ -z "${sdk_config}" ]; then \
             echo "rocprofiler-sdkConfig.cmake not found under /opt/rocm." >&2; \
             exit 1; \
         fi && \
         cmake -S /tmp/rocprofiler-compute -B /tmp/rocprofiler-compute-build \
-            -DPython3_EXECUTABLE=/opt/rocprofiler-compute-venv/bin/python \
+            -DPython3_EXECUTABLE=/rocm-venv/bin/python \
             -DCMAKE_INSTALL_PREFIX=/opt/rocprofiler-compute \
             -DCMAKE_PREFIX_PATH=/opt/rocm \
             -Drocprofiler-sdk_DIR="$(dirname "${sdk_config}")" && \
         cmake --build /tmp/rocprofiler-compute-build -j "$(nproc)" && \
         cmake --install /tmp/rocprofiler-compute-build && \
-        sed -i "1s|.*|#!/opt/rocprofiler-compute-venv/bin/python|" \
+        sed -i "1s|.*|#!/rocm-venv/bin/python|" \
             /opt/rocprofiler-compute/bin/rocprof-compute && \
         ln -s /opt/rocprofiler-compute/bin/rocprof-compute /usr/local/bin/rocprof-compute && \
         printf 'working-tree\n' > /opt/compute.source && \
