@@ -414,12 +414,14 @@ CU child `a * num_cu_per_sh + w`, which reports `WGP_ID = w`. The KFD mask loop
 does not select direct-CU groups; their WGP IDs still follow CU child order.
 
 On RDNA, WGP-mode kernels run on pairs of compute units. A `wgp` component
-with two `compute_unit` children is a pair, and compute units directly in a
-shader engine pair in order. A `wgp` with one `compute_unit` cannot pair with
-its neighbor. A WGP-mode kernel needs at least one pair that the queue's CU
-mask enables and that can hold one of its workgroups, even when it requests no
-LDS. Otherwise admission rejects it with `WgpTopologyUnavailable`, so a
-topology of only one-CU `wgp` components cannot run WGP-mode kernels.
+with two `compute_unit` children is a pair. Compute units directly in a shader
+engine pair in order, starting again at each shader array of `num_cu_per_sh`
+compute units, so such a pair never spans two arrays. A `wgp` with one
+`compute_unit` cannot pair with its neighbor. A WGP-mode kernel needs at least
+one pair that the queue's CU mask enables and that can hold one of its
+workgroups, even when it requests no LDS. Otherwise admission rejects it with
+`WgpTopologyUnavailable`, so a topology of only one-CU `wgp` components cannot
+run WGP-mode kernels.
 
 The RDNA KFD CU mask enables compute units two at a time, walking each shader
 array in pairs. `AMDKFD_IOC_SET_CU_MASK` fails with `EINVAL` and keeps the

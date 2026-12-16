@@ -2743,6 +2743,109 @@ TEST_F(KfdUnmappedCuMaskTest, MaskPairsCannotCrossShaderArrayBoundaries) {
   CheckBothOwners({.workgroup_size = 512, .wgp_mode = false, .cu_masks = {{0xfffu, -EINVAL}}});
 }
 
+/// Two XCDs whose shader engines each test supplies as two shader arrays of
+/// three compute units. The SPI pairs the compute units placed directly in an
+/// engine within each array, as the KFD CU mask walks them.
+class KfdWgpShaderArrayPairTest : public KfdTwoXcdRdna4Test {
+protected:
+  void SetUp() override {}
+
+  /// Each array of @p xcd0 and @p xcd1 holds three compute units.
+  void SetUpArrays(const std::string &xcd0, const std::string &xcd1) {
+    SetUpXcds(xcd0, xcd1, 6, /*arrays_per_engine=*/2);
+  }
+
+  /// Expects @p dispatch to complete on a queue owned by each XCD in turn, with
+  /// @p shares workgroups on each XCD.
+  void ExpectCompletes(const WgpDispatch &dispatch, const std::vector<uint64_t> &shares) {
+    std::vector<OwnerResult> results;
+    ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(dispatch, results));
+    ASSERT_EQ(results.size(), 2u);
+    for (uint32_t owner = 0; owner < results.size(); ++owner) {
+      SCOPED_TRACE(owner);
+      EXPECT_EQ(results[owner].read_id, 1u);
+      EXPECT_FALSE(results[owner].faulted);
+      EXPECT_EQ(results[owner].signal, 0u);
+      EXPECT_EQ(results[owner].workgroups_per_xcd, shares);
+    }
+  }
+
+  /// A declared pair, then a compute unit with 8 wave slots, all in the first
+  /// array, then compute units 3 and 4 directly in the engine with 32 wave
+  /// slots each and compute unit 5 with @p last_slots.
+  static std::string direct_pair_in_second_array(uint32_t last_slots = 32) {
+    return wgp("pair", cu("cu[0:2]", 8)) + ", " + cu("cu2", 8) + ", " + cu("cu[3:5]") + ", " +
+           cu("cu5", last_slots);
+  }
+};
+
+TEST_F(KfdWgpShaderArrayPairTest, UnmaskedWgpModeWorkRunsOnThePairInTheSecondArray) {
+  // Compute units 2, 3 and 4 sit directly in the engine. Only compute unit 4
+  // has the 16 wave slots each workgroup needs, and it pairs with 3 because a
+  // pair cannot take 2 from the first array.
+  const std::string children = wgp("pair", cu("cu[0:2]", 8)) + ", " + cu("cu[2:4]", 8) + ", " +
+                               cu("cu4") + ", " + wgp("single", cu("cu5", 8));
+  ASSERT_NO_FATAL_FAILURE(SetUpArrays(children, children));
+  ExpectCompletes({.workgroups = 2, .workgroup_size = 512}, {1, 1});
+}
+
+TEST_F(KfdWgpShaderArrayPairTest, MaskSelectsADirectPairInTheSecondArray) {
+  // Bits 4 and 5 select compute units 3 and 4 of XCD 0, the first pair of its
+  // second array.
+  ASSERT_NO_FATAL_FAILURE(
+      SetUpArrays(direct_pair_in_second_array(), direct_pair_in_second_array()));
+  for (const bool wgp_mode : {false, true}) {
+    SCOPED_TRACE(wgp_mode);
+    ExpectCompletes(
+        {.workgroups = 2, .workgroup_size = 512, .wgp_mode = wgp_mode, .cu_masks = {{0x30u, 0}}},
+        {2, 0});
+  }
+}
+
+TEST_F(KfdWgpShaderArrayPairTest, ConflictingWgpOnOneXcdKeepsTheArraysOfTheOther) {
+  // XCD 1 declares compute units 0 and 1, a hardware WGP, as two single-CU
+  // WGPs. That leaves the hardware geometry of every compute unit unknown, but
+  // the advertised arrays still bound XCD 0's pairs, so its mask bits 4 and 5
+  // still select a pair.
+  ASSERT_NO_FATAL_FAILURE(SetUpArrays(direct_pair_in_second_array(),
+                                      wgp("single0", cu("cu0", 8)) + ", " +
+                                          wgp("single1", cu("cu1", 8)) + ", " + cu("cu[2:6]", 8)));
+  soc_->for_each_cp([](rocjitsu::amdgpu::CommandProcessor *cp) {
+    for (const auto *compute_unit : cp->compute_units()) {
+      EXPECT_EQ(compute_unit->cus_per_shader_array(), 0u) << compute_unit->name();
+    }
+  });
+  ExpectCompletes({.workgroups = 2, .workgroup_size = 512, .cu_masks = {{0x30u, 0}}}, {2, 0});
+}
+
+/// Each XCD holds a declared pair and a compute unit in its first array, then
+/// compute units 3 and 4, directly in the engine or declared as a pair when
+/// the parameter is true, and compute unit 5. Only compute unit 2 of XCD 0,
+/// and compute units 3 and 4 of XCD 1, have 32 wave slots; the rest have 8.
+class KfdWgpArrayEdgeTest : public KfdWgpShaderArrayPairTest,
+                            public ::testing::WithParamInterface<bool> {
+protected:
+  void SetUp() override {
+    const auto second_array = [](uint32_t slots) {
+      return GetParam() ? wgp("pair34", cu("cu[3:5]", slots)) : cu("cu[3:5]", slots);
+    };
+    const std::string pair = wgp("pair", cu("cu[0:2]", 8)) + ", ";
+    SetUpArrays(pair + cu("cu2") + ", " + second_array(8) + ", " + cu("cu5", 8),
+                pair + cu("cu2", 8) + ", " + second_array(32) + ", " + cu("cu5", 8));
+  }
+};
+
+TEST_P(KfdWgpArrayEdgeTest, WgpModeWorkCannotPairTheLastCuOfAnArrayWithTheNext) {
+  // XCD 0's compute unit 2 holds a 16-wave workgroup, but its neighbor is in
+  // the next array, so only XCD 1's pair can run the grid.
+  ExpectCompletes({.workgroups = 2, .workgroup_size = 512}, {0, 2});
+}
+
+INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdWgpArrayEdgeTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
+                           return info.param ? "DeclaredPair" : "DirectPair";
+                         });
+
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();
   ASSERT_GT(num_xcds, 1u);

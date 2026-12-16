@@ -69,18 +69,23 @@ public:
   /// @param cus The shader engine's compute units, in order.
   /// @param declared_wgps For each of @p cus, the WGP the topology declares it
   /// in, or null. Empty when none is declared.
+  /// @param cus_per_shader_array The advertised number of compute units in
+  /// each shader array of @p cus, or zero when unknown.
   /// @details WGP-mode workgroups run on pairs of compute units that share
   /// their LDS. Two adjacent compute units pair when the topology declares
   /// them in the same WGP, or, for compute units it places directly in the
-  /// shader engine, as consecutive pairs. A pair never spans a declared WGP
-  /// boundary, and a WGP of one compute unit has no pair.
+  /// shader engine, as consecutive pairs that restart at each shader array,
+  /// so an inferred pair never spans two arrays. A pair never spans a declared
+  /// WGP boundary, and a WGP of one compute unit has no pair.
   explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus,
-                                std::vector<const WorkgroupProcessor *> declared_wgps = {})
+                                std::vector<const WorkgroupProcessor *> declared_wgps = {},
+                                uint32_t cus_per_shader_array = 0)
       : cus_(std::move(cus)) {
     declared_wgps.resize(cus_.size(), nullptr);
     cu_to_wgp_.assign(cus_.size(), std::numeric_limits<size_t>::max());
     for (size_t i = 0; i + 1 < cus_.size();) {
-      if (declared_wgps[i] != declared_wgps[i + 1]) {
+      const bool array_end = cus_per_shader_array != 0 && (i + 1) % cus_per_shader_array == 0;
+      if (declared_wgps[i] != declared_wgps[i + 1] || (!declared_wgps[i] && array_end)) {
         ++i;
         continue;
       }

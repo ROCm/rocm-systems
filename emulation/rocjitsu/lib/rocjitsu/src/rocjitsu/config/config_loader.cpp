@@ -1387,8 +1387,10 @@ void wire_spi_to_cp(simdojo::CompositeComponent *root) {
 }
 
 /// @brief Register a shader engine's compute units, with their declared WGPs,
-/// for its SPI.
-void add_shader_engine_compute_units(amdgpu::ShaderEngine &se) {
+/// for its SPI, which pairs them within shader arrays of the advertised
+/// @p cus_per_shader_array compute units, as the KFD CU mask walks them.
+void add_shader_engine_compute_units(amdgpu::ShaderEngine &se, uint32_t cus_per_shader_array) {
+  se.set_cus_per_shader_array(cus_per_shader_array);
   for_each_shader_engine_compute_unit(se, [&](simdojo::Component &component) {
     if (auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(&component)) {
       se.add_compute_unit(cu, dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent()));
@@ -1518,7 +1520,7 @@ util::FailureOr<TopologyBuildResult> build_topology(
     // places the engine, before an XCD or SPI captures them.
     for (auto *c : all) {
       if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(c)) {
-        add_shader_engine_compute_units(*se);
+        add_shader_engine_compute_units(*se, cus_per_shader_array);
       }
     }
     for (auto *c : all) {
