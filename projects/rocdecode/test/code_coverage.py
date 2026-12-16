@@ -214,6 +214,35 @@ def report_conformance():
     return present, missing
 
 
+def check_build_cache(build_dir):
+    """Refuse a build dir configured for another ROCm install.
+
+    CMakeLists.txt caches ROCM_PATH without FORCE and sets CMAKE_INSTALL_PREFIX only on
+    the first configure, so a build dir reused after ROCM_PATH changes keeps the old
+    tree: building would install the instrumented library over the previous ROCm
+    install, and CTest would run against it. The compiler is derived from ROCM_PATH on
+    that first configure, so checking these two covers it as well.
+    """
+    cache_path = build_dir / "CMakeCache.txt"
+    if not cache_path.is_file():
+        return
+    cache = {}
+    with open(str(cache_path)) as f:
+        for line in f:
+            if line.startswith(("#", "//")) or "=" not in line:
+                continue
+            key, value = line.rstrip("\n").split("=", 1)
+            cache[key.split(":", 1)[0]] = value
+    for key in ("ROCM_PATH", "CMAKE_INSTALL_PREFIX"):
+        value = cache.get(key)
+        if value and Path(value).resolve() != ROCM.resolve():
+            raise CoverageError(
+                "%s was configured with %s=%s, but ROCM_PATH is %s; reusing it would "
+                "build and install against %s. Delete %s or pass a fresh --build-dir."
+                % (build_dir, key, value, ROCM, value, build_dir)
+            )
+
+
 def cmd_build(args):
     check_tools()
     if not os.access(str(ROCM), os.W_OK):
@@ -222,6 +251,7 @@ def cmd_build(args):
             % ROCM
         )
     build_dir = Path(args.build_dir)
+    check_build_cache(build_dir)
     # Debug for accurate line attribution (-O0). Coverage flags go in through the cache
     # rather than CMakeLists.txt; the host decoder is left out so the only instrumented
     # module is librocdecode.
@@ -319,6 +349,7 @@ def cmd_run(args):
             "instrumented build dir not found: %s (run 'code_coverage.py build' first)"
             % build_dir
         )
+    check_build_cache(build_dir)
     if not INSTALLED_LIB.exists():
         raise CoverageError("%s not found" % INSTALLED_LIB)
     lib = INSTALLED_LIB.resolve()
