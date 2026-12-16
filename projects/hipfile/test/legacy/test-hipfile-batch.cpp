@@ -45,11 +45,12 @@ HIPFILE_WARN_FORMAT_NONLITERAL_ON
 int
 main(int argc, char *argv[])
 {
-    void                *dbufs[MAX_BATCH_IO_OPS];
-    hipFileHandle_t      fh[MAX_BATCH_IO_OPS];
-    hipFileDescr_t       fd[MAX_BATCH_IO_OPS];
-    hipFileIOParams_t    batch_params[MAX_BATCH_IO_OPS];
-    hipFileIOEvents_t    batch_events[MAX_BATCH_IO_OPS];
+    // Zero-initialize the arrays to make cleanup more reliable.
+    void                *dbufs[MAX_BATCH_IO_OPS]{};
+    hipFileHandle_t      fh[MAX_BATCH_IO_OPS]{};
+    hipFileDescr_t       fd[MAX_BATCH_IO_OPS]{};
+    hipFileIOParams_t    batch_params[MAX_BATCH_IO_OPS]{};
+    hipFileIOEvents_t    batch_events[MAX_BATCH_IO_OPS]{};
     hipFileBatchHandle_t batch_handle;
     hipFileError_t       err;
     hipError_t           hip_err;
@@ -83,12 +84,6 @@ main(int argc, char *argv[])
     }
     batch_size = static_cast<unsigned>(input_batch_size);
 
-    // Initialize Data Structs to make cleanup more reliable.
-    memset(dbufs, 0, MAX_BATCH_IO_OPS * sizeof(void *));
-    memset(fh, 0, MAX_BATCH_IO_OPS * sizeof(hipFileHandle_t));
-    memset(fd, 0, MAX_BATCH_IO_OPS * sizeof(hipFileDescr_t));
-    memset(batch_params, 0, MAX_BATCH_IO_OPS * sizeof(hipFileIOParams_t));
-    memset(batch_events, 0, MAX_BATCH_IO_OPS * sizeof(hipFileIOEvents_t));
     for (unsigned i = 0; i < batch_size; i++) {
         fd[i].handle.fd = -1;
     }

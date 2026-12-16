@@ -144,7 +144,7 @@ main(int argc, char *argv[])
         goto deregister_buf;
     }
 
-    nbytes = hipFileRead(in_handle, devbuf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+    nbytes = hipFileRead(in_handle, devbuf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
     if (nbytes < 0) {
         fprintf(stderr, "Could not read from %s (%zd) (%s)\n", in_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));
@@ -167,7 +167,7 @@ main(int argc, char *argv[])
      * lands at OUTPUT[0 .. write_xfer). The trailing bytes past write_size
      * (alignment padding read past payload_size) are removed by ftruncate. */
     nbytes = hipFileWrite(out_handle, devbuf, write_xfer, /*file_offset=*/0,
-                          /*buf_offset=*/static_cast<hoff_t>(sub_offset));
+                          /*buffer_offset=*/static_cast<hoff_t>(sub_offset));
     if (nbytes < 0) {
         fprintf(stderr, "Could not write to %s (%zd) (%s)\n", out_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));

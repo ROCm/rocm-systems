@@ -99,9 +99,12 @@
  *          HSA_AMD_AGENT_INFO_SIGNAL_HINTS_SUPPORTED. 1.36-1.38 were never in a release
  *          (development and BKC snapshots only), so the 1.36 query is removed without a
  *          deprecation period.
+ * - 1.40 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS
+ * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
+ * - 1.42 - hsa_amd_log_flag_t: HSA_AMD_LOG_FLAG_MEM, HSA_AMD_LOG_FLAG_ERROR
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
-#define HSA_AMD_INTERFACE_VERSION_MINOR 39
+#define HSA_AMD_INTERFACE_VERSION_MINOR 42
 
 #ifdef __cplusplus
 extern "C" {
@@ -887,6 +890,9 @@ typedef enum hsa_amd_agent_info_s {
   HSA_AMD_AGENT_INFO_ASIC_FAMILY_ID = 0xA107,
   /**
    * Queries for the Packet Processor(CP Firmware) ucode version of an agent.
+   * The value is the full 16-bit microcode version reported by the driver. It
+   * can exceed 10 bits on some targets (for example gfx9 parts that set bit 15),
+   * so do not mask it to 10 bits.
    * The type of this attribute is uint32_t.
    */
   HSA_AMD_AGENT_INFO_UCODE_VERSION = 0xA108,
@@ -1065,6 +1071,36 @@ typedef enum hsa_amd_agent_info_s {
   HSA_AMD_AGENT_INFO_HOST_ATOMICS_SUPPORTED = 0xA128,
   /* 0xA129 is not reused: it was HSA_AMD_AGENT_INFO_SIGNAL_HINTS_SUPPORTED,
      replaced by ::HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS. */
+  /**
+   * Maximum number of destinations accepted in a single
+   * ::HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST operation submitted to this
+   * agent. Zero if the agent is configured such that it cannot service a
+   * broadcast at all. A GPU agent reporting zero rejects the operation with
+   * ::HSA_STATUS_ERROR_INVALID_ARGUMENT; a CPU agent always reports zero and
+   * rejects it earlier, with ::HSA_STATUS_ERROR_INVALID_AGENT, because a
+   * broadcast requires a GPU source agent.
+   *
+   * This is a ceiling on the destination count, not a guarantee that any
+   * particular copy succeeds: it describes how the agent is configured, not
+   * whether the DMA resources a given copy needs are available at the moment
+   * it is submitted. A broadcast within the reported ceiling can still be
+   * rejected if the agent's DMA engines cannot be brought up.
+   *
+   * A broadcast is carried by the agent's DMA engines, either by a dedicated
+   * multicast packet or by per-destination fan-out, or, where the DMA engines
+   * are unavailable, by a compute-shader blit. Which of these services a given
+   * copy depends on the agent's configuration, the transfer size and how many
+   * destinations the packet can describe, and is not observable here - a
+   * request larger than one routing can take is split, or served by another
+   * routing, rather than rejected.
+   * The reported count is the limit of ::hsa_amd_memory_copy_op_t::num_entries
+   * itself on any agent able to service a broadcast at all. A broadcast served
+   * by a compute-shader blit with dependency signals or a wait is submitted as
+   * one queue reservation and can be rejected with
+   * ::HSA_STATUS_ERROR_OUT_OF_RESOURCES below that count.
+   * The type of this attribute is uint32_t.
+   */
+  HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A
 } hsa_amd_agent_info_t;
 
 /**
@@ -1391,6 +1427,10 @@ hsa_status_t HSA_API hsa_amd_profiling_get_dispatch_time(
  * @retval ::HSA_STATUS_ERROR_INVALID_SIGNAL The signal is invalid.
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT @p time is NULL.
+ *
+ * @retval ::HSA_STATUS_ERROR @p signal has no copy timestamps recorded (for
+ * example, a multi-dispatch shader-blit SWAP; see
+ * hsa_amd_memory_async_batch_copy).
  */
 hsa_status_t HSA_API hsa_amd_profiling_get_async_copy_time(
     hsa_signal_t signal, hsa_amd_profiling_async_copy_time_t* time);
@@ -1444,6 +1484,12 @@ typedef enum {
    * another process is undefined.
    */
   HSA_AMD_SIGNAL_IPC = 2,
+  /**
+   * ::hsa_amd_signal_batch_create only: allocate the members from a device pool
+   * as with ::HSA_AMD_MEMORY_POOL_UNCACHED_FLAG, so no GPU cache holds their
+   * lines. Ignored for system memory pools and by ::hsa_amd_signal_create.
+   */
+  HSA_AMD_SIGNAL_UNCACHED = 4,
 } hsa_amd_signal_attribute_t;
 
 /**
@@ -1928,6 +1974,10 @@ typedef enum hsa_amd_memory_pool_global_flag_s {
    * The application can use allocations in the memory pool to store kernel
    * arguments, and provide the values for the kernarg segment of
    * a kernel dispatch.
+   *
+   * A GPU agent's pool that reports this flag and no grain flag holds
+   * coarse-grained device memory set aside for kernel arguments. Allocations
+   * from it are executable. It is not a general purpose device pool.
    */
   HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT = 1,
   /**
@@ -2216,7 +2266,8 @@ typedef struct hsa_amd_signal_batch_s {
  * ::hsa_amd_signal_create. Applies to every member.
  *
  * @param[in] attributes Signal attributes applied to every member.
- * ::HSA_AMD_SIGNAL_IPC is not supported.
+ * ::HSA_AMD_SIGNAL_IPC is not supported. ::HSA_AMD_SIGNAL_UNCACHED allocates
+ * device memory uncached.
  *
  * @param[in] pool Memory pool providing the signal memory: one that reports
  * ::HSA_AMD_MEMORY_POOL_INFO_SIGNAL_CAPABLE. That is a fine-grained system
@@ -2539,6 +2590,10 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   dst_agent_list   -- caller-owned array of num_entries destination agents
  *   size_list        -- caller-owned array of num_entries swap sizes in bytes
  *   num_entries      -- number of entries (>= 1, <= 65536)
+ *   The two regions of an exchange must be identical or disjoint; the result
+ *   of exchanging partially overlapping regions is undefined.
+ *   Regions of different entries must not overlap; entries may be exchanged
+ *   concurrently.
  *
  * LINEAR_SWAP (single, when num_entries == 0):
  *   src, src_agent  -- first buffer pointer and agent (modified in place)
@@ -2546,6 +2601,8 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   src_size        -- size of the source region in bytes
  *   dst_size        -- size of the destination region in bytes
  *   num_entries     -- 0
+ *   The two regions of an exchange must be identical or disjoint; the result
+ *   of exchanging partially overlapping regions is undefined.
  *
  * LINEAR_INDIRECT_SRC / _DST / _SRCDST: one or more indirect transfers whose
  * source and/or destination address is resolved at execution time by the
@@ -2661,6 +2718,14 @@ typedef struct hsa_amd_memory_copy_op_s {
  * by @c rect_src, @c rect_dst, and @c range_list, each under the requirements of
  * hsa_amd_memory_async_copy_rect, and requires SDMA.
  *
+ * A SWAP or BROADCAST that is served by a shader blit reports copy profiling
+ * timestamps (hsa_amd_profiling_get_async_copy_time) only when it completes
+ * in one dispatch. A BROADCAST needs more than one dispatch when it has more
+ * than 1024 destinations or copies more than 4 GiB minus 16 bytes to each.
+ *
+ * A completion signal must not be passed as a dependent signal of another
+ * call until the call that owns it has returned.
+ *
  * @param[in] copy_ops Array of copy operation descriptors.
  *
  * @param[in] num_copy_ops Number of copy operations in the array.
@@ -2673,7 +2738,30 @@ typedef struct hsa_amd_memory_copy_op_s {
  * @retval ::HSA_STATUS_SUCCESS The batch copy was submitted successfully.
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
- * is 0, any src/dst pointers are NULL, or completion_signal is invalid.
+ * is 0, any src/dst pointers are NULL, completion_signal is invalid, an op
+ * with a wait or a signal-after-copy would run on a shader blit (which
+ * cannot poll or signal user memory), a single linear copy with a wait or
+ * a signal-after-copy would run on a non-SDMA engine, or a wait
+ * value/mask does not fit the copy agent's SDMA poll encoding (except on
+ * GFX12.5, the same 32-bit half of both value and mask must be zero). In a
+ * call with dependent signals or waits, these per-op causes are refused
+ * before any op is submitted; in any other call, and for every other
+ * HSA_STATUS_ERROR_INVALID_ARGUMENT cause, the error may follow partial
+ * submission (see below).
+ *
+ * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A call with dependent signals or
+ * waits needs more shader-blit queue packets on one queue than one queue
+ * reservation holds, the shader-blit queue lacks room for the call at
+ * submission time, or the call mixes, on one queue, an op this refusal
+ * applies to with an SDMA-disabled linear copy (which always submits outside
+ * any reservation); this refusal happens before any op is submitted. A call
+ * refused for lack of room may be retried; the other causes depend on the
+ * call's ops, and such a call must be split. In a call with dependent
+ * signals or waits, a lack of resources found after submission has begun
+ * is reported as ::HSA_STATUS_ERROR instead. After any error other than
+ * the refusals above, some ops of the call may already have been
+ * submitted; the completion signal and the buffers are then in an
+ * undefined state and the call must not be retried.
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,
@@ -5332,6 +5420,13 @@ typedef enum {
    * this queue. Unsupported queue types return HSA_STATUS_ERROR_INVALID_ARGUMENT.
    */
   HSA_AMD_QUEUE_INFO_WRITE_POINTER,
+  /*
+   * Bytes the KMD writes into the end of every submitted span on a Windows
+   * native SDMA user queue (gfx12+ with HWS). A producer that does not leave
+   * them free has its own last packet overwritten. Unsupported queue types
+   * return HSA_STATUS_ERROR_INVALID_ARGUMENT. The type is uint32_t.
+   */
+  HSA_AMD_QUEUE_INFO_SUBMISSION_TAIL_BYTES,
 } hsa_queue_info_attribute_t;
 
 hsa_status_t hsa_amd_queue_get_info(hsa_queue_t* queue, hsa_queue_info_attribute_t attribute,
@@ -5503,16 +5598,35 @@ hsa_status_t HSA_API hsa_amd_counted_queue_acquire(hsa_agent_t agent, hsa_queue_
 hsa_status_t HSA_API hsa_amd_counted_queue_release(hsa_queue_t* queue);
 
 /**
- * @brief logging types
+ * @brief Logging flag bit positions for hsa_amd_enable_logging.
+ *
+ * These are bit positions used with hsa_flag_set64/hsa_flag_isset64 macros
+ * when calling hsa_amd_enable_logging. They are NOT bitmask values.
+ *
+ * AQL, SDMA and INFO all select the same underlying INFO category: setting
+ * any one of them also enables the other two, rather than filtering
+ * independently. MEM and ERROR are each their own category.
+ *
+ * For HIP applications, AMD_LOG_LEVEL of 7 or above makes CLR enable ROCR
+ * logging through this API with the AQL, SDMA and INFO flags set; CLR does
+ * not set MEM or ERROR, so those categories stay off under AMD_LOG_LEVEL
+ * alone.
+ * For standalone HSA applications, use HSA_LOG_LEVEL environment variable.
  */
 typedef enum hsa_amd_log_flag_s {
-  /* Log AQL packets internally enqueued by ROCr */
+  /* Log AQL packets internally enqueued by ROCr. The BLIT_KERNEL_PKTS name is
+     retained as an alias so existing callers keep compiling. Maps to the
+     same INFO category as SDMA and INFO below. */
   HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS = 0,
   HSA_AMD_LOG_FLAG_AQL = 0,
-  /* Log SDMA packets */
+  /* Log SDMA packets. Maps to the same INFO category as AQL and INFO. */
   HSA_AMD_LOG_FLAG_SDMA = 1,
-  /* Log INFO */
+  /* Log general INFO messages. Maps to the same INFO category as AQL and SDMA. */
   HSA_AMD_LOG_FLAG_INFO = 2,
+  /* Log memory allocation/free (MEM category) */
+  HSA_AMD_LOG_FLAG_MEM = 3,
+  /* Log error conditions (ERROR category) */
+  HSA_AMD_LOG_FLAG_ERROR = 4,
 } hsa_amd_log_flag_t;
 
 /**
@@ -5520,11 +5634,19 @@ typedef enum hsa_amd_log_flag_s {
  * If this function is called multiple times, the last call to this function will overwrite the
  * previous @p flags and @p file.
  *
- * @param[in] flags is used to filter types of logging. Type is uint8_t[8].
- * Can be set using the hsa_flag_set64 macro. Setting @p flags to 0 will disable logging.
+ * This function configures ROCR logging only. Thunk (libhsakmt) verbosity is a separate
+ * facility controlled by HSAKMT_DEBUG_LEVEL, and this function does not change it.
+ *
+ * The caller retains ownership of @p file. The runtime does not close it.
+ *
+ * @param[in] flags selects logging categories; see hsa_amd_log_flag_t for which
+ * flags share a category. Type is uint8_t[8]. Can be set using the
+ * hsa_flag_set64 macro. Setting @p flags to 0 will disable logging.
  * @param[in] file file stream to output logging. If file is NULL, prints are sent to stderr.
  *
  * @retval ::HSA_STATUS_SUCCESS The function has been executed successfully.
+ *
+ * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT @p flags is NULL.
  *
  * @retval ::HSA_STATUS_ERROR_NOT_INITIALIZED The HSA runtime has not been
  * initialized.

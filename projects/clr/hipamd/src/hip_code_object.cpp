@@ -31,6 +31,17 @@ hipError_t DynCO::loadCodeObject(const char* fname, const void* image, bool init
   std::vector<hip::Device*> devices = {g_devices[device_id_]};
   IHIP_RETURN_ONFAIL(fb_info_->ExtractFatBinaryUsingCOMGR(devices, image_storage));
 
+  device::Program* dev_program = nullptr;
+  if (amd::Program* program = fb_info_->GetProgram(device_id_); program != nullptr) {
+    dev_program = program->getDeviceProgram(*g_devices[device_id_]->devices()[0]);
+  }
+  if (dev_program != nullptr) {
+    dev_program->enableCodeObjSymbolCache();
+  }
+  MAKE_SCOPE_GUARD(symbol_cache_guard, [dev_program]() {
+    if (dev_program != nullptr) dev_program->releaseCodeObjSymbolCache();
+  });
+
   // No Lazy loading for DynCO
   IHIP_RETURN_ONFAIL(fb_info_->BuildProgram(device_id_));
 
@@ -598,6 +609,17 @@ hipError_t StatCO::GetGlobalVar(const void* hostVar, int deviceId, hipDeviceptr_
 
   const auto it = vars_.find(hostVar);
   if (it == vars_.end()) {
+    // Managed variables are not in vars_; a host reference to one is its managed storage.
+    for (const auto& [_, managed_vars] : managedVars_) {
+      for (Var* var : managed_vars) {
+        if (*static_cast<void**>(var->GetManagedVarPtr()) == hostVar) {
+          IHIP_RETURN_ONFAIL(var->EnsureManagedVarIsMapped());
+          *dev_ptr = *static_cast<void**>(var->GetManagedVarPtr());
+          *size_ptr = var->GetSize();
+          return hipSuccess;
+        }
+      }
+    }
     return hipErrorInvalidSymbol;
   }
 

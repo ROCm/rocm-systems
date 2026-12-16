@@ -26,6 +26,14 @@ Ensure ROCm is installed and follow the steps:
       amd-smi          # Monitor GPU health, temperature, utilization
       rocminfo         # Display ROCm platform and GPU properties
 
+   Find your GPU in :doc:`../reference/compatible-accelerators` by its gfx ID
+   (for example, ``gfx1201``). ``rocminfo`` prints the gfx ID as the ``Name``
+   of the GPU agent:
+
+   .. code-block:: shell-session
+
+      rocminfo | grep -E 'Name:\s+gfx'
+
    If these commands fail:
 
    - Verify that the GPU driver is loaded:
@@ -114,6 +122,11 @@ Profiling
 
 Profiling is the process of collecting performance counters from a GPU application during execution. ROCm Compute Profiler captures detailed metrics regarding kernel execution, memory usage, roofline analysis, and hardware utilization to facilitate performance understanding and optimization.
 
+.. note::
+
+   On gfx115x (RDNA3.5) and gfx120x (RDNA4), set the performance level before
+   collecting counters. See :ref:`faq-tcp-req-zero` for the command.
+
 The following examples reference sample applications located in the samples folder of the GitHub repository:
 https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-compute/sample
 
@@ -148,7 +161,10 @@ https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-compute/s
 What happens during profiling?
 ------------------------------
 
-The application runs multiple times to collect all required performance counters; it executes multiple times during profiling. Roofline analysis runs automatically unless you select blocks with ``-b`` or ``--set`` that do not include the roofline block (block 4).
+The application runs multiple times to collect all required performance counters;
+it executes multiple times during profiling. On architectures with roofline
+benchmark support, roofline analysis runs automatically unless you select blocks
+with ``-b`` or ``--set`` that do not include the roofline block (block 4).
 
 After profiling, the generated files can be found inside:
 
@@ -158,7 +174,7 @@ After profiling, the generated files can be found inside:
 
 For detailed information on all profiling options, refer to :doc:`../how-to/profile/mode`.
 
-During the profiling phase, roofline microbenchmarks also run to collect
+On architectures with roofline support, roofline microbenchmarks also run to collect
 hardware peak data (saved as ``roofline.csv``). To generate roofline HTML
 charts from this data, run ``rocprof-compute analyze`` on the output directory.
 For detailed information on roofline analysis, refer to :ref:`Standalone roofline <standalone-roofline>`.
@@ -291,12 +307,12 @@ Show or display System speed-of-light (2) and roofline (4) analysis
 
    rocprof-compute analyze -p workloads/vcopy/MI200/ -b 2 4
 
-Analyze dispatches 12 and 34 from mixbench workload with 3 decimal precision:
-+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Analyze dispatches 12 and 34 from mixbench workload:
+++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 .. code-block:: shell-session
 
-   rocprof-compute analyze -p workloads/mixbench/MI200/ --dispatch 13 35 --decimal 3
+   rocprof-compute analyze -p workloads/mixbench/MI200/ --dispatch 13 35
 
 Compare two workloads to evaluate the impact of code optimizations
 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

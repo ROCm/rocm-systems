@@ -5,11 +5,12 @@
 // then publish whole-register results. Accumulator-bank resolution stays in the handler.
 #pragma once
 
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_exec.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include <array>
 #include <optional>
 
@@ -57,7 +58,7 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
   if (constant_c) {
     if constexpr (PackedAccumulator) {
       // INLINE_C distinguishes a broadcast scalar from a VGPR tuple.
-      controls |= RJ_ARITH_WMMA_INLINE_C;
+      controls |= RJ_INTERNAL_ARITH_WMMA_INLINE_C;
     }
     if constexpr (WideAccumulator) {
       static_assert(AccumulatorRegisters % 2 == 0 && !PackedAccumulator);
@@ -83,7 +84,7 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
         return function(flags, controls, d, a.data(), b.data(), c.data());
       });
   if (status) {
-    if (*status != RJ_ARITH_SUCCESS) {
+    if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
     return;
@@ -137,7 +138,7 @@ inline void exec_sparse_matrix(Wavefront &wave, WmmaFunction function, uint64_t 
         }
       }
       int result = function(flags, controls, tied, a.data(), b.data(), index.data());
-      if (result == RJ_ARITH_SUCCESS) {
+      if (result == RJ_INTERNAL_ARITH_SUCCESS) {
         for (uint32_t reg = 0; reg < D; ++reg) {
           for (uint32_t lane = 0; lane < Lanes; ++lane) {
             d[reg][lane] = storage[reg][lane];
@@ -152,7 +153,7 @@ inline void exec_sparse_matrix(Wavefront &wave, WmmaFunction function, uint64_t 
     return function(flags, controls, d, a.data(), b.data(), index.data());
   });
   if (status) {
-    if (*status != RJ_ARITH_SUCCESS) {
+    if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
     return;

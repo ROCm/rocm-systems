@@ -16,9 +16,11 @@ Environment:
   RDC_TEST_TIME_FACTOR  multiplies every timeout and wait, for sanitizer builds
                         (default 1)
 
-rdcd allows one instance per host (it locks /var/run/rdcd.lock as root and
-/tmp/rdcd.lock otherwise), so this module refuses to run while another rdcd
-holds that lock. RDC CI runs it in its own pytest invocation.
+rdcd allows one root instance and one of the other users per host (it locks
+/var/run/rdcd.lock as root and /tmp/rdcd.lock otherwise, and a non-root rdcd
+also stops for a root rdcd whose lock file it can read), so this module refuses
+to run while an rdcd holds a lock that would stop it. RDC CI runs it in its own
+pytest invocation.
 """
 
 import fcntl
@@ -28,6 +30,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -43,8 +46,9 @@ REQUIRE = os.environ.get("RDC_CI_REQUIRE_FAKE") == "1"
 FACTOR = float(os.environ.get("RDC_TEST_TIME_FACTOR", "1"))
 FAKE_NAME = "librdc_fake_amdsmi.so"
 NUM_GPUS = 4
-DMON_FIELDS = [100, 101, 200, 201, 300, 500, 501, 502]
-# rdcd refuses to start while either lock is held (it takes the first as root).
+DMON_FIELDS = [100, 101, 200, 201, 300, 500, 501, 502, 504]
+RDC_EVNT_NOTIF_VMFAULT = 2000
+# The lock files of a root rdcd and of any other rdcd; see _rdcd_lock_problem().
 RDCD_LOCKS = ("/var/run/rdcd.lock", "/tmp/rdcd.lock")
 
 # Faults that crash rdcd on this tree, with the code path at fault. Each case
@@ -58,18 +62,14 @@ UNREACHED_APIS = {
     "amdsmi_get_afids_from_cper": "needs CPER records; the fake reports none by default",
     "amdsmi_get_gpu_accelerator_partition_profile_config": "partition profile query",
     "amdsmi_get_gpu_compute_process_gpus": "needs processes; the fake reports none by default",
-    "amdsmi_get_lib_version": "component version query, not exposed by rdci",
-    "amdsmi_get_power_cap_info": "rdci config has no --host option",
-    "amdsmi_set_power_cap": "rdci config has no --host option",
-    "amdsmi_set_gpu_clk_limit": "rdci config has no --host option",
-    "amdsmi_set_gpu_perf_level": "rdci config has no --host option",
     "amdsmi_reset_gpu": "policy reset action needs a breached threshold",
-    "amdsmi_stop_gpu_event_notification": "rdci offers no notification event field",
 }
 
-# A failing amdsmi_init() makes rdcd hang, then crash on SIGTERM; the rdcd
-# start/stop fix adds that case. amdsmi_shut_down() has no failure to inject.
-LIFECYCLE_APIS = {"amdsmi_init", "amdsmi_shut_down"}
+# test_fake_gpu_session.py fails amdsmi_init(). amdsmi_shut_down() has no failure
+# to inject. rdcd calls amdsmi_stop_gpu_event_notification() only when it stops,
+# for the GPU events of a job (rdci offers no event field to unwatch), and only
+# logs a failure there.
+LIFECYCLE_APIS = {"amdsmi_init", "amdsmi_shut_down", "amdsmi_stop_gpu_event_notification"}
 
 
 def _missing(what):
@@ -89,15 +89,23 @@ def _first_file(*paths):
 def _rdcd_lock_problem(path, takes_it):
     """Why rdcd could not start because of lock file `path` (None if it could).
 
-    Mirrors rdcd: it refuses to start if either lock file is locked, then takes
-    its own (/var/run/rdcd.lock as root, /tmp/rdcd.lock otherwise).
+    Mirrors rdcd: a root rdcd takes /var/run/rdcd.lock and ignores /tmp/rdcd.lock;
+    any other rdcd stops if it can read /var/run/rdcd.lock and it is locked, then
+    takes /tmp/rdcd.lock. rdcd takes only a writable regular file of its own user
+    with one link.
     """
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return None
+    if takes_it:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            return f"{path} is not a regular file of this user with one link"
+        if not os.access(path, os.W_OK):
+            return f"{path} is not writable"
     try:
-        fd = os.open(path, os.O_RDONLY)
-    except PermissionError:
-        fd = None  # rdcd cannot read it either and does not count it as locked
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except (PermissionError, FileNotFoundError):
+        fd = None  # unreadable, or a link to nothing: not counted as locked, as by rdcd
     if fd is not None:
         try:
             query = struct.pack("hhqqi", fcntl.F_RDLCK, os.SEEK_SET, 0, 0, 0)
@@ -108,8 +116,6 @@ def _rdcd_lock_problem(path, takes_it):
             os.close(fd)
         if locked:
             return f"another rdcd holds {path}"
-    if takes_it and not os.access(path, os.W_OK):
-        return f"{path} belongs to another user"
     return None
 
 
@@ -125,8 +131,12 @@ def tools():
     for path, what in ((rdcd, "rdcd"), (rdci, "rdci"), (fake, FAKE_NAME)):
         if path is None:
             _missing(what)
-    for lock in RDCD_LOCKS:
-        problem = _rdcd_lock_problem(lock, takes_it=(lock == RDCD_LOCKS[0]) == (os.geteuid() == 0))
+    if os.geteuid() == 0:
+        checks = [(RDCD_LOCKS[0], True)]
+    else:
+        checks = [(RDCD_LOCKS[0], False), (RDCD_LOCKS[1], True)]
+    for lock, takes_it in checks:
+        problem = _rdcd_lock_problem(lock, takes_it)
         if problem:
             pytest.fail(f"{problem}; rdcd cannot start until that is resolved")
     return rdcd, rdci, fake
@@ -384,6 +394,92 @@ def test_discovery_shows_each_partitions_resources(tools, tmp_path, parts, xcc, 
     assert code == 0, f"rdcd exited with {code}\n{d.output()}"
 
 
+@pytest.mark.parametrize("parts", [2, 8])
+def test_discovery_shows_the_partitions_of_listed_partitions(tools, tmp_path, parts):
+    # Two partitioned GPUs: rdc_device_get_all() lists every partition, each counting 1 in
+    # rdc_get_num_partition(). rdci discovery -i still finds that GPU 0 and GPU 1 have parts
+    # partitions each, g0.0 to g1.(parts - 1). The checks hold for develop's display, which shows
+    # under GPU index i the partitions of physical GPU i, and for one that shows each partition
+    # once: every GPU index shows partitions, no label twice, none past a GPU's partitions.
+    d = Rdcd(tools, tmp_path, gpus=2, RDC_FAKE_PARTITIONS=parts).start()
+    try:
+        out = d.ok("discovery", "-i")
+        assert f"{2 * parts} GPUs found" in out, out
+        rows = {}
+        index = None
+        for line in out.splitlines():
+            if m := re.match(r"^(\d+)\s{2,}", line):
+                index = int(m.group(1))
+                rows[index] = []
+            elif m := re.match(r"^\s+g(\d+)\.(\d+)\s", line):
+                assert index is not None, out
+                rows[index].append((int(m.group(1)), int(m.group(2))))
+        assert sorted(rows) == list(range(2 * parts)), out
+        labels = [label for partitions in rows.values() for label in partitions]
+        assert all(rows.values()), out
+        assert len(labels) == len(set(labels)), out
+        assert all(p < parts for _, p in labels), out
+        assert {(g, p) for g in range(2) for p in range(parts)} <= set(labels), out
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
+# Three or four GPUs in DPX, each listed as two GPU indexes. AMD SMI cannot identify either
+# partition of fake GPU 0, or of fake GPUs 0 and 1 (next to each other). rdci discovery -i
+# still shows partitions for every other GPU index.
+@pytest.mark.parametrize("gpus, unidentified", [(3, 1), (4, 2)])
+def test_discovery_shows_the_partitions_after_an_unidentified_gpu(
+    tools, tmp_path, gpus, unidentified
+):
+    d = Rdcd(
+        tools,
+        tmp_path,
+        gpus=gpus,
+        RDC_FAKE_PARTITIONS=2,
+        RDC_FAKE_FAIL=",".join(f"amdsmi_get_processor_type@{p}" for p in range(2 * unidentified)),
+    )
+    d.arm()  # rdcd lists the GPUs when it starts
+    d.start()
+    try:
+        out = d.ok("discovery", "-i")
+        assert f"{2 * gpus} GPUs found" in out, out
+        rows = {}
+        for line in out.splitlines():
+            if m := re.match(r"^(\d+)\s{2,}(.*)$", line):
+                index = int(m.group(1))
+                rows[index] = (m.group(2).strip(), [])
+            elif m := re.match(r"^\s+(g\d+\.\d+)\s", line):
+                rows[index][1].append(m.group(1))
+        assert sorted(rows) == list(range(2 * gpus)), out
+        for index, (device, partitions) in rows.items():
+            if index < 2 * unidentified:
+                assert device == "unavailable", out
+            else:
+                assert partitions, out
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
+def test_dmon_takes_the_partitions_of_physical_gpus(tools, tmp_path):
+    # Two GPUs in DPX, listed as four: g1.1 is partition 1 of physical GPU 1 (fake GPU 1),
+    # not of the GPU listed as 1 (a partition of fake GPU 0).
+    d = Rdcd(tools, tmp_path, gpus=2, RDC_FAKE_PARTITIONS=2).start()
+    try:
+        out = d.ok("dmon", "-e", "100", "-i", "g1.1", "-c", "1")
+        assert re.search(rf"^g1\.1\s+{golden.expected(100, 1)}\s*$", out, re.M), out
+        r = d.rdci("dmon", "-e", "100", "-i", "g1.2", "-c", "1")
+        # RDC_ST_BAD_PARAMETER
+        assert r.returncode == 5 and "supports only 2 partitions" in r.stdout + r.stderr, r
+        r = d.rdci("dmon", "-e", "100", "-i", "g2.0", "-c", "1")
+        # RDC_ST_NOT_FOUND
+        assert r.returncode == 6 and "physical GPU 2 of partition g2.0" in r.stdout + r.stderr, r
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
 def test_dmon_reports_each_gpus_own_values(rdcd):
     names = _field_names(rdcd)
     gpus = ",".join(str(g) for g in range(NUM_GPUS))
@@ -446,7 +542,8 @@ def test_policy_lifecycle(rdcd):
     out = rdcd.ok("policy", "-g", gid, "--get")
     assert re.search(r"Temperature Limit\s*\|\s*95\s*\|\s*Notify", out), out
     rdcd.ok("policy", "-g", gid, "--clear")
-    assert "Temperature Limit" not in rdcd.ok("policy", "-g", gid, "--get")
+    out = rdcd.ok("policy", "-g", gid, "--get")
+    assert out.strip() == f"No policy is set on GPU group {gid}", out
 
 
 # ---------------------------------------------------------------------------
@@ -621,6 +718,9 @@ def _workload_commands(field_ids):
         ("policy", "-g", "{gid}", "-T", "95", "-A", "0"),
         ("policy", "-g", "{gid}", "--get"),
         ("policy", "-g", "{gid}", "--clear"),
+        ("config", "-g", "{gid}", "-s", "-p", "400", "-x", "1500", "-m", "1200"),
+        ("config", "-g", "{gid}", "-c"),
+        ("discovery", "-v"),
         ("diag", "-g", "{gid}", "-r", "1"),
     ]
 
@@ -640,7 +740,9 @@ def reach(tools, tmp_path_factory):
     d = Rdcd(tools, tmp_path_factory.mktemp("reach")).start()
     last, at_start, in_commands = {}, {}, {}
     try:
-        commands = _workload_commands(sorted(_field_names(d)))
+        # `rdci dmon -l` lists no event field (they are not displayed), so add one, VM page
+        # fault: dmon watches it and, as it exits, unwatches it, which stops the GPUs' events.
+        commands = _workload_commands(sorted(_field_names(d)) + [RDC_EVNT_NOTIF_VMFAULT])
         gid = _all_gpus_group(d, "work")
         for api, gpu, _ in d.calls():
             last[api] = -1

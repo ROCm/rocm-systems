@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rocjitsu/code/consan/analysis/lds_race.h"
+#include "util/diagnostic.h"
 
 namespace rocjitsu::consan {
 
@@ -14,6 +15,7 @@ struct AnalysisOptions {
   // Pair counts can grow as a product of observation counts. This software budget
   // bounds finding objects/output, not observations, probes, coverage or counts.
   uint32_t examples = 8;
+  bool suppress_uniform_store_collisions = false;
 };
 
 /// @brief Coordinate LDS diagnosis of an owning capture.
@@ -29,7 +31,7 @@ struct AnalysisOptions {
 /// are reported separately. Zero findings is never a race-free verdict.
 [[nodiscard]] FailureOr<LdsRaceResult> analyze_capture(const Capture &capture,
                                                        const AnalysisOptions &options = {},
-                                                       ContractError *error = nullptr);
+                                                       util::DiagnosticEmitter diagnostic = {});
 
 /// @brief Query observed findings without exposing check-specific counters to callers.
 [[nodiscard]] bool has_findings(const LdsRaceResult &result);

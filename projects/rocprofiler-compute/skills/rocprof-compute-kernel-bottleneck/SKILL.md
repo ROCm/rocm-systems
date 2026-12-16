@@ -27,27 +27,59 @@ cheaply. Go straight to `rocprof-compute-pc-sampling` when the user asks about i
 source lines, or stall reasons, and use both when an architectural limit needs
 to be traced back to the code that causes it.
 
-## 1. Check the environment
+## Before you start
 
-In this order, because each command depends on the one before it:
+If `command -v rocprof-compute` finds the tool and
+`rocprof-compute analyze --debug-verify-deps` passes, skip this section.
+On ROCm 10.2, use `--verify-deps` instead of `--debug-verify-deps`.
+
+Otherwise, check that ROCm and a GPU are present:
 
 ```bash
-amd-smi static
-amd-smi list
 rocminfo
+amd-smi list
+```
+
+If either command fails, ROCm is not installed or no GPU is visible. Stop and
+point the user to "Install the ROCm Core SDK" in the
+[install guide](../../docs/install/core-install.rst). Installing rocprof-compute
+alone does not help.
+
+Check the GPU against
+[compatible accelerators](../../docs/reference/compatible-accelerators.rst).
+Match its gfx ID (for example `gfx1201`), which
+`rocminfo | grep -E 'Name:\s+gfx'` prints. If the GPU is not supported, stop
+and tell the user.
+If the table marks the GPU as experimental, add `--experimental` to every
+`rocprof-compute profile` and `rocprof-compute analyze` command.
+
+On gfx115x and gfx120x GPUs, counters can read zero while the performance level
+is `AUTO` (see the [FAQ](../../docs/reference/faq.rst)). Check the level with
+`amd-smi metric --perf-level`. If it reads `AUTO`, ask the user to run
+`sudo amd-smi set --perf-level STABLE_STD` before profiling, and
+`sudo amd-smi set --perf-level AUTO` when done. Without `--gpu`, these commands
+apply to every GPU. On a machine with several GPUs, add `--gpu <id>` (from
+`amd-smi list`) to change only the GPU you profile.
+
+Then follow "Install the analyze mode dependencies" in the
+[install guide](../../docs/install/core-install.rst), which installs
+rocprof-compute in a virtual environment of its own. Use the nightly index so the
+version matches these skills. Activate that environment with
+`source <venv>/bin/activate` before you run rocprof-compute, and confirm with
+`rocprof-compute analyze --debug-verify-deps`. If the application is a Python
+script, note the full path of its Python before you activate, and run the
+script with that path.
+
+## 1. Check the environment
+
+```bash
 rocprof-compute --specs
 ```
 
-`amd-smi` and `rocminfo` report the GPU and ROCm install.
-`rocprof-compute --specs` reports what the profiler itself detected, including
-`ROCm Version`, `GPU Model`, and `GPU Arch`. It is built on the first two, so
-it cannot succeed when they fail.
-
-Supported accelerators are listed in
-[compatible-accelerators.rst](../../docs/reference/compatible-accelerators.rst).
-Not every feature works on every architecture. Check there before promising a
-result, and let the tool's own error message stand when a feature is
-unavailable.
+It reports what the profiler detected, including `ROCm Version`, `GPU Model`,
+and `GPU Arch`. Not every feature works on every GPU. The docs for each feature
+say which GPUs support it. When rocprof-compute reports that a feature is not
+supported, tell the user, and do not work around it.
 
 ## 2. Collect what you need before profiling
 
