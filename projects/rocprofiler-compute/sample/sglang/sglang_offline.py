@@ -5,8 +5,11 @@
 
 import argparse
 import os
+import sys
 from array import array
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from model_path import resolve_model
 from sglang.benchmark.one_batch import (
     _init_process_global_configs,
     load_model,
@@ -48,27 +51,6 @@ def env_flag(name):
     if value is None or value == "1":
         return 1
     return 0
-
-
-def is_local_model(path):
-    return os.path.isdir(path) and os.path.isfile(os.path.join(path, "config.json"))
-
-
-def resolve_model(model, weights):
-    if weights:
-        if is_local_model(weights):
-            return weights
-        name = os.path.basename(weights.rstrip("/"))
-        local_dir = os.path.join(os.environ.get("HF_HOME", "/models"), name)
-        if name != "hub" and is_local_model(local_dir):
-            return local_dir
-    if is_local_model(model):
-        return model
-    name = os.path.basename(model.rstrip("/"))
-    local_dir = os.path.join(os.environ.get("HF_HOME", "/models"), name)
-    if name != "hub" and is_local_model(local_dir):
-        return local_dir
-    return model
 
 
 def parse_args():
