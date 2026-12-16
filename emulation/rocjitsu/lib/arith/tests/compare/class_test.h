@@ -93,7 +93,8 @@ void check_class_compare(Call call, bool gfx12 = false) {
     for (uint64_t semantics : semantics_modes()) {
       if (!gfx12 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         Mask output = ~Mask(0);
-        EXPECT_EQ(call(cpu | semantics, ~Mask(0), 0, &output, input.v, input.v + 2),
+        EXPECT_EQ(call(cpu | semantics, ~Mask(0), 0, &output,
+                       input.template operand < Width == 64 ? 2 : 1 > (0), input.v[2]),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         EXPECT_EQ(output, ~Mask(0));
         continue;
@@ -116,11 +117,12 @@ void check_class_compare(Call call, bool gfx12 = false) {
           return bool(compare_class<Width>(bits, mode) & classes);
         });
         for (int aliasing_register : {-1, 0, 2}) {
-          expect_comparison(input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register,
-                            [&](auto &r, Mask *d) {
-                              return call(flags, exec_mask, mode, d, exec_mask ? r.v : nullptr,
-                                          exec_mask ? r.v + 2 : nullptr);
-                            });
+          expect_comparison(
+              input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register, [&](auto &r, Mask *d) {
+                return call(flags, exec_mask, mode, d,
+                            exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (0) : nullptr,
+                            exec_mask ? r.v[2] : nullptr);
+              });
         }
       }
     }

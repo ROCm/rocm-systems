@@ -47,7 +47,7 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot_sim
             input, exec_mask,
             [&](Registers<4, Lanes> &r, WaveMask<Lanes> mask) {
               ASSERT_EQ(
-                  call(cpu | semantics, mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2),
+                  call(cpu | semantics, mask, instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2]),
                   RJ_INTERNAL_ARITH_SUCCESS);
             },
             3);
@@ -55,8 +55,8 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot_sim
         expect_lane_isolation(
             input,
             [&](Registers<4, Lanes> &r) {
-              ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), instruction_flags, r.v + 3, r.v,
-                             r.v + 1, r.v + 2),
+              ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), instruction_flags, r.v[3],
+                             r.v[0], r.v[1], r.v[2]),
                         RJ_INTERNAL_ARITH_SUCCESS);
             },
             {0, 1, 2}, /*destination=*/3, /*destination_count=*/1);
@@ -87,7 +87,7 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
         r.v[1][lane] = b;
         r.v[2][lane] = c;
       }
-      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v + 2, r.v, r.v + 1, r.v + 2),
+      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v[2], r.v[0], r.v[1], r.v[2]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[2][lane], expected);
@@ -113,7 +113,7 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
           }
           SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << modifier);
           ASSERT_EQ(
-              call(cpu | semantics, ~WaveMask<Lanes>(0), modifier, r.v + 3, r.v, r.v + 1, r.v + 2),
+              call(cpu | semantics, ~WaveMask<Lanes>(0), modifier, r.v[3], r.v[0], r.v[1], r.v[2]),
               RJ_INTERNAL_ARITH_SUCCESS);
           const uint32_t want = modifier ? 0xffc00a3dU : 0x7f800000U;
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -136,7 +136,7 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
         r.v[1][lane] = tiny_a ? (Bf8B ? 0x3cU : 0x38U) : 1U;
         r.v[2][lane] = 0;
       }
-      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v + 3, r.v, r.v + 1, r.v + 2),
+      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v[3], r.v[0], r.v[1], r.v[2]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         // E4M3FN: 2^-9; E5M2: 2^-16. Alternate the subnormal operand and sign.
@@ -244,15 +244,15 @@ template <int Lanes, typename Call> void check_fp8_dot_exact_simd(Call call) {
     uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
     auto reference = input;
     ASSERT_EQ((invoke_dot<false, false>(call, flags, exec_mask, instruction_flags,
-                                        reference.v + aliasing_offset, reference.v, reference.v + 1,
-                                        reference.v + 2, nullptr)),
+                                        reference.v[aliasing_offset], reference.v[0],
+                                        reference.v[1], reference.v[2], nullptr)),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : cpus) {
       auto actual = input;
       SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu);
       ASSERT_EQ((invoke_dot<false, false>(call, cpu | flags, exec_mask, instruction_flags,
-                                          actual.v + aliasing_offset, actual.v, actual.v + 1,
-                                          actual.v + 2, nullptr)),
+                                          actual.v[aliasing_offset], actual.v[0], actual.v[1],
+                                          actual.v[2], nullptr)),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         ASSERT_EQ(actual.v[aliasing_offset][lane], reference.v[aliasing_offset][lane]) << lane;

@@ -10,9 +10,9 @@
 #include "rj_arith/detail/rj_arith_conversion.h"
 
 int rj_internal_arith_v_cvt_pk_u8_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -26,9 +26,9 @@ int rj_internal_arith_v_cvt_pk_u8_f32_w32_gfx9(uint64_t flags, uint32_t exec_mas
 }
 
 int rj_internal_arith_v_cvt_pk_u8_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -42,8 +42,8 @@ int rj_internal_arith_v_cvt_pk_u8_f32_w64_gfx9(uint64_t flags, uint64_t exec_mas
 }
 
 int rj_internal_arith_v_cvt_f16_i16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -57,8 +57,8 @@ int rj_internal_arith_v_cvt_f16_i16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f16_i16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -72,8 +72,8 @@ int rj_internal_arith_v_cvt_f16_i16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f16_u16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -87,8 +87,8 @@ int rj_internal_arith_v_cvt_f16_u16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f16_u16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -102,8 +102,8 @@ int rj_internal_arith_v_cvt_f16_u16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_i16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -117,8 +117,8 @@ int rj_internal_arith_v_cvt_i16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_i16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -132,8 +132,8 @@ int rj_internal_arith_v_cvt_i16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_u16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -147,8 +147,8 @@ int rj_internal_arith_v_cvt_u16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_u16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -162,8 +162,8 @@ int rj_internal_arith_v_cvt_u16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f16_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -177,8 +177,8 @@ int rj_internal_arith_v_cvt_f16_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f16_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -192,8 +192,8 @@ int rj_internal_arith_v_cvt_f16_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f32_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -207,8 +207,8 @@ int rj_internal_arith_v_cvt_f32_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f32_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -222,8 +222,8 @@ int rj_internal_arith_v_cvt_f32_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f32_i32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -231,8 +231,8 @@ int rj_internal_arith_v_cvt_f32_i32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f32_i32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -240,8 +240,8 @@ int rj_internal_arith_v_cvt_f32_i32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f32_u32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -249,8 +249,8 @@ int rj_internal_arith_v_cvt_f32_u32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f32_u32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -258,8 +258,8 @@ int rj_internal_arith_v_cvt_f32_u32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_i32_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -268,8 +268,8 @@ int rj_internal_arith_v_cvt_i32_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_i32_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -278,8 +278,8 @@ int rj_internal_arith_v_cvt_i32_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_u32_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -288,8 +288,8 @@ int rj_internal_arith_v_cvt_u32_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_u32_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -298,8 +298,8 @@ int rj_internal_arith_v_cvt_u32_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_floor_i32_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -307,8 +307,8 @@ int rj_internal_arith_v_cvt_floor_i32_f32_w32_gfx9(uint64_t flags, uint32_t exec
 }
 
 int rj_internal_arith_v_cvt_floor_i32_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -316,8 +316,8 @@ int rj_internal_arith_v_cvt_floor_i32_f32_w64_gfx9(uint64_t flags, uint64_t exec
 }
 
 int rj_internal_arith_v_cvt_nearest_i32_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -325,8 +325,8 @@ int rj_internal_arith_v_cvt_nearest_i32_f32_w32_gfx9(uint64_t flags, uint32_t ex
 }
 
 int rj_internal_arith_v_cvt_nearest_i32_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -334,7 +334,7 @@ int rj_internal_arith_v_cvt_nearest_i32_f32_w64_gfx9(uint64_t flags, uint64_t ex
 }
 
 int rj_internal_arith_v_cvt_f32_f64_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *const *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -344,7 +344,7 @@ int rj_internal_arith_v_cvt_f32_f64_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_f32_f64_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *const *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -355,7 +355,7 @@ int rj_internal_arith_v_cvt_f32_f64_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 
 int rj_internal_arith_v_cvt_f64_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -365,7 +365,7 @@ int rj_internal_arith_v_cvt_f64_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 
 int rj_internal_arith_v_cvt_f64_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *trapsts) {
+                                             const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -375,7 +375,7 @@ int rj_internal_arith_v_cvt_f64_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 
 int rj_internal_arith_v_cvt_f64_i32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -384,7 +384,7 @@ int rj_internal_arith_v_cvt_f64_i32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 
 int rj_internal_arith_v_cvt_f64_i32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -393,7 +393,7 @@ int rj_internal_arith_v_cvt_f64_i32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 
 int rj_internal_arith_v_cvt_f64_u32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -402,7 +402,7 @@ int rj_internal_arith_v_cvt_f64_u32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 
 int rj_internal_arith_v_cvt_f64_u32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a) {
+                                             const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -410,7 +410,7 @@ int rj_internal_arith_v_cvt_f64_u32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_i32_f64_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *const *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -420,7 +420,7 @@ int rj_internal_arith_v_cvt_i32_f64_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_i32_f64_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *const *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -430,7 +430,7 @@ int rj_internal_arith_v_cvt_i32_f64_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_u32_f64_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *const *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -440,7 +440,7 @@ int rj_internal_arith_v_cvt_u32_f64_w32_gfx9(uint64_t flags, uint32_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_u32_f64_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *const *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -450,8 +450,8 @@ int rj_internal_arith_v_cvt_u32_f64_w64_gfx9(uint64_t flags, uint64_t exec_mask,
 }
 
 int rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -459,8 +459,8 @@ int rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx9(uint64_t flags, uint32_t exec_
 }
 
 int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -468,8 +468,8 @@ int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx9(uint64_t flags, uint64_t exec_
 }
 
 int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -477,8 +477,8 @@ int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx9(uint64_t flags, uint32_t exec_
 }
 
 int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -486,9 +486,9 @@ int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx9(uint64_t flags, uint64_t exec_
 }
 
 int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b, uint32_t *trapsts) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
+                                                     uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -502,9 +502,9 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx9(uint64_t flags, uint32_t ex
 }
 
 int rj_internal_arith_v_cvt_pk_norm_i16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b, uint32_t *trapsts) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
+                                                     uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -518,9 +518,9 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f16_w64_gfx9(uint64_t flags, uint64_t ex
 }
 
 int rj_internal_arith_v_cvt_pk_norm_u16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b, uint32_t *trapsts) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
+                                                     uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -534,9 +534,9 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f16_w32_gfx9(uint64_t flags, uint32_t ex
 }
 
 int rj_internal_arith_v_cvt_pk_norm_u16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b, uint32_t *trapsts) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
+                                                     uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -550,9 +550,8 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f16_w64_gfx9(uint64_t flags, uint64_t ex
 }
 
 int rj_internal_arith_v_cvt_pk_norm_i16_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -561,9 +560,8 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f32_w32_gfx9(uint64_t flags, uint32_t ex
 }
 
 int rj_internal_arith_v_cvt_pk_norm_i16_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -572,9 +570,8 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f32_w64_gfx9(uint64_t flags, uint64_t ex
 }
 
 int rj_internal_arith_v_cvt_pk_norm_u16_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -583,9 +580,8 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f32_w32_gfx9(uint64_t flags, uint32_t ex
 }
 
 int rj_internal_arith_v_cvt_pk_norm_u16_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -594,8 +590,8 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f32_w64_gfx9(uint64_t flags, uint64_t ex
 }
 
 int rj_internal_arith_v_pack_b32_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
                                               [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -613,8 +609,8 @@ int rj_internal_arith_v_pack_b32_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask
 }
 
 int rj_internal_arith_v_pack_b32_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
                                               [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
@@ -632,9 +628,9 @@ int rj_internal_arith_v_pack_b32_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask
 }
 
 int rj_internal_arith_v_cvt_pk_rtz_f16_f32_w32_gfx9(uint64_t flags, uint32_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b, uint32_t *trapsts) {
+                                                    uint64_t instruction_flags, uint32_t *d,
+                                                    const uint32_t *a, const uint32_t *b,
+                                                    uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
@@ -648,9 +644,9 @@ int rj_internal_arith_v_cvt_pk_rtz_f16_f32_w32_gfx9(uint64_t flags, uint32_t exe
 }
 
 int rj_internal_arith_v_cvt_pk_rtz_f16_f32_w64_gfx9(uint64_t flags, uint64_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b, uint32_t *trapsts) {
+                                                    uint64_t instruction_flags, uint32_t *d,
+                                                    const uint32_t *a, const uint32_t *b,
+                                                    uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }

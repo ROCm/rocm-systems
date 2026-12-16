@@ -41,7 +41,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::sparse_x86 {
 template <bool Bf16, int Wave, bool Packed, bool Saturate>
 [[gnu::noinline]] inline void compute_half_v4(uint32_t mode, uint32_t *const *d,
                                               const uint32_t *const *a, const uint32_t *const *b,
-                                              const uint32_t *const *index) {
+                                              const uint32_t *index) {
   alignas(64) float left[16][16];
   alignas(64) float right[32][16];
   alignas(64) uint32_t selected[16][16];
@@ -58,7 +58,7 @@ template <bool Bf16, int Wave, bool Packed, bool Saturate>
     // wmma_widen_half<false> uses vcvtph2ps {sae}, suppressing invalid exceptions.
     _mm512_store_ps(left[ck], wmma_widen_half<Bf16>(words, 0));
     _mm512_store_ps(left[ck + 1], wmma_widen_half<Bf16>(words, 16));
-    const __m512i meta = _mm512_loadu_si512(index[0] + af.lane);
+    const __m512i meta = _mm512_loadu_si512(index + af.lane);
     const __m512i base_k = _mm512_set1_epi32(4 * p);
     const int s0 = swmmac_index_slot<16, Wave>(ck);
     const int s1 = swmmac_index_slot<16, Wave>(ck + 1);
@@ -162,7 +162,7 @@ template <bool Bf8>
 template <int Bits, bool BfA, bool BfB, int Wave, bool Packed, bool Saturate>
 [[gnu::noinline]] inline void compute_float_v3(uint32_t mode, uint32_t *const *d,
                                                const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *index) {
+                                               const uint32_t *index) {
   alignas(32) float left[16][16];
   alignas(32) float right[32][16];
   alignas(32) uint32_t selected[16][16];
@@ -179,7 +179,7 @@ template <int Bits, bool BfA, bool BfB, int Wave, bool Packed, bool Saturate>
         store_fp8_word_v3<BfA>(w, left[ck] + row, left[ck + 1] + row, left[ck + 2] + row,
                                left[ck + 3] + row);
         const __m256i meta =
-            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(index[0] + af.lane + row));
+            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(index + af.lane + row));
         RJ_ARITH_UNROLL(4)
         for (int j = 0; j < 4; ++j) {
           const int slot = swmmac_index_slot<8, Wave>(ck + j);
@@ -220,7 +220,7 @@ template <int Bits, bool BfA, bool BfB, int Wave, bool Packed, bool Saturate>
         _mm256_store_ps(left[ck] + row, even);
         _mm256_store_ps(left[ck + 1] + row, odd);
         const __m256i meta =
-            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(index[0] + af.lane + row));
+            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(index + af.lane + row));
         const __m256i sel0 = _mm256_add_epi32(
             base_k, _mm256_and_si256(_mm256_srli_epi32(meta, key + 2 * s0), mask3));
         const __m256i sel1 = _mm256_add_epi32(
@@ -344,7 +344,7 @@ template <int Bits, bool BfA, bool BfB, int Wave, bool Packed, bool Saturate>
 
 template <int Bits, bool BfA, bool BfB, int Wave, bool Packed>
 inline void compute_float(uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-                          const uint32_t *const *b, const uint32_t *const *index, bool saturate) {
+                          const uint32_t *const *b, const uint32_t *index, bool saturate) {
   if constexpr (Packed && !BfA) {
     if (saturate) {
 #if defined(RJ_ARITH_TARGET_X86_64_V4)

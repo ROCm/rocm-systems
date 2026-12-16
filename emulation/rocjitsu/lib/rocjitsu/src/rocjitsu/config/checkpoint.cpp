@@ -610,7 +610,8 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           // A GFX10 wave stopped by its own S_SETHALT has no external owner.
           const bool shader_stop = gfx10 && w->self_halted() && w->debug_halted() &&
                                    !w->debug_suspended() && !cu->debug_active();
-          if (cu_owned_lds && w->state() != amdgpu::WfState::RUNNING) {
+          if (cu_owned_lds && w->state() != amdgpu::WfState::RUNNING &&
+              w->state() != amdgpu::WfState::PRE_LAUNCH) {
             const bool recorded_barrier = gfx12 && w->state() == amdgpu::WfState::BARRIER &&
                                           w->checkpoint_waiting_barrier() != 0;
             const auto parked = graphics_wait(*w);

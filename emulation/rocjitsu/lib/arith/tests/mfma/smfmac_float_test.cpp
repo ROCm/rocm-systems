@@ -49,7 +49,7 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
     for (int i = 0; i < D; ++i) {
       d[i] = storage[offset + i].data();
     }
-    return target(flags, controls, d, a, b, index);
+    return target(flags, controls, d, a, b, index[0]);
   };
   const auto check_approximate = [&](const auto &actual, const auto &expected, int offset,
                                      uint64_t) {
@@ -201,11 +201,10 @@ TEST(SparseFloatMatrix, OrderedBf16NanPayloads) {
       right[2][48] = 0x7fa47fc3;
       const uint32_t *a[] = {left[0].data(), left[1].data()};
       const uint32_t *b[] = {right[0].data(), right[1].data(), right[2].data(), right[3].data()};
-      const uint32_t *index[] = {metadata.data()};
       uint32_t *d[] = {accumulator[0].data(), accumulator[1].data(), accumulator[2].data(),
                        accumulator[3].data()};
       ASSERT_EQ(rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, d, a, b, index),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, d, a, b, metadata.data()),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (const auto &reg : accumulator) {
         for (uint32_t word : reg) {
@@ -318,7 +317,7 @@ TEST(SparseFloatMatrix, Gfx942Fp16OvflMatchesCapturedSparseF16AndFp8) {
       const uint32_t *a[] = {a_zero[0].data(), a_zero[1].data()};
       const uint32_t *b[] = {b_zero[0].data(), b_zero[1].data(), b_zero[2].data(),
                              b_zero[3].data()};
-      const uint32_t *index[] = {idx_zero.data()};
+      const uint32_t *index = idx_zero.data();
       uint32_t *d[] = {d_buf[0].data(), d_buf[1].data(), d_buf[2].data(), d_buf[3].data()};
 
       // Zero products with tied +Inf (lane 0) and qNaN (lane 1).
@@ -364,7 +363,7 @@ TEST(SparseFloatMatrix, Gfx942Fp16OvflMatchesCapturedSparseF16AndFp8) {
       }
       const uint32_t *a[] = {a_buf[0].data(), a_buf[1].data()};
       const uint32_t *b[] = {b_buf[0].data(), b_buf[1].data(), b_buf[2].data(), b_buf[3].data()};
-      const uint32_t *index[] = {idx_buf.data()};
+      const uint32_t *index = idx_buf.data();
       uint32_t *d[] = {d_buf[0].data(), d_buf[1].data(), d_buf[2].data(), d_buf[3].data()};
 
       d_buf[2][1] = 0x429dc064U;
@@ -407,7 +406,7 @@ TEST(SparseFloatMatrix, Gfx942Fp16OvflMatchesCapturedSparseF16AndFp8) {
       }
       const uint32_t *a[] = {a_buf[0].data(), a_buf[1].data()};
       const uint32_t *b[] = {b_buf[0].data(), b_buf[1].data(), b_buf[2].data(), b_buf[3].data()};
-      const uint32_t *index[] = {idx_buf.data()};
+      const uint32_t *index = idx_buf.data();
       uint32_t *d[] = {d_buf[0].data(), d_buf[1].data(), d_buf[2].data(), d_buf[3].data()};
 
       d_buf[2][0] = 0xc2e6d38cU;

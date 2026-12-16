@@ -11,8 +11,8 @@
 namespace rocjitsu::arith {
 
 template <FpArch Arch, auto Numeric, typename Mask>
-int dx9_mul(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
-            const uint32_t *const *b, uint32_t *status) {
+int dx9_mul(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint32_t *a,
+            const uint32_t *b, uint32_t *status) {
   if (missing_fp_status(flags, exec, status)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -24,7 +24,7 @@ int dx9_mul(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const 
       return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
     return execute_routed_wave(
-        flags, exec, mode, a, status, [&](Mask lanes, const uint32_t *const *physical) {
+        flags, exec, mode, a, status, [&](Mask lanes, const uint32_t *physical) {
           return dx9_mul<Arch, Numeric>(flags, lanes, uint32_t(mode), d, physical, b, status);
         });
   }
@@ -43,7 +43,7 @@ int dx9_mul(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const 
                                 !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK))) {
     for (Mask active = exec; active; active &= active - 1) {
       const unsigned lane = __builtin_ctzll(active);
-      causes |= mul_exceptions_f32<true>(a[0][lane], b[0][lane], flags, mode);
+      causes |= mul_exceptions_f32<true>(a[lane], b[lane], flags, mode);
     }
   }
   const int error = Numeric(numeric_flags, exec, mode, d, a, b, nullptr);

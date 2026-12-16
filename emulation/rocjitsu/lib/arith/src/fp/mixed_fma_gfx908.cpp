@@ -15,8 +15,8 @@
 namespace {
 // Validate both stages before writing any lane; preserve unselected destination data.
 template <rocjitsu::arith::MixedFma Destination, typename Mask>
-int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
-        const uint32_t *const *b, const uint32_t *const *c) {
+int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+        const uint32_t *b, const uint32_t *c) {
   using namespace rocjitsu::arith;
 
   constexpr uint64_t known =
@@ -50,24 +50,24 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
     if (!active) {
       continue;
     }
-    const uint32_t *x = a[0] + offset, *y = b[0] + offset, *z = c[0] + offset;
+    const uint32_t *x = a + offset, *y = b + offset, *z = c + offset;
     alignas(64) uint32_t intermediate[32]{};
-    uint32_t *destination = half ? intermediate : d[0] + offset;
+    uint32_t *destination = half ? intermediate : d + offset;
     // The established FP32 path owns guest rounding, denormals, NaNs and CLAMP.
-    if (int error = rj_internal_arith_v_fma_mix_f32_w32(arithmetic_flags, active, mode,
-                                                        &destination, &x, &y, &z, nullptr)) {
+    if (int error = rj_internal_arith_v_fma_mix_f32_w32(arithmetic_flags, active, mode, destination,
+                                                        x, y, z, nullptr)) {
       return error;
     }
     if constexpr (half) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
       if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-        mixed_narrow_x86_64_v4(Destination, flags, active, d[0] + offset, intermediate);
+        mixed_narrow_x86_64_v4(Destination, flags, active, d + offset, intermediate);
         continue;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
       if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-        mixed_narrow_x86_64_v3(Destination, flags, active, d[0] + offset, intermediate);
+        mixed_narrow_x86_64_v3(Destination, flags, active, d + offset, intermediate);
         continue;
       }
 #endif
@@ -82,7 +82,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
                   ? float_to_f16(as_float(bits | ((bits & 0x7fffffU) ? 0x00400000U : 0)))
                   : half_fma_narrow(double_bits(double(as_float(bits))),
                                     flags & RJ_INTERNAL_ARITH_FP16_OVFL, rounding);
-          uint32_t &word = d[0][offset + lane];
+          uint32_t &word = d[offset + lane];
           word = (word & ~(0xffffU << shift)) | (uint32_t(result) << shift);
         }
       }
@@ -94,54 +94,54 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
 
 // Evaluate selected lanes using the inherited two-stage gfx908 numeric model.
 int rj_internal_arith_v_mad_mix_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c,
                                                [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Float>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected lanes using the inherited two-stage gfx908 numeric model.
 int rj_internal_arith_v_mad_mix_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c,
                                                [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Float>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected lanes using the inherited two-stage gfx908 numeric model.
 int rj_internal_arith_v_mad_mixlo_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c,
                                                  [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Low>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected lanes using the inherited two-stage gfx908 numeric model.
 int rj_internal_arith_v_mad_mixlo_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c,
                                                  [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Low>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected lanes using the inherited two-stage gfx908 numeric model.
 int rj_internal_arith_v_mad_mixhi_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c,
                                                  [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::High>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected lanes using the inherited two-stage gfx908 numeric model.
 int rj_internal_arith_v_mad_mixhi_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c,
                                                  [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::High>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
