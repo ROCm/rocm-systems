@@ -477,6 +477,16 @@ TEST_F(Gfx1250RegisterCapacityTest, MixedFlatAdvancesLoadcnt) {
   EXPECT_FALSE(vgpr_read(0));
 }
 
+TEST_F(Gfx1250RegisterCapacityTest, MixedFlatReportsBothCountersForOneRegister) {
+  flat_load(2, FlatRoute::Mixed);
+  ASSERT_TRUE(vgpr_read(2));
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+  EXPECT_EQ(output[0].fields.at("registers"), "v2");
+  EXPECT_NE(output[0].trace.find("pending counters: loadcnt <= 0, dscnt <= 0."), std::string::npos)
+      << output[0].trace;
+}
+
 TEST_F(Gfx1250RegisterCapacityTest, SwapGroupsInterleavedReadsAndWrites) {
   vmem_load(2);
   vmem_load(3);
@@ -495,6 +505,22 @@ TEST_F(Gfx1250RegisterCapacityTest, SwapGroupsInterleavedReadsAndWrites) {
     EXPECT_NE(report.trace.find("    v2: result at PC 0x1044, loadcnt <= 1\n"), std::string::npos)
         << report.trace;
   }
+}
+
+TEST_F(Gfx950RegisterCapacityTest, GroupsWaitsByCounter) {
+  load(/*lds=*/false, 2);
+  load(/*lds=*/true, 3);
+  load(/*lds=*/false, 4);
+  program.emit(cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = 258, .vsrc1 = 3, .vdst = 5}));
+  program.emit(cdna4::build_sopp(cdna4::kSEndpgmSopp));
+  harness.run(program.words, 64, 64, 256);
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+  EXPECT_NE(output[0].trace.find("pending counters: vmcnt <= 1, lgkmcnt <= 0.\n"
+                                 "  The access also depends on:\n"
+                                 "    v2: result at PC 0x1044, vmcnt <= 1\n"),
+            std::string::npos)
+      << output[0].trace;
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, MixedFlatResultNeedsBothWaitsWhenReadingBothLanes) {
@@ -908,7 +934,7 @@ TEST(RegisterHazardPluginTest, OneInstructionsHazardsFormOneReportNamedByTheStri
   EXPECT_EQ(output[0].fields.at("required_wait"), "0");
   EXPECT_EQ(output[0].fields.at("producer_pc"), "0x108");
   EXPECT_EQ(output[0].fields.at("registers"), "v[4:5],v[6:7],v[8:9]");
-  EXPECT_NE(output[0].trace.find("  The same instruction also accesses:\n"
+  EXPECT_NE(output[0].trace.find("  The access also depends on:\n"
                                  "    v[4:5]: result at PC 0x100, vmcnt <= 2\n"
                                  "    v[8:9]: result at PC 0x104, vmcnt <= 1\n"),
             std::string::npos)
