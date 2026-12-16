@@ -38,6 +38,18 @@ RocDecodeApiNegativeTests::~RocDecodeApiNegativeTests() {
 
 int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
     std::cout << "info: Executing negative test cases for the rocDecCreateDecoder API" << std::endl;
+    // A failed create returns no decoder: it sets *decoder_handle to NULL, and there is nothing to destroy. Each failed
+    // create below that has a handle to set checks that the handle is NULL after the call.
+    auto check_handle_null = [](const std::string &scenario, rocDecStatus status, rocDecDecoderHandle handle,
+                                rocDecDecoderHandle handle_before) {
+        if (handle == nullptr) {
+            return true;
+        }
+        std::cerr << scenario << ": rocDecCreateDecoder failed with " << rocDecGetErrorName(status) << " (" << status << ") but "
+                  << (handle == handle_before ? "left the decoder handle unchanged" : "returned a decoder handle") << " instead of setting it to NULL"
+                  << std::endl;
+        return false;
+    };
     // Scenario 1: Pass nullptr for decoder_handle and decoder_create_info
     rocDecStatus rocdecode_status = rocDecCreateDecoder(nullptr, nullptr);
     if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
@@ -45,15 +57,26 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 2: Pass an empty decoder_create_info_
-    rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
+    // Scenario 2: Pass an empty decoder_create_info_, then a null decoder_create_info. The handle isn't null before either
+    // call, so a failed create that leaves it unchanged is caught too.
+    int sentinel = 0;
+    rocDecDecoderHandle sentinel_handle = &sentinel;
+    rocdecode_status = rocDecCreateDecoder(&sentinel_handle, &decoder_create_info_);
     if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
         std::cerr << "Expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 2 (empty decoder_create_info)", rocdecode_status, sentinel_handle, &sentinel)) {
+        return EXIT_FAILURE;
+    }
+    sentinel_handle = &sentinel;
+    rocdecode_status = rocDecCreateDecoder(&sentinel_handle, nullptr);
+    if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+        std::cerr << "Scenario 2 (null decoder_create_info): expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status)
+                  << " (" << rocdecode_status << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!check_handle_null("Scenario 2 (null decoder_create_info)", rocdecode_status, sentinel_handle, &sentinel)) {
         return EXIT_FAILURE;
     }
 
@@ -81,9 +104,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
                   << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 3 (device_id 255)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -96,9 +117,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 4 (width and height 0)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -111,9 +130,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 5 (codec_type 999)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -125,9 +142,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 6 (chroma_format 999)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -139,9 +154,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 7 (bit_depth_minus_8 6)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -166,9 +179,8 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
             std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
             return EXIT_FAILURE;
         }
-        rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-        if (rocdecode_status != ROCDEC_SUCCESS) {
-            std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        if (!check_handle_null("Scenario 8 (target " + std::to_string(request.target_width) + "x" + std::to_string(request.target_height) + ")",
+                               rocdecode_status, decoder_handle_, nullptr)) {
             return EXIT_FAILURE;
         }
     }
@@ -207,8 +219,9 @@ int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
             std::cout << "info: " << config_name << " is not supported, skipped" << std::endl;
             continue;
         }
-        // Creates a decoder with the given coded size, destroys the handle it returns and returns the status of the create
-        auto create_decoder = [&config](uint32_t width, uint32_t height) {
+        // Creates a decoder with the given coded size, destroys the handle it returns and returns the status of the create.
+        // returned_handle tells whether the create returned a handle: a failed create must not, and a successful one must.
+        auto create_decoder = [&config](uint32_t width, uint32_t height, bool &returned_handle) {
             RocDecoderCreateInfo create_info = {};
             create_info.codec_type = config.codec_type;
             create_info.chroma_format = rocDecVideoChromaFormat_420;
@@ -222,6 +235,7 @@ int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
             create_info.output_format = rocDecVideoSurfaceFormat_Native;
             rocDecDecoderHandle handle = nullptr;
             rocDecStatus status = rocDecCreateDecoder(&handle, &create_info);
+            returned_handle = handle != nullptr;
             if (handle != nullptr) {
                 rocDecDestroyDecoder(handle);
             }
@@ -249,18 +263,30 @@ int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
             std::cout << "info: " << config_name << " reports no maximum size, maximum checks skipped" << std::endl;
         }
         for (const auto &size : unsupported_sizes) {
-            rocdecode_status = create_decoder(size.width, size.height);
+            bool returned_handle = false;
+            rocdecode_status = create_decoder(size.width, size.height, returned_handle);
             if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
                 std::cerr << config_name << ": expected ROCDEC_NOT_SUPPORTED for " << size.width << "x" << size.height << " but got "
                           << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
                 return EXIT_FAILURE;
             }
+            if (returned_handle) {
+                std::cerr << config_name << ": rocDecCreateDecoder failed with " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status
+                          << ") for " << size.width << "x" << size.height << " but returned a decoder handle" << std::endl;
+                return EXIT_FAILURE;
+            }
         }
         for (const auto &size : supported_sizes) {
-            rocdecode_status = create_decoder(size.width, size.height);
+            bool returned_handle = false;
+            rocdecode_status = create_decoder(size.width, size.height, returned_handle);
             if (rocdecode_status != ROCDEC_SUCCESS) {
                 std::cerr << config_name << ": expected ROCDEC_SUCCESS for " << size.width << "x" << size.height << " but got "
                           << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+            if (!returned_handle) {
+                std::cerr << config_name << ": rocDecCreateDecoder succeeded for " << size.width << "x" << size.height
+                          << " but returned no decoder handle" << std::endl;
                 return EXIT_FAILURE;
             }
         }
