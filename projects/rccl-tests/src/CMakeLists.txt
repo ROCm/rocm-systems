@@ -71,6 +71,7 @@ set(COMMON_FILES
   git_version.h
   collector.h
   collector.cu
+  allgather_ll128.h
   alltoall_hier_policy.h
   alltoall_lsa_lane.h
   alltoall_lsa_lane_policy.h

@@ -633,4 +633,135 @@ TEST(AllGatherPolicyLL, EnvCapOverridesArchDefaultWithinMax) {
   unsetenv(kAllGatherLLMaxBytesEnv);
 }
 
+// ---- AllGather LL128 tier: line layout, staging, tier choice, geometry, env cap -
+
+TEST(AllGatherPolicyLL128, SliceLayoutCoversEveryChunkOnce) {
+  int seen[kAllGatherLL128DataBytesPerSlice / 16] = {};
+  for (int lane = 0; lane < kAllGatherLL128Warp; lane++) {
+    for (int g = 0; g < kAllGatherLL128WordsPerThread / 2; g++) {
+      if (allGatherLL128IsFlagLane(lane) && g % 2 == 1) continue;
+      const int ix = allGatherLL128ChunkIx(g, lane);
+      ASSERT_GE(ix, 0);
+      ASSERT_LT(ix, (int)(sizeof(seen) / sizeof(seen[0]))) << lane << " " << g;
+      seen[ix]++;
+    }
+  }
+  for (int n : seen) EXPECT_EQ(n, 1);
+  // The flag word is the last word of each 128-byte line: wire word 2 * lane + 1 of pair g.
+  for (int lane = 0; lane < kAllGatherLL128Warp; lane++)
+    EXPECT_EQ(allGatherLL128IsFlagLane(lane), (2 * lane + 1) % 16 == 15) << lane;
+}
+
+TEST(AllGatherPolicyLL128, SlicesCarry1920BytesIn2KiB) {
+  EXPECT_EQ(kAllGatherLL128WireBytesPerSlice, 2048u);
+  EXPECT_EQ(kAllGatherLL128DataBytesPerSlice, 1920u);
+  EXPECT_EQ(allGatherLL128Slices(16), 1u);
+  EXPECT_EQ(allGatherLL128Slices(1920), 1u);
+  EXPECT_EQ(allGatherLL128Slices(1936), 2u);
+  EXPECT_EQ(allGatherLL128SlotBytes(1u << 20), 547u * 2048);
+  EXPECT_EQ(allGatherLL128BankBytes(4, 1u << 20), 4u * 547 * 2048);
+  EXPECT_EQ(allGatherLL128BufferBytes(4, 1u << 20), 2u * 4 * 547 * 2048 + kAllGatherLL128CtasMax * 4);
+  EXPECT_EQ(allGatherLL128BufferBytes(16, kAllGatherLL128MaxBytes) % 128, 0u);
+}
+
+TEST(AllGatherPolicyLL128, SitsBetweenLLAndTheThresholdTiers) {
+  constexpr size_t kLL128 = 1u << 20;
+  EXPECT_EQ(allGatherTier(65536, 32768, 65536, 0, 0, kLL128), AllGatherTier::LL);
+  EXPECT_EQ(allGatherTier(65552, 32768, 65536, 0, 0, kLL128), AllGatherTier::LL128);
+  EXPECT_EQ(allGatherTier(kLL128, 32768, 65536, 0, 0, kLL128), AllGatherTier::LL128);
+  EXPECT_EQ(allGatherTier(kLL128 + 16, 32768, 65536, 0, 0, kLL128), AllGatherTier::Sdma);
+  EXPECT_EQ(allGatherTier(kLL128 + 16, 2u << 20, 65536, 0, 0, kLL128), AllGatherTier::Lsa);
+  EXPECT_EQ(allGatherTier(1024, 32768, 0, 0, 0, kLL128), AllGatherTier::LL128);  // LL off
+  EXPECT_EQ(allGatherTier(65552, 32768, 65536, 0, 0), AllGatherTier::Sdma);      // LL128 off by default
+}
+
+TEST(AllGatherPolicyLL128, OffOrIneligibleFallsThrough) {
+  constexpr size_t kLL128 = 1u << 20;
+  EXPECT_EQ(allGatherTier(131072, 0, 65536, 0, 0, kLL128), AllGatherTier::Sdma);        // threshold 0 forces SDMA
+  EXPECT_EQ(allGatherTier(131080, 32768, 65536, 0, 0, kLL128), AllGatherTier::Sdma);    // not a multiple of 16 B
+  EXPECT_EQ(allGatherTier(131072, 32768, 65536, 8, 0, kLL128), AllGatherTier::Sdma);    // unaligned send offset
+  EXPECT_EQ(allGatherTier(131072, 32768, 65536, 0, 8, kLL128), AllGatherTier::Sdma);    // unaligned recv offset
+}
+
+TEST(AllGatherPolicyLL128, CapableOnlyWhenLsaCoversEveryRank) {
+  EXPECT_TRUE(allGatherLL128Capable(2, 2));
+  EXPECT_TRUE(allGatherLL128Capable(kAllGatherLL128CtasMax + 1, kAllGatherLL128CtasMax + 1));
+  EXPECT_FALSE(allGatherLL128Capable(1, 1));
+  EXPECT_FALSE(allGatherLL128Capable(16, 4));
+  EXPECT_FALSE(allGatherLL128Capable(kAllGatherLL128CtasMax + 2, kAllGatherLL128CtasMax + 2));
+}
+
+TEST(AllGatherPolicyLL128, ConfigRunsAWarpASliceWithinTheEpochCells) {
+  for (int nRanks : {2, 4, 8, 16, 32, 64, kAllGatherLL128CtasMax + 1}) {
+    for (size_t bytes = 16; bytes <= kAllGatherLL128MaxBytes; bytes *= 2) {
+      for (size_t pin : {kAllGatherCtasUnset, (size_t)1, (size_t)7, (size_t)64, (size_t)1000}) {
+        for (size_t thr : {kAllGatherCtasUnset, (size_t)32, (size_t)100, (size_t)1024, (size_t)4096}) {
+          const AllGatherLL128Config c = allGatherLL128Config(nRanks, bytes, pin, thr);
+          EXPECT_GE(c.blocksPerPeer, 1);
+          EXPECT_LE((nRanks - 1) * c.blocksPerPeer, kAllGatherLL128CtasMax) << nRanks << " " << bytes;
+          EXPECT_EQ(c.threads % kAllGatherLL128Warp, 0);
+          EXPECT_GE(c.threads, kAllGatherLL128Warp);
+          EXPECT_LE(c.threads, 1024);
+          // No CTA without a slice to move.
+          EXPECT_LT((size_t)(c.blocksPerPeer - 1) * (c.threads / kAllGatherLL128Warp), allGatherLL128Slices(bytes));
+        }
+      }
+    }
+  }
+}
+
+TEST(AllGatherPolicyLL128, OneWarpPerSliceUpToThePool) {
+  EXPECT_EQ(allGatherLL128Config(4, 1920).blocksPerPeer, 1);
+  EXPECT_EQ(allGatherLL128Config(4, 8 * 1920).blocksPerPeer, 1);              // 8 warps of 256 threads
+  EXPECT_EQ(allGatherLL128Config(4, 8 * 1920 + 16).blocksPerPeer, 2);
+  EXPECT_EQ(allGatherLL128Config(4, 4u << 20).blocksPerPeer, 85);              // 256 / 3
+  EXPECT_EQ(allGatherLL128Config(16, 4u << 20).blocksPerPeer, 17);             // 256 / 15
+  EXPECT_EQ(allGatherLL128Config(4, 1u << 20, 30).blocksPerPeer, 10);
+  EXPECT_EQ(allGatherLL128Config(4, 1u << 20, 0).blocksPerPeer, 69);           // 0 is "not pinned"
+  EXPECT_EQ(allGatherLL128Config(4, 65536).threads, kAllGatherLL128Threads);
+  EXPECT_EQ(allGatherLL128Config(4, 65536, kAllGatherCtasUnset, 512).threads, 512);
+  EXPECT_EQ(allGatherLL128Config(4, 65536, kAllGatherCtasUnset, 100).threads, 96);
+  EXPECT_EQ(allGatherLL128Config(4, 65536, kAllGatherCtasUnset, 8).threads, 32);
+}
+
+TEST(AllGatherPolicyLL128, OnlyOnGfx1250) {
+  EXPECT_TRUE(allGatherLL128ArchSupported("gfx1250"));
+  EXPECT_TRUE(allGatherLL128ArchSupported("gfx1250:sramecc+"));
+  EXPECT_FALSE(allGatherLL128ArchSupported("gfx950"));
+  EXPECT_FALSE(allGatherLL128ArchSupported(nullptr));
+  EXPECT_EQ(allGatherArchLL128MaxBytes("gfx1250"), 8u << 20);
+  EXPECT_EQ(allGatherArchLL128MaxBytes("gfx950"), 0u);
+  EXPECT_LT(allGatherArchLL128MaxBytes("gfx1250"), kAllGatherLL128MaxBytes);
+}
+
+TEST(AllGatherPolicyLL128, LLKeeps128KiBGatheredUpTo8RanksWithLL128On) {
+  const size_t arch = allGatherArchLLMaxBytes("gfx1250");
+  EXPECT_EQ(allGatherLLRankCap(arch, 4, true), 32768u);
+  EXPECT_EQ(allGatherLLRankCap(arch, 8, true), 16384u);
+  EXPECT_EQ(allGatherLLRankCap(arch, 3, true), 43688u);                     // rounded down to 8
+  EXPECT_EQ(allGatherLLRankCap(arch, 9, true), 0u);                         // LL128 from the first byte
+  EXPECT_EQ(allGatherLLRankCap(arch, 16, true), 0u);
+  EXPECT_EQ(allGatherLLRankCap(16384, 4, true), 16384u);                    // never above the arch cap
+  EXPECT_EQ(allGatherLLRankCap(0, 16, true), 0u);                           // LL off stays off
+  for (int ranks : {1, 2, 4, 8, 16, 32})
+    EXPECT_EQ(allGatherLLRankCap(arch, ranks, false), arch) << ranks;      // LL128 off: unchanged
+}
+
+TEST(AllGatherPolicyLL128, EnvCapOverridesTheDefaultOnlyOnGfx1250) {
+  EXPECT_STREQ(kAllGatherLL128MaxBytesEnv, "NCCL_GIN_ANVIL_ALLGATHER_LL128_MAX_BYTES");
+  unsetenv(kAllGatherLL128MaxBytesEnv);
+  EXPECT_EQ(resolveLL128MaxBytesFromEnv("gfx1250"), 8u << 20);
+  EXPECT_EQ(resolveLL128MaxBytesFromEnv("gfx950"), 0u);
+  setenv(kAllGatherLL128MaxBytesEnv, "1M", 1);
+  EXPECT_EQ(resolveLL128MaxBytesFromEnv("gfx1250"), 1u << 20);
+  EXPECT_EQ(resolveLL128MaxBytesFromEnv("gfx950"), 0u);
+  setenv(kAllGatherLL128MaxBytesEnv, "1000", 1);
+  EXPECT_EQ(resolveLL128MaxBytesFromEnv("gfx1250"), 992u);                  // rounded down to 16
+  setenv(kAllGatherLL128MaxBytesEnv, "1G", 1);
+  EXPECT_EQ(resolveLL128MaxBytesFromEnv("gfx1250"), kAllGatherLL128MaxBytes); // capped
+  setenv(kAllGatherLL128MaxBytesEnv, "0", 1);
+  EXPECT_EQ(resolveLL128MaxBytesFromEnv("gfx1250"), 0u);
+  unsetenv(kAllGatherLL128MaxBytesEnv);
+}
+
 }  // namespace
