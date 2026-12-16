@@ -939,46 +939,110 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtDeregisterMemory(void* MemoryAddress) {
   return vhsakmt_deregister_userptr(dev, MemoryAddress);
 }
 
+static vhsakmt_bo_handle vhsakmt_pointer_info_bo_locked(vhsakmt_device_handle dev,
+                                                      uintptr_t address, uint64_t* offset) {
+  rbtree_key_t key = rbtree_key(address, 0);
+  bo_entry entry = rbtree_lookup_nearest(&dev->bo_rbt, &key, LKP_ADDR, LEFT);
+  vhsakmt_bo_handle bo = entry ? vhsakmt_entry_to_bo_handle(entry) : NULL;
+  if (bo && vhsakmt_is_mem_bo(bo) && address >= entry->key.addr &&
+      address - entry->key.addr < bo->size) {
+    *offset = address - entry->key.addr;
+    return bo;
+  }
+
+  for (entry = rbtree_min_max(&dev->bo_rbt, LEFT); entry;
+       entry = hsakmt_rbtree_next(&dev->bo_rbt, entry)) {
+    bo = vhsakmt_entry_to_bo_handle(entry);
+    if (vhsakmt_is_mem_bo(bo) && bo->host_addr && address >= (uintptr_t)bo->host_addr &&
+        address - (uintptr_t)bo->host_addr < bo->size) {
+      *offset = address - (uintptr_t)bo->host_addr;
+      return bo;
+    }
+  }
+
+  interval_tree_node_t* node = hsakmt_interval_tree_iter_first(&dev->userptr_tree, 0, ULONG_MAX);
+  while (node) {
+    bo = (vhsakmt_bo_handle)((char*)node - offsetof(struct vhsakmt_bo, itn));
+    uintptr_t base = (uintptr_t)bo->cpu_addr;
+    if (address < base || address - base >= bo->size) base = (uintptr_t)bo->host_addr;
+    if (base && address >= base && address - base < bo->size) {
+      *offset = address - base;
+      return bo;
+    }
+    node = hsakmt_interval_tree_iter_next(&dev->userptr_tree, node, 0, ULONG_MAX);
+  }
+  return NULL;
+}
+
 HSAKMT_STATUS HSAKMTAPI vhsaKmtQueryPointerInfo(const void* Pointer, HsaPointerInfo* PointerInfo) {
   CHECK_VIRTIO_KFD_OPEN();
 
+  if (!PointerInfo) return HSAKMT_STATUS_INVALID_PARAMETER;
+  memset(PointerInfo, 0, sizeof(*PointerInfo));
+  if (!Pointer) return HSAKMT_STATUS_INVALID_PARAMETER;
   vhsakmt_device_handle dev = vhsakmt_dev();
-  void* gpu_va = vhsakmt_gpu_va(dev, VHSA_UINT64_TO_VPTR(Pointer));
-  if (!gpu_va) return -HSAKMT_STATUS_ERROR;
+  int ret = vhsakmt_require_wire_pointers(dev);
+  if (ret) return ret;
+  uint64_t offset = 0;
+  pthread_mutex_lock(&dev->bo_handles_mutex);
+  vhsakmt_bo_handle bo = vhsakmt_pointer_info_bo_locked(dev, (uintptr_t)Pointer, &offset);
+  if (!bo || !bo->host_addr || offset > UINT64_MAX - (uintptr_t)bo->host_addr) {
+    pthread_mutex_unlock(&dev->bo_handles_mutex);
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  }
+  uint64_t address = (uintptr_t)bo->host_addr + offset;
+  uint32_t res_id = bo->real.res_id;
+  pthread_mutex_unlock(&dev->bo_handles_mutex);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
-      .type = VHSAKMT_CCMD_QUERY_POINTER_INFO,
-      .pointer = VHSA_VPTR_TO_UINT64(gpu_va),
+      .type = VHSAKMT_CCMD_QUERY_POINTER_INFO_V2,
+      .pointer_info_args = {
+          .address = address,
+          .res_id = res_id,
+      },
   };
 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr,
                           sizeof(struct vhsakmt_ccmd_query_info_rsp) +
-                              QUERY_PTR_INFO_MAX_MAPPED_NODES * sizeof(uint32_t));
+                              2 * VHSAKMT_MEMORY_MAX_NODES * sizeof(uint32_t));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  rsp->ret = -EOPNOTSUPP;
+  ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  if (ret) return ret;
+  if (rsp->ret) return rsp->ret;
+  if (rsp->hdr.len < sizeof(*rsp)) return -EIO;
+  HsaPointerInfo info = rsp->ptr_info;
+  if (info.NRegisteredNodes > VHSAKMT_MEMORY_MAX_NODES ||
+      info.NMappedNodes > VHSAKMT_MEMORY_MAX_NODES)
+    return -EOVERFLOW;
+  uint32_t count = info.NRegisteredNodes + info.NMappedNodes;
+  if (rsp->hdr.len < sizeof(*rsp) + count * sizeof(uint32_t)) return -EIO;
 
-  memcpy(PointerInfo, &rsp->ptr_info, sizeof(HsaPointerInfo));
-
-  if (PointerInfo->NMappedNodes && PointerInfo->MappedNodes) {
-    if (PointerInfo->NMappedNodes > QUERY_PTR_INFO_MAX_MAPPED_NODES) {
-      PointerInfo->NMappedNodes = QUERY_PTR_INFO_MAX_MAPPED_NODES;
-      vhsa_debug(
-          "%s: query pointer: %p info mapped nodes greater than QUERY_PTR_INFO_MAX_MAPPED_NODES\n",
-          __FUNCTION__, Pointer);
-    }
-
-    PointerInfo->MappedNodes = calloc(PointerInfo->NMappedNodes, sizeof(uint32_t));
-    if (!PointerInfo->MappedNodes) {
-      PointerInfo->NMappedNodes = 0;
-      return -HSAKMT_STATUS_NO_MEMORY;
-    }
-    memcpy(VHSA_UINT64_TO_VPTR(PointerInfo->MappedNodes), rsp->payload,
-           PointerInfo->NMappedNodes * sizeof(uint32_t));
+  pthread_mutex_lock(&dev->bo_handles_mutex);
+  bo = vhsakmt_pointer_info_bo_locked(dev, (uintptr_t)Pointer, &offset);
+  if (!bo || bo->real.res_id != res_id || !bo->host_addr ||
+      offset > UINT64_MAX - (uintptr_t)bo->host_addr ||
+      (uintptr_t)bo->host_addr + offset != address) {
+    pthread_mutex_unlock(&dev->bo_handles_mutex);
+    return HSAKMT_STATUS_INVALID_HANDLE;
   }
-
-  return rsp->ret;
+  if (info.NRegisteredNodes)
+    memcpy(bo->registered_nodes, rsp->payload, info.NRegisteredNodes * sizeof(uint32_t));
+  if (info.NMappedNodes)
+    memcpy(bo->mapped_nodes, rsp->payload + info.NRegisteredNodes * sizeof(uint32_t),
+           info.NMappedNodes * sizeof(uint32_t));
+  info.RegisteredNodes = info.NRegisteredNodes ? bo->registered_nodes : NULL;
+  info.MappedNodes = info.NMappedNodes ? bo->mapped_nodes : NULL;
+  info.CPUAddress = NULL;
+  if (info.Type == HSA_POINTER_ALLOCATED || info.Type == HSA_POINTER_REGISTERED_USER) {
+    info.CPUAddress = bo->cpu_addr;
+  }
+  info.UserData = bo->user_data;
+  *PointerInfo = info;
+  pthread_mutex_unlock(&dev->bo_handles_mutex);
+  return HSAKMT_STATUS_SUCCESS;
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtGetTileConfig(HSAuint32 NodeId, HsaGpuTileConfig* config) {
