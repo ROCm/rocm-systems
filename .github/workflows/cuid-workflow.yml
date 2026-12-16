@@ -81,7 +81,12 @@ jobs:
           - AlmaLinux8
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] }}
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root
+      # CAP_SYS_ADMIN is named explicitly because cuid_gpu_paths calls
+      # unshare(CLONE_NEWNS) and mount() to build a synthetic /sys, /dev and /run
+      # in a private mount namespace; no other capability grants that. It was
+      # being inherited from --privileged, which also handed the container a
+      # writable /sys and the unassigned KFD topology it has no use for.
+      options: --rm --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --cap-add=SYS_ADMIN --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root
 
     steps:
       # Container runs as root, so clean any root-owned leftovers before checkout.
@@ -169,7 +174,7 @@ jobs:
 
       # cuid_gpu_paths runs GPU discovery against a synthetic /sys, /dev and /run
       # it mounts in a private mount namespace, so it needs root with
-      # CAP_SYS_ADMIN, which this privileged root container has. It exits 77,
+      # CAP_SYS_ADMIN, which this container is given explicitly. It exits 77,
       # which CTest reports as skipped, only for a non-root caller; require that
       # it passed so a skip cannot pass the gate. The merge-gating Ubuntu22 job
       # must run it.

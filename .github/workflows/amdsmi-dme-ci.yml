@@ -86,8 +86,10 @@ jobs:
         os: [Ubuntu22]
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] }}
+      # The devices below were already named alongside --privileged, which made
+      # them redundant; only the flag goes.
       options: >-
-        --rm --privileged
+        --rm
         --device=/dev/kfd
         --device=/dev/dri
         --group-add video

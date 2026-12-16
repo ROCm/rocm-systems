@@ -94,7 +94,9 @@ jobs:
       # files in it (.github/scripts/gpu-state-lock.sh), so jobs from different runners on
       # one host do not use the GPU at the same time. Without the directory, the helper does
       # nothing.
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
+      # The devices and capabilities below were already named alongside
+      # --privileged, which made both redundant; only the flag goes.
+      options: --rm --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
 
     steps:
       # An empty container image does not fail the job: it runs on the bare

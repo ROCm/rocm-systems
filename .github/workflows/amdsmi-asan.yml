@@ -151,7 +151,11 @@ jobs:
       # -v: the host's GPU lock directory. The steps below take a flock on files in it
       # (.github/scripts/gpu-state-lock.sh), so jobs from different runners on one host do
       # not use the GPU at the same time. Without the directory, the helper does nothing.
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
+      # The devices and capabilities below were already named alongside
+      # --privileged, which made both redundant; only the flag goes. What the
+      # sanitizer actually needs is the existing seccomp=unconfined, which allows
+      # personality(ADDR_NO_RANDOMIZE) - no capability grants that.
+      options: --rm --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
     env:
       # Skip the tests that change GPU settings: a sanitizer abort mid-test would
       # leave them changed on this shared runner. amdsmi-build.yml runs them.

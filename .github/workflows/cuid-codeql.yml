@@ -29,7 +29,11 @@ jobs:
       - ${{ vars.RUNNER_TYPE }}
     container:
       image: ${{ vars.Ubuntu22_DOCKER_IMAGE }}
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root
+      # Static analysis only: this job configures, builds and queries CUID and
+      # never opens a GPU device, so --privileged bought it nothing. The devices
+      # and capabilities below were already named alongside it and are kept as-is
+      # to hold this change to the flag; they can go in a follow-up.
+      options: --rm --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root
     permissions:
       actions: read
       contents: read
