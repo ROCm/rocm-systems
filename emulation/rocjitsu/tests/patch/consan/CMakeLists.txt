@@ -662,6 +662,10 @@ if(TARGET consan_hsa_runner)
             )
             string(APPEND _name ".code-object-v${ARGV9}")
         endif()
+        if(ARGC GREATER 10)
+            list(APPEND _geometry_options --fixture-name ${ARGV10})
+            string(APPEND _name ".${ARGV10}")
+        endif()
         set(_case ${scenario})
         set(_entry_options)
         set(_signal_options)
@@ -1071,6 +1075,17 @@ if(TARGET consan_hsa_runner)
                         grouped_disjoint ${_width_threads} production analysis ${_groups}
                     )
                 endforeach()
+                # The gfx942 V3 fixture has the simulator's fixed feature bits.
+                if(
+                    _gpu STREQUAL "gfx1100"
+                    OR (_gpu STREQUAL "gfx942" AND _environment STREQUAL "Sim")
+                )
+                    foreach(_xyz IN ITEMS wg packed)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                            grouped_disjoint ${_threads} production analysis 2 3 group-${_xyz}-xyz-v3
+                        )
+                    endforeach()
+                endif()
                 foreach(_groups IN ITEMS 4 16)
                     foreach(
                         _scenario

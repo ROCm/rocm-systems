@@ -29,8 +29,15 @@ inline constexpr std::array kTargetModes = {
     TargetMode{"gfx1250", 32},
 };
 
+inline bool has_xyz_v3_fixture(TargetMode mode) {
+  const std::string_view name = mode.target;
+  return name == "gfx942" || name == "gfx1100";
+}
+
 inline std::string xyz_fixture_name(bool packed, unsigned version) {
-  return std::string(packed ? "group-packed-xyz-v" : "group-wg-xyz-v") + std::to_string(version);
+  std::string name = version == 3 ? "code-object-v3/" : "";
+  name += packed ? "group-packed-xyz-v" : "group-wg-xyz-v";
+  return name + std::to_string(version);
 }
 
 inline std::filesystem::path target_fixture_path(TargetMode mode, std::string_view fixture) {

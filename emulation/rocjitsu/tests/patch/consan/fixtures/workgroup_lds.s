@@ -224,12 +224,16 @@ CONSAN_KERNEL:
 
 .amdgpu_metadata
 ---
-#if CONSAN_CODE_OBJECT_VERSION == 4
+#if CONSAN_CODE_OBJECT_VERSION == 3
+amdhsa.version: [1, 0]
+#elif CONSAN_CODE_OBJECT_VERSION == 4
 amdhsa.version: [1, 1]
 #else
 amdhsa.version: [1, 2]
 #endif
+#if CONSAN_CODE_OBJECT_VERSION != 3
 amdhsa.target: CONSAN_METADATA_TARGET
+#endif
 amdhsa.kernels:
   - .name: CONSAN_KERNEL
     .symbol: CONSAN_KERNEL.kd

@@ -433,7 +433,10 @@ class Driver:
         )
         if getattr(args, 'code_object_version', None) is not None:
             fixture_directory /= f'code-object-v{args.code_object_version}'
-        if args.fixture_kind == 'named-assembly':
+        fixture_override = getattr(args, 'fixture_name', None)
+        if fixture_override is not None:
+            fixture = fixture_directory / f'{fixture_override}.hsaco'
+        elif args.fixture_kind == 'named-assembly':
             fixture = fixture_directory / f'{fixture_name}.hsaco'
         elif fixture_name in SITE_SELECTION:
             fixture = fixture_directory / 'native-site-stores.hsaco'
@@ -1039,7 +1042,11 @@ class Driver:
         )
         assert len(metadata) == 1, 'expected one AMDHSA metadata version'
         metadata_version = [int(value) for value in metadata[0]]
-        assert metadata_version == [1, 2], 'unexpected emitted AMDHSA metadata version'
+        expected_minor = {3: 0, 6: 2}[version]
+        assert metadata_version == [
+            1,
+            expected_minor,
+        ], 'unexpected emitted AMDHSA metadata version'
         return {
             'code_object_version': version,
             'elf_abi': data[8],
@@ -2148,7 +2155,10 @@ def parse_target_arguments(parser, argv=None):
         ),
     )
     parser.add_argument('--workgroups', type=int, default=1)
-    parser.add_argument('--code-object-version', type=int, choices=(6,))
+    parser.add_argument('--code-object-version', type=int, choices=(3, 6))
+    parser.add_argument(
+        '--fixture-name', choices=('group-wg-xyz-v3', 'group-packed-xyz-v3')
+    )
     parser.add_argument('--readelf', type=lambda value: Path(value).resolve())
     parser.add_argument(
         '--fixture-kind',

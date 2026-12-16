@@ -128,12 +128,15 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
   constexpr uint32_t kWorkgroupXYZ =
       kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X | kWorkgroupYZ;
   const bool x_only = workitem == 0 && !(rsrc2 & kWorkgroupYZ);
+  // V3 XYZ is qualified on gfx942 and gfx1100 with V3-produced images.
+  const bool xyz_version =
+      (code_object_abi >= ELFABIVERSION_AMDGPU_HSA_V4 &&
+       code_object_abi <= ELFABIVERSION_AMDGPU_HSA_V6) ||
+      (code_object_abi == ELFABIVERSION_AMDGPU_HSA_V3 && (target.id == 942 || target.id == 1100));
   // In a complete 1D dispatch packed v0 has zero Y/Z, so the existing
   // snapshot of lane zero gives the wave's first local X for either mode.
   // Enabling the other workgroup IDs does not move the workgroup X input.
-  const bool lds_xyz = scope == ScopeKind::NativeLdsNoSynchronization &&
-                       code_object_abi >= ELFABIVERSION_AMDGPU_HSA_V4 &&
-                       code_object_abi <= ELFABIVERSION_AMDGPU_HSA_V6 &&
+  const bool lds_xyz = scope == ScopeKind::NativeLdsNoSynchronization && xyz_version &&
                        (workitem == 0 || workitem == 2) && (rsrc2 & kWorkgroupXYZ) == kWorkgroupXYZ;
   if ((rsrc2 & kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) || (!x_only && !lds_xyz)) {
     return reject(error, InputErrorCode::UnsupportedEntry,

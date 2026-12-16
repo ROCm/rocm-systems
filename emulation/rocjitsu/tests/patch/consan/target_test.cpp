@@ -1157,7 +1157,10 @@ TEST_P(ConSanTargetStatic, WorkgroupXyzPreservesDescriptorAndRejectsOtherInputMo
   const TargetProfile &target = *target_profile(mode.target);
   constexpr std::string_view entry = "lds_producer_consumer";
   namespace kd = rocjitsu::amdhsa;
-  for (const unsigned version : {4u, 5u, 6u}) {
+  const bool has_v3_fixture = test::has_xyz_v3_fixture(mode);
+  for (const unsigned version : {3u, 4u, 5u, 6u}) {
+    if (version == 3 && !has_v3_fixture)
+      continue;
     for (const bool packed : {false, true}) {
       const std::string name = test::xyz_fixture_name(packed, version);
       SCOPED_TRACE(name);
@@ -1177,6 +1180,7 @@ TEST_P(ConSanTargetStatic, WorkgroupXyzPreservesDescriptorAndRejectsOtherInputMo
       EXPECT_EQ(rsrc2 & xyz, xyz);
       const FailureOr<PreparedArtifact> prepared = prepare(original, target, entry, error);
       ASSERT_TRUE(prepared.succeeded()) << error.message;
+      EXPECT_EQ(prepared.value().manifest.code_object_abi, version);
       const std::vector<uint8_t> &image = prepared.value().image;
       AmdGpuCodeObject object(image.data(), image.size());
       ASSERT_TRUE(object.is_valid());
@@ -1218,6 +1222,8 @@ TEST_P(ConSanTargetStatic, WorkgroupXyzPreservesDescriptorAndRejectsOtherInputMo
         expect_rejected(descriptor);
         EXPECT_EQ(error.message, "gfx1100 wave32 requires input SGPR padding");
       }
+      if (has_v3_fixture)
+        continue;
       const FailureOr<kd::MetadataDocument> metadata = kd::MetadataDocument::parse(original);
       ASSERT_TRUE(metadata.succeeded());
       const kd::MetadataValue *metadata_version = metadata.value().root().field("amdhsa.version");

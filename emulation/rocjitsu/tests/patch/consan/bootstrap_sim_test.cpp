@@ -2150,7 +2150,9 @@ TEST_P(ConSanTargetSim, WorkgroupXyzPreservesGuestInputsAndOneDimensionalRows) {
   const uint32_t threads = 2 * target.wave_size;
   const bool ttmp =
       std::string_view(target.target) == "gfx1201" || std::string_view(target.target) == "gfx1250";
-  for (const unsigned version : {4u, 5u, 6u}) {
+  for (const unsigned version : {3u, 4u, 5u, 6u}) {
+    if (version == 3 && !test::has_xyz_v3_fixture(target))
+      continue;
     for (const bool packed : {false, true}) {
       const std::string fixture = test::xyz_fixture_name(packed, version);
       SCOPED_TRACE(fixture);
@@ -2159,6 +2161,7 @@ TEST_P(ConSanTargetSim, WorkgroupXyzPreservesGuestInputsAndOneDimensionalRows) {
           run(fixture, Bootstrap::None, before, target, threads, true, 1, false, 2));
       ASSERT_NO_FATAL_FAILURE(
           run(fixture, Bootstrap::Instrumented, after, target, threads, true, 1, false, 2));
+      EXPECT_EQ(after.manifest.code_object_abi, version);
       expect_guest_state(before, after);
       EXPECT_EQ(before.full_output, (std::vector<uint32_t>{7, 8, 23, 24}));
       ASSERT_EQ(after.waves.size(), 4u);

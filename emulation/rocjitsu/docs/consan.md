@@ -275,6 +275,8 @@ original metadata alignment and ROCr's alignment, matching packet admission.
 
 For V4–V6 LDS entries on the supported target/wave modes, the descriptor may
 enable all three workgroup IDs with either workitem X or packed workitem XYZ.
+V3 LDS entries on gfx942 wave64 and gfx1100 wave32/wave64 also admit these
+inputs. The V3 ELF feature flags must match the ROCr agent for execution.
 Workgroup info must be disabled. On complete 1D dispatches, the Y/Z fields of
 packed `v0` are zero, so its lane-zero snapshot gives the wave's first local X.
 The original descriptor supplies workgroup X in TTMP9 and Y/Z in TTMP7 on

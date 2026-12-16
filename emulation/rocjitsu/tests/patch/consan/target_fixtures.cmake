@@ -1046,16 +1046,30 @@ foreach(
         if(_gpu STREQUAL "gfx1100" AND _wave_size EQUAL 32)
             list(APPEND _group_cases packed-xyz-v5-user13)
         endif()
+        if(_gpu STREQUAL "gfx942" OR _gpu STREQUAL "gfx1100")
+            list(APPEND _group_cases wg-xyz-v3 packed-xyz-v3)
+            file(MAKE_DIRECTORY ${_directory}/code-object-v3)
+        endif()
         foreach(_case IN LISTS _group_cases)
-            if(_case MATCHES "^(wg|packed)-xyz-v([456])(-user13)?$")
+            set(_group_directory ${_directory})
+            set(_group_v3 OFF)
+            if(_case MATCHES "^(wg|packed)-xyz-v([3456])(-user13)?$")
                 set(_version ${CMAKE_MATCH_2})
+                set(_assembler_version ${_version})
+                if(_version EQUAL 3)
+                    # AMD LLVM emits the V3 note from assembly but only emits
+                    # V4 or newer ELF headers.
+                    set(_assembler_version 4)
+                    set(_group_v3 ON)
+                    set(_group_directory ${_directory}/code-object-v3)
+                endif()
                 if(CMAKE_MATCH_1 STREQUAL "packed")
                     set(_workitem_mode 2)
                 else()
                     set(_workitem_mode 0)
                 endif()
                 set(_group_options
-                    -mcode-object-version=${_version}
+                    -mcode-object-version=${_assembler_version}
                     -DCONSAN_CODE_OBJECT_VERSION=${_version}
                     -DCONSAN_GROUP_CASE=1
                     -DCONSAN_XYZ_WORKITEM_MODE=${_workitem_mode}
@@ -1069,8 +1083,12 @@ foreach(
                     -DCONSAN_GROUP_CASE=${_case}
                 )
             endif()
-            set(_object ${_directory}/group-${_case}.o)
-            set(_image ${_directory}/group-${_case}.hsaco)
+            set(_object ${_group_directory}/group-${_case}.o)
+            set(_image ${_group_directory}/group-${_case}.hsaco)
+            set(_linked_image ${_image})
+            if(_group_v3)
+                set(_linked_image ${_group_directory}/group-${_case}.v4.hsaco)
+            endif()
             add_custom_command(
                 OUTPUT ${_object}
                 COMMAND
@@ -1086,13 +1104,24 @@ foreach(
                 VERBATIM
             )
             add_custom_command(
-                OUTPUT ${_image}
+                OUTPUT ${_linked_image}
                 COMMAND
                     ${ROCM_PATH}/lib/llvm/bin/ld.lld -shared ${_object} -o
-                    ${_image}
+                    ${_linked_image}
                 DEPENDS ${_object}
                 VERBATIM
             )
+            if(_group_v3)
+                add_custom_command(
+                    OUTPUT ${_image}
+                    COMMAND
+                        ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/set_xyz_v3_header.py
+                        ${_linked_image} ${_image}
+                    DEPENDS ${_linked_image} fixtures/set_xyz_v3_header.py
+                    VERBATIM
+                )
+            endif()
             list(APPEND _target_fixtures ${_image})
         endforeach()
         set(_object ${_directory}/native-no-workgroup-id.o)
