@@ -766,15 +766,6 @@ invoke_client_configure(std::optional<client_library>& itr)
                   << ")";
     }
 
-    // Late attachment identifies the exact configure function it requested. The value "1" is
-    // retained for first-time SDK initialization, where ROCP_TOOL_LIBRARIES contains only the
-    // attachment tools.
-    auto attachment_marker = common::get_env_optional("ROCPROFILER_REGISTER_TOOL_ATTACHED");
-    auto configure_marker =
-        fmt::format("{:#018x}", reinterpret_cast<uint64_t>(itr->configure_func));
-    auto configured_by_attach =
-        attachment_marker && (*attachment_marker == "1" || *attachment_marker == configure_marker);
-
     auto* _result = itr->configure_func(ROCPROFILER_VERSION,
                                         ROCPROFILER_VERSION_STRING,
                                         itr->internal_client_id.handle - get_client_offset(),
@@ -783,8 +774,6 @@ invoke_client_configure(std::optional<client_library>& itr)
     if(_result)
     {
         itr->configure_result = new rocprofiler_tool_configure_result_t{*_result};
-
-        itr->configured_by_attach = configured_by_attach;
 
         if(itr->configure_attach_func)
         {
@@ -810,6 +799,7 @@ invoke_client_configure(std::optional<client_library>& itr)
     }
     else
     {
+        itr->configured_by_attach = false;
         context::deactivate_client_contexts(itr->internal_client_id);
         context::deregister_client_contexts(itr->internal_client_id);
     }
@@ -1123,6 +1113,122 @@ client_initialize(std::optional<client_library>& client)
     if(get_num_clients() > 0) internal_threading::initialize();
     // initialization is no longer available
     set_init_status(1);
+}
+
+rocprofiler_status_t
+configure_attachment_tools(const char* tool_paths)
+{
+    init_logging();
+    if(tool_paths == nullptr || std::string_view{tool_paths}.empty())
+        return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(!supports_attachment()) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    if(get_fini_status() != 0) return ROCPROFILER_STATUS_ERROR_FINALIZED;
+    auto init_status = get_init_status();
+    if(init_status < 0) return ROCPROFILER_STATUS_ERROR_CONFIGURATION_LOCKED;
+    if(init_status == 0) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+
+    struct pending_tool
+    {
+        std::string                  path;
+        void*                        handle    = nullptr;
+        rocprofiler_configure_func_t configure = nullptr;
+    };
+
+    auto tools         = std::vector<pending_tool>{};
+    auto close_pending = common::scope_destructor{[&]() {
+        for(const auto& tool : tools)
+            if(tool.handle) dlclose(tool.handle);
+    }};
+
+    auto paths = std::string_view{tool_paths};
+    for(size_t begin = 0; begin <= paths.size();)
+    {
+        auto end = paths.find(':', begin);
+        if(end == std::string_view::npos) end = paths.size();
+        auto path = std::string{paths.substr(begin, end - begin)};
+        if(path.empty()) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+
+        auto* handle    = dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
+        auto  configure = rocprofiler_configure_func_t{};
+        if(handle) *(void**) (&configure) = dlsym(handle, "rocprofiler_configure");
+        if(!handle || !configure)
+        {
+            const auto* error = dlerror();
+            ROCP_ERROR << fmt::format(
+                "Failed to load attachment tool '{}': {}", path, error ? error : "unknown error");
+            if(handle) dlclose(handle);
+            return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        }
+        tools.emplace_back(pending_tool{std::move(path), handle, configure});
+        begin = end + 1;
+    }
+
+    auto selected = std::vector<std::optional<client_library>*>{};
+    {
+        auto lock = scoped_lock_t{get_registration_mutex()};
+        if(get_fini_status() != 0) return ROCPROFILER_STATUS_ERROR_FINALIZED;
+
+        auto* clients = get_clients();
+        for(const auto& tool : tools)
+        {
+            auto existing = std::find_if(clients->begin(), clients->end(), [&](const auto& client) {
+                return client && client->configure_func == tool.configure;
+            });
+            if(existing != clients->end() && get_invoked_configures().count(tool.configure) > 0)
+            {
+                auto& client = *existing;
+                if(!client->configured_by_attach || client->configure_result == nullptr)
+                {
+                    ROCP_ERROR
+                        << "Attachment tool is already configured as a non-attachment client";
+                    return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
+                }
+            }
+        }
+
+        for(auto& tool : tools)
+        {
+            auto existing = std::find_if(clients->begin(), clients->end(), [&](const auto& client) {
+                return client && client->configure_func == tool.configure;
+            });
+            if(existing != clients->end())
+            {
+                auto& client                 = *existing;
+                client->configured_by_attach = true;
+                selected.emplace_back(&client);
+            }
+            else
+            {
+                auto& client =
+                    emplace_client(*clients, tool.path, tool.handle, tool.configure, nullptr);
+                client->configured_by_attach = true;
+                tool.handle                  = nullptr;
+                selected.emplace_back(&client);
+            }
+        }
+    }
+
+    for(auto* client : selected)
+    {
+        if(!*client) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        auto configure = (*client)->configure_func;
+        auto invoked   = false;
+        {
+            auto lock = scoped_lock_t{get_registration_mutex()};
+            invoked   = get_invoked_configures().count(configure) > 0;
+        }
+        if(!invoked)
+        {
+            auto status = ::rocprofiler_force_configure(configure);
+            if(status != ROCPROFILER_STATUS_SUCCESS) return status;
+        }
+    }
+
+    auto lock = scoped_lock_t{get_registration_mutex()};
+    for(auto* client : selected)
+        if(!*client || !(*client)->configured_by_attach || !(*client)->configure_result)
+            return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    return ROCPROFILER_STATUS_SUCCESS;
 }
 
 void

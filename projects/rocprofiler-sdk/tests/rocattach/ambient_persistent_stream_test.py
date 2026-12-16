@@ -27,7 +27,8 @@
 The child retains one HIP stream across every phase. Without a startup tool, it verifies that the
 late attachment can trace that pre-existing stream and stops tracing after detach. With a startup
 tool, it additionally proves startup records continue while attachment detach is blocked and after
-detach completes.
+detach completes. The same checks can force-configure that unrelated tool on the application thread
+to verify that attachment ownership remains scoped to the requested tool.
 """
 
 import argparse
@@ -119,6 +120,18 @@ def _child(args):
     # Create once and reuse the same stream before attachment, while attached, and after detach.
     if kernels.hip_kernels_create_streams(1) != 0:
         raise RuntimeError("hip_kernels_create_streams failed")
+    startup_tool_handle = None
+    if args.force_startup_tool:
+        sdk = ctypes.CDLL(args.sdk, mode=os.RTLD_LOCAL | os.RTLD_NOLOAD)
+        startup_tool_handle = ctypes.CDLL(args.startup_tool, mode=os.RTLD_LOCAL)
+        configure = ctypes.cast(
+            startup_tool_handle.rocprofiler_configure, ctypes.c_void_p
+        )
+        force_configure = sdk.rocprofiler_force_configure
+        force_configure.argtypes = [ctypes.c_void_p]
+        force_configure.restype = ctypes.c_int
+        if force_configure(configure) != 0:
+            raise RuntimeError("ordinary anytime force configuration failed")
     startup_count = 0
     attachment_count = 0
     try:
@@ -136,7 +149,7 @@ def _child(args):
 
         if _native_getenv("ROCPROFILER_REGISTER_TOOL_ATTACHED") is not None:
             raise RuntimeError(
-                "internal attachment marker leaked beyond tool configuration"
+                "legacy attachment ownership marker is unexpectedly present"
             )
 
         # Phase 2: both the startup and attachment clients must receive exactly three records.
@@ -214,7 +227,7 @@ def _parent(args):
             "LD_PRELOAD": f"{args.fixture}:{env.get('LD_PRELOAD', '')}".rstrip(":"),
         }
     )
-    if args.startup_tool:
+    if args.startup_tool and not args.force_startup_tool:
         env["ROCP_TOOL_LIBRARIES"] = args.startup_tool
     child = subprocess.Popen(
         [
@@ -223,9 +236,12 @@ def _parent(args):
             "--child",
             "--kernels",
             args.kernels,
+            "--sdk",
+            args.sdk,
             "--tool",
             args.tool,
             *(["--startup-tool", args.startup_tool] if args.startup_tool else []),
+            *(["--force-startup-tool"] if args.force_startup_tool else []),
             "--sync-dir",
             str(sync_dir),
         ],
@@ -327,8 +343,11 @@ def main():
     parser.add_argument("--kernels", required=True)
     parser.add_argument("--tool", required=True)
     parser.add_argument("--startup-tool")
+    parser.add_argument("--force-startup-tool", action="store_true")
     parser.add_argument("--sync-dir", required=True)
     args = parser.parse_args()
+    if args.force_startup_tool and not args.startup_tool:
+        parser.error("--force-startup-tool requires --startup-tool")
     if args.child:
         return _child(args)
     for name in ("rocattach", "sdk", "fixture"):

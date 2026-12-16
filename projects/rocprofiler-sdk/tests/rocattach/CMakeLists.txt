@@ -268,6 +268,34 @@ rocprofiler_add_integration_execute_test(
         "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
     )
 
+rocprofiler_add_integration_execute_test(
+    rocattach-anytime-client-coexistence-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/ambient_persistent_stream_test.py --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --sdk
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library> --fixture
+        $<TARGET_FILE:rocattach-ambient-configure-fixture> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool
+        $<TARGET_FILE:rocattach-minimal-attachment-tool> --startup-tool
+        $<TARGET_FILE:rocattach-minimal-startup-tool> --force-startup-tool --sync-dir
+        ${CMAKE_CURRENT_BINARY_DIR}/anytime-client-coexistence
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+            rocprofiler-sdk::rocprofiler-sdk-shared-library
+            python-hip-kernels
+            rocattach-ambient-configure-fixture
+            rocattach-minimal-attachment-tool
+            rocattach-minimal-startup-tool
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Ambient persistent-stream attachment test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+    FAIL_REGULAR_EXPRESSION
+        "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
+    )
+
 if(TARGET rocattach-queue-registration-test)
     rocprofiler_add_integration_execute_test(
         rocattach-queue-registration-test-execute

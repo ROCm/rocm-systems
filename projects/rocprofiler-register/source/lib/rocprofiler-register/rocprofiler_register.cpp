@@ -101,6 +101,9 @@ extern int
 rocprofiler_set_api_table(const char*, uint64_t, uint64_t, void**, uint64_t);
 
 extern int
+rocprofiler_internal_configure_attachment_tools_v1(const char*);
+
+extern int
 rocprofiler_attach(void);
 
 extern int
@@ -142,9 +145,9 @@ rocprofiler_register_import_roctx_static(void);
 namespace
 {
 using namespace rocprofiler_register;
-using rocprofiler_configure_func_t       = decltype(::rocprofiler_configure)*;
-using rocprofiler_set_api_table_t        = decltype(::rocprofiler_set_api_table)*;
-using rocprofiler_force_configure_t      = int (*)(rocprofiler_configure_func_t);
+using rocprofiler_set_api_table_t = decltype(::rocprofiler_set_api_table)*;
+using rocprofiler_configure_attachment_tools_t =
+    decltype(::rocprofiler_internal_configure_attachment_tools_v1)*;
 using rocprofiler_attach_set_api_table_t = decltype(::rocprofiler_attach_set_api_table)*;
 using rocprofiler_attach_func_t          = decltype(::rocprofiler_attach)*;
 using rocprofiler_detach_func_t          = decltype(::rocprofiler_detach)*;
@@ -380,7 +383,7 @@ ROCP_REG_DEFINE_ERROR_MESSAGE(
     "rocprofiler-register API function was provided an invalid argument")
 ROCP_REG_DEFINE_ERROR_MESSAGE(
     ROCP_REG_ATTACHMENT_NOT_AVAILABLE,
-    "Attachment helper is unavailable or has not been initialized.")
+    "Attachment support is unavailable or has not been initialized.")
 
 auto
 get_this_library_path()
@@ -943,6 +946,34 @@ is_attachment_library_registered()
     return false;
 }
 
+// registration_mutex must be held. The SDK must receive the helper table before it loads
+// an attachment tool so the existing dispatch-table presence remains the capability
+// signal.
+rocprofiler_register_error_code_t
+propagate_attachment_table_locked(const rocp_scan_data& scan)
+{
+    if(!scan.set_api_table_fn) return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
+
+    auto* itr = std::find_if(registered.begin(), registered.end(), [](const auto& entry) {
+        return entry && std::string_view{ entry->common_name } ==
+                            supported_library_trait<ROCP_REG_ROCATTACH>::common_name;
+    });
+    if(itr == registered.end()) return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
+
+    existing_scanned_data = scan;
+    if(itr->value().propagated) return ROCP_REG_SUCCESS;
+
+    auto& entry = itr->value();
+    auto  ret   = scan.set_api_table_fn(entry.common_name,
+                                     entry.lib_version,
+                                     entry.instance_value,
+                                     entry.api_tables.data(),
+                                     entry.api_tables.size());
+    if(ret != 0) return ROCP_REG_ROCPROFILER_ERROR;
+    entry.propagated = true;
+    return ROCP_REG_SUCCESS;
+}
+
 constexpr auto offset_factor = 64 / std::max<size_t>(ROCP_REG_LAST, 8);
 
 rocprofiler_register_error_code_t
@@ -1178,26 +1209,8 @@ rocprofiler_register_library_api_table(
             {
                 // Publish rocattach before HSA so the SDK adopts the helper's queue
                 // ownership instead of installing competing queue-creation hooks.
-                auto itr = std::find_if(
-                    registered.begin(), registered.end(), [](const auto& entry) {
-                        return entry &&
-                               std::string_view{ entry->common_name } ==
-                                   supported_library_trait<
-                                       ROCP_REG_ROCATTACH>::common_name &&
-                               !entry->propagated;
-                    });
-                if(itr != registered.end())
-                {
-                    auto& entry           = **itr;
-                    existing_scanned_data = _scan_result;
-                    _ret = _scan_result.set_api_table_fn(entry.common_name,
-                                                         entry.lib_version,
-                                                         entry.instance_value,
-                                                         entry.api_tables.data(),
-                                                         entry.api_tables.size());
-                    if(_ret != 0) return ROCP_REG_ROCPROFILER_ERROR;
-                    entry.propagated = true;
-                }
+                auto status = propagate_attachment_table_locked(_scan_result);
+                if(status != ROCP_REG_SUCCESS) return status;
             }
 
             LOG(INFO) << "Successfully registered for proxy queue creation";
@@ -1344,6 +1357,8 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
     // No previous tool library was attached
     if(prev_tool_lib_path.empty())
     {
+        // Preserve the existing WSL late-loading guard across cold SDK loading, table
+        // propagation, and tool loading. Client ownership does not inspect this marker.
         constexpr auto attachment_marker = "ROCPROFILER_REGISTER_TOOL_ATTACHED";
         const auto*    previous_marker   = std::getenv(attachment_marker);
         auto           marker_was_set    = (previous_marker != nullptr);
@@ -1355,80 +1370,59 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
             else
                 unsetenv(attachment_marker);
         } };
+        setenv(attachment_marker, "1", 1);
 
         if(existing_scanned_data.set_api_table_fn == nullptr)
         {
-            // First SDK initialization discovers the explicit tool through the existing
-            // startup path. Set this after loading the injected environment so the
-            // requested path wins.
-            setenv(attachment_marker, "1", 1);
-            setenv("ROCP_TOOL_LIBRARIES", tool_lib_path, 1);
-            auto status = rocprofiler_register_invoke_all_registrations();
-            if(status != ROCP_REG_SUCCESS)
-            {
-                LOG(ERROR) << "error during invoke_all_registrations: " << status;
-                return status;
-            }
+            auto sdk_library =
+                common::get_env("ROCPROFILER_REGISTER_LIBRARY", std::string{});
+            std::tie(existing_scanned_data.handle,
+                     existing_scanned_data.set_api_table_fn,
+                     existing_scanned_data.attach_fn,
+                     existing_scanned_data.detach_fn) =
+                rocp_load_rocprofiler_lib(sdk_library);
         }
-        else
+        if(existing_scanned_data.set_api_table_fn == nullptr ||
+           existing_scanned_data.attach_fn == nullptr)
+            return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
+
         {
-            auto pending_tools =
-                std::vector<std::pair<void*, rocprofiler_configure_func_t>>{};
-            auto tool_paths = std::string_view{ tool_lib_path };
-            for(size_t begin = 0; begin <= tool_paths.size();)
-            {
-                auto end = tool_paths.find(':', begin);
-                if(end == std::string_view::npos) end = tool_paths.size();
-                auto path = std::string{ tool_paths.substr(begin, end - begin) };
-                if(path.empty()) return ROCP_REG_INVALID_ARGUMENT;
+            auto lock = common::checked_lock{ registration_mutex };
+            if(lock.recursive) return ROCP_REG_DEADLOCK;
+            auto status = propagate_attachment_table_locked(existing_scanned_data);
+            if(status != ROCP_REG_SUCCESS) return status;
+        }
 
-                auto* handle         = dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
-                auto  configure_func = rocprofiler_configure_func_t{};
-                if(handle)
-                    *(void**) (&configure_func) = dlsym(handle, "rocprofiler_configure");
-                if(handle == nullptr || configure_func == nullptr)
-                {
-                    LOG(ERROR) << "Failed to load attachment tool " << path << ": "
-                               << dlerror();
-                    for(auto& [pending_handle, _] : pending_tools)
-                        dlclose(pending_handle);
-                    if(handle) dlclose(handle);
-                    return ROCP_REG_NO_TOOLS;
-                }
-                pending_tools.emplace_back(handle, configure_func);
-                begin = end + 1;
-            }
+        auto configure_tools         = rocprofiler_configure_attachment_tools_t{};
+        *(void**) (&configure_tools) = dlsym(
+            existing_scanned_data.handle ? existing_scanned_data.handle : RTLD_DEFAULT,
+            "rocprofiler_internal_configure_attachment_tools_v1");
 
-            auto force_configure = rocprofiler_force_configure_t{};
-            *(void**) (&force_configure) =
-                dlsym(existing_scanned_data.handle ? existing_scanned_data.handle
-                                                   : RTLD_DEFAULT,
-                      "rocprofiler_force_configure");
-            if(force_configure == nullptr)
-            {
-                for(auto& [pending_handle, _] : pending_tools)
-                    dlclose(pending_handle);
-                return ROCP_REG_ROCPROFILER_ERROR;
-            }
-            for(const auto& [_, configure_func] : pending_tools)
-            {
-                // Identify the requested configure function exactly so another concurrent
-                // force-configured client cannot be claimed by this attachment.
-                auto configure_marker =
-                    fmt::format("{:#018x}", reinterpret_cast<uint64_t>(configure_func));
-                setenv(attachment_marker, configure_marker.c_str(), 1);
-                if(force_configure(configure_func) != 0)
-                {
-                    LOG(ERROR) << "Failed to configure attachment tool " << tool_lib_path;
-                    return ROCP_REG_ROCPROFILER_ERROR;
-                }
-                // Do not dlclose the tool DSO: the SDK retains callbacks and
-                // configuration pointers into it for process lifetime.
-            }
+        auto sdk_owner   = Dl_info{};
+        auto entry_owner = Dl_info{};
+        if(configure_tools == nullptr ||
+           dladdr(reinterpret_cast<const void*>(existing_scanned_data.set_api_table_fn),
+                  &sdk_owner) == 0 ||
+           dladdr(reinterpret_cast<const void*>(configure_tools), &entry_owner) == 0 ||
+           sdk_owner.dli_fbase != entry_owner.dli_fbase)
+        {
+            LOG(ERROR)
+                << "The active rocprofiler-sdk does not provide the versioned internal "
+                   "attachment-tool configuration entry point";
+            return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
+        }
+
+        auto configure_status = configure_tools(tool_lib_path);
+        if(configure_status != 0)
+        {
+            LOG(ERROR) << "Failed to configure attachment tool " << tool_lib_path
+                       << ": rocprofiler-sdk status " << configure_status;
+            return ROCP_REG_ROCPROFILER_ERROR;
         }
     }
 
-    if(existing_scanned_data.attach_fn == nullptr) return ROCP_REG_NO_TOOLS;
+    if(existing_scanned_data.attach_fn == nullptr)
+        return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
 
     LOG(INFO) << "rocprofiler-sdk attach starting...";
     auto _ret = existing_scanned_data.attach_fn();
@@ -1465,7 +1459,7 @@ rocprofiler_register_detach()
     else
     {
         LOG(ERROR) << "detach entry point is NULL";
-        return ROCP_REG_NO_TOOLS;
+        return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
     }
 
     return ROCP_REG_SUCCESS;
