@@ -20,8 +20,10 @@ import importlib.util
 import io
 import json
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 
 from common.common import cli_search_order, fake_module, find_cli_dir, stub_modules
 
@@ -93,6 +95,50 @@ class _IdentityHelpers:
 
     def get_gpu_id_from_device_handle(self, device_handle):
         return device_handle
+
+
+class TestCsvFileOutput(_LoggerTestBase):
+    def test_csv_file_table_boundaries(self) -> None:
+        tables = [{"cpu": 0, "model": "CPU"}, {"gpu": 0, "model": "GPU"}]
+        stdout_logger = self._make_logger("csv")
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "output.csv"
+            file_logger = self.module.AMDSMILogger(format="csv", destination=path)
+            with redirect_stdout(stdout):
+                for table in tables:
+                    stdout_logger.output = table.copy()
+                    stdout_logger.print_output()
+                    file_logger.output = table.copy()
+                    file_logger.print_output()
+            self.assertEqual(
+                path.read_text(encoding="utf-8").splitlines(), stdout.getvalue().splitlines()
+            )
+
+    def test_csv_file_single_table(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "output.csv"
+            logger = self.module.AMDSMILogger(format="csv", destination=path)
+            logger.output = {"gpu": 0, "model": "GPU"}
+            logger.print_output()
+            self.assertEqual(path.read_text(encoding="utf-8"), "gpu,model\n0,GPU\n\n")
+
+    def test_csv_file_preserves_existing_content(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "output.csv"
+            path.write_text("existing\n\n", encoding="utf-8")
+            logger = self.module.AMDSMILogger(format="csv", destination=path)
+            logger.output = {"gpu": 0}
+            logger.print_output()
+            self.assertEqual(path.read_text(encoding="utf-8"), "existing\n\ngpu\n0\n\n")
+
+    def test_csv_file_empty_output(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "output.csv"
+            path.write_text("existing\n", encoding="utf-8")
+            logger = self.module.AMDSMILogger(format="csv", destination=path)
+            logger.print_output(multiple_device_enabled=True)
+            self.assertEqual(path.read_text(encoding="utf-8"), "existing\n")
 
 
 class TestEventCsvOutput(_LoggerTestBase):

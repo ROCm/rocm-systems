@@ -191,9 +191,10 @@ class TestCliVramTypeLpddr5(unittest.TestCase):
         stub_modules(cls, _fake_modules(cls.holder))
         cls.static_module = _load_static_module()
 
-    def _run_vram(self, vram_type_value, fmt="human"):
+    def _run_vram(self, vram_type_value, fmt="human", bandwidth="N/A", field="type"):
         info = copy.deepcopy(_BASE_VRAM_INFO)
         info["vram_type"] = vram_type_value
+        info["vram_max_bandwidth"] = bandwidth
         self.holder["info"] = info
 
         commands = object.__new__(self.static_module.StaticCommands)
@@ -210,7 +211,36 @@ class TestCliVramTypeLpddr5(unittest.TestCase):
             static_dict = commands.logger.captured_values
         self.assertIsNotNone(static_dict, "static_gpu stored no values payload")
         self.assertIn("vram", static_dict)
-        return static_dict["vram"]["type"]
+        return static_dict["vram"][field]
+
+    def test_csv_vram_bandwidth(self):
+        self.assertEqual(
+            self._run_vram(_VRAM_TYPE__MAX, fmt="csv", bandwidth=5325, field="max_bandwidth"), 5325
+        )
+
+    def test_csv_vram_bandwidth_zero_and_unavailable(self):
+        for bandwidth in (0, "N/A"):
+            with self.subTest(bandwidth=bandwidth):
+                self.assertEqual(
+                    self._run_vram(
+                        _VRAM_TYPE__MAX, fmt="csv", bandwidth=bandwidth, field="max_bandwidth"
+                    ),
+                    bandwidth,
+                )
+
+    def test_vram_bandwidth_other_formats(self):
+        self.assertEqual(
+            self._run_vram(_VRAM_TYPE__MAX, fmt="human", bandwidth=5325, field="max_bandwidth"),
+            "5325 GB/s",
+        )
+        for bandwidth in (5325, 0, "N/A"):
+            with self.subTest(bandwidth=bandwidth):
+                self.assertEqual(
+                    self._run_vram(
+                        _VRAM_TYPE__MAX, fmt="json", bandwidth=bandwidth, field="max_bandwidth"
+                    ),
+                    {"value": bandwidth, "unit": "GB/s"},
+                )
 
     def test_max_value_maps_to_lpddr5_human(self):
         # AMDSMI_VRAM_TYPE__MAX == LPDDR5 == 31; must not be mislabelled GDDR7.

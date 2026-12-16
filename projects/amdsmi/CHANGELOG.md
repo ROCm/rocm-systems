@@ -178,6 +178,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed multiple CSV tables written to a file**.
+  - Tables are now separated by a blank line, matching stdout.
+
+- **Fixed VRAM bandwidth in `amd-smi static --csv`**.
+  - CSV output now reports the available maximum bandwidth instead of `N/A`.
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.

@@ -12,9 +12,12 @@ files each subclass ``TestCliBase`` and add their own test_* methods.
 """
 
 import collections
+import csv
+import io
 import json
 import math
 import os
+import re
 import stat
 import sys
 import unittest
@@ -1210,3 +1213,125 @@ class TestCliBase(unittest.TestCase):
             msg = f"\n{self.tab}".join(errors)
             self.fail(f"Fail:\n{self.tab}{msg}")
         return
+
+    def run_ok(self, cmd):
+        rc, std_out, std_err = self.util.RunCmdSync(cmd)
+        self.assertEqual(rc, self.PASS, f"'{cmd}' failed with rc={rc}: {std_err}")
+        return std_out or ""
+
+    def run_json(self, cmd):
+        std_out = self.run_ok(cmd)
+        try:
+            return json.loads(std_out)
+        except json.JSONDecodeError as exc:
+            self.fail(f"'{cmd}' did not print valid JSON: {exc}\n{std_out[:500]}")
+
+    def parse_csv(self, text, source):
+        self.assertTrue(text and text.strip(), f"{source}: empty CSV output")
+        gpu_rows = None
+        for block in re.split(r"\n\s*\n", text.strip()):
+            table = list(csv.reader(io.StringIO(block)))
+            header, rows = table[0], table[1:]
+            self.assertEqual(
+                len(header), len(set(header)), f"{source}: duplicate CSV columns {header}"
+            )
+            self.assertTrue(rows, f"{source}: CSV header without rows: {header}")
+            for line, row in enumerate(rows, 2):
+                self.assertEqual(
+                    len(row),
+                    len(header),
+                    f"{source}: CSV line {line} has {len(row)} fields, header has {len(header)}",
+                )
+            if "gpu" in header:
+                self.assertIsNone(gpu_rows, f"{source}: more than one CSV table has a gpu column")
+                gpu_rows = [dict(zip(header, row)) for row in rows]
+        self.assertIsNotNone(gpu_rows, f"{source}: no CSV table has a gpu column")
+        return gpu_rows
+
+    def run_csv(self, cmd):
+        return self.parse_csv(self.run_ok(cmd), cmd)
+
+    def assert_gpu_ids(self, gpu_ids, source):
+        expected = {entry["gpu"] for entry in self.list_data}
+        self.assertEqual(set(int(gpu) for gpu in gpu_ids), expected, f"{source}: GPU set")
+
+    @staticmethod
+    def _json_leaves(node, path=()):
+        if isinstance(node, dict):
+            if "value" in node and set(node) <= {"value", "unit"}:
+                yield path, node["value"]
+                return
+            for key, value in node.items():
+                yield from TestCliBase._json_leaves(value, path + (str(key),))
+        else:
+            yield path, node
+
+    def _csv_json_na_mismatches(self, csv_rows, json_entries, skip):
+        by_gpu = {int(entry["gpu"]): entry for entry in json_entries}
+        mismatches, compared, checked = set(), 0, 0
+        for row in csv_rows:
+            entry = by_gpu.get(int(row["gpu"]))
+            if entry is None:
+                mismatches.add(f"gpu {row['gpu']}: in CSV but not in JSON")
+                continue
+            na_states = {}
+            for path, value in self._json_leaves(entry):
+                for start in range(len(path)):
+                    na_states.setdefault("_".join(path[start:]), set()).add(value == "N/A")
+            for column, value in row.items():
+                if column == "gpu" or column in skip:
+                    continue
+                checked += 1
+                states = na_states.get(column)
+                if not states or len(states) != 1:
+                    continue
+                compared += 1
+                json_na = next(iter(states))
+                if (value == "N/A") != json_na:
+                    json_text = "N/A" if json_na else "a value"
+                    mismatches.add(f"gpu {row['gpu']} {column}: CSV {value!r}, JSON {json_text}")
+        return mismatches, compared, checked
+
+    def assert_json_csv_consistent(self, cmd, skip=(), stable_columns=None):
+        persistent = None
+        for _ in range(2):
+            data = self.run_json(f"{cmd} --json")
+            json_entries = data["gpu_data"] if isinstance(data, dict) else data
+            csv_rows = self.run_csv(f"{cmd} --csv")
+            mismatches, compared, checked = self._csv_json_na_mismatches(
+                csv_rows, json_entries, set(skip) | set(stable_columns or {})
+            )
+            by_gpu = {int(entry["gpu"]): entry for entry in json_entries}
+            for row in csv_rows:
+                entry = by_gpu.get(int(row["gpu"]))
+                if entry is None:
+                    continue
+                for column, path in (stable_columns or {}).items():
+                    self.assertIn(column, row, f"'{cmd}': missing CSV column {column}")
+                    value = entry
+                    for key in path:
+                        if value == "N/A":
+                            break
+                        self.assertIsInstance(value, dict, f"'{cmd}': invalid JSON path {path}")
+                        self.assertIn(key, value, f"'{cmd}': missing JSON path {path}")
+                        value = value[key]
+                    if isinstance(value, dict):
+                        self.assertIn("value", value, f"'{cmd}': invalid JSON value at {path}")
+                        value = value["value"]
+                    checked += 1
+                    compared += 1
+                    self.assertEqual(
+                        row[column],
+                        str(value),
+                        f"'{cmd}': gpu {row['gpu']} {column}: CSV and JSON differ",
+                    )
+            persistent = mismatches if persistent is None else persistent & mismatches
+            if not persistent:
+                break
+        self.assertFalse(
+            persistent, f"'{cmd}': CSV and JSON disagree:\n  " + "\n  ".join(sorted(persistent))
+        )
+        self.assertGreaterEqual(
+            compared * 2, checked, f"'{cmd}': only {compared}/{checked} CSV columns map to JSON"
+        )
+        return json_entries, csv_rows
