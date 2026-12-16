@@ -86,7 +86,7 @@ Result validate_image_header(std::span<const uint8_t> image, const TargetProfile
 }
 
 Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const TargetProfile &target,
-                          InputError &error) {
+                          ScopeKind scope, uint8_t code_object_abi, InputError &error) {
   constexpr uint32_t kProperties = kd::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR |
                                    kd::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32;
   if ((descriptor.kernel_code_properties & ~kProperties) != 0) {
@@ -120,16 +120,24 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "entry requires nonempty kernargs, no preload and no private frame");
   }
-  if (RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) != 0) {
+  const uint32_t rsrc2 = descriptor.compute_pgm_rsrc2;
+  const uint32_t workitem =
+      RJ_AMDHSA_BITS_GET(rsrc2, kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID);
+  constexpr uint32_t kWorkgroupYZ = kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                                    kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+  constexpr uint32_t kWorkgroupXYZ =
+      kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X | kWorkgroupYZ;
+  const bool x_only = workitem == 0 && !(rsrc2 & kWorkgroupYZ);
+  // In a complete 1D dispatch packed v0 has zero Y/Z, so the existing
+  // snapshot of lane zero gives the wave's first local X for either mode.
+  // Enabling the other workgroup IDs does not move the workgroup X input.
+  const bool lds_xyz = scope == ScopeKind::NativeLdsNoSynchronization &&
+                       code_object_abi >= ELFABIVERSION_AMDGPU_HSA_V4 &&
+                       code_object_abi <= ELFABIVERSION_AMDGPU_HSA_V6 &&
+                       (workitem == 0 || workitem == 2) && (rsrc2 & kWorkgroupXYZ) == kWorkgroupXYZ;
+  if ((rsrc2 & kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) || (!x_only && !lds_xyz)) {
     return reject(error, InputErrorCode::UnsupportedEntry,
-                  "entry supports workitem X and optional workgroup X only");
+                  "unsupported workitem or workgroup entry inputs");
   }
   return Result::success();
 }
@@ -1323,7 +1331,8 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
         error, InputErrorCode::UnsupportedEntry,
         "execution trace requires a qualified target/wave and original workgroup-X input");
   }
-  if (validate_entry_abi(kernel.descriptor, target_, error).failed()) {
+  if (validate_entry_abi(kernel.descriptor, target_, requested_scope, bytes()[EI_ABIVERSION], error)
+          .failed()) {
     return Result::failure();
   }
   InputProgram program;

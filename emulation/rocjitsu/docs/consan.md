@@ -273,6 +273,14 @@ native siblings.
 For a bound symbol, the kernarg alignment query reports the maximum of the
 original metadata alignment and ROCr's alignment, matching packet admission.
 
+For V4–V6 LDS entries on the supported target/wave modes, the descriptor may
+enable all three workgroup IDs with either workitem X or packed workitem XYZ.
+Workgroup info must be disabled. On complete 1D dispatches, the Y/Z fields of
+packed `v0` are zero, so its lane-zero snapshot gives the wave's first local X.
+The original descriptor supplies workgroup X in TTMP9 and Y/Z in TTMP7 on
+gfx1201 and gfx1250. On gfx942, gfx950 and gfx1100 it supplies consecutive
+system SGPRs for workgroup X, Y and Z.
+
 Dispatches must also match an entry's nonzero `.reqd_workgroup_size`
 exactly in all three dimensions. For example, when `mk_a` requires
 `64x1x1`, a complete `32x1x1` workgroup is rejected even though it fits the

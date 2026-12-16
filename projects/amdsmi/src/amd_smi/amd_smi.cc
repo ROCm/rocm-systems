@@ -3792,6 +3792,12 @@ amdsmi_status_t amdsmi_topo_get_link_weight(amdsmi_processor_handle processor_ha
   if (r != AMDSMI_STATUS_SUCCESS) return r;
   r = get_gpu_device_from_handle(processor_handle_dst, &dst_device);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
+  if (weight == nullptr) return AMDSMI_STATUS_INVAL;
+  // A device to itself has no link cost; rocm_smi would report it as a PCIe peer.
+  if (src_device->get_gpu_id() == dst_device->get_gpu_id()) {
+    *weight = 0;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   auto rstatus =
       rsmi_topo_get_link_weight(src_device->get_gpu_id(), dst_device->get_gpu_id(), weight);
   return amd::smi::rsmi_to_amdsmi_status(rstatus);
@@ -3971,6 +3977,12 @@ amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle processor_hand
     return AMDSMI_STATUS_SUCCESS;
   }
 #endif
+  // A device to itself is internal; rocm_smi would report it as a 2-hop PCIe peer.
+  if (src_device->get_gpu_id() == dst_device->get_gpu_id()) {
+    *hops_out = 0;
+    *type = AMDSMI_LINK_TYPE_INTERNAL;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   auto rstatus = rsmi_topo_get_link_type(src_device->get_gpu_id(), dst_device->get_gpu_id(),
                                          hops_out, reinterpret_cast<RSMI_IO_LINK_TYPE*>(type));
   return amd::smi::rsmi_to_amdsmi_status(rstatus);

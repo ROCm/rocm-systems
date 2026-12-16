@@ -140,6 +140,24 @@ TEST(RegisterVMovB32W64, Arithmetic) {
       RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A);
 }
 
+// Each half-copy must preserve the other 32 destination lanes.
+TEST(RegisterVMovB32W64, MovesOneHalf) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint64_t mask : {uint64_t{UINT32_MAX}, uint64_t{UINT32_MAX} << 32}) {
+      rocjitsu::arith::test::Registers<2, 64> regs;
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        regs.v[0][lane] = lane;
+        regs.v[1][lane] = 64 + lane;
+      }
+      ASSERT_EQ(rj_internal_arith_v_mov_b32_w64(cpu, mask, 0, regs.v + 1, regs.v),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(regs.v[1][lane], ((mask >> lane) & 1) ? lane : 64 + lane);
+      }
+    }
+  }
+}
+
 // Check register routing and preservation of unselected destination data.
 TEST(RegisterVCndmaskB32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64, true>(
