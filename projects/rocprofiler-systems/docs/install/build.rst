@@ -109,9 +109,14 @@ while Dyninst requires Libiberty), and the CMake option to build the package alo
 
 The CMake presets described later on this page turn on in-tree Dyninst and Elfutils
 builds even though the CMake defaults for those options are ``OFF``. LibIberty is
-set to ``AUTO``: the system LibIberty is used when available, otherwise it is built from
+set to ``AUTO``: an existing LibIberty is used when found, otherwise it is built from
 the binutils sources. ``ROCPROFSYS_BUILD_LIBIBERTY`` accepts ``ON`` (always build from
-source), ``OFF`` (require the system copy and fail if it is missing), or ``AUTO``.
+source), ``OFF`` (require an existing copy and fail if none is found), or ``AUTO``.
+
+When ElfUtils and LibIberty are not built from source, the copies shipped with ROCm in
+``<ROCm install>/lib/rocm_sysdeps`` are preferred over the system copies, so that the
+toolchain is consistent. If the ROCm install has no ``rocm_sysdeps`` directory, the
+system copies are used.
 
 ROCm dependencies
 -----------------
