@@ -442,7 +442,7 @@ __device__ __forceinline__ void ncclSymkRun_AllReduce_RSxTmaLD_AGxTmaST(ncclSymk
 
 // Batched copy: a one-source reduceBatch, exact through Red's accumulator.
 template <typename T, typename Red, typename GetDst, typename GetSrc>
-static __device__ void arHierCopyBatch(ncclCoopWarpSpan role, Red red, int nBatch, int nElts, bool aligned,
+static __device__ void arHierCopyBatch(ncclSymkWarpSpan role, Red red, int nBatch, int nElts, bool aligned,
                                        GetDst getDst, GetSrc getSrc) {
   reduceBatch</*PostOp=*/false, hierCopyMode>(
     role, /*inPlace=*/false, nBatch, nElts, GMemApertureTag(), /*dstAlignMin=*/16, getDst, red, /*nSrcs=*/1,
@@ -487,7 +487,7 @@ __device__ __forceinline__ void ncclSymkRun_AllReduce_HierLsaLDST(ncclSymkDevWor
   bool pipeline = args->kcomm.hierPipeline;
   int nWarps = blockDim.x / WARP_SIZE;
   int roleId = 0;
-  ncclCoopWarpSpan role(0, nWarps, 0);
+  ncclSymkWarpSpan role(0, nWarps, 0);
   if (pipeline) {
     // Split the warps by the loads and stores each role does per element of a piece, at least one each.
     int sendW = (scaleIn.nRanks + 1) * nPeers;
@@ -499,12 +499,12 @@ __device__ __forceinline__ void ncclSymkRun_AllReduce_HierLsaLDST(ncclSymkDevWor
     int nFinishWarps = nWarps - nSendWarps - nFwdWarps;
     int warp = threadIdx.x / WARP_SIZE;
     roleId = warp < nSendWarps ? 0 : warp < nSendWarps + nFinishWarps ? 1 : 2;
-    role = ncclCoopWarpSpan(roleId == 0 ? 0 : roleId == 1 ? nSendWarps : nSendWarps + nFinishWarps,
+    role = ncclSymkWarpSpan(roleId == 0 ? 0 : roleId == 1 ? nSendWarps : nSendWarps + nFinishWarps,
                             roleId == 0 ? nSendWarps : roleId == 1 ? nFinishWarps : nFwdWarps, roleId);
   }
   bool leader = role.thread_rank() == 0;
 
-  ncclCoopNamedBarrierInit();
+  ncclSymkWarpSpanInit();
   bar.sync(ncclCoopCta(), cuda::memory_order_acquire);
   if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
 

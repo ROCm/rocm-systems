@@ -195,6 +195,69 @@ static __device__ __forceinline__ void ncclSymkTileFenceSmem() {
 }
 #endif // NCCL_SYMK_ASYNC_TILE
 
+// Warp-span barrier: a hardware named barrier on gfx1250, ncclCoopWarpSpan's LDS spin elsewhere.
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__)) && \
+  __has_builtin(__builtin_amdgcn_s_barrier_init) && __has_builtin(__builtin_amdgcn_s_barrier_join) && \
+  __has_builtin(__builtin_amdgcn_s_barrier_signal_var)
+#define NCCL_SYMK_NAMED_BARRIERS 1
+#else
+#define NCCL_SYMK_NAMED_BARRIERS 0
+#endif
+
+#if NCCL_SYMK_NAMED_BARRIERS
+// Named barriers are allocated to a kernel in groups of four, so four cost no more than one.
+constexpr int ncclSymkNamedBarrierCount = 4;
+
+// Toolchains put the barrier ID in address bits [9:4] or [5:0]; always index through this.
+static __device__ __forceinline__ __amdgpu_named_workgroup_barrier_t* ncclSymkNamedBarrier(int id) {
+  __shared__ __amdgpu_named_workgroup_barrier_t bars[ncclSymkNamedBarrierCount];
+  if (((uintptr_t)&bars[0] >> 4) & 0x3f) return &bars[id];
+  return (__amdgpu_named_workgroup_barrier_t*)((char*)bars + id);
+}
+#endif
+
+// Ends in a block-wide sync, so every span may sync once it returns.
+static __device__ __forceinline__ void ncclSymkWarpSpanInit() {
+#if NCCL_SYMK_NAMED_BARRIERS
+  // LLVM requires an init before first use; the count is overridden by every signal.
+  if (threadIdx.x < WARP_SIZE) {
+    for (int b = 0; b < ncclSymkNamedBarrierCount; b++) __builtin_amdgcn_s_barrier_init(ncclSymkNamedBarrier(b), 1);
+  }
+  ncclCoopCta().sync();
+#else
+  ncclCoopNamedBarrierInit();
+#endif
+}
+
+// Warps [warp0, warp0 + nWarps). id must be unique among concurrent spans and below
+// ncclSymkNamedBarrierCount on gfx1250.
+struct ncclSymkWarpSpan {
+  ncclCoopWarpSpan span;
+
+  __device__ __forceinline__ ncclSymkWarpSpan(int warp0, int nWarps, int id) : span(warp0, nWarps, id) {}
+
+  __device__ __forceinline__ int thread_rank() const { return span.thread_rank(); }
+  __device__ __forceinline__ int size() const { return span.size(); }
+  __device__ __forceinline__ int num_threads() const { return span.num_threads(); }
+
+  __device__ __forceinline__ void sync() {
+#if NCCL_SYMK_NAMED_BARRIERS
+    if (span.nWarps <= 1) {
+      cuda::atomic_thread_fence(cuda::memory_order_acq_rel, cuda::thread_scope_block);
+      return;
+    }
+    cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_block);
+    // The signal sets the expected wave count.
+    __builtin_amdgcn_s_barrier_join(ncclSymkNamedBarrier(span.id));
+    __builtin_amdgcn_s_barrier_signal_var(ncclSymkNamedBarrier(span.id), span.nWarps);
+    __builtin_amdgcn_s_barrier_wait(1);
+    cuda::atomic_thread_fence(cuda::memory_order_acquire, cuda::thread_scope_block);
+#else
+    span.sync();
+#endif
+  }
+};
+
 // HIP has no __isShared() (used only as a __builtin_assume hint); map it to the AMDGCN builtin.
 #if defined(__HIP_PLATFORM_AMD__) && !defined(NCCL_SYMK_HAVE_ISSHARED)
 #define NCCL_SYMK_HAVE_ISSHARED 1

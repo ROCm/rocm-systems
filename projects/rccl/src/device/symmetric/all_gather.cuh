@@ -398,7 +398,7 @@ static __device__ void agHierPush(ncclSymkArgsHandler const& handler, ncclLsaBar
   bool forwarder = !pusher && warp < 2 * nHalfWarps;
   int t = (pusher ? warp : warp - nHalfWarps) * WARP_SIZE + lane;
   int tn = nHalfWarps * WARP_SIZE;
-  ncclCoopWarpSpan half{/*warp0=*/pusher ? 0 : nHalfWarps, /*nWarps=*/nHalfWarps, /*id=*/pusher ? 0 : 1};
+  ncclSymkWarpSpan half{/*warp0=*/pusher ? 0 : nHalfWarps, /*nWarps=*/nHalfWarps, /*id=*/pusher ? 0 : 1};
 
   // Every block of a group pushes the same number of chunks of up to maxChunkBytes, each a
   // multiple of ncclSymkBytePerChunk per warp, so bcast()'s 16-byte tier copies it all, split evenly. With
@@ -500,7 +500,7 @@ __device__ __forceinline__ void ncclSymkRun_AllGather_HierLsaST_impl(ncclSymkDev
   uint64_t seq = *seqSlot;
   uint64_t launch = localFlags[closeWord] + 1;
 
-  ncclCoopNamedBarrierInit();
+  ncclSymkWarpSpanInit();
   if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
 
   size_t maxChunkBytes =
