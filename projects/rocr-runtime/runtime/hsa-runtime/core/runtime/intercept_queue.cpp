@@ -197,7 +197,7 @@ bool InterceptQueue::HandleRetryDoorbell(hsa_signal_value_t value, void* arg) {
   queue->retry_doorbell_->StoreRelaxed(DOORBELL_MAX);
   // Tracked retry barrier completed. Clearing here (the only clear site) lets Submit()
   // insert a fresh barrier if overflow_ remains, keeping at most one outstanding.
-  queue->retry_retired_upto_.store(queue->retry_index_.load(std::memory_order_acquire) + 1,
+  queue->retry_retired_upto_.store(queue->retry_index_.load(std::memory_order_acquire),
                                    std::memory_order_release);
   queue->retry_outstanding_.store(false, std::memory_order_release);
   queue->StoreRelease(value);
