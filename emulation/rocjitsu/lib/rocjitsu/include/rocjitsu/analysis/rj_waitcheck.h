@@ -148,9 +148,14 @@ typedef struct rj_experimental_waitcheck_diagnostic_s {
   const char *message;
   /// @brief Machine-readable diagnostic code.
   rj_experimental_waitcheck_diagnostic_code_t code;
+  /// @brief Always zero. Occupies the tail padding of the original layout so
+  /// that fields after it lie beyond the struct_size of older libraries.
+  uint32_t reserved0;
   /// @brief Nonzero when the path search for this diagnostic reached its
   /// state limit before finding or ruling out a path. Such diagnostics are
-  /// reported conservatively. Read only when struct_size covers this field.
+  /// reported conservatively. Read only when struct_size is at least
+  /// offsetof(rj_experimental_waitcheck_diagnostic_t, path_search_incomplete) +
+  /// sizeof(uint32_t).
   uint32_t path_search_incomplete;
 } rj_experimental_waitcheck_diagnostic_t;
 
