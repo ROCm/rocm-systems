@@ -3,7 +3,7 @@ ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 FROM ${VLLM_BASE_IMAGE}
 
 ARG ROCM_VERSION=latest
-ARG GFX_ARCH=gfx950
+ARG GFX_ARCH=<gfx_arch>
 ARG TARBALL_NAME=<tarball_name>
 ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 
