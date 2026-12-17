@@ -9,6 +9,10 @@
 # CI invokes each phase as its own step for clear failure attribution; locally,
 # `all` runs the whole pipeline end to end.
 #
+# In CI, rccl-host-unit-tests.yml runs deps, rccl-configure, hipify and guards.
+# The test binaries run in TheRock CI instead (its rccl-host job), built by RCCL's
+# in-tree BUILD_TESTS=ON build and run from the package.
+#
 # Usage:
 #   run_host_tests.sh [deps|rccl-configure|hipify|configure|build|guards|run|coverage|all] [extra gtest args]
 #   (default phase: all)
