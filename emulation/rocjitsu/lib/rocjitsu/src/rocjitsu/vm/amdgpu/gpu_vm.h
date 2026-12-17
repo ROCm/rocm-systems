@@ -490,6 +490,8 @@ public:
   /// republished by a replacement PCI frontend without disturbing unrelated
   /// legacy or translated process address spaces.
   [[nodiscard]] bool clear_gart_binding();
+  /// Withdraw translation when the guest disables VMID zero, including from live queues.
+  [[nodiscard]] bool disable_gart_translation();
   /// @brief Current device-global VMID-0 identity, or an invalid handle.
   [[nodiscard]] AddressSpaceHandle gart_address_space() const;
   /// @brief Advance the translation version after a page-table invalidation.
@@ -598,6 +600,7 @@ private:
   [[nodiscard]] Binding *find_locked(AddressSpaceHandle handle);
   [[nodiscard]] const Binding *find_locked(AddressSpaceHandle handle) const;
   void advance_access_state_locked(Binding &binding, std::shared_ptr<GpuVmAccessState> replacement);
+  void clear_gart_translation_locked(Binding &binding);
   void revoke_access_state_locked(Binding &binding);
 
   mutable util::DistributedSharedMutex mutex_;

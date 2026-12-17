@@ -144,6 +144,11 @@ in both directions. Verify the copied bytes and
 remote completion counter as well. Drop the patch once the XIO version in
 the guest handles PCIe links without a recommendation.
 
+On gfx950 the guest reads the posted ATOM image from VRAM page zero.
+AMDGPU can reuse that page after initialization. Reset the PCI function
+before rebinding the driver. A function reset or VFIO disconnect restores
+the image and the posted bit.
+
 ## GPU VM hardware path
 
 The guest uses the selected AMDGPU and AMDKFD driver with the ordinary GFXHUB,

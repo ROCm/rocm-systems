@@ -2478,13 +2478,27 @@ bool GpuVm::clear_gart_binding() {
       binding->binding_state->references.load(std::memory_order_acquire) != 0) {
     return false;
   }
-  revoke_access_state_locked(*binding);
-  binding->access_state = std::make_shared<GpuVmAccessState>();
-  ++binding->translation_epoch;
-  if (binding->translation_epoch == 0) {
-    ++binding->translation_epoch;
-  }
+  clear_gart_translation_locked(*binding);
   return true;
+}
+
+bool GpuVm::disable_gart_translation() {
+  std::lock_guard lock(mutex_);
+  Binding *binding = find_locked(gart_address_space_);
+  if (binding == nullptr || !binding->device_gart) {
+    return false;
+  }
+  clear_gart_translation_locked(*binding);
+  return true;
+}
+
+void GpuVm::clear_gart_translation_locked(Binding &binding) {
+  revoke_access_state_locked(binding);
+  binding.access_state = std::make_shared<GpuVmAccessState>();
+  ++binding.translation_epoch;
+  if (binding.translation_epoch == 0) {
+    ++binding.translation_epoch;
+  }
 }
 
 AddressSpaceHandle GpuVm::gart_address_space() const {

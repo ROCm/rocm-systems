@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/mes_engine.h"
+#include "rocjitsu/vm/amdgpu/gfx12/sdma_ring.h"
 
+#include "rocjitsu/vm/amdgpu/queue_registers.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
 #include "util/log.h"
 
@@ -22,7 +24,6 @@ RJ_DIAGNOSTIC_POP
 
 namespace rocjitsu::amdgpu {
 namespace {
-constexpr uint32_t kDoorbellOffsetMask = 0x0ffffffc;
 constexpr uint32_t kQueueSizeMask = 0x3f;
 
 constexpr uint32_t kMesApiTypeScheduler = 1;
@@ -76,24 +77,13 @@ constexpr uint32_t kMqdAqlControlDword = 181;
 constexpr uint32_t kMqdNoUpdateReadPointer = 0x08000000;
 constexpr uint32_t kMqdLastDword = kMqdAqlControlDword;
 
-constexpr uint32_t kSdmaMqdQueueControlDword = 0;
-constexpr uint32_t kSdmaMqdQueueBaseLowDword = 1;
-constexpr uint32_t kSdmaMqdQueueBaseHighDword = 2;
-constexpr uint32_t kSdmaMqdReadPointerLowDword = 3;
-constexpr uint32_t kSdmaMqdReadPointerHighDword = 4;
-constexpr uint32_t kSdmaMqdReadPointerAddressLowDword = 7;
-constexpr uint32_t kSdmaMqdReadPointerAddressHighDword = 8;
-constexpr uint32_t kSdmaMqdDoorbellDword = 17;
 constexpr uint32_t kSdmaMqdWritePointerAddressLowDword = 24;
-constexpr uint32_t kSdmaMqdWritePointerAddressHighDword = 25;
 constexpr uint32_t kSdmaMqdContextSwitchStatusDword = 30;
 // Model terminal SDMA stops with GC 12.1 CONTEXT_SWITCH_STATUS.QUEUE_HANG_EXCEPTION.
 // This keeps the stop with the MQD without classifying individual hardware faults.
 constexpr uint32_t kSdmaQueueHangException = 1u << 5;
 constexpr uint32_t kSdmaMqdEngineIdDword = 126;
 constexpr uint32_t kSdmaMqdQueueIdDword = 127;
-constexpr uint32_t kSdmaQueueSizeMask = 0x0000003e;
-constexpr uint32_t kSdmaQueueSizeShift = 1;
 
 uint64_t join(uint32_t low, uint32_t high) {
   return static_cast<uint64_t>(low) | (static_cast<uint64_t>(high) << 32);
@@ -277,26 +267,21 @@ MesEngine::QueueLookup MesEngine::queue_from_mqd(uint64_t mqd_address, QueueKind
     if (outcome != amdgpu::VmAccessOutcome::Complete) {
       return {outcome, std::nullopt};
     }
-    const uint32_t queue_size =
-        (dword(mqd, kSdmaMqdQueueControlDword) & kSdmaQueueSizeMask) >> kSdmaQueueSizeShift;
-    if (queue_size >= 30) {
-      return {amdgpu::VmAccessOutcome::Malformed, std::nullopt};
+    const auto field = [&mqd](uint32_t reg) { return dword(mqd, reg); };
+    const SdmaRing ring = decode_sdma_ring(kSdmaV7Ring, field);
+    if (ring.size_bytes == 0) {
+      return {VmAccessOutcome::Malformed, std::nullopt};
     }
     return {
-        amdgpu::VmAccessOutcome::Complete,
+        VmAccessOutcome::Complete,
         Queue{
-            .ring_base =
-                join(dword(mqd, kSdmaMqdQueueBaseLowDword), dword(mqd, kSdmaMqdQueueBaseHighDword))
-                << 8,
-            .read_pointer_address = join(dword(mqd, kSdmaMqdReadPointerAddressLowDword),
-                                         dword(mqd, kSdmaMqdReadPointerAddressHighDword)),
-            .write_pointer_address = join(dword(mqd, kSdmaMqdWritePointerAddressLowDword),
-                                          dword(mqd, kSdmaMqdWritePointerAddressHighDword)),
-            .initial_read_pointer = join(dword(mqd, kSdmaMqdReadPointerLowDword),
-                                         dword(mqd, kSdmaMqdReadPointerHighDword)),
+            .ring_base = ring.base_address,
+            .read_pointer_address = ring.read_pointer_address,
+            .write_pointer_address = read_queue_pair(field, kSdmaMqdWritePointerAddressLowDword),
+            .initial_read_pointer = ring.read_pointer,
             .mqd_address = mqd_address,
-            .ring_dwords = uint64_t{1} << queue_size,
-            .doorbell_offset = dword(mqd, kSdmaMqdDoorbellDword) & kDoorbellOffsetMask,
+            .ring_dwords = ring.size_bytes / sizeof(uint32_t),
+            .doorbell_offset = ring.doorbell_offset,
             .queue_id = dword(mqd, kSdmaMqdQueueIdDword),
             .engine_id = dword(mqd, kSdmaMqdEngineIdDword),
             .sdma_context_switch_status = dword(mqd, kSdmaMqdContextSwitchStatusDword),
@@ -332,10 +317,10 @@ MesEngine::QueueLookup MesEngine::queue_from_mqd(uint64_t mqd_address, QueueKind
               .write_pointer_address = join(field(kMqdWritePointerAddressLowDword),
                                             field(kMqdWritePointerAddressHighDword)),
               .ring_dwords = uint64_t{1} << (queue_size + 1),
-              .doorbell_offset = field(kMqdDoorbellControlDword) & kDoorbellOffsetMask,
+              .doorbell_offset = field(kMqdDoorbellControlDword) & kQueueDoorbellOffsetMask,
               .process_id = field(kMqdVmidDword),
               .queue_id = static_cast<uint32_t>(
-                  (field(kMqdDoorbellControlDword) & kDoorbellOffsetMask) / sizeof(uint32_t)),
+                  (field(kMqdDoorbellControlDword) & kQueueDoorbellOffsetMask) / sizeof(uint32_t)),
               // ADD_QUEUE is the operation that activates the hardware queue. The
               // compute self-test deliberately supplies an MQD with HQD_ACTIVE clear
               // and no legacy DOORBELL_EN bit, and expects MES to make it runnable
@@ -870,7 +855,7 @@ amdgpu::VmAccessOutcome MesEngine::publish_mes_frame(PendingMesFrame &pending) {
       save.context_switch_status.reset();
     }
     const VmAccessOutcome outcome =
-        publish(save.mqd_address + kSdmaMqdReadPointerLowDword * sizeof(uint32_t), save.cursor);
+        publish(save.mqd_address + SdmaRingLayout::kRead * sizeof(uint32_t), save.cursor);
     if (outcome != VmAccessOutcome::Complete) {
       return outcome;
     }

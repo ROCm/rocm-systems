@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "config_test_util.h"
 #include "embedded_schema.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
@@ -13,6 +14,7 @@
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/pci/bar_access_trace.h"
+#include "rocjitsu/vm/amdgpu/pci/gpu_generation_registry.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
 #include "rocjitsu/vm/amdgpu/pci/mmio_registers.h"
@@ -23,6 +25,7 @@
 #include "rocjitsu/vm/topology_assembly.h"
 #include "rocjitsu/vm/virtual_machine.h"
 #include "scoped_temp.h"
+#include "test_paths.h"
 #include "util/diagnostic.h"
 #include "util/distributed_shared_mutex.h"
 
@@ -56,16 +59,13 @@ namespace {
 constexpr uint64_t kVramBytes = 16ULL * 1024 * 1024;
 constexpr uint64_t kGfx12SystemLeafPteFlags = (uint64_t{1} << 63) | 0x63;
 
-/// @brief The only part with an IP discovery profile.
-/// @details Every device built here is meant to be that part: a configuration
-/// naming anything else deliberately has no profile and cannot become usable,
-/// which two tests below cover on purpose.
-constexpr uint32_t kModelledTarget = 120500;
+/// @brief KFD target version for the gfx1250 PCI fixtures.
+constexpr uint32_t kGfx1250Target = 120500;
 
 /// @brief A configuration equivalent to what a config file would supply.
-rocjitsu::GpuPciDeviceSpec configured_spec() {
+rocjitsu::GpuPciDeviceSpec gfx1250_spec() {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.vendor_id = 0x1002;
   device.device_id = 0x1250;
   device.pci_revision_id = 0x5a;
@@ -82,7 +82,10 @@ rocjitsu::GpuPciDeviceSpec configured_spec() {
 
 class GpuDevice : public ::testing::Test {
 protected:
-  GpuDevice() {
+  GpuDevice() : GpuDevice(gfx1250_spec(), rocjitsu::IsaFamily::Cdna5) {}
+
+  GpuDevice(rocjitsu::GpuPciDeviceSpec spec, rocjitsu::IsaFamily arch)
+      : soc_("soc", &memory_, arch), device_("gpu", std::move(spec), &trace_, &soc_) {
     xcd_.set_command_processor(&command_processor_);
     EXPECT_TRUE(soc_.add_xcd(&xcd_).succeeded());
     command_processor_.set_gpu_vm(&soc_.gpu_vm());
@@ -95,8 +98,8 @@ protected:
   rocjitsu::amdgpu::Xcd xcd_{"xcd"};
   rocjitsu::amdgpu::CommandProcessor hidden_command_processor_{"hidden-cp"};
   rocjitsu::amdgpu::Xcd hidden_xcd_{"hidden-xcd"};
-  rocjitsu::SoC soc_{"soc", &memory_, rocjitsu::IsaFamily::Cdna5};
-  rocjitsu::GpuPciDevice device_{"gpu", configured_spec(), &trace_, &soc_};
+  rocjitsu::SoC soc_;
+  rocjitsu::GpuPciDevice device_;
 
   [[nodiscard]] uint32_t read_register(rocjitsu::MmioRegister reg) {
     std::array<std::byte, 4> raw{};
@@ -328,7 +331,7 @@ TEST_F(GpuDevice, ReportsAReadOnlyAddressConfigurationMatchingItsTopology) {
 }
 
 TEST(GpuDeviceTopology, AcceptsTheZeroEncodingForOneEngineAndOneBackend) {
-  rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+  rocjitsu::GpuPciDeviceSpec spec = gfx1250_spec();
   spec.discovery.graphics.shader_engines = 1;
   spec.discovery.graphics.shader_arrays_per_engine = 1;
   spec.discovery.graphics.render_backends_per_engine = 1;
@@ -349,7 +352,7 @@ TEST(GpuDeviceTopology, AcceptsTheZeroEncodingForOneEngineAndOneBackend) {
 // has to come up there all the same: it publishes its discovery table into
 // memory and serves the memory BAR by file offset.
 TEST(GpuDeviceFileOnlyVram, ComesUpAndServesItsMemoryBarWithoutAMapping) {
-  rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+  rocjitsu::GpuPciDeviceSpec spec = gfx1250_spec();
   spec.vram_access = rocjitsu::VramStore::Access::FileOnly;
   spec.pcie.atomic_completer_32 = true;
   spec.pcie.atomic_completer_64 = true;
@@ -526,7 +529,7 @@ TEST_F(GpuDevice, ReportsAPartiallyProgrammedInterruptRingAsProgrammed) {
 // dword resolving on top of something the driver depends on.
 TEST(GpuDeviceFlushes, RefusesASegmentThatWrapsIntoTheAperture) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 8ULL * 1024 * 1024 * 1024;
 
   rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -1219,7 +1222,7 @@ TEST_F(GpuDevice, PublishesStableVramBackingIdentityAcrossReset) {
   ASSERT_TRUE(device_.reset(simdojo::ResetKind::FunctionLevel).succeeded());
   EXPECT_EQ(device_.bars().front().backing_id, backing_id);
 
-  rocjitsu::GpuPciDevice other("other", configured_spec(), nullptr);
+  rocjitsu::GpuPciDevice other("other", gfx1250_spec(), nullptr);
   ASSERT_TRUE(other.usable());
   EXPECT_NE(other.bars().front().backing_id, backing_id);
 }
@@ -1408,7 +1411,7 @@ TEST(GpuDevicePeerReadProbe, ConstructorReplacesPreexistingCuHandlersAndPreserve
   ASSERT_GT(sentinel_scalar_translations, 0u);
   ASSERT_GT(sentinel_vector_translations, 0u);
 
-  GpuPciDevice device("pci-peer-probe", configured_spec(), nullptr, &soc);
+  GpuPciDevice device("pci-peer-probe", gfx1250_spec(), nullptr, &soc);
   ASSERT_TRUE(device.usable());
   const uint32_t before_scalar_translations = external->scalar_translations;
   const uint32_t before_vector_translations = external->vector_translations;
@@ -1430,8 +1433,9 @@ TEST(GpuDevicePeerReadProbe, ConstructorReplacesPreexistingCuHandlersAndPreserve
 // device has to walk the GART PTEs, execute both the requested operation and
 // the query-status frame appended behind it, and publish all three pieces of
 // progress: the API status, the ring fence, and the queue read pointer.
-class GpuDeviceMes : public GpuDevice {
+class GpuDeviceQueues : public GpuDevice {
 protected:
+  using GpuDevice::GpuDevice;
   static constexpr uint64_t kPageTable = 0x10000;
   static constexpr uint64_t kGartStart = 0x100000000ULL;
   static constexpr uint64_t kRingGpu = kGartStart;
@@ -1702,7 +1706,180 @@ protected:
   }
 };
 
-TEST_F(GpuDeviceMes, ExecutesTheKernelQueueAndPublishesBothCompletionFences) {
+class GpuDeviceGfx1250Mes : public GpuDeviceQueues {};
+
+class GpuDeviceGfx950 : public GpuDeviceQueues {
+protected:
+  static rocjitsu::GpuPciDeviceSpec spec() {
+    rocjitsu::config::KfdDeviceConfig device;
+    device.gfx_target_version = 90500;
+    device.vendor_id = 0x1002;
+    device.device_id = 0x75a0;
+    device.local_mem_size = kVramBytes;
+    return rocjitsu::gpu_pci_spec_from_config(device, {});
+  }
+  GpuDeviceGfx950() : GpuDeviceQueues(spec(), rocjitsu::IsaFamily::Cdna4) {}
+
+  void SetUp() override {
+    ASSERT_TRUE(device_.usable());
+    ASSERT_TRUE(device_.attach_transport(&attached_));
+  }
+
+  static constexpr uint64_t gc(uint32_t reg) { return (0x2000u + reg) * 4; }
+
+  void enable_gart() {
+    write_register_at(gc(0x8cb), static_cast<uint32_t>(kPageTable) | 5u);
+    write_register_at(gc(0x8eb), static_cast<uint32_t>(kGartStart >> 12));
+    write_register_at(gc(0x90b), static_cast<uint32_t>((kGartStart + 0x3fff) >> 12));
+    for (const auto &[page, physical] :
+         {std::pair{0u, kRingPhysical}, std::pair{1u, kReadPointerPhysical},
+          std::pair{2u, kApiStatusPhysical}, std::pair{3u, kRingFencePhysical}}) {
+      store_vram_qword(kPageTable + page * sizeof(uint64_t), physical | 0x63);
+    }
+    write_register_at(gc(0x860), 1);
+  }
+};
+
+TEST(GpuDeviceTopology, RejectsGfx9ShaderDimensionsOutsideTheDriverBitmap) {
+  rocjitsu::config::KfdDeviceConfig device;
+  device.gfx_target_version = 90500;
+  ASSERT_TRUE(rocjitsu::resolve_gpu_generation_topology(device));
+  device.local_mem_size = kVramBytes;
+  const auto usable = [&] {
+    return rocjitsu::GpuPciDevice("gfx950", rocjitsu::gpu_pci_spec_from_config(device, {}), nullptr)
+        .usable();
+  };
+  ASSERT_TRUE(usable());
+  for (const auto &[engines, arrays] : {std::pair{8u, 1u}, std::pair{1u, 8u}}) {
+    device.num_shader_engines = engines;
+    device.num_shader_arrays_per_engine = arrays;
+    EXPECT_FALSE(usable()) << engines << " engines, " << arrays << " arrays";
+  }
+  device.num_shader_engines = 4;
+  device.num_shader_arrays_per_engine = 1;
+  device.num_cu_per_sh = 31;
+  ASSERT_TRUE(usable());
+  device.num_cu_per_sh = 32;
+  EXPECT_FALSE(usable());
+}
+
+TEST_F(GpuDeviceGfx950, PartitionAndFramebufferRegistersFollowDiscoverySegments) {
+  rocjitsu::GpuPciDeviceSpec relocated = spec();
+  relocated.vram_bytes = 64ull << 20;
+  constexpr uint32_t kShift = 0x40;
+  for (rocjitsu::IpBlock &block : relocated.discovery.blocks) {
+    if (block.hardware_id == rocjitsu::IpHardwareId::Nbif) {
+      block.register_bases.at(2) += kShift;
+    } else if (block.hardware_id == rocjitsu::IpHardwareId::Gc) {
+      block.register_bases.at(1) += kShift;
+    } else if (block.hardware_id == rocjitsu::IpHardwareId::MmHub) {
+      block.register_bases.at(0) += kShift;
+    }
+  }
+
+  rocjitsu::GpuPciDevice device("relocated", relocated, nullptr);
+  ASSERT_TRUE(device.usable());
+  const auto check = [&](uint32_t dword, uint32_t expected) {
+    std::array<std::byte, 4> bytes{};
+    ASSERT_EQ(
+        device.bar_access(rocjitsu::GpuPciDevice::kRegisterBar, bytes, (dword + kShift) * 4, false),
+        4);
+    EXPECT_EQ(std::bit_cast<uint32_t>(bytes), expected) << "register " << dword;
+  };
+  check(0xe82, 1);    // NBIF NPS1 capability.
+  check(0xe84, 0x10); // NBIF NPS1 status.
+  check(0xf828, 8);   // GC XCC count in XCP 0.
+  check(0x18c9d, 3);  // MMHUB inclusive top in 16 MiB units.
+}
+
+TEST_F(GpuDeviceGfx950, ExposesPostedAtomShadowAndSinglePartitionRegisters) {
+  EXPECT_EQ(vram_dword_at(0) & 0xffffffu, 0x02aa55u);
+  const auto rom = vram_dword_at(0x48) & 0xffffu;
+  EXPECT_EQ(vram_dword_at(rom + 4), 0x4d4f5441u);
+  const auto data = vram_dword_at(rom + 0x20) & 0xffffu;
+  const auto commands = vram_dword_at(rom + 0x1e) & 0xffffu;
+  const auto size = [this](uint32_t offset) { return vram_dword_at(offset) & 0xffffu; };
+  ASSERT_EQ(size(commands), 166u);
+  ASSERT_LE(commands + size(commands), data);
+  for (uint32_t slot = 0; slot != 81; ++slot) {
+    EXPECT_EQ(size(commands + 4 + slot * 2), 0u) << slot;
+  }
+  const auto firmware = size(data + 4 + 2 * 4);
+  const auto smu = size(data + 4 + 2 * 8);
+  const auto umc = size(data + 4 + 2 * 24);
+  EXPECT_LE(data + size(data), firmware);
+  EXPECT_LE(firmware + size(firmware), smu);
+  EXPECT_EQ(size(smu), 28u);
+  EXPECT_LE(smu + size(smu), umc);
+  EXPECT_LE(umc + size(umc), 1024u);
+  const auto scratch = vram_dword_at(firmware + 24);
+  EXPECT_EQ(read_register_at((scratch + 7) * 4) & 0x200u, 0x200u);
+  EXPECT_EQ(read_register_at(0xe84 * 4), 0x10u);
+  EXPECT_EQ(read_register_at(0xf828 * 4), 8u);
+  EXPECT_EQ(read_register_at(gc(0x642)), 2u << 19);
+  EXPECT_EQ(read_register_at(0x1285 * 4), 1u);
+  EXPECT_EQ(read_register_at(0x1885 * 4), 1u);
+  for (auto kind : {simdojo::ResetKind::FunctionLevel, simdojo::ResetKind::LostConnection}) {
+    store_vram_dword(0, 0);
+    store_vram_dword(rom + 4, 0);
+    write_register_at((scratch + 7) * 4, 0);
+    ASSERT_TRUE(device_.reset(kind).succeeded());
+    EXPECT_EQ(vram_dword_at(0) & 0xffffffu, 0x02aa55u);
+    EXPECT_EQ(vram_dword_at(rom + 4), 0x4d4f5441u);
+    EXPECT_EQ(read_register_at((scratch + 7) * 4) & 0x200u, 0x200u);
+  }
+}
+
+TEST_F(GpuDeviceGfx950, FlushesEmptyHubThenPublishesOnlyAnEnabledValidGart) {
+  const auto gart = soc_.gpu_vm().gart_address_space();
+  ASSERT_TRUE(gart);
+  const auto epoch = soc_.gpu_vm().lookup(gart)->translation_epoch;
+  write_register_at(gc(0x883 + 17), 1);
+  EXPECT_EQ(read_register_at(gc(0x895 + 17)), 1u);
+  EXPECT_EQ(soc_.gpu_vm().lookup(gart)->translation_epoch, epoch);
+  write_register_at((0x18000 + 0xbc3 + 17) * 4, 2);
+  EXPECT_EQ(read_register_at((0x18000 + 0xbd5 + 17) * 4), 2u);
+  enable_gart();
+  EXPECT_EQ(soc_.gpu_vm().lookup(gart)->translation_epoch, epoch + 1);
+  write_register_at(gc(0x90b), 0);
+  write_register_at(gc(0x883 + 17), 1);
+  EXPECT_EQ(read_register_at(gc(0x895 + 17)), 0u);
+  EXPECT_EQ(soc_.gpu_vm().lookup(gart)->translation_epoch, epoch + 1);
+}
+
+TEST_F(GpuDeviceGfx950, DisablingContextRevokesTranslationWhileQueueRetainsTheGart) {
+  enable_gart();
+  auto &vm = soc_.gpu_vm();
+  const auto gart = vm.gart_address_space();
+  auto queue = vm.retain_queue_address_space(gart);
+  ASSERT_TRUE(queue);
+  const auto before = vm.snapshot(gart);
+  ASSERT_TRUE(before);
+  write_register_at(gc(0x860), 0);
+  EXPECT_EQ(read_register_at(gc(0x860)) & 1u, 0u);
+  std::array<std::byte, 4> data{};
+  EXPECT_EQ(before->read(kRingGpu, data), rocjitsu::amdgpu::VmAccessOutcome::Revoked);
+  EXPECT_FALSE(vm.translate(gart, kRingGpu, 4, rocjitsu::amdgpu::VmAccessKind::Read));
+  write_register_at(gc(0x860), 1);
+  EXPECT_TRUE(vm.lookup(gart)->ready);
+  EXPECT_TRUE(vm.release_queue(gart));
+}
+
+TEST_F(GpuDeviceGfx950, UsesOss4RingAddressAndBusEncoding) {
+  constexpr uint64_t base = (0x10a0 + 0x80) * 4;
+  write_register_at(base + 4, 0x12345678);
+  write_register_at(base + 8, 0x9a);
+  write_register_at(base + 0xc, 0x20);
+  write_register_at(base + 0x10, 0x80);
+  write_register_at(base, (1u << 28) | 0x20021);
+  const auto ring = device_.interrupt_ring();
+  EXPECT_TRUE(ring.enabled);
+  EXPECT_TRUE(ring.raises_messages);
+  EXPECT_EQ(ring.base, 0x9a1234567800ULL);
+  EXPECT_EQ(ring.space, rocjitsu::InterruptRingSpace::BusAddress);
+}
+
+TEST_F(GpuDeviceGfx1250Mes, ExecutesTheKernelQueueAndPublishesBothCompletionFences) {
   // SET_HW_RESOURCES: status begins at dword 50 in its 64-dword frame.
   store_dword(kRingPhysical, 0x00040001);
   store_qword(kRingPhysical + 50 * 4, kApiStatusGpu);
@@ -1731,8 +1908,8 @@ TEST_F(GpuDeviceMes, ExecutesTheKernelQueueAndPublishesBothCompletionFences) {
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
 }
 
-TEST_F(GpuDeviceMes, AqlQueuesDoNotUseXcdsHiddenFromPciDiscovery) {
-  const rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+TEST_F(GpuDeviceGfx1250Mes, AqlQueuesDoNotUseXcdsHiddenFromPciDiscovery) {
+  const rocjitsu::GpuPciDeviceSpec spec = gfx1250_spec();
   ASSERT_EQ(std::ranges::count(spec.discovery.blocks, rocjitsu::IpHardwareId::Gc,
                                &rocjitsu::IpBlock::hardware_id),
             1);
@@ -1747,8 +1924,8 @@ TEST_F(GpuDeviceMes, AqlQueuesDoNotUseXcdsHiddenFromPciDiscovery) {
       << "both queue owners must stay on the advertised XCC";
 }
 
-TEST_F(GpuDeviceMes, Pm4QueuesDoNotUseXcdsHiddenFromPciDiscovery) {
-  const rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+TEST_F(GpuDeviceGfx1250Mes, Pm4QueuesDoNotUseXcdsHiddenFromPciDiscovery) {
+  const rocjitsu::GpuPciDeviceSpec spec = gfx1250_spec();
   ASSERT_EQ(std::ranges::count(spec.discovery.blocks, rocjitsu::IpHardwareId::Gc,
                                &rocjitsu::IpBlock::hardware_id),
             1);
@@ -1763,7 +1940,7 @@ TEST_F(GpuDeviceMes, Pm4QueuesDoNotUseXcdsHiddenFromPciDiscovery) {
       << "both queue owners must stay on the advertised XCC";
 }
 
-TEST_F(GpuDeviceMes, DropsADoorbellQueuedByARevokedTransportGeneration) {
+TEST_F(GpuDeviceGfx1250Mes, DropsADoorbellQueuedByARevokedTransportGeneration) {
   store_dword(kRingPhysical, 0x00040001);
   store_qword(kRingPhysical + 50 * 4, kApiStatusGpu);
   store_qword(kRingPhysical + 52 * 4, 1);
@@ -1785,7 +1962,7 @@ TEST_F(GpuDeviceMes, DropsADoorbellQueuedByARevokedTransportGeneration) {
       << "work captured for the old peer generation reached its replacement";
 }
 
-TEST_F(GpuDeviceMes, SmuMode2ReportsFailedTeardownAndRetriesOnTheSameTransport) {
+TEST_F(GpuDeviceGfx1250Mes, SmuMode2ReportsFailedTeardownAndRetriesOnTheSameTransport) {
   ASSERT_NO_FATAL_FAILURE(submit_default_compute_queue());
   ASSERT_EQ(soc_.queue_registry().active_queues(), 1u);
   const uint64_t generation = device_.transport_session_generation();
@@ -1808,7 +1985,7 @@ TEST_F(GpuDeviceMes, SmuMode2ReportsFailedTeardownAndRetriesOnTheSameTransport) 
   ASSERT_NO_FATAL_FAILURE(submit_default_compute_queue());
 }
 
-TEST_F(GpuDeviceMes, ResetReturnsFailureWhileGartBindingIsRetained) {
+TEST_F(GpuDeviceGfx1250Mes, ResetReturnsFailureWhileGartBindingIsRetained) {
   constexpr uint64_t kScratchRegister = (0xa000 + 0x2040) * sizeof(uint32_t);
   write_register_at(kScratchRegister, 0x12345678);
   const rocjitsu::amdgpu::AddressSpaceHandle gart = soc_.gpu_vm().gart_address_space();
@@ -1830,7 +2007,7 @@ TEST_F(GpuDeviceMes, ResetReturnsFailureWhileGartBindingIsRetained) {
   EXPECT_EQ(read_register_at(kScratchRegister), 0u);
 }
 
-TEST_F(GpuDeviceMes, ResetReturnsFailureAfterPartialQueueTeardown) {
+TEST_F(GpuDeviceGfx1250Mes, ResetReturnsFailureAfterPartialQueueTeardown) {
   constexpr uint64_t kScratchRegister = (0xa000 + 0x2040) * sizeof(uint32_t);
   write_register_at(kScratchRegister, 0x12345678);
   const std::optional<rocjitsu::amdgpu::AddressSpaceHandle> address_space =
@@ -1850,7 +2027,7 @@ TEST_F(GpuDeviceMes, ResetReturnsFailureAfterPartialQueueTeardown) {
   EXPECT_TRUE(soc_.gpu_vm().release_queue(*address_space));
 }
 
-TEST_F(GpuDeviceMes, ResetDropsDoorbellsQueuedInTheSameTransportGeneration) {
+TEST_F(GpuDeviceGfx1250Mes, ResetDropsDoorbellsQueuedInTheSameTransportGeneration) {
   rocjitsu::test::ScopedTempDirectory temporary;
   ASSERT_TRUE(temporary.initialize("rocjitsu-stats-reset-doorbell-"));
   auto created = rocjitsu::StatisticsSession::create(
@@ -1882,7 +2059,7 @@ TEST_F(GpuDeviceMes, ResetDropsDoorbellsQueuedInTheSameTransportGeneration) {
   EXPECT_NE(output.find("\"record\":\"session_end\",\"complete\":false"), std::string::npos);
 }
 
-TEST_F(GpuDeviceMes, LostConnectionKeepsCancelledPm4WorkIncomplete) {
+TEST_F(GpuDeviceGfx1250Mes, LostConnectionKeepsCancelledPm4WorkIncomplete) {
   rocjitsu::test::ScopedTempDirectory temporary;
   ASSERT_TRUE(temporary.initialize("rocjitsu-stats-reset-pm4-"));
   auto created = rocjitsu::StatisticsSession::create(
@@ -1910,7 +2087,7 @@ TEST_F(GpuDeviceMes, LostConnectionKeepsCancelledPm4WorkIncomplete) {
   EXPECT_NE(output.find("\"record\":\"session_end\",\"complete\":false"), std::string::npos);
 }
 
-TEST_F(GpuDeviceMes, MesInitializationRewalksAfterReset) {
+TEST_F(GpuDeviceGfx1250Mes, MesInitializationRewalksAfterReset) {
   const uint64_t before = device_.transport_session_generation();
   ASSERT_TRUE(device_.reset(simdojo::ResetKind::FunctionLevel).succeeded());
   EXPECT_NE(device_.transport_session_generation(), before);
@@ -1919,7 +2096,7 @@ TEST_F(GpuDeviceMes, MesInitializationRewalksAfterReset) {
   submit_default_compute_queue();
 }
 
-TEST_F(GpuDeviceMes, RetainsADoorbellQueuedWhileAnEarlierNotificationIsDraining) {
+TEST_F(GpuDeviceGfx1250Mes, RetainsADoorbellQueuedWhileAnEarlierNotificationIsDraining) {
   store_dword(kRingPhysical, 0x00040001);
   store_qword(kRingPhysical + 50 * 4, kApiStatusGpu);
   store_qword(kRingPhysical + 52 * 4, 1);
@@ -1961,7 +2138,7 @@ TEST_F(GpuDeviceMes, RetainsADoorbellQueuedWhileAnEarlierNotificationIsDraining)
       << "a notification accepted during a drain was lost";
 }
 
-TEST_F(GpuDeviceMes, ResetWaitsForAnAdmittedDoorbellObserver) {
+TEST_F(GpuDeviceGfx1250Mes, ResetWaitsForAnAdmittedDoorbellObserver) {
   store_dword(kRingPhysical, 0x00040001);
   store_qword(kRingPhysical + 50 * 4, kApiStatusGpu);
   store_qword(kRingPhysical + 52 * 4, 1);
@@ -1992,7 +2169,7 @@ TEST_F(GpuDeviceMes, ResetWaitsForAnAdmittedDoorbellObserver) {
   resetting.get();
 }
 
-TEST_F(GpuDeviceMes, ShutdownWaitsForAdmittedDoorbellObserver) {
+TEST_F(GpuDeviceGfx1250Mes, ShutdownWaitsForAdmittedDoorbellObserver) {
   store_dword(kRingPhysical, 0x00040001);
   store_qword(kRingPhysical + 50 * 4, kApiStatusGpu);
   store_qword(kRingPhysical + 52 * 4, 1);
@@ -2022,7 +2199,7 @@ TEST_F(GpuDeviceMes, ShutdownWaitsForAdmittedDoorbellObserver) {
   EXPECT_TRUE(shutting_down.get());
 }
 
-TEST_F(GpuDeviceMes, HonorsTheAlignedStatusInSetHardwareResourcesOne) {
+TEST_F(GpuDeviceGfx1250Mes, HonorsTheAlignedStatusInSetHardwareResourcesOne) {
   // The second-generation resource packet puts its first 64-bit member after
   // a four-byte header, so the ABI inserts one dword of padding before status.
   store_dword(kRingPhysical, 0x00040131);
@@ -2042,7 +2219,7 @@ TEST_F(GpuDeviceMes, HonorsTheAlignedStatusInSetHardwareResourcesOne) {
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 128u);
 }
 
-TEST_F(GpuDeviceMes, InvalidatingAPasidDoesNotTargetAnUnownedRoutedVmid) {
+TEST_F(GpuDeviceGfx1250Mes, InvalidatingAPasidDoesNotTargetAnUnownedRoutedVmid) {
   constexpr uint32_t kPasid = 5;
   auto access = std::make_shared<AlwaysAvailableAddressSpace>();
   const rocjitsu::amdgpu::AddressSpaceHandle address_space =
@@ -2065,7 +2242,7 @@ TEST_F(GpuDeviceMes, InvalidatingAPasidDoesNotTargetAnUnownedRoutedVmid) {
   EXPECT_EQ(transport_.dword_at(kApiStatusPhysical), 0u);
 }
 
-TEST_F(GpuDeviceMes, UpdatingRootPreservesAddressSpaceIdentityAndRedirectsExistingQueues) {
+TEST_F(GpuDeviceGfx1250Mes, UpdatingRootPreservesAddressSpaceIdentityAndRedirectsExistingQueues) {
   constexpr uint32_t kPasid = 3;
   constexpr uint64_t kProcessContext = 0x12345000;
   constexpr uint64_t kVirtualAddress = 0x10000;
@@ -2141,7 +2318,7 @@ TEST_F(GpuDeviceMes, UpdatingRootPreservesAddressSpaceIdentityAndRedirectsExisti
   EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0x44u);
 }
 
-TEST_F(GpuDeviceMes, RemoveQueueStopsAFormerSchedulerDoorbell) {
+TEST_F(GpuDeviceGfx1250Mes, RemoveQueueStopsAFormerSchedulerDoorbell) {
   // Map a scheduler queue, then remove the same doorbell in the following MES
   // frame. The remove API carries the doorbell in dword units.
   store_dword(kRingPhysical, 0x00040021);
@@ -2181,7 +2358,7 @@ TEST_F(GpuDeviceMes, RemoveQueueStopsAFormerSchedulerDoorbell) {
   EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 0u);
 }
 
-TEST_F(GpuDeviceMes, RetriesRemoveQueueCompletionWithoutReplayingRemoval) {
+TEST_F(GpuDeviceGfx1250Mes, RetriesRemoveQueueCompletionWithoutReplayingRemoval) {
   store_dword(kRingPhysical, 0x00040021);
   store_qword(kRingPhysical + 20 * 4, kSchedulerMqdGpu);
   store_dword(kRingPhysical + 28 * 4, 3);
@@ -2236,7 +2413,7 @@ TEST_F(GpuDeviceMes, RetriesRemoveQueueCompletionWithoutReplayingRemoval) {
       << "retry replayed the already-committed REMOVE_QUEUE semantic";
 }
 
-TEST_F(GpuDeviceMes, RejectsUnsupportedGraphicsQueueWithoutChangingCoreState) {
+TEST_F(GpuDeviceGfx1250Mes, RejectsUnsupportedGraphicsQueueWithoutChangingCoreState) {
   store_dword(kRingPhysical, 0x00040021);
   store_dword(kRingPhysical + 28 * sizeof(uint32_t), 0);
   store_qword(kRingPhysical + 38 * sizeof(uint32_t), kApiStatusGpu);
@@ -2251,7 +2428,7 @@ TEST_F(GpuDeviceMes, RejectsUnsupportedGraphicsQueueWithoutChangingCoreState) {
   EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
 }
 
-TEST_F(GpuDeviceMes, RetriesUnavailableAddQueueMqdBeforeCommittingTheQueue) {
+TEST_F(GpuDeviceGfx1250Mes, RetriesUnavailableAddQueueMqdBeforeCommittingTheQueue) {
   store_dword(kRingPhysical, 0x00040021);
   store_qword(kRingPhysical + 20 * 4, kSchedulerMqdGpu);
   store_dword(kRingPhysical + 28 * 4, 3);
@@ -2289,7 +2466,7 @@ TEST_F(GpuDeviceMes, RetriesUnavailableAddQueueMqdBeforeCommittingTheQueue) {
   EXPECT_EQ(transport_.dword_at(kSchedulerReadPointerPhysical), 64u);
 }
 
-TEST_F(GpuDeviceMes, RetriesRemoveQueueReadPointerWithoutReplayingRemovalOrCompletion) {
+TEST_F(GpuDeviceGfx1250Mes, RetriesRemoveQueueReadPointerWithoutReplayingRemovalOrCompletion) {
   store_dword(kRingPhysical, 0x00040021);
   store_qword(kRingPhysical + 20 * 4, kSchedulerMqdGpu);
   store_dword(kRingPhysical + 28 * 4, 3);
@@ -2339,7 +2516,7 @@ TEST_F(GpuDeviceMes, RetriesRemoveQueueReadPointerWithoutReplayingRemovalOrCompl
       << "retry replayed an already-published completion";
 }
 
-TEST_F(GpuDeviceMes, TerminalRemoveQueueCompletionFailureDoesNotRetryOrReplayRemoval) {
+TEST_F(GpuDeviceGfx1250Mes, TerminalRemoveQueueCompletionFailureDoesNotRetryOrReplayRemoval) {
   store_dword(kRingPhysical, 0x00040021);
   store_qword(kRingPhysical + 20 * 4, kSchedulerMqdGpu);
   store_dword(kRingPhysical + 28 * 4, 3);
@@ -2391,7 +2568,7 @@ TEST_F(GpuDeviceMes, TerminalRemoveQueueCompletionFailureDoesNotRetryOrReplayRem
       << "REMOVE_QUEUE did not commit before its terminal completion failure";
 }
 
-TEST_F(GpuDeviceMes, ResetInvalidatesScheduledRemoveQueueRetry) {
+TEST_F(GpuDeviceGfx1250Mes, ResetInvalidatesScheduledRemoveQueueRetry) {
   store_dword(kRingPhysical, 0x00040021);
   store_qword(kRingPhysical + 20 * 4, kSchedulerMqdGpu);
   store_dword(kRingPhysical + 28 * 4, 3);
@@ -2431,7 +2608,7 @@ TEST_F(GpuDeviceMes, ResetInvalidatesScheduledRemoveQueueRetry) {
       << "a retry scheduled before reset crossed the reset epoch";
 }
 
-TEST_F(GpuDeviceMes, MapsAndExecutesTheSchedulerQueueCreatedByAddQueue) {
+TEST_F(GpuDeviceGfx1250Mes, MapsAndExecutesTheSchedulerQueueCreatedByAddQueue) {
   // ADD_QUEUE maps the scheduler queue from its MQD. Its status follows the
   // queue metadata at dword 38.
   store_dword(kRingPhysical, 0x00040021);
@@ -2489,7 +2666,7 @@ TEST_F(GpuDeviceMes, MapsAndExecutesTheSchedulerQueueCreatedByAddQueue) {
       << "MES-created queue state belongs to the SoC engine";
 }
 
-TEST_F(GpuDeviceMes, ExecutesTheFirmwareFreePm4ComputeRing) {
+TEST_F(GpuDeviceGfx1250Mes, ExecutesTheFirmwareFreePm4ComputeRing) {
   constexpr uint64_t kGcControlBase = 0xa000;
   constexpr uint64_t kScratchRegister = (kGcControlBase + 0x2040) * 4;
   constexpr uint64_t kComputeDoorbell = 0x900;
@@ -2560,7 +2737,7 @@ TEST_F(GpuDeviceMes, ExecutesTheFirmwareFreePm4ComputeRing) {
   EXPECT_EQ(transport_.dword_at(kComputeSecondPagePhysical + 0xff0), 256u);
 }
 
-TEST_F(GpuDeviceMes, RetriesComputeRingFetchWithoutReplayingCompletedPackets) {
+TEST_F(GpuDeviceGfx1250Mes, RetriesComputeRingFetchWithoutReplayingCompletedPackets) {
   constexpr uint64_t kGcControlBase = 0xa000;
   constexpr uint64_t kScratchRegister = (kGcControlBase + 0x2040) * 4;
   constexpr uint64_t kComputeDoorbell = 0x900;
@@ -2626,7 +2803,7 @@ TEST_F(GpuDeviceMes, RetriesComputeRingFetchWithoutReplayingCompletedPackets) {
   EXPECT_EQ(transport_.dword_at(kComputeSecondPagePhysical + 0xff0), 256u);
 }
 
-TEST_F(GpuDeviceMes, RetriesComputeReadPointerWithoutReplayingRegisterWrites) {
+TEST_F(GpuDeviceGfx1250Mes, RetriesComputeReadPointerWithoutReplayingRegisterWrites) {
   constexpr uint64_t kGcControlBase = 0xa000;
   constexpr uint64_t kScratchRegister = (kGcControlBase + 0x2040) * 4;
   constexpr uint64_t kComputeDoorbell = 0x900;
@@ -2689,7 +2866,7 @@ TEST_F(GpuDeviceMes, RetriesComputeReadPointerWithoutReplayingRegisterWrites) {
   EXPECT_EQ(transport_.dword_at(kComputeSecondPagePhysical + 0xff0), 256u);
 }
 
-TEST_F(GpuDeviceMes, DefersComputeQueueRemovalUntilCommittedProgressIsPublished) {
+TEST_F(GpuDeviceGfx1250Mes, DefersComputeQueueRemovalUntilCommittedProgressIsPublished) {
   constexpr uint64_t kGcControlBase = 0xa000;
   constexpr uint64_t kScratchRegister = (kGcControlBase + 0x2040) * 4;
   constexpr uint64_t kComputeDoorbell = 0x900;
@@ -2771,7 +2948,7 @@ TEST_F(GpuDeviceMes, DefersComputeQueueRemovalUntilCommittedProgressIsPublished)
       << "publishing and removing the queue replayed its committed packet";
 }
 
-TEST_F(GpuDeviceMes, PermanentPm4CursorFaultMakesRemoveQueueTerminalUntilReset) {
+TEST_F(GpuDeviceGfx1250Mes, PermanentPm4CursorFaultMakesRemoveQueueTerminalUntilReset) {
   constexpr uint64_t kGcControlBase = 0xa000;
   constexpr uint64_t kScratchRegister = (kGcControlBase + 0x2040) * sizeof(uint32_t);
   constexpr uint32_t kAfterExecutionSentinel = 0x13579bdf;
@@ -2815,7 +2992,7 @@ TEST_F(GpuDeviceMes, PermanentPm4CursorFaultMakesRemoveQueueTerminalUntilReset) 
   EXPECT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 0u);
 }
 
-TEST_F(GpuDeviceMes, ResetForceCancelsPm4QueueWithPendingCursorPublication) {
+TEST_F(GpuDeviceGfx1250Mes, ResetForceCancelsPm4QueueWithPendingCursorPublication) {
   constexpr uint64_t kGcControlBase = 0xa000;
   constexpr uint64_t kScratchRegister = (kGcControlBase + 0x2040) * sizeof(uint32_t);
   constexpr uint32_t kAfterResetSentinel = 0x13579bdf;
@@ -2851,7 +3028,7 @@ TEST_F(GpuDeviceMes, ResetForceCancelsPm4QueueWithPendingCursorPublication) {
   EXPECT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 1u);
 }
 
-TEST_F(GpuDeviceMes, ShutdownForceCancelsPm4StateBeforeDetachingFrontendCallbacks) {
+TEST_F(GpuDeviceGfx1250Mes, ShutdownForceCancelsPm4StateBeforeDetachingFrontendCallbacks) {
   constexpr uint64_t kGcControlBase = 0xa000;
   constexpr uint64_t kScratchRegister = (kGcControlBase + 0x2040) * sizeof(uint32_t);
   constexpr uint32_t kAfterExecutionSentinel = 0x13579bdf;
@@ -2880,13 +3057,13 @@ TEST_F(GpuDeviceMes, ShutdownForceCancelsPm4StateBeforeDetachingFrontendCallback
   EXPECT_EQ(read_register_at(kScratchRegister), kAfterExecutionSentinel)
       << "a scheduled PM4 retry invoked a frontend callback after shutdown";
 
-  rocjitsu::GpuPciDevice replacement("replacement", configured_spec(), &trace_, &soc_);
+  rocjitsu::GpuPciDevice replacement("replacement", gfx1250_spec(), &trace_, &soc_);
   ASSERT_TRUE(replacement.usable());
   ASSERT_TRUE(replacement.attach_transport(&attached_));
   EXPECT_TRUE(replacement.detach_transport(&attached_));
 }
 
-TEST_F(GpuDeviceMes, SdmaCopyToUnmappedPageReportsFaultWithoutSignalingCompletion) {
+TEST_F(GpuDeviceGfx1250Mes, SdmaCopyToUnmappedPageReportsFaultWithoutSignalingCompletion) {
   constexpr uint32_t kPasid = 0x123;
   constexpr uint32_t kDoorbell = 0x4808;
   constexpr uint32_t kQueuePage = 0x20000;
@@ -2943,7 +3120,7 @@ TEST_F(GpuDeviceMes, SdmaCopyToUnmappedPageReportsFaultWithoutSignalingCompletio
   EXPECT_EQ(transport_.dword_at(kInterruptRing + 20), (kDestination >> 44) & 0xf);
 }
 
-TEST_F(GpuDeviceMes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSuccess) {
+TEST_F(GpuDeviceGfx1250Mes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSuccess) {
   constexpr uint32_t kDoorbell = 0x4808;
   constexpr uint32_t kPage = 0x20000;
   constexpr uint64_t kPhysical = 0x2b0000;
@@ -3017,7 +3194,7 @@ TEST_F(GpuDeviceMes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSuccess) 
   EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 42u);
 }
 
-TEST_F(GpuDeviceMes, RetriesAddQueueCompletionAfterResumedSdmaCopyFaults) {
+TEST_F(GpuDeviceGfx1250Mes, RetriesAddQueueCompletionAfterResumedSdmaCopyFaults) {
   constexpr uint32_t kPasid = 3;
   constexpr uint32_t kDoorbell = 0x4808;
   constexpr uint32_t kPage = 0x20000;
@@ -3060,7 +3237,7 @@ TEST_F(GpuDeviceMes, RetriesAddQueueCompletionAfterResumedSdmaCopyFaults) {
   EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 0u);
 }
 
-TEST_F(GpuDeviceMes, SavesSdmaReadPointerBeforeAcknowledgingRemoveAndResumesFromMqd) {
+TEST_F(GpuDeviceGfx1250Mes, SavesSdmaReadPointerBeforeAcknowledgingRemoveAndResumesFromMqd) {
   constexpr uint32_t kPasid = 3;
   constexpr uint32_t kDoorbell = 0x4808;
   constexpr uint32_t kQueuePage = 0x20000;
@@ -3147,7 +3324,7 @@ TEST_F(GpuDeviceMes, SavesSdmaReadPointerBeforeAcknowledgingRemoveAndResumesFrom
       << "restoring the queue replayed its retired packet";
 }
 
-TEST_F(GpuDeviceMes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
+TEST_F(GpuDeviceGfx1250Mes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
   constexpr uint64_t kSdmaDoorbell = 0x4808;
   constexpr uint64_t kSdmaRingGpu = 0x20000;
   constexpr uint64_t kSdmaReadPointerGpu = 0x21000;
@@ -3311,7 +3488,7 @@ TEST_F(GpuDeviceMes, SdmaToComputeSameDoorbellReplacesThePriorBinding) {
       << "the replaced SDMA binding still observed the shared doorbell";
 }
 
-TEST_F(GpuDeviceMes, LostConnectionReleasesOnlyPciQueuesAndAllowsPasidReuse) {
+TEST_F(GpuDeviceGfx1250Mes, LostConnectionReleasesOnlyPciQueuesAndAllowsPasidReuse) {
   constexpr uint32_t kPasid = 3;
   constexpr uint64_t kSdmaDoorbell = 0x4808;
   constexpr uint64_t kSdmaRingGpu = 0x20000;
@@ -3374,7 +3551,7 @@ TEST_F(GpuDeviceMes, LostConnectionReleasesOnlyPciQueuesAndAllowsPasidReuse) {
   EXPECT_TRUE(legacy_vm.unregister_address_space(legacy_address_space));
 }
 
-TEST_F(GpuDeviceMes, PartialMesTeardownStillDrainsRegisterSdmaCallbacks) {
+TEST_F(GpuDeviceGfx1250Mes, PartialMesTeardownStillDrainsRegisterSdmaCallbacks) {
   constexpr uint32_t kPasid = 3;
   constexpr uint64_t kProcessPageTable = 0x30000;
   constexpr uint64_t kSdmaDoorbell = 0x4808;
@@ -3410,7 +3587,7 @@ TEST_F(GpuDeviceMes, PartialMesTeardownStillDrainsRegisterSdmaCallbacks) {
 
   EXPECT_TRUE(soc_.gpu_vm().release_queue(*process_address_space));
 
-  rocjitsu::GpuPciDevice replacement("replacement", configured_spec(), &trace_, &soc_);
+  rocjitsu::GpuPciDevice replacement("replacement", gfx1250_spec(), &trace_, &soc_);
   EXPECT_TRUE(replacement.usable())
       << "orphaned teardown metadata prevented a replacement frontend from binding MES";
   EXPECT_FALSE(soc_.gpu_vm().lookup(*process_address_space))
@@ -3442,7 +3619,7 @@ TEST(GpuDeviceLifetime, ReplacementFrontendReusesPasidAndDoorbellAfterDestructio
   rocjitsu::RegisterSymbols symbols;
   rocjitsu::BarAccessTrace trace(symbols);
   rocjitsu::amdgpu::GpuMemory memory("memory");
-  rocjitsu::SoC soc("soc", &memory);
+  rocjitsu::SoC soc("soc", &memory, rocjitsu::IsaFamily::Cdna5);
   RecordingTransport transport;
   simdojo::PciDevice::Transport endpoints{.irq = &transport, .dma = &transport};
 
@@ -3524,8 +3701,7 @@ TEST(GpuDeviceLifetime, ReplacementFrontendReusesPasidAndDoorbellAfterDestructio
 
   rocjitsu::amdgpu::AddressSpaceHandle first_address_space;
   {
-    auto device =
-        std::make_unique<rocjitsu::GpuPciDevice>("first", configured_spec(), &trace, &soc);
+    auto device = std::make_unique<rocjitsu::GpuPciDevice>("first", gfx1250_spec(), &trace, &soc);
     ASSERT_TRUE(device->attach_transport(&endpoints));
     const auto address_space = configure_and_add_queue(*device);
     ASSERT_TRUE(address_space);
@@ -3538,7 +3714,7 @@ TEST(GpuDeviceLifetime, ReplacementFrontendReusesPasidAndDoorbellAfterDestructio
 
   {
     auto device =
-        std::make_unique<rocjitsu::GpuPciDevice>("replacement", configured_spec(), &trace, &soc);
+        std::make_unique<rocjitsu::GpuPciDevice>("replacement", gfx1250_spec(), &trace, &soc);
     ASSERT_TRUE(device->attach_transport(&endpoints));
     const auto address_space = configure_and_add_queue(*device);
     ASSERT_TRUE(address_space);
@@ -3555,9 +3731,8 @@ TEST(GpuDeviceLifetime, ExplicitShutdownSurvivesCoreOwnerDestruction) {
   rocjitsu::RegisterSymbols symbols;
   rocjitsu::BarAccessTrace trace(symbols);
   rocjitsu::amdgpu::GpuMemory memory("memory");
-  auto soc = std::make_unique<rocjitsu::SoC>("soc", &memory);
-  auto device =
-      std::make_unique<rocjitsu::GpuPciDevice>("gpu", configured_spec(), &trace, soc.get());
+  auto soc = std::make_unique<rocjitsu::SoC>("soc", &memory, rocjitsu::IsaFamily::Cdna5);
+  auto device = std::make_unique<rocjitsu::GpuPciDevice>("gpu", gfx1250_spec(), &trace, soc.get());
   ASSERT_TRUE(device->usable());
 
   EXPECT_TRUE(device->shutdown_frontend());
@@ -3567,7 +3742,7 @@ TEST(GpuDeviceLifetime, ExplicitShutdownSurvivesCoreOwnerDestruction) {
   device.reset();
 }
 
-class GpuDeviceSdma : public GpuDeviceMes {
+class GpuDeviceSdma : public GpuDeviceQueues {
 protected:
   static constexpr uint32_t kDriverControl = (10u << 1) | 0x1000u;
   static constexpr uint32_t driver_reg(uint32_t reg) { return (0x1260u + reg) * 4; }
@@ -4871,7 +5046,7 @@ TEST_F(GpuDevice, AcceptsTheHdpFlushTheDriverIssues) {
 // for each supported revision rather than treating the .0 profile as a range.
 TEST(GpuDeviceHdpFlush, AnswersTheHoleForEverySupportedNbifRevision) {
   for (const uint8_t revision : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
-    rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+    rocjitsu::GpuPciDeviceSpec spec = gfx1250_spec();
     bool changed_revision = false;
     for (rocjitsu::IpBlock &block : spec.discovery.blocks) {
       if (block.hardware_id == rocjitsu::IpHardwareId::Nbif) {
@@ -4902,7 +5077,7 @@ TEST(GpuDeviceHdpFlush, AnswersTheHoleForEverySupportedNbifRevision) {
 // through 7.11.3 under this remap, but a revision beyond those exact arms must
 // not silently inherit their flush hole.
 TEST(GpuDeviceHdpFlush, DoesNotAnswerAHoleForAnUnknownNbifRevision) {
-  rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+  rocjitsu::GpuPciDeviceSpec spec = gfx1250_spec();
   bool changed_revision = false;
   for (rocjitsu::IpBlock &block : spec.discovery.blocks) {
     if (block.hardware_id == rocjitsu::IpHardwareId::Nbif) {
@@ -5133,6 +5308,36 @@ std::string shader_aperture_test_config() {
   )";
 }
 
+TEST(GpuDeviceShaderApertures, ProgramsGfx950ScratchAndLdsForTheSelectedVmid) {
+  rocjitsu::config::LoadedConfig loaded;
+  ASSERT_TRUE(
+      rocjitsu::test::load_valid_config(rocjitsu::test::config_path("gfx950_mi350x.json"), loaded));
+  auto *soc = loaded.soc();
+  ASSERT_NE(soc, nullptr);
+  auto spec = rocjitsu::gpu_pci_spec_from_config(loaded.device, loaded.pci);
+  spec.vram_bytes = kVramBytes;
+  spec.vram_aperture_bytes = kVramBytes;
+  rocjitsu::GpuPciDevice device("gfx950", spec, nullptr, soc);
+  ASSERT_TRUE(device.usable());
+  const auto write = [&](uint32_t reg, uint32_t value) {
+    auto raw = std::bit_cast<std::array<std::byte, 4>>(value);
+    ASSERT_EQ(
+        device.bar_access(rocjitsu::GpuPciDevice::kRegisterBar, raw, (0x2000 + reg) * 4, true), 4);
+  };
+  write(0x22, 3u << 4);
+  write(0x30d, 0);
+  write(0x30a, 0x00010002);
+  auto *cu = soc->xcd(0)->shader_engine(0)->compute_unit(0);
+  auto *wave = cu->dispatch_wf_at(0, 0, 0, 104, 32);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_EQ(wave->private_aperture_base(), 2ull << 48);
+  EXPECT_EQ(wave->private_aperture_limit(), (2ull << 48) + UINT32_MAX);
+  EXPECT_EQ(wave->shared_aperture_base(), 1ull << 48);
+  EXPECT_EQ(wave->shared_aperture_limit(), (1ull << 48) + UINT32_MAX);
+  wave->halt();
+}
+
 TEST(GpuDeviceShaderApertures, ProgramsGfx1250GuestRegistersByVmid) {
   util::StringDiagnostic diagnostic;
   auto loaded_result = rocjitsu::config::load_config_from_string(
@@ -5260,7 +5465,7 @@ TEST(GpuDeviceShaderApertures, ProgramsGfx1250GuestRegistersByVmid) {
 // different config file rather than a different class.
 TEST(GpuDeviceFromConfig, PresentsTheConfiguredIdentityAndApertures) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.vendor_id = 0x1002;
   device.device_id = 0x74a1;
   device.pci_revision_id = 0x02;
@@ -5297,7 +5502,7 @@ TEST(GpuDeviceFromConfig, PresentsTheConfiguredIdentityAndApertures) {
 // An unset subsystem follows the device rather than reading as an unrelated one.
 TEST(GpuDeviceFromConfig, DefaultsTheSubsystemToTheDeviceItself) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.vendor_id = 0x1002;
   device.device_id = 0x1250;
   device.local_mem_size = kVramBytes;
@@ -5313,7 +5518,7 @@ TEST(GpuDeviceFromConfig, DefaultsTheSubsystemToTheDeviceItself) {
 // device refuses rather than answering wrongly.
 TEST(GpuDeviceFromConfig, RefusesARegisterApertureThatCannotReachThoseRegisters) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = kVramBytes;
   rocjitsu::config::PciDeviceConfig pci;
   pci.register_aperture_bytes = 4096;
@@ -5340,7 +5545,7 @@ protected:
 
   static rocjitsu::GpuPciDeviceSpec spec(uint64_t capacity) {
     rocjitsu::config::KfdDeviceConfig device;
-    device.gfx_target_version = kModelledTarget;
+    device.gfx_target_version = kGfx1250Target;
     device.local_mem_size = capacity;
     rocjitsu::config::PciDeviceConfig pci;
     pci.vram_aperture_bytes = 1024 * 1024;
@@ -5407,7 +5612,7 @@ protected:
 // as hardware that never completes a flush.
 TEST(GpuDeviceFlushes, RefusesAHubVersionWithNoKnownRegisterLayout) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 8ULL * 1024 * 1024 * 1024;
 
   rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -5432,7 +5637,7 @@ TEST(GpuDeviceFlushes, RefusesHubRevisionsWithNoKnownRegisterLayout) {
   for (const rocjitsu::IpHardwareId hardware_id :
        {rocjitsu::IpHardwareId::Gc, rocjitsu::IpHardwareId::MmHub}) {
     rocjitsu::config::KfdDeviceConfig device;
-    device.gfx_target_version = kModelledTarget;
+    device.gfx_target_version = kGfx1250Target;
     device.local_mem_size = 8ULL * 1024 * 1024 * 1024;
 
     rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -5461,7 +5666,7 @@ TEST(GpuDeviceFlushes, RefusesHubRevisionsWithNoKnownRegisterLayout) {
 // look correct right up until the driver waits on a flush.
 TEST(GpuDeviceFlushes, RefusesWhenAHubFallsOutsideTheRegisterAperture) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 8ULL * 1024 * 1024 * 1024;
 
   rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -5478,7 +5683,7 @@ TEST(GpuDeviceFlushes, RefusesWhenAHubFallsOutsideTheRegisterAperture) {
 }
 
 TEST(GpuDeviceFlushes, RefusesARequiredPublishedBlockWithoutRegisterBases) {
-  rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+  rocjitsu::GpuPciDeviceSpec spec = gfx1250_spec();
   bool removed_bases = false;
   for (rocjitsu::IpBlock &block : spec.discovery.blocks) {
     if (block.hardware_id == rocjitsu::IpHardwareId::MmHub) {
@@ -5570,7 +5775,7 @@ INSTANTIATE_TEST_SUITE_P(AcrossTheIndexRegisterBoundary, GpuDeviceIndirectWindow
 TEST(GpuDeviceIndirectWindow, RefusesAnAccessToTheRegisterSpace) {
   rocjitsu::RegisterSymbols symbols;
   rocjitsu::BarAccessTrace trace(symbols);
-  rocjitsu::GpuPciDevice gpu("gpu", configured_spec(), &trace);
+  rocjitsu::GpuPciDevice gpu("gpu", gfx1250_spec(), &trace);
   ASSERT_TRUE(gpu.usable());
 
   const auto write_reg = [&](rocjitsu::MmioRegister reg, uint32_t value) {
@@ -5606,7 +5811,7 @@ TEST(GpuDeviceIndirectWindow, RefusesAnAccessToTheRegisterSpace) {
 // address the device did not use. The remainder is simply unreachable.
 TEST(GpuDeviceFromConfig, ReportsACapacityTheDriverCanReadAndStaysUsable) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = kVramBytes + 512;
 
   const rocjitsu::GpuPciDevice odd("odd", rocjitsu::gpu_pci_spec_from_config(device, {}), nullptr);
@@ -5617,7 +5822,7 @@ TEST(GpuDeviceFromConfig, ReportsACapacityTheDriverCanReadAndStaysUsable) {
 
 TEST(GpuDeviceFromConfig, RefusesAnApertureThatIsNotALegalBarSize) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = kVramBytes;
   rocjitsu::config::PciDeviceConfig pci;
   pci.doorbell_aperture_bytes = 3 * 1024 * 1024;
@@ -5640,7 +5845,7 @@ TEST(GpuDeviceFromConfig, AcceptsTheMinimumApertureAndReachesEveryPreDiscoveryRe
       << "the advertised minimum must itself be a legal BAR size";
 
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = kVramBytes;
   rocjitsu::config::PciDeviceConfig pci;
   pci.register_aperture_bytes = rocjitsu::GpuPciDevice::kMinRegisterApertureBytes;
@@ -5670,7 +5875,7 @@ TEST(GpuDeviceFromConfig, AcceptsTheMinimumApertureAndReachesEveryPreDiscoveryRe
 // the bus, so an omitted section has to yield a BAR that is legal anyway.
 TEST(GpuDeviceFromConfig, DerivesALegalApertureForAConfigWithNoBusSection) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 192ULL * 1024 * 1024 * 1024;
 
   const rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -5698,7 +5903,7 @@ class GpuDeviceApertureBoundary : public ::testing::TestWithParam<uint64_t> {};
 TEST_P(GpuDeviceApertureBoundary, AgreesWithThePciMinimumForAMemoryBar) {
   const uint64_t aperture = GetParam();
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 64 * 1024 * 1024;
   rocjitsu::config::PciDeviceConfig pci;
   pci.vram_aperture_bytes = aperture;
@@ -5724,7 +5929,7 @@ class GpuDeviceCapacityBoundary : public ::testing::TestWithParam<CapacityCase> 
 TEST_P(GpuDeviceCapacityBoundary, OnlyAcceptsACapacityTheDriverCanRead) {
   const CapacityCase &capacity = GetParam();
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = capacity.bytes;
 
   const rocjitsu::GpuPciDevice gpu("gpu", rocjitsu::gpu_pci_spec_from_config(device, {}), nullptr);
@@ -5747,7 +5952,7 @@ INSTANTIATE_TEST_SUITE_P(
 // fits inside it, rather than one larger than its own memory.
 TEST(GpuDeviceFromConfig, CapsTheDerivedApertureAtTheMemoryItHas) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 100ULL * 1024 * 1024;
 
   const rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -5796,7 +6001,7 @@ TEST_F(GpuDevice, RestoresPowerOnRegisterStateOnReset) {
 // instead of a silence.
 TEST(GpuDeviceInterruptRing, RefusesAnOsssysVersionWithNoKnownLayout) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 8ULL * 1024 * 1024 * 1024;
 
   rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -5806,9 +6011,10 @@ TEST(GpuDeviceInterruptRing, RefusesAnOsssysVersionWithNoKnownLayout) {
   bool changed_version = false;
   for (rocjitsu::IpBlock &block : spec.discovery.blocks) {
     if (block.hardware_id == rocjitsu::IpHardwareId::OssSys) {
-      // What gfx950 publishes, and what binds a different implementation.
+      // 4.4.0 has no layout, even though gfx950's 4.4.5 does.
       block.major = 4;
       block.minor = 4;
+      block.revision = 0;
       changed_version = true;
     }
   }
@@ -5827,7 +6033,7 @@ TEST(GpuDeviceInterruptRing, RefusesAnOsssysVersionWithNoKnownLayout) {
 // version components happen to match.
 TEST(GpuDeviceInterruptRing, RefusesAnOsssysRevisionWithNoKnownLayout) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 8ULL * 1024 * 1024 * 1024;
 
   rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});
@@ -5966,7 +6172,7 @@ TEST_F(GpuDeviceDelivery, ResetClearsAnUnacknowledgedOverflow) {
 // puts the two engine-0 semaphores on the same dword.
 TEST(GpuDeviceFlushes, RefusesAProfileWhereTwoBlocksClaimTheSameRegister) {
   rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = kModelledTarget;
+  device.gfx_target_version = kGfx1250Target;
   device.local_mem_size = 8ULL * 1024 * 1024 * 1024;
 
   rocjitsu::GpuPciDeviceSpec spec = rocjitsu::gpu_pci_spec_from_config(device, {});

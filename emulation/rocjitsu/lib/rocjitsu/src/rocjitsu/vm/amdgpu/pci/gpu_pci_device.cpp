@@ -7,6 +7,7 @@
 #include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
+#include "rocjitsu/vm/amdgpu/pci/block_model_registry.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/ip_discovery.h"
@@ -15,6 +16,7 @@
 #include "rocjitsu/vm/amdgpu/pci/mes_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/mmio_registers.h"
 #include "rocjitsu/vm/amdgpu/pci/nbif_hdp_block_model.h"
+#include "rocjitsu/vm/amdgpu/pci/pci_boot_firmware.h"
 #include "rocjitsu/vm/amdgpu/pci/sdma_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/smu_block_model.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
@@ -65,95 +67,11 @@ constexpr uint32_t kIndirectMemorySelect = 0x80000000;
 /// @brief Address bit at which the high index register begins.
 constexpr unsigned kIndirectHighShift = 31;
 
-/// @brief A block the device knows how to model, and what to do without it.
-///
-/// @details Bound by hardware id here and by version inside the factory, which
-/// is how the driver arranges it: `amdgpu_discovery_set_ih_ip_blocks` is
-/// reached because the table names an OSSSYS block at all, and it then picks an
-/// implementation by that block's version. Keeping the two separate is what
-/// lets a version table live beside the registers it describes rather than in
-/// the device.
-struct BlockModelBinding {
-  /// @brief Builds the model for one published record, or reports nullptr.
-  using Factory = std::unique_ptr<IpBlockModel> (*)(const IpBlock &, const IpDiscoverySpec &,
-                                                    IpRegisterWindow);
-
-  IpHardwareId id; ///< Which published block this models.
-  Factory make;    ///< How to build it. Never null.
-  bool required;   ///< Whether being unable to model it makes the device unusable.
-};
-
-/// @details The hubs are required because a device whose flush handshakes
-/// cannot be answered looks correct right up until the driver waits on one, and
-/// then stalls with every register it read beforehand reporting success. The
-/// interrupt block is not: a device without one boots and stays quiet, which is
-/// worth having and is diagnosable from the message its factory leaves.
-///
-/// Both hubs bind the same model because they are the same hardware at
-/// different versions; `gfxhub_v12_1` and `mmhub_v4_1_0` differ in where their
-/// registers sit and in nothing else this device answers.
-const BlockModelBinding kBlockModels[] = {
-    {IpHardwareId::Mp1, SmuBlockModel::create, false},
-    {IpHardwareId::Nbif, SmuBlockModel::create_smn_window, false},
-    {IpHardwareId::Gc,
-     [](const IpBlock &block, const IpDiscoverySpec &,
-        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return MemoryHubBlockModel::create(block, std::move(registers));
-     },
-     true},
-    {IpHardwareId::Gc,
-     [](const IpBlock &block, const IpDiscoverySpec &discovery,
-        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return GraphicsBlockModel::create(block, discovery.graphics, std::move(registers));
-     },
-     true},
-    {IpHardwareId::Gc,
-     [](const IpBlock &block, const IpDiscoverySpec &,
-        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return MesBlockModel::create(block, std::move(registers));
-     },
-     true},
-    {IpHardwareId::MmHub,
-     [](const IpBlock &block, const IpDiscoverySpec &,
-        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return MemoryHubBlockModel::create(block, std::move(registers));
-     },
-     true},
-    {IpHardwareId::Nbif,
-     [](const IpBlock &block, const IpDiscoverySpec &,
-        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return NbifHdpBlockModel::create(block, std::move(registers));
-     },
-     false},
-    {IpHardwareId::OssSys,
-     [](const IpBlock &block, const IpDiscoverySpec &,
-        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return InterruptBlockModel::create(block, std::move(registers));
-     },
-     false},
-    {IpHardwareId::Sdma0,
-     [](const IpBlock &block, const IpDiscoverySpec &,
-        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return SdmaBlockModel::create(block, std::move(registers));
-     },
-     true},
-};
-
-/// @brief The instance of each block this device models.
-///
-/// @details One. Every block a published table names today publishes one
-/// record, and the two that could name more -- graphics, and the SDMA engine
-/// derived from it -- publish identical register segments per instance, which
-/// no absolute-address model can tell apart. Raising this needs a profile whose
-/// instances have segments of their own, and the claim map below is what would
-/// refuse one that does not.
 constexpr uint8_t kModelledInstance = 0;
 
 /// @brief GFX CP end-of-pipe interrupt identifiers consumed by KFD.
 constexpr uint8_t kGraphicsInterruptClient = 0x14;
 constexpr uint8_t kCpEndOfPipeSource = 181;
-constexpr uint8_t kSdmaInterruptClient = 0x0a;
-constexpr uint8_t kSdmaTrapSource = 49;
 constexpr uint8_t kUtcl2InterruptClient = 0x1b;
 constexpr uint8_t kUtcl2VmFaultSource = 0;
 constexpr uint8_t kFirstComputeVmid = 1;
@@ -166,7 +84,9 @@ constexpr uint8_t kFirstXccInterruptNode = 2;
 GpuPciDevice::GpuPciDevice(std::string name, const GpuPciDeviceSpec &spec, BarAccessTrace *trace,
                            SoC *soc)
     : simdojo::PciDevice(std::move(name), spec.id), spec_(spec), trace_(trace), soc_(soc),
-      blocks_(spec_.discovery), registers_(this->name(), 0) {
+      blocks_(spec_.discovery),
+      block_profile_(pci_block_profile(blocks_.find(IpHardwareId::Gc, kModelledInstance))),
+      registers_(this->name(), 0) {
   doorbell_event_.set_handler(
       [this](simdojo::Tick now, simdojo::Message *) { drain_doorbell_inbox(now); });
   doorbell_retry_event_.set_handler(
@@ -355,6 +275,14 @@ bool GpuPciDevice::publish_discovery_table() {
   }
 
   const uint64_t at = reported_bytes - kDiscoveryOffsetFromTopOfVram;
+  if (block_profile_ && block_profile_->gc.firmware) {
+    const auto *firmware = block_profile_->gc.firmware;
+    const auto image = firmware->image();
+    if (image.size() > at || !vram_->write_all(image, 0)) {
+      util::Logger::warn(std::format("{}: cannot publish ATOM data in VRAM", name()));
+      return false;
+    }
+  }
   if (!vram_->write_all(built.table, at)) {
     util::Logger::warn(std::format("{}: cannot store the {}-byte discovery table at {:#x}: {}",
                                    name(), built.table.size(), at, std::strerror(errno)));
@@ -389,7 +317,7 @@ bool GpuPciDevice::shutdown_frontend() {
   // destroy that core before it later destroys this sibling PCI component.
   for (const OwnedBlockModel &owned : models_) {
     if (auto *hub = dynamic_cast<MemoryHubBlockModel *>(owned.model_.get()); hub != nullptr) {
-      hub->attach_soc(nullptr);
+      hub->attach_soc(nullptr, vram_megabytes_);
     }
     if (auto *hdp = dynamic_cast<NbifHdpBlockModel *>(owned.model_.get()); hdp != nullptr) {
       hdp->attach_soc(nullptr);
@@ -496,6 +424,10 @@ void GpuPciDevice::reset_registers(IpBlockModel *preserved) {
   // pre-discovery aperture and is named, so leaving it undefined would report it
   // as a register this device does not model when in fact it has an answer.
   registers_.define(byte_offset_of(MmioRegister::IpDiscoveryVersion), kIpDiscoveryVersion);
+  if (block_profile_ && block_profile_->gc.firmware) {
+    const auto *firmware = block_profile_->gc.firmware;
+    registers_.define(byte_offset_of_dword(firmware->ready_dword), firmware->ready_value);
+  }
 
   // Every block this device models, back to its power-on values.
   //
@@ -514,8 +446,34 @@ void GpuPciDevice::reset_registers(IpBlockModel *preserved) {
 
 void GpuPciDevice::build_block_models() {
   std::vector<ClaimedRegisters> claimed;
+  const auto *gc = blocks_.find(IpHardwareId::Gc, kModelledInstance);
+  if (!gc) {
+    models_complete_ = false;
+    util::Logger::warn(std::format("{}: missing GC instance 0 register window", name()));
+    return;
+  }
+  if (!block_profile_) {
+    util::Logger::warn(std::format("{}: no PCI block profile for GC {}.{}.{}", name(), gc->major,
+                                   gc->minor, gc->revision));
+    models_complete_ = false;
+    return;
+  }
+  if (const auto *at_hub = blocks_.find(IpHardwareId::AtHub, kModelledInstance);
+      at_hub && !block_profile_->at_hub.version.matches(*at_hub)) {
+    util::Logger::warn(std::format("{}: AT hub {}.{}.{} does not match the GC {}.{}.{} profile",
+                                   name(), at_hub->major, at_hub->minor, at_hub->revision,
+                                   gc->major, gc->minor, gc->revision));
+    models_complete_ = false;
+    return;
+  }
+  if (soc_ && soc_->arch() != block_profile_->gc.isa) {
+    util::Logger::warn(std::format("{}: execution core does not match GC {}.{}.{}", name(),
+                                   gc->major, gc->minor, gc->revision));
+    models_complete_ = false;
+    return;
+  }
   models_complete_ = true;
-  for (const BlockModelBinding &binding : kBlockModels) {
+  for (const BlockModelBinding &binding : pci_block_models()) {
     const IpBlock *block = blocks_.find(binding.id, kModelledInstance);
     if (block == nullptr) {
       const bool published = std::ranges::any_of(spec_.discovery.blocks, [&](const IpBlock &entry) {
@@ -534,7 +492,7 @@ void GpuPciDevice::build_block_models() {
       continue;
     }
     const IpRegisterWindow window(registers_, block->register_bases, name());
-    std::unique_ptr<IpBlockModel> model = binding.make(*block, spec_.discovery, window);
+    std::unique_ptr<IpBlockModel> model = binding.make(*block_profile_, *block, spec_, window);
     if (model == nullptr) {
       // The version has no known layout, and the factory has said so.
       if (binding.required) {
@@ -581,7 +539,7 @@ void GpuPciDevice::build_block_models() {
       mes_ = mes;
     }
     if (auto *hub = dynamic_cast<MemoryHubBlockModel *>(model.get()); hub != nullptr) {
-      hub->attach_soc(soc_);
+      hub->attach_soc(soc_, vram_megabytes_);
     }
     if (auto *hdp = dynamic_cast<NbifHdpBlockModel *>(model.get()); hdp != nullptr) {
       hdp->attach_soc(soc_);
@@ -598,12 +556,12 @@ void GpuPciDevice::build_block_models() {
     models_.emplace_back(std::move(model), binding.required);
   }
 
-  // One absolute-dword map over every claim, checked once. Blocks legitimately
-  // share register segments on this family -- GC and SDMA0 publish identical
-  // bases, as do the two management processors -- and stay apart only in the
-  // offsets they claim within them, so an overlap is never a shared segment
-  // showing through; it is two models about to answer one register, with
-  // whichever defined it last winning silently.
+  if (block_profile_->gc.make_queue && !mes_) {
+    models_complete_ = false;
+  }
+
+  // GC and SDMA can share segment bases. Their absolute register claims
+  // must still be disjoint so that only one model answers each register.
   if (const std::string overlap = overlapping_claim(std::move(claimed)); !overlap.empty()) {
     util::Logger::warn(std::format("{}: {}", name(), overlap));
     models_complete_ = false;
@@ -872,17 +830,17 @@ void GpuPciDevice::drain_sdma_pci_effects() {
       case SdmaPciEffectKind::DeliverInterrupt: {
         const uint32_t process_id = request.effect_.process_id;
         const uint32_t engine_id = request.effect_.engine_id;
-        if (process_id > UINT16_MAX) {
+        if (sdma_ == nullptr || process_id > UINT16_MAX) {
           result.outcome = amdgpu::VmAccessOutcome::Malformed;
           break;
         }
-        const bool delivered = deliver_interrupt({.client_id = kSdmaInterruptClient,
-                                                  .source_id = kSdmaTrapSource,
-                                                  .ring_id = static_cast<uint8_t>(engine_id << 4),
-                                                  .vmid = process_id == 0 ? uint8_t{0} : uint8_t{1},
-                                                  .pasid = static_cast<uint16_t>(process_id),
-                                                  .node_id = kFirstXccInterruptNode,
-                                                  .data = {request.effect_.value}});
+        const auto trap = sdma_->trap(engine_id, process_id == 0 ? 0 : 1,
+                                      static_cast<uint16_t>(process_id), request.effect_.value);
+        if (!trap) {
+          result.outcome = amdgpu::VmAccessOutcome::Malformed;
+          break;
+        }
+        const bool delivered = deliver_interrupt(*trap);
         result.outcome =
             delivered ? amdgpu::VmAccessOutcome::Complete : amdgpu::VmAccessOutcome::Faulted;
         break;
