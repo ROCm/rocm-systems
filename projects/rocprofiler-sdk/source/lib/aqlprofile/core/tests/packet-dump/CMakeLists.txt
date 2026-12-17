@@ -96,3 +96,17 @@ set_property(
     APPEND
     PROPERTY ENVIRONMENT_MODIFICATION
              "AQLPROFILE_PACKET_DUMP_PATH=set:${CMAKE_CURRENT_SOURCE_DIR}/golden")
+
+# The golden dumps are committed in format_dumps.py's layout, so ctest reformats them
+# after the dump tests write them.
+add_test(NAME unit.aqlprofile.packet-golden.format_dumps
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/format_dumps.py
+                 ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(
+    unit.aqlprofile.packet-golden.format_dumps
+    PROPERTIES FIXTURES_CLEANUP aqlprofile-packet-golden LABELS "unittests;aqlprofile"
+               DISABLED ${AQLPROFILE_PACKET_GOLDEN_DISABLED})
+set_property(
+    TEST ${aqlprofile_packet_golden_TESTS}
+    APPEND
+    PROPERTY FIXTURES_REQUIRED aqlprofile-packet-golden)

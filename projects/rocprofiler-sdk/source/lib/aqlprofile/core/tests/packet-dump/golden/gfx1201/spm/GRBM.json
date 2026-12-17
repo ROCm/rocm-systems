@@ -4,30 +4,13 @@
   "topology": "../gfx1201_ip_discovery.json",
   "configurations": "configurations.json",
   "harness": {
-    "environment": {
-      "AQLPROFILE_SPM_OVERRIDE_AGENT_CHECK": "1",
-      "AQLPROFILE_SPM_ENABLE_SQ_32BIT": null,
-      "AQLPROFILE_SPM_ENABLE_SQ_EVEN_LANE": null,
-      "AQLPROFILE_SPM_EMIT_WAIT_BEFORE_STOP": null
-    }
+    "environment": {"AQLPROFILE_SPM_OVERRIDE_AGENT_CHECK": "1", "AQLPROFILE_SPM_ENABLE_SQ_32BIT": null, "AQLPROFILE_SPM_ENABLE_SQ_EVEN_LANE": null, "AQLPROFILE_SPM_EMIT_WAIT_BEFORE_STOP": null}
   },
-  "block": {
-    "name": "GRBM",
-    "__implementation_aqlprofile:block_id": 3,
-    "instance_count": 1
-  },
+  "block": {"name": "GRBM", "__implementation_aqlprofile:block_id": 3, "instance_count": 1},
   "events": [],
   "skipped": [
-    {
-      "name": "GRBM_COUNT",
-      "event_id": 0,
-      "reason": "aqlprofile_spm_is_event_supported_returned_false"
-    },
-    {
-      "name": "GRBM_GUI_ACTIVE",
-      "event_id": 2,
-      "reason": "aqlprofile_spm_is_event_supported_returned_false"
-    }
+    {"name": "GRBM_COUNT", "event_id": 0, "reason": "aqlprofile_spm_is_event_supported_returned_false"},
+    {"name": "GRBM_GUI_ACTIVE", "event_id": 2, "reason": "aqlprofile_spm_is_event_supported_returned_false"}
   ],
   "byte_order": "little-endian",
   "output_base": null,

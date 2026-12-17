@@ -9,19 +9,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": null,
-              "value": 15
-            },
+            "name": {"name": null, "value": 15},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -32,19 +26,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_VM_ID_MASK",
-              "value": 1
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_VM_ID_MASK", "value": 1},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -55,19 +43,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_MASK",
-              "value": 2
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_MASK", "value": 2},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -78,19 +60,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK",
-              "value": 3
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK", "value": 3},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -101,19 +77,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK2",
-              "value": 4
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK2", "value": 4},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -124,19 +94,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SAMPLE_RATE",
-              "value": 6
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SAMPLE_RATE", "value": 6},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -147,19 +111,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_K_CONCURRENT",
-              "value": 7
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_K_CONCURRENT", "value": 7},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -170,19 +128,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
-              "value": 13
-            },
+            "name": {"name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS", "value": 13},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -193,19 +145,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET",
-              "value": 0
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET", "value": 0},
             "value": "0x00000010"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR",
-          "value": 4096
-        },
+        "status": {"name": "HSA_STATUS_ERROR", "value": 4096},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -216,19 +162,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK",
-              "value": 5
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK", "value": 5},
             "value": "0x00000000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -240,10 +180,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -254,20 +191,11 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          }
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"}
         ]
       }
     },
@@ -276,19 +204,13 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE",
-              "value": 10
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE", "value": 10},
             "value": "0x0001ffff"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -300,10 +222,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -314,20 +233,11 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          }
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"}
         ]
       }
     },
@@ -336,75 +246,45 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf000000d"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf000004d"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf0000068"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf0000067"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf0000066"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf000006c"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf0000069"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf000006b"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
-              "value": 242
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME", "value": 242},
             "value": "0xf000000e"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": []
@@ -415,26 +295,17 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK",
-              "value": 5
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK", "value": 5},
             "value": "0xffffffff"
           },
           {
-            "name": {
-              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE",
-              "value": 10
-            },
+            "name": {"name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE", "value": 10},
             "value": "0x00100000"
           }
         ]
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
-          "value": 4097
-        },
+        "status": {"name": "HSA_STATUS_ERROR_INVALID_ARGUMENT", "value": 4097},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -446,10 +317,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -460,20 +328,11 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          }
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"}
         ]
       }
     },
@@ -484,17 +343,11 @@
         "injected_failure": {
           "callback": "allocate",
           "call_index": 0,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -505,15 +358,9 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           }
         ]
       }
@@ -525,17 +372,11 @@
         "injected_failure": {
           "callback": "allocate",
           "call_index": 1,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -547,10 +388,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -560,20 +398,11 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          }
+          {"call": "free", "allocation": "allocation_0"}
         ]
       }
     },
@@ -584,17 +413,11 @@
         "injected_failure": {
           "callback": "allocate",
           "call_index": 2,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -606,10 +429,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -620,10 +440,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -633,24 +450,12 @@
               "raw": "0x00000013",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          }
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"}
         ]
       }
     },
@@ -661,17 +466,11 @@
         "injected_failure": {
           "callback": "copy",
           "call_index": 0,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -683,10 +482,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -697,10 +493,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -711,10 +504,7 @@
               "raw": "0x00000013",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -722,23 +512,11 @@
             "allocation": "allocation_2",
             "offset_bytes": "0x0",
             "size_bytes": 380,
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_2"
-          }
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"},
+          {"call": "free", "allocation": "allocation_2"}
         ]
       }
     },
@@ -749,21 +527,13 @@
         "injected_failure": {
           "callback": "copy",
           "call_index": 1,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
-        "written_packets": [
-          "start_packet"
-        ],
+        "written_packets": ["start_packet"],
         "callbacks": [
           {
             "call": "allocate",
@@ -773,10 +543,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -787,10 +554,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -801,40 +565,20 @@
               "raw": "0x00000013",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
-          {
-            "call": "copy",
-            "allocation": "allocation_2",
-            "offset_bytes": "0x0",
-            "size_bytes": 380
-          },
+          {"call": "copy", "allocation": "allocation_2", "offset_bytes": "0x0", "size_bytes": 380},
           {
             "call": "copy",
             "allocation": "allocation_2",
             "offset_bytes": "0x200",
             "size_bytes": 1308,
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_2"
-          }
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"},
+          {"call": "free", "allocation": "allocation_2"}
         ]
       }
     },
@@ -843,27 +587,18 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
-              "value": 13
-            },
+            "name": {"name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS", "value": 13},
             "value": "0x00000003"
           }
         ],
         "injected_failure": {
           "callback": "allocate",
           "call_index": 0,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -874,15 +609,9 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           }
         ]
       }
@@ -892,27 +621,18 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
-              "value": 13
-            },
+            "name": {"name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS", "value": 13},
             "value": "0x00000003"
           }
         ],
         "injected_failure": {
           "callback": "allocate",
           "call_index": 1,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -924,10 +644,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -937,20 +654,11 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          }
+          {"call": "free", "allocation": "allocation_0"}
         ]
       }
     },
@@ -959,27 +667,18 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
-              "value": 13
-            },
+            "name": {"name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS", "value": 13},
             "value": "0x00000003"
           }
         ],
         "injected_failure": {
           "callback": "allocate",
           "call_index": 2,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -991,10 +690,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -1005,10 +701,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -1018,24 +711,12 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          }
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"}
         ]
       }
     },
@@ -1044,27 +725,18 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
-              "value": 13
-            },
+            "name": {"name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS", "value": 13},
             "value": "0x00000003"
           }
         ],
         "injected_failure": {
           "callback": "allocate",
           "call_index": 3,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -1076,10 +748,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -1090,10 +759,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -1104,10 +770,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -1117,28 +780,13 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_2"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          }
+          {"call": "free", "allocation": "allocation_2"},
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"}
         ]
       }
     },
@@ -1147,27 +795,18 @@
       "request": {
         "parameters": [
           {
-            "name": {
-              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
-              "value": 13
-            },
+            "name": {"name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS", "value": 13},
             "value": "0x00000003"
           }
         ],
         "injected_failure": {
           "callback": "allocate",
           "call_index": 4,
-          "status": {
-            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-            "value": 4104
-          }
+          "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
         }
       },
       "failure": {
-        "status": {
-          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-          "value": 4104
-        },
+        "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104},
         "handle_written": false,
         "written_packets": [],
         "callbacks": [
@@ -1179,10 +818,7 @@
               "raw": "0x00000007",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_HOST",
-                "value": 1
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_HOST", "value": 1}
             }
           },
           {
@@ -1193,10 +829,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -1207,10 +840,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -1221,10 +851,7 @@
               "raw": "0x00000011",
               "host_access": false,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             }
           },
           {
@@ -1234,32 +861,14 @@
               "raw": "0x00000013",
               "host_access": true,
               "device_access": true,
-              "memory_hint": {
-                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
-                "value": 4
-              }
+              "memory_hint": {"name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT", "value": 4}
             },
-            "status": {
-              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
-              "value": 4104
-            }
+            "status": {"name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES", "value": 4104}
           },
-          {
-            "call": "free",
-            "allocation": "allocation_2"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_3"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_0"
-          },
-          {
-            "call": "free",
-            "allocation": "allocation_1"
-          }
+          {"call": "free", "allocation": "allocation_2"},
+          {"call": "free", "allocation": "allocation_3"},
+          {"call": "free", "allocation": "allocation_0"},
+          {"call": "free", "allocation": "allocation_1"}
         ]
       }
     }
