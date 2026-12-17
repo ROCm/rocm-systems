@@ -32,18 +32,23 @@ bool RefuseStatCalls(int err, Refused refused) {
   // Allow every call of this architecture but statx() and, unless its flags
   // (the low word of its fourth argument) hold AT_EMPTY_PATH, as fstat()'s do,
   // fstatat(); with kStatxAndFstatatOfFds, allow those too where the directory
-  // (the low word of the first argument) is AT_FDCWD. Where fstatat() is
+  // (the low word of the first argument) is AT_FDCWD, and with
+  // kStatxAnywhereAndFstatatOfFds, fstatat() there. Where fstatat() is
   // allowed, its number is statx()'s, which never gets that far. A jump skips
   // as many instructions as it says: instruction 1 goes to 10 for another
-  // architecture, 3 to 7 for statx(), 4 to 10 for any other call, 6 to 10 for
-  // an fstat(), and 8 to 9 + cwd_allow_jump for a path from AT_FDCWD.
+  // architecture, 3 to 7 for statx() (to 9 where it is refused anywhere), 4 to
+  // 10 for any other call, 6 to 10 for an fstat(), and 8 to 9 + cwd_allow_jump
+  // for a path from AT_FDCWD.
   const uint32_t fstatat_nr = refused == Refused::kStatx ? __NR_statx : __NR_newfstatat;
-  const uint8_t cwd_allow_jump = refused == Refused::kStatxAndFstatatOfFds ? 1 : 0;
+  const uint8_t statx_jump = refused == Refused::kStatxAnywhereAndFstatatOfFds ? 5 : 3;
+  const bool is_cwd_allowed = refused == Refused::kStatxAndFstatatOfFds ||
+                              refused == Refused::kStatxAnywhereAndFstatatOfFds;
+  const uint8_t cwd_allow_jump = is_cwd_allowed ? 1 : 0;
   sock_filter filter[] = {
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
       {BPF_JMP | BPF_JEQ | BPF_K, 0, 8, kAuditArch},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 3, 0, __NR_statx},
+      {BPF_JMP | BPF_JEQ | BPF_K, statx_jump, 0, __NR_statx},
       {BPF_JMP | BPF_JEQ | BPF_K, 0, 5, fstatat_nr},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 3 * sizeof(uint64_t)},
       {BPF_JMP | BPF_JSET | BPF_K, 3, 0, AT_EMPTY_PATH},
@@ -94,42 +99,48 @@ bool RefuseDirectoryReads(int err) {
 
 bool RefuseReads(int err) { return RefuseCalls({__NR_read}, err); }
 
-bool RefuseDirectoryOpens(int err) {
+// Makes an open whose flags, masked with `mask`, are `value` fail with `err` in
+// this process from now on; other opens are allowed.
+bool RefuseOpensWith(uint32_t mask, uint32_t value, int err) {
   // The flags are the low word of openat()'s third argument and of open()'s
   // second. A jump skips as many instructions as it says; with open(): 1 goes
-  // to 9 for another architecture, 3 to 7 for openat(), 4 to 9 for any other
-  // call, 6 to 8 after loading open()'s flags, and 8 to 10 for O_DIRECTORY.
+  // to 10 for another architecture, 3 to 7 for openat(), 4 to 10 for any other
+  // call, 6 to 8 after loading open()'s flags, and 9 to 11 for flags that match.
   const uint32_t refuse = SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA);
 #ifdef __NR_open
   sock_filter filter[] = {
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 7, kAuditArch},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 8, kAuditArch},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
       {BPF_JMP | BPF_JEQ | BPF_K, 3, 0, __NR_openat},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 4, __NR_open},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 5, __NR_open},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 1 * sizeof(uint64_t)},
       {BPF_JMP | BPF_JA | BPF_K, 0, 0, 1},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 2 * sizeof(uint64_t)},
-      {BPF_JMP | BPF_JSET | BPF_K, 1, 0, O_DIRECTORY},
+      {BPF_ALU | BPF_AND | BPF_K, 0, 0, mask},
+      {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, value},
       {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
       {BPF_RET | BPF_K, 0, 0, refuse},
   };
 #else
-  // Without open(): 1 goes to 6 for another architecture, 3 to 6 for any call
-  // but openat(), and 5 to 7 for O_DIRECTORY.
+  // Without open(): 1 goes to 7 for another architecture, 3 to 7 for any call
+  // but openat(), and 6 to 8 for flags that match.
   sock_filter filter[] = {
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 4, kAuditArch},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 5, kAuditArch},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, 2, __NR_openat},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, 3, __NR_openat},
       {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, args) + 2 * sizeof(uint64_t)},
-      {BPF_JMP | BPF_JSET | BPF_K, 1, 0, O_DIRECTORY},
+      {BPF_ALU | BPF_AND | BPF_K, 0, 0, mask},
+      {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, value},
       {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
       {BPF_RET | BPF_K, 0, 0, refuse},
   };
 #endif
   return SetSeccompFilter(filter, std::size(filter));
 }
+
+bool RefuseDirectoryOpens(int err) { return RefuseOpensWith(O_DIRECTORY, O_DIRECTORY, err); }
 
 amdsmi_status_t RunWithCallsRefused(const std::function<bool()>& refuse_calls,
                                     const std::function<amdsmi_status_t()>& fn) {

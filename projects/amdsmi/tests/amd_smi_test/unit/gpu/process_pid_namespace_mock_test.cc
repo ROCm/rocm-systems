@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -60,6 +61,7 @@ using amd::smi::testing::RefuseCalls;
 using amd::smi::testing::Refused;
 using amd::smi::testing::RefuseDirectoryOpens;
 using amd::smi::testing::RefuseDirectoryReads;
+using amd::smi::testing::RefuseOpensWith;
 using amd::smi::testing::RefuseReads;
 using amd::smi::testing::RefuseStatCalls;
 using amd::smi::testing::RunWithCallsRefused;
@@ -1470,7 +1472,9 @@ TEST(GpuUnit, PidNamespaceListsSkipFdsWhoseFilesAloneRefuseTheStatCalls) {
   // Both calls are refused for the processes' fds but not for /proc, as by a
   // file system that refuses them for its own files. The library takes such an
   // fd for one that is not /dev/kfd, whose file system does not refuse them, so
-  // here no process uses a GPU, rather than the calls fail.
+  // here no process uses a GPU, rather than the calls fail. So it does where
+  // statx() is refused for /proc too, as by a profile that predates statx():
+  // fstatat() of /proc still works there.
   auto read_lists = [&](int err) {
     // Refused through a directory fd, not from the working directory.
     struct stat st{};
@@ -1498,13 +1502,18 @@ TEST(GpuUnit, PidNamespaceListsSkipFdsWhoseFilesAloneRefuseTheStatCalls) {
               AMDSMI_STATUS_NOT_FOUND);
     return AMDSMI_STATUS_SUCCESS;
   };
-  for (const int err : {EPERM, ENOSYS}) {
-    const amdsmi_status_t status = RunWithStatCallsRefused(err, Refused::kStatxAndFstatatOfFds,
-                                                           [&] { return read_lists(err); });
-    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
-      GTEST_SKIP() << "A seccomp filter cannot be set";
+  for (const Refused refused :
+       {Refused::kStatxAndFstatatOfFds, Refused::kStatxAnywhereAndFstatatOfFds}) {
+    for (const int err : {EPERM, ENOSYS}) {
+      const amdsmi_status_t status =
+          RunWithStatCallsRefused(err, refused, [&] { return read_lists(err); });
+      if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+        GTEST_SKIP() << "A seccomp filter cannot be set";
+      }
+      EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS)
+          << "Both calls refused with " << strerror(err) << ", statx() of /proc "
+          << (refused == Refused::kStatxAndFstatatOfFds ? "allowed" : "refused");
     }
-    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
   }
 }
 
@@ -1723,6 +1732,139 @@ TEST(GpuUnit, PidNamespaceCallsStatNoFdWhoseLinkCannotBeReadWhereStatxIsRefused)
     }
     EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "readlinkat() refused with " << strerror(c.err);
   }
+}
+
+// Where statx() is refused, a file is stat'ed only if both the fd's link and
+// the link of the file that the library pins through it (O_PATH) name a path
+// under /dev/, so a process that swaps the fd for another file in between gets
+// nothing else stat'ed. Here a link whose text is under /dev/ while its file is
+// not, as after such a swap. With fstatat() refused too, the calls find no
+// process; had they tried the stat, they would fail with NOT_SUPPORTED.
+TEST(GpuUnit, PidNamespaceCallsStatNoFileThatTheFdPinsOutsideDevWhereStatxIsRefused) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  ScopedLocalReadsReuseMs reuse_period(0);
+  constexpr uint32_t kSwapped = 4339;
+  ns.AddProcess(kSwapped, false, Node::kNone, 0);
+  ns.LinkEntry(std::to_string(kSwapped) + "/fd/5", "/dev/../proc/version");
+  for (const int err : {EPERM, ENOSYS}) {
+    const amdsmi_status_t status = RunWithStatCallsRefused(err, Refused::kStatxAndFstatat, [&] {
+      uint32_t num_items = 1;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(num_items, 0U);
+      uint32_t gpu_count = 1;
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kSwapped, nullptr, &gpu_count),
+                AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(gpu_count, 0U);
+      amdsmi_process_info_t info{};
+      EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kSwapped, &info),
+                AMDSMI_STATUS_NOT_FOUND);
+      return AMDSMI_STATUS_SUCCESS;
+    });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "Both calls refused with " << strerror(err);
+  }
+}
+
+// Where statx() is refused, an fd under /dev/ whose file the library cannot pin,
+// for lack of fds or memory or as the pin is refused, or cannot stat through
+// this thread's fd directory, which it cannot open, fails the read, as none of
+// that says anything of the file: the calls report an error rather than a
+// process without /dev/kfd open.
+TEST(GpuUnit, PidNamespaceCallsFailWhereAnFdsFileCannotBePinned) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  ScopedLocalReadsReuseMs reuse_period(0);
+  constexpr uint32_t kPid = 4340;
+  ns.AddProcess(kPid, true, Node::kThisGpu, kKfdGpuId);
+  // The pin is an O_PATH open; this thread's fd directory an O_PATH open of a
+  // directory.
+  constexpr uint32_t kMask = O_PATH | O_DIRECTORY;
+  struct Failure {
+    uint32_t open;
+    int err;
+    amdsmi_status_t status;
+  };
+  for (const Failure& failure : {Failure{O_PATH, EMFILE, AMDSMI_STATUS_UNKNOWN_ERROR},
+                                 Failure{O_PATH, ENFILE, AMDSMI_STATUS_UNKNOWN_ERROR},
+                                 Failure{O_PATH, ENOMEM, AMDSMI_STATUS_UNKNOWN_ERROR},
+                                 Failure{O_PATH, EPERM, AMDSMI_STATUS_NOT_SUPPORTED},
+                                 Failure{kMask, EMFILE, AMDSMI_STATUS_UNKNOWN_ERROR},
+                                 Failure{kMask, EPERM, AMDSMI_STATUS_NOT_SUPPORTED}}) {
+    const amdsmi_status_t status = RunWithCallsRefused(
+        [&] {
+          return RefuseStatCalls(EPERM, Refused::kStatx) &&
+                 RefuseOpensWith(kMask, failure.open, failure.err);
+        },
+        [&] {
+          uint32_t num_items = 0;
+          EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items), failure.status);
+          uint32_t num_processes = 8;
+          amdsmi_proc_info_t list[8] = {};
+          EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list), failure.status);
+          uint32_t gpu_count = 0;
+          EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &gpu_count), failure.status);
+          amdsmi_process_info_t info{};
+          EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kPid, &info), failure.status);
+          return AMDSMI_STATUS_SUCCESS;
+        });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS)
+        << (failure.open == kMask ? "this thread's fd directory" : "the pin") << " refused with "
+        << strerror(failure.err);
+  }
+}
+
+// Where statx() is refused, a call from a thread with an fd table of its own
+// (unshare(CLONE_FILES)) still finds the process: the pin is in that thread's
+// table, which /proc/thread-self/fd shows and /proc/self/fd does not.
+TEST(GpuUnit, PidNamespaceCallsFromAThreadWithItsOwnFdTableFindTheKfdProcess) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  ScopedLocalReadsReuseMs reuse_period(0);
+  constexpr uint32_t kPid = 4341;
+  ns.AddProcess(kPid, true, Node::kThisGpu, kKfdGpuId);
+  const amdsmi_status_t status = RunWithStatCallsRefused(EPERM, Refused::kStatx, [&] {
+    bool is_fd_table_own = false;
+    uint32_t num_items = 0;
+    amdsmi_status_t list_status = AMDSMI_STATUS_UNKNOWN_ERROR;
+    std::thread own_fd_table([&] {
+      is_fd_table_own = unshare(CLONE_FILES) == 0;
+      if (is_fd_table_own) {
+        list_status = amdsmi_get_gpu_compute_process_info(nullptr, &num_items);
+      }
+    });
+    own_fd_table.join();
+    if (!is_fd_table_own) {
+      return AMDSMI_STATUS_NO_PERM;
+    }
+    EXPECT_EQ(list_status, AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(num_items, 1U);
+    return AMDSMI_STATUS_SUCCESS;
+  });
+  if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+    GTEST_SKIP() << "A seccomp filter cannot be set";
+  }
+  if (status == AMDSMI_STATUS_NO_PERM) {
+    GTEST_SKIP() << "unshare(CLONE_FILES) is refused, as by Docker's default seccomp profile";
+  }
+  EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
 }
 
 // A /proc that cannot be opened as a directory fails the lists. ENOENT, as

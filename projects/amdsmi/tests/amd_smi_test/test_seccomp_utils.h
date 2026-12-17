@@ -34,10 +34,12 @@ bool SetSeccompFilter(sock_filter* filter, size_t size);
 
 // The stat calls that RefuseStatCalls() refuses.
 enum class Refused {
-  kStatx,                 // statx()
-  kStatxAndFstatat,       // statx() and fstatat() of a path
-  kStatxAndFstatatOfFds,  // both, but only through a directory fd, as the
-                          // library stats a process's fds: not /proc itself
+  kStatx,                         // statx()
+  kStatxAndFstatat,               // statx() and fstatat() of a path
+  kStatxAndFstatatOfFds,          // both, but only through a directory fd, as the
+                                  // library stats a process's fds: not /proc itself
+  kStatxAnywhereAndFstatatOfFds,  // statx() anywhere, fstatat() only through
+                                  // a directory fd
 };
 
 // Makes statx() fail with `err` in this process from now on, as a container's
@@ -67,6 +69,9 @@ bool RefuseReads(int err);
 // and through open() before 2.26; openat2() is not filtered. Returns false
 // where a seccomp filter cannot be set.
 bool RefuseDirectoryOpens(int err);
+
+// The same for an open whose flags, masked with `mask`, are `value`.
+bool RefuseOpensWith(uint32_t mask, uint32_t value, int err);
 
 // Runs `fn` in a forked child once `refuse_calls` has set a seccomp filter
 // there, and returns its status: AMDSMI_STATUS_NOT_SUPPORTED where the filter

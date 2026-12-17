@@ -395,14 +395,14 @@ static int DevLinkErrno(int fd_dir_fd, const char* name) {
 }
 
 // Reads which file the fd entry `name` of the open fd directory `fd_dir_fd`
-// points to, by device number, whatever its name in the process's mount
-// namespace. Returns 0 or errno. AT_STATX_DONT_SYNC asks a network or FUSE file
-// system that an fd points into not to block the read. Where statx() is
-// refused, fstatat() reads the same numbers, but can wait on that file system,
-// so it stats only a file whose link names a path under /dev/ (DevLinkErrno()).
-// The link's text depends on the caller's root and mount namespace: a /dev/kfd
-// whose link names another path is then not found.
-static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
+// points to, by device number. Returns 0 or errno. statx() with
+// AT_STATX_DONT_SYNC does not wait on a network or FUSE file system; where it is
+// refused, fstatat() can, so it stats only a file whose link names a path under
+// /dev/, pinned (O_PATH) in this thread's fd directory `own_fds`, so that the
+// file whose link is checked is the one stat'ed. That file can still be on a file
+// system mounted under /dev in the process's mount namespace, such as a tmpfs.
+static int StatFdTarget(int fd_dir_fd, const char* name, std::optional<UniqueFd>* own_fds,
+                        FdTarget* target) {
   struct statx stx{};
   if (statx(fd_dir_fd, name, AT_STATX_DONT_SYNC, STATX_TYPE | STATX_INO, &stx) == 0) {
     *target = {S_ISCHR(stx.stx_mode), stx.stx_rdev_major, stx.stx_rdev_minor,
@@ -415,8 +415,30 @@ static int StatFdTarget(int fd_dir_fd, const char* name, FdTarget* target) {
   if (const int err = DevLinkErrno(fd_dir_fd, name); err != 0) {
     return err;
   }
+  if (!own_fds->has_value()) {
+    // This thread's fd directory, as its fd table can differ from the process's,
+    // in the real /proc rather than ProcPathRoot(), as the pin is this process's
+    // fd; opened only as the base of the calls below (O_PATH).
+    const int fd = open("/proc/thread-self/fd", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+      // Without it, which files the fds are cannot be told (ENOTSUP), unless this
+      // process lacks the fds or the memory to open it.
+      return (errno == EMFILE || errno == ENFILE || errno == ENOMEM) ? errno : ENOTSUP;
+    }
+    own_fds->emplace(fd);
+  }
+  const UniqueFd pinned(openat(fd_dir_fd, name, O_PATH | O_CLOEXEC));
+  if (!pinned) {
+    // Refused (as by a seccomp profile), the pin cannot tell which file it is.
+    return StatxRefused(errno) ? ENOTSUP : errno;
+  }
+  const int own_dir_fd = (*own_fds)->get();
+  const std::string pinned_name = std::to_string(pinned.get());
+  if (const int err = DevLinkErrno(own_dir_fd, pinned_name.c_str()); err != 0) {
+    return err;
+  }
   struct stat st{};
-  if (fstatat(fd_dir_fd, name, &st, 0) != 0) {
+  if (fstatat(own_dir_fd, pinned_name.c_str(), &st, 0) != 0) {
     return errno;
   }
   *target = {S_ISCHR(st.st_mode), major(st.st_rdev), minor(st.st_rdev),
@@ -433,6 +455,17 @@ static bool MayReadFdLink(int fd_dir_fd, const char* name) {
   return readlinkat(fd_dir_fd, name, target, sizeof(target)) >= 0 || errno != EACCES;
 }
 
+// Whether both statx() and fstatat() of `path` are refused (StatxRefused()),
+// rather than failed for the file.
+static bool AreStatCallsRefused(const char* path) {
+  struct statx stx{};
+  if (statx(AT_FDCWD, path, AT_STATX_DONT_SYNC, STATX_TYPE, &stx) == 0 || !StatxRefused(errno)) {
+    return false;
+  }
+  struct stat st{};
+  return fstatat(AT_FDCWD, path, &st, 0) != 0 && StatxRefused(errno);
+}
+
 // Opens the directory `path` to read files through; negative, with errno
 // set, where it cannot be opened.
 static UniqueFd OpenDirFd(const std::string& path) {
@@ -442,12 +475,16 @@ static UniqueFd OpenDirFd(const std::string& path) {
 // Reads as much of `use` for process `pid` as `what` asks, through one open
 // /proc/<pid>, so that a PID reused meanwhile fails rather than reads another
 // process, and tells /dev/kfd and the DRM nodes apart by `majors`. Returns 0,
-// or the errno of the reads: ENOENT or ESRCH once the process has exited,
-// EACCES when the caller may not read its open files, ENOTSUP when the read of
-// its fd directory, or both statx() and fstatat() of its fds that link under
-// /dev/, are refused to the caller (EPERM or ENOSYS, as from a seccomp
-// profile), and otherwise the errno of the read that failed (of its fd
-// directory or its maps).
+// or the errno of the reads:
+// - ENOENT or ESRCH once the process has exited;
+// - EACCES when the caller may not read its open files;
+// - ENOTSUP when the read of its fd directory, or both statx() and fstatat() of
+//   its fds that link under /dev/, are refused to the caller (EPERM or ENOSYS,
+//   as from a seccomp profile), or where statx() is refused, when the pin of
+//   such an fd's file is refused or this thread's fd directory cannot be opened;
+// - EMFILE, ENFILE or ENOMEM when this process lacks the fds or the memory to
+//   read an fd's file;
+// - otherwise the errno of the read that failed (of its fd directory or maps).
 static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuCharMajors& majors,
                                      LocalGpuUse* use) {
   // A /proc mounted with hidepid=noaccess denies another user's process with
@@ -474,6 +511,8 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
   // may hold /dev/kfd, are not read. glibc's readdir() ends the directory where
   // the read fails with ENOENT, as once the process has exited.
   int list_err = 0;
+  // This thread's fd directory, opened at the first file that StatFdTarget() pins.
+  std::optional<UniqueFd> own_fds;
   for (;;) {
     errno = 0;
     const dirent* entry = readdir(fd_dir.get());
@@ -485,7 +524,7 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
       continue;
     }
     FdTarget target;
-    const int err = StatFdTarget(dirfd(fd_dir.get()), entry->d_name, &target);
+    const int err = StatFdTarget(dirfd(fd_dir.get()), entry->d_name, &own_fds, &target);
     if (err != 0) {
       // Where the caller may not read which file an fd is either, it may read
       // none of the process's fds (/proc's ptrace access check), so the read
@@ -495,6 +534,13 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
       // the caller may not use: a device node's does not.
       if (err == EACCES && !MayReadFdLink(dirfd(fd_dir.get()), entry->d_name)) {
         stat_err = EACCES;
+        break;
+      }
+      // Lacking the fds or the memory to pin the file, or this thread's fd
+      // directory (ENOTSUP), says nothing of the file, so the read fails rather
+      // than find no /dev/kfd.
+      if (err == EMFILE || err == ENFILE || err == ENOMEM || err == ENOTSUP) {
+        stat_err = err;
         break;
       }
       if (StatxRefused(err)) {
@@ -537,8 +583,7 @@ static int ReadLocalGpuUseWithMajors(uint32_t pid, LocalGpuRead what, const GpuC
   // does not refuse its stat. A process none of whose fds links under /dev/
   // does not get here: as far as its links tell, it has no /dev/kfd open.
   if (stat_err == 0 && !was_any_fd_read && refused_err != 0) {
-    FdTarget proc_target;
-    if (StatxRefused(StatFdTarget(AT_FDCWD, ProcPathRoot(), &proc_target))) {
+    if (AreStatCallsRefused(ProcPathRoot())) {
       static std::atomic<bool> is_logged{false};
       if (!is_logged.exchange(true)) {
         std::ostringstream ss;
