@@ -578,7 +578,7 @@ void IPCTest::ChildProcessImpl() {
       err = hsa_amd_ipc_memory_detach(probe_ptr);
       FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err, "Child: Failure in detaching cpu access probe\n");
     } else {
-      FORK_ASSERT_EQ(HSA_STATUS_ERROR_INVALID_AGENT, err,
+      FORK_ASSERT_EQ(HSA_STATUS_ERROR_INVALID_ARGUMENT, err,
                      "Child: Cpu access probe failed for an unexpected reason\n");
       PROCESS_LOG("Child: Cpu access probe rejected, cpu cannot reach the exported memory\n");
     }
@@ -592,7 +592,7 @@ void IPCTest::ChildProcessImpl() {
 
   // an explicitly requested cpu agent is rejected when it cannot reach device memory
   if (attach_agents_ == IPCAttachAgents::kGpuAndCpu) {
-    if (err == HSA_STATUS_ERROR_INVALID_AGENT) {
+    if (err == HSA_STATUS_ERROR_INVALID_ARGUMENT) {
       PROCESS_LOG("Child: Cpu agent import rejected, retrying with gpu agents only\n");
       num_import_agents = 1;
       err = hsa_amd_ipc_memory_attach(const_cast<hsa_amd_ipc_memory_t*>(&shared_->handle),
