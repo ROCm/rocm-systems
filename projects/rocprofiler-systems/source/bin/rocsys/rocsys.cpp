@@ -4,9 +4,14 @@
 #include "cli_dispatcher.hpp"
 #include "common/common_utils.hpp"
 #include "common/defines.h"
+#include "common/env_vars.hpp"
 #include "common/path.hpp"
+#include "common/preset_registry.hpp"
 #include "common/tool_runner.hpp"
 #include "rocsys/options.hpp"
+#include "rocsys/profile/schema.hpp"
+#include "rocsys/verb/help.hpp"
+#include "rocsys/verb/parse.hpp"
 
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
@@ -24,7 +29,9 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -33,7 +40,8 @@
 
 namespace
 {
-constexpr int k_exec_failure_status = 127;
+constexpr int              k_exec_failure_status = 127;
+constexpr std::string_view k_output_prefix       = "ROCPROFSYS: ";
 
 // enable_version exits on success. The exit below runs only if that action did not.
 [[noreturn]] int
@@ -126,6 +134,57 @@ installed_rocm_domains()
                      .value_or(std::vector<std::string>{}) };
 }
 
+[[nodiscard]] rocprofsys::rocsys::verb::catalog
+verb_catalog(const rocprofsys::cli::subcommand_spec& spec)
+{
+    return spec.make_catalog(std::make_shared<rocprofsys::preset_registry>());
+}
+
+void
+print_messages(std::string_view label, const std::vector<std::string>& messages)
+{
+    for(const auto& message : messages)
+    {
+        std::cerr << label << ": " << message << '\n';
+    }
+}
+
+/// Set each of @p environment in the process; false, with a message, if one fails.
+[[nodiscard]] bool
+set_environment(const rocprofsys::parser::value_map_t& environment,
+                std::string_view                       program)
+{
+    for(const auto& [name, value] : environment)
+    {
+        if(::setenv(name.c_str(), value.c_str(), 1) != 0)
+        {
+            std::cerr << program << ": failed to set " << name << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Print what rocsys set, as the tool prints what it sets: at log level info or more
+/// verbose.
+void
+print_variables(const rocprofsys::parser::value_map_t& environment)
+{
+    const auto* log_level = std::getenv(rocprofsys::env_vars::LOG_LEVEL);
+    if(log_level != nullptr && rocprofsys::env_vars::log_level_to_verbose(log_level) < 0)
+    {
+        return;
+    }
+    auto entries = std::vector<std::string>{};
+    auto names   = std::set<std::string>{};
+    for(const auto& [name, value] : environment)
+    {
+        entries.push_back(std::string{ name }.append("=").append(value));
+        names.insert(name);
+    }
+    rocprofsys::common_utils::print_environment(entries, names, false, k_output_prefix);
+}
+
 /// Start the tool of @p parsed with @p argv.
 [[nodiscard]] int
 start_tool(int argc, char** argv, const rocprofsys::cli::dispatch_result& parsed,
@@ -133,6 +192,46 @@ start_tool(int argc, char** argv, const rocprofsys::cli::dispatch_result& parsed
 {
     return parsed.spec->mode.has_value() ? dispatch_in_process(argc, argv, parsed)
                                          : dispatch_exec(argc, argv, parsed, program);
+}
+
+/// Read the rocsys options, then the verb's, set what they write, and start the tool
+/// with only the application: the tool reads its settings from the environment.
+[[nodiscard]] int
+run_verb(const rocprofsys::rocsys::options&      options,
+         const rocprofsys::cli::dispatch_result& parsed, char* argv0,
+         std::string_view program)
+{
+    const auto& spec = *parsed.spec;
+    if(!spec.mode)
+    {
+        return EXIT_FAILURE;
+    }
+    const auto verb =
+        rocprofsys::rocsys::verb::parse(verb_catalog(spec), options.tool_args);
+    print_messages("warning", verb.warnings);
+    if(!verb.errors.empty())
+    {
+        print_messages("error", verb.errors);
+        std::cerr << "hint: run '" << program << " " << spec.name
+                  << " --help' for its options.\n";
+        return EXIT_FAILURE;
+    }
+    if(verb.exit_code)
+    {
+        return *verb.exit_code;
+    }
+    const auto environment =
+        rocprofsys::rocsys::verb::combine(options.environment, verb.environment);
+    if(!set_environment(environment, program))
+    {
+        return EXIT_FAILURE;
+    }
+    print_variables(environment);
+    auto tool_argv = std::vector<std::string>{ argv0, "--" };
+    tool_argv.insert(tool_argv.end(), options.command.begin(), options.command.end());
+    auto pointers = rocprofsys::common_utils::to_c_argv(tool_argv);
+    return rocprofsys::common_utils::run_tool(static_cast<int>(tool_argv.size()),
+                                              pointers.data(), *spec.mode);
 }
 
 /// Read the rocsys options, set the variables they write, and start the tool with the
@@ -149,22 +248,20 @@ run_subcommand(int argc, char** argv, const rocprofsys::cli::dispatch_result& pa
     const int  first   = parsed.strip_subcommand ? 2 : 1;
     const auto options = rocprofsys::rocsys::parse_options(
         std::vector<std::string>(argv + first, argv + argc), installed_rocm_domains());
+    print_messages("warning", options.warnings);
     if(!options.errors.empty())
     {
-        for(const auto& message : options.errors)
-        {
-            std::cerr << "error: " << message << '\n';
-        }
+        print_messages("error", options.errors);
         std::cerr << "hint: run '" << program << " --help' for the rocsys options.\n";
         return EXIT_FAILURE;
     }
-    for(const auto& [name, value] : options.environment)
+    if(parsed.spec->make_catalog != nullptr)
     {
-        if(::setenv(name.c_str(), value.c_str(), 1) != 0)
-        {
-            std::cerr << program << ": failed to set " << name << '\n';
-            return EXIT_FAILURE;
-        }
+        return run_verb(options, parsed, argv[0], program);
+    }
+    if(!set_environment(options.environment, program))
+    {
+        return EXIT_FAILURE;
     }
 
     // The tool sees the command line without the rocsys options.
@@ -211,7 +308,36 @@ print_rocsys_help(std::string_view program, std::string_view topic)
         rocprofsys::rocsys::options_help(topic, installed_rocm_domains()), error);
 }
 
-/// One rocsys option in full, as "rocsys traces --help" asks for "--traces".
+/// The help of a verb with a catalog: the summary, or the topic after "--help=", from
+/// the rocsys catalog first, then the verb's.
+[[nodiscard]] int
+print_verb_help(const rocprofsys::cli::dispatch_result& parsed, std::string_view program)
+{
+    const auto& spec    = *parsed.spec;
+    const auto  catalog = verb_catalog(spec);
+    const auto  domains = installed_rocm_domains();
+    if(parsed.topic.empty())
+    {
+        std::cout << rocprofsys::rocsys::verb::summary(
+            catalog,
+            std::string{ program } + " " + std::string{ spec.name } +
+                " [options] -- <app> [app-args]",
+            rocprofsys::rocsys::options_summary(domains));
+        return EXIT_SUCCESS;
+    }
+    const auto rocsys_text = rocprofsys::rocsys::options_help(parsed.topic, domains);
+    const auto verb_text   = rocprofsys::rocsys::verb::topic_help(catalog, parsed.topic);
+    if(!rocsys_text && !verb_text)
+    {
+        std::cerr << "error: unknown help topic '" << parsed.topic << "'\nhint: run '"
+                  << program << " " << spec.name << " --help' for the topics.\n";
+        return EXIT_FAILURE;
+    }
+    std::cout << rocsys_text.value_or("") << verb_text.value_or("");
+    return EXIT_SUCCESS;
+}
+
+/// One rocsys option in full, as "rocsys trace --help" asks for "--trace".
 [[nodiscard]] int
 print_option_help(const rocprofsys::cli::dispatch_result& parsed)
 {
@@ -233,6 +359,10 @@ main(int argc, char** argv)
         case rocprofsys::cli::dispatch_kind::show_help:
             return print_rocsys_help(program, parsed.topic);
         case rocprofsys::cli::dispatch_kind::show_subcommand_help:
+            if(parsed.spec->make_catalog != nullptr)
+            {
+                return print_verb_help(parsed, program);
+            }
             rocprofsys::cli::print_subcommand_help(
                 std::cout, program, *parsed.spec,
                 rocprofsys::rocsys::options_summary(installed_rocm_domains()));

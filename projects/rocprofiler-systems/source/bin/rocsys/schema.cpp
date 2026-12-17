@@ -28,14 +28,14 @@ namespace rocprofsys::rocsys
 {
 namespace
 {
-/// A short --traces name for a ROCPROFSYS_ROCM_DOMAINS value.
+/// A short --trace name for a ROCPROFSYS_ROCM_DOMAINS value.
 struct domain_alias
 {
     std::string_view name;
     std::string_view domain;
 };
 
-/// A --traces name that turns on a host runtime through its ROCPROFSYS_USE_* switch.
+/// A --trace name that turns on a host runtime through its ROCPROFSYS_USE_* switch.
 struct runtime_trace
 {
     std::string_view name;
@@ -57,7 +57,7 @@ constexpr auto k_runtime_traces = std::to_array<runtime_trace>({
     { .name = "openshmem", .use_switch = env_vars::USE_OPENSHMEM },
 });
 
-/// Switches that add a ROCm domain on their own. --traces turns them off, so only the
+/// Switches that add a ROCm domain on their own. --trace turns them off, so only the
 /// domains it lists are traced.
 constexpr auto k_domain_switches =
     std::to_array<std::string_view>({ env_vars::USE_RCCLP, env_vars::USE_OMPT });
@@ -100,10 +100,10 @@ private:
 };
 
 parser::schema_param
-traces(const std::vector<std::string>& default_domains)
+trace(const std::vector<std::string>& default_domains)
 {
     auto param        = parser::schema_param{};
-    param.id          = "traces";
+    param.id          = "trace";
     param.category    = "tracing";
     param.description = "APIs and runtimes to trace; names left out are not traced";
     auto defaults =
@@ -127,8 +127,11 @@ traces(const std::vector<std::string>& default_domains)
         "Run 'rocsys avail -S -d -r ROCM_DOMAINS' to list every supported SDK trace "
         "domain name",
     };
-    param.type    = parser::param_type::enumeration_list;
-    param.arg     = "--traces";
+    param.type        = parser::param_type::enumeration_list;
+    param.arg         = "--trace";
+    param.arg_aliases = { "--traces" };
+    param.deprecated =
+        parser::deprecation{ .replacement = "--trace", .spellings = { "--traces" } };
     param.backend = std::string{ k_trace_backend };
     return param;
 }
@@ -167,7 +170,7 @@ parser::schema
 make_schema(const std::vector<std::string>& default_domains)
 {
     auto catalog = parser::schema{};
-    for(auto& param : std::vector{ traces(default_domains), output_path(), log_level() })
+    for(auto& param : std::vector{ trace(default_domains), output_path(), log_level() })
     {
         const auto param_id = param.id;
         if(!catalog.add_param(std::move(param)))
@@ -195,7 +198,7 @@ make_catalog(const rocm_domains& domains)
 }
 
 parser::value_map_t
-traces_environment(const std::vector<std::string>& names)
+trace_environment(const std::vector<std::string>& names)
 {
     const auto listed = [&names](std::string_view name) {
         return std::ranges::find(names, name) != names.end();
