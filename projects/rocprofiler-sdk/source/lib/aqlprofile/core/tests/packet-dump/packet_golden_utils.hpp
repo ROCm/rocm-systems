@@ -34,6 +34,7 @@ enum class packet_allocation_role
 {
     output,
     command,
+    control,
 };
 
 struct packet_allocation
@@ -258,6 +259,23 @@ expect_only_ib_target_moved(const hsa_ext_amd_aql_pm4_packet_t& baseline,
                             uintptr_t                           baseline_command_base,
                             const hsa_ext_amd_aql_pm4_packet_t& moved,
                             uintptr_t                           moved_command_base);
+
+// Registers that together hold one address: lo holds bits 12-43, hi bits 44 and up.
+struct base_register_pair
+{
+    uint32_t lo = 0;
+    uint32_t hi = 0;
+};
+
+// Every address decoded from the baseline stream must point at the same offset of the same
+// allocation in both runs, and every other dword must be unchanged. Returns the number of
+// address fields.
+size_t
+expect_addresses_follow_allocations(const std::vector<uint8_t>&            baseline_stream,
+                                    const std::vector<uint8_t>&            moved_stream,
+                                    const std::vector<packet_allocation>&  baseline,
+                                    const std::vector<packet_allocation>&  moved,
+                                    const std::vector<base_register_pair>& base_registers = {});
 
 std::vector<uint32_t>
 normalize_pmc_read_addresses(const std::vector<uint8_t>& bytes);

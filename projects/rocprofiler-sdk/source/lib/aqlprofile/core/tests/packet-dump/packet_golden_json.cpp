@@ -102,6 +102,8 @@ allocation_bases(const std::vector<packet_allocation>& allocations, uintptr_t co
     std::optional<uintptr_t> command{};
     for(const auto& allocation : allocations)
     {
+        // The SPM control buffer's base is only recorded with its allocation.
+        if(allocation.role == packet_allocation_role::control) continue;
         auto& base = allocation.role == packet_allocation_role::output ? output : command;
         if(base) throw std::runtime_error{"duplicate packet allocation role"};
         base = allocation.base;
@@ -156,6 +158,7 @@ allocation_role_name(packet_allocation_role role)
     {
         case packet_allocation_role::output: return "output";
         case packet_allocation_role::command: return "command";
+        case packet_allocation_role::control: return "control";
     }
     throw std::runtime_error{"unknown packet allocation role"};
 }

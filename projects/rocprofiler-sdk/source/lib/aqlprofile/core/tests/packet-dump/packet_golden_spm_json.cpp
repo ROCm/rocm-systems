@@ -21,7 +21,10 @@ ordered_json
 harness_environment_json()
 {
     auto environment = ordered_json::object();
-    for(const char* name : {spm_agent_check_override_env, spm_sq_32bit_env, spm_sq_even_lane_env})
+    for(const char* name : {spm_agent_check_override_env,
+                            spm_sq_32bit_env,
+                            spm_sq_even_lane_env,
+                            spm_wait_before_stop_env})
     {
         const char* value = std::getenv(name);
         environment[name] = value ? ordered_json(value) : ordered_json(nullptr);

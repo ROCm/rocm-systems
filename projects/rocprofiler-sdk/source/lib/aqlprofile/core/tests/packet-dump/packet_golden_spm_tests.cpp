@@ -209,7 +209,7 @@ TEST_F(aqlprofile_spm_packet_golden_test, dump_spm_packets)
     }
 }
 
-TEST_F(aqlprofile_spm_packet_golden_test, allocation_bases_only_change_aql_targets)
+TEST_F(aqlprofile_spm_packet_golden_test, allocation_bases_only_change_address_fields)
 {
     const auto parameters       = spm_dump_parameters();
     const auto allocation_bases = relocated_allocation_bases(relocation_seed(), 16);
@@ -238,8 +238,14 @@ TEST_F(aqlprofile_spm_packet_golden_test, allocation_bases_only_change_aql_targe
                     const auto moved =
                         generate_spm_packet_streams(agent, request, parameters, allocation_base);
 
-                    EXPECT_EQ(moved.start, baseline.start);
-                    EXPECT_EQ(moved.stop, baseline.stop);
+                    EXPECT_GT(
+                        expect_addresses_follow_allocations(
+                            baseline.start, moved.start, baseline.allocations, moved.allocations),
+                        0u);
+                    EXPECT_GT(
+                        expect_addresses_follow_allocations(
+                            baseline.stop, moved.stop, baseline.allocations, moved.allocations),
+                        0u);
                     EXPECT_EQ(moved.memory_copies, baseline.memory_copies);
                     EXPECT_EQ(moved.descriptor, baseline.descriptor);
                     EXPECT_EQ(moved.decode_queries, baseline.decode_queries);

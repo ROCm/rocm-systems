@@ -111,6 +111,189 @@ expect_only_ib_target_moved(const hsa_ext_amd_aql_pm4_packet_t& baseline,
 
 namespace
 {
+// One address in a PM4 stream: address = (lo << lo_shift) | (hi << hi_shift).
+struct address_field
+{
+    size_t   lo_dword = 0;
+    size_t   hi_dword = 0;
+    unsigned lo_shift = 0;
+    unsigned hi_shift = 0;
+};
+
+std::vector<address_field>
+decode_address_fields(const std::vector<uint8_t>&            stream,
+                      const std::vector<base_register_pair>& base_registers)
+{
+    constexpr uint32_t packet_3_cond_exec        = 0x22;
+    constexpr uint32_t packet_3_write_data       = 0x37;
+    constexpr uint32_t packet_3_wait_reg_mem     = 0x3C;
+    constexpr uint32_t packet_3_copy_data        = 0x40;
+    constexpr uint32_t packet_3_acquire_mem      = 0x58;
+    constexpr uint32_t packet_3_set_uconfig_reg  = 0x79;
+    constexpr uint32_t uconfig_space_start       = 0xC000;
+    constexpr uint32_t copy_sel_register         = 0;
+    constexpr uint32_t copy_sel_tc_l2            = 2;
+    constexpr uint32_t copy_src_sel_gfx9_memory  = 1;
+    constexpr uint32_t copy_src_sel_immediate    = 5;
+    constexpr uint32_t copy_dst_sel_gfx9_memory  = 5;
+    constexpr uint32_t write_data_dst_sel_memory = 5;
+    constexpr uint32_t wait_reg_mem_space_memory = 1;
+
+    const auto dword = [&stream](size_t index) {
+        return load_le_dword(stream.data() + index * sizeof(uint32_t));
+    };
+
+    std::vector<address_field>         fields{};
+    std::vector<std::optional<size_t>> pending_lo(base_registers.size());
+
+    const auto register_write = [&](uint32_t reg, size_t value_dword) {
+        for(size_t pair = 0; pair < base_registers.size(); ++pair)
+        {
+            if(reg == base_registers.at(pair).lo)
+            {
+                if(pending_lo.at(pair))
+                    throw std::runtime_error{"trace-buffer base low half written twice"};
+                pending_lo.at(pair) = value_dword;
+            }
+            else if(reg == base_registers.at(pair).hi)
+            {
+                if(!pending_lo.at(pair))
+                    throw std::runtime_error{"trace-buffer base high half without its low half"};
+                // STOP clears the base registers with zeros, which hold no address.
+                if(dword(*pending_lo.at(pair)) != 0 || dword(value_dword) != 0)
+                    fields.push_back({*pending_lo.at(pair), value_dword, 12, 44});
+                pending_lo.at(pair).reset();
+            }
+        }
+    };
+
+    for(const auto& packet : split_pm4_stream(stream))
+    {
+        const size_t body        = packet.byte_offset / sizeof(uint32_t) + 1;
+        const size_t body_dwords = packet.byte_size / sizeof(uint32_t) - 1;
+        if(packet.opcode == packet_3_copy_data)
+        {
+            if(body_dwords < 5) throw std::runtime_error{"short COPY_DATA packet"};
+            const uint32_t src_sel = dword(body) & 0xF;
+            const uint32_t dst_sel = (dword(body) >> 8) & 0xF;
+            if(src_sel == copy_sel_tc_l2 || src_sel == copy_src_sel_gfx9_memory)
+                fields.push_back({body + 1, body + 2, 0, 32});
+            if(dst_sel == copy_sel_tc_l2 || dst_sel == copy_dst_sel_gfx9_memory)
+                fields.push_back({body + 3, body + 4, 0, 32});
+            if(src_sel == copy_src_sel_immediate && dst_sel == copy_sel_register)
+                register_write(dword(body + 3), body + 1);
+        }
+        else if(packet.opcode == packet_3_acquire_mem)
+        {
+            if(body_dwords < 5) throw std::runtime_error{"short ACQUIRE_MEM packet"};
+            fields.push_back({body + 3, body + 4, 8, 40});
+        }
+        else if(packet.opcode == packet_3_set_uconfig_reg)
+        {
+            for(size_t value = 1; value < body_dwords; ++value)
+                register_write(
+                    uconfig_space_start + (dword(body) & 0xFFFF) + static_cast<uint32_t>(value - 1),
+                    body + value);
+        }
+        else if(packet.opcode == packet_3_write_data)
+        {
+            if(body_dwords < 4) throw std::runtime_error{"short WRITE_DATA packet"};
+            if(((dword(body) >> 8) & 0xF) == write_data_dst_sel_memory)
+                fields.push_back({body + 1, body + 2, 0, 32});
+        }
+        else if(packet.opcode == packet_3_wait_reg_mem)
+        {
+            if(body_dwords < 6) throw std::runtime_error{"short WAIT_REG_MEM packet"};
+            if(((dword(body) >> 4) & 0x3) == wait_reg_mem_space_memory)
+                fields.push_back({body + 1, body + 2, 0, 32});
+        }
+        else if(packet.opcode == packet_3_cond_exec)
+        {
+            if(body_dwords < 4) throw std::runtime_error{"short COND_EXEC packet"};
+            fields.push_back({body, body + 1, 0, 32});
+        }
+    }
+    for(const auto& lo : pending_lo)
+        if(lo) throw std::runtime_error{"trace-buffer base low half without its high half"};
+    return fields;
+}
+
+struct allocation_offset
+{
+    size_t   allocation = 0;
+    uint64_t offset     = 0;
+};
+
+// One past the end of an allocation counts as inside it.
+std::optional<allocation_offset>
+locate_address(uint64_t address, const std::vector<packet_allocation>& allocations)
+{
+    for(size_t index = 0; index < allocations.size(); ++index)
+    {
+        const auto& allocation = allocations.at(index);
+        if(address >= allocation.base && address - allocation.base <= allocation.size_bytes)
+            return allocation_offset{index, address - allocation.base};
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+size_t
+expect_addresses_follow_allocations(const std::vector<uint8_t>&            baseline_stream,
+                                    const std::vector<uint8_t>&            moved_stream,
+                                    const std::vector<packet_allocation>&  baseline,
+                                    const std::vector<packet_allocation>&  moved,
+                                    const std::vector<base_register_pair>& base_registers)
+{
+    EXPECT_EQ(moved_stream.size(), baseline_stream.size());
+    if(moved_stream.size() != baseline_stream.size()) return 0;
+
+    const auto baseline_packets = split_pm4_stream(baseline_stream);
+    const auto moved_packets    = split_pm4_stream(moved_stream);
+    EXPECT_EQ(moved_packets.size(), baseline_packets.size());
+    for(size_t index = 0; index < baseline_packets.size() && index < moved_packets.size(); ++index)
+    {
+        EXPECT_EQ(moved_packets.at(index).byte_offset, baseline_packets.at(index).byte_offset);
+        EXPECT_EQ(moved_packets.at(index).byte_size, baseline_packets.at(index).byte_size);
+        EXPECT_EQ(moved_packets.at(index).opcode, baseline_packets.at(index).opcode);
+    }
+
+    const auto address = [](const std::vector<uint8_t>& stream, const address_field& field) {
+        const auto* bytes = stream.data();
+        return (uint64_t{load_le_dword(bytes + field.lo_dword * sizeof(uint32_t))}
+                << field.lo_shift) |
+               (uint64_t{load_le_dword(bytes + field.hi_dword * sizeof(uint32_t))}
+                << field.hi_shift);
+    };
+
+    const auto        fields = decode_address_fields(baseline_stream, base_registers);
+    std::vector<bool> is_address(baseline_stream.size() / sizeof(uint32_t), false);
+    for(const auto& field : fields)
+    {
+        is_address.at(field.lo_dword) = true;
+        is_address.at(field.hi_dword) = true;
+
+        const auto lhs = locate_address(address(baseline_stream, field), baseline);
+        const auto rhs = locate_address(address(moved_stream, field), moved);
+        EXPECT_TRUE(lhs && rhs) << "address at dword " << field.lo_dword
+                                << " is outside every allocation";
+        if(!lhs || !rhs) continue;
+        EXPECT_EQ(rhs->allocation, lhs->allocation) << "address at dword " << field.lo_dword;
+        EXPECT_EQ(rhs->offset, lhs->offset) << "address at dword " << field.lo_dword;
+    }
+
+    for(size_t index = 0; index < is_address.size(); ++index)
+    {
+        if(is_address.at(index)) continue;
+        EXPECT_EQ(load_le_dword(moved_stream.data() + index * sizeof(uint32_t)),
+                  load_le_dword(baseline_stream.data() + index * sizeof(uint32_t)))
+            << "non-address dword " << index << " changed";
+    }
+    return fields.size();
+}
+
+namespace
+{
 std::optional<uintptr_t>
 deterministic_address(uintptr_t base, size_t index, size_t size)
 {
@@ -599,11 +782,19 @@ generate_spm_packet_streams(aqlprofile_agent_handle_t                      agent
                                          {packet_phase::start, aql_ib_target(packets.start_packet)},
                                          {packet_phase::stop, aql_ib_target(packets.stop_packet)},
                                      },
-                                     2);
+                                     3);
         const auto descriptor_location =
             locate_allocation(capture, descriptor.data, descriptor.size);
         if(!descriptor_location || descriptor_location->first == layout.command_index)
             throw std::runtime_error{"SPM descriptor is not inside the output allocation"};
+        // The allocation holding neither the commands nor the descriptor is the per-XCC control
+        // buffer that START and STOP write their timestamps and signals into.
+        for(auto& allocation : layout.allocations)
+        {
+            if(allocation.observed_call_index != layout.command_index &&
+               allocation.observed_call_index != descriptor_location->first)
+                allocation.role = packet_allocation_role::control;
+        }
 
         spm_packet_streams result{};
         result.aql                         = packets;
