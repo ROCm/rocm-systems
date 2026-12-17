@@ -114,6 +114,7 @@ public:
   /// A retiring frontend can stop new packets and autonomous retries
   /// before it is safe to wait for the worker to detach.
   std::stop_token ring_stop{};
+  std::optional<SdmaHdpRegisters> hdp_registers{};
 };
 
 /// @brief Processes the union of SDMA packets used by legacy and PCI queues.
