@@ -27,14 +27,6 @@ RJ_DIAGNOSTIC_POP
 
 namespace rocjitsu::amdgpu {
 
-enum class AqlBlockedReason : uint8_t {
-  None,
-  HeaderInvalid,
-  DependencyUnsatisfied,
-  MemoryUnavailable,
-  AdmissionUnavailable,
-};
-
 enum class AqlPacketDiagnostic : uint8_t {
   None,
   UnsupportedPacketType,

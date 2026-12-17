@@ -1276,6 +1276,49 @@ TEST(CommandProcessorPacketFetch, ConcurrentHeaderPublishersMakeThePacketBodyVis
   }
 }
 
+TEST(CommandProcessorPacketFetch, ChangedRingDropsPendingAndCompletedRestorePolls) {
+  GpuMemory memory("memory");
+  GpuVm gpu_vm;
+  const AddressSpaceHandle space =
+      gpu_vm.register_unrouted_address_space(7, std::make_shared<IdentityAddressSpaceTranslator>(),
+                                             std::make_shared<GpuMemoryPhysicalAccess>(memory));
+  ASSERT_TRUE(space);
+  constexpr uint64_t read_pointer = 0x80, write_pointer = 0x88;
+  constexpr uint64_t ring = 0x100, replacement = 0x200;
+  ASSERT_EQ(gpu_vm.atomic_store(space, read_pointer, 8, 0), VmAccessOutcome::Complete);
+  ASSERT_EQ(gpu_vm.atomic_store(space, write_pointer, 8, 1), VmAccessOutcome::Complete);
+  ASSERT_EQ(gpu_vm.atomic_store(space, ring, 4, HSA_PACKET_TYPE_INVALID),
+            VmAccessOutcome::Complete);
+  ASSERT_EQ(gpu_vm.atomic_store(space, replacement, 4, HSA_PACKET_TYPE_BARRIER_AND),
+            VmAccessOutcome::Complete);
+
+  for (const bool poll_before_reconfigure : {false, true}) {
+    SCOPED_TRACE(poll_before_reconfigure);
+    CommandProcessor cp("cp");
+    cp.set_gpu_vm(&gpu_vm);
+    const uint64_t id = cp.register_queue({.address_space = space,
+                                           .process_id = 7,
+                                           .queue_id = 1,
+                                           .ring_base_va = ring,
+                                           .ring_size = kAqlPacketBytes,
+                                           .read_ptr_va = read_pointer,
+                                           .write_ptr_va = write_pointer,
+                                           .last_doorbell = UINT64_MAX,
+                                           .poll_producer = true});
+    ASSERT_NE(id, 0u);
+    if (poll_before_reconfigure) {
+      ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+    }
+    ASSERT_TRUE(cp.update_queue_registration(id, replacement, kAqlPacketBytes, 100));
+    ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+    EXPECT_EQ(cp.accepted_entry_count_for_test(1, 7), 0u);
+    cp.notify_queue_doorbell(id, 0);
+    cp.drain_doorbell_inbox_for_test();
+    ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+    EXPECT_EQ(cp.accepted_entry_count_for_test(1, 7), 1u);
+  }
+}
+
 TEST(CommandProcessorPacketFetch, ReservedWriteIndexWaitsForInitialDoorbellPublication) {
   GpuMemory memory("memory");
   GpuVm gpu_vm;

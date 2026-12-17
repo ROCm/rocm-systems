@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -23,6 +24,12 @@ namespace rocjitsu {
 class AtHubBlockModel;
 class MemoryHubBlockModel;
 class SoC;
+
+/// A PCI notification retains the binding captured at admission through delivery.
+struct HqdDoorbellBinding {
+  amdgpu::QueueHandle handle;
+  bool user_queue;
+};
 
 /// @brief Decode the HQD selected by GRBM_GFX_CNTL on one compute complex.
 /// @details This block owns register banks and the binding of doorbells to
@@ -47,11 +54,13 @@ public:
   [[nodiscard]] std::function<void()> begin_register_write(uint64_t byte_offset, uint32_t,
                                                            PciMemoryAccess &memory) override;
   /// @brief Capture the generation-checked binding at doorbell admission.
-  [[nodiscard]] amdgpu::QueueHandle doorbell_queue(uint64_t byte_offset) const;
+  [[nodiscard]] std::shared_ptr<const HqdDoorbellBinding>
+  doorbell_queue(uint64_t byte_offset) const;
   [[nodiscard]] DoorbellDisposition submit(amdgpu::QueueHandle queue, uint64_t producer,
                                            std::size_t width);
   /// @brief Called only after frontend admission and its completions drain.
   [[nodiscard]] bool teardown_queues();
+  /// Retry drains that retained a live queue for outstanding CP publications.
   [[nodiscard]] bool retry_dequeues();
 
 private:
@@ -59,21 +68,33 @@ private:
 
   struct Configuration {
     amdgpu::ComputeHqd ring;
+    uint64_t mqd_base;
     uint32_t vmid;
     uint32_t control;
     bool aql;
     uint32_t read_pointer;
     uint64_t cursor_revision;
+    bool poll_producer;
+  };
+
+  struct Pm4QueueIdentity {
+    uint16_t pasid;
+    uint64_t mqd_base;
+    amdgpu::QueueRingLayout ring;
+    friend bool operator==(const Pm4QueueIdentity &, const Pm4QueueIdentity &) = default;
   };
 
   struct Slot {
     uint64_t revision = 0;
     uint64_t cursor_revision = 0;
     bool enabled = false;
+    bool poll_producer = false;
     bool drain_pending = false;
     bool close_failed = false;
-    amdgpu::QueueHandle handle{};
+    std::shared_ptr<const HqdDoorbellBinding> binding;
     std::optional<uint32_t> doorbell;
+    std::optional<Pm4QueueIdentity> pm4_identity;
+    std::shared_ptr<amdgpu::Pm4RingCheckpoint> pm4_checkpoint;
   };
 
   void select(uint32_t selector);

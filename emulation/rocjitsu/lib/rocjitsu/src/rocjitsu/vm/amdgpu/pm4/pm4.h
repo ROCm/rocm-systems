@@ -177,8 +177,8 @@ struct Pm4Submission {
   std::function<void(bool)> complete;
 };
 
-/// @brief Shader and graphics register files and ordered command streams for one CP queue.
-struct ComputeCommandState {
+/// Shader and graphics register state retained across a direct-ring preemption.
+struct Pm4RegisterState {
   using ContextRegisters = std::array<uint32_t, 0x2000>;
 
   uint64_t indirect_base = 0;
@@ -188,6 +188,17 @@ struct ComputeCommandState {
   std::array<uint32_t, 0x4000> uconfig_registers{};
   /// One saved context bank; nested CLEAR_STATE pushes are unsupported.
   std::unique_ptr<ContextRegisters> saved_context_registers;
+};
+
+/// Owned by one direct HQD and accessed by CP under its queue lock. A parked
+/// queue releases all command frames, backing transactions and VM leases.
+struct Pm4RingCheckpoint {
+  std::unique_ptr<Pm4RegisterState> registers;
+  uint64_t consumer = 0;
+  uint64_t producer = 0;
+};
+
+struct ComputeCommandState : Pm4RegisterState {
   std::deque<Pm4Submission> submissions;
 };
 

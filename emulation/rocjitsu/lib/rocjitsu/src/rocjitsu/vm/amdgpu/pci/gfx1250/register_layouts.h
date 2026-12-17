@@ -41,6 +41,7 @@ inline constexpr SdmaRegisterLayout kSdma71 = {
                {.client_id = 0x0a, .source_id = 49, .ring_id = 0x10, .node_id = 2}}}};
 
 inline constexpr InterruptRingLayout kOss710 = {.version = {IpHardwareId::OssSys, 7, 1, 0},
+                                                .vmid_lut = std::nullopt,
                                                 .bus_address_space = 2,
                                                 .control = 0x0080,
                                                 .read_pointer = 0x0081,
