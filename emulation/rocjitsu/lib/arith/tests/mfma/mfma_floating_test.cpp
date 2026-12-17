@@ -125,8 +125,8 @@ void arithmetic(Function entry, uint32_t factor_mask = UINT32_MAX,
             }
             int status =
                 target(cpu | semantics, controls, d, RegisterOperand{a}, RegisterOperand{b}, c);
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == rocjitsu::arith::test::kStrictNan ||
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
               ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               EXPECT_EQ(storage, input);
               continue;
@@ -536,9 +536,8 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
       b.fill(0x3f000000U);
       const uint32_t preserved_sum =
           idx == 4 ? 0x01000000U : (idx == 3 ? 0x00800000U : 0x00400000U);
-      for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+                           rocjitsu::arith::test::kStrictFpStatus}) {
         ASSERT_EQ(entries[idx](cpu | sem, 0, dp, ap, bp, cp), RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(d[0][0], preserved_sum);
         ASSERT_EQ(
@@ -554,12 +553,12 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
       // and accumulates normal products under FLUSH_OUTPUT.
       a.fill(0x00400000U);
       b.fill(0x41000000U);
-      ASSERT_EQ(entries[idx](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+      ASSERT_EQ(entries[idx](cpu | rocjitsu::arith::test::kStrictNan |
                                  RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
                              0, dp, ap, bp, cp),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0][0], 0x00000000U);
-      ASSERT_EQ(entries[idx](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+      ASSERT_EQ(entries[idx](cpu | rocjitsu::arith::test::kStrictNan |
                                  RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                              0, dp, ap, bp, cp),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -568,7 +567,7 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
       b.fill(0x40000000U);
       // cbsz >= 5 rejects strict exact requests without writes.
       d[0].fill(0xdeadbeefU);
-      EXPECT_EQ(entries[idx](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 5, dp, ap, bp, cp),
+      EXPECT_EQ(entries[idx](cpu | rocjitsu::arith::test::kStrictNan, 5, dp, ap, bp, cp),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(d[0][0], 0xdeadbeefU);
       EXPECT_EQ(entries[idx](cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1ULL << 10, nullptr, nullptr,
@@ -593,7 +592,7 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
       a[k * 16 + 4] = a_w2[k];
       b[k * 16 + 15] = b_w2[k];
     }
-    const uint64_t base = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t base = cpu | rocjitsu::arith::test::kStrictNan;
     ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx950(
                   base | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
@@ -688,15 +687,14 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   c[1][0] = 0x0046078cU;
   for (uint64_t cpu : levels) {
     for (uint64_t ovfl : {uint64_t{0}, RJ_INTERNAL_ARITH_FP16_OVFL}) {
-      ASSERT_EQ(
-          rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ovfl, 0, dp, ap[0], bp[0], cp),
-          RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
+                    cpu | rocjitsu::arith::test::kStrictNan | ovfl, 0, dp, ap[0], bp[0], cp),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0][0], 0x7f800000U);
       EXPECT_EQ(d[1][0], 0x3fc087aaU);
     }
     ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                  cpu | rocjitsu::arith::test::kStrictNan |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                   0, dp, ap[0], bp[0], cp),
@@ -709,11 +707,11 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   c[0].fill(0x80000000U);
   for (uint64_t cpu : levels) {
     ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap[0], bp[0], cp),
+                  cpu | rocjitsu::arith::test::kStrictNan, 0, dp, ap[0], bp[0], cp),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0][0], 0x80000001U);
     ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                  cpu | rocjitsu::arith::test::kStrictNan |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                   0, dp, ap[0], bp[0], cp),
@@ -724,13 +722,13 @@ TEST(MfmaF32, Gfx950ExactModesControlsAndGuards) {
   a.fill(0U);
   b.fill(0x7f800000U);
   c[0].fill(0x7fc00123U);
-  ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap[0], bp[0], cp),
+  ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(rocjitsu::arith::test::kStrictNan,
+                                                                  0, dp, ap[0], bp[0], cp),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(d[0][0], 0xffc00000U);
   a.fill(0x7f800055U);
-  ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, dp, ap[0], bp[0], cp),
+  ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(rocjitsu::arith::test::kStrictNan,
+                                                                  0, dp, ap[0], bp[0], cp),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(d[0][0], 0x7fc00055U);
 
@@ -825,9 +823,9 @@ TEST(MfmaF32, Gfx950FlushOutputUsesTininessAfterRounding) {
     b.fill(test.b);
     for (int idx = 0; idx < test.shapes; ++idx) {
       for (uint64_t cpu : supported_cpu_levels()) {
-        for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        for (uint64_t sem :
+             {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+              rocjitsu::arith::test::kStrictFpStatus}) {
           for (uint64_t denorm : {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS},
                                   uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
                                   uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -931,9 +929,8 @@ TEST(MfmaF32, OlderDenormalPoliciesAndIgnoredOverflowMode) {
             }
             int status = entry(cpu | semantics | flush | RJ_INTERNAL_ARITH_FP16_OVFL, 0, d, pa[0],
                                pb[0], pc);
-            bool strict =
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+            bool strict = semantics == rocjitsu::arith::test::kStrictFpStatus ||
+                          semantics == rocjitsu::arith::test::kStrictNan;
             ASSERT_EQ(status, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                      : RJ_INTERNAL_ARITH_SUCCESS);
             for (const auto &reg : output) {
@@ -1053,8 +1050,8 @@ TEST(MfmaHalf, OlderFixedDenormalPolicies) {
                                     : run(rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx908))
                           : (gfx90a ? run(rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx90a)
                                     : run(rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx908));
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == rocjitsu::arith::test::kStrictNan ||
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
               ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               continue;
             }

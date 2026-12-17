@@ -265,7 +265,7 @@ fn saved_arithmetic_policy_is_rejected_by_hardware_dbt() {
     let mut profile: serde_json::Value =
         serde_json::from_str(&env.ok(&["profile", "show", "mi350x"])).unwrap();
     profile["emulator"]["options"]["arithmetic_semantics"] =
-        serde_json::json!({"String": "bit_exact_strict"});
+        serde_json::json!({"String": "bit_exact_nan"});
     for (name, backend, args) in [
         ("strict-cpu", "rocjitsu", vec!["--emulator", "rocjitsu-dbt"]),
         ("strict-dbt", "rocjitsu-dbt", vec![]),
@@ -3566,7 +3566,7 @@ fn budget_and_bit_exact_flags_reach_a_supplied_config_and_leave_the_file_alone()
     ]);
 
     let config: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(config["arithmetic"]["semantics"], "bit_exact_best_effort");
+    assert_eq!(config["arithmetic"]["semantics"], "bit_exact");
     assert_eq!(config["cpu_thread_budget"], 4);
     assert_eq!(config["vm"]["gpu"]["num_gpus"], 1);
     assert_eq!(std::fs::read_to_string(&supplied).unwrap(), before);

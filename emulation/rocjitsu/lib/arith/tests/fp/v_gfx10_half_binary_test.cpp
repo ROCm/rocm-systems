@@ -3,6 +3,7 @@
 
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "fp/binary_arithmetic_test.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -31,9 +32,8 @@ void check_status(Call call, uint16_t overflow_a, uint16_t overflow_b,
   };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+          rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       for (const auto &c : cases) {
         Registers<3, Lanes> input;
         input.v[0][Lanes - 1] = c.a;
@@ -49,9 +49,7 @@ void check_status(Call call, uint16_t overflow_a, uint16_t overflow_b,
           EXPECT_EQ(uint16_t(input.v[2][Lanes - 1]), nan_result) << semantics;
         }
         EXPECT_EQ(status,
-                  prior | (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                               ? c.causes
-                               : 0));
+                  prior | (semantics == rocjitsu::arith::test::kStrictFpStatus ? c.causes : 0));
       }
     }
   }
@@ -208,8 +206,8 @@ TEST(Gfx10HalfAliases, MissingStorageAndEncodingValidationPrecedeWrites) {
   b[63] = 0x3c00;
   const uint32_t *ap = a, *bp = b;
   uint32_t *dp = dest;
-  constexpr auto reporting = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                             RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+  constexpr auto reporting =
+      rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   constexpr uint64_t exec = uint64_t{1} << 63;
   for (auto op :
        {rj_internal_arith_v_add_f16_w64_gfx1010, rj_internal_arith_v_add_f16_w64_gfx1030,
@@ -231,8 +229,8 @@ TEST(Gfx10HalfAliases, MissingStorageAndEncodingValidationPrecedeWrites) {
     EXPECT_EQ(status, 0x41u);
     const uint32_t bits = dest[63];
     dest[63] = 0xdeadbeef;
-    ASSERT_EQ(op(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                 exec, 0, dp, ap, bp, nullptr),
+    ASSERT_EQ(op(rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, exec, 0,
+                 dp, ap, bp, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(dest[63], bits);
   }
@@ -247,7 +245,7 @@ TEST(OrdinaryRdnaHalf, PackedSelectedCausesAndLane63) {
   uint32_t *d = dd;
   for (auto call :
        {rj_internal_arith_v_pk_fma_f16_w64_gfx11, rj_internal_arith_v_pk_fma_f16_w64_gfx1201}) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics : {rocjitsu::arith::test::kStrictFpStatus}) {
       const uint64_t flags = semantics | (call == rj_internal_arith_v_pk_fma_f16_w64_gfx11
                                               ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
                                               : 0);
@@ -276,7 +274,7 @@ TEST(OrdinaryRdnaHalf, PackedFmacUsesBothHalvesOfOldDestination) {
     const uint32_t *a = aa, *b = bb;
     uint32_t *d = dd, status = 0x40;
     const uint64_t flags =
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        rocjitsu::arith::test::kStrictFpStatus |
         (op == rj_internal_arith_v_pk_fmac_f16_w64_gfx11 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
     ASSERT_EQ(op(flags, 1ULL << 63, RJ_INTERNAL_ARITH_PK_NEG_LO_C, d, a, b, &status),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);

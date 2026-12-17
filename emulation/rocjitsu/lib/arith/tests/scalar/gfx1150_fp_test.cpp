@@ -5,6 +5,7 @@
 #include "common/cpu.h"
 #include "common/floating_point.h"
 #include "common/half_reference.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include <algorithm>
 #include <bit>
@@ -21,8 +22,8 @@ constexpr uint32_t kInitialFpStatus = 0x100;
 template <typename Call>
 void check_dx10_numeric(Call call, uint32_t expected_result, uint32_t initial_result = 0xdeadbeef) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (auto semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (auto semantics :
+         {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       uint32_t result = initial_result, status = kInitialFpStatus;
       EXPECT_EQ(call(cpu | semantics, &result, &status), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result, expected_result);
@@ -58,7 +59,7 @@ TEST(Gfx1150ScalarFp, Binary) {
     const uint32_t quiet = test.half ? 0x200 : 0x400000;
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
         uint32_t result = 0, status = kInitialFpStatus;
         ASSERT_EQ(test.call(cpu | semantics, 0, &result, two, one, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -70,7 +71,7 @@ TEST(Gfx1150ScalarFp, Binary) {
       }
       for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
         uint32_t result = 0, status = kInitialFpStatus;
-        ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        ASSERT_EQ(test.call(cpu | rocjitsu::arith::test::kStrictFpStatus |
                                 RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | ieee,
                             0, &result, snan, one, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -93,9 +94,8 @@ TEST(Gfx1150ScalarFp, Binary) {
       const uint32_t expected = test.half ? rocjitsu::arith::test::half_bits(exact)
                                           : std::bit_cast<uint32_t>(float(exact));
       uint32_t result = 0, status = kInitialFpStatus;
-      ASSERT_EQ(
-          test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, &result, a, b, &status),
-          RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, &result, a, b, &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result, expected);
       ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, &result, a, b, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -141,13 +141,13 @@ TEST(Gfx1150ScalarFp, Round) {
     const uint32_t snan = test.half ? 0x7c11 : 0x7f800123;
     for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
       uint32_t result = 0, status = kInitialFpStatus;
-      ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+      ASSERT_EQ(test.call(rocjitsu::arith::test::kStrictFpStatus |
                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | ieee,
                           0, &result, input, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result, test.result == 1 ? one : two);
       EXPECT_EQ(status, kInitialFpStatus);
-      ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+      ASSERT_EQ(test.call(rocjitsu::arith::test::kStrictFpStatus |
                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | ieee,
                           0, &result, snan, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -185,13 +185,13 @@ TEST(Gfx1150ScalarFp, Fma) {
     const uint32_t snan = test.half ? 0x7c11 : 0x7f800123;
     for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
       uint32_t result = one, status = kInitialFpStatus;
-      ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+      ASSERT_EQ(test.call(rocjitsu::arith::test::kStrictFpStatus |
                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | ieee,
                           0, &result, one, one, one, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result, two);
       result = snan;
-      ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+      ASSERT_EQ(test.call(rocjitsu::arith::test::kStrictFpStatus |
                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | ieee,
                           0, &result, one, one, snan, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -200,8 +200,8 @@ TEST(Gfx1150ScalarFp, Fma) {
     }
     if (test.half) {
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+            rocjitsu::arith::test::kStrictFpStatus}) {
         for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
           uint32_t result = snan, status = kInitialFpStatus;
           ASSERT_EQ(test.call(semantics | ieee, 0, &result, one, one, snan, &status),
@@ -218,12 +218,10 @@ TEST(Gfx1150ScalarFp, Fma) {
                                   &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(result, 0xfe00U);
-              EXPECT_EQ(
-                  status,
-                  kInitialFpStatus |
-                      (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                           ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
-                           : 0));
+              EXPECT_EQ(status,
+                        kInitialFpStatus | (semantics == rocjitsu::arith::test::kStrictFpStatus
+                                                ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
+                                                : 0));
             }
           }
         }
@@ -255,7 +253,7 @@ TEST(Gfx1150ScalarFp, Conversion) {
   // On gfx1151 and gfx1201, S_CVT_I32_F32(1.5) leaves INEXACT clear.
   for (auto call : {rj_internal_arith_s_cvt_i32_f32, rj_internal_arith_s_cvt_i32_f32_gfx1150}) {
     const uint64_t flags =
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        rocjitsu::arith::test::kStrictFpStatus |
         (call == rj_internal_arith_s_cvt_i32_f32_gfx1150 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
     uint32_t result = 0, status = kInitialFpStatus;
     ASSERT_EQ(call(flags, 0, &result, 0x3fc00000, &status), RJ_INTERNAL_ARITH_SUCCESS);
@@ -267,8 +265,7 @@ TEST(Gfx1150ScalarFp, Conversion) {
   }
   for (const auto &test : cases) {
     uint32_t result = 0, status = kInitialFpStatus;
-    ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, &result, test.input,
-                        &status),
+    ASSERT_EQ(test.call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, &result, test.input, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(result, test.result);
     EXPECT_EQ(status, kInitialFpStatus);
@@ -278,9 +275,8 @@ TEST(Gfx1150ScalarFp, Conversion) {
   }
   uint32_t result = 0, status = kInitialFpStatus;
   ASSERT_EQ(rj_internal_arith_s_cvt_pk_rtz_f16_f32_gfx1150(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                    RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                0, &result, 0x3f800001, 0x40000000, &status),
+                rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 0,
+                &result, 0x3f800001, 0x40000000, &status),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, 0x40003c00U);
   EXPECT_EQ(status, kInitialFpStatus);
@@ -296,18 +292,17 @@ TEST(Gfx1150ScalarFp, CompareGateAndAbi) {
   for (const auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (auto gate : {uint64_t(0), RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF}) {
       uint32_t result = 8, status = kInitialFpStatus;
-      ASSERT_EQ(rj_internal_arith_s_cmp_u_f32_gfx1150(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | gate, 0,
-                    &result, 0x7f800111, 0x3f800000, &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          rj_internal_arith_s_cmp_u_f32_gfx1150(cpu | rocjitsu::arith::test::kStrictFpStatus | gate,
+                                                0, &result, 0x7f800111, 0x3f800000, &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result, 1U);
       EXPECT_EQ(status, kInitialFpStatus | (gate ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID : 0));
     }
     uint32_t result = 8, status = kInitialFpStatus;
-    ASSERT_EQ(rj_internal_arith_s_cmp_eq_f16_gfx1150(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                  0, &result, 1, 1, nullptr),
+    ASSERT_EQ(rj_internal_arith_s_cmp_eq_f16_gfx1150(cpu | rocjitsu::arith::test::kStrictFpStatus |
+                                                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+                                                     0, &result, 1, 1, nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(result, 8U);
     EXPECT_EQ(rj_internal_arith_s_cmp_eq_f16_gfx1150(cpu, 1, &result, 1, 1, &status),

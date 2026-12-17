@@ -36,9 +36,6 @@ uint32_t signed_immediate(uint16_t immediate) {
 // Return errors before changing outputs.
 int rj_internal_arith_s_mov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                 uint32_t a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move(flags, instruction_flags, d, a, true);
 }
 
@@ -46,9 +43,6 @@ int rj_internal_arith_s_mov_b32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_internal_arith_s_mov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                 uint64_t a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move(flags, instruction_flags, d, a, true);
 }
 
@@ -56,9 +50,6 @@ int rj_internal_arith_s_mov_b64(uint64_t flags, uint64_t instruction_flags, uint
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
 int rj_internal_arith_s_cmov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, uint32_t input_scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move(flags, instruction_flags, d, a, (input_scc & 1) != 0);
 }
 
@@ -66,9 +57,6 @@ int rj_internal_arith_s_cmov_b32(uint64_t flags, uint64_t instruction_flags, uin
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
 int rj_internal_arith_s_cmov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                  uint64_t a, uint32_t input_scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move(flags, instruction_flags, d, a, (input_scc & 1) != 0);
 }
 
@@ -76,9 +64,6 @@ int rj_internal_arith_s_cmov_b64(uint64_t flags, uint64_t instruction_flags, uin
 // Return errors before changing outputs.
 int rj_internal_arith_s_movk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move(flags, instruction_flags, d, signed_immediate(immediate), true);
 }
 
@@ -86,9 +71,6 @@ int rj_internal_arith_s_movk_i32(uint64_t flags, uint64_t instruction_flags, uin
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
 int rj_internal_arith_s_cmovk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint16_t immediate, uint32_t input_scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move(flags, instruction_flags, d, signed_immediate(immediate), (input_scc & 1) != 0);
 }
 
@@ -96,9 +78,6 @@ int rj_internal_arith_s_cmovk_i32(uint64_t flags, uint64_t instruction_flags, ui
 // Return errors before changing outputs.
 int rj_internal_arith_s_getpc_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                   uint64_t pc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   const uint64_t next = (pc + 4) & 0x0000ffffffffffffULL;
   return rj_internal_arith_s_mov_b64(flags, instruction_flags, d,
                                      (next ^ (1ULL << 47)) - (1ULL << 47));

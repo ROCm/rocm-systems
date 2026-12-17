@@ -16,9 +16,6 @@ int dx9_mul(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint32_
   if (missing_fp_status(flags, exec, status)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     if (mode & RJ_INTERNAL_ARITH_ALU_SDWA) {
       return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;

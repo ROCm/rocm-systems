@@ -146,16 +146,14 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
 
             int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
                               r.v[2], uint16_t(0x3555), &fp_status);
-            if (!gfx12 &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!gfx12 && semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
-            bool reporting =
-                gfx12 && (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+            bool reporting = gfx12 && (semantics == rocjitsu::arith::test::kStrictFpStatus);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {
@@ -188,9 +186,8 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
           }
           Mask exec_mask = Mask(1) << lane;
           uint32_t fp_status = 0x80000000U;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], uint16_t(0x3c01),
-                         &fp_status),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, exec_mask, instruction_flags,
+                         r.v[6], r.v[0], r.v[2], uint16_t(0x3c01), &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t causes = test.causes;
           EXPECT_EQ(fp_status, 0x80000000U | causes);
@@ -199,16 +196,14 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
           for (int part = 0; part < 1; ++part) {
             rocjitsu::arith::test::write_fp(r.v + 4, lane, 16, test.c, part);
           }
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], uint16_t(0x3c01),
-                         &fp_status),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, exec_mask, instruction_flags,
+                         r.v[6], r.v[0], r.v[2], uint16_t(0x3c01), &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
           Registers before = r;
           exec_mask = 0;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], uint16_t(0x3c01),
-                         &fp_status),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, exec_mask, instruction_flags,
+                         r.v[6], r.v[0], r.v[2], uint16_t(0x3c01), &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           r.expect_preserved(before, 0, 0);
           EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
@@ -279,8 +274,8 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
       r.v[0][0] = 0x3f800001U;
       r.v[2][0] = MultiplyConstant ? 0xbf800000U : 0x3f800001U;
       uint32_t status = 0x80000000U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, Mask(1), 0,
-                     r.v[6], r.v[0], r.v[2], MultiplyConstant ? 0x3f800001U : 0xbf800000U, &status),
+      ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | rounding, Mask(1), 0, r.v[6], r.v[0],
+                     r.v[2], MultiplyConstant ? 0x3f800001U : 0xbf800000U, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0], rounding == RJ_INTERNAL_ARITH_FP_ROUND_UP ? 0x34800001U : 0x34800000U);
       EXPECT_EQ(status, 0x80000000U);
@@ -291,8 +286,7 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
     Registers r = input;
     r.v[0][0] = r.v[2][0] = 0x3f800000U;
     uint32_t status = 0;
-    int result = call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+    int result = call(cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
                       Mask(1), 0, r.v[6], r.v[0], r.v[2], 0x3f800000U, &status);
     ASSERT_EQ(result, gfx12 ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS : RJ_INTERNAL_ARITH_SUCCESS);
     if (!gfx12) {
@@ -308,8 +302,8 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
       r.v[0][0] = 0;
       r.v[2][0] = 0x7f800000U;
       uint32_t status = 0x80000000U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1), 0,
-                     r.v[6], r.v[0], r.v[2], 0x40490fdbU, &status),
+      ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, Mask(1), 0, r.v[6], r.v[0],
+                     r.v[2], 0x40490fdbU, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0], MultiplyConstant ? 0x7f800000U : 0xffc00000U);
       EXPECT_EQ(status, MultiplyConstant ? 0x80000000U : 0x80000001U);
@@ -357,16 +351,14 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
 
             int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
                               r.v[2], 0x3eaaaaabU, &fp_status);
-            if (!gfx12 &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!gfx12 && semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
-            const bool reporting =
-                gfx12 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            const bool reporting = gfx12 && semantics == rocjitsu::arith::test::kStrictFpStatus;
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {

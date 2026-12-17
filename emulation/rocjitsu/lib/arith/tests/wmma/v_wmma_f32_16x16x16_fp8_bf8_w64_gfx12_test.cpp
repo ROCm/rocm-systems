@@ -156,8 +156,8 @@ TEST(WmmaF32FP8BF8W64Gfx12, ExactDot8StageBoundary) {
     set_wmma_gfx12_small<8, 64>(regs.v + 1, 15, 8, 0x3c);
     wmma_gfx12_acc<64>(regs.v + 2, 15, 15) = 0x4b800000;
     ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, regs.v + 2,
-                  regs.v[0], regs.v[1], regs.v + 2),
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 0, regs.v + 2, regs.v[0], regs.v[1],
+                  regs.v + 2),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(wmma_gfx12_acc<64>(regs.v + 2, 15, 15), 0x4b7fffffU);
   }

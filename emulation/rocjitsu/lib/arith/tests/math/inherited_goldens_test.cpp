@@ -7,6 +7,7 @@
 #include "common/capture_hash.h"
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
 #include <bit>
@@ -50,7 +51,7 @@ TEST(InheritedMathGoldens, Encodings) {
     for (const auto &sample : cases) {
       Registers<2, 32> r;
       r.v[0][0] = sample.input;
-      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+      const uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                              (sample.quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
       ASSERT_EQ(calls[sample.operation](flags, 1, 0, r.v[1], r.v[0], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -71,9 +72,8 @@ void check_digest(Call call, uint32_t first, int count, uint64_t expected, bool 
       r.v[0][lane] = fraction ? first | std::bit_cast<uint32_t>(float(base + lane) * 0x1p-24f)
                               : first + uint32_t(base + lane);
     }
-    ASSERT_EQ(
-        call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0xffffffffU, 0, r.v[1], r.v[0], nullptr),
-        RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(call(rocjitsu::arith::test::kStrictNan, 0xffffffffU, 0, r.v[1], r.v[0], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (int lane = 0; lane < 32; ++lane) {
       digest = capture_hash_word(digest, r.v[1][lane]);
     }

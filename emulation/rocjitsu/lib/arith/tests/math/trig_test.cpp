@@ -43,8 +43,7 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
         for (int lane = 0; lane < Lanes; ++lane) {
           r.v[0][lane] = base + lane;
         }
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                           RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+        ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
                        WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v[1], r.v[0], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
@@ -100,7 +99,7 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v[d], actual.v[0], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status & 0xffffff80U, 0x80000000U);
-          if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (semantics != rocjitsu::arith::test::kStrictFpStatus) {
             EXPECT_EQ(status, 0x80000000U);
           }
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -159,12 +158,12 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
               expected = half_value(half_bits(expected));
               expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(actual.v[d][lane] >> shift))),
                          float(expected),
-                         exact ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                         exact ? rocjitsu::arith::test::kStrictNan
                                : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/0.0005f, /*rtol=*/0.0f);
             } else {
               expect_f32(actual.v[d][lane], float(expected),
-                         exact ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                         exact ? rocjitsu::arith::test::kStrictNan
                                : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/8e-7f, /*rtol=*/0.0f);
             }
@@ -189,8 +188,8 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
           (Half ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0));
   // gfx1151 (MODE 0xf0) and gfx1201 give the same causes over every FP16 input
   // and this FP32 sample. Inactive signaling NaNs contribute nothing.
-  constexpr uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                             (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
+  constexpr uint64_t flags =
+      rocjitsu::arith::test::kStrictFpStatus | (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   uint64_t hash = capture_hash_seed;
   Registers<2, Lanes> r;
   for (int lane = 0; lane < Lanes; ++lane) {
@@ -298,7 +297,7 @@ TEST(MathSinF32W32Gfx12, OutputDenormalSigns) {
       r.v[0][1] = 0x80000001U;
       r.v[0][2] = 0x80149d40U; // Normal SIN result becomes subnormal only after div:2.
       uint32_t status = 0;
-      const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+      const auto flags = cpu | rocjitsu::arith::test::kStrictNan;
       ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx12(flags, 7, RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
                                                       r.v[1], r.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -328,7 +327,7 @@ TEST(MathTrigWave64, SubnormalWidthAndModifierCauses) {
                                               : rj_internal_arith_v_cos_f32_w64)
                                      : (gfx12 ? rj_internal_arith_v_sin_f32_w64_gfx12
                                               : rj_internal_arith_v_sin_f32_w64));
-          const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
           for (auto mod : {0u, RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_CLAMP}) {
             uint32_t data[64]{}, state = 0x80;
             data[0] = half ? 0x7c01u : 0x7f800001u;
@@ -364,9 +363,8 @@ TEST(MathTrigWave64, SubnormalWidthAndModifierCauses) {
 // payload when MODE.IEEE is clear. Test both halves of a wave64 and masked lanes.
 TEST(MathTrigGfx10, SdwaSinPreservesSignalingPayloadUnderOmod) {
   for (auto cpu : supported_cpu_levels()) {
-    for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+                        rocjitsu::arith::test::kStrictFpStatus}) {
       const uint64_t flags = cpu | policy | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                              RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
@@ -411,8 +409,7 @@ TEST(MathOlderHalfTrig, Arithmetic) {
       uint32_t status = 0;
       auto call =
           cosine ? rj_internal_arith_v_cos_f16_w32_gfx908 : rj_internal_arith_v_sin_f16_w32_gfx908;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, d, a,
-                     &status),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, UINT32_MAX, 0, d, a, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(data[lane], 0x3531U | (!cosine && (lane & 1) ? 0x8000U : 0U));
@@ -436,7 +433,7 @@ TEST(MathTrigF32, SimdMatchesScalarAtIntervalBoundaries) {
           r.v[0][lane] = (center + offsets[lane % 4]) | ((lane & 4) ? 0x80000000u : 0);
         }
         constexpr uint64_t flags =
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+            rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
         ASSERT_EQ(call(flags, ~0u, 0, r.v[1], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
         for (auto cpu : levels) {
           ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v[2], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);

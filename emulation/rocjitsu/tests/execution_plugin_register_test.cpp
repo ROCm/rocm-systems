@@ -9,6 +9,7 @@
 /// registers, lanes, and bytes that the instruction architecturally accesses.
 /// Machine-level preservation below RegisterAccess must not add callbacks.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "execution_plugin_test_util.h"
 #include "float_format_reference.h"
@@ -98,7 +99,7 @@ struct Wave32PluginFixture {
       rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5,
       amdgpu::MemoryWaitDiagnostics wait_checks = amdgpu::MemoryWaitDiagnostics::Warn,
       uint32_t vgpr_slot_size = 256,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort)
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExact)
       : gpu_mem(std::make_unique<amdgpu::GpuMemory>("wave32_plugin_mem")),
         l2(std::make_unique<amdgpu::L2Cache>("wave32_plugin_l2")) {
     amdgpu::ComputeUnitCore::Config cfg{};
@@ -108,7 +109,7 @@ struct Wave32PluginFixture {
     cfg.vgprs_per_wf = vgpr_slot_size;
     cfg.lds_size_kb = 64;
     cfg.memory_wait_diagnostics = wait_checks;
-    cfg.arithmetic.semantics = semantics;
+    cfg.arithmetic = capture_test_policy(semantics);
     rocjitsu::test::initialize_compute_unit(cu, "wave32_plugin_cu", cfg, gpu_mem.get(), l2.get());
     if (!cu) {
       return;
@@ -374,7 +375,7 @@ TEST(ExecutionPluginTest, Gfx10SdwaFloatCompareKeepsPhysicalSourceBytes) {
   };
   for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     Wave32PluginFixture f(arch, amdgpu::MemoryWaitDiagnostics::Warn, 256,
-                          amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus);
+                          amdgpu::ArithmeticSemantics::BitExactNanFpStatus);
     ASSERT_TRUE(f.cu);
     auto *plugin = f.attach_ordering_plugin();
     auto *wave = f.cu->dispatch_wf(0, 0, 104, 32, 64);
@@ -771,7 +772,7 @@ void check_gfx115_uniform_dpp_add(amdgpu::ArithmeticSemantics semantics) {
 
 TEST(ExecutionPluginTest, Gfx115UniformDppAddChecksOnlyAnAdmittedLane) {
   for (auto semantics :
-       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict}) {
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactNan}) {
     SCOPED_TRACE(testing::Message() << "semantics=" << int(semantics));
     check_gfx115_uniform_dpp_add(semantics);
   }
@@ -870,7 +871,7 @@ TEST(ExecutionPluginTest, Gfx115WmmaUsesPerWaveAccumulatorAndDestinationTuples) 
 
 TEST(ExecutionPluginTest, Gfx115ConstantCompareAndDppAddObserveTheirPendingSourceLanes) {
   for (auto semantics :
-       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict}) {
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactNan}) {
     Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32,
                           semantics);
     auto *observed = f.attach_ordering_plugin();

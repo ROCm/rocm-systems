@@ -77,7 +77,7 @@ public:
     wave_size_ = wave_size;
     granulated_sgpr_count_ = granulated_sgpr_count;
     const std::string json =
-        std::string(R"({"config_version":2,"max_ticks":100000,"num_threads":1,"vm":{"arch":")") +
+        std::string(R"({"config_version":3,"max_ticks":100000,"num_threads":1,"vm":{"arch":")") +
         std::string(arch) +
         R"("},)"
         R"("topology":{"root":{"name":"soc","type":"soc","children":[)"

@@ -18,9 +18,6 @@
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_add_co_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -38,9 +35,6 @@ int rj_internal_arith_s_add_co_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_sub_co_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -57,9 +51,6 @@ int rj_internal_arith_s_sub_co_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_add_co_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -76,9 +67,6 @@ int rj_internal_arith_s_add_co_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_sub_co_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -95,9 +83,6 @@ int rj_internal_arith_s_sub_co_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_add_co_ci_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                       uint32_t a, uint32_t b, uint32_t input_scc, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -115,9 +100,6 @@ int rj_internal_arith_s_add_co_ci_u32(uint64_t flags, uint64_t instruction_flags
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_sub_co_ci_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                       uint32_t a, uint32_t b, uint32_t input_scc, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -135,9 +117,6 @@ int rj_internal_arith_s_sub_co_ci_u32(uint64_t flags, uint64_t instruction_flags
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_abs_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -154,9 +133,6 @@ int rj_internal_arith_s_abs_i32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_absdiff_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                     uint32_t a, uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -174,9 +150,6 @@ int rj_internal_arith_s_absdiff_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_min_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -193,9 +166,6 @@ int rj_internal_arith_s_min_i32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_min_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -212,9 +182,6 @@ int rj_internal_arith_s_min_u32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_max_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -231,9 +198,6 @@ int rj_internal_arith_s_max_i32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_max_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -250,9 +214,6 @@ int rj_internal_arith_s_max_u32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_internal_arith_s_mul_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -268,9 +229,6 @@ int rj_internal_arith_s_mul_i32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_internal_arith_s_mul_hi_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -286,9 +244,6 @@ int rj_internal_arith_s_mul_hi_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs.
 int rj_internal_arith_s_mul_hi_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -306,9 +261,6 @@ int rj_internal_arith_s_mul_hi_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs.
 int rj_internal_arith_s_add_nc_u64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                    uint64_t a, uint64_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -324,9 +276,6 @@ int rj_internal_arith_s_add_nc_u64(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs.
 int rj_internal_arith_s_sub_nc_u64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                    uint64_t a, uint64_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -342,9 +291,6 @@ int rj_internal_arith_s_sub_nc_u64(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs.
 int rj_internal_arith_s_mul_u64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                                 uint64_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -360,9 +306,6 @@ int rj_internal_arith_s_mul_u64(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_addk_co_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                     uint16_t immediate, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -380,9 +323,6 @@ int rj_internal_arith_s_addk_co_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs.
 int rj_internal_arith_s_mulk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -399,9 +339,6 @@ int rj_internal_arith_s_mulk_i32(uint64_t flags, uint64_t instruction_flags, uin
 // Return errors before changing outputs.
 int rj_internal_arith_s_sext_i32_i8(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                     uint32_t a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -416,9 +353,6 @@ int rj_internal_arith_s_sext_i32_i8(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs.
 int rj_internal_arith_s_sext_i32_i16(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                      uint32_t a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -432,9 +366,6 @@ int rj_internal_arith_s_sext_i32_i16(uint64_t flags, uint64_t instruction_flags,
 // RDNA3 spellings share the RDNA4 carry/overflow implementations.
 int rj_internal_arith_s_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_add_co_u32(flags, instruction_flags, d, a, b, scc);
 }
 
@@ -442,9 +373,6 @@ int rj_internal_arith_s_add_u32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_sub_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_sub_co_u32(flags, instruction_flags, d, a, b, scc);
 }
 
@@ -452,9 +380,6 @@ int rj_internal_arith_s_sub_u32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_add_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_add_co_i32(flags, instruction_flags, d, a, b, scc);
 }
 
@@ -462,9 +387,6 @@ int rj_internal_arith_s_add_i32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_sub_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_sub_co_i32(flags, instruction_flags, d, a, b, scc);
 }
 
@@ -472,9 +394,6 @@ int rj_internal_arith_s_sub_i32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_addc_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, uint32_t b, uint32_t input_scc, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_add_co_ci_u32(flags, instruction_flags, d, a, b, input_scc, scc);
 }
 
@@ -482,9 +401,6 @@ int rj_internal_arith_s_addc_u32(uint64_t flags, uint64_t instruction_flags, uin
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_subb_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, uint32_t b, uint32_t input_scc, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_sub_co_ci_u32(flags, instruction_flags, d, a, b, input_scc, scc);
 }
 
@@ -492,8 +408,5 @@ int rj_internal_arith_s_subb_u32(uint64_t flags, uint64_t instruction_flags, uin
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_addk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint16_t immediate, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_addk_co_i32(flags, instruction_flags, d, immediate, scc);
 }

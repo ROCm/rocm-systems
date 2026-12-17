@@ -107,11 +107,10 @@ void check(Call call) {
         auto actual = input;
         int error = call(flags, exec_mask, mode, actual.v + destination,
                          actual.template operand<elements * width / 32>(0), actual.v[6]);
-        bool exact = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                     semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool exact = semantics == rocjitsu::arith::test::kStrictNan ||
+                     semantics == rocjitsu::arith::test::kStrictFpStatus;
         bool status_rejected =
-            !ByteScale && Dst != 2 &&
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            !ByteScale && Dst != 2 && semantics == rocjitsu::arith::test::kStrictFpStatus;
         bool rejected = (ByteScale && exact) || status_rejected;
         ASSERT_EQ(error, ByteScale && exact ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                          : status_rejected  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS

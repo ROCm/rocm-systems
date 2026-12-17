@@ -3,6 +3,7 @@
 // CDNA TRIG_PREOP checks compact extraction against a bit-at-a-time legacy reference.
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 #include "rj_cpu/rj_cpu.h"
@@ -78,8 +79,8 @@ template <int Lanes, bool Gfx1250, typename Call> void check(Call call) {
               auto actual = input;
               constexpr Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
               uint32_t state = 0x55;
-              const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp |
-                                     (uint64_t(rounding) << 24);
+              const uint64_t flags =
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | fp | (uint64_t(rounding) << 24);
               const uint64_t mode = uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
                                     RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
                                     (destination == 3 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
@@ -110,9 +111,9 @@ template <int Lanes, bool Gfx1250, typename Call> void check(Call call) {
       }
     }
   }
-  EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr,
-                 nullptr, nullptr, nullptr),
-            RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+  EXPECT_EQ(
+      call(rocjitsu::arith::test::kStrictFpStatus, Mask(0), 0, nullptr, nullptr, nullptr, nullptr),
+      RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   EXPECT_EQ(call(0, Mask(0), 0, nullptr, nullptr, nullptr, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(call(0, Mask(0), 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
@@ -142,7 +143,7 @@ TEST(CdnaTrigPreop, SimdMatchesScalarWindows) {
       for (int omod = 0; omod < 4; ++omod) {
         auto expected = input, actual = input;
         const uint64_t flags =
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(exponent % 4) << 24);
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (uint64_t(exponent % 4) << 24);
         const uint64_t mode = uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2;
         ASSERT_EQ(rj_internal_arith_v_trig_preop_f64_w32_gfx1250(
                       flags, ~0U, mode, expected.v + 3, expected.v, expected.v[2], nullptr),

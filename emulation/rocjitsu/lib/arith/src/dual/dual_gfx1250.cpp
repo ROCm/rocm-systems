@@ -3,7 +3,7 @@
 
 // gfx1250 dual-slot arithmetic delegates to the ordinary instruction models.
 // The decoder owns pair staging and register-bank constraints. FP32 ADD-family
-// and FMA slots keep the gfx12 model in bit_exact_strict, which the ordinary entries reject.
+// and FMA slots keep the gfx12 model in strict bit_exact_nan, which the ordinary entries reject.
 
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_common.h"
@@ -35,7 +35,13 @@ int add_f64_numeric(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint
   if (rocjitsu::arith::reports_fp_status(flags)) {
     const int error = rj_internal_arith_v_add_f64_w32_gfx12(
         rocjitsu::arith::without_fp_status(flags), 0, modifiers, d, a, b, nullptr);
-    return error ? error : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (error) {
+      return error;
+    }
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
+    }
   }
   return rj_internal_arith_v_add_f64_w32_gfx12(flags, exec_mask, modifiers, d, a, b, nullptr);
 }
@@ -101,7 +107,9 @@ int rj_internal_arith_v_dual_add_f32_w32_gfx1250(uint64_t flags, uint32_t exec_m
                                                  uint64_t instruction_flags, uint32_t *d,
                                                  const uint32_t *a, const uint32_t *b,
                                                  uint32_t *excp_flag_user) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if (rocjitsu::arith::is_exact(flags) &&
+      !((flags & RJ_INTERNAL_ARITH_STRICT) && rocjitsu::arith::reports_fp_status(flags))) {
+    flags = rocjitsu::arith::without_fp_status(flags);
     return execute<rj_internal_arith_v_add_f32_w32_gfx12>(
         flags, exec_mask, instruction_flags,
         RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B, d, a, b, excp_flag_user);
@@ -116,7 +124,9 @@ int rj_internal_arith_v_dual_sub_f32_w32_gfx1250(uint64_t flags, uint32_t exec_m
                                                  uint64_t instruction_flags, uint32_t *d,
                                                  const uint32_t *a, const uint32_t *b,
                                                  uint32_t *excp_flag_user) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if (rocjitsu::arith::is_exact(flags) &&
+      !((flags & RJ_INTERNAL_ARITH_STRICT) && rocjitsu::arith::reports_fp_status(flags))) {
+    flags = rocjitsu::arith::without_fp_status(flags);
     return execute<rj_internal_arith_v_sub_f32_w32_gfx12>(
         flags, exec_mask, instruction_flags,
         RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B, d, a, b, excp_flag_user);
@@ -131,7 +141,9 @@ int rj_internal_arith_v_dual_subrev_f32_w32_gfx1250(uint64_t flags, uint32_t exe
                                                     uint64_t instruction_flags, uint32_t *d,
                                                     const uint32_t *a, const uint32_t *b,
                                                     uint32_t *excp_flag_user) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if (rocjitsu::arith::is_exact(flags) &&
+      !((flags & RJ_INTERNAL_ARITH_STRICT) && rocjitsu::arith::reports_fp_status(flags))) {
+    flags = rocjitsu::arith::without_fp_status(flags);
     return execute<rj_internal_arith_v_subrev_f32_w32_gfx12>(
         flags, exec_mask, instruction_flags,
         RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B, d, a, b, excp_flag_user);
@@ -186,7 +198,9 @@ int rj_internal_arith_v_dual_fmac_f32_w32_gfx1250(uint64_t flags, uint32_t exec_
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, const uint32_t *b,
                                                   uint32_t *excp_flag_user) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if (rocjitsu::arith::is_exact(flags) &&
+      !((flags & RJ_INTERNAL_ARITH_STRICT) && rocjitsu::arith::reports_fp_status(flags))) {
+    flags = rocjitsu::arith::without_fp_status(flags);
     return execute<rj_internal_arith_v_fmac_f32_w32_gfx12>(
         flags, exec_mask, instruction_flags,
         RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B, d, a, b, excp_flag_user);
@@ -201,7 +215,9 @@ int rj_internal_arith_v_dual_fma_f32_w32_gfx1250(uint64_t flags, uint32_t exec_m
                                                  uint64_t instruction_flags, uint32_t *d,
                                                  const uint32_t *a, const uint32_t *b,
                                                  const uint32_t *c, uint32_t *excp_flag_user) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if (rocjitsu::arith::is_exact(flags) &&
+      !((flags & RJ_INTERNAL_ARITH_STRICT) && rocjitsu::arith::reports_fp_status(flags))) {
+    flags = rocjitsu::arith::without_fp_status(flags);
     return execute<rj_internal_arith_v_fma_f32_w32_gfx12>(
         flags, exec_mask, instruction_flags,
         RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C, d,
@@ -275,7 +291,9 @@ int rj_internal_arith_v_dual_fmaak_f32_w32_gfx1250(uint64_t flags, uint32_t exec
                                                    uint64_t instruction_flags, uint32_t *d,
                                                    const uint32_t *a, const uint32_t *b,
                                                    uint32_t literal, uint32_t *excp_flag_user) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if (rocjitsu::arith::is_exact(flags) &&
+      !((flags & RJ_INTERNAL_ARITH_STRICT) && rocjitsu::arith::reports_fp_status(flags))) {
+    flags = rocjitsu::arith::without_fp_status(flags);
     return execute<rj_internal_arith_v_fmaak_f32_w32_gfx12>(flags, exec_mask, instruction_flags, 0,
                                                             d, a, b, literal, excp_flag_user);
   }
@@ -287,7 +305,9 @@ int rj_internal_arith_v_dual_fmamk_f32_w32_gfx1250(uint64_t flags, uint32_t exec
                                                    uint64_t instruction_flags, uint32_t *d,
                                                    const uint32_t *a, uint32_t literal,
                                                    const uint32_t *b, uint32_t *excp_flag_user) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+  if (rocjitsu::arith::is_exact(flags) &&
+      !((flags & RJ_INTERNAL_ARITH_STRICT) && rocjitsu::arith::reports_fp_status(flags))) {
+    flags = rocjitsu::arith::without_fp_status(flags);
     return execute<rj_internal_arith_v_fmamk_f32_w32_gfx12>(flags, exec_mask, instruction_flags, 0,
                                                             d, a, literal, b, excp_flag_user);
   }

@@ -68,8 +68,9 @@ namespace {
 template <bool Rdna3>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *b, [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+    return error;
   }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -177,9 +178,6 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
 int rj_internal_arith_v_trig_preop_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                            uint32_t *const *d, const uint32_t *const *a,
                                            const uint32_t *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<true>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b, trapsts);
 }
 
@@ -188,9 +186,6 @@ int rj_internal_arith_v_trig_preop_f64_w32(uint64_t flags, uint32_t exec_mask, u
 int rj_internal_arith_v_trig_preop_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                            uint32_t *const *d, const uint32_t *const *a,
                                            const uint32_t *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<true>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b,
                           trapsts);
 }
@@ -201,9 +196,6 @@ int rj_internal_arith_v_trig_preop_f64_w32_gfx12(uint64_t flags, uint32_t exec_m
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *b,
                                                  [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<false>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b,
                     excp_flag_user);
 }
@@ -214,9 +206,6 @@ int rj_internal_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_m
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *b,
                                                  [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<false>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b,
                            excp_flag_user);
 }
@@ -224,9 +213,6 @@ int rj_internal_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_m
 int rj_internal_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *const *d, const uint32_t *const *a,
                                                   const uint32_t *b, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   // MI300X (Wave 6) and MI350X (Wave 3A) V_TRIG_PREOP_F64 never modify TRAPSTS across all MODEs.
   flags = rocjitsu::arith::without_fp_status(flags) &
           ~(RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
@@ -236,9 +222,6 @@ int rj_internal_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_trig_preop_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *const *d, const uint32_t *const *a,
                                                   const uint32_t *b, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   flags = rocjitsu::arith::without_fp_status(flags) &
           ~(RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   return run_wave64<true>(flags, exec_mask, mode, d, a, b, state);

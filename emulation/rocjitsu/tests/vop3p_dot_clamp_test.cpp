@@ -3,6 +3,7 @@
 
 // The guest architecture determines how the packed DOT4 instruction interprets CLAMP.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -48,7 +49,7 @@ uint32_t run_integer_dot(rocjitsu::IsaFamily arch, uint32_t opcode, uint32_t src
   cfg.sgprs_per_wf = SGPRS_PER_WF;
   cfg.vgprs_per_wf = VGPRS_PER_WF;
   cfg.lds_size_kb = 64;
-  cfg.arithmetic.semantics = semantics;
+  cfg.arithmetic = capture_test_policy(semantics);
   std::unique_ptr<amdgpu::ComputeUnitCore> cu;
   rocjitsu::test::initialize_compute_unit(cu, "cu_vop3p_dot4_policy", cfg, &gpu_mem, &l2);
   if (!cu) {
@@ -129,9 +130,9 @@ TEST(Vop3pDotIntDecoded, Cdna5Dot4U8StrictRefusesClamp) {
     uint32_t accumulator, expected;
   };
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-    const bool strict = semantics >= ArithmeticSemantics::BitExactStrict;
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact, ArithmeticSemantics::BitExactNan,
+        ArithmeticSemantics::BitExactNanFpStatus}) {
+    const bool strict = semantics >= ArithmeticSemantics::BitExactNan;
     for (const auto [accumulator, expected] :
          {Case{0x7FFFFFF0u, 0x8003F7F4u}, Case{0xFFFFFF00u, 0x0003F704u}}) {
       for (bool clamp : {false, true}) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded CDNA integer migration: aliases, saturation, masks and aliased scalar results.
+#include "arith_policy_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -132,7 +133,7 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
         }
         ComputeUnitCore::Config config{};
         config.arch = target.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;
@@ -315,8 +316,7 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
        true},
   };
   for (int arch = 0; arch < 3; ++arch) {
-    for (auto semantics :
-         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
       ScopedIsaExecutionBackend backend(arch == 0   ? &cdna3::execution_backend()
                                         : arch == 1 ? &cdna4::execution_backend()
                                                     : &cdna5::execution_backend());
@@ -324,7 +324,7 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
       config.arch = arch == 0   ? rocjitsu::IsaFamily::Cdna3
                     : arch == 1 ? rocjitsu::IsaFamily::Cdna4
                                 : rocjitsu::IsaFamily::Cdna5;
-      config.arithmetic = {semantics};
+      config.arithmetic = capture_test_policy(semantics);
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 32;

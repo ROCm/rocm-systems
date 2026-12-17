@@ -78,7 +78,7 @@ TEST(Cpu, SharedEnumerationHelpers) {
   const auto semantics = rocjitsu::arith::test::semantics_modes();
   ASSERT_EQ(semantics.size(), 4U);
   EXPECT_EQ(semantics.front(), RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
-  EXPECT_EQ(semantics.back(), RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+  EXPECT_EQ(semantics.back(), rocjitsu::arith::test::kStrictFpStatus);
 }
 
 // x86 already produces negative NaN for opposite infinities. Supply a positive host result

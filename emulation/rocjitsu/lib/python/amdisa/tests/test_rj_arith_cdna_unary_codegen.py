@@ -43,15 +43,13 @@ def test_integral_unary_policy_and_operands(arch, name, vop3):
         suffix = 'gfx1250'
     assert_routes_to(body, f'rj_internal_arith_{name.lower()}', f'_{suffix}')
     # Unqualified strict requests (mode 3, and uncaptured DPP/SDWA mode 2 on CDNA4) reject first.
-    guard = body.index('RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT')
+    guard = body.index('qualify_arithmetic_flags(')
     reject = body.index('return;', guard)
     execute = body.index('execute_cdna_integral_unary')
     assert guard < reject < execute
     assert (
         (
-            re.search(
-                r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body[guard:reject]
-            )
+            re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body[guard:reject])
             is not None
         )
     ) == (arch != 'cdna4' or not vop3)

@@ -21,7 +21,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Whether required FP status reporting is unsupported for this FP16 FMA policy.
 inline bool half_fma_reporting_unsupported(uint64_t flags, bool rdna3) {
   uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  return semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+  return semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS &&
          (rdna3 || (flags & (RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                              RJ_INTERNAL_ARITH_FP_ROUND_MASK)));

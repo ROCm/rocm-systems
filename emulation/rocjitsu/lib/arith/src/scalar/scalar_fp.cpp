@@ -147,9 +147,6 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
   if constexpr (Gfx1150) {
     flags = gfx1150_scalar_flags(flags);
   }
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
   const bool report = reports_fp_status(flags);
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -181,8 +178,8 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
                                                 RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
 
   return run<Op, Half>(flags, 0, d, a, b);
@@ -315,7 +312,7 @@ int rj_internal_arith_s_maximum_f16(uint64_t flags, uint64_t instruction_flags, 
                                                             excp_flag_user);
 }
 
-// Evaluate gfx1250 scalar add; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar add; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_add_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                         uint32_t a, uint32_t b,
@@ -323,7 +320,7 @@ int rj_internal_arith_s_add_f16_gfx1250(uint64_t flags, uint64_t instruction_fla
   return run_gfx1250<rocjitsu::arith::Binary::Add, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar add; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar add; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_add_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                         uint32_t a, uint32_t b,
@@ -331,7 +328,7 @@ int rj_internal_arith_s_add_f32_gfx1250(uint64_t flags, uint64_t instruction_fla
   return run_gfx1250<rocjitsu::arith::Binary::Add, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar sub; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar sub; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_sub_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                         uint32_t a, uint32_t b,
@@ -339,7 +336,7 @@ int rj_internal_arith_s_sub_f16_gfx1250(uint64_t flags, uint64_t instruction_fla
   return run_gfx1250<rocjitsu::arith::Binary::Sub, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar sub; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar sub; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_sub_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                         uint32_t a, uint32_t b,
@@ -347,7 +344,7 @@ int rj_internal_arith_s_sub_f32_gfx1250(uint64_t flags, uint64_t instruction_fla
   return run_gfx1250<rocjitsu::arith::Binary::Sub, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar mul; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar mul; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_mul_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                         uint32_t a, uint32_t b,
@@ -355,7 +352,7 @@ int rj_internal_arith_s_mul_f16_gfx1250(uint64_t flags, uint64_t instruction_fla
   return run_gfx1250<rocjitsu::arith::Binary::Mul, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar mul; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar mul; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_mul_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                         uint32_t a, uint32_t b,
@@ -363,7 +360,7 @@ int rj_internal_arith_s_mul_f32_gfx1250(uint64_t flags, uint64_t instruction_fla
   return run_gfx1250<rocjitsu::arith::Binary::Mul, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar min_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar min_num; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_min_num_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,
@@ -371,7 +368,7 @@ int rj_internal_arith_s_min_num_f16_gfx1250(uint64_t flags, uint64_t instruction
   return run_gfx1250<rocjitsu::arith::Binary::MinNum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar min_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar min_num; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_min_num_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,
@@ -379,7 +376,7 @@ int rj_internal_arith_s_min_num_f32_gfx1250(uint64_t flags, uint64_t instruction
   return run_gfx1250<rocjitsu::arith::Binary::MinNum, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar max_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar max_num; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_max_num_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,
@@ -387,7 +384,7 @@ int rj_internal_arith_s_max_num_f16_gfx1250(uint64_t flags, uint64_t instruction
   return run_gfx1250<rocjitsu::arith::Binary::MaxNum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar max_num; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar max_num; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_max_num_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,
@@ -395,7 +392,7 @@ int rj_internal_arith_s_max_num_f32_gfx1250(uint64_t flags, uint64_t instruction
   return run_gfx1250<rocjitsu::arith::Binary::MaxNum, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar minimum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar minimum; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_minimum_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,
@@ -403,7 +400,7 @@ int rj_internal_arith_s_minimum_f16_gfx1250(uint64_t flags, uint64_t instruction
   return run_gfx1250<rocjitsu::arith::Binary::Minimum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar minimum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar minimum; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_minimum_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,
@@ -411,7 +408,7 @@ int rj_internal_arith_s_minimum_f32_gfx1250(uint64_t flags, uint64_t instruction
   return run_gfx1250<rocjitsu::arith::Binary::Minimum, false>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar maximum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar maximum; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_maximum_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,
@@ -419,7 +416,7 @@ int rj_internal_arith_s_maximum_f16_gfx1250(uint64_t flags, uint64_t instruction
   return run_gfx1250<rocjitsu::arith::Binary::Maximum, true>(flags, instruction_flags, d, a, b);
 }
 
-// Evaluate gfx1250 scalar maximum; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Evaluate gfx1250 scalar maximum; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_maximum_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t b,

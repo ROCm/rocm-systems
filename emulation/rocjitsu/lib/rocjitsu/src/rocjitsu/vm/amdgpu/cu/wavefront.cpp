@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rj_arith/detail/rj_arith_common.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 
@@ -91,6 +92,23 @@ bool Wavefront::memory_destination_out_of_range(const Instruction &inst) const {
     }
   }
   return false;
+}
+
+bool Wavefront::qualify_arithmetic_flags(uint64_t &flags, uint64_t maximum) {
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) <= maximum) {
+    return true;
+  }
+  if (flags & RJ_INTERNAL_ARITH_STRICT) {
+    report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+    return false;
+  }
+  // An inherited numerical implementation can still honor guest rounding on a
+  // permissive request even when this encoding has only been qualified for Loose.
+  const auto numeric = maximum == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
+                           ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT
+                           : maximum;
+  flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | numeric;
+  return true;
 }
 
 void Wavefront::set_process_id(uint32_t id, ProcessIdentityKind kind) {

@@ -4,6 +4,7 @@
 // Decoded older-target FP64 conversions: inherited rounding/NaN policies,
 // split VGPR layout, overlapping operands and inactive destination preservation.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
@@ -76,8 +77,8 @@ uint64_t reference(int operation, uint64_t raw, const Wavefront &wave, unsigned 
   if (operation == 3) {
     // Build controls independently of the VM's flag translator. Scalar API evaluation
     // also checks the decoded wave64 operations against the same public contract.
-    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                     (uint64_t(wave.fp_round_mode_f32()) << 24);
+    uint64_t flags =
+        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (uint64_t(wave.fp_round_mode_f32()) << 24);
     flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
     flags |= wave.dx10_clamp() ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     flags |= (wave.fp_denorm_mode_f16_f64() & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
@@ -209,13 +210,13 @@ TEST(OlderConversion64, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+           {ArithmeticSemantics::BitExactNanFpStatus, ArithmeticSemantics::Loose}) {
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -284,9 +285,8 @@ TEST(OlderConversion64, Arithmetic) {
             ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
             const uint32_t causes = wave->pending_alu_causes();
             EXPECT_EQ(wave->trapsts(), 0x100U | causes);
-            const bool reports = !cdna &&
-                                 semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
-                                 operation >= 2;
+            const bool reports =
+                !cdna && semantics == ArithmeticSemantics::BitExactNanFpStatus && operation >= 2;
             if (!reports) {
               EXPECT_EQ(causes, 0u);
             } else if (!sample.vop3 && sample.mode == 0xf0) {

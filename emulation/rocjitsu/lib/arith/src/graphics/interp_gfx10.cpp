@@ -100,13 +100,10 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   constexpr bool fused_fp32 = Qualified && !Unfused && (Op == Stage::P1 || Op == Stage::P2);
   bool loose = false;
   if constexpr (Qualified) {
-    if (int error = validate_semantics(flags)) {
-      return error;
-    }
     loose = !is_exact(flags);
   } else {
     loose = true;
-    if (int error = loose_only(flags, false)) {
+    if (int error = limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
       return error;
     }
   }

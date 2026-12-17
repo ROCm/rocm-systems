@@ -9,6 +9,7 @@
 /// rejected, and unimplemented-instruction results must exactly match the explicit
 /// expectation for that ISA.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "float_format_reference.h"
@@ -4145,8 +4146,8 @@ TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixModifierBitsAreIgnoredAcrossAllSe
   // format pairs, scale byte selectors, and FP16_OVFL states: neither A, B, C, scale_a, nor
   // scale_b is negated or absolute-valued.
   for (auto semantics :
-       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict,
-        amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactNan,
+        amdgpu::ArithmeticSemantics::BitExactNanFpStatus}) {
     amdgpu::GpuMemory mem("cdna4_scale_prefix_mod_mem");
     amdgpu::L2Cache cache("cdna4_scale_prefix_mod_l2");
     amdgpu::ComputeUnitCore::Config cfg{};
@@ -4155,7 +4156,7 @@ TEST_F(Cdna4BlockScaleMfmaExecutionTest, PrefixModifierBitsAreIgnoredAcrossAllSe
     cfg.sgprs_per_wf = 106;
     cfg.vgprs_per_wf = 256;
     cfg.lds_size_kb = 64;
-    cfg.arithmetic.semantics = semantics;
+    cfg.arithmetic = capture_test_policy(semantics);
 
     auto test_cu = std::make_unique<ComputeUnit>("cdna4_scale_prefix_mod", cfg, &mem, &cache);
     ASSERT_NE(test_cu, nullptr);
@@ -4305,7 +4306,7 @@ TEST(Cdna3OmodExecutionTest, TrigPreopMode3MatchesMi300x1184BitTableAndPreserves
 
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna3;
-  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 102;
   cfg.vgprs_per_wf = 32;
@@ -4380,7 +4381,7 @@ TEST(Cdna4OmodExecutionTest, MulUsesEffectiveOmodWithoutReporting) {
   amdgpu::L2Cache l2("cdna4_mul_exception_omod_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
   cfg.arch = rocjitsu::IsaFamily::Cdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
@@ -4439,7 +4440,7 @@ TEST(NewerOmodExecutionTest, MulReportsOnlyPermittedExceptionClasses) {
     amdgpu::L2Cache l2(std::string(test_case.name) + "_mul_omod_exceptions_l2");
 
     amdgpu::ComputeUnitCore::Config cfg{};
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     cfg.arch = test_case.arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;
@@ -8586,7 +8587,7 @@ TEST(Rdna4ScalarF16Test, AddAndFmacConsumeFp16OvflMode) {
   amdgpu::L2Cache l2("rdna4_scalar_f16_add_mode_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
@@ -10117,7 +10118,7 @@ TEST(Cdna1ValuTest, AccumulatorInputsAndVectorResults) {
   amdgpu::GpuMemory memory("gfx908_valu");
   amdgpu::L2Cache cache("gfx908_valu_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
   config.arch = rocjitsu::IsaFamily::Cdna1;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 104;
@@ -12745,7 +12746,7 @@ TEST(SparseMmaExecution, Cdna3IntegerOverflowModeSaturatesHardwareWitness) {
   amdgpu::L2Cache l2("sparse_mma_i8_ovfl_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna3;
-  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactStrict};
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNan};
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
   cfg.vgprs_per_wf = 256;
@@ -12797,7 +12798,7 @@ TEST(SparseMmaExecution, Cdna3IntegerOverflowModeSaturatesEachPassHardwareWitnes
   amdgpu::L2Cache l2("i8_pass_ovfl_l2");
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = rocjitsu::IsaFamily::Cdna3;
-  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactStrict};
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNan};
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
   cfg.vgprs_per_wf = 256;
@@ -13081,7 +13082,7 @@ TEST(RdnaDot2Bf16ExecutionTest, TruncationAndSubnormalsMatchEachTarget) {
     amdgpu::GpuMemory memory("dot2_policy_memory");
     amdgpu::L2Cache cache("dot2_policy_cache");
     amdgpu::ComputeUnitCore::Config config{};
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -13294,7 +13295,7 @@ TEST(SdwaOutputScalingTest, HonorsFormatModesAndDestinationPlacement) {
     amdgpu::GpuMemory memory("sdwa_omod_memory");
     amdgpu::L2Cache cache("sdwa_omod_cache");
     amdgpu::ComputeUnitCore::Config config{};
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     config.arch = architecture.arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;

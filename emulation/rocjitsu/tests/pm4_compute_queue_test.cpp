@@ -164,7 +164,7 @@ protected:
     memory->store<uint32_t>(kReadPointer, 0);
     config::LoadedConfig loaded;
     ASSERT_TRUE(test::load_valid_config_from_string(
-        R"({"config_version":2,"max_ticks":100000,"num_threads":1,
+        R"({"config_version":3,"max_ticks":100000,"num_threads":1,
       "vm":{"arch":"cdna3"},"topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
       {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},

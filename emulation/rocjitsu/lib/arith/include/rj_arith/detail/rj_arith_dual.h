@@ -166,7 +166,7 @@ int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32_gfx12(uint64_t flags, uint32_t
 // NEG_A/NEG_B (and NEG_C for FMA) are encoded. Guest rounding and denormal
 // controls follow the ordinary FP64 instructions. Stage both slots before writes.
 // ADD uses the RDNA4 numeric model without its FP status:
-// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS.
+// bit_exact_nan_fp_status returns UNSUPPORTED_FP_STATUS.
 int rj_internal_arith_v_dual_add_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *const *d,
                                                  const uint32_t *const *a, const uint32_t *const *b,
@@ -197,8 +197,8 @@ int rj_internal_arith_v_dual_fma_f64_w32_gfx1250(uint64_t flags, uint32_t exec_m
 
 // gfx1250 FP32 slots accept encoded source NEG flags, but no ABS/CLAMP/OMOD.
 // ADD, SUB, SUBREV, MUL, FMAC and FMA return UNSUPPORTED_FP_STATUS in
-// bit_exact_strict_with_fp_status pending gfx1250 qualification. ADD, SUB, SUBREV, FMAC, FMA and
-// the literal FMA slots keep the gfx12 model in bit_exact_strict, which the ordinary gfx1250
+// bit_exact_nan_fp_status pending gfx1250 qualification. ADD, SUB, SUBREV, FMAC, FMA and
+// the literal FMA slots keep the gfx12 model in bit_exact_nan, which the ordinary gfx1250
 // entries reject. The additional integer slots have no modifiers. BITOP2 uses bits 0..7 of
 // instruction_flags as the BITOP3 truth table evaluated with C=0.
 int rj_internal_arith_v_dual_add_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,

@@ -111,9 +111,8 @@ struct SmfmacFixture : ExactFixture {
   // gfx950 sparse matrix operations support Loose semantics.
   explicit SmfmacFixture(rocjitsu::IsaFamily arch)
       : ExactFixture(arch, WF_SIZE,
-                     arch == rocjitsu::IsaFamily::Cdna4
-                         ? amdgpu::ArithmeticSemantics::Loose
-                         : amdgpu::ArithmeticSemantics::BitExactBestEffort) {}
+                     arch == rocjitsu::IsaFamily::Cdna4 ? amdgpu::ArithmeticSemantics::Loose
+                                                        : amdgpu::ArithmeticSemantics::BitExact) {}
 };
 
 TEST(Cdna4MatrixControlTest, SparseMetadataSelectsUpperHalfOnlyWithZeroCbsz) {

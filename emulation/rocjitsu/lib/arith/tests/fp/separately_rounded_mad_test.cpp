@@ -62,7 +62,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
           uint32_t state = 0x80000000;
           const int status =
               call(cpu | semantics, exec_mask, 0, r.v[aliasing_offset], a, b, c, &state);
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
             EXPECT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             r.expect_preserved(input, 0, 0);
           } else {
@@ -89,7 +89,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[1][0] = 0x3e800000;
       r.v[2][0] = 0x3e000000;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, Mask(1),
                      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
                          RJ_INTERNAL_ARITH_ALU_NEG_C,
                      r.v[3], a, b, c, nullptr),
@@ -99,7 +99,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
     for (bool preserve_nan : {false, true}) {
       auto r = input;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                          (preserve_nan ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
                      Mask(1) << 4, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[3], a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -113,7 +113,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[1][0] = 0x3f800000;
       r.v[2][0] = 0;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                      Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -125,10 +125,9 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[0][0] = r.v[1][0] = 0x3f800001;
       r.v[2][0] = 0xbf800000;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(
-          call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24),
-               Mask(1), 0, r.v[3], a, b, c, nullptr),
-          RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (uint64_t(rounding) << 24),
+                     Mask(1), 0, r.v[3], a, b, c, nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], rounding == 1 ? 0x34c00000U : 0x34800000U);
     }
     // Packing precedes flushing: directed rounding rescues these tiny products.
@@ -139,7 +138,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[2][0] = 0;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
       ASSERT_EQ(
-          call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+          call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                    (negative ? RJ_INTERNAL_ARITH_FP_ROUND_DOWN : RJ_INTERNAL_ARITH_FP_ROUND_UP),
                Mask(1), 0, r.v[3], a, b, c, nullptr),
           RJ_INTERNAL_ARITH_SUCCESS);
@@ -155,7 +154,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[1][0] = 0x3f800000;
       r.v[2][0] = 0;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | mode, Mask(1),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | mode, Mask(1),
                      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], a, b, c,
                      nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -285,7 +284,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
       }
     }
 
-    const uint64_t mode2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t mode2 = cpu | rocjitsu::arith::test::kStrictNan;
 
     // v_madak_f32__k0 lanes 251 & 927 (c = pi = 0x40490fdb): unbounded-exponent
     // tininess flushes 0x3f7fffff * +-0x00800000 to +-0.0 in ALL 4 rounding modes
@@ -325,8 +324,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
           r.v[2][Lanes - 1] = 0x40490fdbU;
           const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
           const Mask mask = Mask(1) | (Mask(1) << (Lanes - 1));
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                             (uint64_t(rounding) << 24) |
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | (uint64_t(rounding) << 24) |
                              (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0),
                          mask, 0, r.v[3], a, b, c, nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
@@ -485,7 +483,7 @@ template <int Lanes, typename Op> void check_routed_mac(Op op) {
                              (0x111ULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
                              RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK;
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics : {rocjitsu::arith::test::kStrictFpStatus}) {
       for (unsigned route : {0u, 1u, 2u}) {
         for (bool missing : {false, true}) {
           uint32_t a[Lanes]{}, b[Lanes]{}, output[Lanes]{};

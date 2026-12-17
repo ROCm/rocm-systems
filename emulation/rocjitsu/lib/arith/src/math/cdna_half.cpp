@@ -18,13 +18,8 @@ namespace {
 template <bool AllowSdwa = false, typename Call, typename Mask>
 int inherited_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
                         const uint32_t *a, uint32_t *state) {
-  const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::inherited_numeric(flags)) {
     return error;
-  }
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if constexpr (AllowSdwa) {
     return rocjitsu::arith::with_sdwa_half_finalization(
@@ -40,7 +35,6 @@ template <bool Vop3Div2Captured = false, bool Vop3Omod4Captured = false, typenam
           typename Mask>
 int gfx950_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
                      const uint32_t *a, uint32_t *trapsts) {
-  const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
   const uint64_t omod = mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
   const bool sdwa = (mode & RJ_INTERNAL_ARITH_ALU_SDWA) != 0;
   const bool omod_captured =
@@ -53,15 +47,9 @@ int gfx950_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, u
       flags, exec_mask, mode, d, [&](uint64_t core_mode) {
         uint64_t call_flags = flags;
         if (!omod_captured && active_omod) {
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-            if (int error = call(call_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
-              return error;
-            }
-            return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-          }
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-            call_flags =
-                (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
+          if (int error = rocjitsu::arith::limit_value_only(call_flags,
+                                                            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+            return error;
           }
         }
         return call(call_flags, exec_mask, core_mode, d, a, trapsts);

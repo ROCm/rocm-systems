@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // CDNA screen-partition coverage using rocjitsu's inherited CDNA2 table.
-// gfx908/gfx942/gfx950 inherit the model; bit_exact_strict and bit_exact_strict_with_fp_status
+// gfx908/gfx942/gfx950 inherit the model; strict bit_exact_nan and strict bit_exact_nan_fp_status
 // remain unqualified.
 
 #include "register/screen_partition.h"
@@ -33,10 +33,8 @@ int rj_internal_arith_v_screen_partition_4se_b32_w64(uint64_t flags, uint64_t ex
   if (int error = validate(flags, instruction_flags)) {
     return error;
   }
-  auto semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;

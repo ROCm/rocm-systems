@@ -944,7 +944,7 @@ TEST(Gfx1250ExecutionTest, SRoundModeAndSDenormModeThenFmaRespectsModes) {
   amdgpu::GpuMemory memory("gfx1250_round_mode_fma_memory");
   amdgpu::L2Cache l2("gfx1250_round_mode_fma_l2");
   amdgpu::ComputeUnitCore::Config config{};
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
   config.arch = rocjitsu::IsaFamily::Cdna5;
   config.target = ROCJITSU_CODE_TARGET_GFX1250;
   config.num_wf_slots = 1;
@@ -5618,7 +5618,7 @@ TEST(Gfx1250ExecutionTest, FmaMixBf16FallbackNarrowingAndClamp) {
           Gfx1250Sim sim;
           ASSERT_NO_FATAL_FAILURE(sim.initialize());
           // The BF16 fallback uses native round-to-nearest narrowing.
-          sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
+          sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExact});
           auto *cu = sim.cu();
           auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
           ASSERT_NE(wf, nullptr);
@@ -6385,7 +6385,7 @@ TEST(Gfx1250ExecutionTest, FusedOperationsHonorF16F64ModeControls) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   // The BF16 fallback uses native round-to-nearest narrowing.
-  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExact});
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -6660,7 +6660,7 @@ TEST(Gfx1250ExecutionTest, PkFmaF16UsesExactRoundingAndClamp) {
     Gfx1250Sim sim;
     ASSERT_NO_FATAL_FAILURE(sim.initialize());
     // The BF16 fallback uses native round-to-nearest narrowing.
-    sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
+    sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExact});
     auto *cu = sim.cu();
     auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
     ASSERT_NE(wf, nullptr);
@@ -6687,7 +6687,7 @@ TEST(Gfx1250ExecutionTest, PkFmaF16UsesExactRoundingAndClamp) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   // The BF16 fallback uses native round-to-nearest narrowing.
-  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExact});
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -6925,7 +6925,7 @@ TEST(Gfx1250ExecutionTest, MullitRetainsGuestRoundingAndFlushRules) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   // The BF16 fallback uses native round-to-nearest narrowing.
-  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactBestEffort});
+  sim.cu()->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExact});
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);

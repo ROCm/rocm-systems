@@ -48,8 +48,8 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
             const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
             const int result =
                 call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0], &state);
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == rocjitsu::arith::test::kStrictNan ||
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               actual.expect_preserved(input, 0, 0);
               EXPECT_EQ(state, expected_state);
@@ -114,7 +114,7 @@ TEST(CdnaHalfMath, SdwaOutput) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       for (bool sine : {false, true}) {
         for (bool high : {false, true}) {
           Registers<2, 64> data;
@@ -197,21 +197,20 @@ void check_gfx950(Call call, Call reference) {
           const bool uncaptured_active_omod = !omod_captured &&
                                               (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                                               !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
-          if (uncaptured_active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+          if (uncaptured_active_omod && semantics == rocjitsu::arith::test::kStrictNan) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
           const uint64_t ref_flags =
-              uncaptured_active_omod &&
-                      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+              uncaptured_active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT
                   ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
                   : flags;
           ASSERT_EQ(result,

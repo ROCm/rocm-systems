@@ -167,8 +167,7 @@ TEST(MathTrigPreopF64Gfx942, ExhaustiveTableTailFlushRoundingInvarianceAndTrapst
                            RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
       for (uint64_t dx10 : {uint64_t(0), RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF}) {
         for (uint32_t seed_ts : {0x00U, 0x55U}) {
-          const uint64_t base =
-              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | round | dx10;
+          const uint64_t base = cpu | rocjitsu::arith::test::kStrictFpStatus | round | dx10;
           uint32_t lo[64]{}, hi[64]{}, sel[64]{}, dlo[64]{}, dhi[64]{};
           const uint32_t *a[] = {lo, hi};
           uint32_t *d[] = {dlo, dhi};
@@ -246,7 +245,7 @@ TEST(MathTrigPreopF64Gfx942, ExhaustiveTableTailFlushRoundingInvarianceAndTrapst
 // A silent instruction accepts a null status pointer even under explicit reporting.
 TEST(TrigPreop, ReportingWithoutStatusAliasesSelectorInUpperHalf) {
   for (auto cpu : supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
     for (auto call :
          {rj_internal_arith_v_trig_preop_f64_w64, rj_internal_arith_v_trig_preop_f64_w64_gfx12}) {
       uint32_t high[64]{}, selector[64]{};
@@ -273,7 +272,7 @@ TEST(TrigPreop, TableTailAndOutputFlushing) {
       uint32_t status = 0;
       hi[0] = 0x7b012345;
       selector[0] = 5;
-      const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+      const auto flags = cpu | rocjitsu::arith::test::kStrictNan;
       ASSERT_EQ(call(flags, 1, 0, d, a, b[0], &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x0000180cc1180000ULL);
       hi[0] = 0x00012345;
@@ -315,7 +314,7 @@ TEST(TrigPreop, OmodFlushesSubnormalTableValueBeforeScaling) {
           r.v[1][lane] = uint32_t(sample.a >> 32);
           r.v[2][lane] = sample.selector;
         }
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+        const uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | input_flush;
         for (int call = 0; call < 3; ++call) {
           SCOPED_TRACE(::testing::Message()

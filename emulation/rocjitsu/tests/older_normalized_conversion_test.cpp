@@ -4,6 +4,7 @@
 // Decoded normalized conversions: inherited rounding, guest denormals,
 // halfword publication, modifiers, source staging, aliases and masked lanes.
 
+#include "arith_policy_test_util.h"
 #include "rj_arith/rj_arith.h"
 
 #include "compute_unit_test_util.h"
@@ -151,13 +152,13 @@ TEST(OlderNormalizedConversion, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+           {ArithmeticSemantics::BitExactNanFpStatus, ArithmeticSemantics::Loose}) {
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 144;
@@ -250,8 +251,7 @@ TEST(OlderNormalizedConversion, Arithmetic) {
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               uint32_t expected_status = 0x100;
-              if (!cdna && !packed &&
-                  semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+              if (!cdna && !packed && semantics == ArithmeticSemantics::BitExactNanFpStatus &&
                   sample.form != Form::SuppressedDpp && !wave->dx10_clamp()) {
                 for (int lane = 0; lane < lanes; ++lane) {
                   if (!(wave->exec() >> lane & 1)) {

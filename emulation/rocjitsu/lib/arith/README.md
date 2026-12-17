@@ -2,7 +2,7 @@
 
 CDNA floating-point matrices include gfx942/gfx950 dense and sparse FP16/BF16 and FP8/BF8
 MFMA/SMFMAC, gfx942 XF32 MFMA, and gfx1250 FP16/BF16 and OCP FP8/BF8 WMMA/SWMMAC, including packed
-FP16/BF16 and mixed BF16F32 outputs. Loose use established approximate arithmetic. The 20 dense
+FP16/BF16 and mixed BF16F32 outputs. Loose uses established approximate arithmetic. The 20 dense
 gfx942 MFMA forms (when CBSZ, ABID and BLGP are zero) and the 12 sparse gfx942 `V_SMFMAC_F32_*`
 forms also support strict bit-exact modes for both `FP16_OVFL` clear and set; the gfx950 and
 gfx1250 forms remain approximate.
@@ -65,8 +65,8 @@ or FP status output.
 semantics selection. Cache the CPU flags when making repeated calls.
 `instruction_flags = 0` selects unmodified operands. Choose
 `RJ_INTERNAL_ARITH_SEMANTICS_LOOSE` for approximate arithmetic or
-`RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT` to require the
-bit-exact path. The host FP environment must be in its default state; the
+`RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN | RJ_INTERNAL_ARITH_STRICT` to require the
+bit-exact path, including the NaN sign and payload. The host FP environment must be in its default state; the
 library never explicitly changes it. The function returns `RJ_INTERNAL_ARITH_SUCCESS`
 (zero) on success and leaves outputs unchanged on error.
 
@@ -103,7 +103,7 @@ int main(void) {
     d[i] = d_words[i];
   }
   int error = rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
-      rj_internal_cpu_init_flags(nullptr) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+      rj_internal_cpu_init_flags(nullptr) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS | RJ_INTERNAL_ARITH_STRICT,
       0, d, a, b, c);
   if (error != RJ_INTERNAL_ARITH_SUCCESS) {
     fprintf(stderr, "WMMA failed: %d\n", error);

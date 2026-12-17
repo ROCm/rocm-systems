@@ -36,7 +36,7 @@ inline std::string two_cu_config(const TwoCuLimits &limits, std::string_view mod
       {{"key":"lds_size_kb","value":"{}"}},{{"key":"num_wf_slots","value":"{}"}}]}})",
                        i, limits.sgprs[i], limits.vgprs[i], limits.lds_kib[i], limits.slots[i]);
   };
-  return R"({"config_version":2,"max_ticks":100000,"num_threads":1,"exec_mode":")" +
+  return R"({"config_version":3,"max_ticks":100000,"num_threads":1,"exec_mode":")" +
          std::string(mode) + R"(","vm":{"arch":")" + std::string(arch) + R"("},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[

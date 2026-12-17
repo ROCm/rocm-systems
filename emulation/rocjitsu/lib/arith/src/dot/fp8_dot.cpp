@@ -163,9 +163,6 @@ int rj_internal_arith_v_dot4_f32_fp8_fp8_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -175,9 +172,6 @@ int rj_internal_arith_v_dot4_f32_fp8_bf8_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -187,9 +181,6 @@ int rj_internal_arith_v_dot4_f32_bf8_fp8_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -199,9 +190,6 @@ int rj_internal_arith_v_dot4_f32_bf8_bf8_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -211,9 +199,6 @@ int rj_internal_arith_v_dot4_f32_fp8_fp8_w64(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_wave64<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -223,9 +208,6 @@ int rj_internal_arith_v_dot4_f32_fp8_bf8_w64(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -235,9 +217,6 @@ int rj_internal_arith_v_dot4_f32_bf8_fp8_w64(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_wave64<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -247,8 +226,5 @@ int rj_internal_arith_v_dot4_f32_bf8_bf8_w64(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_wave64<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }

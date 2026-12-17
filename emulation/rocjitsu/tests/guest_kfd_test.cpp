@@ -518,7 +518,7 @@ TEST(GuestKfdMemoryTest, GuestAllocationMmapOffsetIsRejected) {
 TEST(GuestKfdFailureTest, NonexistentSimulatorConfigFailsCleanly) {
   const std::string nonexistent =
       (config_handoff_dir() / "nonexistent_simulator_config.json").string();
-  ASSERT_TRUE(install_inline_dbt_config(R"({"config_version":2,"max_ticks": 1})", "gfx942", 64,
+  ASSERT_TRUE(install_inline_dbt_config(R"({"config_version":3,"max_ticks": 1})", "gfx942", 64,
                                         nonexistent));
 
   errno = 0;

@@ -5,6 +5,7 @@
 
 #include "common/cpu.h"
 #include "common/dpp16_reference.h"
+#include "common/semantics.h"
 #include "common/wave.h"
 #include "fp/captured_gfx11_test.h"
 #include "fp/elementwise.h"
@@ -280,8 +281,8 @@ template <int Width, int Lanes, typename Call> void check_legacy_mantissa(Call c
       },
       RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
           RJ_INTERNAL_ARITH_ALU_CLAMP | (Width == 32 ? RJ_INTERNAL_ARITH_ALU_SDWA : 0));
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }
@@ -311,7 +312,7 @@ template <int Width, int Lanes, typename Call> void check_legacy_mantissa(Call c
   }
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       for (int scenario = 0; scenario < 16; ++scenario) {
         const uint64_t flags = cpu | semantics |
                                (scenario & 1 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
@@ -413,7 +414,7 @@ TEST(MathMantissaF32Legacy, SdwaOutput) {
   const uint32_t golden[] = {0x3effffffU, 0x3ec00000U, 0x7fc12345U, 0x7f800000U};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       for (uint64_t rounding :
            {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
         Registers<2, 64> regs;
@@ -436,7 +437,7 @@ TEST(MathMantissaF32Legacy, SdwaOutput) {
     }
   }
   EXPECT_EQ(rj_internal_arith_v_frexp_mant_f32_w64_gfx908(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0,
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0,
                 RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_DPP16, nullptr, nullptr, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
@@ -594,8 +595,8 @@ template <int Width, int Lanes, typename Call> void check_legacy_fract(Call call
       },
       RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
           RJ_INTERNAL_ARITH_ALU_CLAMP | (Width == 32 ? RJ_INTERNAL_ARITH_ALU_SDWA : 0));
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }
@@ -611,7 +612,7 @@ template <int Width, int Lanes, typename Call> void check_legacy_fract(Call call
   }
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       for (int scenario = 0; scenario < 16; ++scenario) {
         const unsigned rounding = scenario % 4;
         const uint64_t flags =
@@ -698,7 +699,7 @@ TEST(MathFractF32Legacy, SdwaOutput) {
   const uint32_t golden[] = {0x00800000U, 0x3e800000U, 0x7fc12345U, 0xffc00000U};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       for (uint64_t rounding :
            {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
         Registers<2, 64> regs;
@@ -724,7 +725,7 @@ TEST(MathFractF32Legacy, SdwaOutput) {
     }
   }
   EXPECT_EQ(rj_internal_arith_v_fract_f32_w64_gfx908(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0,
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0,
                 RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_DPP16, nullptr, nullptr, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
@@ -744,7 +745,7 @@ TEST(RdnaFraction, NegativeSubnormalAndOutputScalingAtLane63) {
           uint32_t *d = values;
           uint32_t status = 0x40;
           const uint64_t flags =
-              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+              cpu | rocjitsu::arith::test::kStrictFpStatus |
               (legacy ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
           ASSERT_EQ(op(flags, 1ULL << 63, omod, d, a, &status), RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(values[0], 0x7f800123u);
@@ -761,7 +762,7 @@ TEST(RdnaFraction, NegativeSubnormalAndOutputScalingAtLane63) {
 TEST(RdnaFraction, RoutedLastLaneReportsAfterSourceSelectionAndGuestRounding) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (auto semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (auto semantics : {rocjitsu::arith::test::kStrictFpStatus}) {
       const auto flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                          RJ_INTERNAL_ARITH_FP_IEEE_MODE | (uint64_t{2} << 24);
       uint32_t values[64]{};
@@ -789,7 +790,7 @@ TEST(RdnaFraction, RoutedLastLaneReportsAfterSourceSelectionAndGuestRounding) {
 TEST(RdnaFraction, Gfx10SdwaUsesSelectedHalfAndRejectsMixedRoutesBeforeStores) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+    const auto flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                        RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
     uint32_t values[32]{};
     const uint32_t *a = values;

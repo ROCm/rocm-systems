@@ -506,7 +506,7 @@ TEST(ScratchDispatchAbiTest, KfdQueueFillsLegacyRdnaDescriptorForBothWaveSizes) 
       uint64_t doorbell = 1;
       XcdDistributionFixture fx;
       const std::string json = std::string(R"({
-        "config_version": 2,
+        "config_version": 3,
         "num_threads": 1,
         "vm": {"arch": ")") + config +
                                R"(", "gpu": {"device": {"num_sdma_engines": 0}}},
@@ -1245,7 +1245,7 @@ TEST(XcdDistributionTest, EachShardNeedsOneCuThatFitsTheWholeWorkgroup) {
       const std::string first_cu = R"({"key":"num_wf_slots","value":")" + std::to_string(slots) +
                                    R"("},)" + registers(sgprs);
       const std::string json = R"({
-        "config_version":2,"max_ticks":100000,"num_threads":1,"exec_mode":")" +
+        "config_version":3,"max_ticks":100000,"num_threads":1,"exec_mode":")" +
                                mode + R"(",
         "vm":{"arch":")" + (wgp ? "rdna2" : "cdna5") +
                                R"("},"topology":{"root":{"name":"soc","type":"soc","children":[
@@ -2259,7 +2259,7 @@ TEST(XcdDistributionTest, ClockedScratchRotationKeepsXcdWaveSlotsDisjoint) {
   for (bool kfd : {false, true}) {
     // KFD advertises one engine per XCD, even though XCD 0 has two. A VM
     // queue has no ring geometry and the XCDs have different local strides.
-    const std::string json = std::format(R"({{"config_version":2,"exec_mode":"clocked",
+    const std::string json = std::format(R"({{"config_version":3,"exec_mode":"clocked",
       "num_threads":1,"vm":{{"arch":"cdna5","gpu":{{"device":{{"num_sdma_engines":0,
       "num_shader_engines":1}}}}}},"topology":{{"root":{{"name":"soc","type":"soc","children":[
       {{"name":"vram","type":"gpu_memory"}},
@@ -2438,7 +2438,7 @@ std::string cdna5_xcds(const std::vector<std::vector<EngineWaveSlots>> &xcds, bo
         {{"name": "l2", "type": "l2_cache"}}, {{"name": "cp", "type": "command_processor"}}{}]}})",
                             xcd, engines);
   }
-  return R"({"config_version": 2, "num_threads": 1, "vm": {"arch": "cdna5", "gpu": {"device":
+  return R"({"config_version": 3, "num_threads": 1, "vm": {"arch": "cdna5", "gpu": {"device":
       {"num_sdma_engines": 0, "max_slots_scratch_cu": 32}}},
       "topology": {"root": {"name": "soc", "type": "soc", "children": [
         {"name": "vram", "type": "gpu_memory"})" +
@@ -2651,7 +2651,7 @@ TEST(XcdDistributionTest, RuntimeScratchStaysInTheRingWhicheverXcdOwnsTheQueue) 
                                     << " advertised engines, " << waves << " waves");
     const std::string compute_unit = R"({"name": "cu0", "type": "compute_unit"})";
     const std::string json = std::format(
-        R"({{"config_version": 2, "num_threads": 1, "vm": {{"arch": "{1}", "gpu": {{"device":
+        R"({{"config_version": 3, "num_threads": 1, "vm": {{"arch": "{1}", "gpu": {{"device":
       {{"num_sdma_engines": 0, "num_shader_engines": {2}}}}}}},
       "topology": {{"root": {{"name": "soc", "type": "soc", "children": [
         {{"name": "vram", "type": "gpu_memory"}},
@@ -3344,7 +3344,7 @@ struct RecordingSocFixture {
               R"(","type":"xcd","children":[{"name":"l2","type":"l2_cache"},)"
               R"({"name":"cp","type":"command_processor"}]})";
     }
-    const std::string json = R"({"config_version":2,"max_ticks":10000000,"num_threads":1,)"
+    const std::string json = R"({"config_version":3,"max_ticks":10000000,"num_threads":1,)"
                              R"("vm":{"arch":"cdna5","target":"gfx1250"},)"
                              R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
                              R"({"name":"vram","type":"gpu_memory"},)" +

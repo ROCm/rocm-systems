@@ -5,6 +5,7 @@
 
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "common/wave.h"
 #include "fp/loose_unary_f64.h"
 #include "fp/reference.h"
@@ -244,8 +245,8 @@ void check_captured(const Calls<Lanes> &calls, const Captured (&lanes)[N]) {
   for (const Captured &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t semantics :
+           {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan}) {
         Registers<4, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           rocjitsu::arith::test::write_fp(r.v, lane, 64, c.input);
@@ -275,8 +276,8 @@ TEST(FpTransF64Gfx11, CapturedLanes) {
   check_captured(gfx11_w64, gfx11_lanes);
 }
 
-// MI350X (gfx950) matches the captured TRANS-unit lanes, qualifies bit_exact_strict and
-// bit_exact_strict_with_fp_status (including active mul:2 and div:2), and guards uncaptured mul:4.
+// MI350X (gfx950) matches the captured TRANS-unit lanes, qualifies bit_exact_nan and
+// bit_exact_nan_fp_status (including active mul:2 and div:2), and guards uncaptured mul:4.
 TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
   constexpr Calls<32> gfx950_w32{rj_internal_arith_v_rcp_f64_w32_gfx950,
                                  rj_internal_arith_v_rsq_f64_w32_gfx950,
@@ -304,8 +305,8 @@ TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
   check_captured(gfx950_w32, mi350x_lanes);
   check_captured(gfx950_w64, mi350x_lanes);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t m3 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                        RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    const uint64_t m3 =
+        cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     Registers<4, 64> r;
     // RCP_F64(0.0) -> +Inf, DIV0 (0x04), muted by DX10_CLAMP, CLAMP, OMOD_2, and OMOD_HALF.
     rocjitsu::arith::test::write_fp(r.v, 0, 64, 0ULL);
@@ -360,11 +361,11 @@ TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
     // modes and mode 3 when gated off.
     EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx950(m3, 1U, 0, r.v + 2, r.v, nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
-    EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                      RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  1U, RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v + 2, r.v, nullptr),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    EXPECT_EQ(
+        rj_internal_arith_v_rcp_f64_w32_gfx950(
+            cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+            1U, RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v + 2, r.v, nullptr),
+        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx950(m3 | RJ_INTERNAL_ARITH_FP_IEEE_MODE, 1U,
                                                      RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v + 2, r.v,
                                                      &status),
@@ -379,9 +380,8 @@ TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
     for (uint32_t uncaptured_mode : {0x05aU, 0x05fU}) {
       for (uint64_t mod :
            {uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_HALF)}) {
-        for (uint64_t sem :
-             {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT),
-              uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)}) {
+        for (uint64_t sem : {uint64_t(rocjitsu::arith::test::kStrictNan),
+                             uint64_t(rocjitsu::arith::test::kStrictFpStatus)}) {
           rocjitsu::arith::test::write_fp(r.v + 2, 0, 64, 0xdeadbeefdeadbeefULL);
           status = 0x80U;
           EXPECT_EQ(rj_internal_arith_v_rcp_f64_w64_gfx950(cpu | sem | guest_flags(uncaptured_mode),
@@ -458,7 +458,7 @@ TEST(FpNativeMathCdna, Arithmetic) {
       for (double x : {0x1.8p1022, -0x1.8p1022, 0x1.8p1023, -0x1.8p1023, -0.0}) {
         Registers<4, 32> r;
         write_fp(r.v, 0, 64, fp_bits(x, 64));
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                RJ_INTERNAL_ARITH_FP_ROUND_DOWN;
         ASSERT_EQ(call(flags, 1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2, r.v, nullptr),
@@ -562,7 +562,7 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
            {rj_internal_arith_v_rcp_f64_w32_gfx942, rj_internal_arith_v_rsq_f64_w32_gfx942,
             rj_internal_arith_v_sqrt_f64_w32_gfx942, rj_internal_arith_v_rcp_f64_w32_gfx1250,
             rj_internal_arith_v_rsq_f64_w32_gfx1250, rj_internal_arith_v_sqrt_f64_w32_gfx1250}) {
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                            (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0),
                        1, 0, r.v + 2, r.v, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -578,7 +578,7 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
       r.v[0][0] = 0;
       r.v[1][0] = 0x7fe00000U; // 2^1023, whose reciprocal is subnormal.
       for (auto call : {rj_internal_arith_v_rcp_f64_w32_gfx1250}) {
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                            (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0),
                        1, 0, r.v + 2, r.v, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -589,8 +589,8 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
   }
 }
 
-// MI300X-calibrated gfx942 FP64 TRANS entry points qualify bit_exact_strict and
-// bit_exact_strict_with_fp_status across plain, clamp, mul:2, mul:4, and div:2 under RNE and
+// MI300X-calibrated gfx942 FP64 TRANS entry points qualify bit_exact_nan and
+// bit_exact_nan_fp_status across plain, clamp, mul:2, mul:4, and div:2 under RNE and
 // input-flushed RTZ, rejecting uncaptured active FP64 roundings in strict modes.
 TEST(FpTransF64Gfx942, CapturedLanesAndQualification) {
   using namespace rocjitsu::arith::test;
@@ -635,7 +635,7 @@ TEST(FpTransF64Gfx942, CapturedLanesAndQualification) {
         const uint32_t *a[] = {lo, hi};
         uint32_t *d[] = {dlo, dhi};
         uint32_t *ref[] = {rlo, rhi};
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                                RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | extra_fp;
         uint32_t ts = 0x80U, ref_ts = 0x80U;
@@ -798,7 +798,7 @@ TEST(FpTransF64W64, ReciprocalBoundaryCauses) {
       {true, 0xbff0000000000000ull, 0xfff8000000000000ull, 0x01},
   };
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
     for (const auto &c : cases) {
       uint32_t lo[64]{}, hi[64]{};
       lo[63] = uint32_t(c.input);

@@ -4,6 +4,7 @@
 // Decoded FRACT bindings: guest controls, source routing, overlap and masked stores.
 // Numerical expectations are tested independently in lib/arith.
 
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -51,9 +52,11 @@ uint64_t reference(uint64_t bits, bool wide, const Wavefront &wave, unsigned omo
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna3;
   const unsigned denorm = wide ? wave.fp_denorm_mode_f16_f64() : wave.fp_denorm_mode_f32();
   const unsigned rounding = wide ? wave.fp_round_mode_f16_f64() : wave.fp_round_mode_f32();
-  uint64_t flags = (rdna_status ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
-                   (uint64_t(rounding) << 24);
+  uint64_t flags =
+      (rdna_status
+           ? (RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS | RJ_INTERNAL_ARITH_STRICT)
+           : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT) |
+      (uint64_t(rounding) << 24);
   flags |= (denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   flags |= (denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
@@ -188,14 +191,14 @@ TEST(FractionalPart, Bindings) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-        const bool fp_status = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
+        const bool fp_status = semantics == ArithmeticSemantics::BitExactNanFpStatus;
         if (fp_status && cdna) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         if (cdna5_family) {
           config.target = ROCJITSU_CODE_TARGET_GFX1251;
@@ -282,8 +285,7 @@ TEST(FractionalPart, Bindings) {
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               uint32_t expected_status = 0x100;
-              const bool reports =
-                  !cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+              const bool reports = !cdna && semantics == ArithmeticSemantics::BitExactNanFpStatus;
               for (int lane = 0; lane < lanes; ++lane) {
                 uint64_t expected = 0;
                 for (int word = 0; word < (wide ? 2 : 1); ++word) {

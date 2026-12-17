@@ -3,6 +3,7 @@
 
 // Regression witnesses for the CDNA1/2 public API policy, independent of future gfx10 changes.
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
 #include <algorithm>
 #include <gtest/gtest.h>
@@ -28,9 +29,8 @@ void check_policy(Call call, Reference reference, bool status_operand) {
       input[word][lane] = values[(lane + word) % std::size(values)];
     }
   }
-  for (uint64_t semantics :
-       {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan,
+                             rocjitsu::arith::test::kStrictFpStatus}) {
     for (uint64_t mask : {uint64_t(0), uint64_t(0xa5a5a5a55a5a5a5a)}) {
       for (uint64_t controls :
            {uint64_t(0),
@@ -50,12 +50,10 @@ void check_policy(Call call, Reference reference, bool status_operand) {
                                           &reference_status);
           EXPECT_EQ(result, expected_result);
         } else {
-          EXPECT_EQ(result,
-                    semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-                            status_operand
-                        ? (controls >> 63 ? reference(flags, 0, nullptr, nullptr, nullptr)
-                                          : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS)
-                        : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          EXPECT_EQ(result, semantics == rocjitsu::arith::test::kStrictFpStatus && status_operand
+                                ? (controls >> 63 ? reference(flags, 0, nullptr, nullptr, nullptr)
+                                                  : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS)
+                                : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         }
         EXPECT_EQ(status, reference_status);
         for (int word = 0; word < 2; ++word) {
@@ -614,8 +612,8 @@ void check_invalid_modifier_before_status(Call call, uint64_t active_mask) {
   for (uint64_t mask : {uint64_t(0), active_mask}) {
     std::fill_n(output, 64, 0x12345678U);
     uint32_t status = 0x2468;
-    EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, mask,
-                   RJ_INTERNAL_ARITH_CVT_SDWA, output, a, a, &status),
+    EXPECT_EQ(call(rocjitsu::arith::test::kStrictFpStatus, mask, RJ_INTERNAL_ARITH_CVT_SDWA, output,
+                   a, a, &status),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(status, 0x2468U);
     for (uint32_t value : output) {
@@ -638,10 +636,9 @@ template <typename Call> void check_pack_rejects_dx10_clamp_off(Call call, uint6
   uint32_t input[64] = {};
   uint32_t output[64];
   const uint32_t *a = input;
-  for (uint64_t semantics :
-       {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE),
-        uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT),
-        uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)}) {
+  for (uint64_t semantics : {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE),
+                             uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT),
+                             uint64_t(rocjitsu::arith::test::kStrictFpStatus)}) {
     for (uint64_t mask : {uint64_t(0), active_mask}) {
       std::fill_n(output, 64, 0x12345678U);
       uint32_t status = 0x2468U;

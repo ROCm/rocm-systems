@@ -121,9 +121,9 @@ TEST(IntegerPermB32UniformW64, SelectorsMasksAndAliasing) {
   for (uint32_t selector : {0x05040100u, 0x07060302u, 0x0d0c0b08u, 0xff09060au}) {
     for (uint64_t mask : {~uint64_t{0}, uint64_t{0x8421842118421842}, uint64_t{0}}) {
       auto out = a;
-      ASSERT_EQ(rj_internal_arith_v_perm_b32_uniform_w64(
-                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, mask, out.data(), out.data(),
-                    b.data(), selector),
+      ASSERT_EQ(rj_internal_arith_v_perm_b32_uniform_w64(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+                                                         mask, out.data(), out.data(), b.data(),
+                                                         selector),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(out[lane], (mask >> lane) & 1
@@ -166,8 +166,7 @@ template <int Lanes, typename Function> void check_perm_half_packing(Function pe
                                                              : b_block;
           const auto guard = block;
           uint32_t *d = block.data() + offset;
-          ASSERT_EQ(permute(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, -1, d, a, b,
-                            selector),
+          ASSERT_EQ(permute(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, -1, d, a, b, selector),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             ASSERT_EQ(d[lane],

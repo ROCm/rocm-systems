@@ -130,9 +130,6 @@ int shift_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *co
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return shift<32, rocjitsu::arith::Shift::Left>(flags, exec_mask, mode, &d, a, &b);
 }
 
@@ -140,9 +137,6 @@ int rj_internal_arith_v_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_lshrrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return shift<32, rocjitsu::arith::Shift::LogicalRight>(flags, exec_mask, mode, &d, a, &b);
 }
 
@@ -150,9 +144,6 @@ int rj_internal_arith_v_lshrrev_b32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_ashrrev_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return shift<32, rocjitsu::arith::Shift::ArithmeticRight>(flags, exec_mask, mode, &d, a, &b);
 }
 
@@ -161,9 +152,6 @@ int rj_internal_arith_v_ashrrev_i32_w32(uint64_t flags, uint32_t exec_mask, uint
 int rj_internal_arith_v_lshlrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *a,
                                         const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -175,9 +163,6 @@ int rj_internal_arith_v_lshlrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint
 int rj_internal_arith_v_lshrrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *a,
                                         const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -189,9 +174,6 @@ int rj_internal_arith_v_lshrrev_b64_w32(uint64_t flags, uint32_t exec_mask, uint
 int rj_internal_arith_v_ashrrev_i64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *a,
                                         const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -202,9 +184,6 @@ int rj_internal_arith_v_ashrrev_i64_w32(uint64_t flags, uint32_t exec_mask, uint
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_lshlrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return shift_wave64<32, rocjitsu::arith::Shift::Left>(flags, exec_mask, mode, &d, a, &b);
 }
 
@@ -212,9 +191,6 @@ int rj_internal_arith_v_lshlrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_lshrrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return shift_wave64<32, rocjitsu::arith::Shift::LogicalRight>(flags, exec_mask, mode, &d, a, &b);
 }
 
@@ -222,9 +198,6 @@ int rj_internal_arith_v_lshrrev_b32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_ashrrev_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return shift_wave64<32, rocjitsu::arith::Shift::ArithmeticRight>(flags, exec_mask, mode, &d, a,
                                                                    &b);
 }
@@ -234,9 +207,6 @@ int rj_internal_arith_v_ashrrev_i32_w64(uint64_t flags, uint64_t exec_mask, uint
 int rj_internal_arith_v_lshlrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *a,
                                         const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -248,9 +218,6 @@ int rj_internal_arith_v_lshlrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint
 int rj_internal_arith_v_lshrrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *a,
                                         const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -262,9 +229,6 @@ int rj_internal_arith_v_lshrrev_b64_w64(uint64_t flags, uint64_t exec_mask, uint
 int rj_internal_arith_v_ashrrev_i64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *a,
                                         const uint32_t *const *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }

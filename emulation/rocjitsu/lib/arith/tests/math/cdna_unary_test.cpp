@@ -51,8 +51,8 @@ void check_inherited(Call call, Call reference) {
             const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
             const int result =
                 call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0], &state);
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == rocjitsu::arith::test::kStrictNan ||
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               actual.expect_preserved(input, 0, 0);
               EXPECT_EQ(state, expected_state);
@@ -107,8 +107,8 @@ template <int Lanes, bool Gfx1250, typename Call> void check_rcp_iflag(Call call
               uint32_t state = 0x80000000U;
               const int result = call(cpu | semantics | fp, exec_mask, mode,
                                       actual.v[aliasing_offset], actual.v[0], &state);
-              if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                  semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              if (semantics == rocjitsu::arith::test::kStrictNan ||
+                  semantics == rocjitsu::arith::test::kStrictFpStatus) {
                 EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
                 actual.expect_preserved(input, 0, 0);
                 EXPECT_EQ(state, 0x80000000U);
@@ -262,7 +262,7 @@ TEST(CdnaMath, Gfx1250SfuRefusesMode3) {
   const Double doubles[] = {rj_internal_arith_v_rcp_f64_w32_gfx1250,
                             rj_internal_arith_v_rsq_f64_w32_gfx1250,
                             rj_internal_arith_v_sqrt_f64_w32_gfx1250};
-  const uint64_t reporting = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  const uint64_t reporting = rocjitsu::arith::test::kStrictFpStatus;
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint32_t seed : {0x10u, 0x00u}) {
       for (const auto &c : vectors) {
@@ -324,8 +324,8 @@ void check_integral_sdwa(Call call, uint32_t expected) {
         }
       }
       Registers<2, Lanes> data = input;
-      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+      const uint64_t flags =
+          cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       const uint64_t mode =
           RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
           (Bits == 16 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0U);
@@ -407,8 +407,8 @@ void check_sdwa(Call call, uint32_t bits, uint32_t expected) {
         const int error =
             call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0], &status);
         EXPECT_EQ(status, 0x80000000U);
-        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-            (!ExactMode2 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT)) {
+        if (semantics == rocjitsu::arith::test::kStrictFpStatus ||
+            (!ExactMode2 && semantics == rocjitsu::arith::test::kStrictNan)) {
           EXPECT_EQ(error, ExactMode2 ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                       : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           actual.expect_preserved(input, 0, 0);
@@ -520,7 +520,7 @@ void check_gfx950(Call call, Call reference) {
           const uint64_t flags = cpu | semantics | fp;
           const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 3;
           const int result = call(flags, exec_mask, mode, actual.v[1], actual.v[0], &state);
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
@@ -532,14 +532,14 @@ void check_gfx950(Call call, Call reference) {
           const bool active_omod =
               uncaptured_omod && !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
               (!DenormGatesOmod || (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
-          if (active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+          if (active_omod && semantics == rocjitsu::arith::test::kStrictNan) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
           const uint64_t ref_flags =
-              active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+              active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT
                   ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
                   : flags;
           ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v[1], expected.v[0],
@@ -591,7 +591,7 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
   // subnormals are preserved (MODE=0x0f0, #17188), rejecting denormal-flushing presets and other
   // SFUs without writing destination lanes.
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t m2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t m2 = cpu | rocjitsu::arith::test::kStrictNan;
     const uint64_t sdwa_omod2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
     const uint64_t sdwa_omod4 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_4;
     const uint64_t sdwa_div2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
@@ -668,8 +668,7 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
       uint32_t state = 0x10U;
       const uint64_t flags = cpu | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
       ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w64_gfx950(
-                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 3ULL, 0, r.v[1],
-                    r.v[0], &state),
+                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 3ULL, 0, r.v[1], r.v[0], &state),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[1][0], ieee ? 0x7fc00123U : 0x7f800123U);
       EXPECT_EQ(r.v[1][1], 0x7f800000U);
@@ -677,8 +676,7 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
 
       uint32_t mode2_state = 0x10U;
       ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
-                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U, 0, r.v[1], r.v[0],
-                    &mode2_state),
+                    flags | rocjitsu::arith::test::kStrictNan, 3U, 0, r.v[1], r.v[0], &mode2_state),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(mode2_state, 0x10U);
       // VOP3 mul:2 and div:2 are captured on V_RCP_IFLAG_F32 (gated only on IEEE=0, even when
@@ -686,33 +684,33 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
       r.v[0][2] = 0x40000000U;
       for (uint64_t ftz : {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
         ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
-                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                      flags | rocjitsu::arith::test::kStrictNan | ftz, 4U,
                       RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[1], r.v[0], &mode2_state),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][2], ieee ? 0x3f000000U : 0x3f800000U);
         ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
-                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                      flags | rocjitsu::arith::test::kStrictNan | ftz, 4U,
                       RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v[1], r.v[0], &mode2_state),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][2], ieee ? 0x3f000000U : 0x3e800000U);
         if (!ieee) {
           EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
-                        flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                        flags | rocjitsu::arith::test::kStrictNan | ftz, 4U,
                         RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v[1], r.v[0], &mode2_state),
                     RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           if (ftz) {
             EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
-                          flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                          flags | rocjitsu::arith::test::kStrictNan | ftz, 4U,
                           RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[1], r.v[0],
                           &mode2_state),
                       RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           }
         }
       }
-      EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
-                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3U, 0,
-                    r.v[1], r.v[0], &mode2_state),
-                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(
+          rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+              flags | rocjitsu::arith::test::kStrictFpStatus, 3U, 0, r.v[1], r.v[0], &mode2_state),
+          RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
   }
 }
@@ -748,7 +746,7 @@ TEST(CdnaMath, Gfx942ExactAndQualification) {
                                 rj_internal_arith_v_cos_f32_w64);
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t m2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t m2 = cpu | rocjitsu::arith::test::kStrictNan;
     const uint64_t sdwa_omod2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
     const uint64_t sdwa_omod4 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_4;
     const uint64_t sdwa_div2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
@@ -781,8 +779,7 @@ TEST(CdnaMath, Gfx942ExactAndQualification) {
            {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_2},
             uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_4}, uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_HALF}}) {
         ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(
-                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U, omod, r.v[1],
-                      r.v[0], &state),
+                      flags | rocjitsu::arith::test::kStrictNan, 3U, omod, r.v[1], r.v[0], &state),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], ieee ? 0x7fc00123U : 0x7f800123U);
         const uint32_t want = ieee || omod == 0                      ? 0x3f000000U
@@ -795,15 +792,14 @@ TEST(CdnaMath, Gfx942ExactAndQualification) {
       if (!ieee) {
         r.v[1][1] = 0xdeadbeefU;
         EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(
-                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                      flags | rocjitsu::arith::test::kStrictNan |
                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                       2U, sdwa_omod2, r.v[1], r.v[0], &state),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(r.v[1][1], 0xdeadbeefU);
       }
       EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(
-                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3U, 0,
-                    r.v[1], r.v[0], &state),
+                    flags | rocjitsu::arith::test::kStrictFpStatus, 3U, 0, r.v[1], r.v[0], &state),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
   }
@@ -865,10 +861,10 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
       omod_r.v[1][0] = 0xdeadbeefU;
       omod_r.v[1][1] = 0xdeadbeefU;
       uint32_t status = 0x20U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                     Mask(3), RJ_INTERNAL_ARITH_ALU_OMOD_2, omod_r.v[1], omod_r.v[0], &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+               Mask(3), RJ_INTERNAL_ARITH_ALU_OMOD_2, omod_r.v[1], omod_r.v[0], &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(omod_r.v[1][0], 0x00000000U);
       EXPECT_EQ(omod_r.v[1][1], 0x7f800001U);
       EXPECT_EQ(status, 0x20U);
@@ -887,8 +883,8 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
           RJ_INTERNAL_ARITH_DPP16 | (uint64_t(0xe4) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
           (uint64_t(0x8) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) | RJ_INTERNAL_ARITH_DPP_BANK_MASK;
       uint32_t status = 0x10U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(1) | (Mask(1) << 48),
-                     row3_only, w64_dpp.v[1], w64_dpp.v[0], &status),
+      ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, Mask(1) | (Mask(1) << 48), row3_only,
+                     w64_dpp.v[1], w64_dpp.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(w64_dpp.v[1][0], 0xdeadbeefU);
       EXPECT_EQ(w64_dpp.v[1][48], 0x80000000U);
@@ -906,8 +902,8 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
                                  (uint64_t(ctrl) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
                                  RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK;
         uint32_t status = 0x10U;
-        EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(2), rs_mode,
-                       rs.v[1], rs.v[0], &status),
+        EXPECT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, Mask(2), rs_mode, rs.v[1], rs.v[0],
+                       &status),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(rs.v[1][0], 0xdeadbeefU);
         EXPECT_EQ(rs.v[1][1], 0xdeadbeefU);
@@ -923,16 +919,16 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
       }
       inactive_snan.v[0][1] = 0x7f800001U;
       uint32_t status = 0x20U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                     Mask(1), 0, inactive_snan.v[1], inactive_snan.v[0], &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+               Mask(1), 0, inactive_snan.v[1], inactive_snan.v[0], &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(inactive_snan.v[1][0], 0x00000000U);
       EXPECT_EQ(inactive_snan.v[1][1], 0xdeadbeefU);
       EXPECT_EQ(status, 0x20U);
     }
     for (uint64_t semantics : semantics_modes()) {
-      const bool report = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const bool report = semantics == rocjitsu::arith::test::kStrictFpStatus;
       for (bool ieee : {false, true}) {
         for (bool dx10_off : {false, true}) {
           for (bool flush_out : {false, true}) {

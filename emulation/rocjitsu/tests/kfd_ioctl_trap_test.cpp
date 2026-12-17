@@ -898,7 +898,7 @@ void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, ui
   }
 }
 
-/// An ALU cause that bit_exact_strict_with_fp_status reports on each RDNA target.
+/// An ALU cause that bit_exact_nan_fp_status reports on each RDNA target.
 /// rocjitsu has no mode-3 V_MUL_F32 status model before gfx12, so gfx10 uses the
 /// CLAMP-signaling V_CMP_F_F32 INVALID rule, gfx1100 V_RCP_IFLAG_F32(0) INT_DIV0, and
 /// gfx1151/gfx1201 square 0x7f61b1e6 with S_MUL_F32 (OVERFLOW | INEXACT).
@@ -926,7 +926,7 @@ Mode3AluCause mode3_alu_cause(uint32_t gpu_id) {
 /// Restore mode 3 before dispatch: the default Loose policy reports no ALU causes.
 void select_fp_status_semantics(rocjitsu::SoC &soc) {
   soc.xcd(0)->command_processor()->compute_units().front()->restore_arithmetic_policy(
-      {rocjitsu::amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+      {rocjitsu::amdgpu::ArithmeticSemantics::BitExactNanFpStatus});
 }
 
 } // namespace

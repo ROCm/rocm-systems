@@ -282,14 +282,12 @@ void check_conversion(Call call, const Registers<8, Lanes> &input,
             (status_noop_exact
                  ? (!dpp_mode && !(mode & status_unsupported_modifiers))
                  : ((!status_parameter || reports_silent) && (!exact || status_free)));
-        int error =
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-                    !status_supported
-                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-            : !exact && (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                         semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)
-                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                : RJ_INTERNAL_ARITH_SUCCESS;
+        int error = semantics == rocjitsu::arith::test::kStrictFpStatus && !status_supported
+                        ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                    : !exact && (semantics == rocjitsu::arith::test::kStrictNan ||
+                                 semantics == rocjitsu::arith::test::kStrictFpStatus)
+                        ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                        : RJ_INTERNAL_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         // Whole-source aliases and, for wide destinations, overlapping D words.
         for (int alias = 0; alias < Operands + 1 + (OutputWords == 2); ++alias) {
@@ -301,12 +299,9 @@ void check_conversion(Call call, const Registers<8, Lanes> &input,
           // rejected.
           uint32_t status = 0x80000055U;
           const bool reporting =
-              reports_status &&
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+              reports_status && semantics == rocjitsu::arith::test::kStrictFpStatus;
           uint32_t *status_ptr =
-              reporting ||
-                      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                      scenario % 2
+              reporting || semantics == rocjitsu::arith::test::kStrictFpStatus || scenario % 2
                   ? &status
                   : nullptr;
           ASSERT_EQ(invoke(flags, exec_mask, mode, exec_mask ? d : nullptr,

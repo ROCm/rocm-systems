@@ -403,13 +403,11 @@ void VFloorF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFractF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -418,17 +416,15 @@ void VFractF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, true>(
       *this, wf, rj_internal_arith_v_fract_f32_w32_gfx950, rj_internal_arith_v_fract_f32_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VTruncF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -437,17 +433,15 @@ void VTruncF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, true>(
       *this, wf, rj_internal_arith_v_trunc_f32_w32_gfx950, rj_internal_arith_v_trunc_f32_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VCeilF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -456,17 +450,15 @@ void VCeilF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, true>(
       *this, wf, rj_internal_arith_v_ceil_f32_w32_gfx950, rj_internal_arith_v_ceil_f32_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VRndneF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -475,17 +467,15 @@ void VRndneF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, true>(
       *this, wf, rj_internal_arith_v_rndne_f32_w32_gfx950, rj_internal_arith_v_rndne_f32_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VFloorF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -494,7 +484,7 @@ void VFloorF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, true>(
       *this, wf, rj_internal_arith_v_floor_f32_w32_gfx950, rj_internal_arith_v_floor_f32_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VExpF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -639,20 +629,18 @@ void VFfbhI32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFrexpExpI32F64Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
   amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_frexp_exp_i32_f64_w32,
-                                       rj_internal_arith_v_frexp_exp_i32_f64_w64,
-                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true);
+                                       rj_internal_arith_v_frexp_exp_i32_f64_w64, qualified_flags,
+                                       modifiers, vdst, src0, true);
 }
 
 void VFrexpMantF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -676,30 +664,26 @@ void VFractF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFrexpExpI32F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
-  amdgpu::arith::execute_float_unary32(
-      wf, rj_internal_arith_v_frexp_exp_i32_f32_w32, rj_internal_arith_v_frexp_exp_i32_f32_w64,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, true, /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_frexp_exp_i32_f32_w32,
+                                       rj_internal_arith_v_frexp_exp_i32_f32_w64, qualified_flags,
+                                       modifiers, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 void VFrexpMantF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -708,8 +692,7 @@ void VFrexpMantF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, true>(
       *this, wf, rj_internal_arith_v_frexp_mant_f32_w32_gfx950,
-      rj_internal_arith_v_frexp_mant_f32_w64_gfx950, wf.cu().arithmetic_flags(), modifiers, vdst,
-      src0);
+      rj_internal_arith_v_frexp_mant_f32_w64_gfx950, qualified_flags, modifiers, vdst, src0);
 }
 
 void VClrexcpVop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -893,13 +876,11 @@ void VExpF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFrexpMantF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -910,18 +891,15 @@ void VFrexpMantF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, true>(
       *this, wf, rj_internal_arith_v_frexp_mant_f16_w32_gfx950,
-      rj_internal_arith_v_frexp_mant_f16_w64_gfx950, wf.cu().arithmetic_flags(), modifiers, vdst,
-      src0);
+      rj_internal_arith_v_frexp_mant_f16_w64_gfx950, qualified_flags, modifiers, vdst, src0);
 }
 
 void VFrexpExpI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -931,18 +909,16 @@ void VFrexpExpI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_float_unary16(
       wf, rj_internal_arith_v_frexp_exp_i16_f16_w32, rj_internal_arith_v_frexp_exp_i16_f16_w64,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, true, /*guest_rounding=*/false,
+      qualified_flags, modifiers, vdst, src0, true, /*guest_rounding=*/false,
       /*zero_extend_low=*/true, amdgpu::arith::HalfUnaryWriter{true});
 }
 
 void VFloorF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -953,17 +929,15 @@ void VFloorF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, true>(
       *this, wf, rj_internal_arith_v_floor_f16_w32_gfx950, rj_internal_arith_v_floor_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VCeilF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -974,17 +948,15 @@ void VCeilF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, true>(
       *this, wf, rj_internal_arith_v_ceil_f16_w32_gfx950, rj_internal_arith_v_ceil_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VTruncF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -995,17 +967,15 @@ void VTruncF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, true>(
       *this, wf, rj_internal_arith_v_trunc_f16_w32_gfx950, rj_internal_arith_v_trunc_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VRndneF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1016,17 +986,15 @@ void VRndneF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, true>(
       *this, wf, rj_internal_arith_v_rndne_f16_w32_gfx950, rj_internal_arith_v_rndne_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VFractF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1037,7 +1005,7 @@ void VFractF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, true>(
       *this, wf, rj_internal_arith_v_fract_f16_w32_gfx950, rj_internal_arith_v_fract_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+      qualified_flags, modifiers, vdst, src0);
 }
 
 void VSinF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1202,13 +1170,11 @@ void VCndmaskB32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VAddF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1218,19 +1184,17 @@ void VAddF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_add_f32_w32,
-                                        rj_internal_arith_v_add_f32_w64, wf.cu().arithmetic_flags(),
-                                        modifiers, vdst, src0, src1,
+                                        rj_internal_arith_v_add_f32_w64, qualified_flags, modifiers,
+                                        vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 
 void VSubF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1240,19 +1204,17 @@ void VSubF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_sub_f32_w32,
-                                        rj_internal_arith_v_sub_f32_w64, wf.cu().arithmetic_flags(),
-                                        modifiers, vdst, src0, src1,
+                                        rj_internal_arith_v_sub_f32_w64, qualified_flags, modifiers,
+                                        vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 
 void VSubrevF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1262,8 +1224,8 @@ void VSubrevF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_subrev_f32_w32,
-                                        rj_internal_arith_v_subrev_f32_w64,
-                                        wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
+                                        rj_internal_arith_v_subrev_f32_w64, qualified_flags,
+                                        modifiers, vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 
@@ -1278,13 +1240,11 @@ void VFmacF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VMulF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1294,8 +1254,8 @@ void VMulF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_mul_f32_w32,
-                                        rj_internal_arith_v_mul_f32_w64, wf.cu().arithmetic_flags(),
-                                        modifiers, vdst, src0, src1,
+                                        rj_internal_arith_v_mul_f32_w64, qualified_flags, modifiers,
+                                        vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 
@@ -1324,13 +1284,11 @@ void VMulHiU32U24Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VMinF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1340,19 +1298,17 @@ void VMinF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_min_f32_w32,
-                                        rj_internal_arith_v_min_f32_w64, wf.cu().arithmetic_flags(),
-                                        modifiers, vdst, src0, src1,
+                                        rj_internal_arith_v_min_f32_w64, qualified_flags, modifiers,
+                                        vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 
 void VMaxF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1362,8 +1318,8 @@ void VMaxF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_max_f32_w32,
-                                        rj_internal_arith_v_max_f32_w64, wf.cu().arithmetic_flags(),
-                                        modifiers, vdst, src0, src1,
+                                        rj_internal_arith_v_max_f32_w64, qualified_flags, modifiers,
+                                        vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 
@@ -1438,13 +1394,11 @@ void VDot2cF32Bf16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VAddF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -1457,19 +1411,17 @@ void VAddF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_binary16(
-      wf, rj_internal_arith_v_add_f16_w32_gfx950, rj_internal_arith_v_add_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, true, true);
+  amdgpu::arith::execute_float_binary16(wf, rj_internal_arith_v_add_f16_w32_gfx950,
+                                        rj_internal_arith_v_add_f16_w64_gfx950, qualified_flags,
+                                        modifiers, vdst, src0, src1, true, true);
 }
 
 void VSubF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -1482,19 +1434,17 @@ void VSubF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_binary16(
-      wf, rj_internal_arith_v_sub_f16_w32_gfx950, rj_internal_arith_v_sub_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, true, true);
+  amdgpu::arith::execute_float_binary16(wf, rj_internal_arith_v_sub_f16_w32_gfx950,
+                                        rj_internal_arith_v_sub_f16_w64_gfx950, qualified_flags,
+                                        modifiers, vdst, src0, src1, true, true);
 }
 
 void VSubrevF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -1507,19 +1457,17 @@ void VSubrevF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_binary16(
-      wf, rj_internal_arith_v_subrev_f16_w32_gfx950, rj_internal_arith_v_subrev_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, true, true);
+  amdgpu::arith::execute_float_binary16(wf, rj_internal_arith_v_subrev_f16_w32_gfx950,
+                                        rj_internal_arith_v_subrev_f16_w64_gfx950, qualified_flags,
+                                        modifiers, vdst, src0, src1, true, true);
 }
 
 void VMulF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -1532,9 +1480,9 @@ void VMulF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_binary16(
-      wf, rj_internal_arith_v_mul_f16_w32_gfx950, rj_internal_arith_v_mul_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, true, true);
+  amdgpu::arith::execute_float_binary16(wf, rj_internal_arith_v_mul_f16_w32_gfx950,
+                                        rj_internal_arith_v_mul_f16_w64_gfx950, qualified_flags,
+                                        modifiers, vdst, src0, src1, true, true);
 }
 
 void VMacF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1708,13 +1656,11 @@ void VMinI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VLdexpF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -1725,9 +1671,9 @@ void VLdexpF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_binary16(
-      wf, rj_internal_arith_v_ldexp_f16_w32_gfx950, rj_internal_arith_v_ldexp_f16_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, true, true);
+  amdgpu::arith::execute_float_binary16(wf, rj_internal_arith_v_ldexp_f16_w32_gfx950,
+                                        rj_internal_arith_v_ldexp_f16_w64_gfx950, qualified_flags,
+                                        modifiers, vdst, src0, src1, true, true);
 }
 
 void VAddU32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1780,13 +1726,11 @@ void VDot8cI32I4Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFmacF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1795,19 +1739,17 @@ void VFmacF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_fma32<false>(
-      wf, rj_internal_arith_v_fma_f32_w32, rj_internal_arith_v_fma_f32_w64,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, vdst, true);
+  amdgpu::arith::execute_float_fma32<false>(wf, rj_internal_arith_v_fma_f32_w32,
+                                            rj_internal_arith_v_fma_f32_w64, qualified_flags,
+                                            modifiers, vdst, src0, src1, vdst, true);
 }
 
 void VPkFmacF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1822,10 +1764,9 @@ void VPkFmacF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const unsigned replicate_sources =
       (amdgpu::dot2_src_needs_half_replication(inst_.src0) ? 1u : 0u) |
       (amdgpu::dot2_src_needs_half_replication(inst_.src1) ? 2u : 0u);
-  amdgpu::arith::execute_packed_fma16<true>(wf, rj_internal_arith_v_pk_fmac_f16_w32_gfx950,
-                                            rj_internal_arith_v_pk_fmac_f16_w64_gfx950,
-                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                            vdst, true, narrow_sources, replicate_sources);
+  amdgpu::arith::execute_packed_fma16<true>(
+      wf, rj_internal_arith_v_pk_fmac_f16_w32_gfx950, rj_internal_arith_v_pk_fmac_f16_w64_gfx950,
+      qualified_flags, modifiers, vdst, src0, src1, vdst, true, narrow_sources, replicate_sources);
 }
 
 void VXnorB32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1958,13 +1899,11 @@ void VBfiB32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFmaF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1975,9 +1914,9 @@ void VFmaF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 4) ? RJ_INTERNAL_ARITH_ALU_NEG_C : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_fma32<false>(
-      wf, rj_internal_arith_v_fma_f32_w32, rj_internal_arith_v_fma_f32_w64,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, src2, true);
+  amdgpu::arith::execute_float_fma32<false>(wf, rj_internal_arith_v_fma_f32_w32,
+                                            rj_internal_arith_v_fma_f32_w64, qualified_flags,
+                                            modifiers, vdst, src0, src1, src2, true);
 }
 
 void VFmaF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2286,13 +2225,11 @@ void VPermB32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFmaLegacyF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -2308,9 +2245,9 @@ void VFmaLegacyF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 4) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0u) |
                              ((inst_.abs & 4) ? RJ_INTERNAL_ARITH_ALU_ABS_C : 0u) |
                              ((inst_.neg & 4) ? RJ_INTERNAL_ARITH_ALU_NEG_C : 0u);
-  amdgpu::arith::execute_float_ternary16(
-      wf, rj_internal_arith_v_fma_f16_w32, rj_internal_arith_v_fma_f16_w64,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, src2, true, true);
+  amdgpu::arith::execute_float_ternary16(wf, rj_internal_arith_v_fma_f16_w32,
+                                         rj_internal_arith_v_fma_f16_w64, qualified_flags,
+                                         modifiers, vdst, src0, src1, src2, true, true);
 }
 
 void VDivFixupLegacyF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -2592,13 +2529,11 @@ void VMadI16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFmaF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
@@ -2614,9 +2549,9 @@ void VFmaF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 4) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0u) |
                              ((inst_.abs & 4) ? RJ_INTERNAL_ARITH_ALU_ABS_C : 0u) |
                              ((inst_.neg & 4) ? RJ_INTERNAL_ARITH_ALU_NEG_C : 0u);
-  amdgpu::arith::execute_float_ternary16(
-      wf, rj_internal_arith_v_fma_f16_w32, rj_internal_arith_v_fma_f16_w64,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, src2, true);
+  amdgpu::arith::execute_float_ternary16(wf, rj_internal_arith_v_fma_f16_w32,
+                                         rj_internal_arith_v_fma_f16_w64, qualified_flags,
+                                         modifiers, vdst, src0, src1, src2, true);
 }
 
 void VDivFixupF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3797,13 +3732,11 @@ void VMulF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VMinF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -3813,18 +3746,16 @@ void VMinF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary64(wf, rj_internal_arith_v_min_f64_w32,
-                                        rj_internal_arith_v_min_f64_w64, wf.cu().arithmetic_flags(),
-                                        modifiers, vdst, src0, src1, true);
+                                        rj_internal_arith_v_min_f64_w64, qualified_flags, modifiers,
+                                        vdst, src0, src1, true);
 }
 
 void VMaxF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -3834,27 +3765,25 @@ void VMaxF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary64(wf, rj_internal_arith_v_max_f64_w32,
-                                        rj_internal_arith_v_max_f64_w64, wf.cu().arithmetic_flags(),
-                                        modifiers, vdst, src0, src1, true);
+                                        rj_internal_arith_v_max_f64_w64, qualified_flags, modifiers,
+                                        vdst, src0, src1, true);
 }
 
 void VLdexpF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float64_word(
-      wf, rj_internal_arith_v_ldexp_f64_w32_gfx950, rj_internal_arith_v_ldexp_f64_w64_gfx950,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, true, /*ldexp=*/true);
+  amdgpu::arith::execute_float64_word(wf, rj_internal_arith_v_ldexp_f64_w32_gfx950,
+                                      rj_internal_arith_v_ldexp_f64_w64_gfx950, qualified_flags,
+                                      modifiers, vdst, src0, src1, true, /*ldexp=*/true);
 }
 
 void VMulLoU32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -3876,13 +3805,11 @@ void VMulHiI32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VLdexpF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -3890,8 +3817,8 @@ void VLdexpF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_ldexp_f32_w32_gfx950,
-                                        rj_internal_arith_v_ldexp_f32_w64_gfx950,
-                                        wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
+                                        rj_internal_arith_v_ldexp_f32_w64_gfx950, qualified_flags,
+                                        modifiers, vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 
@@ -4094,10 +4021,7 @@ void VPackB32F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (inst_.clamp && wf.exec() &&
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+      !wf.qualify_arithmetic_flags(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   if (!wf.dx10_clamp()) {
@@ -4116,13 +4040,11 @@ void VPackB32F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VMulLegacyF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -4133,7 +4055,7 @@ void VMulLegacyF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_binary32(wf, rj_internal_arith_v_mul_legacy_f32_w32_gfx950,
                                         rj_internal_arith_v_mul_legacy_f32_w64_gfx950,
-                                        wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
+                                        qualified_flags, modifiers, vdst, src0, src1,
                                         /*rdna3=*/true);
 }
 

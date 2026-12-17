@@ -288,7 +288,7 @@ TEST(ExecutionFuzzInputTest, GeneratedInputsRespectEverySizeAndTarget) {
         ASSERT_TRUE(maybe_input_2.succeeded());
         EXPECT_EQ(input, maybe_input_2.value());
         if (size >= kHeaderSize) {
-          EXPECT_LT(input[0] >> kArithmeticSemanticsShift, 5);
+          EXPECT_LT(input[0] >> kArithmeticSemanticsShift, 9);
           if (seed == *kernel_seed) {
             EXPECT_EQ((input[1] & kWaitCheckingBit) != 0, size >= kMinKernelInputSize);
           }
@@ -299,11 +299,16 @@ TEST(ExecutionFuzzInputTest, GeneratedInputsRespectEverySizeAndTarget) {
 }
 
 TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTiers) {
-  constexpr std::array semantics = {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                                    RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  constexpr std::array semantics = {
+      RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+      RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+      (RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN | RJ_INTERNAL_ARITH_STRICT),
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS | RJ_INTERNAL_ARITH_STRICT,
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | RJ_INTERNAL_ARITH_STRICT,
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN,
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS,
+      RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_STRICT};
   constexpr std::array levels = {RJ_INTERNAL_CPU_X86_64_ZEN4, RJ_INTERNAL_CPU_BASELINE,
                                  RJ_INTERNAL_CPU_X86_64_V3, RJ_INTERNAL_CPU_X86_64_V4};
   const uint64_t detected = rj_internal_cpu_init_flags(nullptr);
@@ -319,7 +324,9 @@ TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTie
       ASSERT_TRUE(maybe_stats.succeeded());
       const RunStats &stats = maybe_stats.value();
       EXPECT_EQ(stats.executed, 2u);
-      EXPECT_EQ(stats.arithmetic_flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK, semantics[mode]);
+      EXPECT_EQ(stats.arithmetic_flags &
+                    (RJ_INTERNAL_ARITH_SEMANTICS_MASK | RJ_INTERNAL_ARITH_STRICT),
+                semantics[mode]);
       const uint64_t expected_cpu = rj_internal_arith_limit_cpu_flags(detected, levels[cpu]);
       const uint64_t actual_cpu = stats.arithmetic_flags & RJ_INTERNAL_CPU_LEVEL_MASK;
       EXPECT_EQ(actual_cpu, expected_cpu);

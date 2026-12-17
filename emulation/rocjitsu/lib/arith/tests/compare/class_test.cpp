@@ -4,6 +4,7 @@
 // Tests for floating-point class predicates and their lane-mask results.
 
 #include "compare/class_test.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_compare.h"
 
 #include <cmath>
@@ -101,9 +102,8 @@ template <typename Mask, typename Function> void check_sdwa_class(Function funct
                                    (5u << RJ_INTERNAL_ARITH_CMP_SDWA_SEL_B_SHIFT);
   alignas(8) uint32_t left[lanes]{}, right[lanes]{};
   const uint32_t *a = left, *b = right;
-  for (uint64_t policy :
-       {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t policy : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan,
+                          rocjitsu::arith::test::kStrictFpStatus}) {
     left[0] = 0x00800000;
     left[lanes - 1] = 0;
     right[0] = (RJ_INTERNAL_ARITH_CLASS_QNAN | RJ_INTERNAL_ARITH_CLASS_NEG_SUBNORMAL) << 16;

@@ -32,7 +32,7 @@ int gfx1030_with_status(uint64_t flags, Mask mask, uint64_t mode, uint32_t *d, c
 // remains subnormal. D aliases the slope in the highest active lane.
 TEST(Gfx10Interpolation, Gfx1030FusedUnderflowStatus) {
   for (uint64_t cpu : test::supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
     uint32_t slope[64]{}, coord[64]{}, origin[64]{};
     uint32_t *d = slope;
     const uint32_t *a = slope, *b = coord, *c = origin;
@@ -77,7 +77,7 @@ TEST(Gfx10Interpolation, DenseFusedStatusIncludesExceptionalTail) {
       const uint32_t *a = slope, *b = coord, *c = origin;
       uint32_t *d = slope, status = 0x80;
       ASSERT_EQ(rj_internal_arith_v_interp_p2_f32_w64_gfx1030(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                    cpu | rocjitsu::arith::test::kStrictFpStatus |
                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
                     UINT64_MAX, 0, d, a, b, c, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -119,9 +119,9 @@ TEST(Gfx10Interpolation, Wave64) {
         const uint64_t mode = (is_half ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) |
                               (is_p2_half ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0) |
                               (negative ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0);
-        ASSERT_EQ(calls[op](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, exec_mask,
-                            mode, d, ap, bp, cp),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(
+            calls[op](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, exec_mask, mode, d, ap, bp, cp),
+            RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t expected = op == 0      ? 0x3f800000
                             : is_p1_half ? (negative ? 0xbf800000 : 0x40400000)
                                          : (negative ? 0x3f800000 : 0x40a00000);
@@ -224,7 +224,7 @@ void check_p2(auto call, std::span<const P2Case> cases, uint64_t flags, uint64_t
 #endif
   for (uint64_t cpu : test::supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
       // Loose may use native nearest arithmetic, but honors directed guest rounding.
       for (unsigned rounding = semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE ? 1 : 0; rounding < 4;
            ++rounding) {
@@ -336,9 +336,8 @@ TEST(Gfx10Interpolation, Arithmetic) {
           std::fill_n(reference, 32, 0xdeadbeef);
           std::fill_n(output, 32, 0xdeadbeef);
           int expected = RJ_INTERNAL_ARITH_SUCCESS;
-          if (!qualified[op] &&
-              (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-               semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT)) {
+          if (!qualified[op] && (semantics == rocjitsu::arith::test::kStrictFpStatus ||
+                                 semantics == rocjitsu::arith::test::kStrictNan)) {
             expected = RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
           ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, ref, ap, bp, cp), expected);
@@ -401,7 +400,7 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
   for (Call call : calls) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
         for (bool ieee : {false, true}) {
           for (bool flush_output : {false, true}) {
             for (unsigned omod = 1; omod <= 3; ++omod) {
@@ -718,10 +717,9 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
         }
         // Active mode 3 requires status storage before touching D.
         std::fill_n(d, 64, 0x13579bdfu);
-        EXPECT_EQ(
-            call64(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
-                   mask64, tc.mode, dp, ap, bp, cp, nullptr),
-            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+        EXPECT_EQ(call64(cpu | rocjitsu::arith::test::kStrictFpStatus | tc.fp_flags, mask64,
+                         tc.mode, dp, ap, bp, cp, nullptr),
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(d[0], 0x13579bdfu);
       }
     }
@@ -736,7 +734,7 @@ TEST(Gfx10Interpolation, MovIgnoresOutputModifiersIncludingLoose) {
   const uint32_t *ap = a, *bp = b, *cp = c;
   uint32_t *dp = d;
   for (uint64_t semantics :
-       {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+       {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (uint64_t modifiers :
            {uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2),
@@ -780,8 +778,7 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
           EXPECT_EQ(d[lane], mov_words[lane & 3]);
         }
         EXPECT_EQ(rj_internal_arith_v_interp_mov_f32_w32_gfx10(
-                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~0U, mode,
-                      dp, ap, bp, cp),
+                      cpu | rocjitsu::arith::test::kStrictFpStatus, ~0U, mode, dp, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(d[lane], mov_words[lane & 3]);
@@ -954,8 +951,8 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
        0x4080cd0cu},
   }};
 
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (const auto &tc : cases) {
         alignas(64) uint32_t a[64], b[64], c[64], d[64];

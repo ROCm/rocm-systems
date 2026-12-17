@@ -4,6 +4,7 @@
 // Tests for signed and unsigned normalized 16-bit conversions.
 
 #include "common/floating_point.h"
+#include "common/semantics.h"
 #include "conversion/helpers.h"
 #include "conversion/normalized_reference.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
@@ -106,8 +107,7 @@ void check_normalized(Call call, Normalized operation, bool rdna = false,
           for (uint32_t init_ts : {0U, 0x80000055U}) {
             auto r = input;
             uint32_t ts = init_ts;
-            const uint64_t flags =
-                cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest;
+            const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus | guest;
             int err = invoke_conversion(call, flags, ~Mask(0), mode, r.v + 6, &ts, r.v, r.v + 2);
             ASSERT_EQ(err, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(ts, init_ts);
@@ -121,18 +121,16 @@ void check_normalized(Call call, Normalized operation, bool rdna = false,
       if constexpr (!AllowMode3Clamp) {
         auto r = input;
         uint32_t ts = 0x55U;
-        EXPECT_EQ(invoke_conversion(
-                      call, cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                      ~Mask(0), RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 6, &ts, r.v, r.v + 2),
+        EXPECT_EQ(invoke_conversion(call, cpu | rocjitsu::arith::test::kStrictFpStatus, ~Mask(0),
+                                    RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 6, &ts, r.v, r.v + 2),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(ts, 0x55U);
       }
       auto r = input;
       uint32_t ts = 0x55U;
-      EXPECT_EQ(invoke_conversion(call,
-                                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                                  ~Mask(0), RJ_INTERNAL_ARITH_DPP8, r.v + 6, &ts, r.v, r.v + 2),
+      EXPECT_EQ(invoke_conversion(call, cpu | rocjitsu::arith::test::kStrictFpStatus, ~Mask(0),
+                                  RJ_INTERNAL_ARITH_DPP8, r.v + 6, &ts, r.v, r.v + 2),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       r.expect_preserved(input, 0, 0);
       EXPECT_EQ(ts, 0x55U);
@@ -572,7 +570,7 @@ TEST(NormalizedHalfStatus, ClassifiesSelectedHalfBeforeAnAliasedWrite) {
   uint32_t *d = words;
   const uint32_t *a = words;
   uint32_t state = 0x40;
-  const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  const uint64_t flags = rocjitsu::arith::test::kStrictFpStatus;
   ASSERT_EQ(rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx12(flags, 1, RJ_INTERNAL_ARITH_ALU_HIGH_A,
                                                            d, a, &state),
             RJ_INTERNAL_ARITH_SUCCESS);
@@ -593,7 +591,7 @@ TEST(NormalizedHalfStatus, OmodSuppressesOnlyBeforeGfx12AndClampSuppressesEveryw
                            rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx12};
   for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
     {
-      const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
       for (const auto &[input, cause] : {std::pair{0x7c01u, 0x1u}, std::pair{0x0001u, 0x2u}}) {
         for (uint64_t omod = 0; omod < 4; ++omod) {
           for (uint64_t clamp : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP)}) {

@@ -41,7 +41,7 @@ void check_float64(Call call, Conversion64 operation, bool preserves_status = fa
     input.v[0][0] = 0x6789abcd;
     input.v[1][0] = 0xfff12345;
     for (uint64_t cpu : supported_cpu_levels()) {
-      ASSERT_EQ(invoke_conversion(call, cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+      ASSERT_EQ(invoke_conversion(call, cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
                                   WaveMask<Lanes>(1), 0, d, nullptr, a),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(input.v[6][0], 0xffc91a2bU);

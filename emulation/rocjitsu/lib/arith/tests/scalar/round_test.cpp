@@ -3,6 +3,7 @@
 
 // Tests for scalar floating-point rounding.
 
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include "scalar/fp_helpers.h"
 #include <algorithm>
@@ -29,12 +30,10 @@ void check_scalar_round(Call call, Reference reference) {
         ASSERT_EQ(call(cpu | semantics, 0, &result, input, 0, 0, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(result, input | quiet);
-        EXPECT_EQ(status,
-                  0x80000040U |
-                      ((semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) &&
-                               !(input & quiet)
-                           ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
-                           : 0));
+        EXPECT_EQ(status, 0x80000040U | ((semantics == rocjitsu::arith::test::kStrictFpStatus) &&
+                                                 !(input & quiet)
+                                             ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
+                                             : 0));
       }
     }
   }
@@ -211,9 +210,8 @@ TEST(ScalarRoundGfx1250, ArithmeticAndPolicy) {
           const int error =
               calls[half][op](semantics | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0),
                               0, &output, output, &status);
-          const bool strict =
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                              semantics == rocjitsu::arith::test::kStrictFpStatus;
           ASSERT_EQ(error, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                   : RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(output, strict ? input : expected);

@@ -1,13 +1,20 @@
 # Coverage per architecture
 
+Coverage of a numerical or FP-status guarantee means it succeeds with
+`arithmetic.strict` enabled for the specified architecture and controls.
+Modes 0, 1, 2 and 3 denote `loose`, `bit_exact`, `bit_exact_nan` and
+`bit_exact_nan_fp_status`, respectively. A successful permissive fallback
+does not establish coverage for the requested level.
+
 ## RDNA 3 and RDNA 4 instruction coverage
 
 The [hardware replay](../../tests/rdna_arithmetic/README.md) compares
 rocjitsu with a Radeon PRO W7900 (`gfx1100`), a Radeon AI PRO R9700 and
 two Radeon RX 9070 XTs (`gfx1201`). Both RX 9070 XTs reproduced the
 earlier R9700 digests. All three gfx1201 cards also agreed on
-`DS_BPERMUTE_FI_B32`. All three bit-exact modes match the captured register results.
-Strict mode with FP status also matches the seven sticky exception flags.
+`DS_BPERMUTE_FI_B32`. The replay checks captured register results for permissive `bit_exact`
+and strict `bit_exact_nan` and `bit_exact_nan_fp_status` requests. The last
+request also checks all seven sticky exception flags.
 The unit of coverage is a distinct ISA mnemonic.
 
 | Instruction family | gfx1100 | gfx1201 |
@@ -306,8 +313,8 @@ image operations.
 
 The oracle was a Radeon 8060S (`gfx1151`). rocjitsu uses the same
 `Rdna3_5` handlers for `gfx1150`, which was not measured separately.
-Best-effort (mode 1) and strict numeric (mode 2) must produce the captured
-register results and leave TRAPSTS unchanged. Strict execution with FP
+The replay checks the captured
+register results at levels 1 and 2 and checks that TRAPSTS stays unchanged. Execution with FP
 status (mode 3) must also reproduce the seven captured sticky bits,
 including their preservation on instructions that raise no causes.
 The counts measure instruction and encoding coverage. Inputs, MODE settings
@@ -349,9 +356,9 @@ the intersection. A NaN key ties with positive infinity.
 ## FP arithmetic and DOT counts
 
 These counts group the APIs called by generated handlers by library operation, combining
-Wave32/Wave64 and encoding variants. Bit-exact means `bit_exact_strict` succeeds with default
+Wave32/Wave64 and encoding variants. Bit-exact means `bit_exact_nan` succeeds with default
 controls. FP status counts only APIs with a `trapsts` or `excp_flag_user` output;
-`bit_exact_strict_with_fp_status` succeeding on an API without that output is not FP-status coverage.
+`bit_exact_nan_fp_status` succeeding on an API without that output is not FP-status coverage.
 
 | Architecture/family | Bit-exact operations | FP-status operations |
 |---|---:|---:|
@@ -377,10 +384,10 @@ denominators. FP16/FP32 `FRACT`, `TRUNC`, `CEIL`, `RNDNE`, `FLOOR` and `FREXP_MA
 mnemonics, counted below. Conversions and `PACK_B32_F16` are outside these counts; see
 [RDNA conversion and pack status](#rdna-conversion-and-pack-status). RDNA1 and RDNA2 have no rows
 here, but the same ordinary FP32 and FP16 arithmetic, `FRACT`, packed FP16 and DX9-zero
-(`MUL_LEGACY_F32`) instructions accept `bit_exact_strict_with_fp_status` with default controls.
+(`MUL_LEGACY_F32`) instructions accept `bit_exact_nan_fp_status` with default controls.
 
-These entry points report in `bit_exact_strict_with_fp_status`, which requires status
-storage when any lane is active. Selecting `bit_exact_strict` therefore drops their flags.
+These entry points report in `bit_exact_nan_fp_status`, which requires status
+storage when any lane is active. Selecting `bit_exact_nan` therefore drops their flags.
 On RDNA3 a set DX10_CLAMP (no `RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF`) suppresses the causes; each API
 comment in `rj_arith_fp.h` lists its OMOD and CLAMP rules. The gfx1010/gfx1030 `_gfx10` LDEXP,
 DIV_FIXUP and DIV_FMAS entries use the RDNA3 entries in every bit-exact mode.
@@ -391,7 +398,7 @@ TRIG_PREOP_F64.
 
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32
 FRACT forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and
-VINTERP accept `bit_exact_strict` on RDNA3, RDNA 3.5 and RDNA4. Gfx1100, gfx1151 and gfx1201 match the
+VINTERP accept `bit_exact_nan` on RDNA3, RDNA 3.5 and RDNA4. Gfx1100, gfx1151 and gfx1201 match the
 single numeric model. The CDNA3 (`_gfx942`) and CDNA4
 (`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT (plus CDNA4
 `FREXP_EXP_I32_F64`), conversion
@@ -406,12 +413,12 @@ destination handling: the unsuffixed `rj_internal_arith_v_cvt_f16_f32_w32` prese
 upper destination half (mode 2 takes `0xdeadbeef` to `0xdead3c00` for `1.0f`),
 while the `_gfx10` entry zero-extends it (`0x00003c00`). Callers must use the
 entry that matches their target. Native gfx1151 results confirm the upper-half write policy. The RDNA1–4 conversion and
-PACK_B32_F16 `bit_exact_strict_with_fp_status` contract is described in
+PACK_B32_F16 `bit_exact_nan_fp_status` contract is described in
 [RDNA conversion and pack status](#rdna-conversion-and-pack-status).
 
 RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers,
 packed FP16 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots
-use the pre-GFX12 arithmetic models in both strict modes.
+use the pre-GFX12 arithmetic models in levels 2 and 3.
 RDNA3 and RDNA3.5 share the explicit VOPD models for
 ADD/SUB/SUBREV/MUL/FMAC/FMAAK/FMAMK and MIN/MAX. Gfx1201 implements the corresponding MIN_NUM/MAX_NUM slots.
 Each slot sees the pair's incoming Wave32 EXEC, including lane 31, and their
@@ -474,12 +481,12 @@ formats. Silent status alone does not qualify a loose-only numeric entry.
 ## CDNA and gfx1250
 
 gfx1250 FP64 FRACT, FP16/FP32/FP64 LDEXP and the VOPD `ADD_F64` slot keep the
-RDNA4 numeric model without its FP status: explicit `bit_exact_strict_with_fp_status`
+RDNA4 numeric model without its FP status: explicit `bit_exact_nan_fp_status`
 returns `UNSUPPORTED_FP_STATUS`, other modes leave status unchanged, and
-`bit_exact_strict` stays available where it was before.
+`bit_exact_nan` stays available where it was before.
 
 Gfx1250 FP32 ADD/SUB/SUBREV, MUL and FMA/FMAC/FMAAK/FMAMK, FP16 FMA, and packed FP16 FMA/FMAC
-support Loose and Best Effort without FP status; `bit_exact_strict` is rejected
+provide numerical fallback without FP status; strict bit-exact requests are rejected
 pending CDNA5 qualification. Their VOPD ADD-family and FMA slots keep the gfx12 model in strict mode.
 
 The status-preserving RDNA entries above are not shared with CDNA. gfx1250
@@ -497,38 +504,36 @@ leave `TRAPSTS` unchanged.
 
 gfx1250 SFU entries do not inherit the RDNA4 status reporting above. This covers
 F16/F32 RCP, RSQ, SQRT, EXP, LOG, SIN and COS, plus RCP_IFLAG, the BF16 forms,
-FP64 RCP/RSQ/SQRT, the scalar-destination `V_S_*` forms and TRIG_PREOP. Both
-strict modes are rejected; FP64 returns `UNSUPPORTED_FP_STATUS` for mode 3 and
+FP64 RCP/RSQ/SQRT, the scalar-destination `V_S_*` forms and TRIG_PREOP. Strict requests above Loose are rejected; FP64 returns `UNSUPPORTED_FP_STATUS` for mode 3 and
 the others return `UNSUPPORTED_SEMANTICS`.
 
 gfx1250 packed stochastic BF16 narrowing (`v_cvt_sr_pk_bf16_f32_gfx1250`) is calibrated
-against MI455X captures and accepts `bit_exact_strict`, rejecting
-`bit_exact_strict_with_fp_status`; it follows `v_cvt_sr_bf16_f32` except that
+against MI455X captures and accepts `bit_exact_nan`, rejecting
+`bit_exact_nan_fp_status`; it follows `v_cvt_sr_bf16_f32` except that
 `FP16_OVFL` leaves infinities unsaturated. MI455X `v_cvt_f32_bf16` and `v_cvt_pk_bf16_f32`
 match the `_gfx950` entry points, which the `cdna5` bindings call. The unsuffixed
 `v_cvt_f32_bf16`, `v_cvt_pk_bf16_f32` and `v_cvt_sr_pk_bf16_f32` entry points keep the
-inherited NaN and denormal rules for Loose and `bit_exact_best_effort` and reject both
-strict modes with `UNSUPPORTED_SEMANTICS`.
+inherited NaN and denormal rules for Loose and `bit_exact` and reject strict requests above Loose with `UNSUPPORTED_SEMANTICS`.
 
 gfx950 unscaled OCP FP8/BF8 widening (`v_cvt_{f32,pk_f32}_{fp8,bf8}_gfx950`),
 narrowing (`v_cvt_{pk,sr}_{fp8,bf8}_f32_gfx950`), and BF16/FP16 conversion
 (`v_cvt_f32_bf16_gfx950`, `v_cvt_{pk,sr}_f16_f32_gfx950`, `v_cvt_pk_bf16_f32_gfx950`,
 and `v_cvt_sr_bf16_f32`, unsuffixed because gfx950 is its only target) entry points
-are calibrated against MI350X hardware captures and accept `bit_exact_strict`; gfx950
+are calibrated against MI350X hardware captures and accept `bit_exact_nan`; gfx950
 VALU FP16/FP32/FP64/packed arithmetic, rounding, exponent/mantissa, half MAD/MAC
 (including literal `FMAAK`/`FMAMK`/`MADAK`/`MADMK` and `FREXP_EXP_I32_F64`),
 and `TRIG_PREOP_F64` (`_gfx950`, plus the VOP3/register FP32/FP16 FMA/binary/
 exponent bindings on `cdna4`) are likewise calibrated against MI350X captures in
-`bit_exact_strict` (unbounded-exponent FP16 tininess, IEEE-gated sNaN
+`bit_exact_nan` (unbounded-exponent FP16 tininess, IEEE-gated sNaN
 preservation, negative quiet NaN on invalid FP16 operations, two-step flushed
 half MAD/MAC, `[31:16]` preservation on `V_FMA_F16`/`V_MAD_F16` vs zero-extension
 on `V_FMA_LEGACY_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/`V_MADAK_F16`,
 and the 1184-bit `TRIG_PREOP`
-table; `v_trig_preop_f64_gfx950` accepts `bit_exact_strict_with_fp_status` in both the C API and decoded VM
-leaving `TRAPSTS` unchanged, and `v_mad{,_legacy}_f16_gfx950` accept `bit_exact_strict_with_fp_status` in
+table; `v_trig_preop_f64_gfx950` accepts `bit_exact_nan_fp_status` in both the C API and decoded VM
+leaving `TRAPSTS` unchanged, and `v_mad{,_legacy}_f16_gfx950` accept `bit_exact_nan_fp_status` in
 both the direct C API and decoded non-DPP `V_MAD_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/
 `V_MADAK_F16` VM execution leaving `TRAPSTS` unchanged, with the remaining VALU FP
-operations and uncaptured DPP/SDWA still rejected in `bit_exact_strict_with_fp_status` / strict modes); gfx950 signed-byte dense MFMA and
+operations and uncaptured DPP/SDWA still rejected in `bit_exact_nan_fp_status` / strict modes); gfx950 signed-byte dense MFMA and
 sparse SMFMAC entry points saturate signed accumulation per hardware pass under
 `RJ_INTERNAL_ARITH_FP16_OVFL` (as the unsuffixed gfx942 forms do: 16 dense or 16 stored sparse
 products per pass, measured on MI300A) and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense
@@ -537,27 +542,27 @@ forms while unsuffixed shared forms preserve gfx942 behavior.
 gfx942 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx942`), FP32 SFU
 (`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx942`), and FP64 TRANS
 (`v_{rcp,rsq,sqrt}_f64_gfx942`) are calibrated against MI300X hardware captures
-and accept `bit_exact_strict` across register, `DPP16`, and non-prescaled `SDWA`
+and accept `bit_exact_nan` across register, `DPP16`, and non-prescaled `SDWA`
 encodings (including active VOP3 `mul:2`/`mul:4`/`div:2` across all eight FP32
 SFUs and `v_rcp_f16_gfx942`, active VOP3 `mul:2`/`div:2` on the remaining six
 FP16 SFUs, active `SDWA` `mul:2` across all seven FP16 and seven non-`iflag`
 FP32 SFUs with `IEEE=0` `sNaN` preservation on `v_sin_f32_gfx942` `SDWA`, and
-`bit_exact_strict_with_fp_status` on `v_{rcp,rsq,sqrt}_f64_gfx942` with
+`bit_exact_nan_fp_status` on `v_{rcp,rsq,sqrt}_f64_gfx942` with
 `DX10_CLAMP`/`CLAMP`/`OMOD` `TRAPSTS` suppression and active
 `mul:2`/`mul:4`/`div:2` under RNE or input-flushed RTZ; uncaptured active `SDWA`
 `mul:4`/`div:2`, `v_rcp_iflag_f32_gfx942` `SDWA` `OMOD`, non-`rcp` FP16 VOP3
 `mul:4`, and other active FP64 roundings reject strict modes, and FP16/FP32 SFU
 entry points return `UNSUPPORTED_FP_STATUS` in
-`bit_exact_strict_with_fp_status`).
+`bit_exact_nan_fp_status`).
 
 gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx950`), FP64 TRANS
 (`v_{rcp,rsq,sqrt}_f64_gfx950`), and IEEE division helpers
 (`v_div_scale_{f32,f64}_gfx950`, `v_div_fmas_{f32,f64}_gfx950`, and
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950`) are calibrated against MI350X
-hardware captures and accept `bit_exact_strict` across register, non-`row_newbcast`
+hardware captures and accept `bit_exact_nan` across register, non-`row_newbcast`
 `DPP16`, and non-prescaled `SDWA` encodings (with `v_{rcp,rsq,sqrt}_f64_gfx950`
-also accepting `bit_exact_strict_with_fp_status` with `DX10_CLAMP`/`CLAMP`/`OMOD`
+also accepting `bit_exact_nan_fp_status` with `DX10_CLAMP`/`CLAMP`/`OMOD`
 `TRAPSTS` suppression and active `mul:2`/`div:2` under RNE or input-flushed RTZ while
 rejecting `mul:4` and other active FP64 roundings, plus active `mul:2` on FP16/FP32 SFU
 VOP3 and `SDWA` while FP16 `mul:4`/`div:2` and `v_rcp_iflag_f32_gfx950` `SDWA` `OMOD`
@@ -570,13 +575,13 @@ non-DPP `v_div_fixup_{f16,f32,f64}_gfx950` without `FP16_OVFL` on `F16`, flushin
 subnormal quotients to `+0.0` before doubling); `DIV_SCALE` including `OMOD`/`CLAMP`
 (no architectural FP-status output), `v_div_fmas_{f32,f64}_gfx950`, and
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950` also accept
-`bit_exact_strict_with_fp_status` across all four guest rounding modes and all four
+`bit_exact_nan_fp_status` across all four guest rounding modes and all four
 input/output `FP_DENORM` combinations (`DX10_CLAMP`-gated `TRAPSTS`, captured across
 30 MI350X `MODE` presets including `0x100`/`0x1f0`/`0x300..0x3f0` `DX10_CLAMP == 1`
 suppression, exact subnormal `DIV_FMAS` output-flush `0x30`, and `TRAPSTS`
 suppression under `CLAMP` or qualified `OMOD_2` on `VCC=0` `DIV_FMAS` and non-legacy
 non-DPP `DIV_FIXUP`), while
-unmeasured `bit_exact_strict_with_fp_status` controls return
+unmeasured `bit_exact_nan_fp_status` controls return
 `UNSUPPORTED_FP_STATUS`, while uncaptured effective `OMOD` paths and `row_newbcast`
 `DPP16` (except in the direct `v_div_fixup_{f16,legacy_f16}_*_gfx950` C APIs, which
 do not gate `row_newbcast` in mode 2 when `OMOD` is inactive and reject all F16 DPP
@@ -585,9 +590,9 @@ strict exact modes. CDNA3 and CDNA4
 `V_{EXP,LOG}_LEGACY_F32` (`_gfx942`/`_gfx950`, while CDNA1/2 `_gfx908` retains
 the loose-only base-2 approximation) implement the MI300X/MI350X-captured
 retired signed-zero and `IEEE`/`DX10_CLAMP` `NaN` contract across modes 0–3 on
-register, VOP3, and SDWA forms; DPP16 is qualified through `bit_exact_strict`
+register, VOP3, and SDWA forms; DPP16 is qualified through `bit_exact_nan`
 (excluding uncaptured `gfx950` `row_newbcast` `0x150..0x15f`) and rejected in
-`bit_exact_strict_with_fp_status`.
+`bit_exact_nan_fp_status`.
 RDNA1 and RDNA2 DIV_SCALE_F32/F64 use the pre-GFX12 RDNA value and condition
 model for both wave widths. The condition output clears inactive bits. These
 operations preserve guest FP causes. FMAS, FIXUP and LDEXP qualify separately.
@@ -602,15 +607,15 @@ AVX2 and AVX-512-v4 approximate implementations. Loose retain those paths. The t
 MFMA forms (with default CBSZ/ABID/BLGP controls) and the twelve sparse gfx942 `V_SMFMAC_F32_*`
 forms (across all CBSZ/ABID metadata selectors) support the integer empirical model contributed in
 #14809 for both `FP16_OVFL` clear and set (flushing NaN to +0.0 and clamping +-Inf to +-MAX_FLOAT
-after each internal K-step). Exact modes use that model; `bit_exact_best_effort` falls back
+after each internal K-step). Exact modes use that model; `bit_exact` falls back
 outside its qualified controls. All-negative-zero sums (+0), negative subnormal underflow to +0,
 subnormal C preservation, XF32 NaNs with payload only in bits 12:0 (truncating to infinity), BF16
 2^128 product overflow, and subnormal BF16 product outputs and ties are all MI300X
 hardware-captured. This qualification does not extend to gfx950 dense/sparse half and fixed-FP8
 forms or gfx1250, whose strict modes remain unsupported. On gfx950, the four mixed-format MXFP
 matrix instructions (`V_MFMA_F32_{16X16X128,32X32X64}_F8F6F4` and
-`V_MFMA_SCALE_F32_{16X16X128,32X32X64}_F8F6F4`) support MI350X-calibrated `bit_exact_strict` and
-`bit_exact_strict_with_fp_status` across all 25 `(FP8, BF8, FP6, BF6, FP4)` format pairs, scale
+`V_MFMA_SCALE_F32_{16X16X128,32X32X64}_F8F6F4`) support MI350X-calibrated `bit_exact_nan` and
+`bit_exact_nan_fp_status` across all 25 `(FP8, BF8, FP6, BF6, FP4)` format pairs, scale
 byte selectors and `FP16_OVFL` states when `NEG_C`/`ABS_C` C modifiers are clear (13-bit chunk
 alignment, 16-product passes when an 8-bit input is present and 32-product passes for subbyte
 pairs, `ce < te - 25` far-C drop, canonical `0xffc00000` NaN under `FP16_OVFL=0`, and per-pass
@@ -625,7 +630,7 @@ All 49 CDNA4 (`_gfx950`) `V_CVT_SCALEF32_*` instructions (short and wide `PK32`
 widening from FP8/BF8/FP6/BF6/FP4 to F32/F16/BF16, plus short and wide
 `PK`/`2XPK16`/`PK32`/`SR` narrowing to FP8/BF8/FP6/BF6/FP4) are calibrated
 against MI350X hardware captures across scalar, AVX2 and AVX-512-v4, accept
-`bit_exact_strict`, and honor guest denormal flushing
+`bit_exact_nan`, and honor guest denormal flushing
 (`FP_FLUSH_OUTPUT_DENORMALS` on widening and `FP_FLUSH_INPUT_DENORMALS` on
 narrowing; Wave 5 opposite-denorm captures show `V_CVT_SCALEF32_SR_PK_FP4_BF16`
 follows `MODE.FP_DENORM_MODE_F16_F64`). Across Wave 4A (`8` `MODE` presets,
@@ -633,11 +638,11 @@ with `PK_BF16_FP8` also replayed as a `0x55`-seeded control across all `30`
 Wave 5 presets × `512` lanes), the 14 BF16 forms
 (`PK_BF16_{FP8,BF8,FP4}`, `PK32_BF16_{FP6,BF6}`, `PK_{FP8,BF8,FP4}_BF16`,
 `SR_{FP8,BF8}_BF16`, `PK32_{FP6,BF6}_BF16`, `SR_PK32_{FP6,BF6}_BF16`) leave
-`TRAPSTS` unchanged and accept `bit_exact_strict_with_fp_status`, and all 23
+`TRAPSTS` unchanged and accept `bit_exact_nan_fp_status`, and all 23
 status-raising short forms (`{,PK_}{F32,F16}_{FP8,BF8}`, `PK_{F32,F16}_FP4`,
 `{PK,SR}_{FP8,BF8}_{F32,F16}`, `{PK,SR_PK}_FP4_{F32,F16}`, and
 `SR_PK_FP4_BF16`) report exact sticky `TRAPSTS` causes in
-`bit_exact_strict_with_fp_status` (`OVERFLOW | INEXACT` and
+`bit_exact_nan_fp_status` (`OVERFLOW | INEXACT` and
 `UNDERFLOW | INEXACT` on F32/F16 widening across all `DX10_CLAMP` settings,
 with no causes on `exponent(scale) == 255`, FP8/BF8 `NaN`, BF8 `±Inf`, or
 subnormal-rounding `INEXACT` alone;
@@ -646,7 +651,7 @@ lanes, gated on `DX10_CLAMP == 0` for FP8/BF8 narrowing and unconditional
 across `DX10_CLAMP` for FP4 narrowing). The 12 status-raising wide `PK32`
 F32/F16 widening and `2XPK16`/`PK32`/`SR_PK32` FP6/BF6 F32/F16 narrowing forms
 remain status-less and return `RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS`
-in `bit_exact_strict_with_fp_status`. The gfx1250 (`_gfx1250`) E8M0 scaled
+in `bit_exact_nan_fp_status`. The gfx1250 (`_gfx1250`) E8M0 scaled
 `PK8`/`PK16` entry points remain loose-only.
 
 ### Floating-point selection
@@ -657,10 +662,10 @@ largest-source match, while CDNA4 (`_gfx950`) uses first-NaN priority on F16/pac
 and F16/F32 MIN3/MAX3/MED3 and orders `-0.0 < +0.0` in MED3, calibrated against MI350X captures.
 gfx942 and gfx950 FP32/FP64 MIN/MAX use the unsuffixed entries, which also select the first of
 two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Those entries accept
-`bit_exact_strict_with_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
+`bit_exact_nan_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
 that mode before calling them, as the VM does. gfx942 also calls the `_gfx950` F16 MIN/MAX and
 F16/F32 MIN3/MAX3/MED3 entries (MI300A/X; because those `_gfx950` ternary entries report MI350X
-`TRAPSTS` in `bit_exact_strict_with_fp_status`, gfx942 callers must reject mode 3 before calling
+`TRAPSTS` in `bit_exact_nan_fp_status`, gfx942 callers must reject mode 3 before calling
 them, as the VM does), and keeps `_gfx942` for packed FP16. gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
@@ -670,7 +675,7 @@ respective numerical and output-control policies, with scalar, AVX2 and AVX-512 
 On gfx950, the non-DPP `_gfx950` ternary selection entries (F16/F32 MIN3/MAX3/MED3 with `OMOD`
 clear or `mul:2`/`div:2`, and F32 MINIMUM3/MAXIMUM3 across all `OMOD` encodings) and packed FP16
 selection entries (`PK_MIN_F16`/`PK_MAX_F16` and `PK_MINIMUM3_F16`/`PK_MAXIMUM3_F16`) accept
-`bit_exact_strict_with_fp_status`. In that mode, MI350X-calibrated `TRAPSTS` causes (`INVALID` and
+`bit_exact_nan_fp_status`. In that mode, MI350X-calibrated `TRAPSTS` causes (`INVALID` and
 staged `INPUT_DENORM`, with `MED3` requiring all three sources to be finite for `INPUT_DENORM` and
 F32 MINIMUM3/MAXIMUM3 not gating first-pair `INPUT_DENORM` on `C`) are accumulated only when
 `DX10_CLAMP == 0` and instruction `CLAMP` is clear; `mul:2` and `div:2` also suppress `TRAPSTS`
@@ -678,7 +683,7 @@ updates on MIN3/MAX3/MED3 while leaving `TRAPSTS` reporting active on F32 MINIMU
 ignore `OMOD` in every MODE for both value and `TRAPSTS` while still honoring `CLAMP`). Unpacked
 `_gfx950` F16 MIN/MAX, `_gfx950` ternary DPP or MIN3/MAX3/MED3 `OMOD_4`, and the `_gfx942` and
 `_gfx1250` suffixed selection entry points do not implement FP-status reporting, so they return
-`RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM
+`RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_nan_fp_status` and the VM
 stops execution. Selected NaN inputs are rejected
 for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
 qualification. Rejection leaves the destination unchanged.
@@ -709,7 +714,7 @@ the `_gfx950` comparison entry points (MI300X `gfx942` captures cover VOPC `_e32
 predicates plus VOP3 `_e64` `CLAMP` and `CMPX` forms at `MODE` = `{0x2f0, 0x200, 0x0f0, 0x000,
 0x2ff, 0x3f0, 0x300}` and `0x2f0` with `FP16_OVFL = 1`; guest `cdna3` routes VOPC, VOP3, and SDWA,
 while `cdna3` VOPC DPP16 floating comparisons do not decode and `V_CMP_CLASS_*`/`V_CMPX_CLASS_*`
-still reject `bit_exact_strict_with_fp_status`).
+still reject `bit_exact_nan_fp_status`).
 Guest `MODE.DX10_CLAMP == 1` suppresses `TRAPSTS` causes (captured on MI300X at `MODE = 0x300,
 0x3f0` and MI350X at `MODE = 0x3f0` with `IEEE = 1`; `0x1f0` with `IEEE = 0` was not captured on
 either target and follows the same `DX10_CLAMP` gate pending a dedicated `0x1f0` capture);
@@ -724,7 +729,7 @@ to FP16 can raise INEXACT and OVERFLOW. Both widths suppress all causes when
 DX10_CLAMP is set, CLAMP is encoded, or the encoded OMOD is nonzero. The numeric
 path still uses the effective OMOD. The decoded bridge selects the destination
 rounding field. The new RDNA1–3.5 reporting exports accumulate these causes in
-`bit_exact_strict_with_fp_status`.
+`bit_exact_nan_fp_status`.
 
 The gfx1010/gfx1036 mixed FMA bridge selects input denormal mode separately for
 each FP16 or FP32 operand. A half destination selects the FP16 output denormal
@@ -733,7 +738,7 @@ and rounding fields. A word destination selects the FP32 fields.
 ## RDNA conversion and pack status
 
 These rules cover the unsuffixed RDNA3 exports, which RDNA3.5 also calls, the `_gfx12` RDNA4
-exports and the `_gfx10` RDNA1/2 exports. Explicit `bit_exact_strict_with_fp_status` needs
+exports and the `_gfx10` RDNA1/2 exports. Explicit `bit_exact_nan_fp_status` needs
 status storage when EXEC is nonempty. Before gfx12, causes require
 DX10_CLAMP_OFF; conversions also suppress them for an encoded OMOD.
 
@@ -752,7 +757,7 @@ DX10_CLAMP_OFF; conversions also suppress them for an encoded OMOD.
 
 The `_gfx10` F32/I16/U16-to-F16 SDWA forms round to FP16 before an effective OMOD in every
 mode (gfx1010/gfx1030 give `0x7c00` for U16 65535 with `div:2` at MODE 0 and `0x77ff` with only
-FP16_OVFL), so both strict modes accept them; the encoded OMOD suppresses their causes. The
+FP16_OVFL), so levels 2 and 3 accept them; the encoded OMOD suppresses their causes. The
 `_gfx1250` conversion and PACK exports keep their previous qualification and do not report RDNA4
 causes.
 For GFX10 unary NORM, OP_SEL has no effect. With OP_SEL[3] set, packed
@@ -763,7 +768,7 @@ both wave widths. The RDNA replay also checks conversion results and TRAPSTS.
 ## Scalar floating point
 
 gfx12 scalar arithmetic, FMA, comparisons, rounding and conversions use rj-arith in
-every semantics. Strict FP-status mode (mode 3, `bit_exact_strict_with_fp_status`)
+every semantics. Strict FP-status mode (mode 3, `bit_exact_nan_fp_status`)
 accumulates the gfx1201 `EXCP_FLAG_USER` causes and requires a status pointer. These
 unsuffixed entry points have no DX10_CLAMP gate: with DX10_CLAMP set,
 `rj_internal_arith_s_cmp_u_f32` still reports INVALID for a signaling NaN. The VM owns SGPR/SCC
@@ -785,9 +790,9 @@ gfx11 numeric model and the existing scalar/AVX2/AVX-512 paths.
 Source/destination half selection, partial EXEC, guest rounding/denormals, IEEE
 NaN quieting and round-before-OMOD remain profile-specific bindings. They do not
 gain new empirical qualification or FP-status reporting; active explicit strict
-decoded requests are rejected. Loose and Best Effort remain supported.
+decoded requests are rejected. Permissive requests can use the existing numerical path.
 Gfx1010/gfx1030 FMA/FMAC and literal FMAMK/FMAAK instead use the ordinary RDNA
-`_gfx11` FP16 model and accept modes 2 and 3. RDNA 3.5 also accepts both strict modes.
+`_gfx11` FP16 model and accept modes 2 and 3. RDNA 3.5 also accepts levels 2 and 3.
 Native gfx1151 captures cover ordinary, literal and DPP encodings.
 
 Gfx90a separately rounded MAD/MAC uses its own rj-arith model, described below;
@@ -799,7 +804,7 @@ Graphics still has live legacy users; decoded division uses rj-arith.
 Ordinary/legacy MAD and literal MADMK/MADAK on gfx908 and CDNA3 reuse the rounded
 FP32-intermediate half-MAD model, including scalar/AVX2/AVX-512 dispatch, source/destination
 halves, output modifiers, FP16_OVFL, aliases and partial EXEC. This inherited approximation
-supports Loose/`bit_exact_best_effort`, not explicit bit-exact or FP-status semantics. Gfx90a's
+supports Loose/`bit_exact`, not explicit bit-exact or FP-status semantics. Gfx90a's
 separately rounded half MAD/MAC remains a different model and is not enabled through these entry
 points.
 
@@ -840,7 +845,7 @@ have no remaining production users and are removed.
 ## gfx1150 floating dots
 
 FP16/BF16 DOT2 with FP32 or true16 output and the FP16 DOT2ACC inherit the unsuffixed gfx1100
-arithmetic in both waves. On gfx1151 both strict modes produce the captured
+arithmetic in both waves. On gfx1151 levels 2 and 3 produce the captured
 results and preserve TRAPSTS. Guest rounding and denormal controls are ignored.
 The shared adapters handle FP16 overflow, inline replication, modifiers, selected
 C/D halves and DPP.
@@ -882,14 +887,14 @@ so there is no lane-vector SIMD backend to select.
 
 All FP16/FP32/FP64 relational CMP/CMPX forms, including F/TRU, use shared scalar, AVX2 and AVX-512
 numeric predicates. Loose and numeric-only modes leave status untouched;
-`bit_exact_strict_with_fp_status` remains unsupported. This carries the existing emulator model
+`bit_exact_nan_fp_status` remains unsupported. This carries the existing emulator model
 without claiming new empirical qualification.
 
 ### gfx90a floating comparisons
 
 FP16/FP32/FP64 relational CMP/CMPX, including F/TRU, use the existing shared comparison APIs and
 scalar, AVX2 and AVX-512 backends. CLAMP does not add a classifier on this target.
-`bit_exact_strict_with_fp_status` remains unsupported. The VM owns explicit SGPR/VCC and EXEC
+`bit_exact_nan_fp_status` remains unsupported. The VM owns explicit SGPR/VCC and EXEC
 commits, including both mask writes for CMPX. This migration does not newly qualify a numerical
 model.
 
@@ -898,7 +903,7 @@ model.
 gfx908/gfx90a ADD/SUB/SUBREV/MUL/LDEXP use the shared CDNA half-arithmetic backends. gfx908/gfx90a
 SDWA scales before rounding; ordinary forms round before OMOD. These targets introduce no
 FP-status reporting for these operations. RDNA3.5 supports FP16 arithmetic and LDEXP
-in both strict modes.
+in levels 2 and 3.
 
 For GFX10 FP16 ADD/SUB/SUBREV/MUL, the direct wave entries and decoded
 instructions use the same measured RDNA arithmetic in all three bit-exact
@@ -908,8 +913,8 @@ raises INVALID on gfx1010 and gfx1030. SUBREV negates the first
 source and returns `0xfc01`. Loose keeps the inherited numeric paths.
 
 gfx1010/gfx1030 LDEXP uses the gfx942 variant for Loose, and RDNA3's unsuffixed entry, with its
-strict modes and TRAPSTS causes, for `bit_exact_best_effort`, `bit_exact_strict` and
-`bit_exact_strict_with_fp_status`.
+strict modes and TRAPSTS causes, for `bit_exact`, `bit_exact_nan` and
+`bit_exact_nan_fp_status`.
 
 All these migrations include VOP2/VOP3, DPP/SDWA, selected halves, destination
 preservation and aliases where supported. Scalar, AVX2 and AVX-512 numeric
@@ -940,16 +945,16 @@ Ordinary selection and its FP-status/qualification behavior are unchanged.
 
 Unsuffixed BF16-to-FP32 widening accepts `CVT_SDWA` for inherited output scaling
 and clamp, including normalization of tiny inputs before scaling. Scalar, AVX2
-and AVX-512 share this model. Loose and `bit_exact_best_effort` support it;
-`bit_exact_strict` and `bit_exact_strict_with_fp_status` reject this unqualified
-encoding policy on the unsuffixed entry points (which reject both strict modes for
+and AVX-512 share this model. Loose and `bit_exact` support it;
+`bit_exact_nan` and `bit_exact_nan_fp_status` reject this unqualified
+encoding policy on the unsuffixed entry points (which reject levels 2 and 3 for
 every BF16 widening encoding). `_gfx950` BF16 widening
 (`v_cvt_f32_bf16_gfx950`) instead ignores SDWA `OMOD` across all guest `MODE`
 presets while honoring source modifiers, `CLAMP`, output denormal flushing (not
 input flushing), and `sNaN` quieting across scalar, AVX2, and AVX-512, raising no architectural `TRAPSTS`
-and accepting both `bit_exact_strict` and `bit_exact_strict_with_fp_status`
+and accepting both `bit_exact_nan` and `bit_exact_nan_fp_status`
 (whereas narrowing `v_cvt_{pk,sr}_f16_f32_gfx950`, `v_cvt_pk_bf16_f32_gfx950` and
-`v_cvt_sr_bf16_f32` raise `TRAPSTS` and reject `bit_exact_strict_with_fp_status`). Ordinary widening retains its
+`v_cvt_sr_bf16_f32` raise `TRAPSTS` and reject `bit_exact_nan_fp_status`). Ordinary widening retains its
 existing qualification. The VM stages inputs and places output bytes.
 
 Unsuffixed packed RTZ conversion also accepts `CVT_SDWA`. It finalizes already-
@@ -1013,7 +1018,7 @@ kernel at the Zen4 CPU level, in both wave sizes and with staged saturation.
 ## gfx1251 FP64 WMMA
 
 The Wave32 FP64 WMMA instruction uses the library's shared dense FP64 scalar, AVX2 and AVX-512-v4
-kernels. Loose retain the inherited fixed nearest-even fused arithmetic with preserved subnormals;
+kernels. Loose retains the inherited fixed nearest-even fused arithmetic with preserved subnormals;
 guest FP controls do not alter it. Explicit strict modes remain unsupported pending qualification.
 The decoder still requires a complete Wave32 EXEC and validates tuples before operand reads. The
 whole-tile library API has no EXEC parameter.
@@ -1021,8 +1026,8 @@ whole-tile library API has no EXEC parameter.
 ## gfx908 and gfx90a FP32 matrix instructions
 
 The five FP32-input MFMA forms on each older CDNA target use rj-arith in Loose,
-`bit_exact_best_effort` semantics, with scalar, AVX2 and AVX-512-v4 paths. `bit_exact_strict` and
-`bit_exact_strict_with_fp_status` are not qualified. gfx90a retains its adjacent-block A
+`bit_exact` semantics, with scalar, AVX2 and AVX-512-v4 paths. `bit_exact_nan` and
+`bit_exact_nan_fp_status` are not qualified. gfx90a retains its adjacent-block A
 broadcasts and independent guest input/output denormal controls; gfx908 retains full-wave
 broadcasts and preserves denormals. Both ignore overflow saturation. This does not qualify their
 FP16/BF16 or FP64 forms, which remain separate instruction families.
@@ -1068,7 +1073,7 @@ destination as the addend, including when a source aliases it. Its
 register and literal forms were compared with both GPUs. GFX10 has
 no SDWA form of FP32 FMAC. Ordinary RDNA 3 and RDNA 3.5 FP32 FMA and FMAC use the pre-GFX12
 reporting entry point, including VOP3 FMAC with the old destination as the
-addend. Both strict modes accept these forms.
+addend. Levels 2 and 3 accept these forms.
 
 ## Older Legacy/DX9 arithmetic
 
@@ -1086,10 +1091,10 @@ inherited always-quiet NaN, guest rounding and older output-modifier policy.
 Scalar, AVX2 and AVX-512 paths support arbitrary encodings; SIMD repairs only
 subnormal/boundary lanes. Loose and Best Effort use the inherited model
 without FP status; explicit exact modes remain unqualified. gfx1010/gfx1030
-FP16/FP32/FP64 LDEXP keep that gfx942 model only for Loose; `bit_exact_best_effort`,
-`bit_exact_strict` and `bit_exact_strict_with_fp_status` use RDNA3's unsuffixed entries.
-`bit_exact_strict_with_fp_status` reports TRAPSTS causes with DX10_CLAMP clear and no OMOD
-or CLAMP. RDNA3.5 also uses the shared FP32 LDEXP entry in both strict modes.
+FP16/FP32/FP64 LDEXP keep that gfx942 model only for Loose; `bit_exact`,
+`bit_exact_nan` and `bit_exact_nan_fp_status` use RDNA3's unsuffixed entries.
+`bit_exact_nan_fp_status` reports TRAPSTS causes with DX10_CLAMP clear and no OMOD
+or CLAMP. RDNA3.5 also uses the shared FP32 LDEXP entry in levels 2 and 3.
 The integer exponent does not receive floating-point source modifiers.
 
 ## Older native math
@@ -1099,7 +1104,7 @@ SIMD models. FP32 EXP/LOG/SIN/COS (`_gfx908`) also use these models on gfx908/gf
 EXP_LEGACY/LOG_LEGACY (`_gfx908`).
 Explicit empirical semantics remain unqualified. Gfx1010/gfx1030 FP32 SQRT uses the RDNA status
 classifier with the GFX10 SDWA output policy. RDNA3.5 uses the shared FP16/FP32/FP64 math and division
-entries in both strict modes. The VM retains operand access,
+entries in levels 2 and 3. The VM retains operand access,
 destination placement and trap delivery.
 
 The `_gfx908`/gfx942/gfx950 FP32 and `_gfx908`/gfx942/gfx950 FP16 native math APIs also own SDWA
@@ -1148,19 +1153,19 @@ prioritizes `0 * Inf` (`0xfff8000000000000`) ahead of `NaN(C)`, and applies
 `0x40268d6532f05171` at `cbsz=1`, and `0xc020cea71cc4b49c` at `cbsz=4`) before
 `BLGP` (`-A, -B, -C`; with `A = -2, B = -3, C = -5` MI350X returns `-29` at
 `blgp=1` and `19` at `cbsz=1 blgp=1`), for all 64 `CBSZ`/`BLGP` combinations in
-`bit_exact_strict`. `bit_exact_strict_with_fp_status` returns `UNSUPPORTED_FP_STATUS` on FP64 MFMA because CDNA4
+`bit_exact_nan`. `bit_exact_nan_fp_status` returns `UNSUPPORTED_FP_STATUS` on FP64 MFMA because CDNA4
 DGEMM arithmetic exceptions have no `TRAPSTS` output on the matrix API.
 
 MI350X `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx950`, Wave32/Wave64) retain
 fast pair-sum SIMD in Loose and use the 2-product 24-bit aligned
 fixed-point dot with nearest-even normalization and canonical `-qNaN`
-(`0xffc00000`) in `bit_exact_best_effort`, `bit_exact_strict`, and
-`bit_exact_strict_with_fp_status` (preserving `TRAPSTS` in `bit_exact_strict_with_fp_status`),
+(`0xffc00000`) in `bit_exact`, `bit_exact_nan`, and
+`bit_exact_nan_fp_status` (preserving `TRAPSTS` in `bit_exact_nan_fp_status`),
 independent of guest `MODE` and `CLAMP`.
 MI300X and MI350X `v_mad_mix_f32`, `v_mad_mixlo_f16`, and `v_mad_mixhi_f16`
 (`_gfx942` and `_gfx950`, Wave32/Wave64) retain the fast FP32-intermediate SIMD
 path in Loose and route exact modes (including
-`bit_exact_strict_with_fp_status`, leaving `trapsts` unchanged because
+`bit_exact_nan_fp_status`, leaving `trapsts` unchanged because
 MI300X/MI350X `V_MAD_MIX_*` / `V_FMA_MIX_*` never raise `TRAPSTS`) to
 single-rounded mixed FMA across guest rounding, independent input/output and
 split `F16`/`F32` input denormal flushing (`m300_w3c` and `wave3c` 20-mode
@@ -1247,7 +1252,7 @@ RDNA1 (`gfx1010`) separately rounded FP32 MAC/MAD (`V_MAC_F32`, `V_MAC_LEGACY_F3
 `V_MAD_LEGACY_F32`, `V_MADAK_F32`, `V_MADMK_F32`) route to
 `rj_internal_arith_v_mad_{f32,legacy_f32}_w{32,64}_gfx1010`, calibrated against RX 5700 XT (`gfx1010`)
 IEEE=1, IEEE=0, and SDWA captures across scalar, AVX2, and AVX-512-v4. Mode 2
-(`BIT_EXACT_STRICT`) enforces unconditional input, intermediate product, and output denormal
+(strict `BIT_EXACT_NAN`) enforces unconditional input, intermediate product, and output denormal
 flushing with unbounded-exponent tininess (`0x3f7fffff * 0x00800000 -> +0.0` across all rounding
 and denormal modes), guest FP32 directed rounding, legacy `0 * Inf = +0` / `0 * NaN = +0` after
 input flush, IEEE=0 signaling-NaN pass-through vs IEEE=1 quieting, IEEE=0 active `OMOD` regardless

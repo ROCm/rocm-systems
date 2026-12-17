@@ -3,6 +3,7 @@
 
 // Tests for reciprocal-with-flags numeric results and FP-status behavior.
 
+#include "common/semantics.h"
 #include "math/unary_test.h"
 #include "rj_arith/detail/rj_arith_math.h"
 #include <algorithm>
@@ -48,8 +49,8 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodWithIeeeClear) {
         for (const auto &sample : cases) {
           for (bool wide : {false, true}) {
             SCOPED_TRACE(::testing::Message()
-                         << cpu << '/' << RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT << '/'
-                         << std::hex << m << '/' << sample.omod << '/' << wide);
+                         << cpu << '/' << rocjitsu::arith::test::kStrictNan << '/' << std::hex << m
+                         << '/' << sample.omod << '/' << wide);
             uint32_t a[64], d[64], status = 0;
             for (int lane = 0; lane < 64; ++lane) {
               a[lane] = inputs[lane % 4];
@@ -58,7 +59,7 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodWithIeeeClear) {
             const uint32_t *source = a;
             // Translate the F32 denormal fields (the entry point takes no rounding control);
             // the capture leaves DX10_CLAMP and IEEE clear.
-            const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+            const uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                                    RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                                    (m & 0x10 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                                    (m & 0x20 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
@@ -91,15 +92,15 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodIgnoredWithIeeeSet) {
               uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_HALF)}) {
           for (bool wide : {false, true}) {
             SCOPED_TRACE(::testing::Message()
-                         << cpu << '/' << RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT << '/'
-                         << std::hex << m << '/' << omod << '/' << wide);
+                         << cpu << '/' << rocjitsu::arith::test::kStrictNan << '/' << std::hex << m
+                         << '/' << omod << '/' << wide);
             uint32_t a[64], d[64], status = 0;
             for (int lane = 0; lane < 64; ++lane) {
               a[lane] = inputs[lane % 4];
             }
             uint32_t *dest = d;
             const uint32_t *source = a;
-            const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+            const uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                                    RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                    (m & 0x10 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                                    (m & 0x20 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
@@ -120,7 +121,7 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodIgnoredWithIeeeSet) {
 
 TEST(MathRcpIflagF32Gfx11, EncodedOmodAndDppRowMaskSuppressIflag) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     uint32_t input[32] = {0x80000001u}, output[32] = {0xdeadbeefu};
     const uint32_t *source = input;
     uint32_t *dest = output;
@@ -165,8 +166,7 @@ TEST(MathRcpIflagF32, Dpp16UsesOriginalExecAndQualifyingDestinations) {
             regs[src] = 0x40000000u;
             const uint32_t *a = regs;
             uint32_t *d = regs;
-            const uint64_t flags =
-                cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus;
             const uint64_t exec = (1ull << dst) | (active ? 1ull << src : 0);
             const uint64_t modifiers = route | (fi ? RJ_INTERNAL_ARITH_DPP_FI : 0) |
                                        (bc ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0);
@@ -196,7 +196,7 @@ TEST(MathRcpIflagF32Gfx10, BestEffortUsesRdnaModel) {
     uint64_t semantics;
     uint32_t expected;
   } cases[] = {{RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0x3f000000u},
-               {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0x3f800000u}};
+               {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0x3f800000u}};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (const auto &c : cases) {
       for (bool wide : {false, true}) {

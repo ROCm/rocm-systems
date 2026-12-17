@@ -1193,7 +1193,7 @@ bool reject_hardware_dbt_overrides(const config::LaunchOverrides &overrides) {
         << "rocjitsu: --cpu-thread-budget cannot be combined with hardware-backed dbt_guest\n";
     return true;
   }
-  if (overrides.arithmetic_semantics) {
+  if (overrides.arithmetic) {
     std::cerr << "rocjitsu: --bit-exact applies to CPU arithmetic, not hardware DBT execution\n";
     return true;
   }
@@ -1256,8 +1256,8 @@ bool reject_dbt_guest_launch_overrides(const config::LaunchOverrides &overrides,
                                                  dbt_guest)) {
     return true;
   }
-  if (reject_dbt_guest_simulator_config_override(overrides.arithmetic_semantics.has_value(),
-                                                 "--bit-exact", "arithmetic.semantics",
+  if (reject_dbt_guest_simulator_config_override(overrides.arithmetic.has_value(), "--bit-exact",
+                                                 "arithmetic.semantics and arithmetic.strict",
                                                  dbt_guest)) {
     return true;
   }
@@ -1512,8 +1512,8 @@ void print_usage() {
          "  --bit-exact\n"
          "                    Prefer bit-exact CPU arithmetic for instructions handled by\n"
          "                    rj-arith, permitting approximate fallback where unsupported\n"
-         "                    (bit_exact_best_effort). Overrides JSON when enabled; use\n"
-         "                    arithmetic.semantics in JSON for strict modes. Not available\n"
+         "                    (bit_exact). Overrides JSON when enabled; use\n"
+         "                    arithmetic.strict in JSON to disable fallback. Not available\n"
          "                    with --attach, hardware DBT, or an external simulator_config.\n"
          "  --vfio-socket <path>\n"
          "                    Serve the configured GPU as a PCI function to a VMM over\n"
@@ -1728,7 +1728,7 @@ int main(int argc, char *argv[]) {
     }
   }
   if (flags.bit_exact->value()) {
-    overrides.arithmetic_semantics = rocjitsu::amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    overrides.arithmetic = {rocjitsu::amdgpu::ArithmeticSemantics::BitExact, false};
   }
   if (flags.cpu_thread_budget->value()) {
     flag_overrides.cpu_thread_budget = flags.cpu_thread_budget->value();
@@ -1876,7 +1876,7 @@ int main(int argc, char *argv[]) {
     std::cerr << "rocjitsu: --cpu-thread-budget cannot be combined with --attach\n";
     return 1;
   }
-  if (overrides.arithmetic_semantics && attach_mode) {
+  if (overrides.arithmetic && attach_mode) {
     std::cerr << "rocjitsu: --bit-exact cannot be combined with --attach; "
                  "select it when starting the daemon\n";
     return 1;

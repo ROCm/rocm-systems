@@ -8,6 +8,7 @@
 
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
@@ -34,7 +35,7 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
                                (15ULL << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT);
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
       auto r = input;
       ASSERT_EQ(call(cpu | semantics, ~Mask(0), instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2],
                      nullptr),
@@ -57,8 +58,8 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
       uint64_t instruction_flags =
           RJ_INTERNAL_ARITH_DPP16 | (uint64_t(control) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
           (15ULL << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) | (banks << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT);
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0),
-                     instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
+      ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, ~Mask(0), instruction_flags, r.v[3],
+                     r.v[0], r.v[1], r.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         int source = control == 0x121   ? (lane & ~15) | ((lane + 15) & 15)
@@ -127,8 +128,8 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
               (15ULL << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) |
               (uint64_t(banks) << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT) |
               (bc ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0) | (fi ? RJ_INTERNAL_ARITH_DPP_FI : 0);
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec_mask,
-                         instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, exec_mask, instruction_flags,
+                         r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             const int source = lane + source_delta;

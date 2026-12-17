@@ -11,21 +11,20 @@
 namespace rocjitsu::amdgpu {
 namespace {
 static_assert((uint64_t(ArithmeticSemantics::Loose) << 16) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
-static_assert((uint64_t(ArithmeticSemantics::BitExactBestEffort) << 16) ==
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
-static_assert((uint64_t(ArithmeticSemantics::BitExactStrict) << 16) ==
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-static_assert((uint64_t(ArithmeticSemantics::BitExactStrictWithFpStatus) << 16) ==
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+static_assert((uint64_t(ArithmeticSemantics::BitExact) << 16) ==
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT);
+static_assert((uint64_t(ArithmeticSemantics::BitExactNan) << 16) ==
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN);
+static_assert((uint64_t(ArithmeticSemantics::BitExactNanFpStatus) << 16) ==
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS);
 
 } // namespace
 
-util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view semantics) {
-  for (auto mode :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view semantics, bool strict) {
+  for (auto mode : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact,
+                    ArithmeticSemantics::BitExactNan, ArithmeticSemantics::BitExactNanFpStatus}) {
     if (semantics == arithmetic_semantics_name(mode)) {
-      return ArithmeticPolicy{mode};
+      return ArithmeticPolicy{mode, strict};
     }
   }
   return util::Result::failure();
@@ -35,12 +34,12 @@ const char *arithmetic_semantics_name(ArithmeticSemantics semantics) {
   switch (semantics) {
   case ArithmeticSemantics::Loose:
     return "loose";
-  case ArithmeticSemantics::BitExactBestEffort:
-    return "bit_exact_best_effort";
-  case ArithmeticSemantics::BitExactStrict:
-    return "bit_exact_strict";
-  case ArithmeticSemantics::BitExactStrictWithFpStatus:
-    return "bit_exact_strict_with_fp_status";
+  case ArithmeticSemantics::BitExact:
+    return "bit_exact";
+  case ArithmeticSemantics::BitExactNan:
+    return "bit_exact_nan";
+  case ArithmeticSemantics::BitExactNanFpStatus:
+    return "bit_exact_nan_fp_status";
   }
   assert(false && "invalid arithmetic semantics");
   std::abort();
@@ -48,7 +47,8 @@ const char *arithmetic_semantics_name(ArithmeticSemantics semantics) {
 
 ArithmeticExecution::ArithmeticExecution(ArithmeticPolicy policy, uint64_t cpu_flags)
     : configured_cpu_(cpu_flags),
-      flags_(cpu_flags | (static_cast<uint64_t>(policy.semantics) << 16)) {}
+      flags_(cpu_flags | (static_cast<uint64_t>(policy.semantics) << 16) |
+             (policy.strict ? RJ_INTERNAL_ARITH_STRICT : 0)) {}
 
 void ArithmeticExecution::limit_cpu_level(uint64_t max_level) {
   flags_ = (flags_ & ~(RJ_INTERNAL_CPU_LEVEL_MASK | RJ_INTERNAL_CPU_FEATURES_MASK)) |

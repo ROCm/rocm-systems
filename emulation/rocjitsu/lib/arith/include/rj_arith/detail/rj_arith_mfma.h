@@ -165,7 +165,7 @@ int rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t
                                                         const uint32_t *const *c);
 
 // Older BF16 and gfx90a FP16 MFMA: A/B use M*K*batch/128 VGPRs; C/D use M*M*batch/64.
-// CBSZ/ABID/BLGP fields are packed as above. Loose/bit_exact_best_effort may use native BF16
+// CBSZ/ABID/BLGP fields are packed as above. Loose/bit_exact may use native BF16
 // flushing, including when a tiny input would produce a normal result. gfx90a selects adjacent
 // M-lane groups and always flushes input-format A/B denormals, FP32 C denormals and final FP32
 // denormals. Other FP controls and EXEC are ignored. The inherited models are not empirically
@@ -371,8 +371,8 @@ int rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64(uint64_t flags, uint64_t contr
 
 // MI350X (gfx950) FP64 MFMA: controls bits 0..2 negate A/B/C (BLGP) after bits 3..5 take |A|, |B|,
 // |C| (VOP3P-MAI CBSZ / neg_hi). Loose retains the fast SIMD reduction. For every CBSZ and BLGP,
-// bit_exact_best_effort and bit_exact_strict use sequential IEEE RNE FMA with canonical -qNaN
-// (0xfff8000000000000) on 0*Inf and Inf-Inf; bit_exact_strict_with_fp_status returns
+// bit_exact and bit_exact_nan use sequential IEEE RNE FMA with canonical -qNaN
+// (0xfff8000000000000) on 0*Inf and Inf-Inf; bit_exact_nan_fp_status returns
 // UNSUPPORTED_FP_STATUS without modifying D (CDNA4 DGEMM arithmetic exceptions have no TRAPSTS
 // output here).
 int rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(uint64_t flags, uint64_t controls,
@@ -443,7 +443,7 @@ int rj_internal_arith_v_mfma_i32_32x32x32_i8_w64(uint64_t flags, uint64_t contro
 // arithmetic ignores FP16_OVFL, preserving its legacy policy. Loose retains approximate arithmetic.
 // On gfx942, the five original FP16/BF16 shapes and both XF32 shapes with zero CBSZ/ABID/BLGP
 // support exact modes for both FP16_OVFL=0 and FP16_OVFL=1 (which flushes NaN to +0.0 and clamps
-// +-Inf to +-MAX_FLOAT after each internal K-step); bit_exact_best_effort falls back when source
+// +-Inf to +-MAX_FLOAT after each internal K-step); bit_exact falls back when source
 // controls are non-zero. The wider gfx950-only forms and the _gfx950 variants remain approximate;
 // strict requests return UNSUPPORTED_SEMANTICS. All inputs are consumed before D is stored in
 // register order. Aliasing is supported; errors leave D unchanged.
@@ -649,7 +649,7 @@ constexpr uint64_t RJ_INTERNAL_ARITH_MFMA_SCALE_ABS_C = 1ULL << 11;
 // overflow). bit-exact modes are MI350X-calibrated across all 25 format pairs and scale byte
 // selectors when C modifiers are zero, following the same RJ_INTERNAL_ARITH_FP16_OVFL=0 vs
 // RJ_INTERNAL_ARITH_FP16_OVFL=1 per-pass NaN/infinity rule above; non-zero NEG_C/ABS_C controls
-// fall back in bit_exact_best_effort and reject in strict exact modes.
+// fall back in bit_exact and reject in strict exact modes.
 int rj_internal_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(
     uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
     const uint32_t *const *b, const uint32_t *const *c, const uint32_t *scale_a,
@@ -664,7 +664,7 @@ int rj_internal_arith_v_mfma_scale_f32_32x32x64_f8f6f4_w64(
 // ABID[0] for FP8/BF8. Wide F16/BF16 forms likewise select a halfword by ABID[0]. Otherwise the
 // first set is used; wide FP8/BF8 forms consume all 32 bits and ignore ABID. The 12 compact gfx942
 // forms (unsuffixed 16x16x32/32x32x16 F16/BF16 and 16x16x64/32x32x32 FNUZ FP8/BF8) support
-// bit_exact_strict and bit_exact_strict_with_fp_status for both RJ_INTERNAL_ARITH_FP16_OVFL=0
+// bit_exact_nan and bit_exact_nan_fp_status for both RJ_INTERNAL_ARITH_FP16_OVFL=0
 // and 1. Wide and
 // *_gfx950 forms remain loose-only. FP status is untouched. FP8 unsuffixed compact forms use gfx942
 // FNUZ; gfx950 forms use OCP encodings. RJ_INTERNAL_ARITH_FP16_OVFL saturates finite-input overflow

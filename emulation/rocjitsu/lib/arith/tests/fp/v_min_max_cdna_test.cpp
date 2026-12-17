@@ -86,8 +86,7 @@ void check(Call call, bool maximum) {
             int error =
                 call(flags, exec_mask, 0, r.template operand<Words>(aliasing_offset),
                      r.template operand<Words>(0), r.template operand<Words>(Words), &status);
-            if (!(Packed && FirstNaN) &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!(Packed && FirstNaN) && semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               continue;
@@ -188,8 +187,8 @@ TEST(FpCdnaSelection, PackedF16Wave64Gfx950) {
 TEST(FpCdnaSelection, Gfx950PackedTrapstsAndModifierSuppression) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t base = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    const uint64_t base =
+        cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     for (bool maximum : {false, true}) {
       auto pk32 = maximum ? rj_internal_arith_v_pk_max_f16_w32_gfx950
                           : rj_internal_arith_v_pk_min_f16_w32_gfx950;

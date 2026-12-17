@@ -86,6 +86,7 @@ rj_arith_add_test(
     fp/gfx1250_binary_test.cpp
     fp/gfx908_fp32_test.cpp
     fp/packed_f64_gfx1251_test.cpp
+    fp/semantics_test.cpp
     fp/separately_rounded_mad_test.cpp
     fp/v_add_sub_test.cpp
     fp/v_div_fixup_test.cpp

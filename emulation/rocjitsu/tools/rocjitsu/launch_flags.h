@@ -221,7 +221,7 @@ struct LaunchFlags {
       ucli::FlagInfo{"--bit-exact",
                      {},
                      "Prefer bit-exact CPU arithmetic for instructions handled by rj-arith, "
-                     "allowing approximate fallback where unsupported (bit_exact_best_effort). "
+                     "allowing approximate fallback where unsupported (bit_exact). "
                      "Overrides JSON when enabled. Not available with --attach or hardware DBT",
                      ucli::ValueMode::Switch});
   std::shared_ptr<ucli::BoolFlag> thread_budget_table = std::make_shared<ucli::BoolFlag>(

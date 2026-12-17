@@ -223,8 +223,8 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw) {
                                                 RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   // Both policies can publish a NaN without entering their numerical helpers.
   constexpr uint32_t magnitude = Half ? 0x7fffU : 0x7fffffffU;

@@ -146,9 +146,8 @@ void arithmetic(Entry entry, bool finite_fp4 = false) {
             } else {
               status = entry(cpu | semantics, controls, d, a, b, c);
             }
-            if (unsupported_strict &&
-                (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)) {
+            if (unsupported_strict && (semantics == rocjitsu::arith::test::kStrictNan ||
+                                       semantics == rocjitsu::arith::test::kStrictFpStatus)) {
               ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               EXPECT_EQ(storage, input);
               continue;
@@ -599,8 +598,8 @@ TEST(MfmaMixed, UnscaledFp4Fp6Accumulation) {
                                   c_buf[3].data()};
       uint32_t *d_ptrs[] = {d_buf[0].data(), d_buf[1].data(), d_buf[2].data(), d_buf[3].data()};
       ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x128_f8f6f4_w64(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, fp4_ctrl, d_ptrs,
-                    a_ptrs.data(), b_ptrs.data(), c_ptrs),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, fp4_ctrl, d_ptrs, a_ptrs.data(),
+                    b_ptrs.data(), c_ptrs),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int r = 0; r < 4; ++r) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -697,9 +696,9 @@ TEST(MfmaMixed, ScaledFp4PreservesPartiallyOverlappingAccumulators) {
 // (gfx950_mfma.bin).
 TEST(MfmaMixed, Gfx950ExactMatchesCapturedMi350xCases) {
   const auto levels = supported_cpu_levels();
-  const uint64_t exact_modes[] = {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  const uint64_t exact_modes[] = {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+                                  rocjitsu::arith::test::kStrictNan,
+                                  rocjitsu::arith::test::kStrictFpStatus};
 
   auto run_32x32x64 = [](int fa, int fb, const uint8_t a_row[64], const uint8_t b_col[64],
                          uint32_t c0, uint64_t flags) {
@@ -1004,7 +1003,7 @@ TEST(MfmaMixed, Gfx950ExactMatchesCapturedMi350xCases) {
 
   // 7) Synthetic scaled special-value interaction & strict C-modifier gate:
   //    - C=+Inf with negative finite scaled overflow (-1 * 2^254) preserves +Inf (not NaN);
-  //    - Non-zero NEG_C/ABS_C rejects strict modes without modifying D, while bit_exact_best_effort
+  //    - Non-zero NEG_C/ABS_C rejects strict modes without modifying D, while bit_exact
   //    falls
   //      back.
   {
@@ -1028,16 +1027,15 @@ TEST(MfmaMixed, Gfx950ExactMatchesCapturedMi350xCases) {
       d[r] = d_buf[r].data();
     }
     constexpr uint64_t bf8_pair = 1 | (1 << 3);
-    ASSERT_EQ(rj_internal_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(
-                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, bf8_pair, d, a, b, c,
-                  sa.data(), sb.data()),
-              RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_internal_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(
+            rocjitsu::arith::test::kStrictFpStatus, bf8_pair, d, a, b, c, sa.data(), sb.data()),
+        RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][0], 0x7f800000u);
 
     ASSERT_EQ(rj_internal_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(
-                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP16_OVFL,
-                  bf8_pair, d, a, b, c, sa.data(), sb.data()),
+                  rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP16_OVFL, bf8_pair, d,
+                  a, b, c, sa.data(), sb.data()),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][0], 0x7f7fffffu);
 
@@ -1045,14 +1043,14 @@ TEST(MfmaMixed, Gfx950ExactMatchesCapturedMi350xCases) {
     const auto sentinel = d_buf;
     for (uint64_t cmod : {RJ_INTERNAL_ARITH_MFMA_SCALE_NEG_C, RJ_INTERNAL_ARITH_MFMA_SCALE_ABS_C}) {
       d_buf = sentinel;
-      EXPECT_EQ(rj_internal_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(
-                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, bf8_pair | cmod, d, a, b, c,
-                    sa.data(), sb.data()),
-                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(
+          rj_internal_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(
+              rocjitsu::arith::test::kStrictNan, bf8_pair | cmod, d, a, b, c, sa.data(), sb.data()),
+          RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(d_buf, sentinel);
       EXPECT_EQ(rj_internal_arith_v_mfma_scale_f32_16x16x128_f8f6f4_w64(
-                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, bf8_pair | cmod, d, a, b, c,
-                    sa.data(), sb.data()),
+                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, bf8_pair | cmod, d, a, b, c, sa.data(),
+                    sb.data()),
                 RJ_INTERNAL_ARITH_SUCCESS);
     }
   }

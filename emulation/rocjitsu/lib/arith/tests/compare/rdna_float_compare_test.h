@@ -69,14 +69,14 @@ void check_pre_gfx12_compare(Call call, Call numeric) {
                  : 0);
         const uint64_t numeric_flags =
             (flags & ~(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_SEMANTICS_MASK)) |
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+            rocjitsu::arith::test::kStrictNan;
         Mask expected = ~Mask(0);
         ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected,
                           input.template operand < Bits == 64 ? 2 : 1 > (0),
                           input.template operand < Bits == 64 ? 2 : 1 > (2), nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t expected_status = 0x100;
-        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+        if (semantics == rocjitsu::arith::test::kStrictFpStatus &&
             (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
           comparison_mask<Lanes>(mode, exec_mask, [&](int source, int lane) {
             constexpr uint64_t mag = (1ULL << (Bits - 1)) - 1;

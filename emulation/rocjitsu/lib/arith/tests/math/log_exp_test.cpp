@@ -5,6 +5,7 @@
 
 #include "common/cpu.h"
 #include "common/integer.h"
+#include "common/semantics.h"
 #include "math/older_half_unary_test.h"
 #include "math/unary_test.h"
 #include "rj_arith/detail/rj_arith_common.h"
@@ -116,10 +117,10 @@ TEST(MathTrans, OutputOverflowIgnoresGuestRounding) {
         r.v[0][0] = test.input;
         r.v[1][0] = 0; // FP16 writes preserve the other half.
         uint32_t status = 0;
-        ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                                RJ_INTERNAL_ARITH_FP_ROUND_ZERO,
-                            1, RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v[1], r.v[0], &status),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(
+            test.call(cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_ROUND_ZERO, 1,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v[1], r.v[0], &status),
+            RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], test.expected);
       }
     }
@@ -151,7 +152,7 @@ TEST(MathExpF32, VectorModelParity) {
           }
           expected[lane] = actual[lane] = bits;
         }
-        uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+        uint64_t flags = rocjitsu::arith::test::kStrictNan;
         if (sample & 2) {
           flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
         }
@@ -233,7 +234,7 @@ TEST(MathHalfLogExp, CapturedDigests) {
                                       : (quiet ? rj_internal_arith_v_exp_f16_w32_gfx12
                                                : rj_internal_arith_v_exp_f16_w32);
           const uint64_t flags =
-              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+              cpu | rocjitsu::arith::test::kStrictNan |
               (quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
               (sample.overflow ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
               ((sample.denorm_mode & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
@@ -276,7 +277,7 @@ TEST(MathLogF32, SimdMatchesScalarAtIntervalBoundaries) {
           r.v[0][lane] = (center + offsets[lane % 4]) | ((lane & 4) ? 0x80000000u : 0);
         }
         constexpr uint64_t flags =
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+            rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
         ASSERT_EQ(call(flags, ~0u, 0, r.v[1], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
         for (auto cpu : levels) {
           ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v[2], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);

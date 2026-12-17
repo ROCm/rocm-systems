@@ -4,6 +4,7 @@
 // Decoded older-target byte/nibble conversions: exact inherited arithmetic, guest
 // controls, source staging, destination placement, aliases and inactive lanes.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -151,7 +152,7 @@ TEST(OlderByteConversion, Arithmetic) {
       for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 144;
