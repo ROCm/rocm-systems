@@ -100,7 +100,7 @@ def workload_argv(args):
         script = os.path.join(root, "vllm_offline.py")
     else:
         script = os.path.join(root, "vllm_online.py")
-    argv = ["python", script, "--model", args.model, "--gpus", str(args.gpus)]
+    argv = [sys.executable, script, "--model", args.model, "--gpus", str(args.gpus)]
     if args.model_weights:
         argv.extend(["--model-weights", args.model_weights])
     return argv

@@ -77,7 +77,7 @@ def main():
     print(f"Tensor parallel size: {tensor_parallel_size}")
 
     command = [
-        "python",
+        sys.executable,
         "-m",
         "sglang.launch_server",
         "--model-path",
