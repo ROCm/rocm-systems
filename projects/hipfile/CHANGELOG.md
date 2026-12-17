@@ -5,6 +5,7 @@
 ### Added
 
 * Added the `HIPFILE_WERROR` CMake option, which makes the build treat compiler warnings in hipFile's own targets (the library, tests, examples, and tools) as errors, but not warnings in third-party code. It defaults to `OFF`. It sets CMake's `COMPILE_WARNING_AS_ERROR` target property, so `cmake --compile-no-warning-as-error` overrides it.
+* Restored the `HIPFILE_ASYNC_BUFFER_SIZE` environment variable, which hipFile 0.7.0 removed. It sets the size, in bytes, of the pinned host bounce buffer that asynchronous fallback I/O uses again. The default is 16 MiB; setting it to 0 selects the default.
 
 ### Changed
 
@@ -17,6 +18,11 @@
 * hipFile now writes a message to the system log when `hipFileGetStatsL3()` can't get a GPU's UUID, which it still reports as zeros, and when cleaning up after the last `hipFileDriverClose()` fails. Previously, it ignored both errors without reporting them.
 * The `HIPFILE_USE_SANITIZERS` and `HIPFILE_USE_THREAD_SANITIZER` CMake options now work with GCC as well as Clang. Previously, configuring with either option and a C++ compiler other than Clang failed. GCC has no equivalent of some of Clang's checks, so with GCC, `HIPFILE_USE_SANITIZERS` turns on AddressSanitizer (which includes LeakSanitizer) and UndefinedBehaviorSanitizer, including its `float-divide-by-zero` and `float-cast-overflow` checks, but not Clang's `integer`, `local-bounds`, or `nullability` checks. With GCC, targets that contain HIP sources are linked by the C++ compiler, so that they use GCC's sanitizer runtime.
 * hipFile now always hardens the C++ standard library, with every compiler, by defining `_GLIBCXX_ASSERTIONS` (libstdc++) and `_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` (libc++) for its C++ sources, so that standard library containers and views check their bounds at run time. Builds with Clang also always use the `-Wunsafe-buffer-usage` and `-fsafe-buffer-usage-suggestions` flags, so with `HIPFILE_WERROR`, unsafe buffer operations are errors. Previously, both needed the `HIPFILE_WARN_UNSAFE_BUFFER_OPS` CMake option, which was off by default and worked only with Clang. The example programs are still built without either.
+* `hipFileReadAsync()` and `hipFileWriteAsync()` on the fallback path now copy between the GPU buffer and a pinned host bounce buffer with a kernel queued on the caller's stream, as they did before hipFile 0.7.0, and no longer use hipFile's own fallback streams. ROCm 10.2 ignores stream priorities, so those streams shared hardware queues with the application's streams, and asynchronous I/O could deadlock. The file I/O, on both the fastpath and the fallback path, still runs on an internal thread pool. A stream registered with `hipFileStreamRegister()` on a device that supports stream wait values is held with a wait value while the file I/O runs, so transfers on different registered streams can run at the same time. On an unregistered stream, or on a device without stream wait values, a host function blocks for each transfer, so those transfers run one at a time.
+* Asynchronous fallback I/O now pins host memory. A registered stream gets a bounce buffer of `HIPFILE_ASYNC_BUFFER_SIZE` bytes the first time it is used for asynchronous I/O, and keeps it until it is deregistered. A transfer on an unregistered stream pins its own buffer, no larger than the transfer, until the transfer finishes.
+* hipFile no longer reserves the device's greatest stream priority, as hipFile 0.7.0 did. `hipFileStreamRegister()`, `hipFileReadAsync()`, and `hipFileWriteAsync()` accept a stream at that priority again.
+* `hipFileStreamDeregister()` no longer synchronizes the stream itself. Deregistering a stream that processed asynchronous I/O frees its pinned host memory and signal memory with `hipHostFree` and `hipFree`, which synchronize all streams on the device; don't deregister such a stream while another stream on the same device is blocked. Deregistering a stream that never processed asynchronous I/O frees nothing and doesn't wait.
+* On a stream registered without `HIPFILE_STREAM_FIXED_FILE_SIZE`, the size passed to `hipFileReadAsync()` or `hipFileWriteAsync()` when the transfer is queued is now an upper bound. The size may be lowered before the transfer runs, but a larger size fails the transfer with `-hipFileInvalidValue`. Previously, any size that fit the buffer was accepted. Pass the largest size the transfer may need.
 
 ### Fixed
 
@@ -44,8 +50,8 @@
 
 ### Known issues
 
-* Asynchronous transfers on an unregistered stream, or on any stream on a device that doesn't support stream wait values, run one at a time, because the ROCm runtime runs stream host functions on a single thread, and a running transfer also delays host functions queued on other streams. Register a stream on a wait-value-capable device to avoid this.
-* A hipFile call that uses the fallback path can hang if the application has blocked one of its own greatest-priority HIP streams until that call returns. Don't block a greatest-priority stream on hipFile I/O.
+* A synchronous hipFile call that uses the fallback path can hang if the application has blocked a HIP stream until that call returns: on ROCm 10.2, any stream, and on earlier releases, a stream at the device's greatest priority. Don't block a stream on synchronous hipFile I/O. See the known issues page.
+* Asynchronous transfers on an unregistered stream, or on any stream on a device that doesn't support stream wait values, run one at a time, because the ROCm runtime runs all stream host functions on a single thread. Register the stream with `hipFileStreamRegister()` on a device that supports stream wait values to avoid this.
 
 ## hipFile 0.7.0 for ROCm 10.3.0
 

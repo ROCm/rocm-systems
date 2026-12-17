@@ -123,6 +123,7 @@ jobs:
             --device=/dev/kfd \
             --device=/dev/dri \
             --security-opt seccomp=unconfined \
+            --cap-add=SYS_PTRACE \
             --pull always \
             -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
             -v "${AIS_MOUNT_PATH}:/mnt/ais-fs" \
@@ -202,7 +203,8 @@ jobs:
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              ctest -V -L "system"
+              /ais/rocm-systems/projects/hipfile/util/ci-test-watchdog.sh 300 \
+                ctest -V -L "system"
             '
       - name: Stress tests for hipFile targeting the AMD platform
         run: |
@@ -211,7 +213,8 @@ jobs:
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              ctest -V -L "stress"
+              /ais/rocm-systems/projects/hipfile/util/ci-test-watchdog.sh 600 \
+                ctest -V -L "stress"
             '
       - name: hipFile fallback/POSIX IO test using aiscp
         run: |

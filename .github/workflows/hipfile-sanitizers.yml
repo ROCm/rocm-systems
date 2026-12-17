@@ -141,7 +141,8 @@ jobs:
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              ctest -V -R "^batch_mt_test$"
+              /ais/rocm-systems/projects/hipfile/util/ci-test-watchdog.sh 600 \
+                ctest -V -R "^batch_mt_test$"
             '
       - name: Cleanup & Stop the Docker container
         if: ${{ always() }}
@@ -251,7 +252,8 @@ jobs:
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              ctest -V -R "^state_mt_test$"
+              /ais/rocm-systems/projects/hipfile/util/ci-test-watchdog.sh 600 \
+                ctest -V -R "^state_mt_test$"
             '
       - name: Cleanup & Stop the Docker container
         if: ${{ always() }}

@@ -2,225 +2,325 @@
  *
  * SPDX-License-Identifier: MIT
  */
+
 #include "async.h"
 #include "backend.h"
-#include "buffer.h"
 #include "context.h"
-#include "device-guard.h"
 #include "hip.h"
 #include "hipfile.h"
-#include "io.h"
 #include "stream.h"
-#include "util.h"
+#include "sys.h"
+#include "thread-pool.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <exception>
+#include <functional>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <syslog.h>
 #include <utility>
+
+namespace hipFile {
+class IBuffer;
+}
+namespace hipFile {
+class IFile;
+}
+namespace hipFile {
+enum class IoType;
+}
 
 namespace hipFile {
 
 static void
-signalOffloadComplete(AsyncOp *op)
+releaseStream(uint64_t *signal_slot) noexcept
 {
-    op->file.reset();
-    op->buffer.reset();
-    if (uint64_t *slot = op->signal_slot) {
-        std::atomic_ref<uint64_t>{*slot}.fetch_add(1, std::memory_order_release);
+    if (signal_slot) {
+        std::atomic_ref<uint64_t>{*signal_slot}.fetch_add(1, std::memory_order_release);
     }
 }
 
-// Finishes an op exactly once. An abandoned op only releases its stream signal and touches no caller memory.
-static void
-runOp(AsyncOp *op, bool run_io)
+AsyncMonitor::AsyncMonitor() : AsyncMonitor{std::make_unique<ThreadPool>()}
 {
-    auto expected = AsyncOpState::Pending;
-    if (!op->state.compare_exchange_strong(expected, AsyncOpState::Started, std::memory_order_acq_rel)) {
-        signalOffloadComplete(op);
-        return;
-    }
-
-    if (run_io) {
-        async_run_io(op);
-    }
-    else {
-        *op->bytes_transferred = -hipFileInternalError;
-    }
-    signalOffloadComplete(op);
-    op->state.store(AsyncOpState::Done, std::memory_order_release);
-    op->state.notify_all();
 }
 
-// Only for ops that can't be abandoned: those the pool has already started, or that never arm a wait.
-static void
-waitUntilDone(AsyncOp *op)
+AsyncMonitor::AsyncMonitor(std::unique_ptr<IThreadPool> _pool)
+    : is_finished{false}, pool{std::move(_pool)}, tasks{pool->makeTaskGroup()}
 {
-    for (auto state = op->state.load(std::memory_order_acquire); state != AsyncOpState::Done;
-         state      = op->state.load(std::memory_order_acquire)) {
-        op->state.wait(state, std::memory_order_acquire);
+    thread = std::thread(&AsyncMonitor::completion_thread, this);
+}
+
+AsyncMonitor::~AsyncMonitor()
+{
+    // Pool tasks point at ops this monitor owns, so let them finish before anything is torn down.
+    tasks->wait();
+    {
+        std::lock_guard<std::mutex> lock{mutex};
+        is_finished = true;
+    }
+    cv.notify_one();
+    thread.join();
+    if (submitted_ops.size() > 0) {
+        Context<Sys>::get()->syslog(LOG_CRIT,
+                                    "Async state is being destructed while operations are outstanding.");
+    }
+}
+
+void
+AsyncMonitor::addOp(std::shared_ptr<AsyncOp> op)
+{
+    std::lock_guard<std::mutex> lock{mutex};
+    submitted_ops.insert({op.get(), std::move(op)});
+}
+
+void
+AsyncMonitor::completeOp(AsyncOp *op)
+{
+    {
+        std::lock_guard<std::mutex> lock{mutex};
+        if (auto found = submitted_ops.find(op); found == submitted_ops.end()) {
+            throw std::invalid_argument("Op does not appear in submitted_ops");
+        }
+        op->file.reset();
+        op->buffer.reset();
+        completed_ops.push_back(op);
+    }
+    cv.notify_one();
+}
+
+void
+AsyncMonitor::runTask(std::function<void()> task)
+{
+    tasks->run(std::move(task));
+}
+
+void
+AsyncMonitor::completion_thread()
+{
+    while (true) {
+        std::unique_lock<std::mutex> lock{mutex};
+        if (!completed_ops.empty()) {
+            AsyncOp *op{completed_ops.back()};
+            completed_ops.pop_back();
+            auto nh = submitted_ops.extract(op);
+            // Lock needs to be released before destructor runs, as hipHostFree calls hipDeviceSynchronize.
+            // If another host function is running completeOp and waiting for the lock, this would cause
+            // deadlock.
+            lock.unlock();
+        }
+        else if (!is_finished) {
+            cv.wait(lock, [this] { return is_finished || !completed_ops.empty(); });
+        }
+        else {
+            break;
+        }
     }
 }
 
 AsyncOp::AsyncOp(IoType _io_type, std::shared_ptr<IFile> _file, std::shared_ptr<IBuffer> _buffer,
                  std::shared_ptr<IStream> _stream, size_t *_size, hoff_t *_file_offset,
-                 hoff_t *_buffer_offset, ssize_t *_bytes_transferred, std::shared_ptr<Backend> _backend)
+                 hoff_t *_buffer_offset, ssize_t *_bytes_transferred)
     : io_type{_io_type}, file{std::move(_file)}, buffer{std::move(_buffer)}, stream{std::move(_stream)},
+
       size{stream->fixedIOSize() ? std::variant<size_t, size_t *>{std::min(*_size, hipFile::getMaxRwCount())}
                                  : std::variant<size_t, size_t *>{_size}},
       file_offset{stream->fixedFileOffset() ? std::variant<const hoff_t, hoff_t *>{*_file_offset}
                                             : std::variant<const hoff_t, hoff_t *>{_file_offset}},
       buffer_offset{stream->fixedBufferOffset() ? std::variant<const hoff_t, hoff_t *>{*_buffer_offset}
                                                 : std::variant<const hoff_t, hoff_t *>{_buffer_offset}},
-      bytes_transferred{_bytes_transferred}, backend{std::move(_backend)}, signal_slot{stream->signalSlot()}
+      bytes_transferred{_bytes_transferred}, bytes_transferred_internal{0},
+      submitted_size{std::min(*_size, hipFile::getMaxRwCount())}, signal_slot{stream->signalSlot()},
+      offload_state{std::make_shared<AsyncOffloadState>()}
 {
 }
 
-AsyncMonitor::AsyncMonitor(std::unique_ptr<IThreadPool> _pool)
-    : pool{std::move(_pool)}, task_group{pool->makeTaskGroup()}
+AsyncCallback::AsyncCallback(AsyncOp &op) : state{op.offload_state}, is_live{false}
 {
+    std::unique_lock<std::mutex> lock{state->mutex};
+    state->changed.wait(lock, [this] { return !state->busy; });
+    if (!state->abandoned) {
+        state->active++;
+        is_live = true;
+    }
 }
 
-AsyncMonitor::~AsyncMonitor()
+AsyncCallback::~AsyncCallback()
 {
-    task_group->wait();
-}
-
-void
-AsyncMonitor::submitIo(std::shared_ptr<AsyncOp> op)
-{
-    task_group->run([task_op = std::move(op)]() { runOp(task_op.get(), true); });
-}
-
-void
-async_run_io(AsyncOp *op)
-{
-    const size_t size          = std::min(*get_variant_ptr(op->size), hipFile::getMaxRwCount());
-    const hoff_t file_offset   = *get_variant_ptr(op->file_offset);
-    const hoff_t buffer_offset = *get_variant_ptr(op->buffer_offset);
-
-    if (!paramsValid(op->buffer, size, file_offset, buffer_offset)) {
-        *op->bytes_transferred = -hipFileInvalidValue;
+    if (!is_live) {
         return;
     }
-
-    try {
-        DeviceGuard guard{op->stream->getHipDevice()};
-        *op->bytes_transferred =
-            op->backend->io(op->io_type, op->file, op->buffer, size, file_offset, buffer_offset);
-    }
-    catch (...) {
-        *op->bytes_transferred = -hipFileInternalError;
-    }
-}
-
-void
-enqueueAsync(std::shared_ptr<Backend> backend, IoType io_type, std::shared_ptr<IFile> file,
-             std::shared_ptr<IBuffer> buffer, size_t *size, hoff_t *file_offset, hoff_t *buffer_offset,
-             ssize_t *bytes_transferred, std::shared_ptr<IStream> stream)
-{
-    size_t limited_size = std::min(*size, hipFile::getMaxRwCount());
-    if (!paramsValid(buffer, limited_size, *file_offset, *buffer_offset)) {
-        throw std::invalid_argument("The selected file or buffer region is invalid");
-    }
-    // Host buffers haven't been tested on the async path, so reject them up front rather than letting
-    // their gpu_id of -1 fail the device check below as a less specific error.
-    if (buffer->getType() == hipMemoryTypeHost) {
-        throw AsyncHostBufferNotSupported{};
-    }
-    if (buffer->getGpuId() != stream->getHipDevice()) {
-        throw std::invalid_argument("Buffer GPU ID does not match Stream GPU ID");
-    }
-
-    *bytes_transferred = 0;
-
-    if (isDefaultStream(stream->getHipStream())) {
-        AsyncOp op(io_type, std::move(file), std::move(buffer), stream, size, file_offset, buffer_offset,
-                   bytes_transferred, std::move(backend));
-        Context<Hip>::get()->hipStreamSynchronize(stream->getHipStream());
-        async_run_io(&op);
-        return;
-    }
-
-    const bool               gated = stream->canUseStreamWaitValue();
-    std::shared_ptr<AsyncOp> op;
-    std::exception_ptr       arm_error;
     {
-        // Held across the HIP calls below so each op's dispatch and wait reach the stream in target order.
-        // Host functions never take it.
-        auto stream_lock = stream->getLock();
-        if (stream->isRetired()) {
-            throw std::invalid_argument("Stream is being deregistered");
-        }
+        std::lock_guard<std::mutex> lock{state->mutex};
+        state->active--;
+    }
+    state->changed.notify_all();
+}
 
-        // Allocate the signal slot before building the op, so the AsyncOp ctor caches a valid pointer.
-        // Held under the lock and sequenced after the retire check, so a retiring drain can't race it.
-        if (gated) {
-            stream->ensureSignalSlot();
-        }
+bool
+AsyncOp::join()
+{
+    std::unique_lock<std::mutex> lock{offload_state->mutex};
+    offload_state->changed.wait(lock, [this] { return !offload_state->busy; });
+    return !offload_state->abandoned;
+}
 
-        op = std::make_shared<AsyncOp>(io_type, std::move(file), std::move(buffer), stream, size, file_offset,
-                                       buffer_offset, bytes_transferred, std::move(backend));
-        op->block       = !gated;
-        uint64_t target = gated ? stream->nextSignalTarget() : 0;
-
-        op->self = op;
-        try {
-            Context<Hip>::get()->hipLaunchHostFunc(stream->getHipStream(), async_dispatch, op.get());
+void
+AsyncOp::offload(Work work)
+{
+    bool start{false};
+    if (work) {
+        std::unique_lock<std::mutex> lock{offload_state->mutex};
+        offload_state->changed.wait(lock, [this] { return !offload_state->busy; });
+        if (!offload_state->abandoned) {
+            offload_state->busy = true;
+            start               = true;
         }
-        catch (...) {
-            // Nothing will bump the slot for this target, so give it back.
-            op->self.reset();
-            if (gated) {
-                stream->releaseSignalTarget();
-            }
-            throw;
+    }
+    if (!start) {
+        // An abandoned op is marked failed before the stream is released, under the lock abandon() sets
+        // the flag under, so that a copy kernel the stream reaches next does nothing.
+        std::lock_guard<std::mutex> lock{offload_state->mutex};
+        if (offload_state->abandoned) {
+            bytes_transferred_internal = -hipFileInternalError;
         }
+        releaseStream(signal_slot);
+        return;
+    }
 
-        if (gated) {
+    // The stream is released before busy clears, so the stream, which owns the slot, is still alive: the
+    // op holds it, and the op is only freed after a join(). The last step uses only the shared state.
+    //
+    // The task must not wait on the thread that is submitting the op. That thread can be blocked in HIP
+    // behind a device synchronize, which waits for this stream, which waits for this task.
+    auto task = [op = this, state = offload_state, slot = signal_slot, work] {
+        bool run{false};
+        {
+            std::lock_guard<std::mutex> lock{state->mutex};
+            run = !state->abandoned;
+        }
+        if (run) {
             try {
-                Context<Hip>::get()->hipStreamWaitValue64(stream->getHipStream(), op->signal_slot, target,
-                                                          hipStreamWaitValueGte, UINT64_MAX);
+                work(op);
             }
             catch (...) {
-                arm_error = std::current_exception();
+                op->bytes_transferred_internal = -hipFileInternalError;
             }
         }
-    }
+        {
+            // As above: if the op was abandoned, before or during the work, mark it failed before the
+            // stream is released. The op is still alive here, since busy is set.
+            std::lock_guard<std::mutex> lock{state->mutex};
+            if (state->abandoned) {
+                op->bytes_transferred_internal = -hipFileInternalError;
+            }
+            releaseStream(slot);
+            state->busy = false;
+        }
+        state->changed.notify_all();
+    };
 
-    if (!arm_error) {
-        return;
+    try {
+        Context<AsyncMonitor>::get()->runTask(task);
     }
+    catch (...) {
+        // The work can't be handed to the pool. Don't run it here: this is a host function, which must
+        // not make HIP calls, and the work may. Fail the transfer and release the stream.
+        bytes_transferred_internal = -hipFileInternalError;
+        releaseStream(signal_slot);
+        {
+            std::lock_guard<std::mutex> lock{offload_state->mutex};
+            offload_state->busy = false;
+        }
+        offload_state->changed.notify_all();
+    }
+}
 
-    // The stream won't wait for this op. If the pool hasn't started it, abandon it and report the failure.
-    // Otherwise the stream has already passed the dispatch, so the IO can't depend on stream progress and
-    // it's safe to wait for it here.
-    auto expected = AsyncOpState::Pending;
-    if (op->state.compare_exchange_strong(expected, AsyncOpState::Abandoned, std::memory_order_acq_rel)) {
-        std::rethrow_exception(arm_error);
+void
+AsyncOp::abandon()
+{
+    std::unique_lock<std::mutex> lock{offload_state->mutex};
+    offload_state->abandoned = true;
+    offload_state->changed.notify_all();
+    offload_state->changed.wait(lock, [this] { return !offload_state->busy && offload_state->active == 0; });
+    // Nothing else writes the op from here on. The copy kernels read this and do nothing.
+    bytes_transferred_internal = -hipFileInternalError;
+}
+
+void
+AsyncOp::enqueueOffload(void (*fn)(void *), void *fn_arg)
+{
+    auto        hip        = Context<Hip>::get();
+    hipStream_t hip_stream = stream->getHipStream();
+
+    hip->hipLaunchHostFunc(hip_stream, fn, fn_arg);
+
+    // fn is queued, so it will bump the slot once; reserve the value that bump produces.
+    if (signal_slot) {
+        uint64_t target = stream->nextSignalTarget();
+        try {
+            hip->hipStreamWaitValue64(hip_stream, signal_slot, target, hipStreamWaitValueGte, UINT64_MAX);
+            return;
+        }
+        catch (...) {
+            Context<Sys>::get()->syslog(
+                LOG_WARNING, "Unable to queue a stream wait value; holding the stream with a host function.");
+        }
     }
-    waitUntilDone(op.get());
+    try {
+        hip->hipLaunchHostFunc(hip_stream, async_io_join, this);
+    }
+    catch (...) {
+        // Nothing holds the stream for fn's work. Stop the op while the caller still holds the stream
+        // lock, so that work is over before another op that shares the stream's buffers can be queued.
+        abandon();
+        throw;
+    }
+}
+
+AsyncOp::~AsyncOp()
+{
 }
 
 }
 
 extern "C" {
 void
-async_dispatch(void *userargs)
+async_io_cleanup(void *userargs)
 {
     using namespace hipFile;
-    std::shared_ptr<AsyncOp> op = std::move(static_cast<AsyncOp *>(userargs)->self);
+    auto op = static_cast<AsyncOp *>(userargs);
+    // Held until the result is written, so that abandon() waits for it. It doesn't point into the op,
+    // which completeOp() hands off to be freed.
+    AsyncCallback callback{*op};
+    ssize_t      *bytes_transferred          = nullptr;
+    ssize_t       bytes_transferred_internal = 0;
+    bool          publish                    = false;
+    if (callback.live()) {
+        bytes_transferred          = op->bytes_transferred;
+        bytes_transferred_internal = op->bytes_transferred_internal;
+        publish                    = op->write_result && op->committed;
+        op->finish();
+    }
     try {
-        Context<IAsyncMonitor>::get()->submitIo(op);
+        Context<AsyncMonitor>::get()->completeOp(op);
     }
     catch (...) {
-        runOp(op.get(), false);
+        // Nothing may escape into the HIP runtime, which called this.
+        if (publish) {
+            *bytes_transferred = -hipFileInternalError;
+        }
+        return;
     }
-    if (op->block) {
-        waitUntilDone(op.get());
+    if (publish) {
+        *bytes_transferred = bytes_transferred_internal;
     }
+}
+
+void
+async_io_join(void *userargs)
+{
+    (void)static_cast<hipFile::AsyncOp *>(userargs)->join();
 }
 }

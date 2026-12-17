@@ -13,69 +13,66 @@ alignment to the driver.
 For a step-by-step guide to using these functions, see
 :doc:`/tutorials/async-multistream-io`.
 
-How asynchronous I/O runs
-===========================
+How asynchronous transfers run
+================================
 
-``hipFileReadAsync()`` and ``hipFileWriteAsync()`` return once the request is
-queued on the stream. The transfer runs later, in stream order, and its result
-is written to the ``bytes_read_p`` or ``bytes_written_p`` argument: the number
-of bytes transferred, or a negative value if the transfer failed. Synchronize
-the stream before you read the result, and keep the pointer arguments valid
-until then. If a call returns an error, nothing was queued.
+``hipFileReadAsync()`` and ``hipFileWriteAsync()`` queue a transfer on a HIP
+stream and return. The transfer runs in stream order: after the work already
+queued on the stream, and before any work queued after it.
 
-Registering a stream with ``hipFileStreamRegister()`` is optional and only an
-optimization. Asynchronous I/O on an unregistered stream runs the transfer
-without registering it, on the blocking path described below; register the
-stream to get the faster wait-value-gated path.
+hipFile does the file I/O on an internal thread pool, not on the stream, and
+holds the stream until the file I/O finishes. How it holds the stream depends
+on the stream:
 
-How a transfer runs depends on the stream and the device:
+- A stream registered with ``hipFileStreamRegister()``, on a device that
+  supports stream wait values, is held with a wait value. Transfers on
+  different registered streams run at the same time.
+- An unregistered stream, or any stream on a device that doesn't support
+  stream wait values, is held by a host function that blocks until the file
+  I/O finishes. The ROCm runtime runs the host functions of all streams on a
+  single thread, so these transfers run one at a time, and a running transfer
+  delays host functions queued on other streams.
 
-Registered streams on devices that support stream wait values
-   hipFile hands the transfer to an internal thread pool and makes the stream
-   wait for it to finish, so later work on the stream still runs after the
-   transfer. Transfers on different streams can run at the same time, and
-   queuing a request never waits for the stream, so you can hold a stream with
-   your own wait value, queue requests, and release it afterward. Do not
-   deregister a registered stream on the same device that has processed I/O
-   while the hold is in effect: deregistration calls ``hipFree`` on the
-   stream's signal memory, which synchronizes the device and hangs until the
-   held stream unblocks.
+On the fallback path, the data passes through a host bounce buffer one chunk
+at a time. The copies between the bounce buffer and device memory run on the
+stream the transfer was queued on. Asynchronous I/O doesn't use any other
+stream.
 
-Unregistered streams, and registered streams on devices without stream wait values
-   The transfer runs in stream order inside a stream host function that waits
-   for it to finish. The ROCm runtime runs host functions on a single thread, so
-   these transfers run one at a time and delay host functions queued on other
-   streams. Register a stream on a wait-value-capable device for the faster path
-   above.
+The bounce buffer is pinned host memory, ``HIPFILE_ASYNC_BUFFER_SIZE`` bytes
+long: 16 MiB by default (see :doc:`/reference/hipFile-environment-variables`).
+A registered stream has one, of that size whatever the size of its transfers,
+which every transfer on the stream shares. An application with many registered
+streams pins that much host memory for each of them. A transfer on an
+unregistered stream allocates one for itself, no larger than the transfer, and
+frees it some time after the transfer has finished. Many transfers in flight on
+unregistered streams therefore pin up to the sum of their sizes. The buffer is
+allocated for any transfer that can use the fallback path, including a fastpath
+transfer that turns out not to need it.
 
-The null stream, ``hipStreamPerThread``, and ``hipStreamLegacy``
-   The call runs synchronously: it synchronizes the stream, runs the transfer,
-   and returns only after the transfer has finished, with the result already
-   written to ``bytes_read_p`` or ``bytes_written_p``. This matches cuFile's
-   documented behavior for the default stream. Even so, synchronize the stream
-   and keep the pointer arguments valid until the call returns, so the same code
-   works on any stream.
+If a fastpath transfer fails in a way the fallback path can handle, hipFile
+retries it on the fallback path, still in stream order.
 
-Deregister every stream you registered with ``hipFileStreamRegister()`` before
-you destroy it. ``hipFileStreamDeregister()`` synchronizes the stream before it
-frees the stream's resources, so it waits for the stream's transfers in flight.
-If the stream processed any asynchronous I/O, deregistration also calls
-``hipFree`` to release the stream's signal memory, which synchronizes all
-streams on the device. Do not deregister a registered stream that has processed
-I/O while another stream on the same device is blocked --- for example, one
-held with a wait value you have not yet released --- because the ``hipFree``
-call will hang until that stream unblocks.
-A stream you used for asynchronous I/O without registering it holds no hipFile
-state and needs no deregistration.
+Unless the stream was registered with ``HIPFILE_STREAM_FIXED_FILE_SIZE``, the
+size is read again when the transfer runs. The size passed when the transfer is
+queued is an upper bound: work queued earlier on the stream may lower it before
+the transfer runs, but not raise it, even if the buffer has room. A larger size
+fails the transfer with ``-hipFileInvalidValue`` in ``bytes_read_p`` or
+``bytes_written_p``. This also applies to a fastpath transfer that falls back.
 
-hipFile reserves the device's greatest stream priority for the streams its
-fallback path copies data on. A stream at that priority could hold up those
-copies while it waits for a transfer, so hipFile rejects it:
-``hipFileStreamRegister()`` returns ``hipFileInvalidValue``, and
-``hipFileReadAsync()`` and ``hipFileWriteAsync()`` return
-``hipFileAsyncNotSupported``. Use a lower priority for streams you use for
-asynchronous I/O. A device with only one stream priority level has no reserved
-priority. See :ref:`hipfile-greatest-priority-streams` for a related case.
+On the default stream (a null stream handle, ``hipStreamPerThread``, or
+``hipStreamLegacy``), the call is synchronous instead: it synchronizes the
+stream, runs the transfer, and returns only after the transfer has finished,
+with the result already written to ``bytes_read_p`` or ``bytes_written_p``.
+This matches cuFile's documented behavior for the default stream. Registering
+or deregistering the default stream does nothing and returns success.
+
+hipFile allocates a registered stream's pinned bounce buffer and signal memory
+the first time the stream is used for asynchronous I/O, and can free them when
+the stream is deregistered. Freeing them synchronizes all streams on the device,
+so do not deregister a stream that has processed I/O while another stream on the
+same device is blocked --- for example, one held with a wait value you have not
+yet released --- because the call will hang until that stream unblocks.
+Deregistering a stream that never processed asynchronous I/O frees nothing.
 
 Asynchronous I/O accepts only device memory. ``hipFileReadAsync()`` and
 ``hipFileWriteAsync()`` return ``hipFileAsyncNotSupported`` for a buffer

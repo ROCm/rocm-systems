@@ -98,7 +98,7 @@ other project without asking.
   this (see the top-level [`CMakeLists.txt`](CMakeLists.txt)). Put
   `/opt/rocm/bin` on `PATH` when running binaries you build.
 - **Compiler**: hipFile is C++20 plus one HIP kernel
-  (`test/system/amd/io-data-modification-kernel.hip`), so the project enables the C,
+  (`src/amd_detail/backend/memcpy-kernel.hip`), so the project enables the C,
   CXX, and HIP languages, and configuring needs ROCm's HIP compiler.
   `amdclang++` is the usual C++ compiler, and the one TheRock uses, but the
   code has to build with upstream Clang and GCC too (see
@@ -160,7 +160,7 @@ Notes:
     that supports it (check with `tools/ais-check/ais-check`); they fail
     without it unless configured with
     `-DHIPFILE_ALLOW_SKIP_FASTPATH_TESTS=ON`.
-  - `stress`: short concurrency tests run under `gdb`: `state_mt`,
+  - `stress`: short concurrency tests run under `gdb`: `state_mt`, `async_mt`,
     `batch_mt`, and `hipfileread-cpu-visibility`, which runs once with only
     fastpath and once with only fallback in `HIPFILE_CAPABLE_DIR`. The
     `hipfileread-cpu-visibility` tests are skipped on GPUs whose VRAM the CPU
@@ -305,7 +305,8 @@ async-monitor locks. Batch operations run on an internal thread pool
   but ask first, since it touches many files.
 - **Test concurrency changes with ThreadSanitizer** (see
   [C and C++](#c-and-c)) and the `stress` tests, and add concurrency tests
-  for new shared state to `state_mt` or `batch_mt` where they fit.
+  for new shared state to `state_mt`, `async_mt`, or `batch_mt` where they
+  fit.
 
 ## C++ code
 
