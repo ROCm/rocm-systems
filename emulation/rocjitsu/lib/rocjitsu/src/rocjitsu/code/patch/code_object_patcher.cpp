@@ -1928,8 +1928,8 @@ std::vector<uint64_t> CodeObjectPatcher::relative_text_addend_offsets() const {
       Elf64_Rela relocation = {};
       std::memcpy(&relocation, image_.data() + relocs.sh_offset + index * sizeof(Elf64_Rela),
                   sizeof(relocation));
+      // ROCr writes load bias plus addend whatever symbol the record names.
       if (elf_reloc_type(relocation.r_info) != R_AMDGPU_RELATIVE64 ||
-          elf_reloc_sym(relocation.r_info) != 0 ||
           !elf_relocation_place_is_allocated(header, sections, relocs, relocation.r_offset)) {
         continue;
       }
