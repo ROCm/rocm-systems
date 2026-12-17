@@ -155,6 +155,34 @@ public:
   [[nodiscard]] bool enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
                                           uint32_t gpu_id, PeerMemoryFabric &fabric);
 
+  /// @brief Let this host send a register store to the client as a message.
+  /// @details Experimental and off by default. With it, a naturally aligned
+  /// store of one, two, four or eight bytes to a window the library does not
+  /// report as mmap-backed is sent as VFIO_USER_DMA_WRITE, which is how a
+  /// device rings the doorbell of a controller the client emulates. Such a
+  /// window is usually one the client announced without a descriptor at all;
+  /// nothing available to this host can tell that apart from one it marked
+  /// FILE_IO, so the latter takes this path too rather than the fault every
+  /// other access to it still gets.
+  ///
+  /// It is opt-in because that command and its reply travel on the socket the
+  /// client sends its own commands on. Until a client negotiates twin_socket,
+  /// a client command can cross the store: QEMU performs the write before
+  /// replying, so the crossed store may already have been performed although
+  /// it is reported as a fault. A crossed command cannot be told from a
+  /// client's refusal, so this host ends the connection after any store that
+  /// is not reported performed, discarding what the client had queued. A
+  /// device that shares a BAR by descriptor is not served again after that:
+  /// see @ref run. A client that negotiates a transfer
+  /// limit under the width of a store splits it across that many messages
+  /// instead of refusing it; this host cannot see that limit and so cannot
+  /// detect or prevent the split.
+  ///
+  /// Call before @ref build. Only a standalone host can enable it.
+  /// @retval true Enabled.
+  /// @retval false The host is already built or is bound to target grants.
+  [[nodiscard]] bool enable_message_stores();
+
   /// Check the installed fabric route before admitting a descriptorless peer map.
   [[nodiscard]] bool can_route_peer(uint32_t owner_gpu_id) const;
 
@@ -184,10 +212,18 @@ public:
   [[nodiscard]] bool register_standard_peer_map(const simdojo::DmaRegion &region);
   void unregister_standard_peer_map(const simdojo::DmaRegion &region);
 
+  /// @brief Whether @ref enable_message_stores was called.
+  [[nodiscard]] bool message_stores_enabled() const noexcept { return message_stores_; }
+
   /// @brief Detach this host from the device.
   /// @details Clears the sinks the device holds, so a device that outlives its
   /// transport cannot call into freed state. Called from the destructor, and
   /// callable earlier during an orderly shutdown.
+  ///
+  /// If a message store is blocked waiting for a reply from a client that
+  /// neither answers nor disconnects, this unblocks it first: see @ref
+  /// force_disconnect. Otherwise that wait would hold the transport lease
+  /// @ref finish_session_reset drains, and this call would never return.
   void detach();
 
   /// @brief Device this host serves, for the protocol callbacks to dispatch to.
@@ -198,6 +234,24 @@ public:
   /// releasing @ref vfu_mutex_, so draining device work cannot deadlock with a
   /// worker already waiting to enter the transport.
   void request_reset(simdojo::ResetKind kind);
+
+  /// @brief Force the connected client's socket closed, from any thread.
+  /// @details A message store blocks the thread that issued it inside a
+  /// library call, waiting for the client's reply, while holding @ref
+  /// vfu_mutex_. That call takes no lock this needs, so it is safe to call
+  /// while one is outstanding: shutting the socket down makes the pending
+  /// receive observe an end-of-file immediately, which the library treats as
+  /// a lost connection, the same as any other disconnect. A client that was
+  /// about to reply normally is unaffected beyond that: the connection ends
+  /// either way once this host is torn down.
+  ///
+  /// This reaches only the socket the client connected on. A client that
+  /// negotiated twin_socket receives stores on a second socket the library
+  /// does not expose, so a store such a client leaves unanswered is not
+  /// interrupted, and stopping the server waits for it.
+  ///
+  /// Harmless when no client is connected or none is blocked.
+  void force_disconnect() noexcept;
 
   /// Service a libvfio-user BAR callback and retain any completion until its reply.
   int64_t access_bar(int bar, std::span<std::byte> bytes, uint64_t offset, bool write);
@@ -288,6 +342,12 @@ private:
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
                        std::shared_ptr<simdojo::PciTransportSession> closing_session);
+  /// @brief End a connection whose message stream can no longer be trusted.
+  /// @details The caller holds @ref vfu_mutex_ and @ref state_mutex_. Shuts
+  /// the socket down and discards everything the client had queued on it, so
+  /// the serving thread's next read is an end-of-file, which the library
+  /// handles as a lost connection. Until then DMA is refused as unavailable.
+  void retire_session_locked();
   [[nodiscard]] bool target_quiesce_drained() const noexcept;
   void end_target_quiesce() noexcept;
 
@@ -344,6 +404,20 @@ private:
   /// one is honest, where quietly reattaching is not.
   bool single_client_ = false;
 
+  /// @brief Whether @ref enable_message_stores was called. Fixed once built.
+  bool message_stores_ = false;
+
+  /// @brief The connected client's socket, or -1 when none is attached.
+  /// @details Independent of @ref vfu_mutex_ and @ref state_mutex_ so @ref
+  /// force_disconnect can reach it from any thread, including one blocked
+  /// inside the library holding @ref vfu_mutex_. Set after a successful
+  /// attach and cleared when the library reports the connection lost, which
+  /// is before it closes the socket.
+  std::atomic<int> connected_fd_{-1};
+
+  /// @brief Set by @ref retire_session_locked until the connection is gone.
+  bool session_retired_ = false;
+
   /// @brief The windows the client has shared, with the host address of each
   ///        one a copy may reach directly.
   ///
@@ -393,5 +467,27 @@ private:
   void refresh_peer_bar_window();
   std::optional<simdojo::PciBarAddressDecoder::Window> last_published_peer_bar_;
 };
+
+/// @brief Stop the threads serving @p hosts and wait for them to finish.
+/// @details The order is the point. A message store a client has left
+/// unanswered holds the library lock that its host's serving thread takes on
+/// every pass, so that thread cannot act on a stop request, and joining it
+/// would wait on the client. Each host's connection is therefore shut down
+/// between asking the threads to stop and joining them.
+/// @param[in] threads Pointers to the objects running @ref VfioDeviceHost::run,
+///            each offering request_stop() and join().
+/// @param[in] hosts Pointers to the hosts those threads serve.
+template <typename Threads, typename Hosts>
+void stop_serving(const Threads &threads, const Hosts &hosts) {
+  for (const auto &thread : threads) {
+    thread->request_stop();
+  }
+  for (const auto &host : hosts) {
+    host->force_disconnect();
+  }
+  for (const auto &thread : threads) {
+    thread->join();
+  }
+}
 
 } // namespace rocjitsu

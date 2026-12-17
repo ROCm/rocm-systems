@@ -32,8 +32,13 @@ namespace rocjitsu {
 /// windows mapped into this process, and dispatch workers queueing for
 /// serialized memory access were measured several times slower than serial
 /// dispatch. A config that sets a width above one is told so in a warning.
+///
+/// @p experimental_message_stores turns on
+/// @ref VfioDeviceHost::enable_message_stores for the function. It is refused
+/// for a node of more than one function.
 int run_vfio_server(const std::string &config_path, const std::vector<std::string> &socket_paths,
-                    int ready_fd, bool trace_fabric_effects);
+                    int ready_fd, bool trace_fabric_effects,
+                    bool experimental_message_stores = false);
 
 /// @brief Run the server and report the dispatch width each function ended up with.
 /// @param[in] config_path Simulation config describing the local GPU node.

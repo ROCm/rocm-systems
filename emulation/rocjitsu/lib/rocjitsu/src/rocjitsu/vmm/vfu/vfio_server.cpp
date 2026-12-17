@@ -248,12 +248,17 @@ bool report_dispatch_widths(int fd, const VirtualMachine &machine, std::size_t g
 
 int run_vfio_server_impl(const std::string &config_path,
                          const std::vector<std::string> &socket_paths, int ready_fd,
-                         bool trace_effects, int dispatch_report_fd_for_test) {
+                         bool trace_effects, int dispatch_report_fd_for_test,
+                         bool message_stores = false) {
   ReadinessPipe readiness(ready_fd);
   // A test forks this server from a process that may have run pools already.
   const uint64_t workers_before = amdgpu::CpuDispatchPool::workers_started();
   if (trace_effects && socket_paths.size() < 2) {
     util::Logger::warn("vfu: the fabric effect trace requires multiple VFIO functions");
+    return 1;
+  }
+  if (message_stores && socket_paths.size() != 1) {
+    util::Logger::warn("vfu: experimental message stores require a single VFIO function");
     return 1;
   }
   // Config loading and machine construction may create helper threads. Block
@@ -491,6 +496,18 @@ int run_vfio_server_impl(const std::string &config_path,
         status = 1;
         break;
       }
+      if (message_stores) {
+        if (!hosts.back()->enable_message_stores()) {
+          util::Logger::warn("vfu: cannot enable experimental message stores");
+          status = 1;
+          break;
+        }
+        util::Logger::warn(
+            "vfu: experimental message stores are on. A register store shares the socket with "
+            "the client's own commands until the client negotiates twin_socket: one that crosses "
+            "a client command is reported as a fault, may already have been performed, and "
+            "ends the connection, as does any store the client refuses");
+      }
       if (!hosts.back()->build()) {
         status = 1;
         break;
@@ -641,12 +658,7 @@ int run_vfio_server_impl(const std::string &config_path,
   }
 
   // No callback may reach a host during detach or a frontend during teardown.
-  for (const auto &thread : serving_threads) {
-    thread->request_stop();
-  }
-  for (const auto &thread : serving_threads) {
-    thread->join();
-  }
+  stop_serving(serving_threads, hosts);
   for (const auto &thread : serving_threads) {
     const ServingOutcome reason = thread->outcome();
     if (reason == ServingOutcome::Failed) {
@@ -742,8 +754,9 @@ int run_vfio_server_impl(const std::string &config_path,
 } // namespace
 
 int run_vfio_server(const std::string &config_path, const std::vector<std::string> &socket_paths,
-                    int ready_fd, bool trace_fabric_effects) {
-  return run_vfio_server_impl(config_path, socket_paths, ready_fd, trace_fabric_effects, -1);
+                    int ready_fd, bool trace_fabric_effects, bool experimental_message_stores) {
+  return run_vfio_server_impl(config_path, socket_paths, ready_fd, trace_fabric_effects, -1,
+                              experimental_message_stores);
 }
 
 int run_vfio_server_reporting_dispatch_for_test(const std::string &config_path,

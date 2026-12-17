@@ -37,10 +37,12 @@ extern "C" {
 #include <linux/pci_regs.h>
 #include <poll.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <cstring>
 #include <format>
@@ -129,6 +131,67 @@ struct PreparedMappedSpan {
     }
   }
 };
+
+/// @brief What became of a store offered to the client as a message.
+enum class MessageStore {
+  NotARegister, ///< Not a store this path carries; the caller decides it.
+  Delivered,    ///< The client performed the store.
+  Failed        ///< The store was not reported performed: the client
+                ///< refused it, the connection was lost, or something other
+                ///< than its reply was read. The errno does not say which,
+                ///< because the library reports a client's own error number
+                ///< the same way as its own.
+};
+
+/// @brief Send a register-width store to a window the client shared no
+/// descriptor for.
+/// @details A client announces another device's BAR as a DMA window without a
+/// file descriptor: there is no memory behind it to map, only registers the
+/// client emulates or forwards. Such a window is reachable with
+/// VFIO_USER_DMA_WRITE alone, which the client performs as an MMIO access, so a
+/// device can ring the doorbell of an NVMe controller or a NIC the same guest
+/// holds. Only a naturally aligned store of one, two, four or eight bytes that
+/// lies in a single such window is sent. Anything else, and every window that
+/// can be mapped, is left to the caller.
+///
+/// The caller must not hold the host's state mutex. A connection the library
+/// finds lost while it waits for the reply is reset before this returns, and
+/// that reset runs the unregister and reset callbacks, which take that mutex.
+/// Any other failure leaves the connection open and possibly out of step,
+/// which the caller must deal with before it releases the library lock.
+/// @param[in] ctx Context of the attached client; the caller holds its lock.
+/// @param[in] guest_phys Guest address of the register.
+/// @param[in] data Bytes to store.
+/// @param[in] length Number of bytes at @p data.
+/// @returns What became of the store.
+MessageStore store_by_message(vfu_ctx_t *ctx, uint64_t guest_phys, void *data, std::size_t length) {
+  if (length > sizeof(uint64_t) || !std::has_single_bit(length) || guest_phys % length != 0) {
+    return MessageStore::NotARegister;
+  }
+  const std::size_t sg_entry_size = dma_sg_size();
+  if (sg_entry_size == 0) {
+    return MessageStore::NotARegister;
+  }
+  const std::unique_ptr<std::byte[]> sgl_storage(new (std::nothrow) std::byte[sg_entry_size]{});
+  if (sgl_storage == nullptr) {
+    return MessageStore::NotARegister;
+  }
+  auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.get());
+  if (vfu_addr_to_sgl(ctx, reinterpret_cast<vfu_dma_addr_t>(guest_phys), length, sgl, 1,
+                      PROT_WRITE) != 1 ||
+      vfu_sg_is_mappable(ctx, sgl)) {
+    return MessageStore::NotARegister;
+  }
+  if (vfu_sgl_write(ctx, sgl, 1, data, 0) != 0) {
+    const int error = errno;
+    // The client performs the store before it replies, so a missing or
+    // unusable reply says nothing about whether the device saw it.
+    util::Logger::warn(std::format("vfu: store completion unknown for a {}-byte store to {:#x}: {}",
+                                   length, guest_phys, std::strerror(error)));
+    return MessageStore::Failed;
+  }
+  return MessageStore::Delivered;
+}
 
 std::unique_ptr<PreparedMappedSpan> prepare_mapped_span(vfu_ctx_t *ctx, uint64_t guest_phys,
                                                         std::size_t length, bool to_guest) {
@@ -307,7 +370,13 @@ void dma_register_trampoline(vfu_ctx_t *ctx, vfu_dma_info_t *info) {
     if (host_of(ctx).register_standard_peer_map(region)) {
       return;
     }
-    host_of(ctx).note_unreachable_region(region);
+    // A host sending message stores can reach a window like this one with a
+    // register store, but only if the client granted writes to it. Nothing
+    // reaches a read-only one, so that is still declined and counted.
+    if (!host_of(ctx).message_stores_enabled() ||
+        !simdojo::contains(region.access, simdojo::DmaAccess::Write)) {
+      host_of(ctx).note_unreachable_region(region);
+    }
     return;
   }
   // A client may re-register a window it already holds; the library reports that
@@ -390,11 +459,16 @@ void VfioDeviceHost::detach() {
   if (!owns_device_) {
     return;
   }
+  // Unblocks a message store waiting for a reply before anything below tries
+  // to drain the lease it holds; see force_disconnect().
+  force_disconnect();
   std::shared_ptr<simdojo::PciTransportSession> closing;
   {
     const std::lock_guard lock(state_mutex_);
     attached_ = false;
     disconnect_in_progress_ = false;
+    connected_fd_.store(-1, std::memory_order_release);
+    session_retired_ = false;
     pending_reset_.reset();
     closing = device_.revoke_transport_session(&transport_);
     client_session_.reset();
@@ -413,6 +487,38 @@ void VfioDeviceHost::detach() {
   owns_device_ = !device_.detach_transport(&transport_);
 }
 
+void VfioDeviceHost::force_disconnect() noexcept {
+  const int fd = connected_fd_.load(std::memory_order_acquire);
+  if (fd >= 0) {
+    (void)::shutdown(fd, SHUT_RDWR);
+  }
+}
+
+void VfioDeviceHost::retire_session_locked() {
+  session_retired_ = true;
+  // Refuse fresh leases now, as request_reset() does. The serving thread
+  // retires the session only once it reads the end-of-file below, and until
+  // then a device could still borrow one and write guest memory through a
+  // mapped window, which never comes back here to be refused.
+  if (client_session_ != nullptr) {
+    (void)client_session_->begin_revoke();
+  }
+  const int fd = connected_fd_.load(std::memory_order_acquire);
+  if (fd < 0) {
+    return;
+  }
+  util::Logger::warn("vfu: ending the connection: store completion unknown, and its messages "
+                     "can no longer be told apart");
+  // Shutting the socket down stops anything more arriving, but what the
+  // client already sent stays readable, and the next read would take the
+  // middle of a message for a header. Discard it, so the library finds an
+  // end-of-file and resets the connection as it does for any lost client.
+  (void)::shutdown(fd, SHUT_RDWR);
+  std::array<std::byte, 4096> discarded{};
+  while (::recv(fd, discarded.data(), discarded.size(), MSG_DONTWAIT) > 0) {
+  }
+}
+
 VfioDeviceHost::ClientSnapshot VfioDeviceHost::client_snapshot() const {
   const std::lock_guard lock(state_mutex_);
   return {.attached = attached_,
@@ -426,7 +532,7 @@ bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ord
   // refusal below and build()'s reading of the binding see each other.
   const std::lock_guard vfu_lock(vfu_mutex_);
   const std::lock_guard lock(state_mutex_);
-  if (ctx_ != nullptr || target_grants_ != nullptr || quiesce_wake_->fd() < 0 ||
+  if (ctx_ != nullptr || target_grants_ != nullptr || message_stores_ || quiesce_wake_->fd() < 0 ||
       !grants.bind(ordinal, *this, gpu_id)) {
     return false;
   }
@@ -434,6 +540,16 @@ bool VfioDeviceHost::enable_target_grants(VfioTargetGrants &grants, uint32_t ord
   target_ordinal_ = ordinal;
   target_gpu_id_ = gpu_id;
   fabric_ = &fabric;
+  return true;
+}
+
+bool VfioDeviceHost::enable_message_stores() {
+  const std::lock_guard vfu_lock(vfu_mutex_);
+  const std::lock_guard lock(state_mutex_);
+  if (ctx_ != nullptr || target_grants_ != nullptr) {
+    return false;
+  }
+  message_stores_ = true;
   return true;
 }
 
@@ -681,6 +797,11 @@ void VfioDeviceHost::request_reset(simdojo::ResetKind kind) {
   if (!pending_reset_.has_value() || kind == simdojo::ResetKind::LostConnection) {
     pending_reset_ = kind;
   }
+  // The library closes the socket as soon as this returns, and the number may
+  // be handed to another descriptor.
+  if (kind == simdojo::ResetKind::LostConnection) {
+    connected_fd_.store(-1, std::memory_order_release);
+  }
   // A VFIO-user reset reply can be observed before the serving loop has left
   // vfu_run_ctx. Refuse fresh peer leases at the callback boundary; the loop
   // drains admitted effects and retires the generation outside its locks.
@@ -919,9 +1040,15 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
   while (!stop_token.stop_requested()) {
     int poll_fd = -1;
     bool needs_attach = false;
+    bool reset_waiting = false;
     {
       const std::lock_guard lock(state_mutex_);
       needs_attach = !attached_;
+      // Only a message store leaves a reset here: the library resets a lost
+      // connection on the thread that was waiting for the reply. The socket
+      // that would have reported the loss is closed by then, so nothing below
+      // would wake for it.
+      reset_waiting = pending_reset_ == simdojo::ResetKind::LostConnection;
     }
     {
       const std::lock_guard lock(vfu_mutex_);
@@ -943,7 +1070,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       uint64_t completed = 0;
       (void)::read(quiesce_wake_->fd(), &completed, sizeof(completed));
     }
-    if (ready <= 0 && !quiesce_pending_) {
+    if (ready <= 0 && !quiesce_pending_ && !reset_waiting) {
       continue;
     }
 
@@ -979,6 +1106,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
         const std::lock_guard lock(state_mutex_);
         client_session_ = std::move(session);
         attached_ = true;
+        session_retired_ = false;
         // Each client gets its own diagnostics: one that shares everything
         // mmap-ably must not be silently denied an explanation because a previous
         // client already used up the warning.
@@ -988,6 +1116,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       }
       {
         const std::lock_guard lock(vfu_mutex_);
+        connected_fd_.store(vfu_get_poll_fd(ctx_), std::memory_order_release);
         refresh_peer_bar_window();
       }
       continue;
@@ -1003,7 +1132,15 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     std::shared_ptr<simdojo::PciTransportSession> closing_session;
     {
       const std::lock_guard lock(vfu_mutex_);
-      if (quiesce_pending_) {
+      bool already_reset = false;
+      {
+        const std::lock_guard state_lock(state_mutex_);
+        already_reset = pending_reset_ == simdojo::ResetKind::LostConnection;
+      }
+      if (already_reset) {
+        // The library detached the client while a message store waited for
+        // its reply. There is no connection to run; finish the reset below.
+      } else if (quiesce_pending_) {
         run_result = vfu_device_quiesced(ctx_, 0);
         end_target_quiesce();
       } else {
@@ -1044,6 +1181,7 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
         if (disconnected) {
           attached_ = false;
           disconnect_in_progress_ = true;
+          connected_fd_.store(-1, std::memory_order_release);
         }
         closing_session = device_.revoke_transport_session(&transport_);
         client_session_.reset();
@@ -1396,8 +1534,11 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   }
 
   const std::lock_guard lock(vfu_mutex_);
-  const std::lock_guard state_lock(state_mutex_);
-  if (ctx_ == nullptr || !attached_ || quiescing_) {
+  std::unique_lock state_lock(state_mutex_);
+  // A connection lost during a message store stays attached_ until the serving
+  // loop finishes its reset, but the library has already let the client go.
+  if (ctx_ == nullptr || !attached_ || quiescing_ || session_retired_ ||
+      pending_reset_ == simdojo::ResetKind::LostConnection) {
     return simdojo::DmaAccessOutcome::Unavailable;
   }
 
@@ -1405,6 +1546,43 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   // not, so a transfer reaching past a short mapping is refused whole here.
   if (guest_regions_.reaches_uncovered(guest_phys, length)) {
     return simdojo::DmaAccessOutcome::Faulted;
+  }
+
+  // Off unless asked for: see enable_message_stores(). A grouped host cannot
+  // ask, so what its target grants refuse stays refused.
+  if (to_guest && message_stores_) {
+    // The library resets a connection it finds lost while waiting for the
+    // reply, and that reset calls back into request_reset() and
+    // forget_guest_region(). Both take the state mutex, so it is released for
+    // the exchange. The library lock stays held, which keeps the context alive
+    // and every other caller out of the library.
+    state_lock.unlock();
+    const MessageStore sent = store_by_message(ctx_, guest_phys, data, length);
+    state_lock.lock();
+    switch (sent) {
+    case MessageStore::Delivered:
+      return simdojo::DmaAccessOutcome::Complete;
+    case MessageStore::Failed:
+      // The library reset the connection itself only if its reset callback
+      // ran, which it does before vfu_sgl_write() returns. The errno is no
+      // evidence either way: a client can answer ENOTCONN and stay connected.
+      if (pending_reset_ == simdojo::ResetKind::LostConnection) {
+        return simdojo::DmaAccessOutcome::Unavailable;
+      }
+      // Otherwise the client refused the store, or something other than its
+      // reply was read: a client command that crossed it, whose remainder is
+      // still queued. The two cannot be told apart, so the connection ends
+      // either way, and it ends here, before the library lock is released
+      // and the serving thread can dispatch what is queued.
+      retire_session_locked();
+      return simdojo::DmaAccessOutcome::Faulted;
+    case MessageStore::NotARegister:
+      // detach() needs only the state mutex and may have run meanwhile.
+      if (!attached_) {
+        return simdojo::DmaAccessOutcome::Unavailable;
+      }
+      break;
+    }
   }
 
   VfioTargetGrants::PrepareResult targets;
