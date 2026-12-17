@@ -917,6 +917,61 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         results = logger.last_output("ampp_configure")
         self.assertIn("Malformed 'fields' entry", results[0])
 
+    def test_non_int_value_skips_only_that_profile(self):
+        # The file's values reach amdsmi_configure_ampp_profile() unconverted, and it
+        # raises AmdSmiParameterException (which the restore loop doesn't catch) for
+        # anything but an int -- even values int() would accept.
+        class _ParameterError(Exception):
+            pass
+
+        set_calls = []
+
+        def _configure(gpu, name, fields=None):
+            for field in fields:
+                if not isinstance(field["value"], int) or isinstance(field["value"], bool):
+                    raise _ParameterError(field["value"])
+            set_calls.append(name)
+
+        self.interface.amdsmi_configure_ampp_profile = _configure
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        for bad_value in ("1500", 1500.0, True):
+            with self.subTest(bad_value=bad_value):
+                set_calls.clear()
+                profiles = [
+                    {
+                        "name": name,
+                        "is_writable": True,
+                        "fields": [{"name": "ppt0_limit", "value": value}],
+                    }
+                    for name, value in (
+                        ("profile_5", 1500),
+                        ("profile_6", bad_value),
+                        ("profile_7", 1700),
+                    )
+                ]
+                file_path = os.path.join(tmp_dir.name, f"{type(bad_value).__name__}.json")
+                with open(file_path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "gpu_data": [
+                                {"gpu": 0, "ampp": {"version": "1.0", "profiles": profiles}}
+                            ]
+                        },
+                        f,
+                    )
+
+                results = self._run_set_gpu(file_path).last_output("ampp_configure")
+
+                self.assertEqual(
+                    set_calls,
+                    ["profile_5", "profile_7"],
+                    f"a {type(bad_value).__name__} value must skip only its own profile",
+                )
+                self.assertIn("profile_5: Successfully configured", results[0])
+                self.assertIn("profile_6: Malformed 'fields' entry", results[1])
+                self.assertIn("profile_7: Successfully configured", results[2])
+
     def test_profile_name_with_lone_surrogate_reports_malformed_name(self):
         # A crafted JSON restore file can carry a lone UTF-16 surrogate;
         # amdsmi_configure_ampp_profile()'s name.encode() would raise an

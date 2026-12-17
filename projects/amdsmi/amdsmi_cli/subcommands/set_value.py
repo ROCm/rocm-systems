@@ -835,18 +835,21 @@ class SetValueCommands:
 
     @staticmethod
     def _is_valid_ampp_field(field):
-        # amdsmi_configure_ampp_profile() does field["name"].encode()/int(field["value"])
-        # and assigns straight into ctypes struct fields, which raise a bare
-        # TypeError/ValueError/OverflowError (not AmdSmiLibraryException) for a
-        # non-string name or an out-of-range value -- reject those here so one bad
-        # field can't abort the whole file-restore loop with an unhandled traceback.
+        # amdsmi_configure_ampp_profile() raises AmdSmiParameterException (not
+        # AmdSmiLibraryException) for a field it rejects -- reject those here so one
+        # bad field can't abort the whole file-restore loop with an unhandled traceback.
         # Shares its name/value checks with the --ampp-configure argv parser
         # (amdsmi_parser.py) via AMDSMIHelpers so the two can't drift apart.
         if not isinstance(field, dict) or "name" not in field or "value" not in field:
             return False
         if not AMDSMIHelpers.is_valid_ampp_field_name(field["name"]):
             return False
-        return AMDSMIHelpers.parse_ampp_field_value(field["value"]) is not None
+        # The file's value is passed through unconverted, and the API accepts only an
+        # int (not a str, float or bool that parse_ampp_field_value() would coerce).
+        value = field["value"]
+        if not isinstance(value, int) or isinstance(value, bool):
+            return False
+        return AMDSMIHelpers.parse_ampp_field_value(value) is not None
 
     # Max size accepted for an `@<path>` replay file (AMPP / Power
     # Stabilization configure): generous for a multi-GPU `gpu_data` dump,
