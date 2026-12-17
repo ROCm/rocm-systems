@@ -1439,7 +1439,7 @@ Field | Description | Units
 `gfx_voltage` | voltage gfx | mV
 `soc_voltage` | voltage soc | mV
 `mem_voltage` | voltage mem | mV
-`power_limit` | power limit | W
+`power_limit` | power limit | uW
 `ubb_power` | UBB (baseboard) node power | W
 
 Exceptions that can be thrown by `amdsmi_get_power_info` function:
@@ -1541,7 +1541,7 @@ Output: Dictionary with fields
 Field | Description
 ---|---
 `reference_timestamp` |  CPU Time Since Epoch in Microseconds
-`violation_timestamp` |  Time of Violation in Nanoseconds
+`violation_timestamp` | Violation time in raw counts (bare metal Linux), where each count represents 10 nanoseconds; multiply by 10 to convert to nanoseconds. In milliseconds on host.
 `acc_counter` |  Current Accumulated Counter
 `acc_prochot_thrm` |  Current Accumulated Processor Hot Violation Count
 `acc_ppt_pwr` |  Current Accumulated Package Power Tracking (PPT) PVIOL
@@ -4131,7 +4131,7 @@ Output: Dictionary with fields
 `gfx_activity_acc` | gfx activity accumulated | %
 `mem_activity_acc` | Memory activity accumulated | %
 `temperature_hbm` | list of hbm temperatures | Celsius (C)
-`firmware_timestamp` | timestamp from PMFW (10ns resolution) | ns
+`firmware_timestamp` | PMFW timestamp in raw counts for all supported GPU metrics table versions. Each count represents 10 nanoseconds; multiply by 10 to convert to nanoseconds. | counts (10 ns/count)
 `voltage_soc` | soc voltage | mV
 `voltage_gfx` | gfx voltage | mV
 `voltage_mem` | mem voltage | mV

@@ -5,6 +5,10 @@
 
 #include <string>
 
+#ifdef BUILD_TESTS
+#include <functional>
+#endif
+
 // Test hooks: product code reads these instead of hardcoded paths, so a unit test can point it at a
 // fake. Product code only gets the getters here. The setters are declared in the tests' own
 // test_fixture_utils.h, so product code cannot call them, and every hook is hidden so no shared
@@ -28,5 +32,10 @@ AMDSMI_TEST_HOOK const std::string& KfdNodesPathRoot();
 // "/tmp", with no trailing "/". Real discovery writes them, so a test redirects them to keep from
 // leaving files that a later real run on the same host would read.
 AMDSMI_TEST_HOOK const std::string& AppTmpDir();
+
+#ifdef BUILD_TESTS
+// Publishes a synthetic second snapshot after the first read, before the real measurement wait.
+AMDSMI_TEST_HOOK const std::function<void()>& BeforeViolationWait();
+#endif
 
 }  // namespace amd::smi::test_hooks

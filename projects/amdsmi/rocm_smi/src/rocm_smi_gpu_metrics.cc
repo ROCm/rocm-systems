@@ -1542,30 +1542,6 @@ rsmi_status_t GpuMetricsBase_v17_t::populate_metrics_dynamic_tbl() {
   LOG_TRACE(ss);
 
   auto m_metrics_dynamic_tbl = AMDGpuDynamicMetricsTbl_t{};
-  //
-  //  Note: Any metric treatment/changes (if any) should happen before they
-  //        get written to internal/external tables.
-  //
-  auto run_metric_adjustments_v17 = [&]() {
-    ss << __PRETTY_FUNCTION__ << " | ======= start =======";
-    const auto gpu_metrics_version =
-        translate_flag_to_metric_version(get_gpu_metrics_version_used());
-    ss << __PRETTY_FUNCTION__ << " | ======= info ======= "
-       << " | Applying adjustments "
-       << " | Metric Version: "
-       << stringfy_metric_header_version(disjoin_metrics_version(gpu_metrics_version)) << " |";
-    LOG_TRACE(ss);
-
-    // firmware_timestamp is at 10ns resolution
-    ss << __PRETTY_FUNCTION__ << " | ======= Changes ======= "
-       << " | {m_firmware_timestamp} from: " << m_gpu_metrics_tbl.m_firmware_timestamp
-       << " to: " << (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    m_gpu_metrics_tbl.m_firmware_timestamp = (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    LOG_DEBUG(ss);
-  };
-
-  //  Adjustments/Changes specific to this version
-  run_metric_adjustments_v17();
 
   // Temperature Info
   m_metrics_dynamic_tbl[AMDGpuMetricsClassId_t::kGpuMetricTemperature].insert(std::make_pair(
@@ -1753,30 +1729,7 @@ rsmi_status_t GpuMetricsBase_v16_t::populate_metrics_dynamic_tbl() {
   LOG_TRACE(ss);
 
   auto m_metrics_dynamic_tbl = AMDGpuDynamicMetricsTbl_t{};
-  //
-  //  Note: Any metric treatment/changes (if any) should happen before they
-  //        get written to internal/external tables.
-  //
-  auto run_metric_adjustments_v16 = [&]() {
-    ss << __PRETTY_FUNCTION__ << " | ======= start =======";
-    const auto gpu_metrics_version =
-        translate_flag_to_metric_version(get_gpu_metrics_version_used());
-    ss << __PRETTY_FUNCTION__ << " | ======= info ======= "
-       << " | Applying adjustments "
-       << " | Metric Version: "
-       << stringfy_metric_header_version(disjoin_metrics_version(gpu_metrics_version)) << " |";
-    LOG_TRACE(ss);
 
-    // firmware_timestamp is at 10ns resolution
-    ss << __PRETTY_FUNCTION__ << " | ======= Changes ======= "
-       << " | {m_firmware_timestamp} from: " << m_gpu_metrics_tbl.m_firmware_timestamp
-       << " to: " << (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    m_gpu_metrics_tbl.m_firmware_timestamp = (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    LOG_DEBUG(ss);
-  };
-
-  //  Adjustments/Changes specific to this version
-  run_metric_adjustments_v16();
   // Temperature Info
   m_metrics_dynamic_tbl[AMDGpuMetricsClassId_t::kGpuMetricTemperature].insert(std::make_pair(
       AMDGpuMetricsUnitType_t::kMetricTempHotspot,
@@ -1950,30 +1903,6 @@ rsmi_status_t GpuMetricsBase_v15_t::populate_metrics_dynamic_tbl() {
   LOG_TRACE(ss);
 
   auto m_metrics_dynamic_tbl = AMDGpuDynamicMetricsTbl_t{};
-  //
-  //  Note: Any metric treatment/changes (if any) should happen before they
-  //        get written to internal/external tables.
-  //
-  auto run_metric_adjustments_v15 = [&]() {
-    ss << __PRETTY_FUNCTION__ << " | ======= start =======";
-    const auto gpu_metrics_version =
-        translate_flag_to_metric_version(get_gpu_metrics_version_used());
-    ss << __PRETTY_FUNCTION__ << " | ======= info ======= "
-       << " | Applying adjustments "
-       << " | Metric Version: "
-       << stringfy_metric_header_version(disjoin_metrics_version(gpu_metrics_version)) << " |";
-    LOG_TRACE(ss);
-
-    // firmware_timestamp is at 10ns resolution
-    ss << __PRETTY_FUNCTION__ << " | ======= Changes ======= "
-       << " | {m_firmware_timestamp} from: " << m_gpu_metrics_tbl.m_firmware_timestamp
-       << " to: " << (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    m_gpu_metrics_tbl.m_firmware_timestamp = (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    LOG_DEBUG(ss);
-  };
-
-  //  Adjustments/Changes specific to this version
-  run_metric_adjustments_v15();
 
   // Temperature Info
   m_metrics_dynamic_tbl[AMDGpuMetricsClassId_t::kGpuMetricTemperature].insert(std::make_pair(
@@ -2112,30 +2041,6 @@ rsmi_status_t GpuMetricsBase_v14_t::populate_metrics_dynamic_tbl() {
   LOG_TRACE(ss);
 
   auto m_metrics_dynamic_tbl = AMDGpuDynamicMetricsTbl_t{};
-  //
-  //  Note: Any metric treatment/changes (if any) should happen before they
-  //        get written to internal/external tables.
-  //
-  auto run_metric_adjustments_v14 = [&]() {
-    ss << __PRETTY_FUNCTION__ << " | ======= start =======";
-    const auto gpu_metrics_version =
-        translate_flag_to_metric_version(get_gpu_metrics_version_used());
-    ss << __PRETTY_FUNCTION__ << " | ======= info ======= "
-       << " | Applying adjustments "
-       << " | Metric Version: "
-       << stringfy_metric_header_version(disjoin_metrics_version(gpu_metrics_version)) << " |";
-    LOG_TRACE(ss);
-
-    // firmware_timestamp is at 10ns resolution
-    ss << __PRETTY_FUNCTION__ << " | ======= Changes ======= "
-       << " | {m_firmware_timestamp} from: " << m_gpu_metrics_tbl.m_firmware_timestamp
-       << " to: " << (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    m_gpu_metrics_tbl.m_firmware_timestamp = (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    LOG_DEBUG(ss);
-  };
-
-  //  Adjustments/Changes specific to this version
-  run_metric_adjustments_v14();
 
   // Temperature Info
   m_metrics_dynamic_tbl[AMDGpuMetricsClassId_t::kGpuMetricTemperature].insert(std::make_pair(
@@ -3953,30 +3858,6 @@ rsmi_status_t GpuMetricsBase_v13_t::populate_metrics_dynamic_tbl() {
   LOG_TRACE(ss);
 
   auto m_metrics_dynamic_tbl = AMDGpuDynamicMetricsTbl_t{};
-  //
-  //  Note: Any metric treatment/changes (if any) should happen before they
-  //        get written to internal/external tables.
-  //
-  auto run_metric_adjustments_v13 = [&]() {
-    ss << __PRETTY_FUNCTION__ << " | ======= start =======";
-    const auto gpu_metrics_version =
-        translate_flag_to_metric_version(get_gpu_metrics_version_used());
-    ss << __PRETTY_FUNCTION__ << " | ======= info ======= "
-       << " | Applying adjustments "
-       << " | Metric Version: "
-       << stringfy_metric_header_version(disjoin_metrics_version(gpu_metrics_version)) << " |";
-    LOG_TRACE(ss);
-
-    // firmware_timestamp is at 10ns resolution
-    ss << __PRETTY_FUNCTION__ << " | ======= Changes ======= "
-       << " | {m_firmware_timestamp} from: " << m_gpu_metrics_tbl.m_firmware_timestamp
-       << " to: " << (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    m_gpu_metrics_tbl.m_firmware_timestamp = (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    LOG_DEBUG(ss);
-  };
-
-  //  Adjustments/Changes specific to this version
-  run_metric_adjustments_v13();
 
   // Temperature Info
   m_metrics_dynamic_tbl[AMDGpuMetricsClassId_t::kGpuMetricTemperature].insert(
@@ -4250,30 +4131,6 @@ rsmi_status_t GpuMetricsBase_v12_t::populate_metrics_dynamic_tbl() {
   LOG_TRACE(ss);
 
   auto m_metrics_dynamic_tbl = AMDGpuDynamicMetricsTbl_t{};
-  //
-  //  Note: Any metric treatment/changes (if any) should happen before they
-  //        get written to internal/external tables.
-  //
-  auto run_metric_adjustments_v12 = [&]() {
-    ss << __PRETTY_FUNCTION__ << " | ======= start =======";
-    const auto gpu_metrics_version =
-        translate_flag_to_metric_version(get_gpu_metrics_version_used());
-    ss << __PRETTY_FUNCTION__ << " | ======= info ======= "
-       << " | Applying adjustments "
-       << " | Metric Version: "
-       << stringfy_metric_header_version(disjoin_metrics_version(gpu_metrics_version)) << " |";
-    LOG_TRACE(ss);
-
-    // firmware_timestamp is at 10ns resolution
-    ss << __PRETTY_FUNCTION__ << " | ======= Changes ======= "
-       << " | {m_firmware_timestamp} from: " << m_gpu_metrics_tbl.m_firmware_timestamp
-       << " to: " << (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    m_gpu_metrics_tbl.m_firmware_timestamp = (m_gpu_metrics_tbl.m_firmware_timestamp * 10);
-    LOG_DEBUG(ss);
-  };
-
-  //  Adjustments/Changes specific to this version
-  run_metric_adjustments_v12();
 
   // Temperature Info
   m_metrics_dynamic_tbl[AMDGpuMetricsClassId_t::kGpuMetricTemperature].insert(

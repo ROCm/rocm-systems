@@ -2105,7 +2105,7 @@ int main() {
 
         std::cout << "\treference_timestamp (us since epoch): "
                   << u64_str(violation_status.reference_timestamp) << "\n";
-        std::cout << "\tviolation_timestamp (ns):             "
+        std::cout << "\tviolation_timestamp (10-ns counts):   "
                   << u64_str(violation_status.violation_timestamp) << "\n";
 
         // Accumulated counters — names match CLI output

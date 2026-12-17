@@ -127,6 +127,11 @@ Reusable test infrastructure (not RAS-specific) lives in
   and the NPM getter tests). Real discovery reads a GPU's files through
   `renderD<128 + C>`, so `WriteGpuNode()` links `card<C>` to it as sysfs does. The KFD node
   index and the card index `C` are separate arguments, as they are unrelated on real systems.
+- `BeforeViolationWait()` / `SetBeforeViolationWait()`: a `BUILD_TESTS`-only callback,
+  installed with `ScopedOverride<std::function<void()>>`, for publishing a second
+  fake GPU metrics snapshot after the violation API's first read. The real 100 ms
+  wait remains in place. This avoids racing a writer thread against the sampling
+  window; the getter, setter, and call site are absent from non-test builds.
 
 The one piece that must live in production code (compiled into
 `libamd_smi`/`amd_smi_static`, since production code calls the getter) stays in
