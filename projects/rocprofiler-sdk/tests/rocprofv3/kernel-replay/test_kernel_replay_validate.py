@@ -443,18 +443,47 @@ def test_stream_validation():
     assert outcome(v.test_expected_logical_dispatch_count, data, 13) == "fail"
 
 
+def write_csv(path, data, drop=None, extra=None):
+    tool = data["rocprofiler-sdk-tool"][0]
+    names = {counter["id"]["handle"]: counter["name"] for counter in tool["counters"]}
+    rows = []
+    for rec in tool["callback_records"]["counter_collection"]:
+        did = rec["dispatch_data"]["dispatch_info"]["dispatch_id"]
+        for sample in rec["records"]:
+            rows.append((did, names[sample["counter_id"]["handle"]]))
+    if drop is not None:
+        rows.remove(drop)
+    if extra is not None:
+        rows.append(extra)
+    with open(path, "w", encoding="utf-8") as output:
+        output.write("Dispatch_Id,Counter_Name\n")
+        for did, name in rows:
+            output.write(f"{did},{name}\n")
+    return rows
+
+
 def test_stream_csv_required():
     v = validate()
+    data = make_json(("gfx942",), grid(NONZERO, dispatches=13, passes=3))
     with tempfile.TemporaryDirectory() as directory:
         path = os.path.join(directory, "out.csv")
         request = SimpleNamespace(config=SimpleNamespace(getoption=lambda _: path))
-        assert outcome(v.test_stream_csv_output, request) == "fail"
+        assert outcome(v.test_stream_csv_output, data, request) == "fail"
         with open(path, "w", encoding="utf-8"):
             pass
-        assert outcome(v.test_stream_csv_output, request) == "fail"
+        assert outcome(v.test_stream_csv_output, data, request) == "fail"
         with open(path, "w", encoding="utf-8") as output:
-            output.write("header\n")
-        assert outcome(v.test_stream_csv_output, request) == "pass"
+            output.write("Dispatch_Id,Counter_Name\n")
+        assert outcome(v.test_stream_csv_output, data, request) == "fail"
+
+        rows = write_csv(path, data)
+        assert outcome(v.test_stream_csv_output, data, request) == "pass"
+        write_csv(path, data, drop=rows[0])
+        assert outcome(v.test_stream_csv_output, data, request) == "fail"
+        write_csv(path, data, extra=(99, rows[0][1]))
+        assert outcome(v.test_stream_csv_output, data, request) == "fail"
+        write_csv(path, data, extra=rows[0])
+        assert outcome(v.test_stream_csv_output, data, request) == "fail"
 
 
 def main():

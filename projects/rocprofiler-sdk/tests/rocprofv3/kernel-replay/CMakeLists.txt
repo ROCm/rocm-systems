@@ -106,10 +106,11 @@ rocprofiler_add_integration_validate_test(
 # (docs/how-to/kernel-replay-example-stream.rst): the BabelStream-like application of
 # samples/kernel_replay/stream.cpp under rocprofv3, with three counter groups and replay
 # of the application's own kernels. The application checks its results, so a broken
-# restore fails the generate step. The second test prints the rocpd rows (read with
-# sqlite3 and, where it runs, with "rocpd query"), the JSON records and the first CSV
-# lines of that run, which are the output that the documentation shows. A separate
-# validator checks the generated files, dispatches, passes and counter groups.
+# restore fails the generate step. The print-passes test only prints the rocpd rows (read
+# with sqlite3 and, where it runs, with "rocpd query"), the JSON records and the first CSV
+# lines of that run, which are the output that the documentation shows. It checks nothing
+# and exits 0 even when a file is missing. The validate test checks the generated files,
+# dispatches, passes, counter groups and that the CSV rows are those of the JSON.
 if(TARGET kernel-replay-stream-app)
     rocprofiler_add_integration_execute_test(
         rocprofv3-test-kernel-replay-stream-generate

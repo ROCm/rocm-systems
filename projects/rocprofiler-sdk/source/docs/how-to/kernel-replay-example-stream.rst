@@ -407,6 +407,8 @@ The SDK's own tests use the same methods. For kernel replay with ``rocprofv3``,
   launch. ``SQ_WAVES`` may differ by up to 8 between passes. Other counters may differ by up to
   10 percent.
 * Each pass collected the counter that only its group has.
+* The CSV has the rows of the JSON: for each dispatch ID, one row for every counter that each pass
+  collected, and no others.
 * In rocpd, the rows have ``replay_pass``, and ``counters_collection`` reports the mean over the
   passes.
 
@@ -474,7 +476,8 @@ them. The differences from the tool are:
 
 The SDK's tests run this command as
 ``tests.integration.execute.rocprofv3-test-kernel-replay-stream-generate``, and
-``rocprofv3-test-kernel-replay-stream-print-passes`` prints the rows of its output files.
+``rocprofv3-test-kernel-replay-stream-print-passes`` prints the rows of its output files. That
+test only prints; the validate test of the same run checks the files.
 
 The following output is from a real kernel replay run with ``rocprofv3``, **but of a different
 program**: ``kernel-replay``, the test program of the SDK, with five counter groups. `Machine
