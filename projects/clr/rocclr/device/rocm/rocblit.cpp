@@ -3545,24 +3545,28 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
     }
   }
 
-  // Dispatches the shader copies, one dispatch per copy size.
+  // Dispatches the shader copies, one dispatch per power-of-two size class, largest first: merged
+  // ops have many distinct sizes. The classes are indexed directly (a map lookup per op costs more
+  // than the rest of the grouping); `| 1` keeps a zero size in class 0.
   const auto dispatchShaderCopies = [&]() {
-    std::map<size_t, std::vector<amd::BatchCopyOp>, std::greater<size_t>> d2d_copy_ops_by_size;
-    {
-      // Count per size first so each group is allocated once instead of regrown.
-      std::map<size_t, size_t, std::greater<size_t>> size_counts;
-      for (const auto& op : d2dCopyOps) {
-        ++size_counts[op.size];
-      }
-      for (const auto& [size, n] : size_counts) {
-        d2d_copy_ops_by_size[size].reserve(n);
+    constexpr size_t kSizeClasses = 64;
+    const auto sizeClass = [](size_t size) { return amd::mostBitSet64(size | 1); };
+    // Count per class first so each group is allocated once instead of regrown.
+    size_t class_counts[kSizeClasses] = {};
+    for (const auto& op : d2dCopyOps) {
+      ++class_counts[sizeClass(op.size)];
+    }
+    std::vector<amd::BatchCopyOp> class_ops[kSizeClasses];
+    for (size_t c = 0; c < kSizeClasses; ++c) {
+      if (class_counts[c] != 0) {
+        class_ops[c].reserve(class_counts[c]);
       }
     }
     for (const auto& op : d2dCopyOps) {
-      d2d_copy_ops_by_size[op.size].push_back(op);
+      class_ops[sizeClass(op.size)].push_back(op);
     }
-    for (const auto& copy_ops_by_size_entry : d2d_copy_ops_by_size) {
-      if (!ShaderCopyBufferBatch(copy_ops_by_size_entry.second)) {
+    for (size_t c = kSizeClasses; c-- > 0;) {
+      if (!class_ops[c].empty() && !ShaderCopyBufferBatch(class_ops[c])) {
         LogError(
             "KernelBlitManager::ShaderCopyBufferBatch: Intra-device batch "
             "copy failed!");
