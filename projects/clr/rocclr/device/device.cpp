@@ -1295,6 +1295,16 @@ bool Device::disableP2P(amd::Device* ptrDev) {
   return true;
 }
 
+bool Device::CanAccessPeerMemory(const Device& owner) const {
+  if (this == &owner) {
+    return true;
+  }
+  // The owner records the devices that requested access, not the reverse.
+  std::scoped_lock lock(lockP2P_);
+  const std::vector<Device*>& peers = owner.enabled_p2p_devices_;
+  return std::find(peers.begin(), peers.end(), this) != peers.end();
+}
+
 bool Device::UpdateStackSize(uint64_t stackSize) {
   if (stackSize > maxStackSize_) {
     return false;

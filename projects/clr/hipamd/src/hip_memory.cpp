@@ -3206,6 +3206,7 @@ struct BatchCopyRun {
   std::vector<std::vector<amd::BatchCopyOp>> copy_ops;
   std::vector<std::vector<amd::BatchWriteMemoryOp>> write_ops;
   std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops;
+  std::vector<amd::BatchCopyOp> staged_ops;
 };
 
 // A batch sorted into the operation lists of the devices whose queues will run it. An unordered
@@ -3524,7 +3525,8 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
 
   // A wait may depend on any lower-index entry, so a batch with waits is submitted as contiguous
   // runs of one kind and executing device, in input order.
-  enum class RunKind { kNone, kCopy, kWrite, kRead };
+  std::vector<amd::BatchCopyOp> staged_ops;
+  enum class RunKind { kNone, kCopy, kWrite, kRead, kStage };
   std::vector<BatchCopyRun>& runs = classification.runs;
   RunKind run_kind = RunKind::kNone;
   int run_device = -1;
@@ -3534,7 +3536,8 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
   }
   auto closeRun = [&]() {
     runs.push_back({std::move(copy_ops_by_device), std::move(write_ops_by_device),
-                    std::move(read_ops_by_device)});
+                    std::move(read_ops_by_device), std::move(staged_ops)});
+    staged_ops.clear();
     copy_ops_by_device.assign(g_devices.size(), {});
     write_ops_by_device.assign(g_devices.size(), {});
     read_ops_by_device.assign(g_devices.size(), {});
@@ -3647,6 +3650,17 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
         case hipCopyBufferP2P: {
           int device_id;
           if (type == hipCopyBufferP2P) {
+            if (!stream.device().CanAccessPeerMemory(*srcMemories[i]->GetDeviceById()) ||
+                !stream.device().CanAccessPeerMemory(*dstMemories[i]->GetDeviceById())) {
+              // A two-leg transfer cannot preserve single-packet SDMA operations.
+              if (hasWaitSignal || (copyFlags & kExtOpFlagMask) != 0) {
+                return fail(i, hipErrorNotSupported);
+              }
+              if constexpr (withWaitSignal) startRun(RunKind::kStage, stream.DeviceId());
+              staged_ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i], dstOffsets[i],
+                                      sizes[i], metadata);
+              break;
+            }
             device_id = stream.DeviceId();
           } else {
             const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
@@ -3786,7 +3800,7 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   amd::Command::EventWaitList marker_wait_list;
   amd::Command* stream_wait_cmd = stream.getLastQueuedCommand(true);
 
-  if (!ordered) {
+  if (!ordered && classification.runs.front().staged_ops.empty()) {
     BatchCopyRun& run = classification.runs.front();
     status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, stream_wait_cmd, marker_wait_list);
     if (status == hipSuccess)
@@ -3809,6 +3823,23 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
     prev_run_begin = marker_wait_list.size();
     const amd::Command::EventWaitList* earlier = ordered ? &earlier_cmds : nullptr;
     amd::Command* run_wait_cmd = ordered ? stream.getLastQueuedCommand(true) : stream_wait_cmd;
+    for (const amd::BatchCopyOp& op : run.staged_ops) {
+      if (status != hipSuccess) {
+        break;
+      }
+      amd::Command* command = new amd::CopyMemoryP2PCommand(
+          stream, CL_COMMAND_COPY_BUFFER, earlier_cmds, *op.srcMemory, *op.dstMemory, op.srcOffset,
+          op.dstOffset, op.size, op.metadata);
+      if (command == nullptr) {
+        status = hipErrorOutOfMemory;
+        break;
+      }
+      command->enqueue();
+      if (!isAsync) {
+        stream.finishCommand(command);
+      }
+      command->release();
+    }
     if (status == hipSuccess) {
       status = EnqueueBatchCommands<amd::BatchCopyMemoryCommand>(
           run.copy_ops, ROCCLR_COMMAND_BATCH_COPY_BUFFER, stream, isAsync, run_wait_cmd,
@@ -3873,6 +3904,11 @@ hipError_t ihipMemcpyBatchCreateCommands(void** dsts, void** srcs, size_t* sizes
   const amd::Command::EventWaitList wait_list;
   std::vector<amd::Command*> batch_commands;
   for (BatchCopyRun& run : classification.runs) {
+    for (const amd::BatchCopyOp& op : run.staged_ops) {
+      batch_commands.push_back(new amd::CopyMemoryP2PCommand(
+          stream, CL_COMMAND_COPY_BUFFER, wait_list, *op.srcMemory, *op.dstMemory, op.srcOffset,
+          op.dstOffset, op.size, op.metadata));
+    }
     auto& copy_ops = run.copy_ops[stream_device];
     auto& write_ops = run.write_ops[stream_device];
     auto& read_ops = run.read_ops[stream_device];
@@ -4096,6 +4132,11 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
         break;
       }
       case hipCopyBufferP2P: {
+        if (!hip_stream->device().CanAccessPeerMemory(*src_memory->GetDeviceById()) ||
+            !hip_stream->device().CanAccessPeerMemory(*dst_memory->GetDeviceById())) {
+          per_entry_copies.emplace_back(i, desc);
+          break;
+        }
         const int device_id = hip_stream->DeviceId();
         copy_ops_by_device[device_id].emplace_back(src_memory, dst_memory, src_rect, dst_rect,
                                                    copy_region);

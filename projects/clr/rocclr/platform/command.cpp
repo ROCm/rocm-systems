@@ -811,7 +811,9 @@ bool CopyMemoryP2PCommand::validateMemory() {
   // Rocr backend maps memory from different devices by default and runtime doesn't need to track
   // extra memory objects. Also P2P staging buffer always allocated
   if (queue_device->settings().rocr_backend_) {
-    return validatePeerMemory();
+    // HIP maps peer memory only when the application enables peer access, as CUDA does. A copy
+    // between peers without access runs through the staging buffer.
+    return IS_HIP || validatePeerMemory();
   }
 
   const std::vector<Device*>& devices = memory1_->getContext().devices();

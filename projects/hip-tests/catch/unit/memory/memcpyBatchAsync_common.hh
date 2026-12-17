@@ -216,10 +216,17 @@ inline void EnablePeerAccess(const std::vector<std::pair<int, int>>& peer_pairs)
   }
 }
 
+// Disable peer access from the first device of each pair to the second. Tolerates pairs whose peer
+// access is not enabled, and clears the sticky last error that such a pair sets.
 inline void DisablePeerAccess(const std::vector<std::pair<int, int>>& peer_pairs) {
   for (const auto& [src_device, dst_device] : peer_pairs) {
     HIP_CHECK(hipSetDevice(src_device));
-    HIP_CHECK(hipDeviceDisablePeerAccess(dst_device));
+    hipError_t peer_status = hipDeviceDisablePeerAccess(dst_device);
+    if (peer_status == hipErrorPeerAccessNotEnabled) {
+      static_cast<void>(hipGetLastError());
+    } else {
+      HIP_CHECK(peer_status);
+    }
   }
 }
 

@@ -2549,6 +2549,10 @@ class Device : public RuntimeObject {
   //! Returns the list of devices that can have access to the current
   const std::vector<Device*>& P2PAccessDevices() const { return p2p_access_devices_; }
 
+  //! Returns true if this device owns the memory of `owner` or the application enabled this
+  //! device as a peer of `owner`.
+  bool CanAccessPeerMemory(const Device& owner) const;
+
   //! Returns index of current device
   uint32_t index() const { return index_; }
 
