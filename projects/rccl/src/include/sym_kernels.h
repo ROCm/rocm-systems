@@ -640,9 +640,12 @@ bool ncclSymkHierAvailable(struct ncclComm* comm);
 int ncclSymkHierGroups(struct ncclComm* comm);
 // NCCL_SYM_HIER_CTAS clamped to MAXCHANNELS, or 0 where unset.
 int ncclSymkHierCtas();
-// [RCCL] Rows of the flat LSA kernels' per-block barriers and LL slots: ncclSymkMaxBlocks, or NCCL_SYM_CTAS clamped to
-// MAXCHANNELS where it asks for more. Only that override launches those kernels past ncclSymkMaxBlocks.
+// [RCCL] Rows of the flat LSA kernels' per-block barriers and LL slots for NCCL_SYM_CTAS: ncclSymkMaxBlocks, or
+// NCCL_SYM_CTAS clamped to MAXCHANNELS where it asks for more.
 int ncclSymkLsaRows();
+// The rows a comm sizes its barriers, or its LL slots when ll, for: ncclSymkLsaRows(), or more where gfx1250's
+// symkRsCtas steps launch more blocks.
+int ncclSymkLsaRows(struct ncclComm* comm, bool ll);
 // NCCL_SYM_HIER_CHUNK_BYTES clamped to 1 GiB, or 0 where unset.
 size_t ncclSymkHierChunkBytes();
 int64_t ncclParamSymHierPipeline();
@@ -711,6 +714,9 @@ int ncclSymkGfx1250BlockThreads(const struct rcclArchThresholds* t, ncclFunc_t c
 // Whether AllGather should take the store kernel over LL on gfx1250 in SPX, from arch table t. Partition mode has its
 // own order.
 bool ncclSymkGfx1250SpxAllGatherPrefersStore(const struct rcclArchThresholds* t, int nRanks, size_t nBytes);
+// The kernel the arch table's symkRsCtas steps pin a ReduceScatter of nBytes per rank to on an unpartitioned gfx1250,
+// with its CTAs in *blocks, or ncclSymkKernelId_Count where the cost model picks.
+enum ncclSymkKernelId ncclSymkGfx1250RsPin(struct ncclComm* comm, size_t nBytes, int* blocks);
 #endif
 
 ncclResult_t ncclSymkMakeDevWork(struct ncclComm* comm, struct ncclTaskColl* task, struct ncclSymkDevWork* outDevWork);

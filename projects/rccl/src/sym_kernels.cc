@@ -453,6 +453,22 @@ int ncclSymkLsaRows() {
   return static_cast<int>(requested);
 }
 
+int ncclSymkLsaRows(struct ncclComm* comm, bool ll) {
+  int rows = ncclSymkLsaRows();
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  const rcclArchThresholds* t = comm->archThresholds;
+  if (ncclSymkIsGfx1250(comm) && !comm->hasMloPart && t != nullptr) {
+    for (const rcclSymkCtaStep& step : t->symkRsCtas) {
+      if (step.minBytes == 0) break;
+      if (step.ll || !ll) rows = std::max(rows, step.blocks);
+    }
+  }
+#else
+  (void)comm, (void)ll;
+#endif
+  return rows;
+}
+
 size_t ncclSymkHierChunkBytes() {
   int64_t requested = ncclParamSymHierChunkBytes();
   if (requested < 1) return 0;
@@ -630,13 +646,13 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     // Disable LSA multicast for cross-clique since NVLS isn't available across cliques.
     symk->hasLsaMultimem = ncclNvlsSymmetricMultimemEnabled(comm) && lsaRanks > 2 && !comm->p2pCrossClique;
     reqs.lsaMultimem = symk->hasLsaMultimem;
-    int lsaRows = ncclSymkLsaRows();
+    int lsaRows = ncclSymkLsaRows(comm, /*ll=*/false);
     reqs.lsaBarrierCount = hierGroups > 0 ? std::max(lsaRows, hierBlocks) : lsaRows;
     reqs.ginStrongSignalsRequired = false;
     reqs.ginVaSignalsRequired = false;
 
     // Sized for the widest LL launch any collective will use, since one shared buffer is allocated
-    // here before the first collective is known. Doubling the width costs 4 MiB on an 8-rank comm.
+    // here before the first collective is known. Doubling the width costs 4 MiB per 64 rows on an 8-rank comm.
     int llThreads = ncclSymkMaxThreads;
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     if (ncclSymkIsGfx950(comm)) llThreads = ncclSymkGfx950LLThreads;
@@ -646,7 +662,8 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     // Preserve the existing LSA LL resource used by AllGather and
     // ReduceScatter. AlltoAll_LL uses the separate scratch resource below.
     struct ncclDevResourceRequirements lla2aReq;
-    ncclLLA2ACreateRequirement(lsaRows, ncclLLA2ACalcSlots(lsaRanks * llThreads, ncclSymkLLMaxEltSize),
+    int llRows = ncclSymkLsaRows(comm, /*ll=*/true);
+    ncclLLA2ACreateRequirement(llRows, ncclLLA2ACalcSlots(lsaRanks * llThreads, ncclSymkLLMaxEltSize),
                                &symk->kcomm.lsaLLA2A, &lla2aReq);
     lla2aReq.next = reqs.resourceRequirementsList;
     reqs.resourceRequirementsList = &lla2aReq;
@@ -1068,6 +1085,17 @@ int ncclSymkGfx1250BlockThreads(const struct rcclArchThresholds* t, ncclFunc_t c
   bool busSized = coll == ncclFuncAllGather || coll == ncclFuncReduceScatter;
   size_t bytes = busSized ? size_t(nRanks) * nBytes : nBytes;
   return rcclSymkWidthFor(isLL ? t->symkLLWidth[coll] : t->symkVecWidth[coll], bytes, ncclSymkMaxThreads);
+}
+
+enum ncclSymkKernelId ncclSymkGfx1250RsPin(struct ncclComm* comm, size_t nBytes, int* blocks) {
+  const rcclArchThresholds* t = comm->archThresholds;
+  if (!ncclSymkIsGfx1250(comm) || comm->hasMloPart || t == nullptr || ncclParamSymCTAs() >= 1) {
+    return ncclSymkKernelId_Count;
+  }
+  const rcclSymkCtaStep* step = rcclSymkCtaStepFor(t->symkRsCtas, size_t(comm->nRanks) * nBytes);
+  if (step == nullptr) return ncclSymkKernelId_Count;
+  *blocks = step->blocks;
+  return step->ll ? ncclSymkKernelId_ReduceScatter_LL : ncclSymkKernelId_ReduceScatter_LD;
 }
 #endif
 

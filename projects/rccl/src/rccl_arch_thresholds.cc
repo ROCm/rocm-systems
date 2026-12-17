@@ -218,9 +218,19 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
                                         //                        at 1024, and TDM takes over from 128M (8 ranks)
     {{512ULL*1024, 512}, {2ULL*1024*1024, 256}, {1024ULL*1024*1024, 512}},  // [4] AllReduce
   },
-  .symkLLWideMaxRanks = 8,              // 512-thread LL blocks double the LL slot buffer, to 8 MiB at 8 ranks
+  .symkLLWideMaxRanks = 8,              // 512-thread LL blocks double the LL slot buffer
   .symkAgStoreMinBusBytes = 1ULL*1024*1024,
   .symkAgStoreMaxBlocks = 24,
+  // NCCL_SYM_CTAS 128 and 192 sweeps on 4 and 8 ranks: 1.03-3.3x develop where a step pins the kernel. 128 beat 192
+  // by up to 16% from 4M to 16M. The cost model keeps TDM at 64 from 128M to 512M, where the load kernel at 192 lost
+  // 7% at 256M (8 ranks).
+  .symkRsCtas = {
+    {256ULL*1024, true, 128},
+    {4ULL*1024*1024, false, 128},
+    {32ULL*1024*1024, false, 192},
+    {128ULL*1024*1024, false, 0},
+    {1024ULL*1024*1024, false, 192},
+  },
   // Rank-scaled caps from the 8-64 rank H13 sweep, AICOMRCCL-1756. The
   // crossovers move with the per-rank share, so on 8+ rank comms these replace the
   // totals above (which stay in force for smaller comms).

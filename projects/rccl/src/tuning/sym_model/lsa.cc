@@ -93,6 +93,12 @@ ncclResult_t ncclSymkLsaModel(struct ncclTuningInput_t* input, enum ncclSymkKern
   // NCCL_SYM_CTAS is an explicit override of the resolved bounds.
   int nUserCTAs = ncclSymkModelCtasEnvOverride(kernelId);
   if (nUserCTAs > 0) nMinBlocks = nMaxBlocks = nUserCTAs;
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  int pinBlocks = 0;
+  if (input->func == ncclFuncReduceScatter && ncclSymkGfx1250RsPin(comm, nBytes, &pinBlocks) == kernelId) {
+    nMinBlocks = nMaxBlocks = std::min<int>(pinBlocks, input->maxCTAs);
+  }
+#endif
 
   // Even CTA counts are preferred for optimal performance, except for when CTAs==1.
   if (nMinBlocks != nMaxBlocks) {

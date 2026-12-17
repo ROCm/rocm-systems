@@ -88,6 +88,21 @@ static bool rcclSymkAllGatherLLYieldsToSTGfx1250Spx(struct ncclTuningInput_t* co
   return hasSt && ncclSymkGfx1250SpxAllGatherPrefersStore(comm->archThresholds, comm->nRanks, inputs->nBytes);
 }
 
+// On an unpartitioned gfx1250 ReduceScatter runs the kernel the arch table's symkRsCtas steps pin, unless the user
+// forced the choice or that kernel can't run: LL in a grouped launch, or the load kernel without a registered send.
+static bool rcclSymkReduceScatterYieldsToPinGfx1250(struct ncclTuningInput_t* const inputs,
+                                                    enum ncclSymkKernelId kernelId, ncclSymkKernelMask valid_kmask) {
+  struct ncclComm* comm = inputs->comm;
+  if (inputs->func != ncclFuncReduceScatter || rcclSymkFuncForced(comm, inputs->func)) return false;
+  int blocks;
+  enum ncclSymkKernelId pin = ncclSymkGfx1250RsPin(comm, inputs->nBytes, &blocks);
+  if (pin == ncclSymkKernelId_Count) return false;
+  const AllowMask allowed{valid_kmask & rcclSymkMaskFromTuning(inputs->tuningMask)};
+  bool sendReg = inputs->winRegType == ncclSymSendRegRecvReg || inputs->winRegType == ncclSymSendRegRecvNonreg;
+  bool runs = pin == ncclSymkKernelId_ReduceScatter_LL ? inputs->nWorks <= 1 : sendReg;
+  return allowed.has(pin) && runs && kernelId != pin;
+}
+
 // In gfx1250 partition mode AllGather runs LL, then the store kernel, then the hierarchical kernel, each
 // from where it overtakes the one before, unless the user forced the choice. If either of the latter two
 // can't run, the other covers its range. Below the store kernel's threshold the cost model picks LL, and
@@ -260,6 +275,7 @@ ncclResult_t ncclTuningSymkModelSim(struct ncclTuningInput_t* const inputs, stru
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   if (rcclSymkAllGatherLLYieldsToST(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkAllGatherLLYieldsToSTGfx1250Spx(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
+      rcclSymkReduceScatterYieldsToPinGfx1250(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkAllGatherYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkReduceScatterYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkAllReduceYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask)) {

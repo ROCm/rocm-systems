@@ -37,6 +37,16 @@ struct rcclSymkWidthStep {
 };
 enum { RCCL_SYMK_WIDTH_STEPS = 4 };
 
+// One step of a symmetric collective's kernel pick: from minBytes up to the next step it runs LL (ll) or the
+// load/store kernel at blocks CTAs, and the cost model picks where blocks is 0. Steps ascend in minBytes, and a list
+// ends at the first minBytes of 0.
+struct rcclSymkCtaStep {
+  size_t minBytes;
+  bool ll;
+  int blocks;
+};
+enum { RCCL_SYMK_CTA_STEPS = 5 };
+
 // Sentinel for symMaxR2/symMaxR2Graph: no upper-bound suppression (keep symk at all sizes).
 // Use this instead of 0 in symMaxR2 arrays -- 0 in a DDA array means disabled, which is
 // inconsistent with the no-suppression meaning needed for symMaxR2 unused/uncapped slots.
@@ -145,6 +155,9 @@ struct rcclArchThresholds {
   size_t symkAgStoreMinBusBytes;
   // Most blocks the AllGather store kernel launches. 0 = ncclSymkMaxBlocks.
   int symkAgStoreMaxBlocks;
+  // ReduceScatter's flat kernel and CTAs by bus bytes on an unpartitioned GPU; partition mode keeps its own order.
+  // Below the first step the cost model picks. NCCL_SYM_CTAS turns the steps off, and a forced kernel wins.
+  rcclSymkCtaStep symkRsCtas[RCCL_SYMK_CTA_STEPS];
 
   // Rank-scaled tier caps, bytes per rank. On a comm of at least
   // rankScaledMinRanks ranks, a non-zero entry replaces the matching
@@ -348,6 +361,18 @@ inline int rcclSymkWidthFor(const rcclSymkWidthStep (&steps)[RCCL_SYMK_WIDTH_STE
     threads = step.threads;
   }
   return threads;
+}
+
+// The step of a symkRsCtas list that pins bytes, or null below its first step and where the cost model picks.
+inline const rcclSymkCtaStep* rcclSymkCtaStepFor(const rcclSymkCtaStep (&steps)[RCCL_SYMK_CTA_STEPS], size_t bytes) {
+  const rcclSymkCtaStep* pin = nullptr;
+  for (const rcclSymkCtaStep& step : steps) {
+    if (step.minBytes == 0 || bytes < step.minBytes) {
+      break;
+    }
+    pin = &step;
+  }
+  return pin != nullptr && pin->blocks > 0 ? pin : nullptr;
 }
 
 // The ddaIpcGeom rule of func for totalBytes, or null when the default grid applies.
