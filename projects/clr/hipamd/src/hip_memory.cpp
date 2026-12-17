@@ -4233,9 +4233,9 @@ hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
 
     if (pNodeParams->height > 1) {
       const size_t available = memObj->getSize() - offset;
-      const size_t required = pNodeParams->pitch * (pNodeParams->height - 1) +
-                              pNodeParams->width * pNodeParams->elementSize;
-      if (required > available) {
+      const size_t rowBytes = pNodeParams->width * pNodeParams->elementSize;
+      if (pNodeParams->width > available / pNodeParams->elementSize ||
+          pNodeParams->pitch > (available - rowBytes) / (pNodeParams->height - 1)) {
         return hipErrorInvalidValue;
       }
     }
