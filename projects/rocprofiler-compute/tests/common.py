@@ -12,18 +12,22 @@ import subprocess
 import sys
 import threading
 import uuid
+import zlib
 from pathlib import Path
 from threading import Thread
 from typing import Dict, List, Optional, Set
 from unittest.mock import Mock
 
 import config
+from membw_analysis.models import BottleneckNode, MemBwAnalysisResult, SupportingMetric
 from memory_chart.loader import Layouts
+from memory_chart.render import plot_mem_chart
+from memory_chart.units import display_unit, panel_units
 from rocprof_compute_soc.metric_library import loader
 from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from rocprof_compute_soc.metric_views.loader import BUILT_IN_VIEWS, MetricIdMap
 from utils import csv_compression
-from utils.utils_common import MEMORY_CHART_PANEL_ID, canonical_config_arch
+from utils.utils_common import MEMORY_CHART_PANEL_ID, canonical_config_arch, strip_ansi
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 src_candidate = os.path.join(ROOT, "src")
@@ -32,6 +36,7 @@ if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
 SINGLE_PASS_SET = "launch_stats"
+MEMORY_CHART_TITLE = "3. Memory Chart"
 
 # Made-up metric views of one arch for the -b tests. toy.flops is in Speed of Light
 # (2.1.1) and Roofline (4.1.1), toy.busy in Speed of Light (2.1.0) and Compute
@@ -164,6 +169,59 @@ def memory_chart_archs() -> list[str]:
 def memory_chart_layout_data(arch: str) -> dict:
     """The parsed layout file of an arch's memory chart."""
     return json.loads(Layouts.for_arch(arch).path.read_text(encoding="utf-8"))
+
+
+def memory_chart_units(arch: str) -> dict[str, str]:
+    """The unit of each memory chart metric of an arch, by metric library id."""
+    return panel_units(MemoryChartPanels.for_arch(arch), MetricIdMap.for_arch(arch))
+
+
+def memory_chart_values(arch: str) -> Dict[str, float]:
+    """A distinct, plausible value for every memory chart metric of an arch."""
+    values = {}
+    for metric_id, unit in memory_chart_units(arch).items():
+        seed = zlib.crc32(metric_id.encode()) % 97
+        kind = display_unit(unit).kind
+        if kind == "percent":
+            values[metric_id] = 1.5 + seed
+        elif kind == "bandwidth":
+            values[metric_id] = (seed + 1) * 4.25
+        else:
+            values[metric_id] = seed + 2.0
+    return values
+
+
+def memory_chart_text(arch, values=None, membw=None) -> str:
+    """Plain-text terminal chart for a memory chart arch, by default with
+    memory_chart_values."""
+    if values is None:
+        values = memory_chart_values(arch)
+    return strip_ansi(
+        plot_mem_chart(
+            values,
+            chart_title=MEMORY_CHART_TITLE,
+            gpu_arch=arch,
+            units=memory_chart_units(arch),
+            membw=membw,
+        )
+    )
+
+
+def bottleneck(
+    label, level, state="active", value=18.7, children=(), guidance_id=None
+) -> BottleneckNode:
+    """A membw bottleneck node measured by one percentage."""
+    supporting = (SupportingMetric(f"k_{label}", value, "Percent", f"{value}%"),)
+    return BottleneckNode(label, label, level, state, supporting, children, guidance_id)
+
+
+def membw_result(
+    *nodes, guidance_blocks=(), guidance_block_ids=()
+) -> MemBwAnalysisResult:
+    """A full membw result with these root nodes."""
+    return MemBwAnalysisResult(
+        "gfx950", "full", None, nodes, guidance_blocks, guidance_block_ids
+    )
 
 
 def with_metric_change(data: dict, metric: str, **fields) -> dict:
