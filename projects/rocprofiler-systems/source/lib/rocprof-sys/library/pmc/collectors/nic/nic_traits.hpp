@@ -82,7 +82,7 @@ struct nic_traits
                             device->get_index(), device->get_name()));
         }
         Cache::initialize_pmc_metadata(registered->device_type_index,
-                                       device->get_product_name());
+                                       device->get_display_name());
     }
 
     [[nodiscard]] static metrics_t get_metrics(
@@ -208,25 +208,30 @@ struct nic_traits
                 manager.get_agents_by_type(agent_type::nic).size());
             const auto logical_id = static_cast<std::int32_t>(node_id);
             const auto address    = device.get_pci_address();
-            agent      nic_agent{ .type                 = agent_type::nic,
-                                  .device_id            = device.get_index(),
-                                  .node_id              = node_id,
-                                  .logical_node_id      = logical_id,
-                                  .logical_node_type_id = logical_id,
-                                  .name                 = device.get_product_name(),
-                                  .model_name           = device.get_product_name(),
-                                  .vendor_name          = device.get_vendor_name(),
-                                  .product_name         = device.get_product_name(),
-                                  .location_id          = address.location_id,
-                                  .domain               = address.domain };
+            // The netdev fills every field a product name would: AMD SMI reads the NIC's
+            // product name from PCI VPD, which only root may open, and the netdev is what
+            // the user knows the NIC by. The rocprofiler-sdk names CPU agents the same
+            // way, copying their name into their product name.
+            agent nic_agent{ .type                 = agent_type::nic,
+                             .device_id            = device.get_device_id(),
+                             .node_id              = node_id,
+                             .logical_node_id      = logical_id,
+                             .logical_node_type_id = logical_id,
+                             .name                 = device.get_display_name(),
+                             .model_name           = device.get_display_name(),
+                             .vendor_name          = device.get_vendor_name(),
+                             .product_name         = device.get_display_name(),
+                             .location_id          = address.location_id,
+                             .domain               = address.domain };
             manager.insert_agent(nic_agent);
         }
     }
 
 private:
     // Each PMC re-setup, which follows any fork, enumerates the same NICs again. A NIC
-    // keeps its agent when both its AMD SMI index and its PCI address match: the index
-    // alone would name another NIC if AMD SMI enumerated differently.
+    // keeps its agent when its PCI address matches, which is the NIC's identity and is
+    // always known, since a NIC without one is never sampled. The agent's device id
+    // cannot help: it is the PCI device id, which two identical NICs share.
     [[nodiscard]] static std::shared_ptr<const agent> find_registered_agent(
         const device_t& device)
     {
@@ -234,8 +239,7 @@ private:
         const auto agents =
             get_agent_manager_instance().get_agents_by_type(agent_type::nic);
         const auto found = std::ranges::find_if(agents, [&](const auto& candidate) {
-            return candidate->device_id == device.get_index() &&
-                   candidate->domain == address.domain &&
+            return candidate->domain == address.domain &&
                    candidate->location_id == address.location_id;
         });
         return found == agents.end() ? nullptr : *found;

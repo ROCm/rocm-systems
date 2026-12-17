@@ -8,8 +8,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
-- Fixed the AI NIC agents in rocpd output. A NIC agent now reports the vendor and product
-  names from AMD SMI instead of `AI NIC`.
+- Fixed the AI NIC agents in rocpd output. A NIC agent is now named by its network
+  interface, for example `enp229s0`, and carries the vendor AMD SMI reports, instead of
+  `AI NIC`. The product name is left out because AMD SMI reads it from the PCI VPD node,
+  which only root can open, so a profiled run would record `N/A`.
 
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3

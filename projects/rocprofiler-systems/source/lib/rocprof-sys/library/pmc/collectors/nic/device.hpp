@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "common/pci_bdf.hpp"
 #include "library/pmc/collectors/nic/types.hpp"
 #include "logger/debug.hpp"
 
@@ -55,6 +56,7 @@ public:
     , m_index{ logical_index }
     {
         m_is_supported = initialize_device_info();
+        m_display_name = make_display_name();
     }
 
     [[nodiscard]] bool is_supported() const noexcept { return m_is_supported; }
@@ -66,12 +68,18 @@ public:
 
     [[nodiscard]] size_t get_index() const noexcept { return m_index; }
 
+    /// The netdev, which is what ROCPROFSYS_SAMPLING_AINICS matches against. Empty
+    /// when AMD SMI could not report it.
     [[nodiscard]] const std::string& get_name() const noexcept { return m_device_name; }
 
-    [[nodiscard]] const std::string& get_product_name() const noexcept
+    /// What names this NIC to a reader: its netdev, or its PCI address when AMD SMI
+    /// reports no netdev.
+    [[nodiscard]] const std::string& get_display_name() const noexcept
     {
-        return m_product_name;
+        return m_display_name;
     }
+
+    [[nodiscard]] std::uint16_t get_device_id() const noexcept { return m_device_id; }
 
     [[nodiscard]] const std::string& get_vendor_name() const noexcept
     {
@@ -145,8 +153,8 @@ private:
         try
         {
             auto const asic = m_backend->get_nic_asic_info();
-            m_product_name  = asic.product_name;
             m_vendor_name   = asic.vendor_name;
+            m_device_id     = asic.device_id;
         } catch(const std::runtime_error& e)
         {
             LOG_DEBUG("NIC device [{}]: {}", m_index, e.what());
@@ -213,12 +221,25 @@ private:
         return true;
     }
 
+    // The netdev names the NIC, because it is the string the user passes to
+    // ROCPROFSYS_SAMPLING_AINICS. The PCI address stands in when AMD SMI reports no
+    // netdev, so the NIC's agent is never nameless. A NIC that reaches an agent always
+    // has a PCI address: without one it is not supported, so it is never sampled.
+    [[nodiscard]] std::string make_display_name() const
+    {
+        return m_device_name.empty()
+                   ? common::format_pci_bdf_from_location_id(m_pci_address.domain,
+                                                             m_pci_address.location_id)
+                   : m_device_name;
+    }
+
     std::shared_ptr<Backend> m_backend;
     enabled_metrics          m_supported_metrics;
     const size_t             m_index;
     std::string              m_device_name;
-    std::string              m_product_name;
+    std::string              m_display_name;
     std::string              m_vendor_name;
+    std::uint16_t            m_device_id = 0;
     pci_address              m_pci_address;
     std::uint8_t             m_rdma_port_count = 0;
     bool                     m_is_supported    = false;
