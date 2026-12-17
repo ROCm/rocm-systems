@@ -188,7 +188,7 @@ TEST(hsa, dispatch_time_signal_lifecycle)
     EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, nullptr, query));
     ASSERT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
     EXPECT_EQ(time.start, 128);
-    hsa::store_dispatch_time(signal, pending, query);
+    hsa::store_dispatch_time(signal, pending, HSA_STATUS_SUCCESS, {128, 138});
     EXPECT_FALSE(hsa::query_dispatch_time({2}, signal, &time, query));
 
     hsa::retain_dispatch_time(signal);
@@ -204,13 +204,13 @@ TEST(hsa, dispatch_time_signal_lifecycle)
     EXPECT_EQ(time.start, 128);
     EXPECT_EQ(time.end, 138);
     hsa::forget_dispatch_time(signal);
-    hsa::store_dispatch_time(signal, pending, query);
+    hsa::store_dispatch_time(signal, pending, HSA_STATUS_SUCCESS, {128, 138});
     EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, &time, query));
     hsa::track_dispatch_time(signal, {256}, agent);
-    hsa::store_dispatch_time(signal, pending, query);
+    hsa::store_dispatch_time(signal, pending, HSA_STATUS_SUCCESS, {128, 138});
     ASSERT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
     EXPECT_EQ(time.end, 266);
-    hsa::store_dispatch_time(signal, {256}, query);
+    hsa::store_dispatch_time(signal, {256}, HSA_STATUS_SUCCESS, {256, 266});
     hsa::release_dispatch_time(signal);
     EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, &time, query));
 
@@ -221,7 +221,7 @@ TEST(hsa, dispatch_time_signal_lifecycle)
 #if defined(AMD_SIGNAL_HINT_MASK)
     auto hinted = hsa_amd_signal_set_hints(signal, AMD_SIGNAL_HINT_TS_ON);
     hsa::track_dispatch_time(hinted, pending, agent);
-    hsa::store_dispatch_time(hinted, pending, query);
+    hsa::store_dispatch_time(hinted, pending, HSA_STATUS_SUCCESS, {128, 138});
     ASSERT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
     hsa::forget_dispatch_time(signal);
     EXPECT_FALSE(hsa::query_dispatch_time(agent, hinted, &time, query));
@@ -234,7 +234,7 @@ TEST(hsa, dispatch_time_signal_lifecycle)
     hsa::retain_dispatch_time(signal);
     hsa::release_dispatch_time(signal);
     hsa::track_dispatch_time(signal, pending, agent);
-    hsa::store_dispatch_time(signal, pending, query);
+    hsa::store_dispatch_time(signal, pending, HSA_STATUS_SUCCESS, {128, 138});
     ASSERT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
     hsa::release_dispatch_time(signal);
     EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, &time, query));
@@ -291,7 +291,8 @@ TEST(hsa, dispatch_time_signal_lifecycle)
                 hsa::retain_dispatch_time(sig);
                 hsa::track_dispatch_time(sig, pnd, agent);
                 (void) hsa::query_dispatch_time(agent, sig, &out, query);
-                hsa::store_dispatch_time(sig, pnd, query);
+                hsa::store_dispatch_time(
+                    sig, pnd, HSA_STATUS_SUCCESS, {pnd.handle, pnd.handle + 10});
                 (void) hsa::query_dispatch_time(agent, sig, &out, query);
                 if((r % 3) == 0) hsa::forget_dispatch_time(sig);
                 if((r % 16) == 0 && w == 0) hsa::dispatch_time_reset();
@@ -308,6 +309,41 @@ TEST(hsa, dispatch_time_signal_lifecycle)
     EXPECT_TRUE(hsa::query_dispatch_time(agent, signal, &time, query).has_value());
     hsa::release_dispatch_time(signal);
     EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, &time, query).has_value());
+}
+
+TEST(hsa, dispatch_time_counted_queue_fallback)
+{
+    namespace hsa = ::rocprofiler::hsa;
+    hsa::dispatch_time_reset();
+    auto cleanup = ::rocprofiler::common::scope_destructor{hsa::dispatch_time_reset};
+    auto agent   = hsa_agent_t{1};
+    auto other   = hsa_agent_t{2};
+    auto signal  = hsa_signal_t{64};
+    auto signal2 = hsa_signal_t{128};
+    auto pending = hsa_signal_t{192};
+    auto time    = hsa_amd_profiling_dispatch_time_t{};
+    auto query   = +[](hsa_agent_t, hsa_signal_t value, hsa_amd_profiling_dispatch_time_t* result) {
+        *result = {value.handle, value.handle + 10};
+        return HSA_STATUS_SUCCESS;
+    };
+
+    hsa::track_dispatch_time(signal, pending, agent);
+    hsa::store_dispatch_time(signal, pending, HSA_STATUS_SUCCESS, {100, 200});
+    hsa::track_dispatch_time(signal2, pending, other);
+    hsa::store_dispatch_time(signal2, pending, HSA_STATUS_SUCCESS, {300, 400});
+
+    hsa::disable_dispatch_time_cache_for_agent(agent);
+    EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, &time, query));
+    ASSERT_EQ(hsa::query_dispatch_time(other, signal2, &time, query), HSA_STATUS_SUCCESS);
+    EXPECT_EQ(time.start, 300);
+    EXPECT_EQ(time.end, 400);
+
+    hsa::track_dispatch_time({256}, pending, agent);
+    EXPECT_FALSE(hsa::query_dispatch_time(agent, {256}, &time, query));
+
+    hsa::dispatch_time_reset();
+    hsa::track_dispatch_time(signal, pending, agent);
+    EXPECT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
 }
 
 TEST(hsa, high_precision_timestamp_contexts)

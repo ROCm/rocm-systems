@@ -38,13 +38,20 @@ namespace kernel_dispatch
 {
 using profiling_time = tracing::profiling_time;
 
+struct dispatch_time_query_result
+{
+    hsa_status_t                      status = HSA_STATUS_ERROR_INVALID_SIGNAL;
+    hsa_amd_profiling_dispatch_time_t time   = {};
+};
+
 // get the profiling time for a signal on an agent, if start time is less than baseline, correct to
 // start at baseline. If kernel_id is provided, it will be included in error log message if there is
 // an issue with
 profiling_time
-get_dispatch_time(hsa_agent_t             agent,
-                  hsa_signal_t            signal,
-                  rocprofiler_kernel_id_t kernel_id,
-                  std::optional<uint64_t> baseline = {});
+get_dispatch_time(hsa_agent_t                 agent,
+                  hsa_signal_t                signal,
+                  rocprofiler_kernel_id_t     kernel_id,
+                  std::optional<uint64_t>     baseline       = {},
+                  dispatch_time_query_result* runtime_result = nullptr);
 }  // namespace kernel_dispatch
 }  // namespace rocprofiler
