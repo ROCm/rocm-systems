@@ -2684,6 +2684,10 @@ TEST(BinaryTranslatorE2E, Gfx1250RefusesAMovedCodePointerNoSectionCovers) {
     if (!section_covers_both_slots) {
       EXPECT_FALSE(result.ok());
       EXPECT_EQ(result.elf_bytes, image);
+      EXPECT_TRUE(rocjitsu::test_support::has_error_containing(
+          result, rocjitsu::DiagnosticKind::Legalization,
+          "code object is not rewritable: " + std::string(rocjitsu::elf_assumption_message(
+                                                  rocjitsu::ElfAssumption::LoaderWritesInData))));
       continue;
     }
     ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""

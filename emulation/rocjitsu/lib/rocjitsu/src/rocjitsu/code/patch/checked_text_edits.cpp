@@ -203,8 +203,8 @@ FailureOr<TextEditReferences> CheckedTextEdits::collect_references(
                     ".text virtual addresses alias another allocated section");
     }
   }
-  // Relocation sections are well formed (ElfAssumption::WellFormedTables), and no loader write
-  // lands in `.text` (ElfAssumption::LoaderWritesInData). A section that names `.text` as its
+  // Relocation sections are well formed (ElfAssumption::RelocationsRocrAccepts), and no loader
+  // write lands in `.text` (ElfAssumption::LoaderWritesInData). A section that names `.text` as its
   // target, or a reference these edits cannot carry, is still refused here.
   if (patcher.has_relocations_within_text() || patcher.has_unsupported_relocation_to_text()) {
     return reject(error, TextEditErrorCode::UnsupportedReferences,

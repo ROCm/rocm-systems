@@ -1278,13 +1278,17 @@ TEST(ElfAssumptions, HoldForTheDefaultLayout) {
   EXPECT_EQ(broken_assumption(make_relocation_elf(records)), std::nullopt);
 }
 
-// ROCr loads only linked shared objects; a relocatable object still awaits the linker's writes.
+// The AMDHSA ABI requires a linked shared object (ET_DYN) for loading (LLVM AMDGPUUsage,
+// `e_type`); a relocatable object still awaits the linker's writes.
 TEST(ElfAssumptions, RequireALinkedSharedObject) {
-  std::vector<uint8_t> image = make_storage_elf();
-  Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-  header.e_type = ET_REL;
-  test_support::write_elf_struct_for_test(image, 0, header);
-  EXPECT_EQ(broken_assumption(image), ElfAssumption::LinkedSharedObject);
+  for (const uint16_t type : {ET_REL, ET_EXEC}) {
+    SCOPED_TRACE(type);
+    std::vector<uint8_t> image = make_storage_elf();
+    Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+    header.e_type = type;
+    test_support::write_elf_struct_for_test(image, 0, header);
+    EXPECT_EQ(broken_assumption(image), ElfAssumption::LinkedSharedObject);
+  }
 }
 
 // The checks assume a code object the loader accepted; verify() refuses any other.
@@ -1408,11 +1412,11 @@ TEST(ElfAssumptions, CheckLoaderRelocations) {
       Case{"NONE",
            loader_record(kDataVaddr, R_AMDGPU_NONE, 0, 0),
            {},
-           ElfAssumption::WellFormedTables},
+           ElfAssumption::RelocationsRocrAccepts},
       Case{"target that names no section",
            relative64(kDataVaddr, kTextVaddr),
            {.relocations_target = 99},
-           ElfAssumption::WellFormedTables},
+           ElfAssumption::RelocationsRocrAccepts},
   };
   for (const Case &test : cases) {
     SCOPED_TRACE(test.name);

@@ -1475,7 +1475,7 @@ struct MovedStorage {
   for (const Elf64_Shdr &relocs : *shdrs) {
     const RocrRelocationSectionMode mode = classify_rocr_relocation_section(header, *shdrs, relocs);
     if (mode == RocrRelocationSectionMode::Malformed) {
-      return ElfAssumption::WellFormedTables;
+      return ElfAssumption::RelocationsRocrAccepts;
     }
     if (mode != RocrRelocationSectionMode::Dynamic) {
       continue;
@@ -1490,7 +1490,7 @@ struct MovedStorage {
     for (const Elf64_Rela &record : *records) {
       const uint32_t type = elf_reloc_type(record.r_info);
       if (type == R_AMDGPU_NONE) {
-        return ElfAssumption::WellFormedTables;
+        return ElfAssumption::RelocationsRocrAccepts;
       }
       const std::optional<uint64_t> write_size = rocr_dynamic_relocation_write_size(type);
       if (!write_size || !write_in_one_data_section(*shdrs, record.r_offset, *write_size)) {
@@ -1583,6 +1583,9 @@ std::string_view elf_assumption_message(ElfAssumption assumption) {
     return "the code object does not have exactly one allocated executable section named .text";
   case ElfAssumption::WellFormedTables:
     return "the code object has a header, relocation or symbol table rocjitsu cannot read";
+  case ElfAssumption::RelocationsRocrAccepts:
+    return "the code object has a relocation section with no valid target, or an R_AMDGPU_NONE "
+           "record ROCr rejects";
   case ElfAssumption::LoaderWritesInData:
     return "a loader relocation writes outside a single allocated non-executable section";
   case ElfAssumption::NoPointerAtTextEnd:
