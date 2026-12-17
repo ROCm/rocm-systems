@@ -33,22 +33,19 @@ bool RegisterAperture::holds(uint64_t byte_offset) const {
 }
 
 bool RegisterAperture::define(uint64_t byte_offset, uint32_t value) {
-  const std::lock_guard lock(*mutex_);
-  const std::size_t index = index_of(byte_offset);
-  if (index == values_.size()) {
-    util::Logger::warn(
-        std::format("{}: register at byte {:#x} is outside the {}-byte register aperture and will "
-                    "not be modelled",
-                    owner_, byte_offset, bytes_));
-    return false;
-  }
-  values_[index] = value;
-  modelled_[index] = true;
-  read_only_[index] = false;
-  return true;
+  return define_register(byte_offset, value, false, nullptr);
 }
 
 bool RegisterAperture::define_read_only(uint64_t byte_offset, uint32_t value) {
+  return define_register(byte_offset, value, true, nullptr);
+}
+
+bool RegisterAperture::define_counter(uint64_t byte_offset, ReadCounter sample) {
+  return sample && define_register(byte_offset, 0, true, sample);
+}
+
+bool RegisterAperture::define_register(uint64_t byte_offset, uint32_t value, bool read_only,
+                                       ReadCounter sample) {
   const std::lock_guard lock(*mutex_);
   const std::size_t index = index_of(byte_offset);
   if (index == values_.size()) {
@@ -60,7 +57,12 @@ bool RegisterAperture::define_read_only(uint64_t byte_offset, uint32_t value) {
   }
   values_[index] = value;
   modelled_[index] = true;
-  read_only_[index] = true;
+  read_only_[index] = read_only;
+  if (sample) {
+    counters_.insert_or_assign(index, sample);
+  } else {
+    counters_.erase(index);
+  }
   return true;
 }
 
@@ -79,7 +81,15 @@ bool RegisterAperture::read_only(uint64_t byte_offset) const {
 uint32_t RegisterAperture::value(uint64_t byte_offset) const {
   const std::lock_guard lock(*mutex_);
   const std::size_t index = index_of(byte_offset);
-  return index == values_.size() ? 0 : values_[index];
+  if (index == values_.size()) {
+    return 0;
+  }
+  if (read_only_[index]) {
+    if (const auto counter = counters_.find(index); counter != counters_.end()) {
+      return counter->second();
+    }
+  }
+  return values_[index];
 }
 
 bool RegisterAperture::store(uint64_t byte_offset, uint32_t value) {

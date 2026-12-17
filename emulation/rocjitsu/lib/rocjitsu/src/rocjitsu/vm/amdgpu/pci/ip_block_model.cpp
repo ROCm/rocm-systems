@@ -59,6 +59,12 @@ bool IpRegisterWindow::define_read_only(uint32_t segment_index, uint32_t dword, 
   return at.has_value() && registers_->define_read_only(*at, value);
 }
 
+bool IpRegisterWindow::define_counter(uint32_t segment_index, uint32_t dword,
+                                      RegisterAperture::ReadCounter sample) {
+  const auto at = resolve(segment_index, dword);
+  return at && registers_->define_counter(*at, sample);
+}
+
 uint32_t IpRegisterWindow::read(uint32_t segment_index, uint32_t dword) const {
   const std::optional<uint64_t> at = resolve(segment_index, dword);
   return at.has_value() ? registers_->value(*at) : 0;

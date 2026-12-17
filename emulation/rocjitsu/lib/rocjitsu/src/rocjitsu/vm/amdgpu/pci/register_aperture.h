@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace rocjitsu {
@@ -70,6 +71,10 @@ public:
   /// @copydoc define
   bool define_read_only(uint64_t byte_offset, uint32_t value);
 
+  /// @brief Define a read-only register sampled at each read under the aperture lock.
+  using ReadCounter = uint32_t (*)();
+  bool define_counter(uint64_t byte_offset, ReadCounter sample);
+
   /// @brief Whether the device models the register at @p byte_offset.
   [[nodiscard]] bool modelled(uint64_t byte_offset) const;
 
@@ -94,6 +99,9 @@ private:
   /// @brief Index of @p byte_offset, or the dword count when it is not one.
   [[nodiscard]] std::size_t index_of(uint64_t byte_offset) const;
 
+  bool define_register(uint64_t byte_offset, uint32_t value, bool read_only, ReadCounter sample);
+
+  std::unordered_map<std::size_t, ReadCounter> counters_;
   std::string owner_;
   uint64_t bytes_ = 0;
   mutable std::unique_ptr<std::mutex> mutex_ = std::make_unique<std::mutex>();
