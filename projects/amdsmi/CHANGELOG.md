@@ -178,6 +178,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
+  - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
@@ -189,6 +192,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `amd-smi reset --gpureset` resetting only the first GPU on UALink systems**.  
   - Each UALink GPU is now reset individually; GPUs in an XGMI hive are still reset once per hive.
+
+- **Fixed `amd-smi reset --gpureset` reporting only the requested GPU on XGMI hives**.  
+  - Resetting a GPU that shares an XGMI hive with other GPUs now names those GPUs, asks for confirmation before any GPU is reset, and lists them in the output.
 
 - **Fixed `amd-smi ras --cper` crashing with `TypeError` when no GPU devices are available**.  
   - When the `amdgpu` driver is not loaded, the command now exits with a clear driver-not-loaded message and exit code 206 instead of an unhandled exception.
@@ -303,6 +309,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed `PHYSICAL_ACC_ID` reporting `N/A` on GPUs with no UALink fabric**.  
   - `amd-smi static --asic`, `amd-smi list --enumeration`, `amdsmi_get_gpu_asic_info()` and `amdsmi_get_gpu_enumeration_info()` now fall back to `oam_id` for `physical_acc_id` when a GPU has no UALink fabric, so it reports the same physical identifier as UALink-equipped hardware. A UALink-equipped GPU with no active UALoE session still reports `N/A`. GPUs without OAM numbering can report the same `physical_acc_id` as each other.
+
+- **Fixed `amdsmi_get_power_info()` reporting a power of exactly 255 W as N/A in the Python library**.  
+  - `amd-smi metric --power` showed `N/A` for a socket or UBB power of exactly 255 W.
+
+- **Fixed wrong overdrive clock values from `amdsmi_get_gpu_od_volt_info()`**.  
+  - The memory clock range showed the fabric clock range, and the clock limits did not show the values the GPU reported, in the C, Python and Rust libraries.
+
+- **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
+  - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
 ### Upcoming Changes
 

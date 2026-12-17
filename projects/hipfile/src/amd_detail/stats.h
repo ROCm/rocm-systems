@@ -449,6 +449,14 @@ private:
 // listens on. The address is in the abstract namespace.
 void populateSocketAddr(sockaddr_un &addr, pid_t pid);
 
+// Send the file descriptor fd over the Unix domain socket sock. Returns 0, or
+// -1 with errno set.
+int sendFd(int sock, int fd) noexcept;
+
+// Receive a file descriptor that sendFd() sent over the Unix domain socket
+// sock. Returns the descriptor, or -1 with errno set.
+int recvFd(int sock) noexcept;
+
 // Tracks a single IO for stats. Construction opens the IO's busy-time window;
 // complete() closes it at IO completion time and records the size, count, latency,
 // and alignment histograms. Closing at completion rather than at destruction ensures

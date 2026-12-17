@@ -577,6 +577,15 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_RequestedCap_OverridesThePortL
   EXPECT_EQ(IbCastMaxPostSendBytes, 4u * 1024u * 1024u);
 }
 
+// The test build floors the cap at 1 MiB (RCCL_TEST_IB_CAST_SMALL_MIN_CAP); shipping builds floor it at 128 MiB.
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_RequestedCapBelowFloor_WarnsAndUsesFloor) {
+  params_.Set("RCCL_IB_MAX_MSG_SIZE", 4096);
+  World().AddHca("ionic_0").ports[0].max_msg_sz = 4u * 1024u * 1024u;
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "RCCL_IB_MAX_MSG_SIZE=4096 is below the IB-CAST minimum")) << log;
+  EXPECT_EQ(IbCastMaxPostSendBytes, 1u * 1024u * 1024u);
+}
+
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_UnsetMaxMsgSize_UsesTheSmallerPort) {
   World().AddHca("ionic_0").ports[0].max_msg_sz = 4u * 1024u * 1024u;
   World().AddHca("ionic_1").ports[0].max_msg_sz = 2u * 1024u * 1024u;
@@ -1191,6 +1200,31 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_ByOrderAlone_OnlyReportsTheSch
   std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
   EXPECT_FALSE(LogHas(log, "BY_ORDER")) << log;
   EXPECT_EQ(g_ibCastReportMatchingSchemeCalls, 1);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithByOrder_WarnsItIsUnsupported) {
+  World().AddHca("ionic_0");
+  ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "unsupported combination")) << log;
+  EXPECT_TRUE(castGlobalQpSchedParms.enable);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithOooRq_ReportsStaticWeights) {
+  World().AddHca("ionic_0");
+  params_.Set("IB_OOO_RQ", 1);
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "QP weights do not adapt")) << log;
+  EXPECT_FALSE(LogHas(log, "unsupported combination")) << log;
 }
 
 class NetIbCastInitMicrotestIsolated : public NetIbCastInitMicrotest {};
