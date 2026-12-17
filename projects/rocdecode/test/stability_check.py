@@ -121,6 +121,10 @@ FAULT_OWNER_RE = re.compile(
 )
 OWNER_LOOKAHEAD = 3
 KILL_GRACE_SECONDS = 30
+# Longer than amdgpu's default 10 s job timeout, so a timeout for the last decode's
+# jobs is logged before the final kernel log check.
+KERNEL_DRAIN_SECONDS = 12
+CSV_HEADER = "codec,demuxer,stream,status,detail,seconds\n"
 
 FAIL_STATUSES = ("CRASH", "ABORTED", "HANG", "GPU")
 
@@ -186,13 +190,12 @@ class KernelLog:
         )
         self.available = probe.returncode == 0 and probe.stdout.strip() != ""
 
-    def faults_since(self, start, pid):
-        """amdgpu fault lines logged since the datetime START that belong to process PID.
-
-        --since has one-second resolution, so the window can reach back into the
-        previous decode. A fault that names its process ("Process videodecode pid N"
-        on one of the next lines, or earlier in the same incident) is kept only if N
-        is PID; a line with no known owner is kept the first time it is seen."""
+    def poll(self, since):
+        """New amdgpu fault lines logged since the datetime SINCE, as (line, pid)
+        pairs. PID is the process amdgpu names on one of the next lines ("Process
+        videodecode pid N"), or None when the line names none (e.g. "Starting ...
+        ring reset"). Each line is returned once across calls, so callers can poll
+        from the start of the sweep and still catch lines journald stored late."""
         if not self.available:
             return []
         out = subprocess.run(
@@ -204,7 +207,7 @@ class KernelLog:
                 "-o",
                 "short-precise",
                 "--since",
-                start.strftime("%Y-%m-%d %H:%M:%S"),
+                since.strftime("%Y-%m-%d %H:%M:%S"),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -212,17 +215,13 @@ class KernelLog:
         ).stdout
         lines = out.splitlines()
         faults = []
-        last_owner = None
         for i, l in enumerate(lines):
-            m = FAULT_OWNER_RE.search(l)
-            if m:
-                last_owner = int(m.group(1))
+            if FAULT_OWNER_RE.search(l) or not GPU_FAULT_RE.search(l):
                 continue
-            if not GPU_FAULT_RE.search(l):
+            if l in self.seen:
                 continue
-            # The owner is named on one of the next lines; a line that names none
-            # (e.g. "Starting ... ring reset") continues the latest owner's incident.
-            owner = last_owner
+            self.seen.add(l)
+            owner = None
             for nxt in lines[i + 1 : i + 1 + OWNER_LOOKAHEAD]:
                 if GPU_FAULT_RE.search(nxt):
                     break
@@ -230,12 +229,7 @@ class KernelLog:
                 if m:
                     owner = int(m.group(1))
                     break
-            if owner is not None:
-                if owner == pid:
-                    faults.append(l)
-            elif l not in self.seen:
-                faults.append(l)
-            self.seen.add(l)
+            faults.append((l, owner))
         return faults
 
 
@@ -324,13 +318,13 @@ def sync_file(f):
     os.fsync(f.fileno())
 
 
-def run_stream(exe, stream, demux_args, device, mem_type, timeout, log_path, klog):
-    """Decode one stream; return (status, detail, seconds, gpu_lines, fatal)."""
+def run_stream(exe, stream, demux_args, device, mem_type, timeout, log_path):
+    """Decode one stream; return (status, detail, seconds, pid, stuck). GPU faults
+    are matched to the decode afterwards, from the kernel log."""
     cmd = [str(exe), "-i", str(stream), "-d", str(device)] + demux_args
     if mem_type is not None:
         cmd += ["-m", str(mem_type)]
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    start_wall = datetime.datetime.now()
     t0 = time.time()
     timed_out = stuck = False
     with open(str(log_path), "w") as logf:
@@ -346,16 +340,17 @@ def run_stream(exe, stream, demux_args, device, mem_type, timeout, log_path, klo
             timed_out = True
             stuck = not kill_tree(proc)
             rc = proc.returncode
+        except KeyboardInterrupt:
+            # The decode runs in its own session, so Ctrl-C reaches only this
+            # script; kill the decode before exiting rather than leave it unsupervised.
+            kill_tree(proc)
+            raise
     seconds = time.time() - t0
     with open(str(log_path), errors="replace") as f:
         output = f.read()
     reached_end = END_OF_DECODE in output
-    gpu_lines = klog.faults_since(start_wall, proc.pid)
-    fatal = stuck or any(GPU_FATAL_RE.search(l) for l in gpu_lines)
 
-    if gpu_lines:
-        status, detail = "GPU", gpu_lines[0].strip()
-    elif timed_out:
+    if timed_out:
         status = "HANG"
         detail = "no exit after %ds%s" % (
             timeout,
@@ -382,10 +377,8 @@ def run_stream(exe, stream, demux_args, device, mem_type, timeout, log_path, klo
         )
     with open(str(log_path), "a") as logf:
         logf.write("\n# stability_check: %s (%s), %.1fs\n" % (status, detail, seconds))
-        for l in gpu_lines:
-            logf.write("# kernel: %s\n" % l)
         sync_file(logf)
-    return status, detail, seconds, gpu_lines, fatal
+    return status, detail, seconds, proc.pid, stuck
 
 
 def last_lines(log_path, n=4):
@@ -518,7 +511,8 @@ def main():
     if args.check_rocm:
         return 0
 
-    exe = Path(args.exe)
+    # Absolute, so "./videodecode" is not looked up on PATH when launched.
+    exe = Path(os.path.abspath(os.path.expanduser(args.exe)))
     if not exe.is_file():
         print("ERROR: videodecode not built: %s" % exe, file=sys.stderr)
         print(
@@ -620,23 +614,83 @@ def main():
         print("Excluding: %s\n" % ", ".join(p for p, _ in exclusions))
 
     t_start = time.time()
-    records = []  # (codec, demux key, stream, status, detail, seconds, log)
+    sweep_start = datetime.datetime.now() - datetime.timedelta(seconds=1)
+    # [codec, demux key, stream, status, detail, seconds, log]
+    records = []
+    pid_records = {}  # decode pid -> its record, to place late kernel messages
+    csv_path = results_dir / "results.csv"
+
+    def csv_row(rec):
+        disp, dkey, rel, status, detail, secs, _ = rec
+        return '%s,%s,"%s",%s,"%s",%.1f\n' % (
+            disp,
+            dkey,
+            rel,
+            status,
+            detail.replace('"', "'"),
+            secs,
+        )
+
     # Each row is written as its stream finishes, so a hard reboot after a VCN
     # hang keeps the results up to that stream.
-    csvf = open(str(results_dir / "results.csv"), "w")
-    csvf.write("codec,demuxer,stream,status,detail,seconds\n")
+    csvf = open(str(csv_path), "w")
+    csvf.write(CSV_HEADER)
     sync_file(csvf)
 
     def add(rec):
-        disp, dkey, rel, status, detail, secs, _ = rec
         records.append(rec)
-        csvf.write(
-            '%s,%s,"%s",%s,"%s",%.1f\n'
-            % (disp, dkey, rel, status, detail.replace('"', "'"), secs)
-        )
+        csvf.write(csv_row(rec))
         sync_file(csvf)
 
+    def rewrite_csv():
+        """Rewrite every row after a late kernel message changed an earlier result,
+        then reopen the CSV for the rows still to come."""
+        nonlocal csvf
+        csvf.close()
+        tmp = csv_path.with_suffix(".tmp")
+        with open(str(tmp), "w") as f:
+            f.write(CSV_HEADER)
+            for rec in records:
+                f.write(csv_row(rec))
+            sync_file(f)
+        os.replace(str(tmp), str(csv_path))
+        csvf = open(str(csv_path), "a")
+
+    def check_kernel_log(current, after_sweep=False):
+        """Match new amdgpu fault lines to decodes. A line naming a decode's pid marks
+        that decode GPU even if it already finished (amdgpu can report a job timeout
+        after the process exits); a line naming no process goes to CURRENT, the
+        decode that just ran. AFTER_SWEEP means CURRENT is already in the CSV too.
+        Return the first reset/ring timeout line, whoever it names, since it leaves
+        later results unreliable."""
+        fatal_line = None
+        late = False
+        for line, owner in klog.poll(sweep_start):
+            rec = current if owner is None else pid_records.get(owner)
+            if GPU_FATAL_RE.search(line) and fatal_line is None:
+                fatal_line = line.strip()
+            if rec is None:
+                continue
+            with open(str(rec[6]), "a") as logf:
+                logf.write("# kernel: %s\n" % line)
+                sync_file(logf)
+            if rec[3] != "GPU":
+                rec[3], rec[4] = "GPU", line.strip()
+                if after_sweep or rec is not current:
+                    late = True
+                    print(
+                        "\n"
+                        + RED
+                        + "LATE GPU FAULT: %s %s %s - %s"
+                        % (rec[0], rec[1], rec[2], line.strip())
+                        + NC
+                    )
+        if late:
+            rewrite_csv()
+        return fatal_line
+
     stopped = None
+    last_run = None
     n = 0
     for disp, subdir, codec_dir, streams in plan:
         for dkey, dname, dargs in demuxers:
@@ -673,7 +727,7 @@ def main():
                     continue
                 log_path = results_dir / "logs" / subdir / dkey / (str(rel) + ".log")
                 print(tag + " ... ", end="", flush=True)
-                status, detail, secs, gpu_lines, fatal = run_stream(
+                status, detail, secs, pid, stuck = run_stream(
                     exe,
                     stream,
                     dargs,
@@ -681,34 +735,49 @@ def main():
                     args.mem_type,
                     args.timeout,
                     log_path,
-                    klog,
                 )
+                rec = [disp, dkey, rel, status, detail, secs, log_path]
+                pid_records[pid] = rec
+                last_run = rec
+                fatal_line = check_kernel_log(rec)
                 color = (
                     GREEN
-                    if status == "PASS"
-                    else (RED if status in FAIL_STATUSES else YELLOW)
+                    if rec[3] == "PASS"
+                    else (RED if rec[3] in FAIL_STATUSES else YELLOW)
                 )
                 print(
                     "%s%s%s (%.1fs)%s"
                     % (
                         color,
-                        status,
+                        rec[3],
                         NC,
                         secs,
-                        "" if status == "PASS" else " - " + detail,
+                        "" if rec[3] == "PASS" else " - " + rec[4],
                     )
                 )
-                add((disp, dkey, rel, status, detail, secs, log_path))
-                if fatal and not args.keep_going:
+                add(rec)
+                if (fatal_line or stuck) and not args.keep_going:
                     stopped = "sweep stopped after a GPU fault in %s" % rel
                     print(
-                        RED
-                        + "STOPPING: the GPU reported a reset/ring timeout or the decode "
-                        "could not be killed; later results would be unreliable. Check "
-                        "`journalctl -k` and reboot if the GPU is wedged." + NC
+                        RED + "STOPPING: %s; later results would be unreliable. Check "
+                        "`journalctl -k` and reboot if the GPU is wedged."
+                        % (fatal_line or "the decode could not be killed")
+                        + NC
                     )
-
     csvf.close()
+
+    # amdgpu reports a job timeout about 10 s after the job was submitted, which can
+    # be after the last decode exited; wait for it before reporting.
+    drain_fatal = None
+    if klog.available and last_run is not None and not stopped:
+        print(
+            "\nWaiting %ds for late kernel messages..." % KERNEL_DRAIN_SECONDS,
+            flush=True,
+        )
+        time.sleep(KERNEL_DRAIN_SECONDS)
+        drain_fatal = check_kernel_log(last_run, after_sweep=True)
+        if drain_fatal:
+            stopped = "GPU fault after the last decode: %s" % drain_fatal
 
     # Per codec x demuxer summary.
     rows = []

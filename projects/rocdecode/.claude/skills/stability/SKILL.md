@@ -52,9 +52,10 @@ Each decode is classified as:
 - CRASH — died from a signal, even after the report (e.g. in teardown)
 - ABORTED — exited before the report, e.g. through a decoder exception
 - HANG — still running after the timeout; killed
-- GPU — amdgpu logged a page fault, ring timeout or GPU reset during the decode (read
-  from `journalctl -k`). A reset/ring timeout, or a decode that cannot be killed, stops
-  the sweep because later results are unreliable.
+- GPU — amdgpu logged a page fault, ring timeout or GPU reset for the decode (read from
+  `journalctl -k` and matched by pid, so a fault logged after the decode exited still
+  counts and is printed as a LATE GPU FAULT). Any reset/ring timeout, or a decode that
+  cannot be killed, stops the sweep because later results are unreliable.
 - not failures: SKIPPED (exit 77, codec unsupported on this GPU), REJECTED (the FFmpeg
   demuxer or the built-in reader could not open the stream), N/A (container files such as
   `.webm` under the built-in reader), EXCLUDED (matched `exclude` or the exclude file)

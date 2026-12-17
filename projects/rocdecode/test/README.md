@@ -242,10 +242,15 @@ test/stability_check.py --exclude '*Main_10bits_055*'  # skip a stream known to 
 | `N/A` | container file (e.g. `.webm`) under the built-in reader | no |
 | `EXCLUDED` | matched `--exclude GLOB` or the exclude file (file name or path relative to the stability dir) | no |
 
-GPU faults are read from `journalctl -k` (Linux only; `dmesg` usually needs root). A GPU
-reset, a ring timeout, or a decode that cannot be killed stops the sweep, since later
-results are unreliable; `--keep-going` overrides this. Error streams can wedge VCN badly
-enough to need a reboot, so run the full sweep where you can reach the machine.
+GPU faults are read from `journalctl -k` (Linux only; `dmesg` usually needs root) after
+every decode. Each fault is matched to its decode by the pid amdgpu names, so a fault
+logged after its decode exited still marks that decode `GPU` (reported as a late fault),
+and a line that names no process goes to the decode that just ran. A GPU reset or ring
+timeout, whichever process it names, or a decode that cannot be killed, stops the sweep,
+since later results are unreliable; `--keep-going` overrides this. After the last decode
+the script waits 12 s, longer than amdgpu's default job timeout, and checks the log once
+more. Error streams can wedge VCN badly enough to need a reboot, so run the full sweep
+where you can reach the machine.
 
 The output ends with the per-demuxer "Decode status report" counts (the same wording as
 `testScripts/run_rocDecodeSamples.py --check_decode_status 1`) and a summary box with one
