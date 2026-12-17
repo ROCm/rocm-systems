@@ -69,6 +69,9 @@
  *                         record-only apart from that and the crash markers
  *                         (its expected behaviour is to be confirmed by
  *                         reviewers)
+ *   KnobRecoveryMode2FullReset_Reload
+ *                         gpu_recovery=4, reset_method=-1: a full reset uses
+ *                         MODE2 on parts that support it, not MODE1
  * Tests whose name ends in _Reload need amdgpu loaded with non-default
  * read-only parameters; they are not in any profile (README.txt,
  * "Module-parameter tests").
@@ -1425,6 +1428,100 @@ TEST_F(KFDResetTest, KnobRecoveryOff_HwsOnly_Reload) {
     std::string line;
     for (unsigned int n = 0; n < 200 && WaitForDmesg(".", 0, &line); n++)
         LOG() << "kernel log: " << line << std::endl;
+
+    TEST_END
+}
+
+/**
+ * KFDResetTest.KnobRecoveryMode2FullReset_Reload
+ *
+ * amdgpu.gpu_recovery=4 asks for MODE2 when the GPU is recovered, on GFX 9.4.2
+ * and later GFX9 parts (reset_method must stay -1: it overrides gpu_recovery).
+ * A victim child keeps a working queue across a full reset forced through
+ * amdgpu_gpu_recover, as SmokeGpuRecoverFullReset: the reset must succeed, both
+ * the victim and the parent must get the HW exception, and the device must be
+ * usable afterwards (ForceFullReset()). The MODE2 handler of these parts logs
+ * only at debug level, so the test cannot require a MODE2 message; it requires
+ * that no MODE1 reset was logged ("MODE1 reset", "GPU mode1 reset") and logs a
+ * "MODE2 reset" line if amdgpu dynamic debug is on (README.txt).
+ * Needs a module reload, so it is not in any profile; run it in its own
+ * kfdtest invocation (README.txt, "Module-parameter tests").
+ */
+TEST_F(KFDResetTest, KnobRecoveryMode2FullReset_Reload) {
+    TEST_START(TESTPROFILE_RUNALL);
+
+    LOG() << "Knobs: " << KnobSummary() << std::endl;
+    ASSERT_TRUE(RequireKnobs({{"gpu_recovery", KnobReq::Eq, 4},
+                              {"reset_method", KnobReq::Eq, -1}},
+                             "reload amdgpu with gpu_recovery=4 reset_method=-1 (README.txt, "
+                             "\"Module-parameter tests\")"));
+    const HsaNodeProperties *props = m_NodeInfo.GetNodeProperties(m_Node);
+    ASSERT_NOTNULL(props);
+    const unsigned int major = props->EngineId.ui32.Major;
+    const unsigned int minor = props->EngineId.ui32.Minor;
+    const unsigned int stepping = props->EngineId.ui32.Stepping;
+    // The kernel picks MODE2 for gpu_recovery 4/5 by MP1 version (13.0.6, 13.0.12,
+    // 13.0.14; soc15_asic_reset_method()), which for current parts is the GFX 9.4.2
+    // and later check below.
+    ASSERT_TRUE(major == 9 && (minor > 4 || (minor == 4 && stepping >= 2)))
+        << "reset lane misconfigured: gpu_recovery=4 selects MODE2 on GFX 9.4.2 and later "
+           "GFX9 parts only (node " << m_Node << " is GFX " << major << "." << minor << "."
+        << stepping << ")";
+    ASSERT_TRUE(Require(NEED_GPU_RECOVERY));
+    ExpectReset(ResetScope::Full);
+
+    HwExceptionWatcher parentWatch(m_Node);
+    ASSERT_SUCCESS(parentWatch.Status());
+
+    // Same victim as the fixture's full-reset smoke tests: a working queue held
+    // across the reset, and the HW exception it must get.
+    Child *victim = SpawnChild([this](ResetPeer &peer) {
+        HwExceptionWatcher watch(m_Node);
+        ASSERT_SUCCESS(watch.Status());
+
+        HsaMemoryBuffer destBuf(PAGE_SIZE, m_Node, false);
+        PM4Queue queue;
+        ASSERT_SUCCESS(queue.Create(m_Node));
+        destBuf.Fill(0xFF);
+        queue.PlaceAndSubmitPacket(PM4WriteDataPacket(destBuf.As<unsigned int*>(), 0, 0));
+        queue.PlaceAndSubmitPacket(PM4ReleaseMemoryPacket(queue.GetFamilyId(), true, 0, 0));
+        ASSERT_TRUE(WaitOnValue(destBuf.As<unsigned int*>(), 0, 10000))
+            << "victim queue does not work";
+        ASSERT_TRUE(peer.Send(MSG_READY)) << "parent gone";
+
+        HwExceptionInfo info = {};
+        EXPECT_TRUE(watch.Wait(ResetTimeoutMs(), &info));
+        EXPECT_EQ(1u, info.memoryLost);
+        EXPECT_EQ(HSA_EVENTID_HW_EXCEPTION_GPU_HANG, info.resetCause);
+
+        ASSERT_TRUE(ExpectCommand(peer, "victim", CMD_DONE, ResetTimeoutMs()));
+        // The queue was reset; its destroy status is not judged.
+        queue.Destroy();
+    });
+    ASSERT_NOTNULL(victim);
+    ASSERT_TRUE(AwaitByte(victim->peer, "victim", MSG_READY, ChildWaitTimeoutMs()));
+
+    HSAuint64 elapsedMs = 0;
+    ASSERT_TRUE(ForceFullReset(FullResetMethod::GpuRecover, &elapsedMs));
+    LOG() << "Full reset took " << elapsedMs << " ms" << std::endl;
+
+    // Waiting on events is not GPU work, so the parent may do it after the reset.
+    HwExceptionInfo info = {};
+    EXPECT_TRUE(parentWatch.Wait(ResetTimeoutMs(), &info));
+
+    ASSERT_TRUE(victim->peer.Send(CMD_DONE)) << "victim gone";
+    EXPECT_TRUE(ReapChild(victim)) << "victim: see its failures above";
+
+    std::string line;
+    EXPECT_FALSE(WaitForDmesg("MODE1 reset|GPU mode1 reset", 0, &line))
+        << "MODE1 reset although gpu_recovery=4 asks for MODE2: " << line;
+    if (WaitForDmesg("MODE2 reset", 0, &line))
+        LOG() << "MODE2 message: " << line << std::endl;
+    else
+        LOG() << "No MODE2 message: the MODE2 handler logs at debug level (enable amdgpu "
+                 "dynamic debug to see it, README.txt)" << std::endl;
+    // ForceFullReset() already checked the device from a fresh child; the parent
+    // does no GPU work after the reset.
 
     TEST_END
 }
