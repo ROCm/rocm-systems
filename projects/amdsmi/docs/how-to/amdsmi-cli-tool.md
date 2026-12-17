@@ -1363,7 +1363,9 @@ The default output includes the following sections:
   partition mode (compute/memory), GFX utilization, fan speed, and VRAM usage.
 - **Process table**: Lists all running GPU processes with GPU ID, PID, process
   name, GTT memory, VRAM memory, total memory usage, compute unit occupancy
-  percentage, and SDMA usage.
+  percentage, and SDMA usage, then a `GPU <n>: [<status>] Unable to get the
+  process list` row for each GPU whose processes cannot be read. It shows
+  `No running processes found` when there is neither.
 
 ```{note}
 Process Name may require elevated permissions. If running without `sudo`,
@@ -1768,11 +1770,15 @@ with an error and lists no processes when only one GPU is queried (with
 `AMDSMI_STATUS_NO_PERM`. With `--sort-by-pid`, a GPU whose list cannot be read
 is left out of the output, with no message on the terminal, and the command
 fails with the first such GPU's status only when no GPU's list can be read.
-`amd-smi` with no subcommand prints
+`amd-smi` with no subcommand shows `GPU <n>: [<status>] Unable to get the
+process list` as a row of its process table, after the other GPUs' processes,
+and still shows the GPU table, on `AMDSMI_STATUS_NO_PERM` too. It also prints
 `[<status>] Unable to get the process list for GPU <n>` to standard error and
-still shows the GPU table and the other GPUs' processes, on
-`AMDSMI_STATUS_NO_PERM` too. Its exit code is set as for `amd-smi process`,
-except that `AMDSMI_STATUS_NOT_SUPPORTED` leaves it unchanged.
+exits with that status's code, or with 204 when GPUs fail with different
+statuses, except for `AMDSMI_STATUS_NOT_SUPPORTED` (listing processes is not
+supported, as under WSL, without `/proc`, or where a seccomp profile refuses a
+call it needs), which only the table row shows. Its JSON and CSV output list no
+processes for such a GPU.
 
 Use the `--general` flag to display only pid, process name, and memory usage, or
 `--engine` flag to display engine usage:

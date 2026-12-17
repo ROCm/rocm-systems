@@ -47,6 +47,8 @@ _STATUS_NAMES = {
     _RETRY: "AMDSMI_STATUS_RETRY",
     _NO_PERM: "AMDSMI_STATUS_NO_PERM",
 }
+# The exit code for failures with differing statuses (MIXED_DEVICE_ERRORS).
+_MIXED_DEVICE_ERRORS = 204
 
 
 class _LibraryError(Exception):
@@ -155,7 +157,8 @@ def _run_default() -> dict:
         unit_format=lambda _logger, value, _unit: str(value),
     )
     commands.group_check_printed = True
-    # The process list fails; its message goes to standard error.
+    # The process list fails, with NOT_SUPPORTED; the redirect keeps any message
+    # out of the test output.
     with redirect_stderr(io.StringIO()):
         commands.default(types.SimpleNamespace())
     return commands.logger.output
@@ -214,18 +217,58 @@ def _run_default_with_process_lists(process_lists: dict, logger: object = None) 
     )
 
 
-def _json_logger() -> object:
-    """The CLI's real logger, printing JSON to standard output."""
+def _real_logger(output_format: str) -> object:
+    """The CLI's real logger, printing `output_format` to standard output."""
     helpers_module = types.ModuleType("amdsmi_helpers")
     helpers_module.AMDSMIHelpers = type("AMDSMIHelpers", (), {})
     restore = stub_modules_at_import({"amdsmi_helpers": helpers_module})
     try:
-        module = _load_module("amdsmi_logger.py", "json_logger_under_test")
+        module = _load_module("amdsmi_logger.py", f"{output_format}_logger_under_test")
     finally:
         restore()
     return module.AMDSMILogger(
-        format="json", helpers=types.SimpleNamespace(os_info=lambda: "Linux Baremetal")
+        format=output_format, helpers=types.SimpleNamespace(os_info=lambda: "Linux Baremetal")
     )
+
+
+def _json_logger() -> object:
+    """The CLI's real logger, printing JSON to standard output."""
+    return _real_logger("json")
+
+
+def _table_logger() -> object:
+    """The CLI's real logger, printing the default view's tables."""
+    return _real_logger("human_readable")
+
+
+class _CsvLogger:
+    """Keeps what bare amd-smi hands to the CSV output."""
+
+    def __init__(self) -> None:
+        self.output = None
+        self.multiple_device_output = None
+
+    def is_json_format(self) -> bool:
+        return False
+
+    def is_csv_format(self) -> bool:
+        return True
+
+    def print_output(self, **_kwargs: object) -> None:
+        return None
+
+
+def _process_rows(stdout: str) -> list:
+    """The rows of the process table that bare amd-smi printed."""
+    lines = stdout.splitlines()
+    header = next(i for i, line in enumerate(lines) if line.startswith("|  GPU      PID"))
+    end = next(i for i in range(header + 2, len(lines)) if lines[i].startswith("+"))
+    return lines[header + 2 : end]
+
+
+def _table_row(text: str) -> str:
+    """The process table row that holds `text`."""
+    return f"|  {text:<76}|"
 
 
 def _run_default_without_amdgpu(gpus_without_driver: list) -> dict:
@@ -350,15 +393,70 @@ class TestDefaultDriverHeader(unittest.TestCase):
         self.assertIn("[AMDSMI_STATUS_NO_PERM] Unable to get the process list for GPU 1", stderr)
         self.assertEqual(exit_code, _NO_PERM)
 
-    def test_a_process_list_not_supported_is_reported_but_exits_0(self) -> None:
-        _output, _stdout, stderr, exit_code = _run_default_with_process_lists(
-            {"gpu0": _LibraryError(_NOT_SUPPORTED)}
+    def test_a_process_list_not_supported_is_only_in_the_table(self) -> None:
+        _output, stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": _LibraryError(_NOT_SUPPORTED)}, logger=_table_logger()
         )
 
-        self.assertIn(
-            "[AMDSMI_STATUS_NOT_SUPPORTED] Unable to get the process list for GPU 0", stderr
+        self.assertEqual(
+            _process_rows(stdout),
+            [_table_row("GPU 0: [AMDSMI_STATUS_NOT_SUPPORTED] Unable to get the process list")],
         )
+        self.assertEqual(stderr, "")
         self.assertEqual(exit_code, 0)
+
+    def test_a_failed_process_list_has_a_row_after_the_other_gpus_processes(self) -> None:
+        _output, stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": _LibraryError(_RETRY), "gpu1": [_PROCESS]}, logger=_table_logger()
+        )
+
+        rows = _process_rows(stdout)
+        self.assertEqual(len(rows), 2)
+        self.assertIn(" 4242 ", rows[0])
+        self.assertEqual(
+            rows[1], _table_row("GPU 0: [AMDSMI_STATUS_RETRY] Unable to get the process list")
+        )
+        header = next(line for line in stdout.splitlines() if line.startswith("|  GPU      PID"))
+        self.assertEqual(len(rows[1]), len(header))
+        self.assertEqual(rows[1].index("GPU"), header.index("GPU"))
+        self.assertNotIn("No running processes found", stdout)
+        self.assertEqual(stderr, "[AMDSMI_STATUS_RETRY] Unable to get the process list for GPU 0\n")
+        self.assertEqual(exit_code, _RETRY)
+
+    def test_every_failed_process_list_has_a_row_and_no_idle_message(self) -> None:
+        _output, stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": _LibraryError(_RETRY), "gpu1": _LibraryError(_NO_PERM)}, logger=_table_logger()
+        )
+
+        self.assertEqual(
+            _process_rows(stdout),
+            [
+                _table_row("GPU 0: [AMDSMI_STATUS_RETRY] Unable to get the process list"),
+                _table_row("GPU 1: [AMDSMI_STATUS_NO_PERM] Unable to get the process list"),
+            ],
+        )
+        self.assertNotIn("No running processes found", stdout)
+        self.assertNotIn("elevated permissions", stdout)
+        self.assertEqual(stderr.count("Unable to get the process list for GPU"), 2)
+        self.assertEqual(exit_code, _MIXED_DEVICE_ERRORS)
+
+    def test_no_failed_process_list_keeps_the_idle_message(self) -> None:
+        _output, stdout, stderr, exit_code = _run_default_with_process_lists(
+            {"gpu0": [], "gpu1": []}, logger=_table_logger()
+        )
+
+        self.assertEqual(_process_rows(stdout), [_table_row("No running processes found")])
+        self.assertEqual(stderr, "")
+        self.assertEqual(exit_code, 0)
+
+    def test_csv_output_gets_no_row_for_a_failed_process_list(self) -> None:
+        logger = _CsvLogger()
+        _run_default_with_process_lists({"gpu0": _LibraryError(_RETRY)}, logger=logger)
+
+        self.assertEqual(
+            set(logger.multiple_device_output), {"version_info", "gpu_info_list", "processes"}
+        )
+        self.assertEqual(logger.multiple_device_output["processes"], [])
 
     def test_json_output_stays_json_when_a_process_list_fails(self) -> None:
         _output, stdout, stderr, exit_code = _run_default_with_process_lists(
@@ -368,6 +466,7 @@ class TestDefaultDriverHeader(unittest.TestCase):
         printed = json.loads(stdout)
         self.assertIn("Unable to get the process list for GPU 1", stderr)
         self.assertNotIn("Unable to get the process list", stdout)
+        self.assertEqual(set(printed[0]), {"version_info", "gpu_info_list", "processes"})
         self.assertEqual(exit_code, _RETRY)
         self.assertEqual(
             [(proc["gpu"], proc["pid"]) for proc in printed[0]["processes"]], [(0, _PROCESS["pid"])]
