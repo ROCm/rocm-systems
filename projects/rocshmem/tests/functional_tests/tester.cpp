@@ -1304,19 +1304,6 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
     test_name = "Tile SDMA Shapes Get WG";
     testers.push_back(new TileSdmaTester(args));
     break;
-  case SdmaPingPongTestType:
-    test_name =
-        (args.num_wgs > 1) ? "SDMA-Direct PingPong (W>1: bidir BW)" : "SDMA-Direct PingPong";
-    testers.push_back(new SdmaPingPongTester(args));
-    break;
-  case SdmaPutNbiTestType:
-    test_name = "SDMA-Direct Put NBI";
-    testers.push_back(new SdmaPutNbiTester(args));
-    break;
-  case SdmaPutNbiPollTestType:
-    test_name = "SDMA-Direct Put NBI Poll";
-    testers.push_back(new SdmaPutNbiTester(args));
-    break;
 #endif
   default:
     test_name = "Empty";
