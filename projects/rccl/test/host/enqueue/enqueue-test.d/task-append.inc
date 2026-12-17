@@ -157,40 +157,39 @@ TEST_F(EnqueueMicrotest, CeCollTaskAppend_AllGather_QueuesNoSetup) {
   EXPECT_FALSE(scene.JoinedSymRegister());
 }
 
-// ROCM-36597: a per-call algSelection names kernel rows only, never a Copy Engine method, so as in NCCL it
-// keeps the call off CE. One case per CE path a config call (no rcclSelect* decision) can take.
+// ROCM-36597: a per-call algSelection names kernel rows only, never a Copy Engine method, so as in NCCL it keeps
+// the call off RCCL's automatic CE routes. CTA policy ZERO is the explicit CE request and still wins, as in NCCL.
+// One case per CE route a config call (no rcclSelect* decision) can take.
+
+// rcclAllGatherCeRegisteredWindow seam (rccl_wrap_fakes.cc; the default fails loud). Declared here because
+// rccl_wrap_fakes.h cannot name ncclSymRegType_t without pulling in sym_kernels.h.
+extern std::function<bool(const ncclComm*, size_t, ncclSymRegType_t, bool)> g_rcclAllGatherCeRegisteredWindow;
+
 namespace {
-enum class CePath { kRegisteredWindow, kHierarchical, kScratch, kAllReduceTwoShot, kReduceScatter };
+enum class CePath { kArRegisteredWindow, kArTwoShot, kAgRegisteredWindow, kScratch, kCtaPolicyZero };
 const char* CePathName(CePath p) {
   switch (p) {
-  case CePath::kRegisteredWindow: return "registered window";
-  case CePath::kHierarchical: return "hierarchical";
+  case CePath::kArRegisteredWindow: return "AllReduce registered window";
+  case CePath::kArTwoShot: return "AllReduce 2-shot";
+  case CePath::kAgRegisteredWindow: return "AllGather registered window";
   case CePath::kScratch: return "scratch";
-  case CePath::kAllReduceTwoShot: return "AllReduce 2-shot";
-  default: return "ReduceScatter";
+  default: return "CTA policy ZERO";
   }
 }
-// Opens exactly one CE path for a 4-rank, single-node comm and returns the collective that takes it.
+// Opens exactly one CE route for a 4-rank, single-node comm and returns the collective that takes it.
 ncclFunc_t OpenCePath(CePath path, ncclComm* comm) {
   static char scratch[64];
   static uint8_t symReady;
   comm->nNodes = 1;
   switch (path) {
-  case CePath::kRegisteredWindow:  // CTA policy ZERO with CE available
-    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+  case CePath::kArRegisteredWindow:  // forced CE AllReduce on registered windows; 2-shot window closed
     g_ceAvailableValue = true;
-    return ncclFuncAllGather;
-  case CePath::kHierarchical:  // CTA policy ZERO with hierarchical CE available
-    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
-    g_hierCeAvailableValue = true;
-    return ncclFuncAllGather;
-  case CePath::kScratch:  // forced CE scratch into the DDA scratch buffer
-    g_rcclForceCeScratchEnabledValue = true;
-    g_ceScratchAvailableValue = true;
-    comm->ddaScratch = scratch;
-    comm->ddaScratchBytes = sizeof(scratch);
-    return ncclFuncAllGather;
-  case CePath::kAllReduceTwoShot:  // forced CE AllReduce on unregistered buffers inside the 2-shot window
+    g_rcclCeArGraphSafe = true;
+    g_rcclForceCeAllReduceEnabledValue = true;
+    g_rcclCeArNonRegCap = [](const ncclComm*) { return size_t(0); };
+    g_rcclCeAr2ShotMin = [](const ncclComm*) { return size_t(0); };
+    return ncclFuncAllReduce;
+  case CePath::kArTwoShot:  // forced CE AllReduce on unregistered buffers inside the 2-shot window
     g_rcclCeArGraphSafe = true;
     g_rcclForceCeAllReduceEnabledValue = true;
     g_rcclCeArNonRegCap = [](const ncclComm*) { return size_t(1) << 20; };
@@ -199,30 +198,37 @@ ncclFunc_t OpenCePath(CePath path, ncclComm* comm) {
     comm->symmetricSupport = 1;
     comm->ceColl.baseUCSymReadyPtr = &symReady;  // CE already set up: no init task to queue
     return ncclFuncAllReduce;
-  default:  // CE ReduceScatter (opt-in) under CTA policy ZERO
-    g_rcclParamCeReduceScatter = 1;
-    g_rcclCeArGraphSafe = true;
+  case CePath::kAgRegisteredWindow:  // the registered-window AllGather size heuristic
+    g_ceAvailableValue = true;
+    g_rcclAllGatherCeRegisteredWindow = [](const ncclComm*, size_t, ncclSymRegType_t, bool) { return true; };
+    return ncclFuncAllGather;
+  case CePath::kScratch:  // forced CE scratch into the DDA scratch buffer
+    g_rcclForceCeScratchEnabledValue = true;
+    g_ceScratchAvailableValue = true;
+    comm->ddaScratch = scratch;
+    comm->ddaScratchBytes = sizeof(scratch);
+    return ncclFuncAllGather;
+  default:  // CTA policy ZERO with CE available
     comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
-    comm->symmetricSupport = 1;
-    return ncclFuncReduceScatter;
+    g_ceAvailableValue = true;
+    return ncclFuncAllGather;
   }
 }
 }  // namespace
 
-TEST_F(EnqueueMicrotest, TaskAppend_PerCallSelection_KeepsTheCallOffTheCopyEngine) {
-  // Without a selection the call takes CE; with one it is appended as a kernel collective, where getAlgoInfo
-  // applies the selection. An env-forced function (NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL) ignores the
-  // selection, so CE stays open.
+TEST_F(EnqueueMicrotest, TaskAppend_PerCallSelection_KeepsTheCallOffAutomaticCopyEngineRoutes) {
+  // Without a selection the call takes CE. With one it is appended as a kernel collective, where getAlgoInfo
+  // applies the selection, except under CTA policy ZERO. An env-forced function (NCCL_ALGO/NCCL_PROTO/
+  // NCCL_SYM_KERNEL) ignores the selection, so CE stays open.
   struct {
     const char* name;
     bool selected;
     bool envForced;
-    bool ce;
-  } const modes[] = {{"no selection", false, false, true},
-                     {"RING_SIMPLE", true, false, false},
-                     {"RING_SIMPLE on an env-forced function", true, true, true}};
-  for (CePath path : {CePath::kRegisteredWindow, CePath::kHierarchical, CePath::kScratch, CePath::kAllReduceTwoShot,
-                      CePath::kReduceScatter}) {
+  } const modes[] = {{"no selection", false, false},
+                     {"RING_SIMPLE", true, false},
+                     {"RING_SIMPLE on an env-forced function", true, true}};
+  for (CePath path : {CePath::kArRegisteredWindow, CePath::kArTwoShot, CePath::kAgRegisteredWindow, CePath::kScratch,
+                      CePath::kCtaPolicyZero}) {
     for (const auto& m : modes) {
       ResetRcclWrapFakes();
       ResetCeFakes();
@@ -237,10 +243,11 @@ TEST_F(EnqueueMicrotest, TaskAppend_PerCallSelection_KeepsTheCallOffTheCopyEngin
       });
       ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
       info.coll = func;
+      const bool ce = !m.selected || m.envForced || path == CePath::kCtaPolicyZero;
       const std::string what = std::string(CePathName(path)) + ", " + m.name;
       ASSERT_EQ(ncclSuccess, taskAppend(comm, &info)) << what;
-      EXPECT_EQ(m.ce, !ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)) << what;
-      EXPECT_EQ(m.ce ? 0 : 1, comm->planner.nTasksColl) << what;
+      EXPECT_EQ(ce, !ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)) << what;
+      EXPECT_EQ(ce ? 0 : 1, comm->planner.nTasksColl) << what;
     }
   }
 }

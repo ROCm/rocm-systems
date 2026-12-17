@@ -3362,7 +3362,7 @@ static bool algSelAllows(const rcclTuningMask& rows, int algorithm, int protocol
 }
 
 // numPipeOps: number of pipelined ops. Can be greater than 1 in aggregation mode. Used to adjust latency.
-// RCCL's tuning after this filter stays inside the selection (topoGetAlgoInfo, getAlgoInfo, taskAppend's CE gate).
+// RCCL's tuning after this filter stays inside the selection (topoGetAlgoInfo, getAlgoInfo, taskAppend's CE routes).
 static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskColl* info, size_t nBytes,
                                         int collNetSupport, int nvlsSupport, int numPipeOps, int userAlgoInput,
                                         float** collCostTable) {
@@ -5192,7 +5192,10 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
     // rejects it when forceAlgSelection is set, else logs and falls back to automatic.
     rcclTuningMask algMask{};
     NCCLCHECK(ncclCollConfigGetAlgMask(&info->collConfig, info->coll, &algMask));
-    const bool algSelected = algSelMask(comm, info->coll, algMask).any();  // NCCL_ALGO/PROTO/SYM_KERNEL win over it
+    // A selection keeps the call off RCCL's automatic CE routes. As in NCCL, CTA policy ZERO (the explicit CE
+    // request) and NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL still win over it.
+    const bool selectionClosesCe =
+        algSelMask(comm, info->coll, algMask).any() && !(comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO);
 
     if (info->datatype == ncclFloat8e4m3 || info->datatype == ncclFloat8e5m2) {
       if (comm->minCompCap < 90 && info->coll != ncclFuncAllGather && info->coll != ncclFuncBroadcast &&
@@ -5326,10 +5329,8 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       // Append CE collective task if CE is supported and requested by user
       bool CeScratchAvailable =
         !ceCapturing && ncclCeScratchAvailable(comm, info->coll, info->op, info->datatype, winRegType);
-      // A per-call selection names kernel rows only, so as in NCCL it keeps the call off every CE path below.
-      if (algSelected) {
-        ceAvailable = hierCeAvailable = CeScratchAvailable = ceAllReduceFits = ceReduceScatterFits = false;
-      }
+      // Without CTA policy ZERO, hierarchical CE and CE ReduceScatter are already off; close the automatic routes.
+      if (selectionClosesCe) ceAvailable = CeScratchAvailable = ceAllReduceFits = false;
       // Uncapped sym-window CE AllReduce (-R 2), without flipping whole comm to CE mode.
       // CE ReduceScatter always stages through ceARTmpBuf, so it does not use this path.
       bool ceArSymRegistered =

@@ -382,7 +382,8 @@ and the cost model picks the cheapest member of that set.
 .. note::
 
    Copy engine methods have no rows in the registry and cannot be named through ``algSelection``,
-   so a call with a per-call ``algSelection`` does not take a Copy Engine path.
+   so a call with a per-call ``algSelection`` does not take RCCL's automatic Copy Engine paths.
+   ``NCCL_CTA_POLICY_ZERO``, the explicit Copy Engine request, still takes precedence, as in NCCL.
    Process-wide overrides such as ``NCCL_ALGO``, ``NCCL_PROTO``, and ``NCCL_SYM_KERNEL`` take
    precedence over a per-call ``algSelection`` for any collective they force.
 
