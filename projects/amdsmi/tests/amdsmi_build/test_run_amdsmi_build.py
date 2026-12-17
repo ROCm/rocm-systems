@@ -316,6 +316,11 @@ class SummarizeTests(unittest.TestCase):
                 "0 tests run, 0 failed\n",
                 "test_nic_vpd_suite (0 tests ran)",
             ),
+            # Every NIC suite prints PASS lines; only test_nic_check_suite has no total.
+            "test_nic_stats_suite.log": (
+                "  PASS: port count matches\n",
+                "test_nic_stats_suite (no test count)",
+            ),
             "test_nic_check_suite.log": (
                 "0 harness failures\n",
                 "test_nic_check_suite (no test count)",

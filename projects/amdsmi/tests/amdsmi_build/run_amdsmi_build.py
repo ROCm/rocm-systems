@@ -1420,8 +1420,13 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             details.append(f"#### {suite_log.stem}: exit {rc}\n\n" + _fenced(text))
             continue
         reason = _no_tests_reason(text, _re.compile(r"^(\d+) tests run, \d+ failed", _re.MULTILINE))
-        if reason == "no test count" and _re.search(r"^  PASS: ", text, _re.MULTILINE):
-            reason = None  # a PASS line per check, no total (test_nic_check_suite)
+        if (
+            reason == "no test count"
+            and suite_log.name == "test_nic_check_suite.log"
+            and _re.search(r"^  PASS: ", text, _re.MULTILINE)
+        ):
+            # It tests the harness that prints the total, so it prints only a PASS line per check.
+            reason = None
         if reason:
             failures.append(f"{suite_log.stem} ({reason})")
             details.append(f"#### {suite_log.stem}: {reason}\n\n" + _fenced(text))
