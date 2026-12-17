@@ -5,6 +5,7 @@
 /// @brief Tests memory backing and its helper in isolated processes.
 
 #include "legacy_gpu_memory_fixture.h"
+#include "rocjitsu/base/procmap_query.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
@@ -39,7 +40,9 @@
 #include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <thread>
@@ -163,7 +166,9 @@ TEST_F(MemoryBackingDeathTest, ExportPolicySurvivesDescriptorAliases) {
           const int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
           ASSERT_GE(alias, 0);
           ASSERT_EQ(close(backing), 0);
-          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed), 1);
+          uint32_t owner = UINT32_MAX;
+          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed, &owner), 1);
+          EXPECT_EQ(owner, 0u);
           EXPECT_EQ(observed, kFlags);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags), 0);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags ^ 1), -1);
@@ -226,6 +231,7 @@ void check_export_policy_without_memfd_xattrs() {
     }
   }
   constexpr uint32_t kFlags = 0x12345678;
+  constexpr uint32_t kGpuId = 38145;
   auto *written = static_cast<unsigned char *>(
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
   ASSERT_NE(written, MAP_FAILED);
@@ -233,11 +239,13 @@ void check_export_policy_without_memfd_xattrs() {
   ASSERT_EQ(munmap(written, 4096), 0);
   int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(alias, 0);
-  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags), 0);
+  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags, kGpuId), 0);
   ASSERT_TRUE(rocjitsu::is_memory_backing_token(alias));
   int conflicting = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(conflicting, 0);
   EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags ^ 1), -1);
+  EXPECT_EQ(errno, EEXIST);
+  EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags, kGpuId + 1), -1);
   EXPECT_EQ(errno, EEXIST);
   EXPECT_EQ(close(conflicting), 0);
   struct stat native_info {
@@ -269,6 +277,9 @@ void check_export_policy_without_memfd_xattrs() {
   const int upgraded = rocjitsu::reopen_memory_backing(alias, O_RDWR);
   ASSERT_GE(upgraded, 0);
   EXPECT_EQ(rocjitsu::fcntl_memory_backing(upgraded, F_GETFL) & O_ACCMODE, O_RDWR);
+  uint32_t owner = 0;
+  ASSERT_EQ(rocjitsu::get_memory_backing_alloc_flags(upgraded, &observed, &owner), 1);
+  EXPECT_EQ(owner, kGpuId);
   auto *writable =
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, upgraded, 0);
   ASSERT_NE(writable, MAP_FAILED);
@@ -2529,6 +2540,66 @@ TEST_F(MemoryBackingDeathTest, InodeZeroSystemVAliasesShareTransactionStripe) {
       completed_or_skipped, "");
   if (skipped) {
     GTEST_SKIP() << "IPC namespace creation is unavailable";
+  }
+}
+
+void check_read_only_offset_alias(bool force_text) {
+  const int fd = memfd_create("shared-offset", MFD_CLOEXEC);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(ftruncate(fd, 2 * kSize), 0);
+  struct stat backing {};
+  ASSERT_EQ(fstat(fd, &backing), 0);
+  const int reader = open(("/proc/self/fd/" + std::to_string(fd)).c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(reader, 0);
+  auto *all =
+      static_cast<char *>(mmap(nullptr, 2 * kSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+  ASSERT_NE(all, MAP_FAILED);
+  void *tail = mmap(nullptr, kSize, PROT_READ, MAP_SHARED, reader, kSize);
+  ASSERT_NE(tail, MAP_FAILED);
+  close(reader);
+  close(fd);
+
+  if (force_text) {
+    set_syscall_error(SYS_ioctl, ENOTTY);
+  } else {
+    const int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(maps, 0);
+    struct procmap_query query {};
+    query.size = sizeof(query);
+    query.query_addr = reinterpret_cast<uintptr_t>(all);
+    if (ioctl(maps, PROCMAP_QUERY, &query) == 0) {
+      // Only a complete ioctl walk can produce the file keys below.
+      set_syscall_error(SYS_read, EIO);
+    } else {
+      ASSERT_TRUE(errno == ENOTTY || errno == ENOSYS || errno == EPERM || errno == EACCES)
+          << strerror(errno);
+    }
+    close(maps);
+  }
+
+  using Access = rocjitsu::amdgpu::LegacyAddressSpaceTestAccess;
+  rocjitsu::test::ScopedHostMappingObservation observation(true);
+  const uintptr_t base =
+      Access::shared_backing_base(major(backing.st_dev), minor(backing.st_dev), backing.st_ino);
+  EXPECT_EQ(Access::backing_key_for(all), base);
+  EXPECT_EQ(Access::backing_key_for(all + kSize), base + kSize);
+  EXPECT_EQ(Access::backing_key_for(tail), base + kSize);
+
+  const auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
+  EXPECT_EQ(munmap(all, 2 * kSize), 0);
+  EXPECT_EQ(munmap(tail, kSize), 0);
+}
+
+TEST_F(MemoryBackingDeathTest, ReadOnlyOffsetAliasUsesFileKeyWithAndWithoutProcmapQuery) {
+  // Each child can disable one reader without affecting the other.
+  for (bool force_text : {false, true}) {
+    SCOPED_TRACE(force_text);
+    ASSERT_EXIT(
+        {
+          check_read_only_offset_alias(force_text);
+          _exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "");
   }
 }
 

@@ -106,9 +106,9 @@ bool kfd_version_ok(int fd) {
 
 int open_kfd() { return open("/dev/kfd", O_RDWR | O_CLOEXEC); }
 
-// The simulated topology exposes its only GPU as node 1.
-bool read_gpu_id(uint32_t &gpu_id) {
-  std::ifstream gpu_id_file("/sys/class/kfd/kfd/topology/nodes/1/gpu_id");
+bool read_gpu_id(uint32_t &gpu_id, uint32_t node = 1) {
+  std::ifstream gpu_id_file("/sys/class/kfd/kfd/topology/nodes/" + std::to_string(node) +
+                            "/gpu_id");
   return static_cast<bool>(gpu_id_file >> gpu_id);
 }
 
@@ -117,7 +117,7 @@ void noop_signal_handler(int) {}
 } // namespace
 
 namespace {
-int open_drm_render();
+int open_drm_render(uint32_t node = 1);
 int make_sized_memfd(size_t size);
 int gem_close(int drm_fd, uint32_t handle);
 unsigned long DRM_AMDGPU_GEM_VA_request();
@@ -620,22 +620,20 @@ TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   const long page_size = sysconf(_SC_PAGESIZE);
   ASSERT_GT(page_size, 0);
   const auto page = static_cast<size_t>(page_size);
-  auto *base = static_cast<std::byte *>(
-      mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-  ASSERT_NE(base, MAP_FAILED);
-
   alignas(kfd_ioctl_svm_args)
       std::array<std::byte, sizeof(kfd_ioctl_svm_args) + sizeof(kfd_ioctl_svm_attribute)>
           buffer{};
   auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
   const unsigned long request =
       (AMDKFD_IOC_SVM & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) | (buffer.size() << _IOC_SIZESHIFT);
-  svm->start_addr = reinterpret_cast<uintptr_t>(base);
-  svm->size = 3 * page;
-  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
   svm->nattr = 1;
-  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
-  ASSERT_EQ(ioctl(kfd, request, svm), 0);
+  const auto deny_access = [&](std::byte *address, size_t size) {
+    svm->start_addr = reinterpret_cast<uintptr_t>(address);
+    svm->size = size;
+    svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
+    svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
+    return ioctl(kfd, request, svm);
+  };
   const auto expect_access = [&](std::byte *address, uint32_t expected) {
     svm->start_addr = reinterpret_cast<uintptr_t>(address);
     svm->size = page;
@@ -644,18 +642,33 @@ TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
     ASSERT_EQ(ioctl(kfd, request, svm), 0);
     EXPECT_EQ(svm->attrs[0].type, expected);
   };
+
+  // Another thread can claim the middle page between munmap and mremap.
+  // On ENOMEM, release only the pages we still own and try a fresh range.
+  std::byte *base = nullptr;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    auto *range = static_cast<std::byte *>(
+        mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    ASSERT_NE(range, MAP_FAILED);
+    ASSERT_EQ(deny_access(range, 3 * page), 0);
+    expect_access(range, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+    ASSERT_EQ(munmap(range + page, page), 0);
+    void *grown = mremap(range, page, 2 * page, 0);
+    if (grown == MAP_FAILED && errno == ENOMEM) {
+      ASSERT_EQ(munmap(range, page), 0);
+      ASSERT_EQ(munmap(range + 2 * page, page), 0);
+      continue;
+    }
+    ASSERT_EQ(grown, range) << strerror(errno);
+    base = range;
+    break;
+  }
+  ASSERT_NE(base, nullptr) << "mremap repeatedly returned ENOMEM during in-place expansion";
   expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
-  ASSERT_EQ(munmap(base + page, page), 0);
-  ASSERT_EQ(mremap(base, page, 2 * page, 0), base);
-  expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
-  svm->start_addr = reinterpret_cast<uintptr_t>(base + page);
-  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
-  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
-  ASSERT_EQ(ioctl(kfd, request, svm), 0);
+  expect_access(base + page, KFD_IOCTL_SVM_ATTR_ACCESS);
+  ASSERT_EQ(deny_access(base + page, page), 0);
   ASSERT_EQ(munmap(base, 1), 0);
-  ASSERT_EQ(mmap(base, page, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0),
-            base);
+  // Query the policy by address without reclaiming the freed page.
   expect_access(base, KFD_IOCTL_SVM_ATTR_ACCESS);
   expect_access(base + page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
   const int id = shmget(IPC_PRIVATE, 1, 0600);
@@ -672,7 +685,6 @@ TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   expect_access(base + 2 * page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
   EXPECT_EQ(shmdt(target), 0);
   EXPECT_EQ(shmdt(keep), 0);
-  EXPECT_EQ(munmap(base, page), 0);
   EXPECT_EQ(munmap(base + 2 * page, page), 0);
   EXPECT_EQ(close(kfd), 0);
 }
@@ -697,7 +709,7 @@ TEST(InterposerDupTest, LiveSvmDenialEndsOnHostVmaReplacement) {
           buffer{};
   auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
   auto *attr = reinterpret_cast<kfd_ioctl_svm_attribute *>(svm + 1);
-  svm->start_addr = reinterpret_cast<uint64_t>(second);
+  svm->start_addr = reinterpret_cast<uint64_t>(pages);
   svm->size = kPage;
   svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
   svm->nattr = 1;
@@ -708,11 +720,11 @@ TEST(InterposerDupTest, LiveSvmDenialEndsOnHostVmaReplacement) {
   ASSERT_EQ(ioctl(kfd, request, svm), 0);
   EXPECT_EQ(gpu_access(gpu_id, svm->start_addr, 1), 0);
 
-  ASSERT_EQ(munmap(second, kPage), 0);
+  ASSERT_EQ(munmap(pages, kPage), 0);
   EXPECT_EQ(gpu_access(gpu_id, svm->start_addr, 1), 1);
-  ASSERT_EQ(mmap(second, kPage, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0),
-            second);
+
+  // Another thread can claim the unmapped page. Replace the page we still own.
+  svm->start_addr = reinterpret_cast<uint64_t>(second);
   ASSERT_EQ(ioctl(kfd, request, svm), 0);
   EXPECT_EQ(gpu_access(gpu_id, svm->start_addr, 1), 0);
 
@@ -772,7 +784,6 @@ TEST(InterposerDupTest, LiveSvmDenialEndsOnHostVmaReplacement) {
   EXPECT_EQ(gem_close(drm, create.out.handle), 0);
   EXPECT_EQ(close(drm), 0);
 
-  EXPECT_EQ(munmap(pages, kPage), 0);
   EXPECT_EQ(munmap(target, kPage), 0);
   EXPECT_EQ(close(kfd), 0);
 }
@@ -1746,11 +1757,12 @@ TEST(InterposerDupTest, DrmCloseReuseRaceNeverMisclassifiesDuplicate) {
 namespace {
 
 // Read the configured render minor from the synthetic KFD node.
-uint32_t configured_drm_render_minor() {
+uint32_t configured_drm_render_minor(uint32_t node = 1) {
   std::string key;
   uint32_t minor = 0;
   {
-    std::ifstream properties("/sys/class/kfd/kfd/topology/nodes/1/properties");
+    std::ifstream properties("/sys/class/kfd/kfd/topology/nodes/" + std::to_string(node) +
+                             "/properties");
     while (properties >> key) {
       if (key == "drm_render_minor") {
         properties >> minor;
@@ -1764,15 +1776,15 @@ uint32_t configured_drm_render_minor() {
 }
 
 // Require the synthetic descriptor so test ioctls cannot reach a physical GPU.
-int open_drm_render() {
-  const uint32_t minor = configured_drm_render_minor();
+int open_drm_render(uint32_t node) {
+  const uint32_t minor = configured_drm_render_minor(node);
   if (minor < 128 || minor >= 192) {
     errno = ENODEV;
     return -1;
   }
 
-  const std::string node = "/dev/dri/renderD" + std::to_string(minor);
-  const int fd = open(node.c_str(), O_RDWR | O_CLOEXEC);
+  const std::string path = "/dev/dri/renderD" + std::to_string(minor);
+  const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
   if (fd < 0) {
     errno = ENODEV;
     return -1;
@@ -3563,6 +3575,48 @@ TEST(InterposerDrmTest, PrimeHandleToFdReturnsTheBuffer) {
   EXPECT_EQ(errno, ENOENT);
 
   EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDrmTest, PrimeReexportPreservesVramOwner) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int exporter = open_drm_render(2);
+  ASSERT_GE(exporter, 0);
+  const int importer = open_drm_render(1);
+  ASSERT_GE(importer, 0);
+  uint32_t exporter_id = 0;
+  uint32_t importer_id = 0;
+  ASSERT_TRUE(read_gpu_id(exporter_id, 2));
+  ASSERT_TRUE(read_gpu_id(importer_id, 1));
+  ASSERT_NE(exporter_id, importer_id);
+
+  drm_amdgpu_gem_create create{};
+  create.in.bo_size = 4096;
+  create.in.alignment = 4096;
+  create.in.domains = AMDGPU_GEM_DOMAIN_VRAM;
+  ASSERT_EQ(ioctl(exporter, DRM_IOCTL_AMDGPU_GEM_CREATE, &create), 0);
+  drm_prime_handle prime{};
+  prime.handle = create.out.handle;
+  prime.flags = DRM_CLOEXEC;
+  ASSERT_EQ(ioctl(exporter, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime), 0);
+  ASSERT_EQ(gem_close(exporter, create.out.handle), 0);
+  ASSERT_EQ(close(exporter), 0);
+
+  drm_prime_handle reexport{};
+  ASSERT_TRUE(prime_import(importer, prime.fd, &reexport.handle));
+  ASSERT_EQ(close(prime.fd), 0);
+  reexport.flags = DRM_CLOEXEC;
+  ASSERT_EQ(ioctl(importer, DRM_IOCTL_PRIME_HANDLE_TO_FD, &reexport), 0);
+  ASSERT_EQ(gem_close(importer, reexport.handle), 0);
+  ASSERT_EQ(close(importer), 0);
+
+  kfd_ioctl_get_dmabuf_info_args info{};
+  info.dmabuf_fd = reexport.fd;
+  ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_GET_DMABUF_INFO, &info), 0);
+  EXPECT_EQ(info.gpu_id, exporter_id);
+  EXPECT_EQ(info.flags, KFD_IOC_ALLOC_MEM_FLAGS_VRAM);
+  EXPECT_EQ(close(reexport.fd), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 

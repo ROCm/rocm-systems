@@ -799,14 +799,21 @@ foreach(_coll all_reduce reduce_scatter all_gather alltoall)
 endforeach()
 foreach(_coll all_reduce reduce_scatter all_gather alltoall)
   foreach(_proto "" _ll _ll128)
+    # all_reduce has no fabric LL128 launcher: AllReduce LL128 lives in dda_all_reduce_fabric_ll.
+    if(_coll STREQUAL "all_reduce" AND _proto STREQUAL "_ll128")
+      continue()
+    endif()
     dl_add_fat_object(dda_${_coll}_fabric${_proto}
       ${_dda_dir}/${_coll}/dda_${_coll}_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
   endforeach()
 endforeach()
+dl_add_fat_object(dda_broadcast_ipc ${_dda_dir}/broadcast/dda_broadcast_ipc.cu.cpp)
 foreach(_proto _ll _ll128)
   dl_add_fat_object(dda_broadcast_fabric${_proto}
     ${_dda_dir}/broadcast/dda_broadcast_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
 endforeach()
+dl_add_fat_object(dda_all_gather_fabric_hier
+  ${_dda_dir}/all_gather/dda_all_gather_fabric_hier.cu.cpp SUPPRESS_WARNINGS)
 
 # ===========================================================================
 # Symmetric kernels: per-instantiation device TUs from gensrc/symmetric/.
@@ -882,6 +889,18 @@ endif()
 # ===========================================================================
 # Top-level target
 # ===========================================================================
+if(ENABLE_FULL_COVERAGE)
+  # Coverage tools need the individual fat objects: librccl.so extraction may
+  # expose only its first bundle. Relative paths survive build-tree publication.
+  rccl_get_device_coverage_objects(
+    "${PROJECT_BINARY_DIR}" "${COMMON_FAT_OBJ}" _coverage_objects
+    "${DEVICE_LINKER_OBJECTS}")
+  file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/coverage_objects.txt"
+    CONTENT "$<JOIN:${_coverage_objects},\n>\n")
+else()
+  file(REMOVE "${DEVICE_BUILD_DIR}/coverage_objects.txt")
+endif()
+
 add_custom_target(device_linker_build ALL
   DEPENDS ${DEVICE_LINKER_OBJECTS} ${DEVICE_ELF_SYMLINKS}
 )

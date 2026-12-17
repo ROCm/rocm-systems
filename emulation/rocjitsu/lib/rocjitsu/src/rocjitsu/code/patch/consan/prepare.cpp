@@ -45,6 +45,8 @@ uint32_t workgroup_id_scalar(const InputProgram &program) {
 ScopeKind program_scope(const InputProgram &program) {
   if (program.scope == ScopeKind::ExecutionTrace)
     return ScopeKind::ExecutionTrace;
+  if (program.publication)
+    return ScopeKind::DevicePublication;
   return program.barriers.empty() ? ScopeKind::NativeLdsNoSynchronization
                                   : (program.repeated ? ScopeKind::NativeLdsWorkgroupBarrierLoop
                                                       : ScopeKind::NativeLdsWorkgroupBarrier);
@@ -113,9 +115,10 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.site_selection = program.site_selection;
   manifest.excluded_sites = program.excluded_sites;
   manifest.flat_exclusions = program.flat_exclusions;
+  manifest.publication = program.publication;
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
-  manifest.code_object_abi = 5;
+  manifest.code_object_abi = program.code_object_abi;
   manifest.original_text_bytes = program.text_bytes;
   manifest.prepared_text_bytes = section.size();
   manifest.entry = {.name = program.kernel.kernel_name,
@@ -123,7 +126,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
                     .prepared_descriptor_offset = kernel.descriptor_file_offset,
                     .original_entry_offset = program.kernel.entry_text_offset,
                     .prepared_entry_offset = kernel.entry_text_offset,
-                    .original_kernarg_bytes = program.kernel.descriptor.kernarg_size,
+                    .original_kernarg_bytes = program.original_kernarg_bytes,
                     .kernarg_alignment = program.kernarg_alignment,
                     .original_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
                     .prepared_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
@@ -234,6 +237,18 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
     }
     add(access.original_offset, InstrumentationKind::BeforeInst, symbol, std::move(args));
   }
+  if (program.publication) {
+    auto args = context_args;
+    const auto address_arg = program.publication_scalar_base ? probe_arg_sgpr : probe_arg_vgpr;
+    args.push_back(address_arg(program.publication_address));
+    args.push_back(address_arg(program.publication_address + 1));
+    args.push_back(probe_arg_vgpr(program.publication_result));
+    args.push_back({ProbeArgSource::AnchorExecLo});
+    args.push_back(program.wave_size == 64 ? ProbeArgValue{ProbeArgSource::AnchorExecHi}
+                                           : probe_arg_imm(0));
+    add(program.publication_ready_offset, InstrumentationKind::AfterInst, "rj_consan_publication",
+        std::move(args));
+  }
   // Advance phase only after the unchanged guest wait completes. Recording at
   // the signal or before the wait could certify ordering before synchronization.
   for (uint32_t group = 0; group < program.barriers.size(); ++group) {
@@ -283,6 +298,16 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
       if (!add_boundary(InstrumentationKind::KernelExit, offset))
         return reject(error, "SBI omitted an entry-owned trace exit");
     return Result::success();
+  }
+  if (program.publication) {
+    const auto mapping = std::ranges::find_if(sites, [&](const InstrumentedSite &site) {
+      return site.kind == InstrumentationKind::AfterInst &&
+             site.original_offset == program.publication_ready_offset;
+    });
+    if (mapping == sites.end() || mapping->guest_size != 4 ||
+        mapping->instrumentation_offset != mapping->guest_offset + 4 ||
+        !mapping->instrumentation_size)
+      return reject(error, "missing post-ready publication mapping");
   }
   for (const NativeLdsAccess &access : program.accesses) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
@@ -343,8 +368,9 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
 }
 
 FailureOr<PreparedArtifact> lower(const InputProgram &program, InputError &error) {
-  const FailureOr<uint32_t> stride = lds_race_row_stride(
-      program.accesses.size(), error, !program.barriers.empty(), program.address_groups_per_site);
+  const FailureOr<uint32_t> stride =
+      lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty(),
+                          program.address_groups_per_site, program.publication.has_value());
   if (stride.failed()) {
     return Result::failure();
   }
@@ -572,7 +598,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
         program.scope == ScopeKind::ExecutionTrace
             ? FailureOr<uint32_t>(kRowHeaderBytes)
             : lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty(),
-                                  program.address_groups_per_site);
+                                  program.address_groups_per_site, program.publication.has_value());
     if (stride.failed()) {
       return Result::failure();
     }
@@ -615,7 +641,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
   facts.prepared = {.sha256 = digest(artifact.image), .bytes = artifact.image.size()};
   facts.target = first.target->id;
   facts.wave_size = first.wave_size;
-  facts.code_object_abi = 5;
+  facts.code_object_abi = first.code_object_abi;
   facts.original_text_bytes = original_text.size();
   facts.prepared_text_bytes = prepared_text.size();
   for (const KernelDescriptorInfo &kernel : original_kernels) {
@@ -673,7 +699,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
                      .prepared_descriptor_offset = final_kernel->descriptor_file_offset,
                      .original_entry_offset = kernel.entry_text_offset,
                      .prepared_entry_offset = final_kernel->entry_text_offset,
-                     .original_kernarg_bytes = kernel.descriptor.kernarg_size,
+                     .original_kernarg_bytes = metadata.value().kernarg_bytes,
                      .kernarg_alignment = metadata.value().kernarg_alignment,
                      .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
                      .prepared_group_bytes = final_kernel->descriptor.group_segment_fixed_size,
