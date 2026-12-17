@@ -4813,6 +4813,18 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     }
 
     if (private_segment_fixed_size > 0) {
+      // The runtime sizes every scratch ring of the queue for the shader
+      // engines each XCC advertises. Waves of an XCD that models more would
+      // address past its share, so reject the dispatch before any wave runs.
+      const uint32_t engines = device_scratch_shader_engine_count();
+      if (scratch_engines_advertised_ && engines > scratch_wave_divisor_) {
+        util::Logger::warn(std::format(
+            "AQL dispatch rejected: an XCD models {} shader engines but each XCC advertises {}, "
+            "so the runtime's scratch ring has no room for the waves of the others",
+            engines, scratch_wave_divisor_));
+        return {.status = AqlAdmissionStatus::Unsupported,
+                .diagnostic = AqlPacketDiagnostic::RuntimeScratchShaderEnginesUnadvertised};
+      }
       uint32_t queue_caps = 0;
       VmAccessOutcome outcome =
           read_gpu_block(transaction_access, queue_ptr + offsetof(amd_queue_v2_t, caps),
@@ -4841,29 +4853,17 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
         const uint32_t provisioned_waves = tmpring_size & 0xFFFu;
         const uint32_t provisioned_wavesize = (tmpring_size >> 12) & wavesize_mask;
         if (provisioned_wavesize == 0 || provisioned_wavesize < required_wavesize ||
-            (arch == rocjitsu::IsaFamily::Cdna5 && provisioned_waves == 0)) {
+            provisioned_waves == 0) {
           return std::nullopt;
         }
-        // Waves place their slots with the device's engine count, so one XCC's
-        // share of the ring is divided among that many engines. Each XCC's
-        // slots then stay within the share the runtime sized, whichever XCD
-        // owns the queue.
-        const uint32_t engines = device_scratch_shader_engine_count();
-        if (provisioned_waves == 0) {
-          return std::nullopt;
+        // On these targets WAVES counts the waves of each shader engine.
+        if (arch == rocjitsu::IsaFamily::Cdna5 || arch == rocjitsu::IsaFamily::Rdna3 ||
+            arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4) {
+          return provisioned_waves;
         }
-        const bool per_engine =
-            arch == rocjitsu::IsaFamily::Cdna5 || arch == rocjitsu::IsaFamily::Rdna3 ||
-            arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4;
-        if (per_engine) {
-          // WAVES counts the waves of each engine the XCC advertises. With as
-          // many engines as it advertises, each keeps WAVES.
-          const uint64_t waves = uint64_t{provisioned_waves} * scratch_wave_divisor_ / engines;
-          if (waves == 0) {
-            return std::nullopt;
-          }
-          return static_cast<uint32_t>(waves);
-        }
+        // Elsewhere it counts the waves of one XCC. Waves place their slots
+        // with the device's engine count, so the XCC's share is divided among
+        // that many engines, whichever XCD owns the queue.
         if (provisioned_waves % engines != 0) {
           return std::nullopt;
         }

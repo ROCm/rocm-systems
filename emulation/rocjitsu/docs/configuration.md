@@ -649,6 +649,19 @@ component hierarchy defined in `topology`.
 In either device section, a device with one or more regular SDMA engines must
 explicitly set a nonzero `num_sdma_queues_per_engine` value.
 
+A device section's `num_shader_engines` is the number of shader engines KFD
+advertises for each XCC, and the runtime sizes the scratch ring of an AQL queue
+from it. The topology may give an XCD more `shader_engine` children than that,
+but the ring then has no room for the waves of the extra engines. On a queue
+created through the simulated KFD, a kernel dispatch that requests private
+segment memory, in its kernel descriptor or its packet, is then rejected before
+any of its waves run, whichever XCD owns the queue. The queue faults with the
+`RuntimeScratchShaderEnginesUnadvertised` diagnostic. The simulator cannot tell
+whether a kernel uses the memory it requests, so a kernel that requests some but
+never touches it is rejected too. Dispatches that request none still run.
+Queues whose scratch the simulator allocates, rather than the runtime, are not
+affected; they place scratch by the largest shader engine count of any XCD.
+
 ## FlatBuffers schema
 
 The JSON config is validated against FlatBuffers schemas in `schemas/`:

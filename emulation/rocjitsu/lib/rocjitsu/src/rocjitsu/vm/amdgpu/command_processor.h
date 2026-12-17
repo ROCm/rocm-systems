@@ -209,8 +209,13 @@ public:
   /// @brief Number of shader engines per XCC (array_count / simd_arrays_per_engine).
   /// Used as the divisor when publishing COMPUTE_TMPRING_SIZE.WAVES so that
   /// rocm-dbgapi's scratch_memory_region does not disable private access.
+  /// A nonzero count is the one the driver advertises, which sizes the
+  /// scratch ring of a runtime-backed queue: such a queue's dispatches that
+  /// need scratch are rejected while any XCD of the device models more
+  /// shader engines than this.
   void set_scratch_wave_divisor(uint32_t se_per_xcc) {
     scratch_wave_divisor_ = se_per_xcc == 0 ? 1 : se_per_xcc;
+    scratch_engines_advertised_ = se_per_xcc != 0;
   }
 
   /// @brief Configure scratch-backed wave slots independently of CU execution slots.
@@ -1235,6 +1240,8 @@ private:
   /// Fixed while the CP's queues run; see set_profiling_clock().
   ProfilingClock profiling_clock_;
   uint32_t scratch_wave_divisor_ = 1;
+  /// Whether scratch_wave_divisor_ is a count the driver advertises.
+  bool scratch_engines_advertised_ = false;
   uint32_t scratch_shader_engine_count_ = 1;
   uint32_t scratch_waves_per_se_ = 1;
   /// Scratch IDs per CU from set_scratch_slots_per_cu(); zero until called.
