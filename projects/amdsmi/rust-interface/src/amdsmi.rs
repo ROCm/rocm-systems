@@ -4045,8 +4045,8 @@ pub fn amdsmi_get_gpu_available_counters(
 /// files the caller may not read, such as another user's when the caller lacks `CAP_SYS_PTRACE`.
 /// Where it cannot read the namespace's processes at all, it returns an error rather than list
 /// none: [`AmdsmiStatusT::AmdsmiStatusNotSupported`] without `/proc` or its devices file, or where
-/// a seccomp profile refuses it a call it needs: the read of directory entries, or both `statx()`
-/// and `fstatat()` for a process with an fd that links under `/dev/`;
+/// a seccomp profile refuses it a call it needs: the read of directory entries, or `statx()` with
+/// either `fstatat()` or an `O_PATH` open for a process with an fd that links under `/dev/`;
 /// [`AmdsmiStatusT::AmdsmiStatusNoPerm`] where the caller may not open `/proc/devices` or list
 /// `/proc`; otherwise another error for the read that failed. Where `statx()` is refused, a
 /// process whose `/dev/kfd` fd links outside `/dev/` is not found.
@@ -4197,8 +4197,9 @@ pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<Amds
 /// destroyed, or `/dev/kfd` closed, within that time is seen that much later, as is a render node
 /// opened or closed by a process with no queue; apart from that, a `pid` without `/dev/kfd` open
 /// uses no GPUs. Where `statx()` is refused, an fd that links outside `/dev/` is skipped:
-/// `/dev/kfd` or a render node held through one is not seen. It returns an error if the caller may
-/// not read the process's open files, or where it cannot read the namespace's processes at all.
+/// `/dev/kfd` or a render node held through one is not seen. There, it returns an error if the
+/// caller may not read the process's open files, or where it cannot read the namespace's
+/// processes at all.
 ///
 /// # Arguments
 ///
@@ -6265,6 +6266,33 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// out a process whose `/dev/kfd` fd links outside `/dev/`. Their `name`, `container_name`,
 /// `memory_usage` and `engine_usage` come from their own files, and their `cu_occupancy`,
 /// `evicted_time` and `sdma_usage` are not available.
+///
+/// On Linux, `memory_usage` holds the memory a process uses on this GPU, in bytes: the sizes its
+/// DRM fdinfo reports (the buffers its DRM clients map, graphics ones too, by where they are now),
+/// except that the VRAM KFD reports for it (its allocations, mapped or not) replaces `vram_mem`
+/// when larger. Where amdgpu places what KFD allocates as VRAM in GTT, as on an APU with less VRAM
+/// than GTT, KFD's count replaces `gtt_mem` when larger instead. `mem` is the sum of the three.
+/// VRAM that amdgpu has moved to GTT for a while (evicted) can count in both. If the caller may not
+/// read the process's fdinfo (such as another user's, when the caller lacks `CAP_SYS_PTRACE`), only
+/// KFD's count is known: the other sizes and `engine_usage` are 0.
+///
+/// On a GPU split into partitions, DRM fdinfo names only the GPU's PCI device. Where amd-smi shows
+/// the partitions with their ID in the PCI function, only the first partition's list matches it and
+/// covers every partition's fdinfo sizes and `engine_usage`, while the others hold only KFD's count
+/// (nothing, in a PID namespace other than the host's); otherwise every partition's list matches it
+/// and covers them all.
+///
+/// On Linux, without KFD the list is empty. A process whose KFD statistics cannot be read is still
+/// listed, with `cu_occupancy`, `evicted_time` and `sdma_usage` not available and memory sizes from
+/// its fdinfo only (0 if the caller may not read it). So is a running process whose GPUs cannot be
+/// read from KFD, if its DRM fdinfo shows a DRM node of this GPU's PCI device open, which the ROCm
+/// runtime does for every GPU it can see (for a GPU split into partitions, see above). If its fdinfo
+/// cannot be read either, the call fails with the error from KFD, unless that error is that the
+/// caller may not read which GPUs it uses ([`AmdsmiStatusT::AmdsmiStatusNoPerm`] from
+/// [`amdsmi_get_gpu_compute_process_gpus`]): such a process is left out, as is one that exited. A
+/// listed process's DRM fdinfo (its directory or one of its files) that cannot be read, other than
+/// because the caller may not read it, its fd was closed or the process exited, fails the call with
+/// the error from that read.
 ///
 /// # Arguments
 ///
