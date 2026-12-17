@@ -25,15 +25,21 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "PM4Packet.hpp"
@@ -53,6 +59,11 @@
  *                         alone; its process gets one event, a bystander
  *                         process gets none and keeps completing work, and
  *                         the GPU is not reset
+ *   KnobHaltOnQueueReset_HwsOnly
+ *                         halt_if_hws_hang=0x4, set by the test: the driver
+ *                         halts before resetting a hung queue; once the test
+ *                         sets it back to 0 the queue is reset alone (see
+ *                         HaltGuard for how 0 is restored on every exit path)
  * Tests whose name ends in _Reload need amdgpu loaded with non-default
  * read-only parameters; they are not in any profile (README.txt,
  * "Module-parameter tests").
@@ -62,7 +73,8 @@
  *                    'c'  end the current progress window and report it
  *                    'd'  clean up and exit
  *   child -> parent  'r'  ready; 'k' command handled and checks passed;
- *                    'f' command handled but a check failed (see the child's log)
+ *                    'f' command handled but a check failed (see the child's log);
+ *                    'x' about to destroy the hung queue; 'D' the destroy returned
  * Children report pass/fail through their exit status; 'k'/'f' only make the
  * log readable. A child that times out waiting for a command, or gets one it did
  * not expect, fails and exits. ResetPeer::Recv() cannot tell EOF from "no data
@@ -76,6 +88,8 @@ using ::testing::AssertionResult;
 using ::testing::AssertionSuccess;
 
 #define AMDGPU_PARAMS "/sys/module/amdgpu/parameters/"
+#define KFD_DEBUGFS "/sys/kernel/debug/kfd/"
+#define HALT_IF_HWS_HANG_PATH AMDGPU_PARAMS "halt_if_hws_hang"
 
 namespace {
 
@@ -87,6 +101,8 @@ const char CMD_DONE = 'd';
 const char MSG_READY = 'r';
 const char MSG_OK = 'k';
 const char MSG_FAILED = 'f';
+const char MSG_DESTROYING = 'x';
+const char MSG_DESTROYED = 'D';
 
 // Quiet time after a reset event before "exactly one event" is accepted.
 const unsigned int kQuietMs = 2000;
@@ -100,6 +116,25 @@ const unsigned int kHwsMarginMs = 2000;
 const unsigned int kDefaultPreemptionMs = 9000;
 // A full GPU reset (as opposed to a per-queue one).
 const char *const kFullResetRe = "GPU reset\\(\\d+\\)|GPU reset begin";
+// halt_if_hws_hang bit that halts before a queue reset (reset_queues_on_hws_hang()).
+const long long kHaltBeforeQueueReset = 0x4;
+// How long a halt must hold (no reset, destroy still blocked) to count as one.
+const unsigned int kHaltConfirmMs = 2000;
+// Upper bound for the destroy to return and the queue reset to be logged once the
+// halt is released.
+const unsigned int kReleaseToResetMs = 30000;
+// Longest time halt_if_hws_hang stays set (HaltGuard watchdog).
+const unsigned int kHaltWatchdogMaxMs = 60000;
+
+// Messages of a queue or GPU reset (see KFDResetTest::ExpectReset()).
+const char *const kResetLinesRe =
+    "Queues reset on process|queue id 0x[0-9a-f]+ at pasid \\d+ is reset|GPU reset";
+// Where the test expects to see the hang: the failed preemption that leads to
+// reset_queues_on_hws_hang() (kfd_check_hiq_mqd_doorbell_id()), where the halt
+// under test happens; or the HIQ unmap's fence timeout (amdkfd_fence_wait_timeout()),
+// which means that halt point was never reached (any halt_if_hws_hang semantics).
+const char *const kHaltPointRe =
+    "Queue preemption failed for queue with doorbell_id|qcm fence wait loop timeout expired";
 
 HSAuint64 NowMs() {
     return GetSystemTickCountInMicroSec() / 1000;
@@ -248,6 +283,482 @@ unsigned int StallLimitMs(QueueScheduler scheduler) {
           << " ms margin" << std::endl;
     return preemptMs + kHwsMarginMs;
 }
+
+// amdgpu.queue_preemption_timeout_ms, or the KFD default if unreadable.
+unsigned int PreemptionTimeoutMs() {
+    long long ms = 0;
+
+    return ReadKnob("queue_preemption_timeout_ms", &ms) && ms > 0 ? (unsigned int)ms
+                                                                  : kDefaultPreemptionMs;
+}
+
+// gpu_id of @node: its properties, else the topology in sysfs; 0 if unknown.
+HSAuint32 GpuIdOf(const HsaNodeProperties *props, unsigned int node) {
+    if (props && props->KFDGpuID)
+        return props->KFDGpuID;
+
+    const std::string path = "/sys/class/kfd/kfd/topology/nodes/" + std::to_string(node) +
+                             "/gpu_id";
+    FILE *f = fopen(path.c_str(), "r");
+    unsigned long id = 0;
+
+    if (f) {
+        if (fscanf(f, "%lu", &id) != 1)
+            id = 0;
+        fclose(f);
+    }
+    return (HSAuint32)id;
+}
+
+// True while forked child @pid has not exited. Never reaps it (ReapChild() does).
+bool ChildAlive(pid_t pid) {
+    siginfo_t info;
+
+    memset(&info, 0, sizeof(info));
+    if (waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0)
+        return false;  // not our child any more
+    return info.si_pid == 0;
+}
+
+std::string Trim(const std::string &s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+
+    if (b == std::string::npos)
+        return "";
+    size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+bool ReadText(const std::string &path, std::string *out, std::string *why) {
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+
+    if (fd < 0) {
+        *why = "cannot open " + path + ": " + strerror(errno);
+        return false;
+    }
+    out->clear();
+    char buf[16384];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0) {
+            *why = "cannot read " + path + ": " + strerror(errno);
+            close(fd);
+            return false;
+        }
+        if (n == 0)
+            break;
+        out->append(buf, n);
+    }
+    close(fd);
+    return true;
+}
+
+// Result of a ReadBounded() helper thread.
+struct BoundedRead {
+    std::mutex lock;
+    std::condition_variable cv;
+    bool done = false;
+    bool ok = false;
+    std::string text;  // file contents, or why the read failed
+};
+
+/*
+ * Read @path on a helper thread and wait at most @timeoutMs for it, for a
+ * debugfs file that may block while the device is halted or wedged. On timeout
+ * the thread is detached: it holds only its own copy of the state.
+ */
+AssertionResult ReadBounded(const std::string &path, unsigned int timeoutMs, std::string *out) {
+    std::shared_ptr<BoundedRead> call = std::make_shared<BoundedRead>();
+
+    try {
+        std::thread t([call, path]() {
+            std::string text, why;
+            const bool ok = ReadText(path, &text, &why);
+            std::lock_guard<std::mutex> g(call->lock);
+            call->ok = ok;
+            call->text = ok ? text : why;
+            call->done = true;
+            call->cv.notify_all();
+        });
+
+        std::unique_lock<std::mutex> g(call->lock);
+        if (!call->cv.wait_for(g, std::chrono::milliseconds(timeoutMs),
+                               [&call]() { return call->done; })) {
+            g.unlock();
+            t.detach();
+            return AssertionFailure() << "reading " << path << " did not return within "
+                                      << timeoutMs << " ms";
+        }
+        g.unlock();
+        t.join();
+    } catch (const std::exception &e) {
+        return AssertionFailure() << "cannot read " << path << " on a thread: " << e.what();
+    }
+    if (!call->ok)
+        return AssertionFailure() << call->text;
+    *out = call->text;
+    return AssertionSuccess();
+}
+
+/*
+ * For the log: the HQDs that debugfs kfd/hqds (dqm_debugfs_hqds(), which takes
+ * no dqm lock, so it can be read while the scheduler is halted) shows for
+ * @gpuId: the HIQ count and every CP queue with bit 0 of CP_HQD_ACTIVE set
+ * (third register of its first dump line, see ParseHqds() in KFDResetTest.cpp).
+ */
+std::string ActiveHqdSummary(const std::string &text, HSAuint32 gpuId) {
+    std::istringstream in(text);
+    std::string line, label;
+    bool inSection = false, found = false, stopped = false, wantDump = false;
+    unsigned int hiqs = 0, cpQueues = 0;
+    std::vector<std::string> active;
+
+    while (std::getline(in, line)) {
+        if (line.compare(0, 5, "Node ") == 0 && line.find(", gpu_id ") != std::string::npos) {
+            const unsigned long id =
+                strtoul(line.c_str() + line.find(", gpu_id ") + 9, nullptr, 16);
+            inSection = id == gpuId;
+            found |= inSection;
+            wantDump = false;
+            continue;
+        }
+        if (!inSection)
+            continue;
+        if (line.find("Device is stopped") != std::string::npos) {
+            stopped = true;
+            continue;
+        }
+        if (line.find("HIQ on MEC") != std::string::npos) {
+            hiqs++;
+            wantDump = false;
+            continue;
+        }
+        if (line.find("CP Pipe") != std::string::npos) {
+            label = Trim(line);
+            cpQueues++;
+            wantDump = true;
+            continue;
+        }
+        if (line.find("SDMA Engine") != std::string::npos) {
+            wantDump = false;
+            continue;
+        }
+        if (!wantDump)
+            continue;
+        wantDump = false;
+
+        const size_t colon = line.find(':');
+        std::istringstream vals(colon == std::string::npos ? "" : line.substr(colon + 1));
+        std::string v[3];
+        if (!(vals >> v[0] >> v[1] >> v[2]))
+            continue;
+        if (strtoul(v[2].c_str(), nullptr, 16) & 1)
+            active.push_back(label);
+    }
+
+    std::ostringstream s;
+    s << "gpu_id 0x" << std::hex << gpuId << std::dec;
+    if (!found)
+        return s.str() + " not found";
+    if (stopped)
+        s << " (device stopped)";
+    s << ": " << hiqs << " HIQ dump(s), " << cpQueues << " CP queue dump(s), " << active.size()
+      << " active";
+    for (const std::string &a : active)
+        s << "; " << a;
+    return s.str();
+}
+
+/* ---- halt_if_hws_hang --------------------------------------------------- */
+
+/*
+ * State of the armed HaltGuard, shared with the signal handler and the atexit
+ * hook. The handler uses only async-signal-safe calls: getpid(), open(),
+ * write(), close(), sigaction(), raise(), and errno is saved and restored.
+ */
+const int kHaltSignals[] = {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGABRT,
+                            SIGSEGV, SIGBUS, SIGILL, SIGFPE};
+const int kNumHaltSignals = (int)(sizeof(kHaltSignals) / sizeof(kHaltSignals[0]));
+
+volatile sig_atomic_t g_HaltArmed = 0;    // halt_if_hws_hang may be non-zero
+volatile pid_t g_HaltOwner = 0;           // the process that set it
+struct sigaction g_HaltOldAction[kNumHaltSignals];
+volatile sig_atomic_t g_HaltInstalled[kNumHaltSignals];
+bool g_HaltAtExitRegistered = false;
+
+// Write "0" to halt_if_hws_hang. Async-signal-safe: open(), write(), close().
+void WriteHaltZero() {
+    int fd = open(HALT_IF_HWS_HANG_PATH, O_WRONLY | O_CLOEXEC);
+
+    if (fd >= 0) {
+        ssize_t n = write(fd, "0", 1);
+        (void)n;
+        close(fd);
+    }
+}
+
+// Restore 0 if armed by this process (a forked child inherits the state, never acts).
+// Returns true if it restored.
+bool HaltRestoreIfOwner() {
+    if (g_HaltArmed && getpid() == g_HaltOwner) {
+        WriteHaltZero();
+        g_HaltArmed = 0;
+        return true;
+    }
+    return false;
+}
+
+// Tell the user the knob was restored outside the test body; write() only.
+void HaltReportRestored() {
+    static const char msg[] = "kfdtest: restored amdgpu.halt_if_hws_hang=0\n";
+    ssize_t n = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    (void)n;
+}
+
+// Fatal or terminating signal while armed: restore 0, put back the previous
+// action and raise the signal again. The signal is blocked while the handler
+// runs, so it is delivered with the previous action once the handler returns;
+// a synchronous fault (SIGSEGV, ...) re-faults into it.
+void HaltSignalHandler(int sig) {
+    const int savedErrno = errno;
+
+    if (HaltRestoreIfOwner())
+        HaltReportRestored();
+    for (int i = 0; i < kNumHaltSignals; i++) {
+        if (kHaltSignals[i] == sig && g_HaltInstalled[i]) {
+            sigaction(sig, &g_HaltOldAction[i], nullptr);
+            g_HaltInstalled[i] = 0;
+        }
+    }
+    errno = savedErrno;
+    raise(sig);
+}
+
+// exit() while armed (an uncaught exception ends in abort(), which the handler covers).
+void HaltAtExit() {
+    if (HaltRestoreIfOwner())
+        HaltReportRestored();
+}
+
+// Write @value to module parameter @name; normal (not signal) context.
+bool WriteKnob(const char *name, long long value, std::string *why) {
+    const std::string path = std::string(AMDGPU_PARAMS) + name;
+    const std::string text = std::to_string(value);
+    int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC);
+
+    if (fd < 0) {
+        *why = "cannot open " + path + " for writing: " + strerror(errno);
+        return false;
+    }
+    ssize_t n;
+    while ((n = write(fd, text.c_str(), text.size())) < 0 && errno == EINTR)
+        ;
+    const int err = errno;
+    close(fd);
+    if (n != (ssize_t)text.size()) {
+        *why = "writing " + text + " to " + path + " failed: " + strerror(err);
+        return false;
+    }
+    return true;
+}
+
+// Half of kernel.hung_task_timeout_secs in ms, capped at kHaltWatchdogMaxMs.
+unsigned int HaltWatchdogMs() {
+    FILE *f = fopen("/proc/sys/kernel/hung_task_timeout_secs", "r");
+    unsigned long secs = 0;
+
+    if (f) {
+        if (fscanf(f, "%lu", &secs) != 1)
+            secs = 0;
+        fclose(f);
+    }
+    if (secs > 0 && secs * 1000 / 2 < kHaltWatchdogMaxMs)
+        return (unsigned int)(secs * 1000 / 2);
+    return kHaltWatchdogMaxMs;
+}
+
+/*
+ * Sets amdgpu.halt_if_hws_hang for the duration of a test step and makes sure it
+ * goes back to 0, since a non-zero value fails every later reset-lane test and
+ * leaves a hung queue halted forever. Parent only, one at a time. 0 is restored:
+ *   - by Release(), which writes 0 and reads it back;
+ *   - by the destructor if the test left the step early (failed ASSERT, exception),
+ *     which also fails the test;
+ *   - by a watchdog thread after HaltWatchdogMs() (at most 60 s, at most half of
+ *     the hung-task timeout, so tasks blocked behind the halt are not reported);
+ *     the clock starts at Arm(), not at the halt: the normal path takes ~15 s and
+ *     only failure paths approach the limit. Release() then fails the test;
+ *   - by a signal handler for SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGABRT, SIGSEGV,
+ *     SIGBUS, SIGILL and SIGFPE, installed only while armed (signals whose action
+ *     was SIG_IGN are left alone) and restored by Release();
+ *   - by an atexit() hook (registered once) on exit() while armed.
+ * SIGKILL cannot be caught; README.txt gives the manual recovery.
+ * Keep the guard in an inner block with no SpawnChild(), ReapChild(),
+ * RunInChild() or fork() inside, so it is released before any child is reaped
+ * and never inherited by one.
+ */
+class HaltGuard {
+ public:
+    HaltGuard() : m_Armed(false), m_Stop(false), m_Fired(false), m_FiredAfterMs(0),
+                  m_ArmedMs(0), m_LimitMs(0) {}
+    ~HaltGuard() {
+        if (!m_Armed)
+            return;
+        AssertionResult r = Release();
+        ADD_FAILURE() << "halt_if_hws_hang guard left while armed (the test step ended "
+                         "early); " << (r ? std::string("restored to 0") : r.message());
+    }
+
+    // Set halt_if_hws_hang to @value (from 0) and read it back.
+    AssertionResult Arm(long long value) {
+        if (m_Armed || g_HaltArmed)
+            return AssertionFailure() << "halt_if_hws_hang is already armed";
+
+        long long cur = -1;
+        if (!ReadKnob("halt_if_hws_hang", &cur))
+            return AssertionFailure() << "cannot read " HALT_IF_HWS_HANG_PATH;
+        if (cur != 0)
+            return AssertionFailure() << "halt_if_hws_hang is " << cur << ", expected 0 before "
+                                         "arming";
+        if (!g_HaltAtExitRegistered) {
+            if (atexit(HaltAtExit) != 0)
+                return AssertionFailure() << "cannot register the halt_if_hws_hang exit hook";
+            g_HaltAtExitRegistered = true;
+        }
+
+        m_Armed = true;
+        InstallHandlers();
+        g_HaltOwner = getpid();
+        g_HaltArmed = 1;  // before the write: a signal during it restores 0
+
+        std::string why;
+        if (!WriteKnob("halt_if_hws_hang", value, &why)) {
+            Release();
+            return AssertionFailure() << why;
+        }
+        if (!g_HaltArmed) {
+            // A handled signal restored 0 during the write; the write may have come after.
+            Release();
+            return AssertionFailure() << "a signal arrived while setting halt_if_hws_hang";
+        }
+        if (!ReadKnob("halt_if_hws_hang", &cur) || cur != value) {
+            Release();
+            return AssertionFailure() << "halt_if_hws_hang reads " << cur << " after writing "
+                                      << value;
+        }
+
+        m_LimitMs = HaltWatchdogMs();
+        m_ArmedMs = NowMs();
+        m_Stop = false;
+        m_Fired = false;
+        try {
+            m_Watchdog = std::thread(&HaltGuard::Watchdog, this);
+        } catch (const std::exception &e) {
+            Release();
+            return AssertionFailure() << "cannot start the halt_if_hws_hang watchdog: "
+                                      << e.what();
+        }
+        LOG() << "halt_if_hws_hang set to 0x" << std::hex << value << std::dec
+              << " (kernel tainted); watchdog restores 0 after " << m_LimitMs << " ms"
+              << std::endl;
+        return AssertionSuccess();
+    }
+
+    // Write 0, read it back and remove the signal handlers. Idempotent. Fails if
+    // the read-back is not 0 or the watchdog had to restore it.
+    AssertionResult Release() {
+        if (!m_Armed)
+            return AssertionSuccess();
+
+        {
+            std::lock_guard<std::mutex> g(m_Lock);
+            m_Stop = true;
+            m_Cv.notify_all();
+        }
+        if (m_Watchdog.joinable())
+            m_Watchdog.join();
+
+        // Always written: a handled signal may have cleared g_HaltArmed and
+        // returned to a write that set the value again.
+        std::string why;
+        const bool written = WriteKnob("halt_if_hws_hang", 0, &why);
+        g_HaltArmed = 0;
+        RestoreHandlers();
+        m_Armed = false;
+
+        long long v = -1;
+        if (!written)
+            return AssertionFailure() << why << "; restore it by hand: echo 0 > "
+                                         HALT_IF_HWS_HANG_PATH;
+        if (!ReadKnob("halt_if_hws_hang", &v) || v != 0)
+            return AssertionFailure() << "halt_if_hws_hang reads " << v << " after writing 0";
+        LOG() << "halt_if_hws_hang restored to 0" << std::endl;
+        if (m_Fired)
+            return AssertionFailure() << "halt_if_hws_hang was restored by the watchdog after "
+                                      << m_FiredAfterMs << " ms (limit " << m_LimitMs
+                                      << " ms): the test step took too long";
+        return AssertionSuccess();
+    }
+
+    HaltGuard(const HaltGuard&) = delete;
+    HaltGuard& operator=(const HaltGuard&) = delete;
+
+ private:
+    void InstallHandlers() {
+        struct sigaction sa;
+
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = HaltSignalHandler;
+        sa.sa_flags = SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        for (int i = 0; i < kNumHaltSignals; i++)
+            sigaddset(&sa.sa_mask, kHaltSignals[i]);
+
+        for (int i = 0; i < kNumHaltSignals; i++) {
+            // Saved before installing, so the handler always finds it.
+            if (sigaction(kHaltSignals[i], nullptr, &g_HaltOldAction[i]) != 0)
+                continue;
+            if (!(g_HaltOldAction[i].sa_flags & SA_SIGINFO) &&
+                g_HaltOldAction[i].sa_handler == SIG_IGN)
+                continue;  // ignored: it cannot end the process
+            g_HaltInstalled[i] = 1;
+            if (sigaction(kHaltSignals[i], &sa, nullptr) != 0)
+                g_HaltInstalled[i] = 0;
+        }
+    }
+
+    void RestoreHandlers() {
+        for (int i = 0; i < kNumHaltSignals; i++) {
+            if (g_HaltInstalled[i]) {
+                sigaction(kHaltSignals[i], &g_HaltOldAction[i], nullptr);
+                g_HaltInstalled[i] = 0;
+            }
+        }
+    }
+
+    void Watchdog() {
+        std::unique_lock<std::mutex> g(m_Lock);
+
+        if (m_Cv.wait_for(g, std::chrono::milliseconds(m_LimitMs), [this]() { return m_Stop; }))
+            return;
+        WriteHaltZero();
+        g_HaltArmed = 0;
+        m_Fired = true;
+        m_FiredAfterMs = NowMs() - m_ArmedMs;
+    }
+
+    bool m_Armed;             // Arm() set the parameter; Release() not done yet
+    std::mutex m_Lock;        // guards m_Stop, m_Fired and m_FiredAfterMs
+    std::condition_variable m_Cv;
+    bool m_Stop;
+    bool m_Fired;             // the watchdog restored 0
+    HSAuint64 m_FiredAfterMs;
+    HSAuint64 m_ArmedMs;
+    unsigned int m_LimitMs;
+    std::thread m_Watchdog;
+};
 
 /* ---- control channel ---------------------------------------------------- */
 
@@ -583,6 +1094,168 @@ TEST_F(KFDResetTest, KnobRecoveryDefault) {
     std::string fullReset;
     if (WaitForDmesg(kFullResetRe, 0, &fullReset)) {
         ADD_FAILURE() << "per-queue reset escalated to a full GPU reset: " << fullReset;
+        EXPECT_TRUE(RunInChild([this](ResetPeer &) { EXPECT_TRUE(DeviceUsable(m_Node)); }));
+    } else {
+        EXPECT_TRUE(DeviceUsable(m_Node));
+    }
+
+    TEST_END
+}
+
+/**
+ * KFDResetTest.KnobHaltOnQueueReset_HwsOnly
+ *
+ * amdgpu.halt_if_hws_hang=0x4 must make the driver halt right before it resets
+ * a hung queue (reset_queues_on_hws_hang() spins while the bit is set, holding
+ * the queue manager's lock), and the queue reset must follow once the bit is
+ * cleared. This checks that a non-zero 0x4 halts before the per-queue reset; it
+ * does not prove that the bitmask is selective (that other values or bits do not
+ * halt there, or that 0x4 does not halt a full reset). That would need a separate
+ * full-reset test (0x4 plus hang_hws), left as a follow-up.
+ * The parent sets the parameter at runtime (HaltGuard) after the child
+ * has started. The child wedges a queue of its own (HangByPreemptFail()) and
+ * destroys it. The parent then checks:
+ *   - the preemption of the hung queue failed ("Queue preemption failed"); a halt
+ *     at the fence timeout instead ("qcm fence wait loop timeout expired") means
+ *     the HIQ unmap itself timed out, so the halt point under test was never
+ *     reached: a failure that does not identify the driver's halt_if_hws_hang
+ *     semantics (an on/off driver halts at the same point and passes);
+ *   - for kHaltConfirmMs: no reset message, the destroy has not returned and the
+ *     child is alive;
+ *   - debugfs kfd/hqds is readable while halted (bounded read); this gpu's active
+ *     HQDs are logged. kfd/mqds and snapshots take the lock the halt holds, so
+ *     they are not read until the halt is released;
+ * then releases the halt (0, read back) and checks that within kReleaseToResetMs
+ * the destroy returns and "Queues reset on process" is logged, that the child
+ * gets exactly one GPU_HANG event, that the parameter reads 0 and that the
+ * device is usable. Writing halt_if_hws_hang taints the kernel (README.txt).
+ */
+TEST_F(KFDResetTest, KnobHaltOnQueueReset_HwsOnly) {
+    TEST_START(TESTPROFILE_RUNALL);
+
+    LOG() << "Knobs: " << KnobSummary() << std::endl;
+    ASSERT_TRUE(Require(NEED_HWS | NEED_PER_QUEUE_RESET));
+    ASSERT_TRUE(RequireKnobs({{"halt_if_hws_hang", KnobReq::Eq, 0}},
+                             "set it back with: echo 0 > " HALT_IF_HWS_HANG_PATH));
+    {
+        // Opening for writing does not change the parameter.
+        const int fd = open(HALT_IF_HWS_HANG_PATH, O_WRONLY | O_CLOEXEC);
+        const int err = errno;
+        ASSERT_GE(fd, 0) << "reset lane misconfigured: cannot open " HALT_IF_HWS_HANG_PATH
+                            " for writing (" << strerror(err) << ")";
+        close(fd);
+    }
+    ExpectReset(ResetScope::PerQueue);
+
+    const unsigned int resetMs = ResetTimeoutMs();
+    const unsigned int cmdMs = CommandTimeoutMs(resetMs);
+    const unsigned int preemptMs = PreemptionTimeoutMs();
+    const HSAuint32 gpuId = GpuIdOf(m_NodeInfo.GetNodeProperties(m_Node), m_Node);
+
+    // Never signalled: the parent owns no queue.
+    HwExceptionWatcher parentWatch(m_Node);
+    ASSERT_SUCCESS(parentWatch.Status());
+
+    Child *child = SpawnChild([this, resetMs, cmdMs](ResetPeer &peer) {
+        HwExceptionWatcher watch(m_Node);
+        ASSERT_SUCCESS(watch.Status());
+        PM4Queue queue;
+        ASSERT_SUCCESS(queue.Create(m_Node));
+        ASSERT_TRUE(peer.Send(MSG_READY)) << "parent gone";
+
+        // Hang only once the parent has armed the halt.
+        ASSERT_TRUE(ExpectCommand(peer, "child", CMD_HANG, cmdMs));
+        ASSERT_TRUE(HangByPreemptFail(queue));
+        ASSERT_TRUE(peer.Send(MSG_DESTROYING)) << "parent gone";
+        const HSAuint64 start = NowMs();
+        const HSAKMT_STATUS st = queue.Destroy();
+        LOG() << "child: destroying the hung queue returned " << st << " after "
+              << NowMs() - start << " ms" << std::endl;
+        ASSERT_TRUE(peer.Send(MSG_DESTROYED)) << "parent gone";
+
+        AssertionResult one = ExpectOneReset(watch, resetMs, m_Node);
+        EXPECT_TRUE(one) << "child: own per-queue reset after the halt was released";
+        ASSERT_TRUE(peer.Send(one ? MSG_OK : MSG_FAILED)) << "parent gone";
+
+        ASSERT_TRUE(ExpectCommand(peer, "child", CMD_DONE, cmdMs));
+    });
+    ASSERT_NOTNULL(child);
+    ASSERT_TRUE(AwaitByte(child->peer, "child", MSG_READY, ChildWaitTimeoutMs()));
+
+    bool destroyed = false;  // the child reported that its destroy returned
+    bool fenceTimeout = false;  // HIQ unmap timed out before the queue-reset halt point
+    {
+        // Armed only inside this block: no SpawnChild(), ReapChild(), RunInChild()
+        // or fork() in here (see HaltGuard).
+        HaltGuard guard;
+        ASSERT_TRUE(guard.Arm(kHaltBeforeQueueReset));
+
+        LOG() << "The child hangs a queue and destroys it" << std::endl;
+        ASSERT_TRUE(child->peer.Send(CMD_HANG)) << "child gone";
+        // HangByPreemptFail() waits up to 5 s for the bad packet to be fetched.
+        ASSERT_TRUE(AwaitByte(child->peer, "child", MSG_DESTROYING, 5000 + ChildWaitTimeoutMs()));
+
+        std::string line;
+        ASSERT_TRUE(WaitForDmesg(kHaltPointRe, preemptMs + 10000, &line))
+            << "the hung queue's preemption did not fail";
+        if (line.find("qcm fence wait loop timeout expired") != std::string::npos) {
+            fenceTimeout = true;
+            ADD_FAILURE() << "HIQ unmap timed out (fence timeout) before the queue-reset halt "
+                             "point was reached (\"" << line << "\")";
+        } else {
+            LOG() << "Preemption failed: " << line << std::endl;
+
+            std::string reset;
+            EXPECT_FALSE(WaitForDmesg(kResetLinesRe, kHaltConfirmMs, &reset))
+                << "reset while halt_if_hws_hang=0x4: " << reset;
+            char c = 0;
+            if (child->peer.Recv(&c, 0)) {
+                destroyed = c == MSG_DESTROYED;
+                ADD_FAILURE() << "the child sent '" << c << "' while halted; its destroy "
+                                 "must block until the halt is released";
+            }
+            EXPECT_TRUE(ChildAlive(child->pid)) << "the child exited while halted";
+
+            std::string hqds;
+            AssertionResult read = ReadBounded(KFD_DEBUGFS "hqds", 5000, &hqds);
+            EXPECT_TRUE(read) << "kfd/hqds must be readable while halted";
+            if (read)
+                LOG() << "kfd/hqds while halted: " << ActiveHqdSummary(hqds, gpuId) << std::endl;
+        }
+
+        const HSAuint64 released = NowMs();
+        EXPECT_TRUE(guard.Release());
+        if (!destroyed) {
+            ASSERT_TRUE(AwaitByte(child->peer, "child", MSG_DESTROYED, kReleaseToResetMs))
+                << "the destroy did not return after the halt was released";
+        }
+        const HSAuint64 waited = NowMs() - released;
+        EXPECT_TRUE(WaitForDmesg("Queues reset on process", waited >= kReleaseToResetMs ? 0 :
+                                 (unsigned int)(kReleaseToResetMs - waited), &line))
+            << "no queue reset within " << kReleaseToResetMs << " ms of releasing the halt";
+        LOG() << "Destroy returned and queue reset logged " << NowMs() - released
+              << " ms after releasing the halt" << std::endl;
+    }
+
+    ASSERT_TRUE(AwaitReply(child->peer, "child", CMD_HANG,
+                           resetMs + kQuietMs + ChildWaitTimeoutMs()));
+    long long halt = -1;
+    EXPECT_TRUE(ReadKnob("halt_if_hws_hang", &halt) && halt == 0)
+        << "halt_if_hws_hang is " << halt << " after the test, expected 0";
+    EXPECT_TRUE(parentWatch.ExpectNone(kCheckQuietMs)) << "the parent owns no queue";
+
+    ASSERT_TRUE(child->peer.Send(CMD_DONE)) << "child gone";
+    EXPECT_TRUE(ReapChild(child)) << "child: see its failures above";
+
+    // The parent does no GPU work after a full reset (see the fixture). A fence
+    // timeout (the HIQ unmap itself timed out, before the queue-reset halt point)
+    // escalates to one through kfd_hws_hang, so only a child may check the
+    // device then.
+    std::string fullReset;
+    if (fenceTimeout || WaitForDmesg(kFullResetRe, 0, &fullReset)) {
+        ADD_FAILURE() << "per-queue reset escalated to a full GPU reset: "
+                      << (fullReset.empty() ? std::string("(HIQ unmap fence timeout)")
+                                            : fullReset);
         EXPECT_TRUE(RunInChild([this](ResetPeer &) { EXPECT_TRUE(DeviceUsable(m_Node)); }));
     } else {
         EXPECT_TRUE(DeviceUsable(m_Node));
