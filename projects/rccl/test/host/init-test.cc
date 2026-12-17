@@ -10863,7 +10863,6 @@ TEST_F(InitMicrotest, CommInitAll_NullDevlistNdevEqualToDeviceCount_UsesEveryDev
   Rank_ReleaseComm(comms[1]);
 }
 
-// ROCM-36586: a fault in the init loop still ends the group, with the error recorded first.
 TEST_F(InitMicrotest, CommInitAll_SetDeviceFaultInLoop_EndsTheGroupWithTheErrorRecorded) {
   InstallDevCommSetupSuccess();
   ScopeExit restoreGroup([] {
