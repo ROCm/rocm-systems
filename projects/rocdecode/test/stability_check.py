@@ -1,0 +1,792 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+#
+# stability_check.py -- decode a set of error/corrupted streams with the
+# videoDecode sample and check that rocDecode handles them gracefully.
+#
+# Every stream is decoded in its own process, once per demuxer (the FFmpeg
+# demuxer and the built-in bitstream reader). A run passes only if the decode
+# session ends normally: the sample reaches its end-of-decode report ("Total
+# pictures decoded") and exits without a signal. Everything else fails the gate:
+#   CRASH    the process died from a signal (SIGSEGV, SIGABRT, ...), even after
+#            the report was printed (e.g. in teardown)
+#   ABORTED  the sample exited before the report, e.g. through a decoder exception
+#   HANG     the decode did not finish within --timeout and was killed
+#   GPU      amdgpu reported a fault, ring timeout or GPU reset in the kernel log
+#            while the stream was decoding (Linux only)
+# Not failures: SKIPPED (exit 77, codec not supported by this GPU), REJECTED (the
+# demuxer, FFmpeg or built-in, could not open the stream), N/A (container files,
+# which the built-in reader cannot read) and EXCLUDED (matched --exclude or the
+# exclude file, <stability dir>/stability_exclude.txt).
+#
+# Streams are located via ROCDECODE_STABILITY_DIR (default
+# $HOME/rocDecodeStability), which holds the per-codec subdirectories
+# AvcStability, HevcStability, Av1Stability and Vp9Stability. Every file under
+# them is a stream. MD5s are not compared: corrupted input has no reference.
+
+import argparse
+import datetime
+import fnmatch
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+SCRIPT_DIR = Path(__file__).resolve().parent  # .../test
+PROJECT_ROOT = SCRIPT_DIR.parent  # .../rocdecode
+IS_WINDOWS = sys.platform == "win32"
+if IS_WINDOWS:
+    DECODE_EXE = (
+        PROJECT_ROOT
+        / "samples"
+        / "videoDecode"
+        / "build"
+        / "Release"
+        / "videodecode.exe"
+    )
+else:
+    DECODE_EXE = PROJECT_ROOT / "samples" / "videoDecode" / "build" / "videodecode"
+_DEFAULT_ROCM = "C:/opt/rocm" if IS_WINDOWS else "/opt/rocm"
+
+# (display name, stream subdirectory, --codec key) in report order
+CODECS = [
+    ("AVC", "AvcStability", "avc"),
+    ("HEVC", "HevcStability", "hevc"),
+    ("AV1", "Av1Stability", "av1"),
+    ("VP9", "Vp9Stability", "vp9"),
+]
+# (key, display name, extra videodecode arguments)
+DEMUXERS = [
+    ("ffmpeg", "FFmpeg demuxer", []),
+    ("builtin", "built-in reader", ["-no_ffmpeg_demux"]),
+]
+# Container formats: the built-in reader only reads elementary streams and IVF.
+CONTAINER_EXTS = {".webm", ".mkv", ".mp4", ".mov", ".avi", ".flv", ".ts", ".m2ts"}
+# Side files that may sit next to the streams.
+IGNORED_EXTS = {".md5", ".txt", ".md", ".csv", ".log", ".json", ".yuv"}
+QUICK_PER_FOLDER = 3
+# Streams known to hang VCN on a given driver/firmware live in this file in the
+# stability dir, so a plain run stays safe on that machine.
+EXCLUDE_FILE_NAME = "stability_exclude.txt"
+
+END_OF_DECODE = "info: Total pictures decoded:"
+# Printed when the demuxer cannot open or identify the stream: by videoDecode for
+# the built-in reader, by VideoDemuxer for FFmpeg (which then carries on, so the
+# decoder later fails on an unknown codec).
+READER_REJECTED_RE = re.compile(
+    r"Failed to create the bitstream reader|Unsupported stream file type or codec type by the bitstream reader"
+)
+FFMPEG_REJECTED_RE = re.compile(
+    r"avformat_open_input failed|avformat_find_stream_info failed|av_find_best_stream failed"
+)
+SKIP_EXIT_CODE = 77
+# amdgpu kernel messages that mean the GPU (VCN) misbehaved. A ring timeout or a
+# reset leaves later results meaningless, so those also stop the sweep.
+GPU_FAULT_RE = re.compile(
+    r"amdgpu.*(page fault|protection fault|timeout|timed out|reset|hang|test failed)|"
+    r"\[drm\].*(GPU reset|ring .* timeout)",
+    re.I,
+)
+GPU_FATAL_RE = re.compile(r"timeout|timed out|reset", re.I)
+# amdgpu names the faulting process on a line following the fault, e.g.
+# "Process videodecode pid 405667 thread videodecod:cs0 pid 405673".
+FAULT_OWNER_RE = re.compile(
+    r"[Pp]rocess\s+(?:information:\s+process\s+)?\S+\s+pid\s+(\d+)"
+)
+OWNER_LOOKAHEAD = 3
+KILL_GRACE_SECONDS = 30
+
+FAIL_STATUSES = ("CRASH", "ABORTED", "HANG", "GPU")
+
+GREEN, RED, YELLOW, NC = "\033[0;32m", "\033[0;31m", "\033[0;33m", "\033[0m"
+
+
+def check_rocm():
+    """Verify ROCM_PATH points at a ROCm install (the sample build derives its
+    compiler from it). Return (ok, message)."""
+    rp = os.environ.get("ROCM_PATH", _DEFAULT_ROCM)
+    note = (
+        "ROCM_PATH=" + rp
+        if os.environ.get("ROCM_PATH")
+        else "ROCM_PATH is unset; defaulting to " + _DEFAULT_ROCM
+    )
+    if IS_WINDOWS:
+        if Path(rp).is_dir():
+            return True, "Using ROCM_PATH=%s (Windows/MSVC)" % rp
+        return False, "ERROR: ROCM_PATH does not exist: %s\n       (%s)" % (rp, note)
+    compiler = Path(rp) / "lib" / "llvm" / "bin" / "amdclang++"
+    if compiler.is_file() and os.access(str(compiler), os.X_OK):
+        return True, "Using ROCM_PATH=%s (amdclang++ found)" % rp
+    return False, (
+        "ERROR: ROCm toolchain not found at: %s\n       (%s)\n"
+        "  Fix: point ROCM_PATH at your ROCm install (the dir containing lib/llvm/bin).\n"
+        "       Skills run cmake in a NON-interactive shell that does not source ~/.bashrc,\n"
+        "       so set ROCM_PATH in ~/.profile (or export it before launching Claude Code)."
+        % (compiler, note)
+    )
+
+
+def report_library(exe):
+    """Print which librocdecode the sample loads, since LD_LIBRARY_PATH can shadow
+    the freshly installed one."""
+    if IS_WINDOWS or not shutil.which("ldd"):
+        return
+    out = subprocess.run(
+        ["ldd", str(exe)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        universal_newlines=True,
+    ).stdout
+    for line in out.splitlines():
+        if "librocdecode" in line:
+            print("librocdecode: " + line.strip())
+    if os.environ.get("LD_LIBRARY_PATH"):
+        print("LD_LIBRARY_PATH=" + os.environ["LD_LIBRARY_PATH"])
+
+
+class KernelLog:
+    """Reads new amdgpu kernel messages through journalctl (dmesg usually needs root)."""
+
+    def __init__(self):
+        self.available = False
+        self.seen = set()
+        if IS_WINDOWS or not shutil.which("journalctl"):
+            return
+        probe = subprocess.run(
+            ["journalctl", "-k", "-n", "1", "--no-pager", "-q"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        self.available = probe.returncode == 0 and probe.stdout.strip() != ""
+
+    def faults_since(self, start, pid):
+        """amdgpu fault lines logged since the datetime START that belong to process PID.
+
+        --since has one-second resolution, so the window can reach back into the
+        previous decode. A fault that names its process ("Process videodecode pid N"
+        on one of the next lines, or earlier in the same incident) is kept only if N
+        is PID; a line with no known owner is kept the first time it is seen."""
+        if not self.available:
+            return []
+        out = subprocess.run(
+            [
+                "journalctl",
+                "-k",
+                "--no-pager",
+                "-q",
+                "-o",
+                "short-precise",
+                "--since",
+                start.strftime("%Y-%m-%d %H:%M:%S"),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        ).stdout
+        lines = out.splitlines()
+        faults = []
+        last_owner = None
+        for i, l in enumerate(lines):
+            m = FAULT_OWNER_RE.search(l)
+            if m:
+                last_owner = int(m.group(1))
+                continue
+            if not GPU_FAULT_RE.search(l):
+                continue
+            # The owner is named on one of the next lines; a line that names none
+            # (e.g. "Starting ... ring reset") continues the latest owner's incident.
+            owner = last_owner
+            for nxt in lines[i + 1 : i + 1 + OWNER_LOOKAHEAD]:
+                if GPU_FAULT_RE.search(nxt):
+                    break
+                m = FAULT_OWNER_RE.search(nxt)
+                if m:
+                    owner = int(m.group(1))
+                    break
+            if owner is not None:
+                if owner == pid:
+                    faults.append(l)
+            elif l not in self.seen:
+                faults.append(l)
+            self.seen.add(l)
+        return faults
+
+
+def read_exclude_file(path):
+    """(glob, reason) pairs from an exclude file: one glob per line, an optional
+    '# reason' after it; blank and comment-only lines are skipped."""
+    exclusions = []
+    with open(str(path)) as f:
+        for line in f:
+            pattern, _, reason = line.partition("#")
+            pattern = pattern.strip()
+            if pattern:
+                exclusions.append((pattern, reason.strip()))
+    return exclusions
+
+
+def find_exclusion(stream, stability_dir, exclusions):
+    """The first (glob, reason) whose glob matches the stream's file name or its path
+    relative to the stability dir (e.g. Av1Stability/ErrorResilience/name.av1)."""
+    rel = stream.relative_to(stability_dir).as_posix()
+    for pattern, reason in exclusions:
+        if fnmatch.fnmatch(stream.name, pattern) or fnmatch.fnmatch(rel, pattern):
+            return pattern, reason
+    return None
+
+
+def list_streams(codec_dir, quick):
+    """Every stream file under a codec dir, in sorted order. QUICK keeps the first
+    few per leaf folder."""
+    streams = sorted(
+        p
+        for p in codec_dir.rglob("*")
+        if p.is_file()
+        and not p.name.startswith(".")
+        and p.suffix.lower() not in IGNORED_EXTS
+    )
+    if not quick:
+        return streams
+    kept, per_folder = [], {}
+    for p in streams:
+        n = per_folder.get(p.parent, 0)
+        if n < QUICK_PER_FOLDER:
+            kept.append(p)
+            per_folder[p.parent] = n + 1
+    return kept
+
+
+def describe_exit(rc):
+    if rc is None:
+        return "killed"
+    if rc < 0:
+        try:
+            return signal.Signals(-rc).name
+        except ValueError:
+            return "signal %d" % -rc
+    if IS_WINDOWS and rc >= 0xC0000000:
+        return "exception 0x%08X" % rc
+    return "exit %d" % rc
+
+
+def is_crash(rc):
+    return rc is not None and (rc < 0 or (IS_WINDOWS and rc >= 0xC0000000))
+
+
+def kill_tree(proc):
+    """Kill the decode process (and its process group on POSIX). Return False if it
+    does not die, which means it is stuck in the kernel driver."""
+    try:
+        if IS_WINDOWS:
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.wait(timeout=KILL_GRACE_SECONDS)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def sync_file(f):
+    """Flush F to disk. A VCN hang can force a hard reboot, which drops anything
+    still in the page cache."""
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def run_stream(exe, stream, demux_args, device, mem_type, timeout, log_path, klog):
+    """Decode one stream; return (status, detail, seconds, gpu_lines, fatal)."""
+    cmd = [str(exe), "-i", str(stream), "-d", str(device)] + demux_args
+    if mem_type is not None:
+        cmd += ["-m", str(mem_type)]
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    start_wall = datetime.datetime.now()
+    t0 = time.time()
+    timed_out = stuck = False
+    with open(str(log_path), "w") as logf:
+        logf.write("$ " + " ".join(cmd) + "\n")
+        # On disk before the decode starts, so the stream that wedged the GPU is
+        # identifiable after a reboot.
+        sync_file(logf)
+        kw = {} if IS_WINDOWS else {"start_new_session": True}
+        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, **kw)
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            stuck = not kill_tree(proc)
+            rc = proc.returncode
+    seconds = time.time() - t0
+    with open(str(log_path), errors="replace") as f:
+        output = f.read()
+    reached_end = END_OF_DECODE in output
+    gpu_lines = klog.faults_since(start_wall, proc.pid)
+    fatal = stuck or any(GPU_FATAL_RE.search(l) for l in gpu_lines)
+
+    if gpu_lines:
+        status, detail = "GPU", gpu_lines[0].strip()
+    elif timed_out:
+        status = "HANG"
+        detail = "no exit after %ds%s" % (
+            timeout,
+            ", unkillable (stuck in driver)" if stuck else "",
+        )
+    elif is_crash(rc):
+        status = "CRASH"
+        detail = describe_exit(rc) + (
+            " after the end-of-decode report" if reached_end else ""
+        )
+    elif reached_end:
+        status, detail = "PASS", describe_exit(rc)
+    elif rc == SKIP_EXIT_CODE:
+        status, detail = "SKIPPED", "codec not supported on this GPU"
+    elif (demux_args and READER_REJECTED_RE.search(output)) or (
+        not demux_args and FFMPEG_REJECTED_RE.search(output)
+    ):
+        rejected_re = READER_REJECTED_RE if demux_args else FFMPEG_REJECTED_RE
+        status, detail = "REJECTED", rejected_re.search(output).group(0)
+    else:
+        status, detail = (
+            "ABORTED",
+            describe_exit(rc) + " before the end-of-decode report",
+        )
+    with open(str(log_path), "a") as logf:
+        logf.write("\n# stability_check: %s (%s), %.1fs\n" % (status, detail, seconds))
+        for l in gpu_lines:
+            logf.write("# kernel: %s\n" % l)
+        sync_file(logf)
+    return status, detail, seconds, gpu_lines, fatal
+
+
+def last_lines(log_path, n=4):
+    try:
+        with open(str(log_path), errors="replace") as f:
+            lines = [
+                l.rstrip()
+                for l in f
+                if l.strip()
+                and not l.startswith(("$ ", "# stability_check", "# kernel"))
+            ]
+    except OSError:
+        return []
+    return lines[-n:]
+
+
+def summary_box(rows, overall_ok):
+    title = "rocDecode Stability"
+    width = max(len(x) for x in [r[0] for r in rows] + ["Overall", title])
+    inner = width + 12
+    line = lambda l, f, r: l + f * inner + r
+    status = {
+        "PASSED": (GREEN, "✓ PASSED"),
+        "FAILED": (RED, "✗ FAILED"),
+        "SKIPPED": (YELLOW, "- SKIPPED"),
+        "NOT RUN": (YELLOW, "- NOT RUN"),
+    }
+    print()
+    print(line("╔", "═", "╗"))
+    print("║  " + title.ljust(inner - 2) + "║")
+    print(line("╠", "═", "╣"))
+    for name, st in rows:
+        color, lbl = status.get(st, (NC, st))
+        pad = inner - len(lbl) - 3
+        print("║  %s %s%s%s  ║" % (name.ljust(pad), color, lbl, NC))
+    print(line("╠", "═", "╣"))
+    color, lbl = (GREEN, "✓ PASSED") if overall_ok else (RED, "✗ FAILED")
+    pad = inner - len(lbl) - 3
+    print("║  %s %s%s%s  ║" % ("Overall".ljust(pad), color, lbl, NC))
+    print(line("╚", "═", "╝"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="rocDecode error-stream stability check")
+    ap.add_argument(
+        "--stability-dir",
+        default=os.environ.get(
+            "ROCDECODE_STABILITY_DIR", str(Path.home() / "rocDecodeStability")
+        ),
+        help="dir with the per-codec stream subdirs (default: $ROCDECODE_STABILITY_DIR "
+        "or $HOME/rocDecodeStability)",
+    )
+    ap.add_argument(
+        "--codec",
+        action="append",
+        choices=[c[2] for c in CODECS],
+        help="only this codec; repeatable (default: all)",
+    )
+    ap.add_argument(
+        "--demuxer",
+        choices=["ffmpeg", "builtin", "both"],
+        default="both",
+        help="demux path(s) to run every stream through (default: both)",
+    )
+    ap.add_argument(
+        "--mem-type",
+        type=int,
+        choices=range(4),
+        default=None,
+        help="output surface memory type passed to videodecode as -m (default: the "
+        "sample's default, 0)",
+    )
+    ap.add_argument(
+        "--timeout",
+        type=int,
+        default=int(os.environ.get("ROCDECODE_STABILITY_TIMEOUT", "180")),
+        help="seconds before a decode counts as hung and is killed (default: 180)",
+    )
+    ap.add_argument("--device", type=int, default=0, help="GPU device id (default: 0)")
+    ap.add_argument(
+        "--quick",
+        action="store_true",
+        help="fast check: the first %d streams of each leaf subfolder"
+        % QUICK_PER_FOLDER,
+    )
+    ap.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="skip streams whose file name, or path relative to the stability dir, "
+        "matches GLOB (e.g. '*Main_10bits_055*'); repeatable",
+    )
+    ap.add_argument(
+        "--exclude-file",
+        default=None,
+        metavar="FILE",
+        help="file of GLOBs to skip, one per line with an optional '# reason' "
+        "(default: <stability-dir>/%s if it exists)" % EXCLUDE_FILE_NAME,
+    )
+    ap.add_argument(
+        "--no-exclude-file",
+        action="store_true",
+        help="ignore the exclude file, e.g. to check whether a driver or firmware "
+        "update fixed the streams listed in it",
+    )
+    ap.add_argument(
+        "--keep-going",
+        action="store_true",
+        help="continue after a GPU reset/ring timeout or an unkillable decode "
+        "(default: stop, since later results are unreliable)",
+    )
+    ap.add_argument(
+        "--exe",
+        default=str(DECODE_EXE),
+        help="videodecode executable (default: the sample's build dir)",
+    )
+    ap.add_argument(
+        "--check-rocm",
+        action="store_true",
+        help="only verify the ROCm toolchain (ROCM_PATH) and exit",
+    )
+    args = ap.parse_args()
+
+    ok, msg = check_rocm()
+    if not ok:
+        print(msg, file=sys.stderr)
+        return 2
+    print(msg)
+    if args.check_rocm:
+        return 0
+
+    exe = Path(args.exe)
+    if not exe.is_file():
+        print("ERROR: videodecode not built: %s" % exe, file=sys.stderr)
+        print(
+            "       Build it first: cmake -S samples/videoDecode -B samples/videoDecode/build"
+            " && cmake --build samples/videoDecode/build",
+            file=sys.stderr,
+        )
+        return 2
+    stability_dir = Path(os.path.expanduser(args.stability_dir))
+    codecs = [c for c in CODECS if not args.codec or c[2] in args.codec]
+    demuxers = [d for d in DEMUXERS if args.demuxer in ("both", d[0])]
+    plan = []
+    for disp, subdir, _ in codecs:
+        codec_dir = stability_dir / subdir
+        streams = list_streams(codec_dir, args.quick) if codec_dir.is_dir() else []
+        plan.append((disp, subdir, codec_dir, streams))
+    exclusions = [(pattern, "--exclude") for pattern in args.exclude]
+    exclude_file = None
+    if not args.no_exclude_file:
+        if args.exclude_file:
+            exclude_file = Path(os.path.expanduser(args.exclude_file))
+            if not exclude_file.is_file():
+                print(
+                    "ERROR: exclude file not found: %s" % exclude_file, file=sys.stderr
+                )
+                return 2
+        elif (stability_dir / EXCLUDE_FILE_NAME).is_file():
+            exclude_file = stability_dir / EXCLUDE_FILE_NAME
+    if exclude_file:
+        exclusions += read_exclude_file(exclude_file)
+    for pattern, _ in exclusions:
+        if not any(
+            find_exclusion(st, stability_dir, [(pattern, "")])
+            for p in plan
+            for st in p[3]
+        ):
+            print(
+                YELLOW + "WARNING: exclude pattern %s matches no stream" % pattern + NC
+            )
+    total_runs = sum(len(p[3]) for p in plan) * len(demuxers)
+    if total_runs == 0:
+        print(
+            "ERROR: no streams found under %s (expected subdirs %s). Set "
+            "ROCDECODE_STABILITY_DIR."
+            % (stability_dir, ", ".join(c[1] for c in codecs)),
+            file=sys.stderr,
+        )
+        return 2
+
+    results_base = Path(
+        os.path.expanduser(
+            os.environ.get(
+                "ROCDECODE_STABILITY_RESULTS_DIR",
+                str(Path.home() / "rocDecode_stability_results"),
+            )
+        )
+    )
+    results_base.mkdir(parents=True, exist_ok=True)
+    # Suffix the timestamp when another run started in the same second.
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    results_dir, n_dup = results_base / stamp, 1
+    while True:
+        try:
+            results_dir.mkdir()
+            break
+        except FileExistsError:
+            results_dir, n_dup = results_base / ("%s_%d" % (stamp, n_dup)), n_dup + 1
+    klog = KernelLog()
+    print("Streams: %s" % stability_dir)
+    print("Results: %s" % results_dir)
+    report_library(exe)
+    if not klog.available and not IS_WINDOWS:
+        print(
+            YELLOW
+            + "WARNING: cannot read the kernel log with journalctl; VCN faults that "
+            "do not crash or hang the decode will go unnoticed." + NC
+        )
+    print(
+        "Mode: %s, demuxer: %s, memory type: %s, timeout: %ds\n"
+        % (
+            "quick" if args.quick else "full",
+            args.demuxer,
+            "sample default" if args.mem_type is None else args.mem_type,
+            args.timeout,
+        )
+    )
+    if exclude_file:
+        print("Exclude file: %s" % exclude_file)
+    elif args.no_exclude_file:
+        print("Exclude file: ignored (--no-exclude-file)")
+    else:
+        print(
+            YELLOW + "WARNING: no exclude file at %s; every stream runs, and one that "
+            "hangs VCN may need a reboot. List known hangers there to skip them."
+            % (stability_dir / EXCLUDE_FILE_NAME)
+            + NC
+        )
+    if exclusions:
+        print("Excluding: %s\n" % ", ".join(p for p, _ in exclusions))
+
+    t_start = time.time()
+    records = []  # (codec, demux key, stream, status, detail, seconds, log)
+    # Each row is written as its stream finishes, so a hard reboot after a VCN
+    # hang keeps the results up to that stream.
+    csvf = open(str(results_dir / "results.csv"), "w")
+    csvf.write("codec,demuxer,stream,status,detail,seconds\n")
+    sync_file(csvf)
+
+    def add(rec):
+        disp, dkey, rel, status, detail, secs, _ = rec
+        records.append(rec)
+        csvf.write(
+            '%s,%s,"%s",%s,"%s",%.1f\n'
+            % (disp, dkey, rel, status, detail.replace('"', "'"), secs)
+        )
+        sync_file(csvf)
+
+    stopped = None
+    n = 0
+    for disp, subdir, codec_dir, streams in plan:
+        for dkey, dname, dargs in demuxers:
+            for stream in streams:
+                n += 1
+                rel = stream.relative_to(codec_dir)
+                tag = "[%*d/%d] %-4s %-7s %s" % (
+                    len(str(total_runs)),
+                    n,
+                    total_runs,
+                    disp,
+                    dkey,
+                    rel,
+                )
+                exclusion = find_exclusion(stream, stability_dir, exclusions)
+                if exclusion:
+                    add(
+                        (
+                            disp,
+                            dkey,
+                            rel,
+                            "EXCLUDED",
+                            exclusion[1] or exclusion[0],
+                            0.0,
+                            None,
+                        )
+                    )
+                    continue
+                if stopped:
+                    add((disp, dkey, rel, "NOT RUN", stopped, 0.0, None))
+                    continue
+                if dargs and stream.suffix.lower() in CONTAINER_EXTS:
+                    add((disp, dkey, rel, "N/A", "container file", 0.0, None))
+                    continue
+                log_path = results_dir / "logs" / subdir / dkey / (str(rel) + ".log")
+                print(tag + " ... ", end="", flush=True)
+                status, detail, secs, gpu_lines, fatal = run_stream(
+                    exe,
+                    stream,
+                    dargs,
+                    args.device,
+                    args.mem_type,
+                    args.timeout,
+                    log_path,
+                    klog,
+                )
+                color = (
+                    GREEN
+                    if status == "PASS"
+                    else (RED if status in FAIL_STATUSES else YELLOW)
+                )
+                print(
+                    "%s%s%s (%.1fs)%s"
+                    % (
+                        color,
+                        status,
+                        NC,
+                        secs,
+                        "" if status == "PASS" else " - " + detail,
+                    )
+                )
+                add((disp, dkey, rel, status, detail, secs, log_path))
+                if fatal and not args.keep_going:
+                    stopped = "sweep stopped after a GPU fault in %s" % rel
+                    print(
+                        RED
+                        + "STOPPING: the GPU reported a reset/ring timeout or the decode "
+                        "could not be killed; later results would be unreliable. Check "
+                        "`journalctl -k` and reboot if the GPU is wedged." + NC
+                    )
+
+    csvf.close()
+
+    # Per codec x demuxer summary.
+    rows = []
+    overall_ok = stopped is None
+    for disp, _, _, streams in plan:
+        for dkey, dname, _ in demuxers:
+            rs = [r for r in records if r[0] == disp and r[1] == dkey]
+            counts = {}
+            for r in rs:
+                counts[r[3]] = counts.get(r[3], 0) + 1
+            failed = sum(counts.get(s, 0) for s in FAIL_STATUSES)
+            ran = sum(counts.get(s, 0) for s in ("PASS",) + FAIL_STATUSES)
+            if not streams:
+                rows.append(("%s, %s (no streams)" % (disp, dname), "SKIPPED"))
+                continue
+            label = "%s, %s (%d/%d graceful" % (disp, dname, counts.get("PASS", 0), ran)
+            for s in ("SKIPPED", "REJECTED", "N/A", "EXCLUDED", "NOT RUN"):
+                if counts.get(s):
+                    label += ", %d %s" % (counts[s], s.lower())
+            label += ")"
+            if failed:
+                overall_ok = False
+                detail = ", ".join(
+                    "%d %s" % (counts[s], s.lower())
+                    for s in FAIL_STATUSES
+                    if counts.get(s)
+                )
+                rows.append((label + " - " + detail, "FAILED"))
+            elif counts.get("NOT RUN"):
+                rows.append((label, "NOT RUN"))
+            elif ran == 0:
+                rows.append((label, "SKIPPED"))
+            else:
+                rows.append((label, "PASSED"))
+
+    failures = [r for r in records if r[3] in FAIL_STATUSES]
+    if failures:
+        print("\nStreams that did not end gracefully:")
+        for disp, dkey, rel, status, detail, secs, log_path in failures:
+            print(
+                "  %s%-7s%s %-4s %-7s %s  (%s)"
+                % (RED, status, NC, disp, dkey, rel, detail)
+            )
+            for l in last_lines(log_path):
+                print("            | " + l[:160])
+            print("            log: %s" % log_path)
+    rejected = [r for r in records if r[3] == "REJECTED"]
+    if rejected:
+        print("\nStreams the demuxer could not open (not counted as failures):")
+        for disp, dkey, rel, status, detail, secs, _ in rejected:
+            print("  %-4s %-7s %s  (%s)" % (disp, dkey, rel, detail))
+    excluded = sorted(
+        set((r[0], r[2], r[4]) for r in records if r[3] == "EXCLUDED"), key=str
+    )
+    if excluded:
+        print("\nExcluded streams (not run):")
+        for disp, rel, reason in excluded:
+            print("  %-4s %s  (%s)" % (disp, rel, reason))
+
+    for dkey, dname, _ in demuxers:
+        rs = [r for r in records if r[1] == dkey and r[3] in ("PASS",) + FAIL_STATUSES]
+        done = sum(1 for r in rs if r[3] == "PASS")
+        print("\nDecode status report of the %d streams (%s):" % (len(rs), dname))
+        print("     - The number of completely decoded streams is %d" % done)
+        print(
+            "     - The number of streams that did not finish decoding is %d"
+            % (len(rs) - done)
+        )
+
+    summary_box(rows, overall_ok)
+    if stopped:
+        print(RED + "Sweep incomplete: " + stopped + NC)
+    elapsed = int(time.time() - t_start)
+    print(
+        "Elapsed: %dm %02ds. Results: %s" % (elapsed // 60, elapsed % 60, results_dir)
+    )
+    return 0 if overall_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
