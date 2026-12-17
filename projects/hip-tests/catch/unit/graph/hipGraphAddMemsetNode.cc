@@ -126,6 +126,105 @@ HIP_TEMPLATE_TEST_CASE(Unit_hipGraphAddMemsetNode_Positive_2DPadding, uint8_t, u
 /**
  * Test Description
  * ------------------------
+ *    - Fill a 2D region that ends exactly at the end of its allocation, with no padding after the
+ * last row, starting at the allocation or at an offset into it, and verify every byte.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphAddMemsetNode.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.1
+ */
+HIP_TEMPLATE_TEST_CASE(Unit_hipGraphAddMemsetNode_Positive_2DExactSize, uint8_t, uint16_t,
+                       uint32_t) {
+  constexpr uint32_t memsetVal = 0xD1E2F304u;
+  constexpr uint8_t paddingVal = 0x3C;
+  constexpr size_t numRows = 4;
+  constexpr size_t numElements = 5;
+  const size_t width = numElements * sizeof(TestType);
+  const size_t pitch = width + 32;
+  const size_t offset = GENERATE(0, 16);
+  const size_t allocSize = offset + pitch * (numRows - 1) + width;
+
+  LinearAllocGuard<uint8_t> dst_d(LinearAllocs::hipMalloc, allocSize);
+  HIP_CHECK(hipMemset(dst_d.ptr(), paddingVal, allocSize));
+
+  hipMemsetParams params{};
+  params.dst = dst_d.ptr() + offset;
+  params.elementSize = sizeof(TestType);
+  params.width = numElements;
+  params.height = numRows;
+  params.pitch = pitch;
+  params.value = memsetVal;
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddMemsetNode(&node, graph, nullptr, 0, &params));
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, hipStreamPerThread));
+  HIP_CHECK(hipStreamSynchronize(hipStreamPerThread));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+
+  std::vector<uint8_t> dst_h(allocSize);
+  HIP_CHECK(hipMemcpy(dst_h.data(), dst_d.ptr(), allocSize, hipMemcpyDeviceToHost));
+  std::vector<uint8_t> expected(allocSize, paddingVal);
+  for (size_t row = 0; row < numRows; row++) {
+    for (size_t column = 0; column < width; column++) {
+      expected[offset + row * pitch + column] =
+          static_cast<uint8_t>(memsetVal >> (8 * (column % sizeof(TestType))));
+    }
+  }
+  const auto mismatch = std::mismatch(dst_h.begin(), dst_h.end(), expected.begin());
+  INFO("element size " << sizeof(TestType) << " offset " << offset << ": first mismatch at byte "
+                       << (mismatch.first - dst_h.begin()));
+  REQUIRE(mismatch.first == dst_h.end());
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Verify that a 2D region one byte larger than what remains of its allocation is rejected,
+ * starting at the allocation or at an offset into it.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphAddMemsetNode.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.1
+ */
+HIP_TEMPLATE_TEST_CASE(Unit_hipGraphAddMemsetNode_Negative_2DTooSmall, uint8_t, uint16_t,
+                       uint32_t) {
+  constexpr size_t numRows = 4;
+  constexpr size_t numElements = 5;
+  const size_t width = numElements * sizeof(TestType);
+  const size_t pitch = width + 32;
+  const size_t offset = GENERATE(0, 16);
+  const size_t allocSize = offset + pitch * (numRows - 1) + width - 1;
+
+  LinearAllocGuard<uint8_t> dst_d(LinearAllocs::hipMalloc, allocSize);
+
+  hipMemsetParams params{};
+  params.dst = dst_d.ptr() + offset;
+  params.elementSize = sizeof(TestType);
+  params.width = numElements;
+  params.height = numRows;
+  params.pitch = pitch;
+  params.value = 0x5A;
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK_ERROR(hipGraphAddMemsetNode(&node, graph, nullptr, 0, &params), hipErrorInvalidValue);
+  (void)hipGetLastError();
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Test Description
+ * ------------------------
  *    - Verify API behaviour with invalid arguments:
  *        -# pGraphNode is nullptr
  *        -# graph is nullptr
