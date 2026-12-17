@@ -2469,7 +2469,7 @@ bool Instrumentor::ensure_source_facts(TextEditError &error) {
   if (rewritable(error) == nullptr) {
     return false;
   }
-  if (CheckedTextEdits::validate_source_extent(obj_, error).failed()) {
+  if (CheckedTextEdits::validate_source_extent(*rewritable_, error).failed()) {
     return false;
   }
   std::string decoder_error;
@@ -2597,7 +2597,7 @@ bool Instrumentor::ensure_source_facts(TextEditError &error) {
   }
   const CodeObjectPatcher patcher(obj_);
   FailureOr<TextEditReferences> references = CheckedTextEdits::collect_references(
-      obj_, arch_, facts->boundaries, patcher, kernel_entries, error);
+      *rewritable_, arch_, facts->boundaries, patcher, kernel_entries, error);
   if (references.failed()) {
     return false;
   }
@@ -3237,16 +3237,8 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
     out.errors.push_back(std::move(err));
     return out;
   }
-  if (obj_.text_sections().empty()) {
-    out.errors.emplace_back("code object has no .text section");
-    return out;
-  }
-  // TODO: support multi-text code objects. Anchor offsets would need to identify
-  // which .text section they belong to.
-  if (obj_.text_sections().size() > 1) {
-    out.errors.emplace_back("code object has multiple .text sections; currently supports only one");
-    return out;
-  }
+  // obj_ is rewritable (checked above), so it has exactly one `.text` and anchor offsets name it
+  // (ElfAssumption::OneExecutableText).
   // A join keeps its fallthrough edge, but its SGPR-held resume edge to the waiting side
   // is unknown. G_FORK also has an unknown SGPR-held target. Liveness can miss registers
   // needed on those paths, allowing scratch allocation to clobber them.
@@ -3735,17 +3727,13 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     return result;
   }
   std::string error;
-  if (!ensure_blocks_built(&error) || obj_.text_sections().size() != 1) {
-    result.errors.push_back(error.empty() ? "entry requests require one text section" : error);
+  if (!ensure_blocks_built(&error)) {
+    result.errors.push_back(error);
     return result;
   }
+  // obj_ is rewritable (checked above), so `.text` is its sole allocated executable section
+  // (ElfAssumption::OneExecutableText).
   const Section *text = obj_.text_sections().front();
-  const std::vector<const Section *> &executable_sections = obj_.allocated_executable_sections();
-  if (executable_sections.size() != 1 || executable_sections.front() != text) {
-    result.errors.emplace_back(
-        "entry requests require .text to be the sole allocated executable section");
-    return result;
-  }
   const std::span<const uint8_t> original(reinterpret_cast<const uint8_t *>(obj_.image_data()),
                                           obj_.image_size());
   const std::vector<KernelDescriptorInfo> kernels =
@@ -3982,7 +3970,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     std::optional<TextEditReferences> local_references;
     if (!source_facts_) {
       FailureOr<TextEditReferences> collected = CheckedTextEdits::collect_references(
-          obj_, arch_, source_boundaries, patcher, entries, edit_error);
+          *rewritable_, arch_, source_boundaries, patcher, entries, edit_error);
       if (collected.failed()) {
         result.errors.push_back("anchor edit transaction: " + edit_error.message);
         result.edit_error = std::move(edit_error);
@@ -4941,7 +4929,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     std::optional<TextEditReferences> local_references;
     if (!source_facts_) {
       FailureOr<TextEditReferences> collected = CheckedTextEdits::collect_references(
-          obj_, arch_, source_boundaries, patcher, kernel_entries, edit_error);
+          *rewritable_, arch_, source_boundaries, patcher, kernel_entries, edit_error);
       if (collected.failed()) {
         result.errors.push_back("anchor edit transaction: " + edit_error.message);
         result.edit_error = std::move(edit_error);

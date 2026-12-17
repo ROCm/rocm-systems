@@ -1278,6 +1278,17 @@ TEST(ElfAssumptions, HoldForTheDefaultLayout) {
   EXPECT_EQ(broken_assumption(make_relocation_elf(records)), std::nullopt);
 }
 
+// The checks assume a code object the loader accepted; verify() refuses any other.
+TEST(ElfAssumptions, RefuseAnInvalidObject) {
+  std::vector<uint8_t> image = make_storage_elf();
+  image.resize(sizeof(Elf64_Ehdr));
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_FALSE(object.is_valid());
+  ElfAssumption failed = ElfAssumption::OneExecutableText;
+  EXPECT_TRUE(RewritableCodeObject::verify(object, failed).failed());
+  EXPECT_EQ(failed, ElfAssumption::WellFormedTables);
+}
+
 // .text may be empty, as in data-only objects, but must be the one executable section.
 TEST(ElfAssumptions, RequireOneExecutableSectionNamedText) {
   struct Case {

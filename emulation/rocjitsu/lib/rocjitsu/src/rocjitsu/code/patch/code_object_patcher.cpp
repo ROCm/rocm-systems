@@ -1467,6 +1467,9 @@ struct MovedStorage {
 
 // The first ElfAssumption @p obj does not satisfy.
 [[nodiscard]] std::optional<ElfAssumption> violated_elf_assumption(const AmdGpuCodeObject &obj) {
+  if (!obj.is_valid()) {
+    return ElfAssumption::WellFormedTables;
+  }
   const std::vector<const Section *> &text = obj.text_sections();
   const std::vector<const Section *> &executable = obj.allocated_executable_sections();
   if (text.size() != 1 || executable.size() != 1 || text.front() != executable.front() ||
