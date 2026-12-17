@@ -672,6 +672,10 @@ def main():
         os.replace(str(tmp), str(csv_path))
         csvf = open(str(csv_path), "a")
 
+    # Every reset/ring timeout seen, whichever process it names: it fails the run
+    # even with --keep-going or when no decode of ours owns it.
+    gpu_fatal_lines = []
+
     def check_kernel_log(current, after_sweep=False):
         """Match new amdgpu fault lines to decodes. A line naming a decode's pid marks
         that decode GPU even if it already finished (amdgpu can report a job timeout
@@ -686,8 +690,11 @@ def main():
         for line, owner in klog.poll(sweep_start, final=after_sweep):
             # OWNER_PENDING matches no decode, so it only counts toward stopping.
             rec = current if owner is None else pid_records.get(owner)
-            if GPU_FATAL_RE.search(line) and fatal_line is None:
-                fatal_line = line.strip()
+            if GPU_FATAL_RE.search(line):
+                if fatal_line is None:
+                    fatal_line = line.strip()
+                if line.strip() not in gpu_fatal_lines:
+                    gpu_fatal_lines.append(line.strip())
             if rec is None:
                 continue
             with open(str(rec[6]), "a") as logf:
@@ -794,13 +801,11 @@ def main():
             flush=True,
         )
         time.sleep(KERNEL_DRAIN_SECONDS)
-        drain_fatal = check_kernel_log(last_run, after_sweep=True)
-        if drain_fatal and not stopped:
-            stopped = "GPU fault after the last decode: %s" % drain_fatal
+        check_kernel_log(last_run, after_sweep=True)
 
     # Per codec x demuxer summary.
     rows = []
-    overall_ok = stopped is None
+    overall_ok = stopped is None and not gpu_fatal_lines
     for disp, _, _, streams in plan:
         for dkey, dname, _ in demuxers:
             rs = [r for r in records if r[0] == disp and r[1] == dkey]
@@ -866,9 +871,20 @@ def main():
             % (len(rs) - done)
         )
 
+    if gpu_fatal_lines:
+        rows.append(
+            (
+                "GPU reset/ring timeout (%d kernel lines)" % len(gpu_fatal_lines),
+                "FAILED",
+            )
+        )
     summary_box(rows, overall_ok)
     if stopped:
         print(RED + "Sweep incomplete: " + stopped + NC)
+    if gpu_fatal_lines:
+        print(RED + "GPU reset/ring timeout during the sweep:" + NC)
+        for l in gpu_fatal_lines[:3]:
+            print("  " + l)
     elapsed = int(time.time() - t_start)
     print(
         "Elapsed: %dm %02ds. Results: %s" % (elapsed // 60, elapsed % 60, results_dir)
