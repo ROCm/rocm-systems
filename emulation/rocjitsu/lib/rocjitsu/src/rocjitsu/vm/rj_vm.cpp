@@ -10,6 +10,7 @@
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/gpu_info.h"
@@ -30,6 +31,7 @@ RJ_DIAGNOSTIC_POP
 #include <cerrno>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -61,6 +63,31 @@ void shutdown_plugin_group(rj_vm_t *vm) {
   if (vm && vm->soc && vm->plugin_group_active.exchange(false, std::memory_order_acq_rel)) {
     vm->soc->plugin_group().onShutdown();
   }
+}
+
+Sysfs::PeerLinks peer_discovery(const config::LoadedConfig &loaded, const VirtualMachine &vm,
+                                bool daemon) {
+  if (!loaded.system_graph.explicit_manifest) {
+    return Sysfs::PeerLinks::LegacyXgmi;
+  }
+  const uint64_t n = vm.num_socs();
+  // libhsakmt includes even NoPeerToPeerDMA links in the default VRAM
+  // map. Keep local allocations owner-only unless the manifest opts in.
+  if (!loaded.system_graph.advertise_sdma_peer_links || !daemon ||
+      loaded.exec_mode != simdojo::ExecMode::FUNCTIONAL || n < 2 ||
+      std::ranges::any_of(loaded.devices, [](const auto &dev) { return !dev.num_sdma_engines; })) {
+    return Sysfs::PeerLinks::None;
+  }
+  // Sysfs advertises every peer. The installed projection contains at most
+  // one route per unordered pair, excluding ambiguous and remote paths.
+  const auto routes = vm.peer_routes().routes();
+  if (routes.size() != n * (n - 1) / 2 || !std::ranges::all_of(routes, [](const auto &route) {
+        return route.hop_classes.size() == 1 &&
+               route.hop_classes.front() == config::SystemLinkClass::InfinityFabric;
+      })) {
+    return Sysfs::PeerLinks::None;
+  }
+  return Sysfs::PeerLinks::Pcie;
 }
 
 rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, rj_vm_t **handle,
@@ -133,14 +160,10 @@ rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, 
 
   if (serve) {
     s->engine->register_as_primary();
-    // Legacy replicated-GPU configs keep their XGMI discovery metadata for
-    // compatibility. Manifest routes can execute local effects through the
-    // VM-owned fabric, but they do not establish native XGMI discovery through
-    // the stock driver. Keep KFD links, hive IDs, and XGMI SDMA counts quiet.
     const bool topology_ready =
         !loaded.devices.empty()
             ? s->vm->driver()->setup_topology(loaded.devices, num_xcds,
-                                              !loaded.system_graph.explicit_manifest,
+                                              peer_discovery(loaded, *s->vm, daemon),
                                               loaded.system_graph.explicit_manifest, loaded.pci)
             : s->vm->driver()->setup_topology(loaded.device, num_xcds, loaded.pci);
     if (!topology_ready) {
@@ -150,6 +173,7 @@ rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, 
     s->vm->driver()->open();
   }
 
+  s->vm->log_arithmetic_policy();
   s->loaded = std::move(loaded);
   *handle = s.release();
   return ROCJITSU_STATUS_SUCCESS;
@@ -435,7 +459,7 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
   const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
   const SimulatedKfd::ScopedIngressCache ingress_cache;
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
-  auto exit = vm->engine->run();
+  auto exit = vm->engine->run_with_worker_scope<amdgpu::WorkerDecodeCacheScope>();
   record_statistics_exit(vm, exit);
 
   if (ticks_executed) {

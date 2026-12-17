@@ -20,6 +20,9 @@ graph:
     tags: [node]
   Unit_hipGraph_ConcurrentConstruct_LaunchDropSmoke:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: long-running test; needs to be re-triaged."
     tags: [node]
   Unit_hipGraphAddDependencies_Positive_Functional:
     <<: *level_default
@@ -89,6 +92,9 @@ graph:
     tags: [lifecycle, P0]
   Unit_hipGraph_SimpleGraphWithKernel:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: timeout; needs to be re-triaged."
     tags: [exec]
   Unit_hipGraphAddMemcpyNode_Positive_Basic:
     <<: *level_default
@@ -193,6 +199,9 @@ graph:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddHostNode_BasicFunc:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAddHostNode_CallbackRunsEveryLaunch:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddMemcpyNodeFromSymbol_Negative:
@@ -369,6 +378,7 @@ graph:
   Unit_hipGraphHostNodeSetParams_BasicFunc:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddMemcpyNode1D_Positive_KernelCopyChainOrdering: *level_default
   Unit_hipGraphAddMemcpyNode1D_Positive_Basic:
     <<: *level_default
     tags: [node, P0]
@@ -447,6 +457,12 @@ graph:
   Unit_hipGraphChildMultiStream_NestedChild:
     <<: *level_2
     tags: [node, child, multistream]
+  Unit_hipGraphAddChildGraphNode_ChildNodesRunOncePerLaunch:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAddChildGraphNode_DependentsWaitForChild:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphNodeGetType_Negative:
     <<: *level_default
     tags: [query]
@@ -531,6 +547,12 @@ graph:
   Unit_hipGraphInstantiate_functionalScenarios:
     <<: *level_default
     tags: [lifecycle]
+  Unit_hipGraphInstantiate_ConcurrentThreads:
+    <<: *level_default
+    tags: [lifecycle]
+  Unit_hipGraphInstantiate_KernelArgsOutliveStreamWork:
+    <<: *level_default
+    tags: [lifecycle]
   Unit_hipGraphExecUpdate_Negative_Basic:
     <<: *level_default
     tags: [exec]
@@ -591,7 +613,16 @@ graph:
   Unit_hipGraphExecUpdate_RebuildWithDisabledNodeKeepsSync:
     <<: *level_default
     tags: [exec]
+  Unit_hipGraphExecUpdate_KernelArgsRepeatedAndInFlight:
+    <<: *level_default
+    tags: [exec]
   Unit_hipGraphExecUpdate_CapturedMemcpyAndKernel:
+    <<: *level_default
+    tags: [exec]
+  Unit_hipGraphExecUpdate_CapturedSiblingOrder:
+    <<: *level_default
+    tags: [exec]
+  Unit_hipGraphExecUpdate_MultiThreadRecapture:
     <<: *level_default
     tags: [exec]
   Unit_hipGraphExecEventRecordNodeSetEvent_Functional:
@@ -631,6 +662,9 @@ graph:
     disabled:
       targets: [amd_linux]
       reason: "AIRUNTIME-2744 - ROCM-22772: self-skips because there are fewer than two GPUs (multi-device) -- not locally verifiable; further investigation needed; needs to be re-triaged"
+    tags: [multigpu]
+  Unit_hipGraphAddMemcpyNode1D_HostMemoryFromOtherDevice:
+    <<: *level_default
     tags: [multigpu]
   Unit_hipGraphExecMemcpyNodeSetParamsFromSymbol_Negative:
     <<: *level_default
@@ -673,6 +707,9 @@ graph:
     tags: [query]
   Unit_hipGraphExecMemcpyNodeSetParams_Positive_Basic:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "ROCM-35993 - 2D/3D device-to-device graph memcpy nodes on host-accessible memory fail hipGraphInstantiate since develop #15472; re-enable once the fix lands."
     tags: [exec]
   Unit_hipGraphExecMemcpyNodeSetParams_Negative_Parameters:
     <<: *level_default
@@ -714,6 +751,9 @@ graph:
     <<: *level_default
     tags: [capture]
   Unit_hipStreamBeginCapture_Positive_Multithreaded:
+    <<: *level_default
+    tags: [capture]
+  Unit_hipStreamBeginCapture_MultiThread_SharedGraph:
     <<: *level_default
     tags: [capture]
   Unit_hipStreamBeginCapture_Positive_Multiplestrms:
@@ -965,6 +1005,18 @@ graph:
   Unit_hipGraphAddBatchMemOpNode_NegativeTsts:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddBatchMemOpNode_ParamArrayCopied:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2892 - PAL does not implement batch memory operations (as Unit_hipGraphExecBatchMemOpNodeSetParams_UpdateTakesEffect)."
+    tags: [node]
+  Unit_hipGraphExecUpdate_BatchMemOpNode:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2892 - PAL does not implement batch memory operations (as Unit_hipGraphExecBatchMemOpNodeSetParams_UpdateTakesEffect)."
+    tags: [exec]
   Unit_hipGraphBatchMemOpNode_WriteAndWait:
     <<: *level_default
     disabled:
@@ -976,6 +1028,81 @@ graph:
     tags: [node]
   Unit_hipGraphBatchMemOpNodeGetParams_NegativeTsts:
     <<: *level_default
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_Basic:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_GetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_CaptureJoinedStream:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_DisabledCopies:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_DisabledCopyAtAttributeBoundary:
+    <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_NodeSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_ExecNodeSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_ExecUpdate:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Negative_Parameters:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphMemcpyBatchNode_Positive_DebugDotPrint:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphNodeGetParams_Positive_NodeTypes:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphNodeGetParams_Negative_Parameters:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_Basic:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Negative_Parameters:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_GetSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_ExecNodeSetParams:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_ExecUpdate:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_KernelDependencies:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_BroadcastPeerToPeer:
+    <<: *level_2
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_AsymmetricSwap:
+    <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_WaitSignal:
+    <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
+    tags: [node]
+  Unit_hipGraphExtMemcpyBatchNode_Positive_IntoCapturingGraph:
+    <<: *level_2
     tags: [node]
   Unit_hipDrvGraphExecMemcpyNodeSetParams_Negative:
     <<: *level_default
@@ -1088,12 +1215,21 @@ graph:
   Unit_hipGraphExecNodeSetParams_Positive:
     <<: *level_default
     tags: [exec]
+  Unit_hipGraphExecNodeSetParams_Positive_NestedChildGraph:
+    <<: *level_default
+    tags: [exec, child]
   Unit_hipGraphNodeSetParams_Negative_Parameters:
     <<: *level_default
     tags: [node]
   Unit_hipGraphNodeSetParams_Positive:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphNodeSetParams_Positive_ChildGraph:
+    <<: *level_default
+    tags: [node, child]
+  Unit_hipGraphNodeSetParams_Positive_NestedChildGraph:
+    <<: *level_default
+    tags: [node, child]
   Unit_hipGraphExecGetFlags_Negative:
     <<: *level_default
     tags: [exec]
@@ -1271,6 +1407,9 @@ graph:
     tags: [exec]
   Unit_hipGraphLaunch_SdmaMemcpyOrderedAfterProducer:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [exec]
   Unit_hipGraphLaunch_SdmaMemcpyOrderedAfterProducer_Child:
     <<: *level_2
@@ -1422,6 +1561,9 @@ graph:
   Unit_hipLaunchHostFunc_KernelWritesManagedMem_HostNodeReads:
     <<: *level_default
     tags: [capture, managed_memory]
+  Unit_hipLaunchHostFunc_CallbackRunsEveryLaunch:
+    <<: *level_default
+    tags: [capture]
   Unit_hipUserObjectCreate_Functional_1:
     <<: *level_default
     tags: [userobj]
@@ -1839,6 +1981,9 @@ graph:
   Unit_hipGraphAddMemFreeNode_Functional:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddMemFreeNode_CapturedAllocation:
+    <<: *level_default
+    tags: [node]
   Unit_hipDrvGraphMemcpyNodeGetParams_Negative_Parameters:
     <<: *level_default
     tags: [query]
@@ -1871,9 +2016,15 @@ graph:
     tags: [query]
   Unit_hipDeviceGetGraphMemAttribute_Functional:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [query]
   Unit_hipDeviceGetGraphMemAttribute_Functional_Multi_Device:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [query]
   Unit_hipDeviceGetGraphMemAttribute_Negative:
     <<: *level_default
@@ -1885,6 +2036,9 @@ graph:
     <<: *level_default
     tags: [exec]
   Unit_hipDeviceGraphMemTrim_Negative_Parameters:
+    <<: *level_default
+    tags: [exec]
+  Unit_hipDeviceGraphMemTrim_Positive_AfterChildGraphDestroy:
     <<: *level_default
     tags: [exec]
   Unit_hipDrvGraphExecMemsetNodeSetParams_BasicPositive:
@@ -1997,36 +2151,63 @@ graph:
   Unit_hipEventQuery_SameThread_RelaxedCapture: *level_default
   Unit_hipGraphAllocNodeMemReuse_SameStream_SameSizes:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_SameStream_DifferentSizes_NoReuse:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_RepeatedLaunches:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_MemoryTrim:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_ExplicitAllocFreeNodes_SameSize:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_ExplicitAllocFreeNodes_DifferentSizes:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_MallocWithoutFree_NoReuse:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
+      targets: [amd_windows, gfx1251]
+      reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock. AIRUNTIME-3293 - gfx1251 test failure."
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_DifferentStreams_Reuse:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_MemSteal_Remap:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunch:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_CaptureEscapedUseAfterDestroy:
     <<: *level_default

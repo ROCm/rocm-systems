@@ -19,6 +19,10 @@ namespace rocjitsu::amdgpu::matrix_coexecution {
 class ExecutionResources;
 }
 
+namespace rocjitsu::amdgpu {
+enum class WaitCounterKind : uint8_t;
+}
+
 namespace rocjitsu::execution_fuzz {
 
 inline constexpr size_t kHeaderSize = 2;
@@ -47,6 +51,7 @@ enum class FuzzTarget : uint8_t {
   Gfx1201,
   Gfx1250,
   Gfx1251,
+  Gfx1151,
   Count,
 };
 
@@ -75,7 +80,6 @@ struct RunStats {
   uint64_t l2_backing_reads = 0;
   /// @brief Resolved arithmetic flags for a single input, including any host fallback.
   uint64_t arithmetic_flags = 0;
-  bool force_scalar = false;
 };
 
 std::optional<FuzzTarget> parse_target(std::string_view name);
@@ -97,6 +101,19 @@ util::FailureOr<std::vector<uint8_t>> terminated_program(std::span<const uint8_t
                                                          util::DiagnosticEmitter diagnostic = {});
 bool targets_cover_amdgpu_execution_registry();
 std::optional<FuzzTarget> indexed_target(uint8_t index);
+
+/// @brief An ordinary runtime register hazard, using byte offsets in the supplied program.
+struct WaitRequirement {
+  uint64_t producer_offset;
+  uint64_t consumer_offset;
+  amdgpu::WaitCounterKind counter;
+  uint32_t required_count;
+};
+
+/// @brief Observe ordinary memory waits on a bounded, synchronous run of one wave.
+util::FailureOr<std::vector<WaitRequirement>>
+observe_waits(FuzzTarget target, std::span<const uint8_t> program, uint32_t wave_size, bool scc,
+              util::DiagnosticEmitter diagnostic = {});
 
 /// @brief Execute an arbitrary instruction stream.
 /// @details Byte zero selects a target and arithmetic semantics. Byte one selects

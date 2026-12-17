@@ -69,7 +69,8 @@ mpi_timeout=$((20 * 60)) # 20 minutes in seconds
 function run_mpirun {
     local np=$1
     local gtest_filter=$2
-    cmd_str="ROCSHMEM_DEBUG_LEVEL=WARN mpirun -np $np --timeout $mpi_timeout $binary_name --gtest_filter=$gtest_filter >> $log_file 2>&1"
+    local debug_level=${3:-WARN}
+    cmd_str="ROCSHMEM_DEBUG_LEVEL=$debug_level mpirun -np $np --timeout $mpi_timeout $binary_name --gtest_filter=$gtest_filter >> $log_file 2>&1"
     echo $cmd_str
     eval $cmd_str
 
@@ -99,6 +100,9 @@ case $mode in
         # TDM tests drive PE 0/PE 1 roles directly and require exactly 2 ranks
         tdm_tests="TdmRawPut/*:TdmRawGet/*:TdmWavePut/*:TdmWaveGet/*:TdmStructPut/*"
         test_with_two_pes+=":$tdm_tests"
+        # constmem init tests need >= 2 ranks and the full debug level
+        constmem_tests="ConstmemInit.*"
+        test_with_two_pes+=":$constmem_tests"
         if [ $NUM_GPUS -ge 4 ]
         then
           run_mpirun 4 "-$test_with_two_pes"
@@ -107,6 +111,7 @@ case $mode in
         if [ $NUM_GPUS -ge 2 ]
         then
           run_mpirun 2 "$tdm_tests"
+          run_mpirun 2 "$constmem_tests" TRACE
         fi
         ;;
     custom)

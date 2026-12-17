@@ -82,14 +82,16 @@ void check(Call call, bool maximum) {
           for (Mask exec_mask : {Mask(0), ~Mask(0), Mask(0xaaaaaaaaaaaaaaaaULL)}) {
             auto r = input;
             uint32_t status = 0x80000000U;
-            const uint64_t flags = cpu | semantics | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0);
-            int error = call(flags, exec_mask, 0, r.v + aliasing_offset, r.v, r.v + Words, &status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            const uint64_t flags = cpu | semantics | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
+            int error =
+                call(flags, exec_mask, 0, r.template operand<Words>(aliasing_offset),
+                     r.template operand<Words>(0), r.template operand<Words>(Words), &status);
+            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               continue;
             }
-            ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(status, 0x80000000U);
             r.expect_preserved(input, aliasing_offset, Words);
             for (int lane = 0; lane < Lanes; ++lane) {
@@ -126,58 +128,58 @@ void check(Call call, bool maximum) {
 } // namespace
 
 TEST(FpCdnaSelection, F32Wave32) {
-  check<32, 32>(rj_arith_v_min_f32_w32_gfx942, false);
-  check<32, 32>(rj_arith_v_max_f32_w32_gfx942, true);
+  check<32, 32>(rj_internal_arith_v_min_f32_w32_gfx942, false);
+  check<32, 32>(rj_internal_arith_v_max_f32_w32_gfx942, true);
 }
 TEST(FpCdnaSelection, F32Wave64) {
-  check<32, 64>(rj_arith_v_min_f32_w64_gfx942, false);
-  check<32, 64>(rj_arith_v_max_f32_w64_gfx942, true);
+  check<32, 64>(rj_internal_arith_v_min_f32_w64_gfx942, false);
+  check<32, 64>(rj_internal_arith_v_max_f32_w64_gfx942, true);
 }
 TEST(FpCdnaSelection, F64Wave32) {
-  check<64, 32>(rj_arith_v_min_f64_w32_gfx942, false);
-  check<64, 32>(rj_arith_v_max_f64_w32_gfx942, true);
+  check<64, 32>(rj_internal_arith_v_min_f64_w32_gfx942, false);
+  check<64, 32>(rj_internal_arith_v_max_f64_w32_gfx942, true);
 }
 TEST(FpCdnaSelection, F64Wave64) {
-  check<64, 64>(rj_arith_v_min_f64_w64_gfx942, false);
-  check<64, 64>(rj_arith_v_max_f64_w64_gfx942, true);
+  check<64, 64>(rj_internal_arith_v_min_f64_w64_gfx942, false);
+  check<64, 64>(rj_internal_arith_v_max_f64_w64_gfx942, true);
 }
 
 TEST(FpCdnaSelection, F16Wave32) {
-  check<16, 32, false>(rj_arith_v_min_f16_w32_gfx942, false);
-  check<16, 32, false>(rj_arith_v_max_f16_w32_gfx942, true);
+  check<16, 32, false>(rj_internal_arith_v_min_f16_w32_gfx942, false);
+  check<16, 32, false>(rj_internal_arith_v_max_f16_w32_gfx942, true);
 }
 
 TEST(FpCdnaSelection, F16Wave64) {
-  check<16, 64, false>(rj_arith_v_min_f16_w64_gfx942, false);
-  check<16, 64, false>(rj_arith_v_max_f16_w64_gfx942, true);
+  check<16, 64, false>(rj_internal_arith_v_min_f16_w64_gfx942, false);
+  check<16, 64, false>(rj_internal_arith_v_max_f16_w64_gfx942, true);
 }
 
 TEST(FpCdnaSelection, PackedF16Wave32) {
-  check<16, 32, true>(rj_arith_v_pk_min_f16_w32_gfx942, false);
-  check<16, 32, true>(rj_arith_v_pk_max_f16_w32_gfx942, true);
+  check<16, 32, true>(rj_internal_arith_v_pk_min_f16_w32_gfx942, false);
+  check<16, 32, true>(rj_internal_arith_v_pk_max_f16_w32_gfx942, true);
 }
 
 TEST(FpCdnaSelection, PackedF16Wave64) {
-  check<16, 64, true>(rj_arith_v_pk_min_f16_w64_gfx942, false);
-  check<16, 64, true>(rj_arith_v_pk_max_f16_w64_gfx942, true);
+  check<16, 64, true>(rj_internal_arith_v_pk_min_f16_w64_gfx942, false);
+  check<16, 64, true>(rj_internal_arith_v_pk_max_f16_w64_gfx942, true);
 }
 
 TEST(FpCdnaSelection, F16Wave32Gfx950) {
-  check<16, 32, false, true>(rj_arith_v_min_f16_w32_gfx950, false);
-  check<16, 32, false, true>(rj_arith_v_max_f16_w32_gfx950, true);
+  check<16, 32, false, true>(rj_internal_arith_v_min_f16_w32_gfx950, false);
+  check<16, 32, false, true>(rj_internal_arith_v_max_f16_w32_gfx950, true);
 }
 
 TEST(FpCdnaSelection, F16Wave64Gfx950) {
-  check<16, 64, false, true>(rj_arith_v_min_f16_w64_gfx950, false);
-  check<16, 64, false, true>(rj_arith_v_max_f16_w64_gfx950, true);
+  check<16, 64, false, true>(rj_internal_arith_v_min_f16_w64_gfx950, false);
+  check<16, 64, false, true>(rj_internal_arith_v_max_f16_w64_gfx950, true);
 }
 
 TEST(FpCdnaSelection, PackedF16Wave32Gfx950) {
-  check<16, 32, true, true>(rj_arith_v_pk_min_f16_w32_gfx950, false);
-  check<16, 32, true, true>(rj_arith_v_pk_max_f16_w32_gfx950, true);
+  check<16, 32, true, true>(rj_internal_arith_v_pk_min_f16_w32_gfx950, false);
+  check<16, 32, true, true>(rj_internal_arith_v_pk_max_f16_w32_gfx950, true);
 }
 
 TEST(FpCdnaSelection, PackedF16Wave64Gfx950) {
-  check<16, 64, true, true>(rj_arith_v_pk_min_f16_w64_gfx950, false);
-  check<16, 64, true, true>(rj_arith_v_pk_max_f16_w64_gfx950, true);
+  check<16, 64, true, true>(rj_internal_arith_v_pk_min_f16_w64_gfx950, false);
+  check<16, 64, true, true>(rj_internal_arith_v_pk_max_f16_w64_gfx950, true);
 }

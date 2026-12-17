@@ -27,6 +27,12 @@ RocVideoDecoder::RocVideoDecoder(int device_id, OutputSurfaceMemoryType out_mem_
               device_id_{device_id}, out_mem_type_(out_mem_type), codec_id_(codec), b_force_zero_latency_(force_zero_latency), 
               b_extract_sei_message_(extract_user_sei_Message), disp_delay_(disp_delay), max_width_ (max_width), max_height_(max_height) {
 
+    // Check before the SEI file, HIP stream and parser are created: the destructor doesn't run if the
+    // constructor throws. The FFMpegVideoDecoder constructor relies on this check too.
+    int mem_type = static_cast<int>(out_mem_type);
+    if (mem_type < OUT_SURFACE_MEM_DEV_INTERNAL || mem_type > OUT_SURFACE_MEM_NOT_MAPPED) {
+        ROCDEC_THROW("Invalid output surface memory type: " + ROCVIDEODEC_TOSTR(mem_type), ROCDEC_INVALID_PARAMETER);
+    }
     if (p_crop_rect) crop_rect_ = *p_crop_rect;
     if (b_extract_sei_message_) {
         fp_sei_ = fopen("rocdec_sei_message.txt", "wb");
@@ -699,6 +705,12 @@ int RocVideoDecoder::HandlePictureDecode(RocdecPicParams *pPicParams) {
  * @return int 0:fail 1: success
  */
 int RocVideoDecoder::HandlePictureDisplay(RocdecParserDispInfo *pDispInfo) {
+    // DecodeFrame() passes the caller's packet flags to the parser. When this is the parser's display callback and
+    // those flags include ROCDEC_PKT_NOTIFY_EOS, the parser calls it once more at the end of the stream with a NULL
+    // pDispInfo. There is no picture to output for that call.
+    if (pDispInfo == nullptr) {
+        return 1;
+    }
     RocdecProcParams video_proc_params = {};
     video_proc_params.progressive_frame = pDispInfo->progressive_frame;
     video_proc_params.top_field_first = pDispInfo->top_field_first;

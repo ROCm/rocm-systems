@@ -17,22 +17,20 @@
 #endif
 
 namespace rocjitsu::arith {
-
 namespace {
-
 // Decode mixed f8/f6/f4 operand directly into K-paired BF16 [K/2][M] with halves swapped
 // (even K in high 16 bits, odd K in low 16 bits) to match vdpbf16ps's high-half-first order.
 template <int Format, int M, int K>
 void decode_mixed_bf16_pairs(const uint32_t *const *input, uint32_t (&out)[K / 2][M]) {
   constexpr int groups = 64 / M;
-  constexpr int block = Format <= RJ_ARITH_MATRIX_FORMAT_BF8 ? 16 : 32;
+  constexpr int block = Format <= RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8 ? 16 : 32;
   for (int k = 0; k < K; k += block) {
     const int lane = (k / block % groups) * M;
     const int first = (k / (block * groups)) * block;
     for (int row = 0; row < M; row += 16) {
       const int first_lane = lane + row;
-      if constexpr (Format <= RJ_ARITH_MATRIX_FORMAT_BF8) {
-        constexpr bool Bf8 = (Format == RJ_ARITH_MATRIX_FORMAT_BF8);
+      if constexpr (Format <= RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
+        constexpr bool Bf8 = (Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8);
         for (int j = 0; j < block; j += 4) {
           const int reg = (first + j) / 4;
           const __m512i words = _mm512_loadu_si512(input[reg] + first_lane);
@@ -41,8 +39,8 @@ void decode_mixed_bf16_pairs(const uint32_t *const *input, uint32_t (&out)[K / 2
           _mm512_store_si512(out[(k + j) / 2 + 0] + row, _mm512_rol_epi32(p01, 16));
           _mm512_store_si512(out[(k + j) / 2 + 1] + row, _mm512_rol_epi32(p23, 16));
         }
-      } else if constexpr (Format == RJ_ARITH_MATRIX_FORMAT_FP6 ||
-                           Format == RJ_ARITH_MATRIX_FORMAT_BF6) {
+      } else if constexpr (Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ||
+                           Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6) {
         alignas(64) static constexpr mixed_x86::SubbyteBf16Table<Format> table;
         const __m512i lut = _mm512_load_si512(table.bits);
         const int base_reg = (first * 6) / 32;
@@ -103,32 +101,28 @@ template <int M, int K>
 void decode_mixed_bf16_dispatch(const uint32_t *const *input, int format,
                                 uint32_t (&out)[K / 2][M]) {
   switch (format) {
-  case RJ_ARITH_MATRIX_FORMAT_FP8:
-    return decode_mixed_bf16_pairs<RJ_ARITH_MATRIX_FORMAT_FP8, M, K>(input, out);
-  case RJ_ARITH_MATRIX_FORMAT_BF8:
-    return decode_mixed_bf16_pairs<RJ_ARITH_MATRIX_FORMAT_BF8, M, K>(input, out);
-  case RJ_ARITH_MATRIX_FORMAT_FP6:
-    return decode_mixed_bf16_pairs<RJ_ARITH_MATRIX_FORMAT_FP6, M, K>(input, out);
-  case RJ_ARITH_MATRIX_FORMAT_BF6:
-    return decode_mixed_bf16_pairs<RJ_ARITH_MATRIX_FORMAT_BF6, M, K>(input, out);
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8:
+    return decode_mixed_bf16_pairs<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8, M, K>(input, out);
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8:
+    return decode_mixed_bf16_pairs<RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8, M, K>(input, out);
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6:
+    return decode_mixed_bf16_pairs<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6, M, K>(input, out);
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6:
+    return decode_mixed_bf16_pairs<RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6, M, K>(input, out);
   default:
-    return decode_mixed_bf16_pairs<RJ_ARITH_MATRIX_FORMAT_FP4, M, K>(input, out);
+    return decode_mixed_bf16_pairs<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4, M, K>(input, out);
   }
 }
-
 } // namespace
 
-// Unscaled mixed MFMA via vdpbf16ps; Compatibility preserves subnormal C through fallback.
+// Unscaled mixed MFMA via vdpbf16ps.
 template <int M, int K>
 bool mfma_mixed_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, const uint32_t *const *c,
-                               bool preserve_compatibility) {
+                               const uint32_t *const *b, const uint32_t *const *c) {
   constexpr int registers = M * M / 64;
   constexpr int col_vecs = M / 16;
   constexpr int row_tile = M == 16 ? 16 : 8;
-  if (preserve_compatibility && __builtin_expect(mfma_c_has_subnormal<registers>(c), 0)) {
-    return false;
-  }
+
   alignas(64) uint32_t left[K / 2][M], right[K / 2][M];
   decode_mixed_bf16_dispatch<M, K>(a, int(controls & 7), left);
   decode_mixed_bf16_dispatch<M, K>(b, int((controls >> 3) & 7), right);
@@ -199,8 +193,9 @@ void mfma_scaled_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uin
 
   alignas(64) uint32_t ea[64], eb[64];
   const bool plain_scales = mfma_extract_e8m0_scales(controls, scale_a, scale_b, ea, eb);
-  const uint32_t abs_mask = (controls & RJ_ARITH_MFMA_SCALE_ABS_C) ? 0x7fffffffU : 0xffffffffU;
-  const uint32_t neg_mask = (controls & RJ_ARITH_MFMA_SCALE_NEG_C) ? 0x80000000U : 0U;
+  const uint32_t abs_mask =
+      (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_ABS_C) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t neg_mask = (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_NEG_C) ? 0x80000000U : 0U;
   const bool direct = mfma_direct_store_safe<registers>(d, c);
   alignas(64) float result[registers][64];
   const __m512i f32_abs = _mm512_set1_epi32(0x7fffffff);
@@ -290,10 +285,10 @@ void mfma_scaled_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uin
 
 template bool mfma_mixed_x86_64_v4_bf16<16, 128>(uint64_t, uint32_t *const *,
                                                  const uint32_t *const *, const uint32_t *const *,
-                                                 const uint32_t *const *, bool);
+                                                 const uint32_t *const *);
 template bool mfma_mixed_x86_64_v4_bf16<32, 64>(uint64_t, uint32_t *const *,
                                                 const uint32_t *const *, const uint32_t *const *,
-                                                const uint32_t *const *, bool);
+                                                const uint32_t *const *);
 template void mfma_scaled_x86_64_v4_bf16<16, 128>(uint64_t, uint32_t *const *,
                                                   const uint32_t *const *, const uint32_t *const *,
                                                   const uint32_t *const *, const uint32_t *,
@@ -302,5 +297,4 @@ template void mfma_scaled_x86_64_v4_bf16<32, 64>(uint64_t, uint32_t *const *,
                                                  const uint32_t *const *, const uint32_t *const *,
                                                  const uint32_t *const *, const uint32_t *,
                                                  const uint32_t *, bool);
-
 } // namespace rocjitsu::arith

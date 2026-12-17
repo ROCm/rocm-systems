@@ -81,12 +81,13 @@ Launch the binary with the race detector enabled, where `BUILD_DIR` is your
 rocjitsu build directory:
 
 ``` bash
-$BUILD_DIR/tools/rocjitsu/rocjitsu --plugin race -- /tmp/race_example
+$BUILD_DIR/tools/rocjitsu/rocjitsu --wait-checking=on --plugin race -- /tmp/race_example
 ```
 
-`--plugin race` requires the race detector to load for this launch. The example
-checks HIP errors and exits with a failure status, so a skipped detector cannot
-be mistaken for a successful race check.
+`--wait-checking=on` enables ordinary register wait checking with XCNT replay
+checking disabled, as required by the race detector. `--plugin race` requires
+the detector to load for this launch. The example exits with a failure status
+if HIP reports an error.
 
 ## Interpret the race report
 
@@ -154,7 +155,7 @@ Recompile and rerun:
 
 ``` bash
 hipcc -o /tmp/race_example race_example.hip --offload-arch=gfx950
-$BUILD_DIR/tools/rocjitsu/rocjitsu --plugin race -- /tmp/race_example
+$BUILD_DIR/tools/rocjitsu/rocjitsu --wait-checking=on --plugin race -- /tmp/race_example
 ```
 
 The run should exit successfully with `done` and no `RACE` reports. A HIP

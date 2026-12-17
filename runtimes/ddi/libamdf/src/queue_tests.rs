@@ -5,16 +5,21 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "queue_model.rs"]
+mod model;
+
 use super::*;
 use rocddi::device::gpu::queue::QueueAccessWidth;
 use rocddi::memory::storage::Allocator;
 use rocddi::{Error, ErrorKind};
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 pub(super) struct Fixture {
     consumed: AtomicU64,
     producer: AtomicU64,
+    controls_readable: AtomicBool,
     error: AtomicU64,
     progress_calls: AtomicU64,
     destroy_calls: AtomicU64,
@@ -23,10 +28,38 @@ pub(super) struct Fixture {
     destroy_errno: AtomicU64,
     backing_live: AtomicBool,
     retire_on_call: AtomicU64,
+    removal_calls: AtomicU64,
+    fail_removal: AtomicBool,
+    timestamps: AtomicBool,
+    fail_reconfiguration: AtomicBool,
+    firmware_error: AtomicBool,
+    vm_fault: AtomicBool,
+    vm_query_errno: AtomicU32,
+    vm_query_calls: AtomicU64,
+}
+
+// These scripts describe errno results even when the test runs on a
+// host whose std::io::Error uses a different native status domain.
+fn injected_errno(kind: ErrorKind, operation: &'static str, code: u32) -> Error {
+    Error::DriverOperation {
+        kind,
+        operation,
+        status: rocddi::NativeStatus {
+            domain: rocddi::NativeStatusDomain::Errno,
+            code,
+        },
+    }
 }
 
 impl Fixture {
+    pub(super) fn publication_consumed(&self) -> bool {
+        assert!(self.backing_live.load(Ordering::Acquire));
+        self.controls_readable.load(Ordering::Acquire)
+            && self.consumed.load(Ordering::Acquire) == self.producer.load(Ordering::Acquire)
+    }
+
     pub(super) fn progress(&self) -> Result<(u64, u64), Error> {
+        assert_eq!(self.removal_calls.load(Ordering::Relaxed), 0);
         assert!(
             self.backing_live.load(Ordering::Acquire),
             "native progress touched released backing"
@@ -51,6 +84,57 @@ impl Fixture {
         Ok((self.consumed.load(Ordering::Acquire), producer))
     }
 
+    pub(super) fn retire_execution(&self) -> Result<(), Error> {
+        assert_eq!(self.removal_calls.fetch_add(1, Ordering::Relaxed), 0);
+        if self.fail_removal.load(Ordering::Relaxed) {
+            return Err(injected_errno(
+                ErrorKind::Busy,
+                "injected native removal failure",
+                16,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
+        if self.fail_reconfiguration.load(Ordering::Relaxed) {
+            return Err(injected_errno(
+                ErrorKind::Driver,
+                "injected native reconfiguration failure",
+                5,
+            ));
+        }
+        self.timestamps.store(enabled, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(super) fn execution_status(&self) -> Result<(), Error> {
+        if self.firmware_error.load(Ordering::Relaxed) {
+            return Err(Error::DriverOperation {
+                kind: ErrorKind::Driver,
+                operation: "firmware reported insufficient scratch",
+                status: rocddi::NativeStatus {
+                    domain: rocddi::NativeStatusDomain::Firmware,
+                    code: 0x401,
+                },
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn query_vm_fault(&self) -> Result<bool, Error> {
+        self.vm_query_calls.fetch_add(1, Ordering::Relaxed);
+        let code = self.vm_query_errno.load(Ordering::Relaxed);
+        if code != 0 {
+            return Err(injected_errno(
+                ErrorKind::Driver,
+                "injected VM query failure",
+                code,
+            ));
+        }
+        Ok(self.vm_fault.load(Ordering::Relaxed))
+    }
+
     pub(super) fn destroy(&self) -> Result<(), Error> {
         self.destroy_calls.fetch_add(1, Ordering::Relaxed);
         if self.busy_destroy_once.swap(false, Ordering::AcqRel) {
@@ -59,7 +143,9 @@ impl Fixture {
                 detail: "native queue still has work",
             });
         }
-        if self.consumed.load(Ordering::Acquire) < self.producer.load(Ordering::Acquire) {
+        if self.removal_calls.load(Ordering::Relaxed) == 0
+            && self.consumed.load(Ordering::Acquire) < self.producer.load(Ordering::Acquire)
+        {
             return Err(Error::Operation {
                 kind: ErrorKind::Busy,
                 detail: "unconsumed queue publication",
@@ -69,11 +155,11 @@ impl Fixture {
         if self.fail_destroy_once.swap(false, Ordering::AcqRel) {
             let errno = self.destroy_errno.load(Ordering::Relaxed);
             if errno != 0 {
-                return Err(Error::NativeOperation {
-                    kind: ErrorKind::Busy,
-                    operation: "injected queue teardown",
-                    source: std::io::Error::from_raw_os_error(i32::try_from(errno).unwrap()),
-                });
+                return Err(injected_errno(
+                    ErrorKind::Busy,
+                    "injected queue teardown",
+                    u32::try_from(errno).unwrap(),
+                ));
             }
             return Err(Error::Operation {
                 kind: ErrorKind::Driver,
@@ -102,6 +188,7 @@ fn fixture_queue(environment: &Environment) -> (Owned<Queue>, Arc<Fixture>) {
     let fixture = Arc::new(Fixture {
         consumed: AtomicU64::new(0),
         producer: AtomicU64::new(0),
+        controls_readable: AtomicBool::new(true),
         error: AtomicU64::new(0),
         progress_calls: AtomicU64::new(0),
         destroy_calls: AtomicU64::new(0),
@@ -110,10 +197,19 @@ fn fixture_queue(environment: &Environment) -> (Owned<Queue>, Arc<Fixture>) {
         destroy_errno: AtomicU64::new(0),
         backing_live: AtomicBool::new(true),
         retire_on_call: AtomicU64::new(u64::MAX),
+        removal_calls: AtomicU64::new(0),
+        fail_removal: AtomicBool::new(false),
+        timestamps: AtomicBool::new(false),
+        fail_reconfiguration: AtomicBool::new(false),
+        firmware_error: AtomicBool::new(false),
+        vm_fault: AtomicBool::new(false),
+        vm_query_errno: AtomicU32::new(0),
+        vm_query_calls: AtomicU64::new(0),
     });
     let id = amdf_queue_id_t { words: [11, 13] };
     let owner = Owned::new(Queue {
         native: NativeQueue::Fixture(fixture.clone()),
+        scratch_service: None,
         host_allocator: Allocator::system(),
         device: ptr::NonNull::<Device>::dangling().as_ptr(),
         device_queues: &raw const environment.queues,
@@ -156,6 +252,7 @@ fn fixture_queue(environment: &Environment) -> (Owned<Queue>, Arc<Fixture>) {
         }),
         mappings: AtomicU64::new(0),
         destroying: AtomicBool::new(false),
+        inactivation: None,
         terminal: AtomicU64::new(0),
         consumed: AtomicU64::new(0),
         producer: AtomicU64::new(0),
@@ -450,6 +547,7 @@ fn cached_queries_do_not_observe_native_loss_and_mapping_blocks_teardown() {
         assert_eq!(destroy(pointer), BUSY);
         assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 0);
         assert_eq!(fixture.progress_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(fixture.vm_query_calls.load(Ordering::Relaxed), 0);
         // A mapping-only BUSY response must not begin teardown or revoke the
         // existing mapping. New mapping acquisition is still permitted.
         assert_eq!(mapping_info(mapping, &raw mut mapped), 0);
@@ -549,6 +647,122 @@ fn first_terminal_failure_is_sticky_and_transient_errors_do_not_poison_the_queue
 }
 
 #[test]
+fn vm_fault_takes_precedence_without_implying_reset_or_consumption() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    fixture.producer.store(8, Ordering::Relaxed);
+    fixture.firmware_error.store(true, Ordering::Relaxed);
+    fixture.vm_fault.store(true, Ordering::Relaxed);
+    let mut sample = status_output();
+    // SAFETY: The fixture is used exclusively and has no live producers.
+    unsafe {
+        assert_eq!(status(pointer, &raw mut sample), 0);
+        assert_eq!(sample.state, AMDF_QUEUE_STATE_DEVICE_LOST);
+        assert_eq!(sample.terminal_status, LOST);
+        assert_eq!((sample.consumed_index, sample.producer_index), (0, 8));
+        assert_eq!(environment.epoch.load(Ordering::Relaxed), 7);
+        fixture.vm_query_errno.store(5, Ordering::Relaxed);
+        assert_eq!(status(pointer, &raw mut sample), 0);
+        assert_eq!(wait(pointer, 8, AMDF_TIMEOUT_INFINITE, 0), LOST);
+        assert_eq!(destroy(pointer), BUSY);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(destroy(pointer), 0);
+    }
+    assert_eq!(fixture.vm_query_calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn failed_vm_observation_leaves_output_and_queue_state_intact() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    let mut sample = status_output();
+    let failure = (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | 5;
+    fixture.vm_query_errno.store(5, Ordering::Relaxed);
+    // SAFETY: These exclusive calls use live handles and a valid output.
+    unsafe {
+        assert_eq!(status(pointer, &raw mut sample), failure);
+        assert_eq!(sample.state, 99);
+        assert_eq!(sample.consumed_index, 0xface);
+        assert_eq!(sample.producer_index, 0xbeef);
+        assert_eq!(wait(pointer, 0, 0, 0), failure);
+        assert_eq!(fixture.progress_calls.load(Ordering::Relaxed), 0);
+        fixture.vm_query_errno.store(0, Ordering::Relaxed);
+        assert_eq!(status(pointer, &raw mut sample), 0);
+        assert_eq!(sample.state, AMDF_QUEUE_STATE_ACTIVE);
+        assert_eq!(sample.terminal_status, 0);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(destroy(pointer), 0);
+    }
+    assert_eq!(fixture.vm_query_calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn undrained_destroy_after_device_loss_is_a_mutation_free_busy_rejection() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    fixture.producer.store(8, Ordering::Relaxed);
+    fixture.error.store(LOST, Ordering::Relaxed);
+    // SAFETY: After BUSY the handle remains live for explicit retirement.
+    unsafe {
+        assert_eq!(destroy(pointer), BUSY);
+        assert_eq!(environment.queues.load(Ordering::Relaxed), 1);
+        assert_eq!(environment.epoch.load(Ordering::Relaxed), 7);
+        assert_eq!(
+            (*pointer.cast::<Queue>()).terminal.load(Ordering::Relaxed),
+            0
+        );
+        assert!(fixture.backing_live.load(Ordering::Acquire));
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(wait(pointer, 8, 0, 0), LOST);
+        assert_eq!(destroy(pointer), 0);
+    }
+}
+
+#[test]
+fn unreadable_controls_after_loss_require_successful_inactivation() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    fixture.error.store(LOST, Ordering::Relaxed);
+    fixture.controls_readable.store(false, Ordering::Release);
+    // SAFETY: No producer remains. The unreadable control words cannot prove
+    // consumption, so the rejected destruction leaves this queue live.
+    unsafe {
+        assert_eq!(destroy(pointer), BUSY);
+        assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(environment.queues.load(Ordering::Relaxed), 1);
+        assert_eq!(environment.epoch.load(Ordering::Relaxed), 7);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(destroy(pointer), 0);
+    }
+    assert_eq!(environment.queues.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn firmware_failure_survives_consumption_and_inactivation() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    fixture.consumed.store(2, Ordering::Relaxed);
+    fixture.producer.store(2, Ordering::Relaxed);
+    fixture.firmware_error.store(true, Ordering::Relaxed);
+    let failure = (u64::from(AMDF_STATUS_DOMAIN_FIRMWARE) << 32) | 0x401;
+    let mut sample = status_output();
+    // SAFETY: The fixture is used exclusively and has no producers.
+    unsafe {
+        assert_eq!(status(pointer, &raw mut sample), 0);
+        assert_eq!(sample.consumed_index, 2);
+        assert_eq!(sample.terminal_status, failure);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(wait(pointer, 2, 0, 0), failure);
+        assert_eq!(destroy(pointer), 0);
+    }
+}
+
+#[test]
 fn zero_timeout_observes_once_and_wait_uses_a_single_deadline() {
     let environment = Environment::new();
     let (queue, fixture) = fixture_queue(&environment);
@@ -558,7 +772,7 @@ fn zero_timeout_observes_once_and_wait_uses_a_single_deadline() {
         Err(DEADLINE)
     );
     assert_eq!(fixture.progress_calls.load(Ordering::Relaxed), 1);
-    assert_eq!(wait_consumed(&queue, 5, 0, 0, Instant::now()), Err(INVALID));
+    assert_eq!(wait_consumed(&queue, 5, 0, 0, Instant::now()), Err(RANGE));
     let expired = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
     assert_eq!(
         wait_consumed(&queue, 4, 10, u64::MAX, expired),
@@ -601,6 +815,11 @@ fn native_work_busy_keeps_the_queue_and_parent_borrow_for_retry() {
     let (queue, fixture) = fixture_queue(&environment);
     fixture.busy_destroy_once.store(true, Ordering::Release);
     let pointer = queue.into_raw().cast();
+    fixture.error.store(BUSY, Ordering::Relaxed);
+    unsafe { assert_eq!(destroy(pointer), BUSY) };
+    assert_eq!(environment.queues.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 0);
+    fixture.error.store(0, Ordering::Relaxed);
     // SAFETY: Native BUSY is a preflight rejection and leaves the handle live.
     unsafe { assert_eq!(destroy(pointer), BUSY) };
     assert_eq!(environment.queues.load(Ordering::Relaxed), 1);
@@ -639,13 +858,36 @@ fn unmapping_a_peer_producer_releases_its_device_borrow() {
 
 #[test]
 fn partial_native_teardown_consumes_handle_without_replaying_cleanup() {
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn allocate(_: *mut c_void, size: u64, alignment: u64) -> *mut c_void {
+        let Ok(size) = usize::try_from(size) else {
+            return ptr::null_mut();
+        };
+        // malloc suffices for this fixture's metadata alignment.
+        if alignment > 16 {
+            return ptr::null_mut();
+        }
+        unsafe { libc::malloc(size) }
+    }
+    unsafe extern "C" fn free(count: *mut c_void, p: *mut c_void) {
+        unsafe { (*count.cast::<AtomicU64>()).fetch_add(1, Ordering::Relaxed) };
+        unsafe { libc::free(p) };
+    }
+    let mut freed = AtomicU64::new(0);
+    // SAFETY: The callback pair is thread-safe and the counter outlives
+    // the public handle. The native fixture uses its own allocator.
+    let allocator =
+        unsafe { Allocator::from_callbacks((&raw mut freed).cast(), Some(allocate), Some(free)) }
+            .unwrap();
     let environment = Environment::new();
-    let (queue, fixture) = fixture_queue(&environment);
+    let (queue, fixture) = allocator.with_scope(|| fixture_queue(&environment));
     fixture.fail_destroy_once.store(true, Ordering::Release);
     let pointer = queue.into_raw().cast();
     // SAFETY: No mappings or publications remain. The injected error occurs
     // after native backing was released but before cleanup completed.
     unsafe { assert_eq!(destroy(pointer), INTERNAL) };
+    assert_eq!(freed.load(Ordering::Relaxed), 1);
     assert!(!fixture.backing_live.load(Ordering::Acquire));
     assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 1);
     // The consumed pointer must never be queried or retried. Unreleased native
@@ -653,6 +895,42 @@ fn partial_native_teardown_consumes_handle_without_replaying_cleanup() {
     assert_eq!(fixture.progress_calls.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 1);
     assert_eq!(environment.queues.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn scheduling_capabilities_require_matching_native_geometry() {
+    use rocddi::topology::{GpuInfo, GpuQueueCapabilities, GpuUserQueueCapabilities};
+    let mut gpu = GpuInfo {
+        gfx_major: 12,
+        gfx_minor: 5,
+        compute_unit_count: 32,
+        xcc_count: 4,
+        queues: GpuQueueCapabilities {
+            aql: Some(GpuUserQueueCapabilities {
+                cooperative: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(aql_capabilities(&gpu), 0);
+    gpu.gc_ip = Some((12, 1, 0));
+    assert_eq!(execution_resources(&gpu).compute_units_per_resource, 1);
+    assert_eq!(
+        aql_capabilities(&gpu),
+        AMDF_USER_QUEUE_CAPABILITY_EXECUTION_RESOURCE_SELECTION
+    );
+    gpu.gfx_major = 9;
+    assert_eq!(
+        aql_capabilities(&gpu) & AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH,
+        0
+    );
+    gpu.gc_ip = Some((9, 5, 0));
+    assert_ne!(
+        aql_capabilities(&gpu) & AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH,
+        0
+    );
 }
 
 #[test]
@@ -670,4 +948,257 @@ fn native_busy_after_teardown_begins_consumes_handle() {
     assert_eq!(fixture.progress_calls.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 1);
     assert_eq!(environment.queues.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn successful_inactivation_aborts_without_consuming_or_releasing_mappings() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    let mut mapped = ptr::null_mut();
+    let mut info = amdf_user_queue_mapping_info_t {
+        r#type: AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO,
+        structure_size: structure_size::<amdf_user_queue_mapping_info_t>(),
+        ..Default::default()
+    };
+    let mut sample = status_output();
+    // SAFETY: No producer or other host call uses this simulated queue.
+    unsafe {
+        assert_eq!(map(pointer, ptr::null_mut(), &raw mut mapped), 0);
+        assert_eq!(flush(mapped), UNSUPPORTED);
+        fixture.producer.store(2, Ordering::Release);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(fixture.removal_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(mapping_info(mapped, &raw mut info), 0);
+        assert_eq!(info.ring_address, 0x1000);
+        assert_eq!(status(pointer, &raw mut sample), 0);
+        assert_eq!(sample.state, AMDF_QUEUE_STATE_FAILED);
+        assert_eq!(sample.terminal_status, PRECONDITION);
+        assert_eq!((sample.consumed_index, sample.producer_index), (0, 2));
+        assert_eq!(wait(pointer, 2, 0, 0), PRECONDITION);
+        let previous = mapped;
+        assert_eq!(map(pointer, ptr::null_mut(), &raw mut mapped), PRECONDITION);
+        assert_eq!(mapped, previous);
+        assert_eq!(destroy(pointer), BUSY);
+        assert!(fixture.backing_live.load(Ordering::Acquire));
+        assert_eq!(unmap(mapped), 0);
+        assert_eq!(destroy(pointer), 0);
+    }
+    assert!(!fixture.backing_live.load(Ordering::Acquire));
+    assert_eq!(environment.queues.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn failed_inactivation_keeps_pending_queue_live_until_consumed() {
+    let environment = Environment::new();
+    let (owner, fixture) = fixture_queue(&environment);
+    let queue = owner.into_raw().cast();
+    let mut mapping = ptr::null_mut();
+    let mut sample = status_output();
+    let native_busy = (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | 16;
+    let inactivate = crate::GPU_TABLES[5].user_queue_inactivate.unwrap();
+    let destroy = crate::API.user_queue_destroy.unwrap();
+    // SAFETY: The fixture simulates one publication and later consumption.
+    // All calls are exclusive. API BUSY preserves the handle until the final
+    // native error consumes it.
+    unsafe {
+        assert_eq!(map(queue, ptr::null_mut(), &raw mut mapping), 0);
+        fixture.producer.store(1, Ordering::Release);
+        fixture.fail_removal.store(true, Ordering::Release);
+        assert_eq!(inactivate(queue), native_busy);
+        assert_eq!(destroy(queue), BUSY);
+        assert_eq!(unmap(mapping), 0);
+        assert_eq!(destroy(queue), BUSY);
+        assert_eq!(environment.queues.load(Ordering::Acquire), 1);
+        assert_eq!(inactivate(queue), native_busy);
+        assert_eq!(status(queue, &raw mut sample), 0);
+        assert_eq!(sample.terminal_status, native_busy);
+        assert_eq!((sample.consumed_index, sample.producer_index), (0, 1));
+        fixture.consumed.store(1, Ordering::Release);
+        assert_eq!(destroy(queue), native_busy);
+    }
+    assert_eq!(environment.queues.load(Ordering::Acquire), 0);
+    assert_eq!(fixture.removal_calls.load(Ordering::Acquire), 1);
+    assert_eq!(fixture.destroy_calls.load(Ordering::Acquire), 0);
+    assert!(fixture.backing_live.load(Ordering::Acquire));
+    assert_eq!(Arc::strong_count(&fixture), 2);
+}
+
+#[test]
+fn failed_inactivation_preserves_execution_failure_and_never_retries_removal() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    fixture.producer.store(1, Ordering::Release);
+    fixture.fail_removal.store(true, Ordering::Relaxed);
+    environment.epoch.fetch_add(1, Ordering::AcqRel);
+    let native_busy = (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | 16;
+    let mut sample = status_output();
+    // SAFETY: These are exclusive calls on the same fixture until destroy.
+    unsafe {
+        assert_eq!(inactivate(pointer), native_busy);
+        assert_eq!(inactivate(pointer), native_busy);
+        assert_eq!(status(pointer, &raw mut sample), 0);
+        assert_eq!(sample.state, AMDF_QUEUE_STATE_DEVICE_LOST);
+        assert_eq!(sample.terminal_status, LOST);
+        // Loss froze public status before the publication was sampled. The
+        // cached equal indices must not authorize handle consumption.
+        assert_eq!((sample.consumed_index, sample.producer_index), (0, 0));
+        assert_eq!(destroy(pointer), BUSY);
+        fixture.consumed.store(1, Ordering::Release);
+        assert_eq!(destroy(pointer), native_busy);
+    }
+    assert!(fixture.backing_live.load(Ordering::Acquire));
+    assert_eq!(fixture.removal_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(environment.queues.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn timestamp_reconfiguration_failure_is_sticky_and_preserves_its_native_domain() {
+    let environment = Environment::new();
+    let (mut queue, fixture) = fixture_queue(&environment);
+    queue.info.format_features = AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS;
+    let pointer = queue.into_raw().cast();
+    let native_error = (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | 5;
+    // SAFETY: The fixture is idle with no producers or other host users.
+    unsafe {
+        assert_eq!(set_dispatch_timestamps(pointer, 2), INVALID);
+        assert_eq!(set_dispatch_timestamps(pointer, 1), 0);
+        assert!(fixture.timestamps.load(Ordering::Relaxed));
+        fixture.fail_reconfiguration.store(true, Ordering::Relaxed);
+        assert_eq!(set_dispatch_timestamps(pointer, 0), native_error);
+        fixture.fail_reconfiguration.store(false, Ordering::Relaxed);
+        assert_eq!(set_dispatch_timestamps(pointer, 0), native_error);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(wait(pointer, 0, 0, 0), native_error);
+        assert_eq!(destroy(pointer), 0);
+    }
+}
+
+#[test]
+fn unsupported_scratch_service_validates_the_short_prefix_without_publication() {
+    let environment = Environment::new();
+    let (queue, _) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    let mut request = amdf_gpu_aql_scratch_request_t {
+        r#type: AMDF_STRUCTURE_TYPE_GPU_AQL_SCRATCH_REQUEST,
+        structure_size: structure_size::<amdf_gpu_aql_scratch_request_t>() - 8,
+        byte_length: 42,
+        ..Default::default()
+    };
+    // SAFETY: The backing record covers both declared extents.
+    unsafe {
+        assert_eq!(query_scratch(pointer, &raw mut request), UNSUPPORTED);
+        request.structure_size -= 1;
+        assert_eq!(query_scratch(pointer, &raw mut request), INVALID);
+        assert_eq!(request.byte_length, 42);
+        assert_eq!(resume_scratch(pointer, ptr::null()), INVALID);
+        assert_eq!(trim_scratch(pointer), UNSUPPORTED);
+        assert_eq!(destroy(pointer), 0);
+    }
+}
+
+#[test]
+fn queue_extensions_reject_cycles_and_short_inputs_before_native_creation() {
+    let mut selection = amdf_gpu_queue_execution_resource_selection_t {
+        r#type: AMDF_STRUCTURE_TYPE_GPU_QUEUE_EXECUTION_RESOURCE_SELECTION,
+        structure_size: structure_size::<amdf_gpu_queue_execution_resource_selection_t>(),
+        ..Default::default()
+    };
+    let mut service = amdf_gpu_aql_scratch_service_info_t {
+        r#type: AMDF_STRUCTURE_TYPE_GPU_AQL_SCRATCH_SERVICE_INFO,
+        structure_size: structure_size::<amdf_gpu_aql_scratch_service_info_t>(),
+        ..Default::default()
+    };
+    // SAFETY: Both records are backed by complete storage. The cycle must
+    // be rejected on the second occurrence of either structure tag.
+    unsafe {
+        assert!(matches!(
+            selection::extensions((&raw const selection).cast()),
+            Ok(selection::Extensions {
+                selection: Some(_),
+                scratch_service: None
+            })
+        ));
+        // Construct the back edge through the same pointer that selection
+        // retains, keeping its borrow valid while traversing the cycle.
+        let service_ptr = &raw mut service;
+        selection.next = service_ptr.cast_const().cast();
+        assert!(matches!(
+            selection::extensions((&raw const selection).cast()),
+            Ok(selection::Extensions {
+                selection: Some(_),
+                scratch_service: Some(_)
+            })
+        ));
+        (*service_ptr).next = (&raw const selection).cast();
+        assert!(matches!(
+            selection::extensions((&raw const service).cast()),
+            Err(INVALID)
+        ));
+        assert!(matches!(
+            selection::extensions((&raw const selection).cast()),
+            Err(INVALID)
+        ));
+        service.next = ptr::null();
+        service.structure_size -= 1;
+        assert!(matches!(
+            selection::extensions((&raw const service).cast()),
+            Err(INVALID)
+        ));
+    }
+}
+
+#[test]
+fn resource_masks_enforce_pairing_group_minima_and_complete_selections() {
+    let mut gpu = rocddi::topology::GpuInfo {
+        gfx_major: 12,
+        compute_unit_count: 36,
+        xcc_count: 1,
+        ..Default::default()
+    };
+    let mask = |gpu: &rocddi::topology::GpuInfo, ordinals: &[u32], required| {
+        let selection = amdf_gpu_queue_execution_resource_selection_t {
+            resource_count: u32::try_from(ordinals.len()).unwrap(),
+            resource_ordinals: ordinals.as_ptr(),
+            ..Default::default()
+        };
+        // SAFETY: The declared extent equals the live slice length.
+        unsafe {
+            selection::cu_mask(
+                Some(&selection),
+                AMDF_USER_QUEUE_CAPABILITY_EXECUTION_RESOURCE_SELECTION,
+                required,
+                gpu,
+            )
+        }
+    };
+    assert_eq!(
+        mask(&gpu, &[0, 17], 0).unwrap().unwrap().as_slice(),
+        &[3, 12]
+    );
+    assert!(matches!(mask(&gpu, &[17, 17], 0), Err(INVALID)));
+    assert!(matches!(mask(&gpu, &[18], 0), Err(RANGE)));
+    assert!(matches!(
+        mask(&gpu, &[1], AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH),
+        Err(UNSUPPORTED)
+    ));
+    gpu.gfx_major = 9;
+    gpu.gfx_minor = 4;
+    gpu.gfx_stepping = 2;
+    gpu.xcc_count = 2;
+    gpu.compute_unit_count = 4;
+    assert!(matches!(mask(&gpu, &[0, 2], 0), Err(INVALID)));
+    assert_eq!(mask(&gpu, &[1, 2], 0).unwrap().unwrap().as_slice(), &[6]);
+    assert!(
+        mask(
+            &gpu,
+            &[0, 1, 2, 3],
+            AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH
+        )
+        .unwrap()
+        .is_none()
+    );
 }
