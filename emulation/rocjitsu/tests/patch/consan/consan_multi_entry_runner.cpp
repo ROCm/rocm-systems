@@ -118,11 +118,16 @@ int run(int argc, char **argv) {
   const bool instrumented = std::string_view(argv[2]) == "instrumented";
   const bool native_application = std::string_view(argv[2]) == "native-application";
   bool application_completion = false;
+  bool preload = false;
   uint32_t cluster_size = 0;
   uint32_t workgroups = 1;
   std::vector<std::string_view> images = {argv[1]};
   for (int index = 3; index < argc; ++index) {
     const std::string_view option(argv[index]);
+    if (option == "--preload") {
+      preload = true;
+      continue;
+    }
     constexpr std::string_view second_prefix = "--second-image=";
     if (option.starts_with(second_prefix)) {
       if (images.size() != 1 || option.size() == second_prefix.size() || native_application)
@@ -207,8 +212,11 @@ int run(int argc, char **argv) {
   uint32_t loads = 0;
   uint32_t completed = 0;
   uint32_t queues_created = 0, queues_destroyed = 0;
+  constexpr uint32_t kPreloadArgumentBytes = 176;
   const std::array<Entry, 3> original_entries = {
-      Entry{.name = "mk_a.kd", .argument_bytes = 16, .group_bytes = 8},
+      Entry{.name = "mk_a.kd",
+            .argument_bytes = preload ? kPreloadArgumentBytes : 16,
+            .group_bytes = 8},
       Entry{.name = "mk_b.kd", .argument_bytes = 32, .group_bytes = 256},
       Entry{.name = "mk_c.kd", .argument_bytes = 24, .group_bytes = 64}};
   std::array<std::array<Entry, 3>, 2> image_entries = {original_entries, original_entries};
@@ -294,9 +302,11 @@ int run(int argc, char **argv) {
       result = 20;
   }
   const hsa_amd_memory_pool_t pool = fine_pool(initialized.cpu);
+  const uint32_t argument_capacity = preload ? kPreloadArgumentBytes : 32;
   if (result == 0 &&
       (!pool.handle ||
-       !require(hsa_amd_memory_pool_allocate(pool, 32, 0, &arguments), "arguments") ||
+       !require(hsa_amd_memory_pool_allocate(pool, argument_capacity, 0, &arguments),
+                "arguments") ||
        !require(hsa_amd_memory_pool_allocate(pool, 16, 0, &output), "output") ||
        !require(hsa_amd_agents_allow_access(1, &initialized.gpu, nullptr, arguments),
                 "args access") ||
@@ -331,9 +341,12 @@ int run(int argc, char **argv) {
       result = 21;
       break;
     }
-    std::memset(arguments, 0, 32);
+    std::memset(arguments, 0, argument_capacity);
     if (index == 0) {
-      std::memcpy(arguments, &seed, sizeof(seed));
+      // The preload fixture reads s27, which receives the 26th argument dword.
+      constexpr uint32_t kPreloadSeedOffset = 25 * sizeof(uint32_t);
+      const uint32_t seed_offset = preload ? kPreloadSeedOffset : 0;
+      std::memcpy(static_cast<uint8_t *>(arguments) + seed_offset, &seed, sizeof(seed));
       std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, sizeof(output));
     } else {
       std::memcpy(arguments, &output, sizeof(output));
