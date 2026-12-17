@@ -330,9 +330,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaLLMax = {
     16ULL*1024,          // [0] Broadcast       -- LL beats Ring 1.9x to 16K at 16 ranks (128K at 8)
     0,                   // [1] Reduce          -- not used
-    512ULL*1024,         // [2] AllGather       -- LL beats LL128 1.4-1.6x to 512K at 8 ranks; the
-                         //                        crossover falls with rank count (512K at 16, ~128K
-                         //                        at 32), so this is a total, not rank-scaled (DPX)
+    256ULL*1024,         // [2] AllGather       -- LL128 beats LL 1.2-1.3x at 512K on 16/32 ranks; LL wins to
+                         //                        256K on 8. Total, not rank-scaled (DPX)
     1ULL*1024*1024,      // [3] ReduceScatter   -- LL beats LL128 to 1M on 4-16 ranks (DPX)
     32ULL*1024*1024,     // [4] AllReduce
     0,                   // [5] SendRecv        -- not used
@@ -345,9 +344,9 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaLL128Max = {
     8ULL*1024*1024,      // [0] Broadcast      -- DDA LL128 two-shot through 8M (DPX)
     0,                   // [1] Reduce          -- not used
-    64ULL*1024*1024,     // [2] AllGather       -- Ring beats it 1.1-1.4x at 128M-256M on 8/16/32 (DPX)
+    32ULL*1024*1024,     // [2] AllGather       -- Ring LL128 beats it 1.12-1.27x at 64M on 8/32 ranks (DPX)
     4ULL*1024*1024,      // [3] ReduceScatter   -- below 8 ranks: LL128 through 1 MiB/rank at 4 GPUs.
-                         //                        VMM still covers 8-16 MiB total (DPX)
+                         //                        VMM covers 4-8 MiB total there (DPX)
     128ULL*1024*1024,    // [4] AllReduce       -- Ring beats two-shot 1.6x at 256M on 8/16 ranks (DPX)
     0,                   // [5] SendRecv        -- not used
     0,                   // [6] Send            -- not used
@@ -360,8 +359,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
     0,                   // [0] Broadcast      -- not used
     0,                   // [1] Reduce          -- not used
     0,                   // [2] AllGather       -- 0 = disabled
-    16ULL*1024*1024,     // [3] ReduceScatter   -- wins only at 16M on 8 ranks; the LL tier covers it
-                         //                        below 8 ranks and from 16 (DPX)
+    8ULL*1024*1024,      // [3] ReduceScatter   -- Ring LL128 beats VMM 2.1x at 16M on 8 ranks; from 8 ranks
+                         //                        the LL128 per-rank tier covers to 8M, so VMM runs below 8 ranks (DPX)
     16ULL*1024*1024,     // [4] AllReduce
     0,                   // [5] SendRecv        -- not used
     0,                   // [6] Send            -- not used
@@ -470,12 +469,24 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
     kThreshUnlimited,     // [0] Broadcast      -- not used on gfx1250
     kThreshUnlimited,     // [1] Reduce          -- not used on gfx1250
     128ULL*1024,          // [2] AllGather
-    2ULL*1024*1024,       // [3] ReduceScatter
+    32ULL*1024*1024,      // [3] ReduceScatter   -- R2 Sum on 8-32 ranks: DDA (Ring past its cap) beats symk
+                          //                        1.2-2.1x to 16M; symk wins from 32M. Avg/grouped: symMinR2NoDda
     8ULL*1024*1024,       // [4] AllReduce
     kThreshUnlimited,     // [5] SendRecv        -- not used on gfx1250
     kThreshUnlimited,     // [6] Send            -- not used on gfx1250
     kThreshUnlimited,     // [7] Recv            -- not used on gfx1250
     kThreshUnlimited,     // [8] AlltoAll        -- not used on gfx1250
+  },
+  .symMinR2NoDda = {
+    0,                    // [0] Broadcast       -- 0 = use symMinR2
+    0,                    // [1] Reduce          -- 0 = use symMinR2
+    0,                    // [2] AllGather       -- 0 = use symMinR2
+    2ULL*1024*1024,       // [3] ReduceScatter   -- Avg and grouped calls: symk vs Ring (DPX)
+    0,                    // [4] AllReduce       -- 0 = use symMinR2
+    0,                    // [5] SendRecv        -- 0 = use symMinR2
+    0,                    // [6] Send            -- 0 = use symMinR2
+    0,                    // [7] Recv            -- 0 = use symMinR2
+    0,                    // [8] AlltoAll        -- 0 = use symMinR2
   },
   .agHierSymMinR2 = 16ULL*1024*1024,
   .agHierSymMaxR2 = kThreshUnlimited,
