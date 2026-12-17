@@ -4575,8 +4575,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     if(NOT ROCJITSU_ENABLE_INTERPOSER AND NOT RJ_ENABLE_HOST_FAULT_RECOVERY)
         set(_embedding_library rocjitsu_shared)
+        set(_embedding_keeper_subdirectory rocjitsu)
     elseif(TARGET rocjitsu_embed)
         set(_embedding_library rocjitsu_embed)
+        set(_embedding_keeper_subdirectory rocjitsu-embed)
     endif()
     if(_embedding_library)
         add_executable(vm_embedding_api_test vm_embedding_api_test.cpp)
@@ -4597,14 +4599,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         )
         file(
             RELATIVE_PATH
-            _rj_embed_keeper_install_path
+            _rj_embedding_keeper_install_path
             "${CMAKE_INSTALL_FULL_LIBDIR}"
-            "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu-embed/rocjitsu-memory"
+            "${CMAKE_INSTALL_FULL_LIBEXECDIR}/${_embedding_keeper_subdirectory}/rocjitsu-memory"
         )
         rj_add_test_path(
             vm_embedding_api_test
             RJ_VM_API_KEEPER_INSTALL_PATH
-            "${_rj_embed_keeper_install_path}"
+            "${_rj_embedding_keeper_install_path}"
         )
         rj_add_test_path(
             vm_embedding_api_test
