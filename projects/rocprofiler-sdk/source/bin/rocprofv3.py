@@ -811,14 +811,14 @@ For attachment profiling of running processes:
             "kernel replay: each dispatch is replayed once per counter group, with device-memory "
             "snapshot/restore between passes, instead of re-running the whole application per "
             "group. "
-            "'range' does the same for each marked phase: an outermost roctx range, or a pair of "
-            "rocprofiler_range_replay_begin and rocprofiler_range_replay_end calls. "
-            "'range-host' re-runs the application's own code between those calls and requires "
-            "ROCPROFILER_RANGE_REPLAY_HOST_BEGIN. "
-            "kernel, range, and range-host require --pmc and --kernel-replay-beta-enabled. "
+            "'range-host' does the same for each phase the application marks: it re-runs the "
+            "application's own code between ROCPROFILER_RANGE_REPLAY_HOST_BEGIN and "
+            "rocprofiler_range_replay_end once per counter group, restoring device memory and "
+            "registered host memory before each extra pass. "
+            "kernel and range-host require --pmc and --kernel-replay-beta-enabled. "
             "'application' (default) re-runs the whole application once per counter group."
         ),
-        choices=("kernel", "range", "range-host", "application"),
+        choices=("kernel", "range-host", "application"),
         default=None,
     )
 
@@ -826,10 +826,10 @@ For attachment profiling of running processes:
         kernel_replay_options,
         "--kernel-replay-beta-enabled",
         help=(
-            "Acknowledge that in-process replay (--replay-mode kernel, range, or range-host) is a "
+            "Acknowledge that in-process replay (--replay-mode kernel or range-host) is a "
             "beta feature and its behaviour may change in a future release. Required when one of "
             "those modes is specified. This does not select a replay mode on its own: pass "
-            "--replay-mode kernel, range, or range-host as well, otherwise the acknowledgement is "
+            "--replay-mode kernel or range-host as well, otherwise the acknowledgement is "
             "rejected rather than silently ignored."
         ),
     )
@@ -1501,7 +1501,7 @@ def has_set_attr(obj, key):
 
 def in_process_replay_mode(mode):
     """True when one run collects every counter group, instead of relaunching the application."""
-    return mode in ("kernel", "range", "range-host")
+    return mode in ("kernel", "range-host")
 
 
 def services_conflicting_with_kernel_replay(args, environ=None):
@@ -2356,8 +2356,6 @@ def run(app_args, args, **kwargs):
             update_env("ROCPROF_KERNEL_REPLAY", True, overwrite_if_true=True)
         else:
             update_env("ROCPROF_RANGE_REPLAY", True, overwrite_if_true=True)
-            if replay_mode == "range-host":
-                update_env("ROCPROF_RANGE_REPLAY_HOST", True, overwrite_if_true=True)
 
     if args.pmc:
         update_env("ROCPROF_COUNTER_COLLECTION", True, overwrite=True)

@@ -205,23 +205,28 @@ Limitations (CLI)
 Range replay
 ============
 
-``--replay-mode range`` collects every ``--pmc`` group once per marked phase instead of once per
-dispatch. The phase is an outermost ``roctxRangePush`` / ``roctxRangePop`` (or ``roctxRangeStart``
-/ ``roctxRangeStop``). An application can mark it directly with ``rocprofiler_range_replay_begin``
-and ``rocprofiler_range_replay_end``. One device-memory snapshot covers the whole phase.
+``--replay-mode range-host`` collects every ``--pmc`` group once per phase the application marks,
+instead of once per dispatch. For each extra pass it re-runs the application's own code between
+``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`` and ``rocprofiler_range_replay_end``, so copies, several
+streams, graph launches, and host computation inside the phase take part. Device memory, and host
+memory the application registered with ``rocprofiler_range_replay_host_track_memory``, are restored
+to their values at the start of the phase before each extra pass. The SDK does not record or
+re-submit dispatch packets.
 
-``--replay-mode range-host`` re-runs the application's own code for each extra pass, so copies,
-several streams, and graph launches inside the phase take part. The application has to open the
-range with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN``. ``rocprofv3`` does not insert that jump.
+The application has to open the range with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN``, because the
+``sigsetjmp`` must be in the application's own frame. ``rocprofv3`` does not insert that jump, and
+it does not open a range around ``roctx`` ranges. If the application never opens a range, the run
+is an ordinary run with one pass of counters. If it calls ``rocprofiler_range_replay_begin``
+directly, the range runs once and reports ``PACKET_REPLAY_UNSUPPORTED``.
 
-Both require ``--kernel-replay-beta-enabled`` and counter collection, and they reject ``--att``,
-PC sampling, and ``--spm`` for the same reason kernel replay does. A phase that packet replay
-cannot reproduce is declined and runs once. This includes a copy into device memory, a second
-queue, or a graph launch.
+``--replay-mode range-host`` requires ``--kernel-replay-beta-enabled`` and counter collection, and
+it rejects ``--att``, PC sampling, and ``--spm`` for the same reason kernel replay does. A phase
+the SDK cannot restore safely is declined and runs once, for example when another thread
+submits GPU work during the phase. See :ref:`range-replay-conceptual` for the full list.
 
 .. code-block:: shell
 
-   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range --kernel-replay-beta-enabled -- ./app
+   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range-host --kernel-replay-beta-enabled -- ./app
 
 Range replay is experimental. The SDK service is not in a ROCm release yet.
 

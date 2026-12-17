@@ -2687,7 +2687,7 @@ range_replay_callback(rocprofiler_callback_tracing_record_t record,
        record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
     {
         payload->pass_count_cb = range_replay_pass_count_callback;
-        payload->host_replay   = tool::get_config().range_replay_host ? 1 : 0;
+        payload->host_replay   = 1;
     }
     else if(record.operation == ROCPROFILER_RANGE_REPLAY_PASS)
     {
@@ -2697,81 +2697,6 @@ range_replay_callback(rocprofiler_callback_tracing_record_t record,
             tl_current_replay_pass = payload->current_pass;
         else if(record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
             tl_current_replay_pass.reset();
-    }
-}
-
-// Packet range replay treats an outermost roctx range as the phase. Nested ranges stay markers.
-// Host replay is not started from here: the sigsetjmp has to be in the application's frame.
-struct range_bracket_t
-{
-    int              push_depth     = 0;
-    bool             open           = false;
-    bool             opened_by_push = false;
-    roctx_range_id_t start_id       = 0;
-};
-
-thread_local auto     tl_range_bracket = range_bracket_t{};
-std::atomic<uint64_t> next_range_id{1};
-
-void
-open_marked_replay_range()
-{
-    const auto status = rocprofiler_range_replay_begin(next_range_id.fetch_add(1));
-    if(status != ROCPROFILER_STATUS_SUCCESS)
-    {
-        ROCP_WARNING << "range replay: could not open a range from an roctx marker";
-        return;
-    }
-    tl_range_bracket.open = true;
-}
-
-void
-close_marked_replay_range()
-{
-    if(!tl_range_bracket.open) return;
-    rocprofiler_range_replay_end();
-    tl_range_bracket.open           = false;
-    tl_range_bracket.opened_by_push = false;
-}
-
-void
-range_replay_marker_callback(rocprofiler_callback_tracing_record_t record,
-                             rocprofiler_user_data_t* /*user_data*/,
-                             void* /*data*/)
-{
-    if(!tool::get_config().range_replay || tool::get_config().range_replay_host) return;
-    if(record.kind != ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API) return;
-
-    auto* marker  = static_cast<rocprofiler_callback_tracing_marker_api_data_t*>(record.payload);
-    auto& bracket = tl_range_bracket;
-
-    if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangePushA &&
-       record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
-    {
-        if(bracket.push_depth == 0 && !bracket.open)
-        {
-            open_marked_replay_range();
-            bracket.opened_by_push = bracket.open;
-        }
-        ++bracket.push_depth;
-    }
-    else if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangePop &&
-            record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
-    {
-        if(bracket.push_depth > 0) --bracket.push_depth;
-        if(bracket.opened_by_push && bracket.push_depth == 0) close_marked_replay_range();
-    }
-    else if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStartA &&
-            record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT && !bracket.open)
-    {
-        bracket.start_id = marker->retval.roctx_range_id_t_retval;
-        open_marked_replay_range();
-    }
-    else if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStop &&
-            record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER && bracket.open &&
-            !bracket.opened_by_push && marker->args.roctxRangeStop.id == bracket.start_id)
-    {
-        close_marked_replay_range();
     }
 }
 
@@ -2804,7 +2729,6 @@ struct tracing_callbacks_t
     , att_dispatch_consecutive_kernel{att_dispatch_consecutive_kernel_callback}
     , kernel_replay{kernel_replay_callback}
     , range_replay{range_replay_callback}
-    , range_replay_marker{range_replay_marker_callback}
     {}
 
     explicit tracing_callbacks_t(dummy_callbacks_t)
@@ -2820,7 +2744,6 @@ struct tracing_callbacks_t
     , counter_record{dummy_counter_record_callback}
     , kernel_replay{dummy_callback_tracing_callback}
     , range_replay{dummy_callback_tracing_callback}
-    , range_replay_marker{dummy_callback_tracing_callback}
     {}
 
     const rocprofiler_callback_tracing_cb_t               code_object_tracing             = nullptr;
@@ -2838,7 +2761,6 @@ struct tracing_callbacks_t
     const rocprofiler_callback_tracing_cb_t               att_dispatch_consecutive_kernel = nullptr;
     const rocprofiler_callback_tracing_cb_t               kernel_replay                   = nullptr;
     const rocprofiler_callback_tracing_cb_t               range_replay                    = nullptr;
-    const rocprofiler_callback_tracing_cb_t               range_replay_marker             = nullptr;
 };
 
 auto
@@ -3276,14 +3198,10 @@ apply_core_capability_gates(tool::config& cfg)
     {
         ROCP_ERROR << "ROCPROF_RANGE_REPLAY requires counter collection "
                       "(ROCPROF_COUNTER_COLLECTION); continuing without range replay";
-        cfg.range_replay      = false;
-        cfg.range_replay_host = false;
+        cfg.range_replay = false;
     }
     if(cfg.range_replay && !core_supports_kind(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY))
-    {
-        cfg.range_replay      = false;
-        cfg.range_replay_host = false;
-    }
+        cfg.range_replay = false;
 }
 }  // namespace
 
@@ -4033,9 +3951,9 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         start_context(kernel_replay_ctx, "kernel replay");
     }
 
-    // Range replay: one snapshot window per marked phase. Packet mode also opens a range around
-    // an outermost roctxRangePush or roctxRangeStart. Host mode does not: the application opens
-    // the range with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.
+    // Range replay: one snapshot window per marked phase. The tool does not open the range: the
+    // sigsetjmp has to be in the application's frame, so the application opens it with
+    // ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.
     if(tool::get_config().range_replay)
     {
         auto range_replay_ctx = rocprofiler_context_id_t{0};
@@ -4055,36 +3973,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
 
         start_context(range_replay_ctx, "range replay");
 
-        if(!tool::get_config().range_replay_host &&
-           core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API))
-        {
-            auto marker_ops = std::array<rocprofiler_tracing_operation_t, 4>{
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangePushA,
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangePop,
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStartA,
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStop,
-            };
-            auto marker_ctx = rocprofiler_context_id_t{0};
-            ROCPROFILER_CALL(rocprofiler_create_context(&marker_ctx),
-                             "failed to create range replay marker context");
-            ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
-                                                     marker_ctx,
-                                                     ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API,
-                                                     marker_ops.data(),
-                                                     marker_ops.size(),
-                                                     callbacks.range_replay_marker,
-                                                     nullptr),
-                                                 ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API),
-                             "range replay marker tracing configure failed");
-            start_context(marker_ctx, "range replay markers");
-        }
-
-        ROCP_INFO << "range replay: counter groups are collected once per marked phase. "
-                  << (tool::get_config().range_replay_host
-                          ? "The application must open the range with "
-                            "ROCPROFILER_RANGE_REPLAY_HOST_BEGIN."
-                          : "An outermost roctx range, or rocprofiler_range_replay_begin and "
-                            "rocprofiler_range_replay_end, marks the phase.");
+        ROCP_INFO << "range replay: counter groups are collected once per marked phase. The "
+                     "application must open the range with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.";
     }
 
     if(tool::get_config().benchmark_mode != tool::config::benchmark::execution_profile)
