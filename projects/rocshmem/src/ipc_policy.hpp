@@ -282,7 +282,7 @@ class IpcOnImpl {
   // Copies a tile whose remote side is already translated into the view. The caller still
   // quiets afterwards to complete CU stores.
   template <MemcpyKind Kind, TileScope Scope>
-  __device__ void ipcTileCopy(const TileView &view, [[maybe_unused]] int local_pe) {
+  __device__ void ipcTileCopy(const TileView& view, [[maybe_unused]] int local_pe) {
     tile_memcpy_view<Kind, Scope>(view);
   }
 
@@ -464,18 +464,19 @@ class IpcSdmaImpl : public IpcOnImpl {
     memcpy_wave_lds_stage<Kind>(dst, src, size);
   }
 
-  __device__ static uint64_t sdmaTileBytes(const TileView &view) {
+  __device__ static uint64_t sdmaTileBytes(const TileView& view) {
     uint64_t bytes = view.element_size;
-    for (int d = 0; d < view.ndim; d++) bytes *= view.ext[d];
+    for (int d = 0; d < view.ndim; d++)
+      bytes *= view.ext[d];
     return bytes;
   }
 
   // Queue to copy the tile on, with its plan, or nullptr for the CU path: tile SDMA is disabled,
   // the tile is under the threshold, or it does not map onto SDMA packets. The threshold is per
   // participating thread, since the CU copy it competes with scales with the thread count.
-  __device__ sdma_anvil::SdmaQueueDeviceHandle *sdmaTilePlan(const TileView &view, int local_pe,
-                                                              uint32_t threads,
-                                                              sdma_anvil::TilePlan *plan) {
+  __device__ sdma_anvil::SdmaQueueDeviceHandle* sdmaTilePlan(const TileView& view, int local_pe,
+                                                             uint32_t threads,
+                                                             sdma_anvil::TilePlan* plan) {
     const size_t threshold = constmem.ipc_sdma_tile_threshold;
     if (threshold == SDMA_THRESHOLD_DISABLED || sdmaTileBytes(view) / threads < threshold) {
       return nullptr;
@@ -484,7 +485,7 @@ class IpcSdmaImpl : public IpcOnImpl {
     uint64_t src_s[TileView::MAX_NDIM];
     uint64_t dst_s[TileView::MAX_NDIM];
     for (int d = 0; d < view.ndim; d++) {
-      ext[d] = view.ext[d];
+      ext[d]   = view.ext[d];
       src_s[d] = view.src_s[d];
       dst_s[d] = view.dst_s[d];
     }
@@ -499,12 +500,14 @@ class IpcSdmaImpl : public IpcOnImpl {
   // Every thread of the scope computes the same plan, so all agree on the path without
   // communicating; one of them submits and waits.
   template <MemcpyKind Kind, TileScope Scope>
-  __device__ void ipcTileCopy(const TileView &view, int local_pe) {
+  __device__ void ipcTileCopy(const TileView& view, int local_pe) {
     uint32_t threads = 1;
-    if constexpr (Scope == TileScope::Wave) threads = WF_SIZE;
-    if constexpr (Scope == TileScope::Wg) threads = get_flat_block_size();
+    if constexpr (Scope == TileScope::Wave)
+      threads = WF_SIZE;
+    if constexpr (Scope == TileScope::Wg)
+      threads = get_flat_block_size();
     sdma_anvil::TilePlan plan;
-    sdma_anvil::SdmaQueueDeviceHandle *handle = sdmaTilePlan(view, local_pe, threads, &plan);
+    sdma_anvil::SdmaQueueDeviceHandle* handle = sdmaTilePlan(view, local_pe, threads, &plan);
     if (handle == nullptr) {
       IpcOnImpl::ipcTileCopy<Kind, Scope>(view, local_pe);
       return;

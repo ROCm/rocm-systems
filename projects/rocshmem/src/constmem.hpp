@@ -48,11 +48,11 @@ struct constmem_t {
   uint32_t lds_stage_tile_bytes;
   size_t lds_stage_put_threshold;  // put transfers smaller than this skip the LDS-staged path
   size_t lds_stage_get_threshold;  // get transfers smaller than this skip the LDS-staged path
-  size_t ipc_sdma_threshold;  // SDMA_THRESHOLD_DISABLED = SDMA disabled
+  size_t ipc_sdma_threshold;       // SDMA_THRESHOLD_DISABLED = SDMA disabled
   size_t ipc_sdma_tile_threshold;  // tile bytes per participating thread;
                                    // SDMA_THRESHOLD_DISABLED = tiles never use SDMA
-  uintptr_t heap_base;  // Local symmetric heap base
-  size_t heap_size;     // Local symmetric heap size in bytes
+  uintptr_t heap_base;             // Local symmetric heap base
+  size_t heap_size;                // Local symmetric heap size in bytes
 
   Backend* backend_proxy;
   logd_constants logd;

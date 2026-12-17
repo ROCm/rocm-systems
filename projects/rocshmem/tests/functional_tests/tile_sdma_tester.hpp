@@ -17,8 +17,8 @@ using namespace rocshmem;
 struct TileSdmaShape {
   int elem_bytes;
   int ext[4];
-  int src_s[4];  // elements
-  int dst_s[4];  // elements
+  int src_s[4];    // elements
+  int dst_s[4];    // elements
   size_t src_off;  // bytes
   size_t dst_off;  // bytes
 };
@@ -26,8 +26,8 @@ struct TileSdmaShape {
 class TileSdmaTester : public Tester {
  public:
   // Sweep tiles are SWEEP_ROWS rows of a matrix whose rows are padded past the widest tile.
-  static constexpr int SWEEP_ROWS = 64;
-  static constexpr int SWEEP_ROW_PAD = 32;
+  static constexpr int SWEEP_ROWS         = 64;
+  static constexpr int SWEEP_ROW_PAD      = 32;
   static constexpr size_t SWEEP_MIN_BYTES = SWEEP_ROWS * 16 * sizeof(float);
 
   explicit TileSdmaTester(TesterArguments args);

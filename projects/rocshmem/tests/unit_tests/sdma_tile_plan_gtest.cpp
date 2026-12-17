@@ -21,10 +21,10 @@ namespace {
 void emulate(const SDMA_PKT_COPY_LINEAR& pkt) {
   ASSERT_EQ(pkt.HEADER_UNION.op, SDMA_OP_COPY);
   ASSERT_EQ(pkt.HEADER_UNION.sub_op, SDMA_SUBOP_COPY_LINEAR);
-  const uint64_t src = pkt.SRC_ADDR_LO_UNION.src_addr_31_0 |
-                       (uint64_t{pkt.SRC_ADDR_HI_UNION.src_addr_63_32} << 32);
-  const uint64_t dst = pkt.DST_ADDR_LO_UNION.dst_addr_31_0 |
-                       (uint64_t{pkt.DST_ADDR_HI_UNION.dst_addr_63_32} << 32);
+  const uint64_t src =
+      pkt.SRC_ADDR_LO_UNION.src_addr_31_0 | (uint64_t{pkt.SRC_ADDR_HI_UNION.src_addr_63_32} << 32);
+  const uint64_t dst =
+      pkt.DST_ADDR_LO_UNION.dst_addr_31_0 | (uint64_t{pkt.DST_ADDR_HI_UNION.dst_addr_63_32} << 32);
   std::memcpy(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src),
               pkt.COUNT_UNION.count + 1);
 }
@@ -34,22 +34,22 @@ void emulate(const SDMA_PKT_COPY_LINEAR_SUB_WINDOW& pkt) {
   ASSERT_EQ(pkt.HEADER_UNION.sub_op, SDMA_SUBOP_COPY_LINEAR_SUB_WINDOW);
   ASSERT_LE(pkt.HEADER_UNION.element, 4u);
   const uint64_t esz = 1ull << pkt.HEADER_UNION.element;
-  const uint64_t src = pkt.SRC_ADDR_LO_UNION.src_addr_31_0 |
-                       (uint64_t{pkt.SRC_ADDR_HI_UNION.src_addr_63_32} << 32);
-  const uint64_t dst = pkt.DST_ADDR_LO_UNION.dst_addr_31_0 |
-                       (uint64_t{pkt.DST_ADDR_HI_UNION.dst_addr_63_32} << 32);
+  const uint64_t src =
+      pkt.SRC_ADDR_LO_UNION.src_addr_31_0 | (uint64_t{pkt.SRC_ADDR_HI_UNION.src_addr_63_32} << 32);
+  const uint64_t dst =
+      pkt.DST_ADDR_LO_UNION.dst_addr_31_0 | (uint64_t{pkt.DST_ADDR_HI_UNION.dst_addr_63_32} << 32);
   ASSERT_EQ(src & 3, 0u);
   ASSERT_EQ(dst & 3, 0u);
   const uint64_t s_pitch = pkt.SRC_PARAMETER_2_UNION.src_pitch + 1ull;
   const uint64_t d_pitch = pkt.DST_PARAMETER_2_UNION.dst_pitch + 1ull;
   const uint64_t s_slice = pkt.SRC_PARAMETER_3_UNION.src_slice_pitch + 1ull;
   const uint64_t d_slice = pkt.DST_PARAMETER_3_UNION.dst_slice_pitch + 1ull;
-  const uint64_t s_x = pkt.SRC_PARAMETER_1_UNION.src_offset_x;
-  const uint64_t d_x = pkt.DST_PARAMETER_1_UNION.dst_offset_x;
-  const uint64_t s_y = pkt.SRC_PARAMETER_1_UNION.src_offset_y;
-  const uint64_t d_y = pkt.DST_PARAMETER_1_UNION.dst_offset_y;
-  const uint64_t s_z = pkt.SRC_PARAMETER_2_UNION.src_offset_z;
-  const uint64_t d_z = pkt.DST_PARAMETER_2_UNION.dst_offset_z;
+  const uint64_t s_x     = pkt.SRC_PARAMETER_1_UNION.src_offset_x;
+  const uint64_t d_x     = pkt.DST_PARAMETER_1_UNION.dst_offset_x;
+  const uint64_t s_y     = pkt.SRC_PARAMETER_1_UNION.src_offset_y;
+  const uint64_t d_y     = pkt.DST_PARAMETER_1_UNION.dst_offset_y;
+  const uint64_t s_z     = pkt.SRC_PARAMETER_2_UNION.src_offset_z;
+  const uint64_t d_z     = pkt.DST_PARAMETER_2_UNION.dst_offset_z;
   for (uint64_t z = 0; z <= pkt.RECT_PARAMETER_2_UNION.rect_z; z++) {
     for (uint64_t y = 0; y <= pkt.RECT_PARAMETER_1_UNION.rect_y; y++) {
       for (uint64_t x = 0; x <= pkt.RECT_PARAMETER_1_UNION.rect_x; x++) {
@@ -83,7 +83,8 @@ struct Geometry {
 uint64_t span(const std::vector<uint64_t>& ext, const std::vector<uint64_t>& s, uint64_t eb) {
   uint64_t last = 0;
   for (size_t d = 0; d < ext.size(); d++) {
-    if (ext[d] == 0) return 0;
+    if (ext[d] == 0)
+      return 0;
     last += (ext[d] - 1) * s[d];
   }
   return (last + 1) * eb;
@@ -93,7 +94,8 @@ void referenceCopy(const Geometry& g, uint8_t* dst, const uint8_t* src) {
   const int n = static_cast<int>(g.ext.size());
   std::vector<uint64_t> idx(n, 0);
   for (uint64_t e : g.ext) {
-    if (e == 0) return;
+    if (e == 0)
+      return;
   }
   while (true) {
     uint64_t so = 0, d_o = 0;
@@ -103,8 +105,10 @@ void referenceCopy(const Geometry& g, uint8_t* dst, const uint8_t* src) {
     }
     std::memcpy(dst + d_o * g.elem_bytes, src + so * g.elem_bytes, g.elem_bytes);
     int d = n - 1;
-    while (d >= 0 && ++idx[d] == g.ext[d]) idx[d--] = 0;
-    if (d < 0) return;
+    while (d >= 0 && ++idx[d] == g.ext[d])
+      idx[d--] = 0;
+    if (d < 0)
+      return;
   }
 }
 
@@ -119,17 +123,20 @@ bool planAndCheck(const Geometry& g, TilePlan* out = nullptr) {
   std::vector<uint8_t> dst(g.dst_misalign + dst_span + 2 * kGuard, 0xcd);
   std::vector<uint8_t> ref(dst);
   std::mt19937 rng(static_cast<uint32_t>(src_span * 31 + dst_span));
-  for (auto& b : src) b = static_cast<uint8_t>(rng());
+  for (auto& b : src)
+    b = static_cast<uint8_t>(rng());
 
   uint8_t* s = src.data() + kGuard + g.src_misalign;
   uint8_t* d = dst.data() + kGuard + g.dst_misalign;
 
   TilePlan plan;
-  const bool ok = planTile(reinterpret_cast<uintptr_t>(d), reinterpret_cast<uintptr_t>(s),
-                           g.ext.data(), g.src_s.data(), g.dst_s.data(),
-                           static_cast<int>(g.ext.size()), g.elem_bytes, &plan);
-  if (out) *out = plan;
-  if (!ok) return false;
+  const bool ok =
+      planTile(reinterpret_cast<uintptr_t>(d), reinterpret_cast<uintptr_t>(s), g.ext.data(),
+               g.src_s.data(), g.dst_s.data(), static_cast<int>(g.ext.size()), g.elem_bytes, &plan);
+  if (out)
+    *out = plan;
+  if (!ok)
+    return false;
   EXPECT_LE(plan.num_packets, kTileMaxPackets);
 
   emulate(plan);
@@ -230,8 +237,8 @@ TEST(SdmaTilePlan, ThreeAndFourDims) {
   TilePlan plan;
   ASSERT_TRUE(planAndCheck({{5, 6, 7}, {6 * 9 * 2, 9, 1}, {6 * 8 + 3, 8, 1}, 4}, &plan));
   EXPECT_EQ(plan.num_packets, 1u);
-  ASSERT_TRUE(planAndCheck({{3, 5, 6, 7}, {1000, 6 * 9 * 2, 9, 1}, {700, 6 * 8 + 3, 8, 1}, 2},
-                           &plan));
+  ASSERT_TRUE(
+      planAndCheck({{3, 5, 6, 7}, {1000, 6 * 9 * 2, 9, 1}, {700, 6 * 8 + 3, 8, 1}, 2}, &plan));
   EXPECT_EQ(plan.w.ext, 3u);
   EXPECT_EQ(plan.num_packets, 3u);
 }
@@ -299,14 +306,16 @@ TEST(SdmaTilePlan, RandomGeometries) {
   int accepted = 0;
   for (int iter = 0; iter < 2000; iter++) {
     Geometry g;
-    const int n = static_cast<int>(pick(1, 4));
+    const int n  = static_cast<int>(pick(1, 4));
     g.elem_bytes = uint64_t{1} << pick(0, 3);
     g.ext.resize(n);
-    for (auto& e : g.ext) e = pick(1, n > 2 ? 9 : 40);
+    for (auto& e : g.ext)
+      e = pick(1, n > 2 ? 9 : 40);
     // Lay out each side as a padded tensor with a random dimension order, unit stride innermost.
     for (auto* s : {&g.src_s, &g.dst_s}) {
       std::vector<int> order(n);
-      for (int i = 0; i < n; i++) order[i] = i;
+      for (int i = 0; i < n; i++)
+        order[i] = i;
       std::shuffle(order.begin(), order.end(), rng);
       s->assign(n, 0);
       uint64_t stride = 1;
@@ -318,8 +327,10 @@ TEST(SdmaTilePlan, RandomGeometries) {
     g.src_misalign = pick(0, 7) * g.elem_bytes % 32;
     g.dst_misalign = pick(0, 31);
     TilePlan plan;
-    if (planAndCheck(g, &plan)) accepted++;
-    if (HasFailure()) FAIL() << "iteration " << iter;
+    if (planAndCheck(g, &plan))
+      accepted++;
+    if (HasFailure())
+      FAIL() << "iteration " << iter;
   }
   // Only tiles without a shared unit-stride dimension may be rejected.
   EXPECT_GT(accepted, 400);

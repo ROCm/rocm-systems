@@ -442,13 +442,12 @@ __device__ inline void tile_memcpy_view(const TileView& view) {
 }
 
 template <MemcpyKind Kind, TileScope Scope>
-__device__ inline void tile_memcpy_rma(
-    void* dst_data, const void* src_data, const size_t* dst_strides,
-    const size_t* src_strides, const size_t* start_coord,
-    const size_t* boundary, int ndim, size_t element_size) {
-  tile_memcpy_view<Kind, Scope>(
-      tile_make_view(dst_data, src_data, dst_strides, src_strides, start_coord,
-                     boundary, ndim, element_size));
+__device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
+                                       const size_t* dst_strides, const size_t* src_strides,
+                                       const size_t* start_coord, const size_t* boundary, int ndim,
+                                       size_t element_size) {
+  tile_memcpy_view<Kind, Scope>(tile_make_view(dst_data, src_data, dst_strides, src_strides,
+                                               start_coord, boundary, ndim, element_size));
 }
 
 }  // namespace rocshmem

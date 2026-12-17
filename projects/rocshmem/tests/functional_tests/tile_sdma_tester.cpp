@@ -45,21 +45,21 @@ struct TileSdmaInfo {
 };
 
 // X(name, is_put, scope, shapes)
-#define TILE_SDMA_FOREACH_SWEEP_TYPE(X)         \
-  X(TileSdmaPut2D,         true,  Thread, false) \
-  X(TileSdmaGet2D,         false, Thread, false) \
-  X(TileSdmaPutWave2D,     true,  Wave,   false) \
-  X(TileSdmaGetWave2D,     false, Wave,   false) \
-  X(TileSdmaPutWG2D,       true,  WG,     false) \
-  X(TileSdmaGetWG2D,       false, WG,     false)
+#define TILE_SDMA_FOREACH_SWEEP_TYPE(X)    \
+  X(TileSdmaPut2D, true, Thread, false)    \
+  X(TileSdmaGet2D, false, Thread, false)   \
+  X(TileSdmaPutWave2D, true, Wave, false)  \
+  X(TileSdmaGetWave2D, false, Wave, false) \
+  X(TileSdmaPutWG2D, true, WG, false)      \
+  X(TileSdmaGetWG2D, false, WG, false)
 
-#define TILE_SDMA_FOREACH_SHAPES_TYPE(X)        \
-  X(TileSdmaShapesPut,     true,  Thread, true)  \
-  X(TileSdmaShapesGet,     false, Thread, true)  \
-  X(TileSdmaShapesPutWave, true,  Wave,   true)  \
-  X(TileSdmaShapesGetWave, false, Wave,   true)  \
-  X(TileSdmaShapesPutWG,   true,  WG,     true)  \
-  X(TileSdmaShapesGetWG,   false, WG,     true)
+#define TILE_SDMA_FOREACH_SHAPES_TYPE(X)      \
+  X(TileSdmaShapesPut, true, Thread, true)    \
+  X(TileSdmaShapesGet, false, Thread, true)   \
+  X(TileSdmaShapesPutWave, true, Wave, true)  \
+  X(TileSdmaShapesGetWave, false, Wave, true) \
+  X(TileSdmaShapesPutWG, true, WG, true)      \
+  X(TileSdmaShapesGetWG, false, WG, true)
 
 #define TILE_SDMA_FOREACH_TEST_TYPE(X) \
   TILE_SDMA_FOREACH_SWEEP_TYPE(X)      \
@@ -71,8 +71,8 @@ __host__ __device__ constexpr TileSdmaInfo tile_sdma_info(TestType type) {
     return TileSdmaInfo{true, IS_PUT, TileSdmaScope::SCOPE, SHAPES};
   switch (type) {
     TILE_SDMA_FOREACH_TEST_TYPE(TILE_SDMA_INFO_CASE)
-    default:
-      return TileSdmaInfo{false, false, TileSdmaScope::Thread, false};
+  default:
+    return TileSdmaInfo{false, false, TileSdmaScope::Thread, false};
   }
 #undef TILE_SDMA_INFO_CASE
 }
@@ -83,14 +83,15 @@ __host__ __device__ constexpr TileSdmaInfo tile_sdma_info(TestType type) {
 // namespace.
 template <typename T, int N>
 struct SdmaTensor {
-  using element_type = T;
+  using element_type        = T;
   static constexpr int ndim = N;
 
   T* data;
   int s[N];
 
   __device__ SdmaTensor(T* data_, const int* strides) : data(data_) {
-    for (int d = 0; d < N; d++) s[d] = strides[d];
+    for (int d = 0; d < N; d++)
+      s[d] = strides[d];
   }
 
   __device__ T* data_handle() const { return data; }
@@ -102,7 +103,8 @@ struct SdmaTuple {
   int v[N];
 
   __device__ explicit SdmaTuple(const int* vals) {
-    for (int d = 0; d < N; d++) v[d] = vals[d];
+    for (int d = 0; d < N; d++)
+      v[d] = vals[d];
   }
   __device__ int get(int dim) const { return v[dim]; }
 };
@@ -112,7 +114,7 @@ namespace {
 template <bool IsPut, TileSdmaScope Scope, typename T, int N>
 __device__ void tile_sdma_op(rocshmem_ctx_t ctx, T* dst_data, T* src_data, const int* ext,
                              const int* dst_s, const int* src_s) {
-  constexpr int pe = 1;
+  constexpr int pe  = 1;
   const int zero[N] = {};
   SdmaTensor<T, N> dst(dst_data, dst_s);
   SdmaTensor<T, N> src(src_data, src_s);
@@ -143,24 +145,24 @@ __device__ void tile_sdma_shape(rocshmem_ctx_t ctx, uint8_t* dest, uint8_t* sour
   uint8_t* dst = dest + shape.dst_off;
   uint8_t* src = source + shape.src_off;
   switch (shape.elem_bytes) {
-    case 1:
-      tile_sdma_op<IsPut, Scope, uint8_t, 4>(ctx, dst, src, shape.ext, shape.dst_s, shape.src_s);
-      break;
-    case 2:
-      tile_sdma_op<IsPut, Scope, uint16_t, 4>(ctx, reinterpret_cast<uint16_t*>(dst),
-                                              reinterpret_cast<uint16_t*>(src), shape.ext,
-                                              shape.dst_s, shape.src_s);
-      break;
-    case 4:
-      tile_sdma_op<IsPut, Scope, uint32_t, 4>(ctx, reinterpret_cast<uint32_t*>(dst),
-                                              reinterpret_cast<uint32_t*>(src), shape.ext,
-                                              shape.dst_s, shape.src_s);
-      break;
-    default:
-      tile_sdma_op<IsPut, Scope, uint64_t, 4>(ctx, reinterpret_cast<uint64_t*>(dst),
-                                              reinterpret_cast<uint64_t*>(src), shape.ext,
-                                              shape.dst_s, shape.src_s);
-      break;
+  case 1:
+    tile_sdma_op<IsPut, Scope, uint8_t, 4>(ctx, dst, src, shape.ext, shape.dst_s, shape.src_s);
+    break;
+  case 2:
+    tile_sdma_op<IsPut, Scope, uint16_t, 4>(ctx, reinterpret_cast<uint16_t*>(dst),
+                                            reinterpret_cast<uint16_t*>(src), shape.ext,
+                                            shape.dst_s, shape.src_s);
+    break;
+  case 4:
+    tile_sdma_op<IsPut, Scope, uint32_t, 4>(ctx, reinterpret_cast<uint32_t*>(dst),
+                                            reinterpret_cast<uint32_t*>(src), shape.ext,
+                                            shape.dst_s, shape.src_s);
+    break;
+  default:
+    tile_sdma_op<IsPut, Scope, uint64_t, 4>(ctx, reinterpret_cast<uint64_t*>(dst),
+                                            reinterpret_cast<uint64_t*>(src), shape.ext,
+                                            shape.dst_s, shape.src_s);
+    break;
   }
 }
 
@@ -204,14 +206,14 @@ __global__ void TileSdmaSweepTest(int loop, int skip, long long int* start_time,
   } else {
     slot = get_flat_grid_id();
   }
-  const int ext[2] = {TileSdmaTester::SWEEP_ROWS, cols};
+  const int ext[2]     = {TileSdmaTester::SWEEP_ROWS, cols};
   const int strides[2] = {pitch, 1};
 
   for (int i = 0; i < loop + skip; i++) {
-    if (i == skip) tile_sdma_start_timer(ctx, start_time);
-    tile_sdma_op<info.is_put, info.scope, float, 2>(ctx, dest + slot * slot_elems,
-                                                    source + slot * slot_elems, ext, strides,
-                                                    strides);
+    if (i == skip)
+      tile_sdma_start_timer(ctx, start_time);
+    tile_sdma_op<info.is_put, info.scope, float, 2>(
+        ctx, dest + slot * slot_elems, source + slot * slot_elems, ext, strides, strides);
   }
 
   tile_sdma_stop_timer(ctx, end_time);
@@ -229,11 +231,14 @@ __global__ void TileSdmaShapesTest(int loop, int skip, long long int* start_time
   rocshmem_wg_ctx_create(ctx_type, &ctx);
 
   bool active = get_flat_grid_id() == 0;
-  if constexpr (info.scope == TileSdmaScope::Thread) active = active && threadIdx.x == 0;
-  if constexpr (info.scope == TileSdmaScope::Wave) active = active && threadIdx.x < wf_size;
+  if constexpr (info.scope == TileSdmaScope::Thread)
+    active = active && threadIdx.x == 0;
+  if constexpr (info.scope == TileSdmaScope::Wave)
+    active = active && threadIdx.x < wf_size;
 
   for (int i = 0; i < loop + skip; i++) {
-    if (i == skip) tile_sdma_start_timer(ctx, start_time);
+    if (i == skip)
+      tile_sdma_start_timer(ctx, start_time);
     if (active) {
       for (int s = 0; s < num_shapes; s++) {
         tile_sdma_shape<info.is_put, info.scope>(ctx, dest, source, shapes[s]);
@@ -279,36 +284,39 @@ constexpr int kNumShapes = sizeof(kShapeSpecs) / sizeof(kShapeSpecs[0]);
 
 size_t shape_span(const int* ext, const int* s, int eb) {
   size_t last = 0;
-  for (int d = 0; d < 4; d++) last += static_cast<size_t>(ext[d] - 1) * s[d];
+  for (int d = 0; d < 4; d++)
+    last += static_cast<size_t>(ext[d] - 1) * s[d];
   return (last + 1) * eb;
 }
 
 void fill_unit_strides(const int* ext, int* s) {
   for (int d = 3; d >= 0; d--) {
-    if (s[d] != 0) continue;
+    if (s[d] != 0)
+      continue;
     size_t span = 1;
-    for (int k = d + 1; k < 4; k++) span += static_cast<size_t>(ext[k] - 1) * s[k];
+    for (int k = d + 1; k < 4; k++)
+      span += static_cast<size_t>(ext[k] - 1) * s[k];
     s[d] = static_cast<int>(span);
   }
 }
 
-size_t align_up(size_t v, size_t a) { return (v + a - 1) / a * a; }
+size_t align_up(size_t v, size_t a) {
+  return (v + a - 1) / a * a;
+}
 
 void reference_copy(const TileSdmaShape& sh, uint8_t* dst, const uint8_t* src) {
   for (int i0 = 0; i0 < sh.ext[0]; i0++) {
     for (int i1 = 0; i1 < sh.ext[1]; i1++) {
       for (int i2 = 0; i2 < sh.ext[2]; i2++) {
         for (int i3 = 0; i3 < sh.ext[3]; i3++) {
-          const size_t so = static_cast<size_t>(i0) * sh.src_s[0] +
-                            static_cast<size_t>(i1) * sh.src_s[1] +
-                            static_cast<size_t>(i2) * sh.src_s[2] +
-                            static_cast<size_t>(i3) * sh.src_s[3];
-          const size_t d_o = static_cast<size_t>(i0) * sh.dst_s[0] +
-                             static_cast<size_t>(i1) * sh.dst_s[1] +
-                             static_cast<size_t>(i2) * sh.dst_s[2] +
-                             static_cast<size_t>(i3) * sh.dst_s[3];
-          std::memcpy(dst + sh.dst_off + d_o * sh.elem_bytes,
-                      src + sh.src_off + so * sh.elem_bytes, sh.elem_bytes);
+          const size_t so =
+              static_cast<size_t>(i0) * sh.src_s[0] + static_cast<size_t>(i1) * sh.src_s[1] +
+              static_cast<size_t>(i2) * sh.src_s[2] + static_cast<size_t>(i3) * sh.src_s[3];
+          const size_t d_o =
+              static_cast<size_t>(i0) * sh.dst_s[0] + static_cast<size_t>(i1) * sh.dst_s[1] +
+              static_cast<size_t>(i2) * sh.dst_s[2] + static_cast<size_t>(i3) * sh.dst_s[3];
+          std::memcpy(dst + sh.dst_off + d_o * sh.elem_bytes, src + sh.src_off + so * sh.elem_bytes,
+                      sh.elem_bytes);
         }
       }
     }
@@ -317,7 +325,9 @@ void reference_copy(const TileSdmaShape& sh, uint8_t* dst, const uint8_t* src) {
 
 constexpr uint8_t kDestFill = 0xcd;
 
-uint8_t source_byte(size_t i) { return static_cast<uint8_t>(i * 131 + 7); }
+uint8_t source_byte(size_t i) {
+  return static_cast<uint8_t>(i * 131 + 7);
+}
 
 float sweep_value(size_t slot, int row, int col) {
   return static_cast<float>((slot * 7 + static_cast<size_t>(row) * 131 + col) % 251);
@@ -337,15 +347,15 @@ TileSdmaTester::TileSdmaTester(TesterArguments args) : Tester(args) {
   }
 
   if (info.shapes) {
-    size_t src_end = 0;
-    size_t dst_end = 0;
+    size_t src_end     = 0;
+    size_t dst_end     = 0;
     size_t total_bytes = 0;
     for (const ShapeSpec& spec : kShapeSpecs) {
       TileSdmaShape sh{};
       sh.elem_bytes = spec.elem_bytes;
-      size_t elems = 1;
+      size_t elems  = 1;
       for (int d = 0; d < 4; d++) {
-        sh.ext[d] = spec.ext[d];
+        sh.ext[d]   = spec.ext[d];
         sh.src_s[d] = spec.src_s[d];
         sh.dst_s[d] = spec.dst_s[d];
         elems *= spec.ext[d];
@@ -354,8 +364,8 @@ TileSdmaTester::TileSdmaTester(TesterArguments args) : Tester(args) {
       fill_unit_strides(sh.ext, sh.dst_s);
       sh.src_off = align_up(src_end, 256) + spec.src_misalign * spec.elem_bytes;
       sh.dst_off = align_up(dst_end, 256) + spec.dst_misalign * spec.elem_bytes;
-      src_end = sh.src_off + shape_span(sh.ext, sh.src_s, sh.elem_bytes);
-      dst_end = sh.dst_off + shape_span(sh.ext, sh.dst_s, sh.elem_bytes);
+      src_end    = sh.src_off + shape_span(sh.ext, sh.src_s, sh.elem_bytes);
+      dst_end    = sh.dst_off + shape_span(sh.ext, sh.dst_s, sh.elem_bytes);
       total_bytes += elems * sh.elem_bytes;
       shapes.push_back(sh);
     }
@@ -363,15 +373,15 @@ TileSdmaTester::TileSdmaTester(TesterArguments args) : Tester(args) {
     CHECK_HIP(hipMalloc(&shapes_d, shapes.size() * sizeof(TileSdmaShape)));
     CHECK_HIP(hipMemcpy(shapes_d, shapes.data(), shapes.size() * sizeof(TileSdmaShape),
                         hipMemcpyHostToDevice));
-    max_msg_size = total_bytes;
+    max_msg_size            = total_bytes;
     this->args.min_msg_size = total_bytes;
   } else {
-    const size_t row_bytes = SWEEP_ROWS * sizeof(float);
-    max_msg_size = std::max(args.max_msg_size / row_bytes, size_t{1}) * row_bytes;
+    const size_t row_bytes  = SWEEP_ROWS * sizeof(float);
+    max_msg_size            = std::max(args.max_msg_size / row_bytes, size_t{1}) * row_bytes;
     this->args.min_msg_size = std::min(SWEEP_MIN_BYTES, max_msg_size);
-    sweep_pitch = static_cast<int>(max_msg_size / row_bytes) + SWEEP_ROW_PAD;
-    sweep_slot_elems = static_cast<size_t>(SWEEP_ROWS) * sweep_pitch;
-    buf_bytes = numTiles() * sweep_slot_elems * sizeof(float);
+    sweep_pitch             = static_cast<int>(max_msg_size / row_bytes) + SWEEP_ROW_PAD;
+    sweep_slot_elems        = static_cast<size_t>(SWEEP_ROWS) * sweep_pitch;
+    buf_bytes               = numTiles() * sweep_slot_elems * sizeof(float);
   }
 
   buf_a = static_cast<uint8_t*>(rocshmem_malloc(buf_bytes));
@@ -382,23 +392,24 @@ TileSdmaTester::TileSdmaTester(TesterArguments args) : Tester(args) {
   }
   // Put: local source, remote dest. Get: remote source, local dest.
   source = info.is_put ? buf_a : buf_b;
-  dest = info.is_put ? buf_b : buf_a;
+  dest   = info.is_put ? buf_b : buf_a;
 }
 
 TileSdmaTester::~TileSdmaTester() {
   rocshmem_free(buf_a);
   rocshmem_free(buf_b);
-  if (shapes_d) CHECK_HIP(hipFree(shapes_d));
+  if (shapes_d)
+    CHECK_HIP(hipFree(shapes_d));
 }
 
 size_t TileSdmaTester::numTiles() const {
   switch (tile_sdma_info(_type).scope) {
-    case TileSdmaScope::Thread:
-      return static_cast<size_t>(args.num_wgs) * args.wg_size;
-    case TileSdmaScope::Wave:
-      return static_cast<size_t>(args.num_wgs) * num_warps;
-    default:
-      return args.num_wgs;
+  case TileSdmaScope::Thread:
+    return static_cast<size_t>(args.num_wgs) * args.wg_size;
+  case TileSdmaScope::Wave:
+    return static_cast<size_t>(args.num_wgs) * num_warps;
+  default:
+    return args.num_wgs;
   }
 }
 
@@ -428,46 +439,48 @@ void TileSdmaTester::resetSweep() {
 void TileSdmaTester::resetShapes() {
   CHECK_HIP(hipMemset(dest, kDestFill, buf_bytes));
   shape_src.resize(buf_bytes);
-  for (size_t i = 0; i < buf_bytes; i++) shape_src[i] = source_byte(i);
+  for (size_t i = 0; i < buf_bytes; i++)
+    shape_src[i] = source_byte(i);
   CHECK_HIP(hipMemcpy(source, shape_src.data(), buf_bytes, hipMemcpyHostToDevice));
 }
 
 void TileSdmaTester::launchKernel(dim3 gridSize, dim3 blockSize, int loop, uint64_t size) {
   const TileSdmaInfo info = tile_sdma_info(_type);
-  const int cols = static_cast<int>(size / (SWEEP_ROWS * sizeof(float)));
+  const int cols          = static_cast<int>(size / (SWEEP_ROWS * sizeof(float)));
 
-#define TILE_SDMA_LAUNCH_SWEEP(NAME, IS_PUT, SCOPE, SHAPES)                                \
-  case NAME##TestType:                                                                     \
-    hipLaunchKernelGGL(TileSdmaSweepTest<NAME##TestType>, gridSize, blockSize, 0, stream,  \
-                       loop, args.skip, start_time, end_time,                              \
-                       reinterpret_cast<float*>(source), reinterpret_cast<float*>(dest),   \
-                       cols, sweep_pitch, sweep_slot_elems, _shmem_context, wf_size);      \
+#define TILE_SDMA_LAUNCH_SWEEP(NAME, IS_PUT, SCOPE, SHAPES)                                     \
+  case NAME##TestType:                                                                          \
+    hipLaunchKernelGGL(TileSdmaSweepTest<NAME##TestType>, gridSize, blockSize, 0, stream, loop, \
+                       args.skip, start_time, end_time, reinterpret_cast<float*>(source),       \
+                       reinterpret_cast<float*>(dest), cols, sweep_pitch, sweep_slot_elems,     \
+                       _shmem_context, wf_size);                                                \
     break;
-#define TILE_SDMA_LAUNCH_SHAPES(NAME, IS_PUT, SCOPE, SHAPES)                               \
-  case NAME##TestType:                                                                     \
-    hipLaunchKernelGGL(TileSdmaShapesTest<NAME##TestType>, gridSize, blockSize, 0, stream, \
-                       loop, args.skip, start_time, end_time, source, dest, shapes_d,      \
-                       kNumShapes, _shmem_context, wf_size);                               \
+#define TILE_SDMA_LAUNCH_SHAPES(NAME, IS_PUT, SCOPE, SHAPES)                                     \
+  case NAME##TestType:                                                                           \
+    hipLaunchKernelGGL(TileSdmaShapesTest<NAME##TestType>, gridSize, blockSize, 0, stream, loop, \
+                       args.skip, start_time, end_time, source, dest, shapes_d, kNumShapes,      \
+                       _shmem_context, wf_size);                                                 \
     break;
 
   switch (_type) {
     TILE_SDMA_FOREACH_SWEEP_TYPE(TILE_SDMA_LAUNCH_SWEEP)
     TILE_SDMA_FOREACH_SHAPES_TYPE(TILE_SDMA_LAUNCH_SHAPES)
-    default:
-      std::cerr << "TileSdmaTester: unhandled TestType " << _type << "\n";
-      exit(EXIT_FAILURE);
+  default:
+    std::cerr << "TileSdmaTester: unhandled TestType " << _type << "\n";
+    exit(EXIT_FAILURE);
   }
 #undef TILE_SDMA_LAUNCH_SWEEP
 #undef TILE_SDMA_LAUNCH_SHAPES
 
   const size_t tiles_per_loop = info.shapes ? 1 : numTiles();
-  num_msgs = (loop + args.skip) * tiles_per_loop;
-  num_timed_msgs = loop * tiles_per_loop;
+  num_msgs                    = (loop + args.skip) * tiles_per_loop;
+  num_timed_msgs              = loop * tiles_per_loop;
 }
 
 void TileSdmaTester::verifyResults(uint64_t size) {
   // Put lands on PE 1; get lands on PE 0.
-  if (args.myid != (tile_sdma_info(_type).is_put ? 1 : 0)) return;
+  if (args.myid != (tile_sdma_info(_type).is_put ? 1 : 0))
+    return;
   if (tile_sdma_info(_type).shapes) {
     verifyShapes();
   } else {
@@ -486,10 +499,9 @@ void TileSdmaTester::verifySweep(uint64_t size) {
         const float actual =
             h_dest[slot * sweep_slot_elems + static_cast<size_t>(r) * sweep_pitch + c];
         if (actual != expected) {
-          std::cerr << "TileSdmaTester: sweep verification failed size=" << size
-                    << " slot=" << slot << " row=" << r << " col=" << c
-                    << (c < cols ? "" : " (padding)") << " got=" << actual
-                    << " expected=" << expected << "\n";
+          std::cerr << "TileSdmaTester: sweep verification failed size=" << size << " slot=" << slot
+                    << " row=" << r << " col=" << c << (c < cols ? "" : " (padding)")
+                    << " got=" << actual << " expected=" << expected << "\n";
           exit(EXIT_FAILURE);
         }
       }
@@ -499,16 +511,19 @@ void TileSdmaTester::verifySweep(uint64_t size) {
 
 void TileSdmaTester::verifyShapes() {
   std::vector<uint8_t> expected(buf_bytes, kDestFill);
-  for (const TileSdmaShape& sh : shapes) reference_copy(sh, expected.data(), shape_src.data());
+  for (const TileSdmaShape& sh : shapes)
+    reference_copy(sh, expected.data(), shape_src.data());
 
   std::vector<uint8_t> actual(buf_bytes);
   CHECK_HIP(hipMemcpy(actual.data(), dest, buf_bytes, hipMemcpyDeviceToHost));
   for (size_t i = 0; i < buf_bytes; i++) {
-    if (actual[i] == expected[i]) continue;
+    if (actual[i] == expected[i])
+      continue;
     int owner = -1;
     for (int s = 0; s < kNumShapes; s++) {
       if (i >= shapes[s].dst_off &&
-          i < shapes[s].dst_off + shape_span(shapes[s].ext, shapes[s].dst_s, shapes[s].elem_bytes)) {
+          i < shapes[s].dst_off +
+                  shape_span(shapes[s].ext, shapes[s].dst_s, shapes[s].elem_bytes)) {
         owner = s;
       }
     }

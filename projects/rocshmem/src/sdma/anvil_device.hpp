@@ -486,9 +486,9 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
   constexpr size_t space_required = ((PUT_EN) ? sizeof(SDMA_PKT_COPY_LINEAR) : 0) +
                                     ((SIGNAL_EN) ? sizeof(SDMA_PKT_ATOMIC) : 0) +
                                     ((COUNTER_EN) ? sizeof(SDMA_PKT_ATOMIC) : 0);
-  uint64_t offset                 = 0;
-  auto base                       = handle.ReserveQueueSpace(space_required, offset);
-  uint64_t pendingWptr            = base;
+  uint64_t offset      = 0;
+  auto base            = handle.ReserveQueueSpace(space_required, offset);
+  uint64_t pendingWptr = base;
 
   if constexpr (PUT_EN) {
     auto copy_packet = CreateCopyPacket(src, dst, size);
@@ -561,8 +561,8 @@ template <typename QueueHandle>
 __device__ __forceinline__ uint64_t putTile(QueueHandle& handle, const TilePlan& plan) {
   const size_t pkt_bytes =
       plan.linear ? sizeof(SDMA_PKT_COPY_LINEAR) : sizeof(SDMA_PKT_COPY_LINEAR_SUB_WINDOW);
-  uint64_t offset = 0;
-  const uint64_t base = handle.ReserveQueueSpace(plan.num_packets * pkt_bytes, offset);
+  uint64_t offset      = 0;
+  const uint64_t base  = handle.ReserveQueueSpace(plan.num_packets * pkt_bytes, offset);
   uint64_t pendingWptr = base;
   for (uint32_t i = 0; i < plan.num_packets; i++) {
     if (plan.linear) {
