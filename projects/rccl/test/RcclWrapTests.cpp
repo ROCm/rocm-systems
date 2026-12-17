@@ -3133,12 +3133,12 @@ TEST(RcclDdaTierThresholds, Gfx1250_NoEnv_UsesArchTable)
             comm->archThresholds = rcclGetArchThresholds("gfx1250");
             ASSERT_NE(comm->archThresholds, nullptr);
             // On an 8-rank gfx1250 comm the AR LL ceiling is 1 MiB (LL128 above it) and
-            // the LL128 ceiling is 256 MiB; VMM ceiling is 16 MiB (above this, Ring/CE
+            // the LL128 ceiling is 128 MiB; VMM ceiling is 16 MiB (above this, Ring/CE
             // takes over).
             EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllReduce),
                       1ULL * 1024 * 1024);
             EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllReduce),
-                      256ULL * 1024 * 1024);
+                      128ULL * 1024 * 1024);
             EXPECT_EQ(rcclDdaVmmThreshold(comm.get(), ncclFuncAllReduce),
                       16ULL * 1024 * 1024);
         },
@@ -3183,7 +3183,7 @@ TEST(RcclDdaTierThresholds, Gfx1250_RankScaledCaps)
                     << nRanks;
                 EXPECT_EQ(rcclDdaVmmThreshold(comm.get(), ncclFuncReduceScatter), n * 2 * MiB) << nRanks;
                 // Unscaled tiers keep their totals, apart from the 32-rank AllReduce LL128 cap.
-                EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllReduce), nRanks == 32 ? 64 * MiB : 256 * MiB)
+                EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllReduce), nRanks == 32 ? 64 * MiB : 128 * MiB)
                     << nRanks;
                 EXPECT_EQ(rcclDdaVmmThreshold(comm.get(), ncclFuncAllReduce), 16 * MiB) << nRanks;
                 EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAlltoAll), 128 * KiB) << nRanks;
@@ -3219,7 +3219,7 @@ TEST(RcclDdaTierThresholds, RankScalingOnlyOnGfx1250)
             InitDdaDecisionComm(*comm, "gfx1250", 16, 1, /*symmetricSupport=*/false);
             comm->archThresholds = rcclGetArchThresholds("gfx1250");
             EXPECT_EQ(rcclDdaLLTwoShotThreshold(comm.get()), 2 * MiB);
-            EXPECT_EQ(rcclDdaLL128TwoShotThreshold(comm.get()), 256 * MiB);
+            EXPECT_EQ(rcclDdaLL128TwoShotThreshold(comm.get()), 128 * MiB);
         },
         {});
 }
@@ -3320,6 +3320,8 @@ TEST(RcclDdaTierThresholds, TuningPartitionTablePerArch)
     EXPECT_EQ(dpx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
     // The LL128 Broadcast ceilings cover the two-shot kernel: 8 MiB on DPX, 32 MiB on SPX.
     EXPECT_EQ(dpx->ddaLL128Max[ncclFuncBroadcast], (size_t)8 * 1024 * 1024);
+    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncAllReduce], (size_t)128 * 1024 * 1024);
+    EXPECT_EQ(spx->ddaLL128Max[ncclFuncAllReduce], (size_t)128 * 1024 * 1024);
     EXPECT_EQ(spx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
     EXPECT_EQ(spx->ddaLL128Max[ncclFuncBroadcast], (size_t)32 * 1024 * 1024);
     EXPECT_NE(spx->agRingLL128MaxPerRank, dpx->agRingLL128MaxPerRank);
@@ -3459,6 +3461,10 @@ void InitA2ADecisionComm(ncclComm& comm, ncclTopoSystem& topo, const char* arch,
     comm.ddaScratch            = reinterpret_cast<void*>(0x3);
     comm.ddaPeerPtrsDev        = reinterpret_cast<void*>(0x4);
     comm.ddaScratchBytes       = std::numeric_limits<size_t>::max();
+    comm.ddaRegionLL           = {reinterpret_cast<void*>(0xc), std::numeric_limits<size_t>::max(),
+                                  reinterpret_cast<void*>(0xd), reinterpret_cast<void**>(0xe)};
+    comm.ddaRegionLL128        = {reinterpret_cast<void*>(0xf), std::numeric_limits<size_t>::max(),
+                                  reinterpret_cast<void*>(0x10), reinterpret_cast<void**>(0x11)};
     comm.ddaFabricMaxBlocks    = DDA_FABRIC_MAXBLOCKS;
     comm.ddaFabricBarrierState =
         reinterpret_cast<nccl_dda_detail::DdaFabricBarrierState*>(0x5);

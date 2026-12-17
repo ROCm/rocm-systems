@@ -272,6 +272,13 @@ TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_SetsUpWithoutLLState) {
   EXPECT_EQ(1, mallocs_);
   EXPECT_EQ(2u, live_.size());
   ExpectDda(false);
+  // The IPC path runs no LL or LL128 tier, so it leaves both scratch regions empty.
+  for (const ncclDdaScratchRegion* region : {&comm_->ddaRegionLL, &comm_->ddaRegionLL128}) {
+    EXPECT_EQ(nullptr, region->self);
+    EXPECT_EQ(0u, region->bytes);
+    EXPECT_EQ(nullptr, region->peersDev);
+    EXPECT_EQ(nullptr, region->peersHost);
+  }
 }
 
 TEST_F(IpcInitMicrotest, CommInit_PeerBarrierFails_SkipsDdaIpc) {
