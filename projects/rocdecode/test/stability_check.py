@@ -191,14 +191,48 @@ class KernelLog:
             universal_newlines=True,
         )
         self.available = probe.returncode == 0 and probe.stdout.strip() != ""
+        self.cursor = None
+        self.since = None
 
-    def poll(self, since, final=False):
-        """New amdgpu fault lines logged since the datetime SINCE, as (line, pid)
-        pairs. PID is the process amdgpu names in the line itself ("... for process
+    def _read(self):
+        """Kernel log lines after the mark()ed position."""
+        where = (
+            ["--after-cursor", self.cursor]
+            if self.cursor
+            else ["--since", self.since.strftime("%Y-%m-%d %H:%M:%S")]
+        )
+        return subprocess.run(
+            ["journalctl", "-k", "--no-pager", "-q", "-o", "short-precise"] + where,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        ).stdout.splitlines()
+
+    def mark(self):
+        """Remember the end of the kernel log, before the first decode, so polls see
+        only later entries: a reset logged before the sweep must not fail it."""
+        if not self.available:
+            return
+        out = subprocess.run(
+            ["journalctl", "-k", "-n", "0", "-q", "--no-pager", "--show-cursor"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        ).stdout
+        for line in out.splitlines():
+            if line.startswith("-- cursor: "):
+                self.cursor = line[len("-- cursor: ") :].strip()
+        if not self.cursor:
+            # --since has one-second resolution; ignore what is already logged.
+            self.since = datetime.datetime.now()
+            self.seen.update(l for l in self._read() if GPU_FAULT_RE.search(l))
+
+    def poll(self, final=False):
+        """New amdgpu fault lines logged since mark(), as (line, pid) pairs. PID is the process amdgpu names in the line itself ("... for process
         videodecode pid N ...") or on one of the next lines ("Process videodecode
         pid N"), or None when it names none (e.g. "Starting ... ring reset"). Each
-        line is returned once across calls, so callers can poll from the start of
-        the sweep and still catch lines journald stored late.
+        line is returned once across calls; every poll re-reads from the mark, so
+        lines journald stored late are still caught.
 
         A fault at the end of the snapshot may have its owner line still to come, so
         it is held back for a later poll, which re-reads it with its owner; a reset or
@@ -206,22 +240,7 @@ class KernelLog:
         caller can stop. FINAL (the last poll) holds nothing back."""
         if not self.available:
             return []
-        out = subprocess.run(
-            [
-                "journalctl",
-                "-k",
-                "--no-pager",
-                "-q",
-                "-o",
-                "short-precise",
-                "--since",
-                since.strftime("%Y-%m-%d %H:%M:%S"),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            universal_newlines=True,
-        ).stdout
-        lines = out.splitlines()
+        lines = self._read()
         faults = []
         for i, l in enumerate(lines):
             if not GPU_FAULT_RE.search(l) or l in self.seen:
@@ -630,7 +649,7 @@ def main():
         print("Excluding: %s\n" % ", ".join(p for p, _ in exclusions))
 
     t_start = time.time()
-    sweep_start = datetime.datetime.now() - datetime.timedelta(seconds=1)
+    klog.mark()
     # [codec, demux key, stream, status, detail, seconds, log]
     records = []
     pid_records = {}  # decode pid -> its record, to place late kernel messages
@@ -687,7 +706,7 @@ def main():
         later results unreliable."""
         fatal_line = None
         late = False
-        for line, owner in klog.poll(sweep_start, final=after_sweep):
+        for line, owner in klog.poll(final=after_sweep):
             # OWNER_PENDING matches no decode, so it only counts toward stopping.
             rec = current if owner is None else pid_records.get(owner)
             if GPU_FATAL_RE.search(line):

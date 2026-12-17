@@ -25,7 +25,6 @@
 
 import contextlib
 import csv
-import datetime
 import importlib.util
 import io
 import os
@@ -88,17 +87,24 @@ class KernelLogPollTest(unittest.TestCase):
 
     def setUp(self):
         self.snapshots = []
+        self.commands = []
         self._run = sc.subprocess.run
-        sc.subprocess.run = lambda *a, **k: _Result("\n".join(self.snapshots.pop(0)))
+
+        def fake_run(cmd, *a, **k):
+            self.commands.append(cmd)
+            return _Result("\n".join(self.snapshots.pop(0)))
+
+        sc.subprocess.run = fake_run
         self.klog = sc.KernelLog.__new__(sc.KernelLog)
         self.klog.available, self.klog.seen, self.klog.pending = True, set(), set()
+        self.klog.cursor, self.klog.since = "s=abc;i=1", None
 
     def tearDown(self):
         sc.subprocess.run = self._run
 
     def poll(self, snapshot, final=False):
         self.snapshots.append(snapshot)
-        return self.klog.poll(datetime.datetime.now(), final=final)
+        return self.klog.poll(final=final)
 
     def test_owner_on_next_line(self):
         self.assertEqual(self.poll([PF, owner_line(55), ADDR]), [(PF, 55)])
@@ -126,6 +132,26 @@ class KernelLogPollTest(unittest.TestCase):
         self.assertEqual(self.poll([TIMEOUT]), [(TIMEOUT, sc.OWNER_PENDING)])
         self.assertEqual(self.poll([TIMEOUT]), [])
         self.assertEqual(self.poll([TIMEOUT, owner_line(77), ADDR]), [(TIMEOUT, 77)])
+
+    def test_mark_reads_after_cursor(self):
+        self.klog.cursor = None
+        self.snapshots.append(["-- cursor: s=xyz;i=2"])
+        self.klog.mark()
+        self.assertEqual(self.klog.cursor, "s=xyz;i=2")
+        self.poll([PF, owner_line(55), ADDR])
+        self.assertIn("--after-cursor", self.commands[-1])
+        self.assertIn("s=xyz;i=2", self.commands[-1])
+
+    def test_mark_without_cursor_ignores_logged_faults(self):
+        # No cursor: fall back to --since, and ignore faults already in that second.
+        self.klog.cursor = None
+        self.snapshots += [[], [TIMEOUT, owner_line(5), ADDR]]
+        self.klog.mark()
+        self.assertIsNone(self.klog.cursor)
+        self.assertEqual(
+            self.poll([TIMEOUT, owner_line(5), ADDR, PF, owner_line(6)]), [(PF, 6)]
+        )
+        self.assertIn("--since", self.commands[-1])
 
     def test_final_poll_holds_nothing_back(self):
         self.assertEqual(self.poll([PF], final=True), [(PF, None)])
@@ -157,7 +183,10 @@ class SweepTest(unittest.TestCase):
             def __init__(self):
                 self.calls = 0
 
-            def poll(self, since, final=False):
+            def mark(self):
+                pass
+
+            def poll(self, final=False):
                 self.calls += 1
                 lines = test.final_lines if final else test.kernel.get(self.calls, [])
                 return [(l, test.pid_of(o)) for l, o in lines]
