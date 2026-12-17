@@ -288,9 +288,13 @@ public:
   ///             @p dmabuf_fd field is read for @p DMABUF_FD and whose
   ///             @p fabric_handle field is read for @p FABRIC_HANDLE
   /// @param[in] mem address of existing buffer, used to bypass import
+  /// @param[out] dmabuf_info optional; when non-null and @p type is @p FABRIC_HANDLE,
+  ///             populated with the placement of the underlying allocation if the driver
+  ///             can query it (left zeroed with size == 0 otherwise)
   virtual hsa_status_t ImportMemoryHandle(const core::Agent& agent, DriverMemoryHandle* handle,
                                           ShareType type, void* import_handle,
-                                          void* mem = nullptr) = 0;
+                                          void* mem = nullptr,
+                                          DmaBufInfo* dmabuf_info = nullptr) = 0;
 
   /// @brief Queries the placement of an allocation from its dmabuf fd alone.
   ///
@@ -303,24 +307,6 @@ public:
   /// @retval HSA_STATUS_ERROR_INVALID_ARGUMENT driver cannot describe this fd;
   ///         callers leave the placement unresolved and keep legacy behaviour.
   virtual hsa_status_t QueryDmaBufInfo(int dmabuf_fd, DmaBufInfo* info) const {
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
-  /// @brief Queries the placement of an allocation from its fabric handle alone.
-  ///
-  /// The fabric handle names no device, so the driver imports it once through
-  /// @p agent to reach the backing dmabuf and releases that import before
-  /// returning. The per-GPU imports used for mapping stay deferred until
-  /// set-access time.
-  ///
-  /// @param[in] agent GPU agent to perform the temporary import through
-  /// @param[in] fabric_handle fabric handle to query
-  /// @param[out] info placement of the underlying allocation
-  /// @retval HSA_STATUS_ERROR_INVALID_ARGUMENT driver cannot describe this handle;
-  ///         callers leave the placement unresolved and keep legacy behaviour.
-  virtual hsa_status_t QueryFabricHandleInfo(const core::Agent& agent,
-                                             const hsa_fabric_handle_t& fabric_handle,
-                                             DmaBufInfo* info) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 

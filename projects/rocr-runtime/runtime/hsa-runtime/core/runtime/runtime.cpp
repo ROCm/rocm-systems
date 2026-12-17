@@ -4686,8 +4686,15 @@ Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappe
 
   hsa_status_t status;
   if (memHandle->imported && memHandle->is_fabric_handle) {
+    core::DmaBufInfo info = {};
+    core::DmaBufInfo* info_ptr = (memHandle->region == nullptr) ? &info : nullptr;
     status = targetAgent->driver().ImportMemoryHandle(
-        *targetAgent, &driver_handle, ShareType::FABRIC_HANDLE, &memHandle->driver_handle);
+        *targetAgent, &driver_handle, ShareType::FABRIC_HANDLE, &memHandle->driver_handle,
+        nullptr, info_ptr);
+    if (status == HSA_STATUS_SUCCESS && info_ptr != nullptr && info.size != 0) {
+      memHandle->region = core::Runtime::runtime_singleton_->ResolveImportedRegion(info);
+      memHandle->driver_handle.size = info.size;
+    }
   } else {
     status = targetAgent->driver().ImportMemoryHandle(
         *targetAgent, &driver_handle, ShareType::DMABUF_FD, &memHandle->driver_handle);
@@ -4726,12 +4733,18 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
       core::Agent* defaultDrm = gpus[0];
 
       core::DriverMemoryHandle imported = {};
+      core::DmaBufInfo info = {};
+      core::DmaBufInfo* info_ptr =
+          (memHandle->is_fabric_handle && memHandle->region == nullptr) ? &info : nullptr;
       hsa_status_t status = defaultDrm->driver().ImportMemoryHandle(
           *defaultDrm, &imported,
           memHandle->is_fabric_handle ? ShareType::FABRIC_HANDLE : ShareType::DMABUF_FD,
-          &memHandle->driver_handle);
+          &memHandle->driver_handle, nullptr, info_ptr);
       if (status != HSA_STATUS_SUCCESS) return status;
 
+      if (info_ptr != nullptr && info.size != 0) {
+        memHandle->region = core::Runtime::runtime_singleton_->ResolveImportedRegion(info);
+      }
       memHandle->driver_handle.handle = imported.handle;
       memHandle->driver_handle.size = imported.size;
       memHandle->driver_handle.mmap_offset = imported.mmap_offset;
@@ -4847,20 +4860,7 @@ Runtime::MemoryHandle::MemoryHandle(hsa_fabric_handle_t fabric_handle)
       imported(true),
       is_fabric_handle(true),
       alloc_flag(MemoryRegion::AllocateNoFlags),
-      drm_owner(nullptr) {
-  /* Caller holds memory_lock_. Without a region, hsa_amd_vmem_get_vmem_info reports no owner
-   * and clients treat a peer's memory as local. A placement the driver cannot describe, or one
-   * on a device outside this process, leaves the handle unresolved as before. */
-  core::Runtime* runtime = core::Runtime::runtime_singleton_;
-  if (runtime->gpu_agents().empty()) return;
-
-  core::Agent* agent = runtime->gpu_agents()[0];
-  core::DmaBufInfo info = {};
-  if (agent->driver().QueryFabricHandleInfo(*agent, fabric_handle, &info) == HSA_STATUS_SUCCESS) {
-    region = runtime->ResolveImportedRegion(info);
-    driver_handle.size = info.size;
-  }
-}
+      drm_owner(nullptr) {}
 
 Runtime::MemoryHandle::~MemoryHandle() {
   if (driver_handle.handle != 0) {

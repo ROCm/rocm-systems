@@ -633,7 +633,7 @@ hsa_status_t KfdDriver::ExportMemoryHandleImpl(const core::Agent& agent,
 
 hsa_status_t KfdDriver::ImportMemoryHandle(const core::Agent& agent, core::DriverMemoryHandle* handle,
                                            core::ShareType type, void* import_handle,
-                                           void* mem) {
+                                           void* mem, core::DmaBufInfo* dmabuf_info) {
   if (handle == nullptr || import_handle == nullptr)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
@@ -683,9 +683,21 @@ hsa_status_t KfdDriver::ImportMemoryHandle(const core::Agent& agent, core::Drive
 
     HsaHandleImportFlags hflags = {};
     HsaHandleImportResult res = {};
+    // The thunk writes the dmabuf descriptor before a later step can fail and does not close it
+    // on that path. Start from -1 so the failure path closes only a descriptor the thunk produced.
+    res.dmabuf_fd = -1;
 
     HSAKMT_STATUS status = HSAKMT_CALL(hsaKmtHandleImport(&desc, &res, &hflags));
-    if (status != HSAKMT_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+    if (status != HSAKMT_STATUS_SUCCESS) {
+      rocr::os::DmaBufClose(&res.dmabuf_fd);
+      return HSA_STATUS_ERROR;
+    }
+
+    if (dmabuf_info != nullptr) {
+      if (QueryDmaBufInfo(res.dmabuf_fd, dmabuf_info) != HSA_STATUS_SUCCESS) {
+        *dmabuf_info = {};
+      }
+    }
 
     handle->handle = reinterpret_cast<uint64_t>(res.buf_handle);
     if (rocr::os::DmaBufClose(&res.dmabuf_fd) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
@@ -715,41 +727,6 @@ hsa_status_t KfdDriver::QueryDmaBufInfo(int dmabuf_fd, core::DmaBufInfo* info) c
   info->node_id = kmt_info.GpuId;
   info->is_device_memory = kmt_info.IsDeviceMemory != 0;
   return HSA_STATUS_SUCCESS;
-}
-
-hsa_status_t KfdDriver::QueryFabricHandleInfo(const core::Agent& agent,
-                                              const hsa_fabric_handle_t& fabric_handle,
-                                              core::DmaBufInfo* info) {
-#if !defined(__linux__)
-  return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-#else
-  if (info == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-
-  // The thunk exposes the fabric handle's dmabuf only as a by-product of a full import, which is
-  // where ImportMemoryHandle closes it, so the import is repeated here and kept until queried.
-  const auto& gpu_agent = static_cast<const GpuAgent&>(agent);
-  HsaHandleImportDesc desc = {};
-  desc.device_handle = gpu_agent.libThunkDev();
-  desc.type = HSA_EXTERNAL_HANDLE_FABRIC;
-  memcpy(&desc.fabric, &fabric_handle, sizeof(fabric_handle));
-
-  HsaHandleImportFlags hflags = {};
-  HsaHandleImportResult res = {};
-  // The thunk writes the dmabuf descriptor before a later step can fail and does not close it
-  // on that path. Start from -1 so the failure path closes only a descriptor the thunk produced.
-  res.dmabuf_fd = -1;
-  if (HSAKMT_CALL(hsaKmtHandleImport(&desc, &res, &hflags)) != HSAKMT_STATUS_SUCCESS) {
-    rocr::os::DmaBufClose(&res.dmabuf_fd);
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
-  hsa_status_t status = QueryDmaBufInfo(res.dmabuf_fd, info);
-  rocr::os::DmaBufClose(&res.dmabuf_fd);
-  if (HSAKMT_CALL(hsaKmtMemHandleFree(res.buf_handle)) != HSAKMT_STATUS_SUCCESS) {
-    status = HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-  return status;
-#endif
 }
 
 hsa_status_t KfdDriver::Map(const core::DriverMemoryHandle& handle, void* mem, size_t offset, size_t size,

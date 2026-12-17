@@ -114,11 +114,9 @@ public:
                                   core::ShareType type, void* export_handle) override;
   hsa_status_t ImportMemoryHandle(const core::Agent& agent, core::DriverMemoryHandle* handle,
                                   core::ShareType type, void* import_handle,
-                                  void* mem = nullptr) override;
+                                  void* mem = nullptr,
+                                  core::DmaBufInfo* dmabuf_info = nullptr) override;
   hsa_status_t QueryDmaBufInfo(int dmabuf_fd, core::DmaBufInfo* info) const override;
-  hsa_status_t QueryFabricHandleInfo(const core::Agent& agent,
-                                     const hsa_fabric_handle_t& fabric_handle,
-                                     core::DmaBufInfo* info) override;
   hsa_status_t Map(const core::DriverMemoryHandle& handle, void *mem, size_t offset,
                    size_t size, hsa_access_permission_t perms,uint32_t node_id) override;
   hsa_status_t Unmap(const core::DriverMemoryHandle& handle, void *mem, size_t offset,

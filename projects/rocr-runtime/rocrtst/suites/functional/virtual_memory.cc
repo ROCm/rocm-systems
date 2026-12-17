@@ -3389,6 +3389,11 @@ void VirtMemoryTestBasic::FabricImportedHandlePointerInfo(hsa_agent_t gpu_agent,
   ASSERT_SUCCESS(hsa_amd_vmem_address_reserve(&addr, alloc_size, 0, 0));
   ASSERT_SUCCESS(hsa_amd_vmem_map(addr, alloc_size, 0, imported_handle, 0));
 
+  /* Placement of a fabric-imported handle is resolved on the first per-agent import in
+   * hsa_amd_vmem_set_access so we do not blindly import through gpu_agents()[0] at import time. */
+  hsa_amd_memory_access_desc_t access_desc = {HSA_ACCESS_PERMISSION_RW, gpu_agent};
+  ASSERT_SUCCESS(hsa_amd_vmem_set_access(addr, alloc_size, &access_desc, 1));
+
   /* ROCM-30769: an imported handle has no local MemoryRegion, so resolving an agent owner
    * through it dereferences NULL. */
   if (verbosity() > 0) {
