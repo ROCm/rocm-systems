@@ -151,9 +151,12 @@ typedef struct rj_experimental_waitcheck_diagnostic_s {
   /// @brief Always zero. Occupies the tail padding of the original layout so
   /// that fields after it lie beyond the struct_size of older libraries.
   uint32_t reserved0;
-  /// @brief Nonzero when the path search for this diagnostic reached its
-  /// state limit before finding or ruling out a path. Such diagnostics are
-  /// reported conservatively. Read only when struct_size is at least
+  /// @brief Nonzero when a path search for this diagnostic was inconclusive.
+  /// @details The analysis could neither confirm nor rule out a path that
+  /// reaches the consumer with the operation pending, and reports the
+  /// diagnostic conservatively. A search can reach its state limit, or meet
+  /// state it does not model, such as a vector-skip mode set from an unknown
+  /// SGPR value. Read only when struct_size is at least
   /// offsetof(rj_experimental_waitcheck_diagnostic_t, path_search_incomplete) +
   /// sizeof(uint32_t).
   uint32_t path_search_incomplete;

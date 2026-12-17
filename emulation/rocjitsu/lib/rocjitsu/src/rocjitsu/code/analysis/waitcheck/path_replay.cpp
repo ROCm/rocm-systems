@@ -3661,8 +3661,8 @@ Analyzer::CfgDiagnosticDecision
 Analyzer::cfg_diagnostic_decision(const PendingEvent &event, const Instruction &consumer,
                                   RegisterRef reg, WaitcheckAccessKind access,
                                   uint64_t consumer_offset, rocjitsu::IsaFamily arch) {
-  // An unfinished search is reported, but marked so that callers can tell it
-  // apart from a path the search found.
+  // An inconclusive search is reported, but marked so that callers can tell
+  // it apart from a path the search found.
   auto decide = [](std::optional<bool> reaches) {
     if (!reaches) {
       return CfgDiagnosticDecision::ReportIncompleteSearch;

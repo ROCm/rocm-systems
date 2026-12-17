@@ -954,7 +954,7 @@ private:
                                                   const Instruction &consumer, RegisterRef reg,
                                                   WaitcheckAccessKind access,
                                                   rocjitsu::IsaFamily arch) const;
-  /// @brief Whether a CFG candidate is reported, and whether its path search finished.
+  /// @brief Whether a CFG candidate is reported, and whether its path search was conclusive.
   enum class CfgDiagnosticDecision : uint8_t { Suppress, Report, ReportIncompleteSearch };
   [[nodiscard]] CfgDiagnosticDecision
   cfg_diagnostic_decision(const PendingEvent &event, const Instruction &consumer, RegisterRef reg,
