@@ -191,8 +191,17 @@ struct callback_args {
     (x) = (y);                                                                    \
   }
 
-IPCTest::IPCTest(void) :
-    TestBase() {
+static const char* AttachAgentsName(IPCAttachAgents attach_agents) {
+  switch (attach_agents) {
+    case IPCAttachAgents::kGpuOnly:   return "gpu agents only";
+    case IPCAttachAgents::kGpuAndCpu: return "gpu and cpu agents";
+    case IPCAttachAgents::kAllAgents: return "all agents";
+  }
+  return "unknown";
+}
+
+IPCTest::IPCTest(IPCAttachAgents attach_agents) :
+    TestBase(), attach_agents_(attach_agents) {
   set_num_iteration(10);  // Number of iterations to execute of the main test;
                           // This is a default value which can be overridden
                           // on the command line.
@@ -323,11 +332,17 @@ void IPCTest::SetUp(void) {
 
   // Update the size granularity for allocations
   if (rocrtst::isEmuModeEnabled()) {
-    gpu_mem_granule = 4; 
+    gpu_mem_granule = 4;
   } else {
     err = hsa_amd_memory_pool_get_info(device_pool(), HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_GRANULE,
                                       &gpu_mem_granule);
   }
+
+  hsa_amd_memory_pool_access_t cpu_access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+  err = hsa_amd_agent_memory_pool_get_info(*cpu_device(), device_pool(),
+                                           HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS, &cpu_access);
+  FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+  cpu_can_access_device_pool_ = (cpu_access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED);
 
   return;
 }
@@ -541,14 +556,46 @@ void IPCTest::ChildProcessImpl() {
   // of Gpu buffer
   hsa_agent_t ag_list[2] = {*gpu_device1(), *cpu_device()};
 
+  // the agent list to be passed to ipc_attach api
+  uint32_t num_import_agents = 0;
+  bool expect_cpu_access = false;
+
+  switch (attach_agents_) {
+    case IPCAttachAgents::kGpuOnly:
+      num_import_agents = 1;
+      break;
+    case IPCAttachAgents::kGpuAndCpu:
+      num_import_agents = 2;
+      expect_cpu_access = cpu_can_access_device_pool_;
+      break;
+    case IPCAttachAgents::kAllAgents:
+      num_import_agents = 0;
+      expect_cpu_access = cpu_can_access_device_pool_;
+      break;
+  }
+
   // Attach to IPC memory handle shared by parent process
   void* ipc_ptr;
   hsa_status_t err;
   err = hsa_amd_ipc_memory_attach(const_cast<hsa_amd_ipc_memory_t*>(&shared_->handle),
-                                  shared_->size, 1, ag_list, &ipc_ptr);
+                                  shared_->size, num_import_agents,
+                                  num_import_agents ? ag_list : nullptr, &ipc_ptr);
+
+  // explicitly requested cpu_agent gets rejected when it cannot reach device memory
+  if (attach_agents_ == IPCAttachAgents::kGpuAndCpu && !cpu_can_access_device_pool_) {
+    USR_TRIGGERED_FAILURE(err, HSA_STATUS_SUCCESS, 206);
+    FORK_ASSERT_EQ(HSA_STATUS_ERROR_INVALID_AGENT, err,
+                   "Child: Expected cpu agent import to be rejected\n");
+    PROCESS_LOG("Child: Cpu agent import rejected as expected, retrying with gpu agents only\n");
+    num_import_agents = 1;
+    err = hsa_amd_ipc_memory_attach(const_cast<hsa_amd_ipc_memory_t*>(&shared_->handle),
+                                    shared_->size, num_import_agents, ag_list, &ipc_ptr);
+  }
+
   USR_TRIGGERED_FAILURE(err, HSA_STATUS_ERROR, 200);
   FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err, "Child: Failure in attaching to IPC memory handle\n");
-  PROCESS_LOG("Child: Attached to IPC buffer shared by parent process\n");
+  PROCESS_LOG("Child: Attached to IPC buffer shared by parent process, importing to %s\n",
+              AttachAgentsName(attach_agents_));
   PROCESS_LOG("Child: Address of buffer enabled for IPC: %p\n", ipc_ptr);
 
   // Attach to IPC signal handle shared by parent process
@@ -564,6 +611,25 @@ void IPCTest::ChildProcessImpl() {
   CheckAndFillBuffer(reinterpret_cast<uint32_t*>(ipc_ptr), first_val_, second_val_);
   PROCESS_LOG("Child: Confirmed DWord's of IPC buffer has: %d\n", first_val_);
   PROCESS_LOG("Child: Updated DWord's of IPC buffer to: %d\n", second_val_);
+
+  if (expect_cpu_access) {
+    // deref the attached ptr since cpu_agent is supposed to have access
+    const volatile uint32_t* cpu_view = reinterpret_cast<const volatile uint32_t*>(ipc_ptr);
+    const uint32_t ipc_count = static_cast<uint32_t>(shared_->count);
+    PROCESS_LOG("Child: Cpu going to read IPC buffer\n");
+    for (uint32_t idx = 0; idx < ipc_count; idx++) {
+      uint32_t observed = cpu_view[idx];
+      if (observed != second_val_) {
+        PROCESS_LOG(
+            "Child: Cpu read of IPC buffer failed: expected: %d observed: %d at index: %d\n",
+            second_val_, observed, idx);
+        FORK_ASSERT_EQ(second_val_, observed);
+      }
+    }
+    PROCESS_LOG("Child: Confirmed via Cpu read that DWord's of IPC buffer has: %d\n", second_val_);
+  } else {
+    PROCESS_LOG("Child: Skipping direct Cpu read, the import did not grant the cpu access\n");
+  }
 
   // Register an async handler, we wait for parent process to set buffer value to
   // third_val_. During the callback, SignalCallbackHandler  will set cb_result

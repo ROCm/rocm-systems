@@ -64,9 +64,15 @@ struct Shared {
   hsa_amd_ipc_signal_t signal_handle;
 };
 
+enum class IPCAttachAgents {
+  kGpuOnly,
+  kGpuAndCpu,
+  kAllAgents,
+};
+
 class IPCTest : public TestBase {
  public:
-    IPCTest();
+    explicit IPCTest(IPCAttachAgents attach_agents);
 
   // @Brief: Destructor for test case of TestExample
   virtual ~IPCTest();
@@ -134,6 +140,9 @@ class IPCTest : public TestBase {
   uint32_t third_val_ = 0x03;
   uint32_t fourth_val_ = 0x04;
   uint32_t fifth_val_ = 0x05;
+
+  IPCAttachAgents attach_agents_;
+  bool cpu_can_access_device_pool_ = false;
 
   // Initialized here because Close() cleans up against these even when SetUp()
   // bailed out before the fork
