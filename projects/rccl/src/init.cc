@@ -906,15 +906,14 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
     CUDACHECK(cudaEventCreateWithFlags(&sharedRes->launchEvent, cudaEventDisableTiming));
     CUDACHECK(cudaEventCreateWithFlags(&sharedRes->scratchEvent, cudaEventDisableTiming));
     NCCLCHECK(ncclNetInit(comm));
-    // Set before ncclRmaInit, which runs ncclGinProxyInit and snapshots comm->dmaBufSupport.
-    comm->dmaBufSupport = (dmaBufSupported(comm) == ncclSuccess) ? true : false;
+    comm->dmaBufSupport = dmaBufSupported(comm) == ncclSuccess;
     NCCLCHECK(ncclRmaInit(comm));
     NCCLCHECK(ncclGinInit(comm));
   } else {
     comm->sharedRes = parent->sharedRes;
     ncclAtomicRefCountIncrement(&parent->sharedRes->refCount);
     NCCLCHECK(ncclNetInitFromParent(comm, parent));
-    comm->dmaBufSupport = (dmaBufSupported(comm) == ncclSuccess) ? true : false;
+    comm->dmaBufSupport = dmaBufSupported(comm) == ncclSuccess;
     NCCLCHECK(ncclRmaInitFromParent(comm, parent));
     NCCLCHECK(ncclGinInitFromParent(comm, parent));
   }

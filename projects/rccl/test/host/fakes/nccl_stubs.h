@@ -46,6 +46,7 @@ extern std::function<ncclResult_t(struct ncclComm*)> g_ncclProfilerPluginFinaliz
 
 // src/plugin/tuner.cc: commCleanup unloads the tuner plugin through this.
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclTunerPluginUnload;
+
 // src/plugin/rma.cc: commAlloc runs RMA/GIN-proxy init through this.
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclRmaInit;
 

@@ -641,7 +641,8 @@ static int gin_create_cqs(rocshmem_gin_qp_set* set) {
 
       int cqe = 1;  // CQE compression: only need length 1
       // Gate on BOTH the NIC capability and rccl's resolved DMA-BUF gate
-      // (pfn_... is NULL when NCCL_DMABUF_ENABLE=0 or ROCr lacks the export).
+      // (pfn_... is NULL when rocmwrap.cc turns DMA-BUF off or ROCr lacks the export; NCCL_DMABUF_ENABLE=0 does
+      // not turn it off under cuMem or RCCL_FORCE_ENABLE_DMABUF).
       // Otherwise GetDmabufHandle below returns hipErrorNotSupported and connect
       // hard-fails instead of falling back to VA registration (dmabuf_fd = 0).
       int dmabuf_enabled = gin_ibv_is_dmabuf_supported(set->nic.pd_orig) &&

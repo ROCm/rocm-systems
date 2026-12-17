@@ -44,13 +44,9 @@ rccl_add_gin_micro_binary(rccl-UnitTestsMicroGinAnvilReach gin-anvil-reach-test.
   EXTRA_DEFS
     GIN_ANVIL_REACH_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/gin/gin_anvil_reach.cc")
 
-# The test redirects rocmwrap.cc's DmaBufEnable param; keep the name and default in step.
-foreach(_f "${CMAKE_CURRENT_LIST_DIR}/../../../src/misc/rocmwrap.cc"
-           "${CMAKE_CURRENT_LIST_DIR}/gin-host-proxy-test.cc")
-  rccl_assert_source_line("${_f}" "NCCL_PARAM(DmaBufEnable, \"DMABUF_ENABLE\", 1)" "gin-host-proxy-test.cc")
-endforeach()
 rccl_add_gin_micro_binary(rccl-UnitTestsMicroGinHostProxy gin-host-proxy-test.cc
   SOURCES
     fakes/hip_fakes.cc
     fakes/nccl_fakes.cc
-    fakes/rccl_mseg_fakes.cc)
+    fakes/rccl_mseg_fakes.cc
+    fakes/rocmwrap_fakes.cc)

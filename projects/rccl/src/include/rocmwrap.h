@@ -247,10 +247,12 @@ extern int ncclCuMemHostEnable();
 extern int64_t rcclParamForceEnableDMABUF();
 extern int64_t ncclParamDmaBufEnable();
 
-// [RCCL] Shared peermem-vs-DMA-BUF choice; one process must not mix both kinds of registration.
+// [RCCL] rcclUseDmaBuf's rule (net.h) with every input explicit.
 static inline bool rcclGdrUseDmaBuf(bool peermemAvailable, bool dmabufAvailable, bool forceDmaBuf,
                                     bool cuMemEnabled) {
-  if (forceDmaBuf || cuMemEnabled) return dmabufAvailable;
+  if (forceDmaBuf || cuMemEnabled) {
+    return dmabufAvailable;
+  }
   return dmabufAvailable && !peermemAvailable;
 }
 

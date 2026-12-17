@@ -2898,10 +2898,10 @@ TEST_F(InitMicrotest, CommAlloc_SetsDmaBufSupportBeforeRmaInit) {
       reinterpret_cast<decltype(g_microFakeNet.regMrDmaBuf)>(static_cast<uintptr_t>(0x1));
   pfn_hsa_amd_portable_export_dmabuf = &FakeInitExportDmaBuf;
   bool seenInRmaInit = false;
-  g_ncclRmaInit = [&](struct ncclComm* c) {
+  ScopedHook rmaInit(g_ncclRmaInit, [&](struct ncclComm* c) {
     seenInRmaInit = c->dmaBufSupport;
     return ncclSuccess;
-  };
+  });
   auto comm = FreshComm();
   const ncclResult_t res = commAlloc(comm.get(), nullptr, /*ndev=*/8, /*rank=*/0);
   g_microFakeNet.regMrDmaBuf = savedRegMrDmaBuf;

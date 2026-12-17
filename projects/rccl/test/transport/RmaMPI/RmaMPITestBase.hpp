@@ -80,13 +80,19 @@ inline size_t RocrFragmentBlockGranule()
     constexpr size_t kFallbackGranule = 2ull * 1024 * 1024;
 
     void* probe = nullptr;
-    if(hipMalloc(&probe, 1) != hipSuccess || probe == nullptr) return kFallbackGranule;
+    if(hipMalloc(&probe, 1) != hipSuccess || probe == nullptr)
+    {
+        return kFallbackGranule;
+    }
 
     hsa_amd_pointer_info_t info{};
     info.size = sizeof(info);
     hsa_status_t status = hsa_amd_pointer_info(probe, &info, nullptr, nullptr, nullptr);
     (void)hipFree(probe);
-    if(status != HSA_STATUS_SUCCESS) return kFallbackGranule;
+    if(status != HSA_STATUS_SUCCESS)
+    {
+        return kFallbackGranule;
+    }
 
     size_t granule = 0;
     auto onPool = [](hsa_amd_memory_pool_t pool, void* data) -> hsa_status_t {

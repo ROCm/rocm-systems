@@ -1413,6 +1413,16 @@
         "NCCL_CUMEM_ENABLE": "0"
       }
     },
+    "host_api_tests_proxy_dmabuf": {
+      "extends": "host_api_tests_base",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "0",
+        "RCCL_FORCE_ENABLE_DMABUF": "1"
+      }
+    },
     "host_api_graph_proxy": {
       "extends": "net_ib_base",
       "num_ranks": 2,
@@ -7857,6 +7867,12 @@
       "name": "Host API Tests - Default",
       "description": "Host API tests with default memory support",
       "config": "host_api_tests_default",
+      "enabled": true
+    },
+    {
+      "name": "Host API Tests - Proxy DMA-BUF",
+      "description": "Two-node host API puts through the RMA proxy with its registrations forced to DMA-BUF",
+      "config": "host_api_tests_proxy_dmabuf",
       "enabled": true
     },
     {

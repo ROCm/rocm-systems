@@ -1332,9 +1332,11 @@ internal slot.
         | ``1``: Flush disabled. Boolean values as for ``NCCL_IB_USE_INLINE``.
 
     * - | ``RCCL_FORCE_ENABLE_DMABUF``
-        | Registers GPU memory through DMA-BUF instead of peermem, skipping the
-          kernel configuration check. Applies to the network transport and the
-          RMA and GIN proxies. Replaces the removed ``RCCL_RMA_USE_DMABUF``.
+        | Bypass the DMA-BUF kernel configuration check and register GPU memory
+          through DMA-BUF instead of peermem, in the network transport and the
+          RMA and GIN proxies. ``NCCL_DMABUF_ENABLE`` only allows DMA-BUF where
+          the checks pass, and peermem still wins where both work. Replaces the
+          removed ``RCCL_RMA_USE_DMABUF``.
       - | ``0``: Disabled (default).
         | ``1``: Enabled.
 

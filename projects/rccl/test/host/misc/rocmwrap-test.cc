@@ -957,7 +957,7 @@ INSTANTIATE_TEST_SUITE_P(
   ::testing::Values(GdrUseDmaBufCase{"PeermemAndDmaBuf_PrefersPeermem", true, true, false, false, false},
                     GdrUseDmaBufCase{"DmaBufOnly_UsesDmaBuf", false, true, false, false, true},
                     GdrUseDmaBufCase{"PeermemOnly_UsesPeermem", true, false, false, false, false},
-                    GdrUseDmaBufCase{"Neither_UsesPeermemPath", false, false, false, false, false},
+                    GdrUseDmaBufCase{"Neither_NoDmaBuf", false, false, false, false, false},
                     GdrUseDmaBufCase{"ForceFlag_ForcesDmaBufDespitePeermem", true, true, true, false, true},
                     GdrUseDmaBufCase{"CuMemEnabled_ForcesDmaBufDespitePeermem", true, true, false, true, true},
                     GdrUseDmaBufCase{"ForceFlag_DmaBufUnavailableStaysFalse", true, false, true, false, false},
