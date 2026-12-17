@@ -70,12 +70,10 @@ template <typename Coop>
 template <bool EnableTimeout>
 NCCL_DEVICE_INLINE ncclResult_t ncclGinBarrierSession_internal<Coop>::syncInternal(
   Coop, cuda::memory_order ord, ncclGinFenceLevel fence, uint64_t timeoutCycles) {
-#if NCCL_GIN_EFA_GDA_ENABLE
   // A backend that asked for the signal-efficient barrier runs the two-signal phase-bit barrier in syncPhase.
   // Every other backend runs the per-peer barrier below.
   if (this->net._barrierOptions() == NCCL_GIN_BARRIER_SIGNAL_EFFICIENT)
     return this->template syncPhase<EnableTimeout>(ord, fence, timeoutCycles);
-#endif
 
   uint64_t startCycle;
   ncclResult_t ret = ncclSuccess;
@@ -202,7 +200,7 @@ exit:
 }
 #endif
 
-#if defined(__CUDACC__) && NCCL_GIN_EFA_GDA_ENABLE
+#ifdef __CUDACC__
 // Two-signal phase-bit barrier: every arrival increments one counting signal and the waiter compares it
 // against the cumulative arrivals it expects. Alternating between two slots prevents a rank that races into
 // the next barrier from inflating the count of the one its peers are still in. Kept separate from the
