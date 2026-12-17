@@ -21,6 +21,9 @@ cooperativeGrps:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
     tags: [cooperative, groups]
+  Unit_Thread_Block_Tile_Reduce_Float_Bits:
+    <<: *level_default
+    tags: [cooperative, ops]
   Unit_Thread_Block_Tile_Dynamic_Getters_Positive_Basic:
     <<: *level_default
     disabled:

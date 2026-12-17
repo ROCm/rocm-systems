@@ -348,7 +348,8 @@ __device__ inline T __reduce_op_sync(MaskT mask, T val, BinaryOp op, WfReduce wf
   alignas(alignment) ResultType result;
   alignas(alignment) ResultType permuteResult;
   auto backwardPermute = [](int index, permuteType arg) {
-    if constexpr (__hip_internal::is_floating_point<T>::value &&
+    // The generic path permutes raw words, even when T is float.
+    if constexpr (isPrimitiveType && __hip_internal::is_floating_point<T>::value &&
                   sizeof(T) <= 4) {
       return __hip_ds_bpermutef(index, arg);
     } else {
