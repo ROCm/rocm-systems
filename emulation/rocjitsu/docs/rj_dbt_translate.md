@@ -137,7 +137,8 @@ to reside in one `SHF_ALLOC | SHF_EXECINSTR` section named `.text`. Inputs with
 another allocated executable section, or with executable bytes only in a
 differently named section, fail closed instead of leaving an unaudited stream in
 the output object. An input with no `.text` at all is refused too; a data-only
-object keeps an empty `.text`. Translation checks these and the other ELF layout
+object keeps an empty `.text`. So is an input that is not a linked shared object
+(`ET_DYN`). Translation checks these and the other ELF layout
 assumptions in `dbi-design.md` with `RewritableCodeObject::verify()` before it
 examines any record.
 

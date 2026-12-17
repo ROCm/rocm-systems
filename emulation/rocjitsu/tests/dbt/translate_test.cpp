@@ -115,6 +115,8 @@ void write_bytes_for_test(std::vector<uint8_t> &image, uint64_t offset, const vo
 
 constexpr uint64_t kKernargPreloadSkipBytes = 256;
 
+// A linked (ET_DYN) object without program headers whose allocated sections sit at addresses
+// equal to their file offsets.
 std::vector<uint8_t>
 make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes) {
   constexpr uint64_t text_offset = 0x100;
@@ -137,7 +139,7 @@ make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
-  ehdr.e_type = ET_REL;
+  ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
   ehdr.e_shoff = shoff;
@@ -160,6 +162,7 @@ make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes
   shdrs[1].sh_name = text_name;
   shdrs[1].sh_type = SHT_PROGBITS;
   shdrs[1].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[1].sh_addr = text_offset;
   shdrs[1].sh_offset = text_offset;
   shdrs[1].sh_size = text_size;
   shdrs[1].sh_addralign = sizeof(uint32_t);
@@ -167,6 +170,7 @@ make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes
   shdrs[2].sh_name = rodata_name;
   shdrs[2].sh_type = SHT_PROGBITS;
   shdrs[2].sh_flags = SHF_ALLOC;
+  shdrs[2].sh_addr = rodata_offset;
   shdrs[2].sh_offset = rodata_offset;
   shdrs[2].sh_size = rodata_size;
   shdrs[2].sh_addralign = sizeof(uint32_t);
@@ -1797,49 +1801,17 @@ TEST(BinaryTranslatorE2E, RewriteDischargeHonorsRelocationBackedLocalTextEntry) 
   }
 }
 
-TEST(BinaryTranslatorE2E, PreservesEtRelNotypeAbs64EntryPolicy) {
+// A relocatable object is refused because only linked shared objects are rewritten.
+TEST(BinaryTranslatorE2E, RefusesARelocatableObject) {
   auto image = make_amdgpu_elf_with_symbol_relocation(kElfSymbolTypeNone, /*defined_in_text=*/true,
                                                       /*addend=*/0, R_AMDGPU_ABS64);
   auto ehdr = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-  auto shdrs = read_elf_array_for_test<Elf64_Shdr>(image, ehdr.e_shoff, ehdr.e_shnum);
-  const auto text_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return (section.sh_flags & SHF_EXECINSTR) != 0; });
-  const auto data_it = std::ranges::find_if(shdrs, [](const Elf64_Shdr &section) {
-    return (section.sh_flags & SHF_ALLOC) != 0 && (section.sh_flags & SHF_EXECINSTR) == 0;
-  });
-  const auto symtab_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_SYMTAB; });
-  const auto rela_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_RELA; });
-  ASSERT_NE(text_it, shdrs.end());
-  ASSERT_NE(data_it, shdrs.end());
-  ASSERT_NE(symtab_it, shdrs.end());
-  ASSERT_NE(rela_it, shdrs.end());
-
   ehdr.e_type = ET_REL;
   ehdr.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1250;
-  auto symbols = read_elf_array_for_test<Elf64_Sym>(image, symtab_it->sh_offset,
-                                                    symtab_it->sh_size / sizeof(Elf64_Sym));
-  ASSERT_EQ(symbols.size(), 2u);
-  symbols[1].st_value = sizeof(uint32_t);
-  auto rela = read_elf_struct_for_test<Elf64_Rela>(image, rela_it->sh_offset);
-  rela.r_offset = 0;
-  rela_it->sh_info = static_cast<uint32_t>(data_it - shdrs.begin());
-
-  constexpr auto compound = cdna5::build_vop3p(cdna5::kVWmmaF3216x16x128F8f6f4Vop3p,
-                                               {.vdst = 8, .src0 = 256, .src1 = 264, .src2 = 272});
-  write_bytes_for_test(image, text_it->sh_offset, compound.data(), sizeof(compound));
   write_elf_struct_for_test(image, 0, ehdr);
-  write_bytes_for_test(image, symtab_it->sh_offset, symbols.data(),
-                       symbols.size() * sizeof(Elf64_Sym));
-  write_elf_struct_for_test(image, rela_it->sh_offset, rela);
-  write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
 
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
-  CodeObjectPatcher patcher(source);
-  EXPECT_FALSE(patcher.has_unsupported_relocation_to_text());
-
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
@@ -1847,10 +1819,11 @@ TEST(BinaryTranslatorE2E, PreservesEtRelNotypeAbs64EntryPolicy) {
   BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
-  EXPECT_FALSE(has_error_containing(result, DiagnosticKind::Legalization,
-                                    "unsupported relocation referencing .text"));
-  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ResidualRewrite,
-                                   "invalid final executable entry"));
+  EXPECT_FALSE(result.ok());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_FALSE(result.rewrite_discharge_checked);
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
+                                   not_rewritable(ElfAssumption::LinkedSharedObject)));
 }
 
 TEST(BinaryTranslatorE2E, PreservesExplicitTargetStaticRelocationPolicy) {

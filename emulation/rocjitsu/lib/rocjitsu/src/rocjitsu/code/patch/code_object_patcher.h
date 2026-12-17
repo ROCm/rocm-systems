@@ -206,6 +206,11 @@ enum class ElfAssumption {
   /// recognizes and repairs. A descriptor locates its kernel entry by an offset from itself, so a
   /// moved descriptor the patcher leaves alone would start its kernel at the wrong address.
   RepairableMovedDescriptors,
+  /// The code object is a linked shared object (ET_DYN), the only kind ROCr loads. In a relocatable
+  /// object the linker still writes kernel descriptor entries and PC-relative literals from
+  /// relocation records; the patcher moves addresses, symbols and relocation places only in a
+  /// linked image, and a descriptor entry it rewrites would be overwritten at link time.
+  LinkedSharedObject,
 };
 
 /// @brief Refusal text for @p assumption, naming what the image does instead.
