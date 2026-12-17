@@ -1306,6 +1306,7 @@ const void* LL128SplitSendPP() {
 template <int N>
 void AddBf16Families(std::map<const void*, std::string>& families) {
   families[LLOneShot<bf16, N>()] = "LL one-shot";
+  families[LLOneShotInPlace<bf16, N>()] = "LL one-shot";
   families[LLSpread<bf16, N>()] = "LL spread";
   families[LL128OneShotPP<bf16, N>()] = "LL128 one-shot";
   families[LL128OneShotPP<bf16, N, false>()] = "LL128 one-shot";
@@ -1862,7 +1863,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParOffKeepsTheRuleForItsMessa
   EXPECT_EQ(oneShot.grid.x, 1u);
   EXPECT_EQ(oneShot.block.x, 512u);
   EXPECT_EQ(Reported(32, 1024), 1u);
-  EXPECT_EQ(RunBytesInPlace(32, 1024).kernel, LLTypeTier(false, ncclBfloat16, 32));
+  EXPECT_EQ(RunBytesInPlace(32, 1024).kernel, (LLOneShotInPlace<bf16, 0>()));
   const DdaLaunch& spread = RunBytes(32, 2048);
   EXPECT_EQ(spread.kernel, LLTypeTier(true, ncclBfloat16, 32));
   EXPECT_EQ(spread.grid.x, 1u);
