@@ -86,9 +86,11 @@ hipError_t hipMallocAsync(void** dev_ptr, size_t size, hipStream_t stream) {
   auto device = hip_stream->GetDevice();
   auto mem_pool = device->GetCurrentMemoryPool();
 
-  // Return error if any stream other than the current stream is in capture mode
+  // Return error if any stream other than the current stream is in capture mode.
+  // Use hip_stream (not s) here: s is the raw stream cast and is nullptr for the null/legacy
+  // stream, while hip_stream is always the resolved NullStream object.
   if (device->StreamCaptureBlocking()) {
-    if (s->GetCaptureStatus() != hipStreamCaptureStatusActive) {
+    if (hip_stream->GetCaptureStatus() != hipStreamCaptureStatusActive) {
       HIP_RETURN(hipErrorStreamCaptureUnsupported);
     }
   }
@@ -145,9 +147,11 @@ hipError_t hipFreeAsync(void* dev_ptr, hipStream_t stream) {
       (stream == nullptr || stream == hipStreamLegacy) ? hip::getCurrentDevice()->NullStream() : s;
 
   auto device = hip_stream->GetDevice();
-  // Return error if any stream other than the current stream is in capture mode
+  // Return error if any stream other than the current stream is in capture mode.
+  // Use hip_stream (not s) here: s is the raw stream cast and is nullptr for the null/legacy
+  // stream, while hip_stream is always the resolved NullStream object.
   if (device->StreamCaptureBlocking()) {
-    if (s->GetCaptureStatus() != hipStreamCaptureStatusActive) {
+    if (hip_stream->GetCaptureStatus() != hipStreamCaptureStatusActive) {
       HIP_RETURN(hipErrorStreamCaptureUnsupported);
     }
   }
