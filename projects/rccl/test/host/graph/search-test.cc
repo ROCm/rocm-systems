@@ -25,7 +25,18 @@
 #include "fakes/graph_fakes.h"
 #include "fakes/param_redirect.h"
 
+// Seam for the bare malloc() of the unit and of the headers it brings in (ncclRealloc), next to the free() and
+// calloc() seam of fakes/alloc_seam.h. Real libc unless a test records the blocks, see HostBlocks.
+static std::function<void*(std::size_t)> g_microMalloc = [](std::size_t n) { return std::malloc(n); };
+static void* MicroMalloc(std::size_t n) { return g_microMalloc(n); }
+
+#include "fakes/alloc_seam.h"  // g_microFree / g_microCalloc
+#define malloc(n) MicroMalloc(n)
+
 #include SEARCH_CC_PATH
+
+#undef malloc  // scoped to the unit: the tests below use real libc
+#include "fakes/alloc_seam_undef.h"
 
 #include "TopoScene.h"
 
@@ -1432,6 +1443,24 @@ class SearchRecvPxnMicrotest : public SearchNetDevMicrotest {
   }
   std::vector<int> localRankToRank_;
 
+  // The host blocks the unit allocates while this lives, and those among them it has not released yet.
+  struct HostBlocks {
+    int allocated = 0;
+    std::set<void*> live;
+    HookOf<decltype(g_microMalloc)> mallocs{g_microMalloc, [this](std::size_t n) { return Add(std::malloc(n)); }};
+    HookOf<decltype(g_microCalloc)> callocs{g_microCalloc,
+                                            [this](size_t n, size_t size) { return Add(std::calloc(n, size)); }};
+    HookOf<decltype(g_microFree)> frees{g_microFree, [this](void* p) {
+      live.erase(p);
+      std::free(p);
+    }};
+    void* Add(void* p) {
+      ++allocated;
+      live.insert(p);
+      return p;
+    }
+  };
+
   int64_t NetIdOfDev(int dev) {
     for (int n = 0; n < system_->nodes[NET].count; n++) {
       if (system_->nodes[NET].nodes[n].net.dev == dev) return system_->nodes[NET].nodes[n].id;
@@ -2020,8 +2049,11 @@ TEST_F(SearchRecvPxnMicrotest, RecvPxnRanks_FailureOnALaterNicHandsOutNothing) {
 
   NetPath(1, NetIdOfDev(1)).type = PATH_PXN;  // a PXN path whose second hop is not a GPU
 
+  HostBlocks blocks;
   Relays(1, ncclInternalError);
   EXPECT_TRUE(Logged("Could not find intermediate GPU between GPU rank 1"));
+  EXPECT_GE(blocks.allocated, 1);  // the relay of NIC 0 was in a list when the lookup failed
+  EXPECT_TRUE(blocks.live.empty()) << blocks.live.size() << " block(s) of the list were not released";
 }
 
 TEST_F(SearchMicrotest, GetIntraNetDev_ReadsTheIntraNetsOfTheRanksSlot) {
