@@ -401,8 +401,10 @@ FakeNicDiscovery::~FakeNicDiscovery() {
 }
 
 void WriteAiNic(FakeSysfsTree& tree, const std::string& bdf) {
-  // SmiNicSubsystemPensando::VENDOR_ID and one of its BRIDGE_DEVICE_IDS: discovery lists a PCI
-  // function with these ids as an AI NIC, with or without ports below it.
+  // NIC discovery lists a PCI function with these ids as an AI NIC, with or without ports below
+  // it. They must match SmiNicSubsystemPensando::VENDOR_ID and one of its BRIDGE_DEVICE_IDS,
+  // which are private to that class; make_fake_pci_device() in test_nic_discovery_suite.cpp
+  // writes the same files for the standalone NIC suite.
   constexpr const char* kPensandoVendorId = "0x1dd8\n";
   constexpr const char* kPensandoBridgeDeviceId = "0x1008\n";
   const std::string device_dir = std::string(kFakePciDevicesDir) + "/" + bdf + "/";
