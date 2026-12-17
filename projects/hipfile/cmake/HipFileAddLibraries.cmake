@@ -55,7 +55,7 @@ function(hipfile_add_libraries)
     endforeach()
 
     if(BUILD_TESTING)
-        target_compile_definitions(${arg_NAME} PRIVATE AIS_TESTING)
+        target_compile_definitions(${arg_NAME} PRIVATE HIPFILE_TESTING)
     endif()
 
     if(arg_DETAIL STREQUAL "nvidia")
