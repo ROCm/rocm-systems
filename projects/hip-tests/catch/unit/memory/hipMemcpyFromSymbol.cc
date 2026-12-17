@@ -151,6 +151,32 @@ HIP_TEST_CASE(Unit_hipMemcpyToFromSymbol_DefaultKind) {
     }
   }
 
+  // The async entry points run STREAM_CAPTURE before their direction check, so a
+  // capturing stream reaches capturehipMemcpy{To,From}SymbolAsync instead. Those
+  // have their own direction validation, and hipMemcpyDefault has to be accepted
+  // there too or the same call succeeds outside capture and fails inside it.
+  SECTION("Host and device buffers, async under stream capture") {
+    hipStream_t stream{nullptr};
+    hipGraph_t graph{nullptr};
+    hipGraphExec_t graph_exec{nullptr};
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(devSymbol), set, sizeof(int) * size, 0,
+                                     hipMemcpyDefault, stream));
+    HIP_CHECK(hipMemcpyFromSymbolAsync(result, HIP_SYMBOL(devSymbol), sizeof(int) * size, 0,
+                                       hipMemcpyDefault, stream));
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipGraphExecDestroy(graph_exec));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamDestroy(stream));
+    for (size_t i = 0; i < size; i++) {
+      REQUIRE(result[i] == set[i]);
+    }
+  }
+
   HIP_CHECK(hipFree(dev_buf));
 }
 
