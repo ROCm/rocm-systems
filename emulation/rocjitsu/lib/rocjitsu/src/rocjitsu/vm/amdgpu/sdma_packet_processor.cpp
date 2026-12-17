@@ -1175,6 +1175,26 @@ private:
         (!operation.completes_signal || !local_counter(operation.address, operation.count))) {
       operation.phase = 2;
     }
+    if (operation.phase == 0 && !access_->info().legacy_cache_compatible &&
+        !operation.cas_expected_valid) {
+      // A System PTE can map guest RAM or a peer BAR. Only the admitted PCI
+      // atomic knows which backing supplied the word. Reuse it for the CAS.
+      const auto width = static_cast<uint32_t>(operation.count);
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.address, width, VmAccessKind::Atomic);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      const AtomicLoadResult loaded = access_->atomic_load(operation.address, width);
+      if (loaded.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(loaded.outcome);
+      }
+      operation.cas_expected = loaded.value;
+      operation.cas_expected_valid = true;
+      if (loaded.peer) {
+        operation.phase = 2;
+      }
+    }
     if (operation.phase == 0) {
       MemoryIngressAdmission admitted =
           admit_memory_ingress(signal_base + 16, sizeof(uint64_t), VmAccessKind::Read);

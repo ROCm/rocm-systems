@@ -414,6 +414,15 @@ bool GpuPciDevice::shutdown_frontend() {
   return frontend_shutdown_complete_;
 }
 
+simdojo::PcieSpec GpuPciDevice::pcie() const {
+  auto link = spec_.pcie;
+  if (!vram_ || !vram_->maps_aperture()) {
+    link.atomic_completer_32 = false;
+    link.atomic_completer_64 = false;
+  }
+  return link;
+}
+
 std::vector<simdojo::BarSpec> GpuPciDevice::bars() const {
   simdojo::BarSpec vram;
   vram.index = kVramBar;

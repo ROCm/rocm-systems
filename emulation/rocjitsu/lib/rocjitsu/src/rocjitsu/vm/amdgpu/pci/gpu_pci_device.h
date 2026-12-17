@@ -83,9 +83,8 @@ public:
 
 /// @brief PCI function presenting a simulated GPU to a guest driver.
 ///
-/// @details PCIe endpoint AtomicOp completion remains unadvertised until
-/// peer BAR atomics have a checked operation and completion path. Atomic
-/// access to guest system RAM through the DMA provider is a separate path.
+/// @details Endpoint AtomicOp completion applies to shared VRAM. The DMA
+/// provider handles atomic access to guest system RAM separately.
 class GpuPciDevice final : public simdojo::PciDevice, private PciMemoryAccess {
 public:
   /// @brief BAR carrying the video memory aperture.
@@ -200,7 +199,7 @@ public:
             .pending_offset = kMsixPendingOffset};
   }
 
-  [[nodiscard]] simdojo::PcieSpec pcie() const override { return spec_.pcie; }
+  [[nodiscard]] simdojo::PcieSpec pcie() const override;
 
   [[nodiscard]] int64_t bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
                                    bool write) override;

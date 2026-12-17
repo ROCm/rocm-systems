@@ -467,6 +467,7 @@ struct AtomicCompareExchangeResult {
 /// @brief Result of one indivisible 2-, 4-, or 8-byte backing load.
 struct AtomicLoadResult {
   VmAccessOutcome outcome = VmAccessOutcome::Faulted;
+  bool peer = false; ///< The word belongs to a peer BAR rather than ordinary signal storage.
   uint64_t value = 0;
 };
 

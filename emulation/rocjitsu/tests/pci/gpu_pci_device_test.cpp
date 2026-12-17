@@ -351,9 +351,13 @@ TEST(GpuDeviceTopology, AcceptsTheZeroEncodingForOneEngineAndOneBackend) {
 TEST(GpuDeviceFileOnlyVram, ComesUpAndServesItsMemoryBarWithoutAMapping) {
   rocjitsu::GpuPciDeviceSpec spec = configured_spec();
   spec.vram_access = rocjitsu::VramStore::Access::FileOnly;
+  spec.pcie.atomic_completer_32 = true;
+  spec.pcie.atomic_completer_64 = true;
 
   rocjitsu::GpuPciDevice device("file-only-vram", spec, nullptr);
   ASSERT_TRUE(device.usable());
+  EXPECT_FALSE(device.pcie().atomic_completer_32);
+  EXPECT_FALSE(device.pcie().atomic_completer_64);
 
   // Its atomics are emulated under a mutex that a VMM mapping the aperture
   // would not take, so the BAR has to trap.
