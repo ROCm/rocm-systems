@@ -45,8 +45,7 @@ env:
 
 jobs:
   packet-dumps:
-    # Disabled until packet-dump/golden/ is committed.
-    if: false
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
     name: Packet dumps
     runs-on: azure-linux-scale-rocm
 
