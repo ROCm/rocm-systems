@@ -100,6 +100,11 @@ class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
 
   __device__ __noinline__ void quiet_single();
 
+  // All active lanes get their SQ locks on the first try, or none keeps one.
+  __device__ __forceinline__ bool try_lock_wave();
+
+  __device__ __forceinline__ void unlock() { release_lock(&sq.lock); }
+
   __device__ __forceinline__ uint64_t cq_target();
 
   __device__ __forceinline__ bool poll_cq_once(uint64_t target);
@@ -512,6 +517,18 @@ __device__ __forceinline__ void QueuePairMLX5::acquire_lock(uint32_t* lock) {
     __builtin_amdgcn_s_sleep(LOCK_S_SLEEP_DELAY);
 #endif
   }
+}
+
+__device__ __forceinline__ bool QueuePairMLX5::try_lock_wave() {
+  bool locked = !__scoped_atomic_exchange_n(&sq.lock, 1, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+  if (__builtin_amdgcn_ballot_w64(!locked) == 0) {
+    return true;
+  }
+  // Nothing was written under the lock, so no release ordering is needed.
+  if (locked) {
+    __scoped_atomic_store_n(&sq.lock, 0, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  }
+  return false;
 }
 
 __device__ __forceinline__ void QueuePairMLX5::release_lock(uint32_t* lock) {

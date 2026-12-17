@@ -160,6 +160,15 @@ class QueuePairMux : public QueuePairSHMEM<QueuePairMux> {
 
   __device__ __forceinline__ void quiet_single();
 
+  // Only mlx5 implements the wave try-lock; other providers always report failure.
+  __device__ __forceinline__ bool try_lock_wave() {
+    return get_provider() == GDAProvider::MLX5 && qp.mlx5.try_lock_wave();
+  }
+
+  __device__ __forceinline__ void unlock() {
+    if (get_provider() == GDAProvider::MLX5) qp.mlx5.unlock();
+  }
+
   __device__ __forceinline__ uint64_t cq_target();
 
   __device__ __forceinline__ bool poll_cq_once(uint64_t target);
