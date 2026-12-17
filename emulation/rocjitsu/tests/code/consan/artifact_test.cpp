@@ -193,12 +193,12 @@ protected:
       }
     }
   }
-  void bind_selected_preload(bool trace = true) {
+  void bind_selected_preload(bool trace = true, uint32_t length = 2) {
     ImageEntryFacts &entry = facts_.entries.front();
     amdhsa::kernel_descriptor_t source = {};
     std::memcpy(&source, original_.data() + entry.key, sizeof(source));
-    set_kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, source, 4);
-    RJ_AMDHSA_BITS_SET(source.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 2);
+    set_kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, source, 2 + length);
+    RJ_AMDHSA_BITS_SET(source.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, length);
     source.compute_pgm_rsrc2 |= amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
                                 amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
     std::memcpy(original_.data() + entry.key, &source, sizeof(source));
@@ -306,6 +306,30 @@ TEST_F(ConSanWholeImageStructure, RecomputedHashesCannotHideSelectedPreloadProto
         << error_.message();
     EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
     EXPECT_NE(error_.message().find("selected kernarg preload"), std::string::npos);
+  }
+}
+
+TEST_F(ConSanWholeImageStructure, ZeroPreloadTracePreservesWorkgroupInputs) {
+  ASSERT_NO_FATAL_FAILURE(bind_selected_preload(true, 0));
+  ASSERT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+      << error_.message();
+  const std::vector<uint8_t> saved = prepared_;
+  const uint64_t offset = facts_.entries.front().binding.prepared_descriptor_offset;
+  for (const uint32_t flag : {amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y,
+                              amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z}) {
+    SCOPED_TRACE(flag);
+    prepared_ = saved;
+    amdhsa::kernel_descriptor_t descriptor = {};
+    std::memcpy(&descriptor, prepared_.data() + offset, sizeof(descriptor));
+    descriptor.compute_pgm_rsrc2 &= ~flag;
+    std::memcpy(prepared_.data() + offset, &descriptor, sizeof(descriptor));
+    rehash();
+    ASSERT_TRUE(
+        match_image_facts(facts_, original_, prepared_, facts_.selection_profile, error_.emitter())
+            .succeeded())
+        << error_.message();
+    EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(), "selected trace changes the prepared workgroup ID inputs");
   }
 }
 

@@ -98,9 +98,12 @@ def run(args):
             assert '--flat-policy applies only to the LDS profile' in diagnostic
             assert not rejected_artifact.exists()
     app = [args.launcher, '--config', args.config, '--', args.runner, original]
+    launch_options = ['--trace-workgroups=' + str(args.workgroups)]
+    if args.preload:
+        launch_options += ['--preload']
     baseline_text = execute(
         'original-baseline',
-        [*app, 'baseline', '--trace-workgroups=' + str(args.workgroups)],
+        [*app, 'baseline', *launch_options],
     )
     baseline = [
         json.loads(line) for line in baseline_text.splitlines() if line.startswith('{')
@@ -112,6 +115,9 @@ def run(args):
         'mk_c.kd',
         'mk_a.kd',
     ]
+    if args.preload:
+        assert baseline[0]['output'][:2] == [7, 8]
+        assert baseline[3]['output'][:2] == [39, 40]
     artifact = directory / 'artifact'
     preparation = execute(
         'prepare',
@@ -145,7 +151,7 @@ def run(args):
     }
     application = execute(
         'instrumented',
-        [*app, 'instrumented', '--trace-workgroups=' + str(args.workgroups)],
+        [*app, 'instrumented', *launch_options],
         expected=20 if args.wrong_profile else 0,
         env=active,
     )
@@ -320,6 +326,7 @@ def main():
             '--' + name, type=lambda value: Path(value).resolve(), required=True
         )
     parser.add_argument('--wrong-profile', action='store_true')
+    parser.add_argument('--preload', action='store_true')
     parser.add_argument('--workgroups', type=int, choices=(1, 16, 512), required=True)
     run(parser.parse_args())
 

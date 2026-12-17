@@ -117,12 +117,13 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
                   "gfx1100 wave32 requires input SGPR padding");
   }
 
-  // LDS retains its no-preload protocol. Trace qualifies the gfx1250 restore
-  // window after metadata supplies the effective original argument extent.
-  if ((!gfx1250_trace && kernarg_preload_length(descriptor) != 0) ||
-      descriptor.private_segment_fixed_size != 0) {
+  if (descriptor.private_segment_fixed_size != 0) {
+    return reject(error, InputErrorCode::UnsupportedEntry, "entry requires no private frame");
+  }
+  // Trace qualifies the restore window after metadata supplies the original argument extent.
+  if (!gfx1250_trace && kernarg_preload_length(descriptor) != 0) {
     return reject(error, InputErrorCode::UnsupportedEntry,
-                  "entry requires nonempty kernargs, no preload and no private frame");
+                  "kernarg preload requires gfx1250 execution tracing");
   }
   const uint32_t rsrc2 = descriptor.compute_pgm_rsrc2;
   const uint32_t workitem =
@@ -1363,8 +1364,7 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
     return reject(error, InputErrorCode::UnsupportedEntry, metadata_error);
   }
   if (metadata.value().kernarg_bytes == 0) {
-    return reject(error, InputErrorCode::UnsupportedEntry,
-                  "entry requires nonempty kernargs, no preload and no private frame");
+    return reject(error, InputErrorCode::UnsupportedEntry, "entry requires nonempty kernargs");
   }
   if (kernarg_preload_length(kernel.descriptor) != 0) {
     if (!plan_dbi_kernarg_preload(kernel.descriptor, arch, metadata.value().kernarg_bytes,

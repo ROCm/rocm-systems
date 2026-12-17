@@ -1251,8 +1251,21 @@ TEST_F(ConSanPrepareImage, TracePreloadAdmissionKeepsMalformedAndOtherEntryModes
                          amdhsa::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID, 1);
     if (variant == 6)
       descriptor.kernel_code_properties |= amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_DISPATCH_PTR;
-    if (variant == 7)
+    if (variant == 7) {
       descriptor.private_segment_fixed_size = 4;
+      const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(image);
+      ASSERT_TRUE(metadata.succeeded());
+      const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+      ASSERT_NE(entries, nullptr);
+      ASSERT_EQ(entries->array.size(), 3u);
+      const amdhsa::MetadataValue *private_bytes =
+          entries->array.front().field(".private_segment_fixed_size");
+      ASSERT_NE(private_bytes, nullptr);
+      ASSERT_EQ(private_bytes->integer, 0u);
+      ASSERT_EQ(private_bytes->integer_bytes, 0u);
+      const size_t payload_offset = metadata.value().payload().data() - image.data();
+      image[payload_offset + private_bytes->offset] = 4;
+    }
     if (variant == 8)
       descriptor.kernarg_preload =
           0; // USER28 without a qualified restore window stays outside the profile.
@@ -1262,6 +1275,8 @@ TEST_F(ConSanPrepareImage, TracePreloadAdmissionKeepsMalformedAndOtherEntryModes
                               ScopeKind::ExecutionTrace)
                     .failed());
     EXPECT_EQ(error_.code, InputErrorCode::UnsupportedEntry);
+    if (variant == 7)
+      EXPECT_EQ(error_.message, "entry requires no private frame");
   }
 }
 #endif

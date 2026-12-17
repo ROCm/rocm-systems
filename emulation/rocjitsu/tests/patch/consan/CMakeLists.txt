@@ -1319,8 +1319,16 @@ set_tests_properties(
 )
 
 if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
-    foreach(_groups IN ITEMS 1 16 512)
-        set(_test ConSanExecutionTraceSim.Groups${_groups})
+    foreach(_case IN ITEMS 1 16 512 Preload)
+        if(_case STREQUAL "Preload")
+            set(_test ConSanExecutionTraceSim.Preload)
+            set(_fixture multi-entry-preload.hsaco)
+            set(_launch_options --workgroups 1 --preload)
+        else()
+            set(_test ConSanExecutionTraceSim.Groups${_case})
+            set(_fixture multi-entry-trace-exits.hsaco)
+            set(_launch_options --workgroups ${_case})
+        endif()
         add_test(
             NAME ${_test}
             COMMAND
@@ -1332,10 +1340,10 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
                 $<TARGET_FILE:rj_consan_analyze> --plugin
                 $<TARGET_FILE:hsa_consan_testable> --launcher
                 $<TARGET_FILE:rocjitsu_bin> --fixture
-                ${_fixture_dir}/multi-entry-trace-exits.hsaco --config
+                ${_fixture_dir}/${_fixture} --config
                 ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --root
                 ${RJ_CONSAN_TEST_ARTIFACT_ROOT} --source ${PROJECT_SOURCE_DIR}
-                --workgroups ${_groups}
+                ${_launch_options}
         )
         rj_test_runtime_dir_env(_runtime ${_test})
         set_tests_properties(
