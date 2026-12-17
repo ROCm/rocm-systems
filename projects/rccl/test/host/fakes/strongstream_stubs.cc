@@ -24,6 +24,7 @@ ASSERT_HOOK_MATCHES_PROD(g_ncclStreamAdvanceToEvent, ncclStreamAdvanceToEvent);
 ASSERT_HOOK_MATCHES_PROD(g_ncclStreamAdvanceToStream, ncclStreamAdvanceToStream);
 ASSERT_HOOK_MATCHES_PROD(g_ncclStrongStreamAcquiredWorkStream, ncclStrongStreamAcquiredWorkStream);
 ASSERT_HOOK_MATCHES_PROD(g_ncclCudaGraphRecordEvent, ncclCudaGraphRecordEvent);
+ASSERT_HOOK_MATCHES_PROD(g_ncclCudaGraphWaitEvent, ncclCudaGraphWaitEvent);
 ASSERT_HOOK_MATCHES_PROD(g_cudaGraphAddDestructor, ncclCudaGraphAddDestructor);
 #undef ASSERT_HOOK_MATCHES_PROD
 
@@ -61,6 +62,14 @@ std::function<ncclResult_t(struct ncclCudaGraph, hipEvent_t, hipStream_t)> g_ncc
     DefaultCudaGraphRecordEvent;
 ncclResult_t ncclCudaGraphRecordEvent(struct ncclCudaGraph graph, hipEvent_t event, hipStream_t stream) {
   return g_ncclCudaGraphRecordEvent(graph, event, stream);
+}
+static ncclResult_t DefaultCudaGraphWaitEvent(struct ncclCudaGraph, hipEvent_t, hipStream_t) {
+  FailLoudUnfaked("strongstream_stubs", "ncclCudaGraphWaitEvent");
+}
+std::function<ncclResult_t(struct ncclCudaGraph, hipEvent_t, hipStream_t)> g_ncclCudaGraphWaitEvent =
+    DefaultCudaGraphWaitEvent;
+ncclResult_t ncclCudaGraphWaitEvent(struct ncclCudaGraph graph, hipEvent_t event, hipStream_t stream) {
+  return g_ncclCudaGraphWaitEvent(graph, event, stream);
 }
 static ncclResult_t DefaultStrongStreamAcquiredWorkStream(struct ncclCudaGraph, struct ncclStrongStream*, bool,
                                                           hipStream_t*) {
@@ -101,6 +110,7 @@ void ResetStrongStreamStubs() {
   g_ncclStreamAdvanceToStream = DefaultStreamAdvanceToStream;
   g_ncclStrongStreamAcquiredWorkStream = DefaultStrongStreamAcquiredWorkStream;
   g_ncclCudaGraphRecordEvent = DefaultCudaGraphRecordEvent;
+  g_ncclCudaGraphWaitEvent = DefaultCudaGraphWaitEvent;
   g_cudaGraphAddDestructor = DefaultCudaGraphAddDestructor;
   g_ncclStrongStreamResult = ncclSuccess;
   g_ncclCudaContextTrackResult = ncclSuccess;
