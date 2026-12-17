@@ -290,17 +290,21 @@ bool transfer(const Instruction &inst, ProjectionState &state, std::span<const s
       return false;
     }
     const Operand *offset_operand = inst.src_operand(1);
-    const auto offset = offset_operand ? offset_operand->const_value() : std::nullopt;
-    const bool scalar_arg =
-        (op == S_LOAD_B32 || op == S_LOAD_B64 || op == S_LOAD_B96 || op == S_LOAD_B128) &&
-        kernarg && tracked_register(src) == 0 && offset &&
-        !offset_operand->has_register_selector() && *offset % sizeof(uint32_t) == 0 &&
-        *offset <= args.size();
+    const bool scalar_load =
+        op == S_LOAD_B32 || op == S_LOAD_B64 || op == S_LOAD_B96 || op == S_LOAD_B128;
+    std::span<const std::byte> arg_bytes;
+    if (scalar_load && kernarg && tracked_register(src) == 0 && offset_operand &&
+        !offset_operand->has_register_selector()) {
+      if (const auto offset = offset_operand->const_value();
+          offset && *offset % sizeof(uint32_t) == 0 && *offset <= args.size()) {
+        arg_bytes = args.subspan(*offset);
+      }
+    }
     for (int i = 0; i < dst->size_bits() / 32; ++i) {
       Value word;
-      if (scalar_arg && (i + 1) * sizeof(uint32_t) <= args.size() - *offset) {
+      if ((i + 1) * sizeof(uint32_t) <= arg_bytes.size()) {
         uint32_t data;
-        std::memcpy(&data, args.data() + *offset + i * sizeof(data), sizeof(data));
+        std::memcpy(&data, arg_bytes.data() + i * sizeof(data), sizeof(data));
         word = data;
       }
       state.pending.push_back({dst_index + static_cast<unsigned>(i), word});
