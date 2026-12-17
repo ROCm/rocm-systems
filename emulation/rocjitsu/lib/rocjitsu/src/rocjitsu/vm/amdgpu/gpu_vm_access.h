@@ -304,6 +304,8 @@ public:
   uint64_t contiguous_bytes = 0;
   Mtype mtype = Mtype::RW;
   std::optional<GfxPteMtype> gfx_pte_mtype = std::nullopt;
+  // The page-table format permits no-fill access to a snooped peer mapping.
+  bool snooped_peer_access = false;
   VmPermissions permissions;
 };
 
