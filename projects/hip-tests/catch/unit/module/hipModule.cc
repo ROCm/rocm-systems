@@ -105,16 +105,25 @@ bool testCodeObjFile(const char* codeObjFile) {
 #ifdef __linux__
 #if defined(__HIP_PLATFORM_AMD__)
 // Tests run from an installed ROCm, so prefer ROCM_PATH over the build-time compiler path.
-static std::string getDeviceCompiler() {
+// Returns the quoted compiler plus any options it needs to locate HIP.
+static std::string getDeviceCompilerCommand() {
   if (const char* rocm_path = std::getenv("ROCM_PATH")) {
     std::string compiler = std::string(rocm_path) + "/lib/llvm/bin/amdclang++";
     if (access(compiler.c_str(), X_OK) == 0) {
-      return compiler;
+      return "\"" + compiler + "\"";
     }
   }
 #ifdef HIP_TEST_HIP_COMPILER
   if (access(HIP_TEST_HIP_COMPILER, X_OK) == 0) {
-    return HIP_TEST_HIP_COMPILER;
+    std::string command = std::string("\"") + HIP_TEST_HIP_COMPILER + "\"";
+#ifdef HIP_TEST_HIP_PATH
+    // CMAKE_HIP_COMPILER may live outside the ROCm tree, so point it at HIP explicitly,
+    // as the build-time code object rules do.
+    if (access(HIP_TEST_HIP_PATH, F_OK) == 0) {
+      command += std::string(" --hip-path=\"") + HIP_TEST_HIP_PATH + "\"";
+    }
+#endif
+    return command;
   }
 #endif
   return "amdclang++";
@@ -147,7 +156,7 @@ bool testMultiTargArchCodeObj() {
   const std::string input_codeobj = "/tmp/vcpy_kernel.cpp";
   const std::string offload_arch = std::string("--offload-arch=") + props.gcnArchName;
 #if defined(__HIP_PLATFORM_AMD__)
-  const std::string command = "\"" + getDeviceCompiler() + "\" -x hip --offload-device-only -O3 " +
+  const std::string command = getDeviceCompilerCommand() + " -x hip --offload-device-only -O3 " +
                               offload_arch + " " + input_codeobj + " -o " + CODE_OBJ_MULTIARCH;
 #else
   const std::string command =

@@ -92,7 +92,8 @@ set(HIP_PATH_OPT "--hip-path=${HIP_PATH}")
 
 # Make the HIP compiler path available to tests that compile code at runtime
 if(HIP_PLATFORM STREQUAL "amd" AND CMAKE_HIP_COMPILER AND NOT WIN32)
-  add_definitions(-DHIP_TEST_HIP_COMPILER="${CMAKE_HIP_COMPILER}")
+  add_definitions(-DHIP_TEST_HIP_COMPILER="${CMAKE_HIP_COMPILER}"
+                  -DHIP_TEST_HIP_PATH="${HIP_PATH}")
 endif()
 
 if(TEST_CLOCK_CYCLE)
