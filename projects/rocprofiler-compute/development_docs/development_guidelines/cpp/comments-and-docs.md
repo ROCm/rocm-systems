@@ -71,6 +71,9 @@ std::vector<int> numbers;   // vector of numbers
 m_count = 0;                // initialize count to zero
 ```
 
+Explain the idea in the comment. Do not cite internal documents such as
+whitepapers or slides.
+
 ## Things that need no comment at all
 
 - Trivial getters and setters.

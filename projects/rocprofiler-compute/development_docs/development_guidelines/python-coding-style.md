@@ -2,6 +2,8 @@
 
 This document outlines coding conventions and best practices for Python development in the ROCprofiler-compute project.
 
+When a change extends code that breaks these rules, fix that code instead of copying it.
+
 ## Table of Contents
 
 - [Function Length](#function-length)
@@ -19,6 +21,7 @@ This document outlines coding conventions and best practices for Python developm
 - [Levels of Abstraction](#levels-of-abstraction)
 - [Avoiding Deep Nesting](#avoiding-deep-nesting)
 - [Code Organization](#code-organization)
+- [Comments](#comments)
 - [Error Handling](#error-handling)
 - [Testing Conventions](#testing-conventions)
 - [Key Principles Summary](#key-principles-summary)
@@ -76,6 +79,7 @@ Prefer descriptive names over brevity. A few extra characters in a name can save
 - The smaller the scope of a function, the more specific its name must be.
 - The larger the scope of a variable, the more specific its name must be.
 - Do not use single-letter names, abbreviations, or vague names (`data`, `info`, `result`, `tmp`, `val`) except within a very tight, obvious loop.
+- Name a module or class for its role, not for the first GPU it supports. Its docstring says which GPUs it covers.
 
 ### Example 1: Concise Helper Functions
 
@@ -403,7 +407,7 @@ The main reasons to break code into smaller functions are:
 - **Make code more readable** by defining function signatures with clear inputs and outputs, making it easier to understand high-level logic without reading each function's implementation.
 - **Simplify code reuse (open-closed principle)**: new logic can be written by reusing existing functions in different combinations with minimal or no changes to existing code. Fewer changes to existing functions means a lower probability of regressions.
 
-Always consider breaking code into smaller functions even if the code is used only once.
+Extract a helper that only one caller uses when it names a whole step of that caller, such as loading or classifying the samples.
 
 Extract helper functions when you encounter:
 
@@ -518,6 +522,8 @@ Not every block deserves to become a function. Extracting when there's no clarit
 - Don't extract when the operation is a single standard-library call.
 - Don't write functions whose body is a single, already-readable expression.
 - Don't write functions whose name merely repeats what the code obviously does (e.g., `def get_len(x): return len(x)`).
+- Don't extract a line or two only to shorten the caller, and don't chain helpers that each wrap the next.
+- Use the pandas or numpy operation that already does the job, such as `Series.isin` or `sum(min_count=1)`, instead of a helper that rebuilds it.
 
 ### Example
 
@@ -836,6 +842,8 @@ def create_filtered_stats(df_in, filter_nodes, ...) -> None:
 - Public functions appear **before** private helpers in every file, except when a private helper is used as a decorator on those public functions. Python evaluates decorators at module load, so the helper must precede the functions it decorates.
 - The `_` prefix marks privacy for module-level helpers and class members only. Do not use it for helpers in test files (`test_*.py`). Test modules are imported only by pytest for collection and should not import each other (use `conftest.py` for shared fixtures), so there is no internal API to mark private.
 - Use `is None` / `is not None`, never `== None` or `!= None`.
+- A module imports only from modules below it. When an upper and a lower module need the same value, move the value down.
+- Give a closed set of names that several modules use, such as execution pipelines, one `Enum`. Do not repeat the names as string literals.
 
 ### None Comparisons
 
@@ -953,6 +961,15 @@ def compute_hash():
 def _other_helper():
     pass
 ```
+
+## Comments
+
+Comments explain what the code alone cannot tell a new reader.
+
+### Rules
+
+- Add a one-line comment above each step a new reader cannot follow from the code.
+- Explain the idea in the comment. Do not cite internal documents such as whitepapers or slides.
 
 ## Error Handling
 
