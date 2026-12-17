@@ -67,7 +67,7 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
          const uint16_t opcodes[] = {rdna3_5::kVMovrelsB32Vop1, rdna3_5::kVMovreldB32Vop1,
                                      rdna3_5::kVMovrelsdB32Vop1, rdna3_5::kVMovrelsd2B32Vop1,
                                      rdna3_5::kVSwaprelB32Vop1};
-         // VOP3 MOVRELD retains this profile's legacy raw-bit treatment of sign controls.
+         // Gfx1151 applies ABS before writing the M0-relative destination.
          if (operation == 5) {
            auto words =
                rdna3_5::build_vop3(rdna3_5::kVMovreldB32Vop3, {.vdst = dst, .abs = 1, .src0 = src});
@@ -138,6 +138,9 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
                     if (writes && (((exec_mask & ~2ULL) >> lane) & 1)) {
                       if (reg == dst) {
                         expected = value(src, lane);
+                        if (operation == 5 && family.arch == rocjitsu::IsaFamily::Rdna3_5) {
+                          expected &= 0x7fffffffU;
+                        }
                       }
                       if (operation == 4 && reg == src) {
                         expected = value(dst, lane);
