@@ -10,9 +10,7 @@ import common
 import pandas as pd
 import pytest
 
-from pc_sampling.instruction_type_comparison import (
-    INSTRUCTION_TYPE_COMPARISON_FILE_NAME,
-)
+from pc_sampling.pc_sampling_csv_export import INSTRUCTION_TYPE_COMPARISON_FILE_NAME
 from pc_sampling.per_kernel_isa_export import PER_KERNEL_DIRECTORY_NAME
 from pc_sampling.per_source_line_export import SOURCE_LINE_FILE_SUFFIX
 from tests.integration import common as integration_common
@@ -38,6 +36,7 @@ STOCHASTIC_KERNEL_COLUMNS = (
     "matrix_active_percent",
 )
 PERCENT_COLUMNS = ["Hole percent", "Active percent", "Hotspot percent"]
+DEBUG_OUTPUT_NAME = "pc_sampling_debug"
 CODE_OBJECT_INFO_SUFFIX = "_code_obj_info.json"
 PC_SAMPLES_PREFIX = "pc_samples_pc_sampling_"
 PC_SAMPLES_SUFFIX = ".csv.gz"
@@ -106,6 +105,12 @@ def assert_stochastic_database(database_path: Path) -> None:
             "FROM compute_pc_sample_state WHERE source_line_uuid IS NOT NULL",
             connection,
         )
+        kernel_states = pd.read_sql_query(
+            "SELECT hotspot_percent, active_percent, valu_active_percent, "
+            "matrix_active_percent "
+            "FROM compute_pc_sample_state WHERE kernel_uuid IS NOT NULL",
+            connection,
+        )
         instruction_sample_total = connection.execute(
             "SELECT SUM(count) FROM compute_instruction_sample"
         ).fetchone()[0]
@@ -166,6 +171,13 @@ def assert_stochastic_database(database_path: Path) -> None:
         summary["valu_active_percent"] + summary["matrix_active_percent"]
         <= summary["active_percent"] * (1 + 1e-9)
     ).all()
+    # Every kernel has a row, and the kernels together cover all samples.
+    assert not kernel_states.empty
+    assert kernel_states["hotspot_percent"].sum() == pytest.approx(100)
+    assert (
+        kernel_states["valu_active_percent"] + kernel_states["matrix_active_percent"]
+        <= kernel_states["active_percent"] * (1 + 1e-9)
+    ).all()
     assert source_line_states["hotspot_percent"].notna().any()
     assert source_line_states["hardware_instruction_type_uuid"].isna().all()
     assert pc_sampling_views == [("compute_pc_sampling_summary_view",)]
@@ -178,7 +190,11 @@ def assert_stochastic_terminal_output(
     workload_path: Path,
     capsys: pytest.CaptureFixture,
 ) -> None:
-    """Check the terminal output of analyze on a stochastic workload."""
+    """Check the terminal output of analyze on a stochastic workload.
+
+    Analyze runs from inside the workload folder, so the debug output folder
+    lands there.
+    """
     capsys.readouterr()
     assert (
         analyze([
@@ -186,6 +202,8 @@ def assert_stochastic_terminal_output(
             "--path",
             str(workload_path),
             "--debug-pc-sampling-instruction-types",
+            "--output-name",
+            DEBUG_OUTPUT_NAME,
         ])
         == 0
     )
@@ -196,10 +214,10 @@ def assert_stochastic_terminal_output(
     for column in STOCHASTIC_KERNEL_COLUMNS:
         assert column in pc_sampling_output
     instruction_types = pd.read_csv(
-        workload_path / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+        workload_path / DEBUG_OUTPUT_NAME / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
     )
+    assert instruction_types["workload"].notna().all()
     assert instruction_types["hardware_instruction_type"].notna().all()
-    assert instruction_types["llvm_instruction_type"].notna().all()
 
     assert analyze(["analyze", "--path", str(workload_path), "--kernel", "0"]) == 0
     pc_sampling_output = capsys.readouterr().out.split("PC Sampling", maxsplit=1)[1]
@@ -240,10 +258,8 @@ def assert_stochastic_csv_output(
     # Every sampling row must resolve to a kernel the kernel view exposes.
     assert set(summary["kernel_uuid"]) <= set(kernels["kernel_uuid"])
     assert (kernels["dispatch_count"] > 0).all()
-    # The CSV rounds each kernel's percent to two decimals.
-    assert summary["hotspot_percent"].sum() == pytest.approx(
-        100, abs=0.005 * len(summary)
-    )
+    # The CSV values are not rounded, so the kernels sum to 100.
+    assert summary["hotspot_percent"].sum() == pytest.approx(100)
     assert summary["active_thread_percent"].between(0, 100, inclusive="right").all()
 
     # The export folder is named after the last two folders of the workload path.

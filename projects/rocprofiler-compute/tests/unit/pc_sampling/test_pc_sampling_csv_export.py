@@ -6,14 +6,17 @@
 import csv
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from pc_sampling.pc_sampling_csv_export import (
+    INSTRUCTION_TYPE_COMPARISON_FILE_NAME,
     MAX_SHORT_NAME_LENGTH,
     _sanitize_short_name,
     build_header,
     resolve_isa_relative_path,
     write_grouped_csv_files,
+    write_instruction_type_comparison,
 )
 
 
@@ -120,20 +123,17 @@ def test_write_grouped_csv_files_writes_nothing_without_rows(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-def test_write_grouped_csv_files_rounds_the_percents(tmp_path):
-    """Every percent is rounded to two decimals. A missing percent stays empty."""
-    rows = [("a", 1 / 3, 100 / 3), ("a", 2 / 3, None)]
+def test_write_instruction_type_comparison_creates_the_folder_and_writes_the_frame(
+    tmp_path,
+):
+    """The comparison goes into a new folder, and the call returns its path."""
+    output_directory = tmp_path / "analyze_output"
+    comparison = pd.DataFrame({"pid": [42], "instruction": ["s_branch label"]})
 
-    write_grouped_csv_files(
-        iter(rows),
-        1,
-        ["Value", "Hole percent"],
-        lambda file_key: resolve_export_path_under(tmp_path, file_key),
-        lambda file_key, file_rows: file_rows,
-    )
+    comparison_path = write_instruction_type_comparison(output_directory, comparison)
 
-    assert read_exported_rows(tmp_path / "a.csv") == [
-        ["Value", "Hole percent"],
-        [str(1 / 3), "33.33"],
-        [str(2 / 3), ""],
+    assert comparison_path == output_directory / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    assert read_exported_rows(comparison_path) == [
+        ["pid", "instruction"],
+        ["42", "s_branch label"],
     ]

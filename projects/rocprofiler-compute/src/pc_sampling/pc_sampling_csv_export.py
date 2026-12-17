@@ -6,7 +6,8 @@ PC sampling CSV export.
 
 Names the per-kernel ISA files, records where each instruction is written in
 them, builds CSV headers with one column per stall reason, and writes rows that
-arrive grouped by file into one CSV file per group, with every percent rounded.
+arrive grouped by file into one CSV file per group. Also writes the debug
+comparison of instruction types.
 """
 
 import csv
@@ -15,10 +16,10 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple
 
+import pandas as pd
+
 STALL_COLUMN_PREFIX = "Stall "
-# The CSV files round every percent to this many decimals. The analysis
-# database keeps them unrounded.
-PERCENT_DECIMALS = 2
+INSTRUCTION_TYPE_COMPARISON_FILE_NAME = "debug_pc_sampling_instruction_types.csv"
 
 # Characters a short name can hold that a path component should not. `_` is
 # not in the safe set, so consecutive underscores are collapsed into one.
@@ -91,9 +92,6 @@ def write_grouped_csv_files(
     resolve_export_path receives those columns. format_file_rows receives those
     columns and the rest of each row of one file.
     """
-    percent_positions = [
-        position for position, column in enumerate(header) if column.endswith("percent")
-    ]
     file_count = 0
     for file_key, file_rows in _group_rows_by_file(rows, file_key_column_count):
         export_path = resolve_export_path(file_key)
@@ -101,21 +99,20 @@ def write_grouped_csv_files(
         with export_path.open("w", newline="", encoding="utf-8") as export_file:
             writer = csv.writer(export_file)
             writer.writerow(header)
-            writer.writerows(
-                round_percents(row, percent_positions)
-                for row in format_file_rows(file_key, file_rows)
-            )
+            writer.writerows(format_file_rows(file_key, file_rows))
         file_count += 1
     return file_count
 
 
-def round_percents(row: Sequence[Any], percent_positions: List[int]) -> List[Any]:
-    """Round the percents of one CSV row. A missing percent stays missing."""
-    rounded_row = list(row)
-    for position in percent_positions:
-        if rounded_row[position] is not None:
-            rounded_row[position] = round(rounded_row[position], PERCENT_DECIMALS)
-    return rounded_row
+def write_instruction_type_comparison(
+    output_directory: Path, comparison: pd.DataFrame
+) -> Path:
+    """Write the debug comparison of instruction types into the analyze output
+    folder, and return the path of the file."""
+    output_directory.mkdir(parents=True, exist_ok=True)
+    comparison_path = output_directory / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    comparison.to_csv(comparison_path, index=False)
+    return comparison_path
 
 
 def _sanitize_short_name(short_name: Optional[str]) -> Optional[str]:

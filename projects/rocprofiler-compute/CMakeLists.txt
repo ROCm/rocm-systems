@@ -825,11 +825,19 @@ add_test(
 )
 
 add_test(
-    NAME test_gfx942_sample_classifier
+    NAME test_sample_classifier
     COMMAND
-        ${PYTHON_TEST_COMMAND} -m pytest
-        --junitxml=tests/test_gfx942_sample_classifier.xml ${COV_OPTION}
-        tests/unit/pc_sampling/test_gfx942_sample_classifier.py ${WORKING_DIR_OPTION}
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_sample_classifier.xml
+        ${COV_OPTION} tests/unit/pc_sampling/test_sample_classifier.py
+        ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_pc_sample_metrics
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_pc_sample_metrics.xml
+        ${COV_OPTION} tests/unit/pc_sampling/test_pc_sample_metrics.py
+        ${WORKING_DIR_OPTION}
 )
 
 add_test(
@@ -1491,7 +1499,8 @@ if(${ENABLE_COVERAGE})
         test_per_kernel_isa_export
         test_per_source_line_export
         test_pc_sampling_csv_export
-        test_gfx942_sample_classifier
+        test_sample_classifier
+        test_pc_sample_metrics
         test_instruction_type_comparison
         test_metrics_common
         test_metric_validation

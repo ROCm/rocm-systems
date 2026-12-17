@@ -3,58 +3,60 @@
 
 """Unit tests for instruction_type_comparison.py."""
 
-from unittest.mock import MagicMock
-
-import pandas as pd
 import pytest
 
 from pc_sampling import instruction_type_comparison
 from pc_sampling.instruction_type_comparison import (
-    INSTRUCTION_TYPE_COMPARISON_FILE_NAME,
+    COMPARISON_COLUMNS,
     compare_instruction_types,
-    write_instruction_type_comparison,
 )
-from pc_sampling.pc_samples import PcSamples
+from pc_sampling.instruction_types import LlvmInstructionType
+from pc_sampling.pc_sampling_analysis import (
+    CodeObjectRecord,
+    InstructionLineRecord,
+    ProcessRecord,
+)
 
-TYPE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"
 LLVM_INSTRUCTION_TYPE_BY_MNEMONIC = {
-    "buffer_load_dword": "VMEM",
-    "s_sendmsg": "EXP",
-    "s_waitcnt": "INTERNAL",
+    "buffer_load_dword": LlvmInstructionType.VMEM,
+    "s_branch": LlvmInstructionType.BRANCH,
+    "s_sendmsg": LlvmInstructionType.EXP,
+    "s_waitcnt": LlvmInstructionType.INTERNAL,
 }
 
 
-def make_process_samples(pid, sampled_instructions):
-    """Build the PC samples of one process.
-
-    sampled_instructions holds (offset, instruction, raw type, pipeline) per sample.
-    """
-    samples = pd.DataFrame([
-        {
-            "code_object_id": 1,
-            "code_object_offset": offset,
-            "inst_type": f"{TYPE_PREFIX}{raw_type}",
-            "pipeline": pipeline,
-        }
-        for offset, _, raw_type, pipeline in sampled_instructions
-    ]).astype({"inst_type": "string", "pipeline": "string"})
-    return PcSamples(
-        pid=pid,
-        samples=samples,
-        dispatches=pd.DataFrame(),
-        kernels=pd.DataFrame(),
-        load_bases={1: 0},
-        instructions={
-            (1, offset): (instruction, None)
-            for offset, instruction, _, _ in sampled_instructions
-        },
-        disassemblies=[],
+def make_line(offset, instruction, hardware_instruction_type):
+    """Build an instruction line that carries only what the comparison reads."""
+    return InstructionLineRecord(
+        code_object_offset=offset,
+        kernel_name="kernel",
+        instruction=instruction,
+        source="",
+        total_count=1,
+        issue_count=1,
+        stall_count=0,
+        stall_reasons={},
+        sdk_instruction_types={},
+        active_thread_percent=None,
+        wave_occupancy_percent=None,
+        hardware_instruction_type=hardware_instruction_type,
+        sample_waves=1.0,
+        hole_percent=None,
+        active_percent=None,
+        hotspot_percent=None,
+        valu_active_percent=None,
+        matrix_active_percent=None,
     )
+
+
+def make_process(pid, lines, code_object_id=1):
+    """Build a process with one code object that holds the instruction lines."""
+    return ProcessRecord(pid, [CodeObjectRecord(code_object_id, 0, lines)])
 
 
 @pytest.fixture
 def llvm_instruction_types(monkeypatch):
-    """Answer LLVM pipeline lookups from a small table."""
+    """Answer the compiler type lookups from a small table."""
     monkeypatch.setattr(
         instruction_type_comparison.InstructionPipelines,
         "lookup",
@@ -64,74 +66,69 @@ def llvm_instruction_types(monkeypatch):
     )
 
 
-def test_compare_instruction_types_puts_both_pipelines_in_the_hardware_names(
+def test_compare_instruction_types_names_both_types_after_execution_pipelines(
     llvm_instruction_types,
 ):
-    pc_samples = make_process_samples(
+    process = make_process(
         42,
         [
-            (0x10, "buffer_load_dword v1, v2", "TEX", "VMEM_TEX"),
-            (0x10, "buffer_load_dword v1, v2", "NO_INST", None),
-            (0x20, "s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)", "MESSAGE", "MISC"),
-            (0x30, "v_unknown_op v1", "VALU", "VALU"),
+            make_line(0x10, "buffer_load_dword v1, v2", "VMEM_TEX"),
+            make_line(0x20, "s_branch label", "MISC"),
         ],
     )
 
-    comparison = compare_instruction_types([pc_samples], "gfx942")
+    comparison = compare_instruction_types("workload_a", [process], "gfx942")
 
-    assert comparison.to_dict("records") == [
-        {
-            "pid": 42,
-            "code_object_id": 1,
-            "code_object_offset": 0x10,
-            "instruction": "buffer_load_dword v1, v2",
-            "llvm_instruction_type": "VMEM_TEX",
-            "hardware_instruction_type": "VMEM_TEX",
-        },
-        {
-            "pid": 42,
-            "code_object_id": 1,
-            "code_object_offset": 0x20,
-            "instruction": "s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)",
-            "llvm_instruction_type": "EXP",
-            "hardware_instruction_type": "MISC",
-        },
-        {
-            "pid": 42,
-            "code_object_id": 1,
-            "code_object_offset": 0x30,
-            "instruction": "v_unknown_op v1",
-            "llvm_instruction_type": "UNKNOWN",
-            "hardware_instruction_type": "VALU",
-        },
+    assert comparison[
+        ["llvm_instruction_type", "hardware_instruction_type"]
+    ].values.tolist() == [
+        ["VMEM_TEX", "VMEM_TEX"],
+        ["MISC", "MISC"],
     ]
+
+
+def test_compare_instruction_types_leaves_the_compiler_type_empty_without_a_pipeline(
+    llvm_instruction_types,
+):
+    process = make_process(
+        42,
+        [
+            make_line(0x10, "s_sendmsg sendmsg(MSG_DEALLOC_VGPRS)", "MISC"),
+            make_line(0x20, "s_waitcnt vmcnt(0)", "MISC"),
+            make_line(0x30, "v_unknown_op v1", "VALU"),
+        ],
+    )
+
+    comparison = compare_instruction_types("workload_a", [process], "gfx942")
+
+    assert comparison["llvm_instruction_type"].isna().tolist() == [True, True, True]
 
 
 def test_compare_instruction_types_lists_only_instructions_with_a_hardware_type(
     llvm_instruction_types,
 ):
-    pc_samples = make_process_samples(
+    process = make_process(
         42,
         [
-            (0x10, "s_waitcnt vmcnt(0)", "NO_INST", None),
-            (0x20, "buffer_load_dword v1, v2", "TEX", "VMEM_TEX"),
+            make_line(0x10, "s_waitcnt vmcnt(0)", None),
+            make_line(0x20, "buffer_load_dword v1, v2", "VMEM_TEX"),
         ],
     )
 
-    comparison = compare_instruction_types([pc_samples], "gfx942")
+    comparison = compare_instruction_types("workload_a", [process], "gfx942")
 
     assert comparison["code_object_offset"].tolist() == [0x20]
 
 
-def test_compare_instruction_types_keeps_the_instructions_of_each_process(
+def test_compare_instruction_types_keeps_the_rows_of_each_process(
     llvm_instruction_types,
 ):
-    pc_samples = [
-        make_process_samples(42, [(0x10, "s_sendmsg", "MESSAGE", "MISC")]),
-        make_process_samples(43, [(0x10, "buffer_load_dword", "TEX", "VMEM_TEX")]),
+    processes = [
+        make_process(42, [make_line(0x10, "s_branch label", "MISC")]),
+        make_process(43, [make_line(0x10, "buffer_load_dword v1", "VMEM_TEX")]),
     ]
 
-    comparison = compare_instruction_types(pc_samples, "gfx942")
+    comparison = compare_instruction_types("workload_a", processes, "gfx942")
 
     assert comparison[["pid", "hardware_instruction_type"]].values.tolist() == [
         [42, "MISC"],
@@ -139,15 +136,10 @@ def test_compare_instruction_types_keeps_the_instructions_of_each_process(
     ]
 
 
-def test_write_instruction_type_comparison_writes_into_the_workload_folder(
-    tmp_path, monkeypatch, llvm_instruction_types
-):
-    console_warning = MagicMock()
-    monkeypatch.setattr(instruction_type_comparison, "console_warning", console_warning)
-    pc_samples = make_process_samples(42, [(0x10, "s_sendmsg", "MESSAGE", "MISC")])
+def test_compare_instruction_types_fills_the_workload_column(llvm_instruction_types):
+    process = make_process(42, [make_line(0x10, "s_branch label", "MISC")])
 
-    write_instruction_type_comparison(tmp_path, [pc_samples], "gfx942")
+    comparison = compare_instruction_types("workload_a", [process], "gfx942")
 
-    comparison_path = tmp_path / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
-    assert pd.read_csv(comparison_path)["llvm_instruction_type"].tolist() == ["EXP"]
-    console_warning.assert_called_once_with(f"Created file: {comparison_path}")
+    assert comparison.columns.tolist() == COMPARISON_COLUMNS
+    assert comparison["workload"].tolist() == ["workload_a"]

@@ -719,7 +719,8 @@ Examples:
         help=(
             "Override the default output file name rocprof_compute_<uuid> "
             "with the specified name.\n"
-            "This is only applicable when --output-format txt/csv/db is used."
+            "This is only applicable when --output-format txt/csv/db or a debug\n"
+            "option that writes files is used."
         ),
     )
     analyze_group.add_argument(
@@ -764,9 +765,10 @@ Examples:
         base_action="store_true",
         debug_enabled=debug_enabled,
         help=(
-            "Write debug_pc_sampling_instruction_types.csv into the workload folder.\n"
-            "It compares the LLVM and the hardware instruction type of each sampled\n"
-            "instruction."
+            "Write debug_pc_sampling_instruction_types.csv into the <name> folder of\n"
+            "--output-name. It compares the instruction type that the compiler\n"
+            "assigns to each sampled instruction with the execution pipeline\n"
+            "reported by the hardware."
         ),
     )
     analyze_debug_group.add_argument(

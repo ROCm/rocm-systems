@@ -90,33 +90,30 @@ Two columns describe how well each kernel used the machine:
   wave. A low value means there were too few waves to hide latency. Shown for
   ``stochastic`` only, because ``host_trap`` records carry no wave count.
 
-Both are averaged over the kernel's samples. With ``stochastic`` sampling on
-gfx942 and gfx950, ``active_thread_percent`` weights each sample by the number
-of waves on its compute unit (CU), so it shows what an average wave sees. A
-kernel built for wave64 on a device that reports a wave size of 32 sets more
-lanes than that size, so ``active_thread_percent`` is capped at 100 and analyze
-warns once with how many lines were capped.
+Both are averaged over the kernel's samples. With ``stochastic`` sampling, a
+sample counts in ``active_thread_percent`` once for each wave on its compute
+unit (CU), so the value shows what an average wave sees.
 
 .. _pc-sampling-hotspot-hole-active:
 
 Hotspot, hole, and active
 -------------------------
 
-With ``stochastic`` sampling on gfx942 and gfx950, the PC sampling table also
-shows where the waves spent their time, and how much of that time was lost.
-Each sample counts as much time as the number of waves on its CU, because one
-sample stands for every wave on that CU.
+With ``stochastic`` sampling, the PC sampling table also shows where the
+waves spent their time, and how much of that time was lost. One sample stands
+for every wave on its CU, so it counts once for each wave on that CU.
 
-* ``hotspot_percent``: percent of the time that the waves spent at the kernel.
+* ``hotspot_percent``: percent of the time that the waves spent in the kernel.
   It counts every sample.
 * ``hole_percent``: percent of the time that the waves waited while no other
-  wave kept the pipeline of their instruction busy. This time is lost.
+  wave kept the execution pipeline of their instruction busy. This time is
+  lost.
 * ``active_percent``: percent of the time that the sampled wave issued its
   instruction.
 * ``valu_active_percent``: the ``active_percent`` of the kernel's instructions
-  that run on the VALU pipeline.
+  that run on the VALU execution pipeline.
 * ``matrix_active_percent``: the ``active_percent`` of the kernel's
-  instructions that run on the MATRIX pipeline.
+  instructions that run on the MATRIX execution pipeline.
 
 Every percent is a share of the time of all samples in the workload, including
 the samples of kernels that ``-k`` filters out. So the percents of a kernel are
@@ -124,16 +121,20 @@ the sums of the percents of its instructions, and the ``hotspot_percent`` values
 of all kernels add up to 100.
 
 ``hole_percent`` plus ``active_percent`` is at most ``hotspot_percent``. The rest
-is time when the waves waited while another wave kept the pipeline busy, and
-time when a sample cannot tell whether its wave caused a pipeline stall.
+is time when the waves waited while another wave kept the execution pipeline
+busy, and time when a sample cannot tell whether its wave caused the stall.
 
-Other GPUs leave these columns empty. ``host_trap`` sampling does not show them.
+``hole_percent``, ``valu_active_percent``, and ``matrix_active_percent`` also
+need to know which execution pipeline runs each instruction. When analyze does
+not know this for a GPU, it warns and leaves these columns empty.
+``host_trap`` sampling does not show any of these columns.
 
 .. important::
 
    * ``valu_active_percent`` and ``matrix_active_percent`` count issued
      instructions, not busy cycles.
-   * One MFMA instruction keeps the MATRIX pipeline busy for many cycles. So
+   * One MFMA instruction keeps the MATRIX execution pipeline busy for many
+     cycles. So
      ``matrix_active_percent`` is much lower than the counter-based ``MFMA Util``
      metric. Do not compare the two.
 
@@ -243,14 +244,14 @@ Each file holds one row per instruction line, ordered by code object offset:
    * - ``Instruction line``
      - Disassembled instruction.
    * - ``Instruction type``
-     - Pipeline that the compiler assigns to the instruction, such as ``VALU``
-       or ``MATRIX``. Empty when the instruction is not classified.
+     - Instruction type that the compiler assigns to the instruction, such as
+       ``VALU`` or ``VMEM``. Empty when the instruction is not classified.
    * - ``Hardware instruction type``
-     - Pipeline that the hardware reported in the samples of the instruction:
+     - Execution pipeline reported by the hardware for the instruction:
        ``VALU``, ``MATRIX``, ``SCALAR``, ``VMEM_TEX``, ``FLAT``, ``LDS``, or
-       ``MISC``. Only ``stochastic`` samples on gfx942 and gfx950 report it.
-       Empty when no sample caught the wave ready to issue, for example at an
-       ``s_waitcnt``.
+       ``MISC``. It is the one reported most often in the ``stochastic`` samples
+       of the instruction. Empty when no sample caught the wave ready to issue,
+       for example at an ``s_waitcnt``.
    * - ``Total count``
      - Samples that landed on this instruction.
    * - ``Issue count``
@@ -265,8 +266,7 @@ Each file holds one row per instruction line, ordered by code object offset:
        value means control flow masked lanes off.
    * - ``Hole percent``, ``Active percent``, ``Hotspot percent``
      - Percents of the time of all samples in the workload, as described in
-       :ref:`pc-sampling-hotspot-hole-active`. Empty for ``host_trap`` and on
-       GPUs other than gfx942 and gfx950.
+       :ref:`pc-sampling-hotspot-hole-active`. Empty for ``host_trap``.
    * - ``Stall <REASON>``
      - Samples stalled at this instruction for that reason.
    * - ``Source``
@@ -283,8 +283,6 @@ reason was not seen at that offset.
 
 An instruction that no sample landed on keeps its row, with empty counts. It
 still carries an ``Instruction type``.
-
-The CSV files round every percent to two decimals.
 
 The ``Source`` column and the ``source/`` folder are populated only when the
 target app was built with debug info; see the :ref:`note <pc-sampling-note>`.

@@ -1,122 +1,86 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Compare the LLVM instruction type of each sampled instruction with its
-hardware instruction type.
+"""Compare the instruction type that the compiler assigns to each sampled
+instruction with the execution pipeline reported by the hardware."""
 
-Both sides use the pipeline names of the hardware instruction type. EXP and NONE
-come only from the LLVM side.
-"""
-
-from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import pandas as pd
 
 from pc_sampling.code_object_analysis import InstructionPipelines
-from pc_sampling.pc_samples import PcSamples
-from pc_sampling.pc_sampling_analysis import (
-    INSTRUCTION_KEY,
-    pick_hardware_instruction_types,
-)
-from utils.logger import console_warning
+from pc_sampling.instruction_types import ExecutionPipeline, LlvmInstructionType
+from pc_sampling.pc_sampling_analysis import ProcessRecord
 
-INSTRUCTION_TYPE_COMPARISON_FILE_NAME = "debug_pc_sampling_instruction_types.csv"
-# The name of each LLVM instruction type in the hardware instruction type names
-HARDWARE_NAME_BY_LLVM_INSTRUCTION_TYPE = {
-    "VALU": "VALU",
-    "MATRIX": "MATRIX",
-    "SCALAR": "SCALAR",
-    "LDS": "LDS",
-    "FLAT": "FLAT",
-    "VMEM": "VMEM_TEX",
-    "BRANCH": "MISC",
-    "BARRIER": "MISC",
-    "EXP": "EXP",
-    "INTERNAL": "NONE",
-}
-# Names the LLVM instruction type of a mnemonic without a matching prefix
-UNKNOWN_INSTRUCTION_TYPE = "UNKNOWN"
 COMPARISON_COLUMNS = [
+    "workload",
     "pid",
-    *INSTRUCTION_KEY,
+    "code_object_id",
+    "code_object_offset",
     "instruction",
     "llvm_instruction_type",
     "hardware_instruction_type",
 ]
+# The execution pipeline that runs each instruction type assigned by the
+# compiler. The hardware reports no execution pipeline for INTERNAL and EXP.
+EXECUTION_PIPELINE_BY_LLVM_INSTRUCTION_TYPE: Dict[
+    LlvmInstructionType, Optional[str]
+] = {
+    LlvmInstructionType.VALU: ExecutionPipeline.VALU.value,
+    LlvmInstructionType.MATRIX: ExecutionPipeline.MATRIX.value,
+    LlvmInstructionType.SCALAR: ExecutionPipeline.SCALAR.value,
+    LlvmInstructionType.LDS: ExecutionPipeline.LDS.value,
+    LlvmInstructionType.FLAT: ExecutionPipeline.FLAT.value,
+    LlvmInstructionType.VMEM: ExecutionPipeline.VMEM_TEX.value,
+    LlvmInstructionType.BRANCH: ExecutionPipeline.MISC.value,
+    LlvmInstructionType.BARRIER: ExecutionPipeline.MISC.value,
+    LlvmInstructionType.EXP: None,
+    LlvmInstructionType.INTERNAL: None,
+}
 
 
 def compare_instruction_types(
-    pc_samples: List[PcSamples], gpu_arch: Optional[str]
+    workload: str, process_records: List[ProcessRecord], gpu_arch: str
 ) -> pd.DataFrame:
-    """Return one row per instruction that has a hardware instruction type.
+    """Return one row of COMPARISON_COLUMNS per sampled instruction with an
+    execution pipeline reported by the hardware.
 
-    Each row holds the LLVM instruction type and the hardware instruction type
-    of one instruction of one process.
+    Both types use the names of the execution pipelines. The compiler type is
+    empty when it maps to no execution pipeline, for example at s_waitcnt.
     """
-    comparisons = [
-        _compare_process_instruction_types(process_samples, gpu_arch)
-        for process_samples in pc_samples
-    ]
-    if not comparisons:
-        return pd.DataFrame(columns=COMPARISON_COLUMNS)
-    return pd.concat(comparisons, ignore_index=True)
-
-
-def write_instruction_type_comparison(
-    workload_path: Path, pc_samples: List[PcSamples], gpu_arch: Optional[str]
-) -> None:
-    """Write the instruction type comparison of a workload into its folder."""
-    comparison_path = workload_path / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
-    compare_instruction_types(pc_samples, gpu_arch).to_csv(comparison_path, index=False)
-    console_warning(f"Created file: {comparison_path}")
-
-
-def _compare_process_instruction_types(
-    process_samples: PcSamples, gpu_arch: Optional[str]
-) -> pd.DataFrame:
-    """Return the instruction type comparison of the instructions of one process."""
-    samples = process_samples.samples.assign(
-        hardware_instruction_type=pick_hardware_instruction_types(
-            process_samples.samples
+    instructions = pd.DataFrame(
+        [
+            (
+                workload,
+                process.pid,
+                code_object.code_object_id,
+                line.code_object_offset,
+                line.instruction,
+                line.hardware_instruction_type,
+            )
+            for process in process_records
+            for code_object in process.code_objects
+            for line in code_object.instruction_lines
+            if line.hardware_instruction_type is not None
+        ],
+        columns=[
+            "workload",
+            "pid",
+            "code_object_id",
+            "code_object_offset",
+            "instruction",
+            "hardware_instruction_type",
+        ],
+    ).drop_duplicates(["pid", "code_object_id", "code_object_offset"])
+    # The compiler assigns a type per mnemonic, so look up each instruction once.
+    llvm_pipeline_by_instruction = {
+        instruction: EXECUTION_PIPELINE_BY_LLVM_INSTRUCTION_TYPE.get(
+            InstructionPipelines.lookup(instruction, gpu_arch)
         )
-    )
-    instructions = (
-        samples
-        .loc[
-            samples["hardware_instruction_type"].notna(),
-            [*INSTRUCTION_KEY, "hardware_instruction_type"],
-        ]
-        .drop_duplicates(INSTRUCTION_KEY)
-        .sort_values(INSTRUCTION_KEY)
-    )
-    instruction_texts = [
-        process_samples.instructions.get(instruction_key, (None, None))[0]
-        for instruction_key in instructions[INSTRUCTION_KEY].itertuples(
-            index=False, name=None
+        for instruction in instructions["instruction"].unique()
+    }
+    return instructions.assign(
+        llvm_instruction_type=instructions["instruction"].map(
+            llvm_pipeline_by_instruction
         )
-    ]
-    return pd.DataFrame(
-        {
-            "pid": process_samples.pid,
-            "code_object_id": instructions["code_object_id"].to_numpy(),
-            "code_object_offset": instructions["code_object_offset"].to_numpy(),
-            "instruction": instruction_texts,
-            "llvm_instruction_type": [
-                _llvm_instruction_type(instruction_text, gpu_arch)
-                for instruction_text in instruction_texts
-            ],
-            "hardware_instruction_type": instructions[
-                "hardware_instruction_type"
-            ].to_numpy(),
-        },
-        columns=COMPARISON_COLUMNS,
-    )
-
-
-def _llvm_instruction_type(instruction: Optional[str], gpu_arch: Optional[str]) -> str:
-    """Return the LLVM instruction type of an instruction in the hardware names."""
-    llvm_instruction_type = InstructionPipelines.lookup(instruction, gpu_arch)
-    return HARDWARE_NAME_BY_LLVM_INSTRUCTION_TYPE.get(
-        llvm_instruction_type, UNKNOWN_INSTRUCTION_TYPE
-    )
+    ).sort_values(["pid", "code_object_id", "code_object_offset"])[COMPARISON_COLUMNS]

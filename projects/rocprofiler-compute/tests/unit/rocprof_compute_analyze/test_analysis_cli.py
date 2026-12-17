@@ -14,6 +14,7 @@ from ml_api_tracing.analyze.definitions import CallTreeNode, KernelStats
 from ml_api_tracing.analyze.orchestrator import apply_operator_filter
 from ml_api_tracing.analyze.output import list_operators, show_matched_operator_report
 from ml_api_tracing.marker_format import compose_marker
+from pc_sampling.pc_samples import WorkloadPcSamples
 from rocprof_compute_analyze.analysis_cli import cli_analysis
 from utils import schema
 
@@ -101,6 +102,7 @@ def operator_preprocessing(tmp_path, monkeypatch):
         list_operators=None,
         gpu_kernel=[],
         pc_sampling_rows=10,
+        debug_pc_sampling_instruction_types=False,
     )
     workload = schema.Workload(sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]))
     cli = cli_analysis.__new__(cli_analysis)
@@ -136,7 +138,9 @@ def operator_preprocessing(tmp_path, monkeypatch):
         lambda self: None,
     )
     monkeypatch.setattr(cli, "pc_sampling_only", lambda: False)
-    monkeypatch.setattr(cli, "load_collected_pc_samples", lambda path: [])
+    monkeypatch.setattr(
+        cli, "load_collected_pc_samples", lambda path: WorkloadPcSamples("gfx942", [])
+    )
     monkeypatch.setattr(
         "utils.file_io.create_df_pmc_with_slot_ids",
         lambda *_args, **_kwargs: (boundary.raw_pmc, boundary.slot_to_id, {}),
@@ -266,6 +270,7 @@ def test_pre_processing_membw_auto_run(membw_collected, expect_called, monkeypat
         operator=None,
         list_operators=None,
         pc_sampling_rows=10,
+        debug_pc_sampling_instruction_types=False,
     )
     inst._OmniAnalyze_Base__args = args
 
@@ -284,7 +289,7 @@ def test_pre_processing_membw_auto_run(membw_collected, expect_called, monkeypat
     )
     monkeypatch.setattr(
         "rocprof_compute_analyze.analysis_cli.cli_analysis.load_collected_pc_samples",
-        lambda self, _path: [],
+        lambda self, _path: WorkloadPcSamples("gfx942", []),
     )
     monkeypatch.setattr(
         "utils.file_io.create_df_pmc", lambda *a, **kw: (pd.DataFrame(), {})
@@ -347,6 +352,7 @@ def test_pre_processing_lists_operators_for_every_path(
         time_unit="ns",
         operator=["invalid-prefix:ignored"],
         list_operators=list_selectors,
+        debug_pc_sampling_instruction_types=False,
     )
     inst = cli_with_two_operator_workloads(
         args, simple_model_forest_with_relu_and_addmm
@@ -366,7 +372,7 @@ def test_pre_processing_lists_operators_for_every_path(
     )
     monkeypatch.setattr(
         "rocprof_compute_analyze.analysis_cli.cli_analysis.load_collected_pc_samples",
-        lambda self, _path: [],
+        lambda self, _path: WorkloadPcSamples("gfx942", []),
     )
     monkeypatch.setattr(
         "utils.file_io.create_df_pmc", lambda *a, **kw: (pd.DataFrame(), {})

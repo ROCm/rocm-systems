@@ -9,14 +9,11 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from pc_sampling.pc_samples import PcSamples
 from pc_sampling.pc_sampling_analysis import (
-    KERNEL_ACTIVE_PIPELINES,
     InstructionLineRecord,
-    aggregate_instruction_lines,
-    load_aggregated_pc_sampling,
-    sum_pipeline_active_percent,
-    total_sample_weight,
+    ProcessRecord,
+    SampleCountsRecord,
+    aggregate_instruction_line_groups,
 )
 from rocprof_compute_soc.metric_views.loader import (
     MetricIdMap,
@@ -348,23 +345,14 @@ def _apply_gpu_filter(workload: schema.Workload) -> pd.DataFrame:
 
 
 def _format_pc_sampling_display_frame(
-    kernel_lines: Dict[str, List[InstructionLineRecord]],
+    kernel_counts: Dict[str, SampleCountsRecord],
     method: str,
     num_rows: Optional[int] = None,
 ) -> pd.DataFrame:
     """Return one display row per kernel, most-sampled first."""
     df = pd.DataFrame([
-        {
-            "Kernel_Name": kernel_name,
-            **aggregate_instruction_lines(lines)._asdict(),
-            **{
-                f"{pipeline.lower()}_active_percent": sum_pipeline_active_percent(
-                    lines, pipeline
-                )
-                for pipeline in KERNEL_ACTIVE_PIPELINES
-            },
-        }
-        for kernel_name, lines in kernel_lines.items()
+        {"Kernel_Name": kernel_name, **counts._asdict()}
+        for kernel_name, counts in kernel_counts.items()
     ]).rename(columns={"total_count": "count", "stall_reasons": "stall_reason"})
     # Project stall_reason as a descending list[(reason, count)].
     df["stall_reason"] = df["stall_reason"].apply(_stall_reason_dict_to_list)
@@ -401,17 +389,17 @@ def _format_pc_sampling_display_frame(
 @demarcate
 def load_pc_sampling_data(
     workload: schema.Workload,
-    pc_samples: Optional[List[PcSamples]] = None,
+    process_records: Optional[List[ProcessRecord]] = None,
     pc_sampling_method: Optional[str] = None,
     num_rows: Optional[int] = None,
 ) -> pd.DataFrame:
     """Return the per-kernel table for a single kernel or all.
 
-    Loads the instruction lines of each process, then aggregates each kernel's
-    lines across all processes into one row, for all kernels (no `-k`) or a
-    single kernel (one `-k`). The output schema is identical either way.
+    Aggregates each kernel's instruction lines across all processes into one
+    row, for all kernels (no `-k`) or a single kernel (one `-k`). The output
+    schema is identical either way.
     """
-    if not pc_samples:
+    if not process_records:
         return pd.DataFrame()
 
     if pc_sampling_method is None:
@@ -440,17 +428,10 @@ def load_pc_sampling_data(
 
         kernel_name = kernel_top_df.iloc[kernel_index]["Kernel_Name"]
 
-    sys_info = (
-        workload.sys_info.iloc[0].to_dict() if not workload.sys_info.empty else {}
-    )
-    # Taken before the kernel filter, so filtering keeps every percent.
-    total_weight = total_sample_weight(pc_samples, sys_info.get("gpu_arch"))
     instruction_lines = [
         line
-        for process_samples in pc_samples
-        for code_object in load_aggregated_pc_sampling(
-            process_samples, sys_info, total_weight
-        )
+        for process in process_records
+        for code_object in process.code_objects
         for line in code_object.instruction_lines
     ]
     lines_by_kernel: Dict[str, List[InstructionLineRecord]] = defaultdict(list)
@@ -467,7 +448,9 @@ def load_pc_sampling_data(
         return pd.DataFrame()
 
     return _format_pc_sampling_display_frame(
-        lines_by_kernel, pc_sampling_method, num_rows=num_rows
+        aggregate_instruction_line_groups(lines_by_kernel),
+        pc_sampling_method,
+        num_rows=num_rows,
     )
 
 
