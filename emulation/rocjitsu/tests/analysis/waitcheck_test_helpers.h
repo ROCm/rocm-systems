@@ -1155,7 +1155,8 @@ inline void expect_single_overflow_diagnostic(const WaitcheckReport &report,
   EXPECT_EQ(report.diagnostics[0].required_count, required_count);
 }
 
-inline WaitcheckReport analyze_rdna1_workgroup_id_x(const std::vector<uint32_t> &code) {
+inline WaitcheckReport analyze_rdna1_workgroup_id_x(const std::vector<uint32_t> &code,
+                                                    uint32_t private_bytes = 0) {
   auto image = waitcheck_test::make_gfx_code_object(code, EF_AMDGPU_MACH_AMDGCN_GFX1010,
                                                     /*wave32=*/true, /*allocation_alias=*/false);
   Elf64_Ehdr header{};
@@ -1163,6 +1164,7 @@ inline WaitcheckReport analyze_rdna1_workgroup_id_x(const std::vector<uint32_t> 
   Elf64_Shdr rodata{};
   std::memcpy(&rodata, image.data() + header.e_shoff + 2 * sizeof(rodata), sizeof(rodata));
   const uint32_t group_segment_bytes = 256;
+  std::memcpy(image.data() + rodata.sh_offset + 4, &private_bytes, sizeof(private_bytes));
   const uint32_t rsrc2 = 1u << 7; // Workgroup ID X arrives in s0.
   std::memcpy(image.data() + rodata.sh_offset, &group_segment_bytes, sizeof(group_segment_bytes));
   std::memcpy(image.data() + rodata.sh_offset + 52, &rsrc2, sizeof(rsrc2));

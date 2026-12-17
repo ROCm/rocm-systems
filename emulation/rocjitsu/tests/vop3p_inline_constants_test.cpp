@@ -546,16 +546,34 @@ TEST(Vop3pPkInlineConstantCorrectness, Cdna3MixedMadSupportsExactModes1To3AndZer
     run_decoded(mixf32_words, 0x2f0u, 0x7f800005u, 0x3f800000u, 0u, 0xdeadbeefu, init_trapsts,
                 0x7fc00005u);
 
-    // 4) MI300X asymmetric FP16 input/output denormals, FP16 directed rounding, and FP16_OVFL.
+    // 4) MI300X asymmetric FP16 input/output denormals, split FP32 vs FP16 directed rounding, and
+    //    FP16_OVFL. m300_w3c asym32 directly captures the IEEE=1 single-bit pairs 0x230 -> 0x270
+    //    and 0x230 -> 0x2b0 alongside IEEE=0 0x000/0x030/0x0c0/0x0f0; the single-bit IEEE=0 0x070
+    //    and 0x0b0 expectations are inferred from those measured pairs.
+    run_decoded(mixf32_f16_words, 0x230u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts, 0u);
+    run_decoded(mixf32_f16_words, 0x270u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts,
+                0x38000000u);
     run_decoded(mixf32_f16_words, 0x000u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts, 0u);
     run_decoded(mixf32_f16_words, 0x030u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts, 0u);
+    run_decoded(mixf32_f16_words, 0x0c0u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts,
+                0x38000000u);
     run_decoded(mixf32_f16_words, 0x070u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts,
                 0x38000000u);
 
+    run_decoded(mixlo_words, 0x230u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0000u);
+    run_decoded(mixlo_words, 0x2b0u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0200u);
     run_decoded(mixlo_words, 0x000u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0000u);
     run_decoded(mixlo_words, 0x030u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0000u);
+    run_decoded(mixlo_words, 0x0c0u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0200u);
     run_decoded(mixlo_words, 0x0b0u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0200u);
 
+    // Split rounding: MODE=0x2f1 sets FP_ROUND_32=RTP, FP_ROUND_16_64=RNE; MODE=0x2f4 sets
+    // FP_ROUND_32=RNE, FP_ROUND_16_64=RTP. V_MAD_MIX_F32 follows FP_ROUND_32 while
+    // V_MAD_MIXLO_F16 follows FP_ROUND_16_64.
+    run_decoded(mixf32_f16_words, 0x2f1u, 0x3c00u, 0x3c00u, 0x0001u, 0xdeadbeefu, init_trapsts,
+                0x3f800001u);
+    run_decoded(mixf32_f16_words, 0x2f4u, 0x3c00u, 0x3c00u, 0x0001u, 0xdeadbeefu, init_trapsts,
+                0x3f800000u);
     run_decoded(mixlo_words, 0x2f1u, 0x0400u, 0x0400u, 0x3c00u, 0x12340000u, init_trapsts,
                 0x12343c00u);
     run_decoded(mixlo_words, 0x2f4u, 0x0400u, 0x0400u, 0x3c00u, 0x12340000u, init_trapsts,

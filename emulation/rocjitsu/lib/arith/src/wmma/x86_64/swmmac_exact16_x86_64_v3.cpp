@@ -165,42 +165,34 @@ template <bool Bf16Param, bool Packed> struct HalfStage {
 template <bool Bf16, int WaveSize, bool Packed>
 void swmmac_exact16_x86_64_v3(uint32_t mode, bool saturate, uint32_t *const *dest,
                               const uint32_t *const *a, const uint32_t *const *b,
-                              const uint32_t *const *index) {
+                              const uint32_t *index) {
   sparse_half::tile<sparse_half::HalfStage<Bf16, Packed>, WaveSize, Packed>(mode, saturate, dest, a,
                                                                             b, index);
 }
 
 template void swmmac_exact16_x86_64_v3<false, 32, false>(uint32_t, bool, uint32_t *const *,
                                                          const uint32_t *const *,
-                                                         const uint32_t *const *,
-                                                         const uint32_t *const *);
+                                                         const uint32_t *const *, const uint32_t *);
 template void swmmac_exact16_x86_64_v3<false, 32, true>(uint32_t, bool, uint32_t *const *,
                                                         const uint32_t *const *,
-                                                        const uint32_t *const *,
-                                                        const uint32_t *const *);
+                                                        const uint32_t *const *, const uint32_t *);
 template void swmmac_exact16_x86_64_v3<false, 64, false>(uint32_t, bool, uint32_t *const *,
                                                          const uint32_t *const *,
-                                                         const uint32_t *const *,
-                                                         const uint32_t *const *);
+                                                         const uint32_t *const *, const uint32_t *);
 template void swmmac_exact16_x86_64_v3<false, 64, true>(uint32_t, bool, uint32_t *const *,
                                                         const uint32_t *const *,
-                                                        const uint32_t *const *,
-                                                        const uint32_t *const *);
+                                                        const uint32_t *const *, const uint32_t *);
 template void swmmac_exact16_x86_64_v3<true, 32, false>(uint32_t, bool, uint32_t *const *,
                                                         const uint32_t *const *,
-                                                        const uint32_t *const *,
-                                                        const uint32_t *const *);
+                                                        const uint32_t *const *, const uint32_t *);
 template void swmmac_exact16_x86_64_v3<true, 32, true>(uint32_t, bool, uint32_t *const *,
                                                        const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
+                                                       const uint32_t *const *, const uint32_t *);
 template void swmmac_exact16_x86_64_v3<true, 64, false>(uint32_t, bool, uint32_t *const *,
                                                         const uint32_t *const *,
-                                                        const uint32_t *const *,
-                                                        const uint32_t *const *);
+                                                        const uint32_t *const *, const uint32_t *);
 template void swmmac_exact16_x86_64_v3<true, 64, true>(uint32_t, bool, uint32_t *const *,
                                                        const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
+                                                       const uint32_t *const *, const uint32_t *);
 
 } // namespace rocjitsu::arith

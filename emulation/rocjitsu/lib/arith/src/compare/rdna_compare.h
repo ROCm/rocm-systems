@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "common/vgpr.h"
+
 #include "common/validation.h"
 
 namespace rocjitsu::arith {
@@ -18,7 +20,6 @@ inline uint64_t pre_gfx12_compare_flags(uint64_t flags, const uint32_t *status) 
 
 template <int Bits, bool Truth, typename Mask>
 int rdna_constant_compare_status(uint64_t flags, Mask exec, uint64_t mode, Mask *result,
-                                 const uint32_t *const *a, const uint32_t *const *b,
-                                 uint32_t *status);
+                                 VgprSource<Bits> a, VgprSource<Bits> b, uint32_t *status);
 
 } // namespace rocjitsu::arith

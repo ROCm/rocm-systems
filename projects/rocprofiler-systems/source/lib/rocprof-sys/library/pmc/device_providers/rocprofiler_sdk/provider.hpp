@@ -14,7 +14,6 @@
 #include "logger/debug.hpp"
 #include "policies/rocprofiler-sdk/gpu_perf_counters/backend.hpp"
 
-#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>

@@ -683,8 +683,8 @@ TEST_P(Vop3ConversionModifierTest, PackedNormalizedHalfFlushesSubnormalSourcesUn
   // MODE[6] allows F16 input denormals. 0x30 allows only F32 denormals and
   // 0xc0 only F16/F64 ones, so reading the wrong MODE field changes the result.
   // 0x40 and 0x80 separate the input bit from the output bit. Source modifiers
-  // precede the flush. gfx1100 and gfx1201 match these results; CDNA1-5,
-  // RDNA1/2 and RDNA3.5 reuse them without hardware verification.
+  // precede the flush. gfx1100, gfx1151 and gfx1201 match these results.
+  // CDNA1-5 and RDNA1/2 reuse them without hardware verification.
   constexpr Case cases[] = {
       {true, 0, 0x3c00, 0x83ff, 0x30, 0x00007fff},  {true, 0, 0x3c00, 0x83ff, 0xc0, 0xfffe7fff},
       {true, 0, 0x3c00, 0x83ff, 0x40, 0xfffe7fff},  {true, 0, 0x3c00, 0x83ff, 0x80, 0x00007fff},

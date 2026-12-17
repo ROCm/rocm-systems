@@ -46,7 +46,7 @@ TEST(Mullit, Gfx10PlainStrictStatusPreservesSeed) {
     for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       auto flags = policy | RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
-      ASSERT_EQ(call(flags, 1ULL << 63, 0, &dp, &ap, &bp, &cp, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(flags, 1ULL << 63, 0, dp, ap, bp, cp, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[63], 0x7f800000u);
       EXPECT_EQ(d[0], 0xdeadbeefu);
       EXPECT_EQ(sticky, 0x55u);
@@ -95,8 +95,8 @@ TEST(GraphicsMullit, GuestMode) {
           r.v[1][0] = sample.b;
           r.v[2][0] = sample.c;
           uint32_t status = 0x80000000U;
-          ASSERT_EQ(call(cpu | semantics | sample.fp, 1, sample.modifiers, r.v + 3, r.v, r.v + 1,
-                         r.v + 2, &status),
+          ASSERT_EQ(call(cpu | semantics | sample.fp, 1, sample.modifiers, r.v[3], r.v[0], r.v[1],
+                         r.v[2], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[3][0], sample.expected);
           EXPECT_EQ(status, 0x80000000U);
@@ -163,4 +163,42 @@ TEST(GraphicsMullitGfx11, CapturedRoundingAndOmodGate) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 32>(rj_internal_arith_v_mullit_f32_w32, mullit_gfx11_lanes);
   check_captured_gfx11_exact<64, 32>(rj_internal_arith_v_mullit_f32_w64, mullit_gfx11_lanes);
+}
+
+namespace {
+// gfx1151, MODE 0x2f3. Both permutations reverse each octet. The first active lane
+// substitutes -FLT_MAX for C = 0. The last reads the original A from that lane and
+// rounds FLT_MAX * 2 toward zero, without setting overflow or inexact in TRAPSTS.
+template <int Lanes, class Call> void check_gfx1151_dpp(Call call) {
+  using namespace rocjitsu::arith::test;
+  constexpr uint64_t mirror = RJ_INTERNAL_ARITH_DPP16 | RJ_INTERNAL_ARITH_DPP_ROW_MASK |
+                              RJ_INTERNAL_ARITH_DPP_BANK_MASK |
+                              (0x141ULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT);
+  constexpr uint64_t exec = 0x81ULL << (Lanes - 8);
+  constexpr uint64_t mode = RJ_INTERNAL_ARITH_FP_ROUND_ZERO | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                            RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+  for (uint64_t dpp : {dpp_modes[0], mirror}) {
+    for (uint64_t policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      Registers<3, Lanes> r;
+      r.v[0][Lanes - 8] = 0x7f7fffff;
+      r.v[1][Lanes - 8] = r.v[2][Lanes - 8] = 0;
+      r.v[0][Lanes - 1] = r.v[2][Lanes - 1] = 0x3f800000;
+      r.v[1][Lanes - 1] = 0x40000000;
+      uint32_t sticky = 0x42;
+      ASSERT_EQ(call(mode | policy, exec, dpp, r.v[0], r.v[0], r.v[1], r.v[2], &sticky),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[0][Lanes - 8], 0xff7fffffu);
+      EXPECT_EQ(r.v[0][Lanes - 1], 0x7f7fffffu);
+      EXPECT_EQ(r.v[0][Lanes - 2], 0xdeadbeefu);
+      EXPECT_EQ(sticky, 0x42u);
+    }
+  }
+}
+} // namespace
+
+TEST(GraphicsMullitGfx1150, DppRoundingAndStatus) {
+  check_gfx1151_dpp<32>(rj_internal_arith_v_mullit_f32_w32_gfx1150);
+  check_gfx1151_dpp<64>(rj_internal_arith_v_mullit_f32_w64_gfx1150);
 }

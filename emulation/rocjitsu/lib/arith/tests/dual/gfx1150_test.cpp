@@ -8,50 +8,49 @@
 
 #include <gtest/gtest.h>
 
-// Legacy native multiplication flushes after rounding, so a rounded minimum normal survives.
-TEST(DualGfx1150, Dx9PostRoundFlushing) {
+// gfx1151 V_DUAL_MUL_DX9_ZERO_F32 with output flushing and DX10_CLAMP clear.
+// Tiny products flush before rounding. Zero times sNaN still raises INVALID.
+TEST(DualGfx1150, Dx9FlushingAndCauses) {
+  using namespace rocjitsu::arith::test;
   struct Case {
-    uint32_t a, b, expected[4];
+    uint32_t a, b, result, causes;
   };
-  const Case cases[] = {
-      {0x00800000, 0x3f7fffff, {0x00800000, 0x00800000, 0, 0}},
-      {0x80800000, 0x3f7fffff, {0x80800000, 0x80000000, 0x80800000, 0x80000000}},
-      {0x80000000, 0x7f800123, {0, 0, 0, 0}},
-      {0x7f800123, 0x3f800000, {0x7fc00123, 0x7fc00123, 0x7fc00123, 0x7fc00123}},
+  constexpr Case cases[] = {
+      {0x00800000, 0x3f7fffff, 0, 0x30},
+      {0x80800000, 0x3f7fffff, 0x80000000, 0x30},
+      {0x80000000, 0x7f800123, 0, 1},
+      {0x7f800123, 0x3f800000, 0x7f800123, 1},
   };
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-    uint32_t status = 0x100;
-    EXPECT_EQ(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(semantics, 0, 0, nullptr,
-                                                                    nullptr, nullptr, &status),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(status, 0x100U);
+  Registers<4, 32> input;
+  for (int lane = 0; lane < 32; ++lane) {
+    input.v[0][lane] = cases[lane % 4].a;
+    input.v[1][lane] = cases[lane % 4].b;
   }
-  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint32_t rounding = 0; rounding < 4; ++rounding) {
-      for (const auto &test : cases) {
-        for (uint32_t exec_mask : {0U, 0x80000001U, UINT32_MAX}) {
-          for (int aliasing_offset : {0, 1, 3}) {
-            rocjitsu::arith::test::Registers<4, 32> input;
-            for (int lane = 0; lane < 32; ++lane) {
-              input.v[0][lane] = test.a;
-              input.v[1][lane] = test.b;
-            }
-            auto before = input;
-            uint32_t status = 0x100;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t rounding = 0; rounding < 4; ++rounding) {
+        const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | (rounding << 24);
+        for (uint32_t exec_mask : {0U, 1U, 4U, 0x80000001U, UINT32_MAX}) {
+          for (int dst : {0, 1, 3}) {
+            auto actual = input;
+            uint32_t status = 0x40, expected = 0x40;
             ASSERT_EQ(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
-                          cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                              (uint64_t(rounding) << 24),
-                          exec_mask, 0, input.v + aliasing_offset, input.v, input.v + 1, &status),
+                          flags, exec_mask, 0, actual.v[dst], actual.v[0], actual.v[1], &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 32; ++lane) {
-              EXPECT_EQ(input.v[aliasing_offset][lane], (exec_mask & (1U << lane))
-                                                            ? test.expected[rounding]
-                                                            : before.v[aliasing_offset][lane]);
+              const auto &test = cases[lane % 4];
+              const bool active = exec_mask & (1U << lane);
+              EXPECT_EQ(actual.v[dst][lane], active ? test.result : input.v[dst][lane]);
+              if (active &&
+                  semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+                expected |= test.causes;
+              }
             }
-            input.expect_preserved(before, aliasing_offset, 1);
-            EXPECT_EQ(status, 0x100U);
+            actual.expect_preserved(input, dst, 1);
+            EXPECT_EQ(status, expected);
           }
         }
       }
@@ -75,7 +74,7 @@ TEST(DualGfx1150, LooseDx9OutputFlushing) {
         ASSERT_EQ(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
                       cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                      exec_mask, 0, actual.v + aliasing_offset, actual.v, actual.v + 1, &status),
+                      exec_mask, 0, actual.v[aliasing_offset], actual.v[0], actual.v[1], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(actual.v[aliasing_offset][lane],

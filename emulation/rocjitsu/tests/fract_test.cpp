@@ -58,21 +58,25 @@ uint64_t reference(uint64_t bits, bool wide, const Wavefront &wave, unsigned omo
   flags |= (denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
   flags |= !modern && !wave.dx10_clamp() ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0;
-  const auto call = wide          ? rdna_status ? rj_internal_arith_v_fract_f64_w32_gfx10
-                                    : modern    ? rj_internal_arith_v_fract_f64_w32_gfx1250
-                                    : gfx950    ? rj_internal_arith_v_fract_f64_w32_gfx950
-                                    : cdna      ? rj_internal_arith_v_fract_f64_w32_gfx942
-                                                : rj_internal_arith_v_fract_f64_w32_gfx908
-                    : rdna_status ? (sdwa ? rj_internal_arith_v_fract_f32_w32_gfx10
-                                          : rj_internal_arith_v_fract_f32_w32_gfx11)
-                    : modern      ? rj_internal_arith_v_fract_f32_w32_gfx1250
-                    : gfx950      ? rj_internal_arith_v_fract_f32_w32_gfx950
-                    : cdna        ? rj_internal_arith_v_fract_f32_w32_gfx942
-                                  : rj_internal_arith_v_fract_f32_w32_gfx908;
   const uint64_t modifiers = uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
                              (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
                              (sdwa ? RJ_INTERNAL_ARITH_ALU_SDWA : 0);
-  return rocjitsu::test::evaluate_unary32(call, flags, modifiers, bits, rdna_status);
+  auto evaluate = [&](auto call) {
+    return rocjitsu::test::evaluate_unary32(call, flags, modifiers, bits, rdna_status);
+  };
+  if (wide) {
+    return evaluate(rdna_status ? rj_internal_arith_v_fract_f64_w32_gfx10
+                    : modern    ? rj_internal_arith_v_fract_f64_w32_gfx1250
+                    : gfx950    ? rj_internal_arith_v_fract_f64_w32_gfx950
+                    : cdna      ? rj_internal_arith_v_fract_f64_w32_gfx942
+                                : rj_internal_arith_v_fract_f64_w32_gfx908);
+  }
+  return evaluate(rdna_status ? (sdwa ? rj_internal_arith_v_fract_f32_w32_gfx10
+                                      : rj_internal_arith_v_fract_f32_w32_gfx11)
+                  : modern    ? rj_internal_arith_v_fract_f32_w32_gfx1250
+                  : gfx950    ? rj_internal_arith_v_fract_f32_w32_gfx950
+                  : cdna      ? rj_internal_arith_v_fract_f32_w32_gfx942
+                              : rj_internal_arith_v_fract_f32_w32_gfx908);
 }
 
 // Check inherited fractional parts, directed rounding, output controls and routed operand forms.
