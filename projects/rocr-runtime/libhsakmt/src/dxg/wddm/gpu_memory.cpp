@@ -187,9 +187,13 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
     return code;
   }
 
-  code = ReserveGpuVirtualAddress(create_info.va_hint, Size(), create_info.alignment);
-  if (IsVirtual() || (code != ErrorCode::Success))
+  // Host-access VRAM is mapped at its Lock2 view (LockVramAtGpuAddress), so it
+  // takes no heap VA; gpu_addr stays 0 until the lock sets it.
+  if (IsVirtual() || !host_access_vram) {
+    code = ReserveGpuVirtualAddress(create_info.va_hint, Size(), create_info.alignment);
+    if (IsVirtual() || (code != ErrorCode::Success))
       return code;
+  }
 
   auto guard = rocr::MakeScopeGuard([this, &code]() {
     if (code != ErrorCode::Success) {
@@ -627,8 +631,8 @@ ErrorCode GpuMemory::LockVramAtGpuAddress() {
 
   is_vram_locked_ = true;
 
-  // D3DKMTLock2 takes no target address, so the CPU view can't be placed at the
-  // GPU VA Init() reserved. Make the GPU VA follow the CPU view instead: CPU and
+  // D3DKMTLock2 takes no target address, so the CPU view can't be placed at a
+  // chosen GPU VA. Make the GPU VA follow the CPU view instead: CPU and
   // GPU must see the allocation at one address because CLR writes kernel args
   // through the pointer it also puts in the packet. The view stays where dxgkrnl
   // put it, so Unlock2 only ever unmaps dxgkrnl's own range. (Moving the view
@@ -652,8 +656,8 @@ ErrorCode GpuMemory::LockVramAtGpuAddress() {
     return ErrorCode::UnSupported;
   }
 
-  // The window replaces the VA reserved for the request, so it must still meet
-  // the requested alignment (FixedAddress requests are rejected before this point).
+  // The window is the allocation's only VA, so it must meet the requested
+  // alignment (FixedAddress requests are rejected before this point).
   if (desc_.alignment != 0 && (window_va % desc_.alignment) != 0) {
     return ErrorCode::UnSupported;
   }
@@ -669,8 +673,6 @@ ErrorCode GpuMemory::LockVramAtGpuAddress() {
     return ErrorCode::UnSupported;
   }
 
-  // Hand the heap VA that Init() reserved back to the local heap.
-  dxg_runtime->FreeGpuVirtualAddress(desc_.domain, desc_.gpu_addr, desc_.size);
   desc_.gpu_addr = window_va;
   desc_.cpu_addr = reinterpret_cast<void*>(window_va);
   fixed_va_base_ = window_va;
