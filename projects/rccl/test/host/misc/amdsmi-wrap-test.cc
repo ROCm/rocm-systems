@@ -55,6 +55,7 @@ void ncclDebugLog(ncclDebugLogLevel level, unsigned long /*flags*/, const char* 
   va_start(ap, fmt);
   std::vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
+  if (level == NCCL_LOG_WARN && ncclDebugNoWarn != 0) level = NCCL_LOG_INFO;  // as debug.cc does
   g_logged.push_back({level, buf});
 }
 
@@ -432,6 +433,8 @@ protected:
     fabricInitialized = false;
     threadFabricInitialized = false;
     fabricInitResult = ncclSuccess;
+    fabricCacheReady = false;
+    fabricErrorNoteTaken = false;
     amdsmiFabricDeviceCount = 0;
     std::memset(amdsmiFabricDevices, 0, sizeof(amdsmiFabricDevices));
   }
@@ -1145,6 +1148,315 @@ TEST_F(AmdsmiWrapMicrotest, Fabric_DiscoveryRunsOnce) {
   std::thread other([] { EXPECT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess); });
   other.join();
   EXPECT_EQ(amdsmiFabricDevices[0].acceleratorId, 11u);
+}
+
+// rcclFabricErrorNote: the fabric state appended to the first HIP failure
+
+namespace {
+// ARSMI bdf ids for devices 0 and 1, and the HIP bus ID strings they map back to.
+constexpr uint64_t kNoteBdf0 = 0x0000002A0000C3DBull;
+constexpr uint64_t kNoteBdf1 = 0x0000002A0000C4DBull;
+constexpr const char* kNoteBusId0 = "002a:c3:1b.3";
+constexpr const char* kNoteBusId1 = "002a:c4:1b.3";
+
+// Two sysfs devices, the current HIP device is `current`; every HIP call the note makes bumps hipCalls.
+void NoteDevices(int current, int* hipCalls) {
+  g_arsmi.numDevices = 2;
+  g_arsmi.bdfIds = {kNoteBdf0, kNoteBdf1};
+  g_hipGetDevice = [current, hipCalls](int* dev) {
+    ++*hipCalls;
+    *dev = current;
+    return hipSuccess;
+  };
+  g_hipDeviceGetPCIBusId = [hipCalls](char* busId, int len, int dev) {
+    ++*hipCalls;
+    std::snprintf(busId, len, "%s", dev == 0 ? kNoteBusId0 : kNoteBusId1);
+    return hipSuccess;
+  };
+}
+
+std::string FabricNote() {
+  char note[256] = "stale";
+  rcclFabricErrorNote(note, sizeof(note));
+  return note;
+}
+}  // namespace
+
+// gfx942 and gfx950 have no UALoE fabric: the error path must not touch HIP or amd-smi at all.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_NoFabricGpuMakesNoHipCalls) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  ASSERT_EQ(amdsmiFabricDeviceCount, 2);
+  EXPECT_EQ(FabricNote(), "");
+  EXPECT_EQ(hipCalls, 0);
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_BandwidthDropIsReported) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_arsmi.fabric[0].bandwidth = 388000;  // a drained or down port lowers the share
+  EXPECT_EQ(FabricNote(), " [fabric 002a:c3:1b.3 changed since init: state ACTIVE->ACTIVE, bw 400.0->388.0 GB/s, "
+                          "vPoD 3 size 8->3 size 8; check AFM/IFoE and dmesg]");
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_UnchangedStateIsReported) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  EXPECT_EQ(FabricNote(), " [fabric 002a:c3:1b.3: state ACTIVE, bw 400.0 GB/s, vPoD 3 size 8, unchanged since init]");
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_FailedReadIsReported) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_arsmi.fabric.erase(0);  // the ualink sysfs node is gone
+  EXPECT_EQ(FabricNote(), " [fabric 002a:c3:1b.3: state read failed after the error, was ACTIVE at init; "
+                          "check AFM/IFoE and dmesg]");
+}
+
+// Device 1 was off the fabric at init. If the note re-read it, the fabric it gained since would show as a change.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_GpuOffTheFabricAtInitIsNotReRead) {
+  int hipCalls = 0;
+  NoteDevices(1, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_arsmi.fabric[1] = ArsmiFabric(1, 12, 400000);
+  EXPECT_EQ(FabricNote(), "");
+  EXPECT_EQ(hipCalls, 2);  // it did look the device up: hipGetDevice and hipDeviceGetPCIBusId
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_OnlyTheFirstFailureGetsANote) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  EXPECT_NE(FabricNote(), "");
+  hipCalls = 0;
+  EXPECT_EQ(FabricNote(), "");
+  EXPECT_EQ(hipCalls, 0);
+}
+
+// Discovery publishes the device count before it fills the table. A failure in between adds nothing and does
+// not use up the one note.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_BeforeDiscoveryAddsNothingAndKeepsTheNote) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  ASSERT_EQ(amdsmiFabricDeviceCount, 2);
+  ASSERT_TRUE(amdsmiFabricDevices[0].fabricSupported);
+  fabricCacheReady.store(false);
+  EXPECT_EQ(FabricNote(), "");
+  EXPECT_EQ(hipCalls, 0);
+  fabricCacheReady.store(true);
+  EXPECT_NE(FabricNote(), "");
+}
+
+// A failure under NOWARN is expected or recovered (the net_ib cuMem flush fallback), so it leaves the note for
+// a real fault.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_NoWarnFailureKeepsTheNote) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  std::string quiet = "unset";
+  NOWARN(quiet = FabricNote(), NCCL_NET);
+  EXPECT_EQ(quiet, "");
+  EXPECT_EQ(hipCalls, 0);
+  EXPECT_NE(FabricNote(), "");
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_DisabledByParam) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_params["RCCL_FABRIC_CHECK_ON_ERROR"] = 0;
+  EXPECT_EQ(FabricNote(), "");
+  EXPECT_EQ(hipCalls, 0);
+}
+
+// While another thread is in amd_smi_init or amd_smi_shutdown the note is skipped, and not used up.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_SkippedWhileAnotherThreadHoldsTheInitLock) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  std::string busy = "unset";
+  {
+    std::lock_guard<std::mutex> held(amdSmiInitLock);
+    std::thread([&busy] { busy = FabricNote(); }).join();
+  }
+  EXPECT_EQ(busy, "");
+  EXPECT_EQ(hipCalls, 0);
+  EXPECT_NE(FabricNote(), "");
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_AfterShutdownAddsNothing) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  ASSERT_EQ(amd_smi_shutdown(), ncclSuccess);
+  EXPECT_EQ(FabricNote(), "");
+  EXPECT_EQ(hipCalls, 0);
+}
+
+// A failed lookup must not add a second warning line next to the HIP failure it was called for.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_LookupMissLogsNoWarning) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_hipDeviceGetPCIBusId = [](char* busId, int len, int) {
+    std::snprintf(busId, len, "%s", "002a:c9:1b.3");
+    return hipSuccess;
+  };
+  g_logged.clear();
+  EXPECT_EQ(FabricNote(), "");
+  EXPECT_FALSE(Logged(NCCL_LOG_WARN, "device index not found"));
+  EXPECT_TRUE(Logged(NCCL_LOG_INFO, "device index not found"));
+}
+
+// cuMem imports and maps report through CUCHECK rather than CUDACHECK, so its warning carries the note too.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_CuCheckWarningCarriesTheNote) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_arsmi.fabric[0].bandwidth = 388000;
+  g_logged.clear();
+  const auto failing = []() -> ncclResult_t {
+    CUCHECK(hipErrorInvalidValue);
+    return ncclSuccess;
+  };
+  EXPECT_EQ(failing(), ncclUnhandledCudaError);
+  ASSERT_FALSE(g_logged.empty());
+  const LoggedMessage& warn = g_logged.back();
+  EXPECT_EQ(warn.level, NCCL_LOG_WARN);
+  EXPECT_EQ(warn.text.rfind("HIP failure '", 0), 0u) << warn.text;
+  EXPECT_NE(warn.text.find(" [fabric 002a:c3:1b.3 changed since init: state ACTIVE->ACTIVE, bw 400.0->388.0 GB/s"),
+            std::string::npos)
+    << warn.text;
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_CuCheckGotoWarningCarriesTheNote) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_arsmi.fabric[0].bandwidth = 388000;
+  g_logged.clear();
+  const auto failing = []() -> ncclResult_t {
+    ncclResult_t res = ncclSuccess;
+    CUCHECKGOTO(hipErrorInvalidValue, res, out);
+  out:
+    return res;
+  };
+  EXPECT_EQ(failing(), ncclUnhandledCudaError);
+  ASSERT_FALSE(g_logged.empty());
+  const LoggedMessage& warn = g_logged.back();
+  EXPECT_EQ(warn.level, NCCL_LOG_WARN);
+  EXPECT_EQ(warn.text.rfind("HIP failure '", 0), 0u) << warn.text;
+  EXPECT_NE(warn.text.find(" [fabric 002a:c3:1b.3 changed since init: state ACTIVE->ACTIVE, bw 400.0->388.0 GB/s"),
+            std::string::npos)
+    << warn.text;
+}
+
+// CUDACHECK reports through rcclCudaErrorHandler, which logs at ERROR.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_CudaCheckErrorCarriesTheNote) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  g_arsmi.fabric[0].bandwidth = 388000;
+  g_logged.clear();
+  const auto failing = []() -> ncclResult_t {
+    CUDACHECK(hipErrorInvalidValue);
+    return ncclSuccess;
+  };
+  EXPECT_EQ(failing(), ncclUnhandledCudaError);
+  ASSERT_FALSE(g_logged.empty());
+  const LoggedMessage& error = g_logged.front();
+  EXPECT_EQ(error.level, NCCL_LOG_ERROR);
+  EXPECT_EQ(error.text.rfind("HIP failure 1 '", 0), 0u) << error.text;
+  EXPECT_NE(error.text.find(" from hipErrorInvalidValue at amdsmi-wrap-test.cc:"), std::string::npos) << error.text;
+  EXPECT_NE(error.text.find(" [fabric 002a:c3:1b.3 changed since init: state ACTIVE->ACTIVE, bw 400.0->388.0 GB/s"),
+            std::string::npos)
+    << error.text;
+}
+
+// The current GPU is not the one these calls targeted, so they add no note and leave it for the next failure.
+TEST_F(AmdsmiWrapMicrotest, FabricNote_UnknownDeviceAddsNothingAndKeepsTheNote) {
+  int hipCalls = 0;
+  NoteDevices(0, &hipCalls);
+  g_arsmi.fabric[0] = ArsmiFabric(1, 11, 400000);
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  const auto failedSetDevice = []() -> ncclResult_t {
+    const auto hipSetDevice = [](int) { return hipErrorInvalidValue; };
+    CUDACHECK(hipSetDevice(3));
+    return ncclSuccess;
+  };
+  const auto invalidDevice = []() -> ncclResult_t {
+    CUDACHECK(hipErrorInvalidDevice);
+    return ncclSuccess;
+  };
+  const auto noDevice = []() -> ncclResult_t {
+    CUDACHECK(hipErrorNoDevice);
+    return ncclSuccess;
+  };
+  for (const auto& failing : {+failedSetDevice, +invalidDevice, +noDevice}) {
+    g_logged.clear();
+    EXPECT_EQ(failing(), ncclUnhandledCudaError);
+    ASSERT_FALSE(g_logged.empty());
+    EXPECT_EQ(g_logged.front().text.find("[fabric"), std::string::npos) << g_logged.front().text;
+  }
+  EXPECT_EQ(hipCalls, 0);
+
+  g_logged.clear();
+  const auto otherFailure = []() -> ncclResult_t {
+    CUDACHECK(hipErrorInvalidValue);
+    return ncclSuccess;
+  };
+  EXPECT_EQ(otherFailure(), ncclUnhandledCudaError);
+  ASSERT_FALSE(g_logged.empty());
+  EXPECT_NE(g_logged.front().text.find(" [fabric 002a:c3:1b.3"), std::string::npos) << g_logged.front().text;
+}
+
+TEST_F(AmdsmiWrapMicrotest, FabricNote_LibPathFailedReadLogsNoWarning) {
+  if (!kTypedFabricLayout) {
+    GTEST_SKIP() << "this build's amd_smi header uses the extended-union layout, which always reads sysfs";
+  }
+  UseLib();
+  TwoGpusBehindACpu();
+  g_smi.sockets[0].erase(g_smi.sockets[0].begin());
+  amdsmi_bdf_t bdf{};
+  bdf.domain_number = 0x2a;
+  bdf.bus_number = 0xc3;
+  bdf.device_number = 0x1b;
+  bdf.function_number = 3;
+  g_smi.sockets[0][0].bdfId = bdf.as_uint;
+  g_hipGetDevice = [](int* dev) {
+    *dev = 0;
+    return hipSuccess;
+  };
+  g_hipDeviceGetPCIBusId = [](char* busId, int len, int) {
+    std::snprintf(busId, len, "%s", kNoteBusId0);
+    return hipSuccess;
+  };
+  ASSERT_EQ(amd_smi_ensureFabricInitialized(), ncclSuccess);
+  ASSERT_TRUE(amdsmiFabricDevices[0].fabricSupported);
+  g_smi.procsStatus = AMDSMI_STATUS_NOT_SUPPORTED;  // no processor handle for the re-read
+  g_logged.clear();
+  EXPECT_NE(FabricNote().find("state read failed"), std::string::npos);
+  EXPECT_FALSE(Logged(NCCL_LOG_WARN, "unable to get processor handle"));
+  EXPECT_TRUE(Logged(NCCL_LOG_INFO, "unable to get processor handle"));
 }
 
 TEST_F(AmdsmiWrapMicrotest, Fabric_LibPathReadsTheTypedStruct) {

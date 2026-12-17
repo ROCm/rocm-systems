@@ -15,7 +15,7 @@
   do { \
     cudaError_t err = cmd; \
     if (err != cudaSuccess) { \
-      return rcclCudaErrorHandler(err); \
+      return rcclCudaErrorHandler(err, #cmd); \
     } \
   } while (false)
 
@@ -23,7 +23,7 @@
   do { \
     cudaError_t err = cmd; \
     if (err != cudaSuccess) { \
-      RES = rcclCudaErrorHandler(err); \
+      RES = rcclCudaErrorHandler(err, #cmd); \
       goto label; \
     } \
   } while (false)

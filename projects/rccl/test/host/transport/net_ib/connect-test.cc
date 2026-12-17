@@ -1304,6 +1304,7 @@ TEST_F(NetIbConnectCuMemFlushMicrotest, Accept_CuMemStepsSucceed_RegistersTheVmm
   EXPECT_EQ(flush.dmabuf_fd, exports_[0].fd);
   EXPECT_FALSE(flush.gpuFlushMemIsHipAlloc);
   EXPECT_TRUE(closed_.empty());
+  EXPECT_EQ(ncclDebugNoWarn, 0);  // the success path restores it too
   EXPECT_EQ(ncclIbCloseRecv(comm), ncclSuccess);
 }
 
@@ -1332,6 +1333,30 @@ TEST_F(NetIbConnectCuMemFlushMicrotest, Accept_DmaBufExportFails_FreesTheVmmBuff
   EXPECT_EQ(vmm_.addressFrees.size(), 1u);
   EXPECT_TRUE(dmabufRegs_.empty());
   EXPECT_TRUE(closed_.empty());
+  EXPECT_EQ(ncclIbCloseRecv(comm), ncclSuccess);
+}
+
+// The HSA fallback recovers these failures, so they must not set ncclGetLastError() or take the fabric note.
+TEST_F(NetIbConnectCuMemFlushMicrotest, Accept_DmaBufExportFails_RunsTheVmmStepsUnderNoWarn) {
+  int allocNoWarn = -1;
+  int exportNoWarn = -1;
+  auto vmmAlloc = g_connectMemAlloc;
+  ScopedHook alloc(g_connectMemAlloc, [&allocNoWarn, vmmAlloc](void** ptr, size_t size) {
+    allocNoWarn = ncclDebugNoWarn;
+    return vmmAlloc(ptr, size);
+  });
+  ScopedHook exportFails(g_hipMemGetHandleForAddressRange,
+                         [&exportNoWarn](void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long) {
+                           exportNoWarn = ncclDebugNoWarn;
+                           return hipErrorNotSupported;
+                         });
+  ncclIbRecvComm* comm = nullptr;
+  ASSERT_EQ(Accept(&comm), ncclSuccess);
+
+  ExpectHsaFallback(*comm);
+  EXPECT_EQ(allocNoWarn, NCCL_NET);
+  EXPECT_EQ(exportNoWarn, NCCL_NET);
+  EXPECT_EQ(ncclDebugNoWarn, 0);
   EXPECT_EQ(ncclIbCloseRecv(comm), ncclSuccess);
 }
 

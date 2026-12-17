@@ -154,6 +154,7 @@ test_categories:
       - "InspectorCollAlgo.*"
       - "Diagnostics.*"
       - "HipProbe.*"
+      - "HipErrorLastError.*"
       - "IbTypedParam.*"
       - "NonuniformHostLayout.*"
       - "P2pMaxCtas.*"

@@ -448,6 +448,16 @@ static void ncclDebugInit() {
   COMPILER_ATOMIC_STORE(&ncclDebugLevelMask, tempNcclDebugLevelMask, std::memory_order_release);
 }
 
+#if !defined(NCCL_OS_WINDOWS)
+void ncclDebugSetLastError(const char* msg) {
+  // Like a WARN under NOWARN, which is demoted before it reaches ncclLastError.
+  if (ncclDebugNoWarn != 0) return;
+  pthread_mutex_lock(&ncclDebugLock);
+  (void)snprintf(ncclLastError, sizeof(ncclLastError), "%s", msg);
+  pthread_mutex_unlock(&ncclDebugLock);
+}
+#endif
+
 /* Common logging function used by the INFO, WARN, ATTN and TRACE macros
  * Also exported to the dynamically loadable Net transport modules so
  * they can share the debugging mechanisms and output files

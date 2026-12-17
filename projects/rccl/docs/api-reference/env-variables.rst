@@ -229,6 +229,19 @@ in the following table.
           ``DEBUG_GLOBAL`` wins; any other ``NCCL_CHECK_MODE`` value keeps the
           mode selected by ``NCCL_CHECK_POINTERS=1``.
 
+    * - | ``RCCL_FABRIC_CHECK_ON_ERROR``
+        | On the first unexpected HIP failure in a process (failures RCCL
+          recovers from, failed device selection, and invalid or missing
+          devices are skipped), re-reads the failing GPU's
+          UALoE fabric state and appends it to the error message and to
+          ``ncclGetLastError()``. A vPoD that left ``ACTIVE``, a lower bandwidth
+          share (as when a port is drained or down), or a vPoD reassignment
+          since initialization is reported as a change. Only applies to GPUs
+          that RCCL found on the fabric at initialization; on systems without
+          UALoE fabric, such as gfx942 and gfx950, nothing is re-read.
+      - | ``1``: Enabled (default).
+        | ``0``: Disabled.
+
     * - | ``RCCL_FABRIC_TELEMETRY_ENABLE``
         | Periodically logs UALoE fabric counters for the GPUs this process
           uses. Also requires ``RCCL_USE_AMD_SMI_LIB=1``, since the counters are
