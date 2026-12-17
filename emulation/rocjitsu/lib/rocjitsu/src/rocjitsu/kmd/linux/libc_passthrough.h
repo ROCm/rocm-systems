@@ -58,6 +58,8 @@ public:
   int (*dup3)(int, int, int) = nullptr;
   int (*fcntl)(int, int, ...) = nullptr;
   FILE *(*fopen)(const char *, const char *) = nullptr;
+  int (*fclose)(FILE *) = nullptr;
+  int (*pclose)(FILE *) = nullptr;
   FILE *(*freopen)(const char *, const char *, FILE *) = nullptr;
   DIR *(*opendir)(const char *) = nullptr;
   struct dirent *(*readdir)(DIR *) = nullptr;
@@ -91,6 +93,7 @@ public:
   decltype(&::getsockname) getsockname = nullptr;
   decltype(&::sendmsg) sendmsg = nullptr;
   decltype(&::recvmsg) recvmsg = nullptr;
+  decltype(&::recvmmsg) recvmmsg = nullptr;
   decltype(&::shmget) shmget = nullptr;
   decltype(&::shmat) shmat = nullptr;
   decltype(&::shmdt) shmdt = nullptr;

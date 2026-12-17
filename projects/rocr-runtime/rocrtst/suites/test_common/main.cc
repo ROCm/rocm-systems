@@ -62,6 +62,7 @@
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
+#include "suites/functional/concurrent_first_copy.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/self_modifying_code.h"
@@ -114,6 +115,7 @@
 #include "suites/functional/queue_create.h"
 #include "suites/functional/cuid.h"
 #include "suites/functional/pc_sampling_test.h"
+#include "suites/functional/trap_handler_fault_test.h"
 #include "suites/functional/trap_handler_test.h"
 #include "common/os.h"
 #include "common/platform_filter.h"
@@ -537,6 +539,15 @@ TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
     RunCustomTestEpilog(&dt);
 }
 
+// Named in the MemoryCopyEngine_ family so that the tier lists and the platform block
+// lists that match MemoryCopyEngine_* cover it.
+TEST(rocrtstFunc, MemoryCopyEngine_Concurrent_First_D2H) {
+    ConcurrentFirstCopyTest cf;
+    if (!RunCustomTestProlog(&cf)) return;
+    cf.TestConcurrentFirstDeviceToHostCopy();
+    RunCustomTestEpilog(&cf);
+}
+
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
     ScratchMemoryTest sm;
     if (!RunCustomTestProlog(&sm)) return;
@@ -762,6 +773,13 @@ TEST(rocrtstFunc, Signal_Batch_Agent_Queries) {
     RunCustomTestEpilog(&batch_test);
 }
 
+TEST(rocrtstFunc, Signal_Batch_Arena_Sharing) {
+    SignalBatchTest batch_test;
+    if (!RunCustomTestProlog(&batch_test)) return;
+    batch_test.ArenasShareBlocks();
+    RunCustomTestEpilog(&batch_test);
+}
+
 TEST(rocrtstFunc, Signal_Handle_Hints) {
     SignalBatchTest batch_test;
     if (!RunCustomTestProlog(&batch_test)) return;
@@ -935,49 +953,51 @@ TEST(rocrtstFunc, TrapHandler_Generic) {
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Requires debugger to be attached. s_trap 3 waits for debugger
-// and the trap handler skips reporting when TTMP11_DEBUG_ENABLED is not set.
-TEST(rocrtstFunc, DISABLED_TrapHandler_Debugger) {
+// s_trap 3 with no debugger attached is serviced by advancing the PC and
+// resuming, so the kernel completes and no queue error is raised. The test
+// asserts that clean completion.
+TEST(rocrtstFunc, TrapHandler_Debugger) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
     TrapHandlerTest th;
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapDebugger();
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Memory fault triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_MemoryViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapMemoryViolation();
-    RunCustomTestEpilog(&th);
+// A VM fault is reported through the AMD system event handler, not through
+// the queue error callback, and it is not recoverable in-process. The test
+// therefore lives in TrapHandlerFaultTest, which forks before hsa_init().
+TEST(rocrtstFunc, TrapHandler_MemoryViolation) {
+    if (rocrtst::SkipOnWsl("GPU VM faults not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerFaultTest thf;
+    if (!RunCustomTestProlog(&thf)) return;
+    thf.TestMemoryViolationReportsFaultEvent();
+    RunCustomTestEpilog(&thf);
 }
 
-// DISABLED: The instruction encoding 0xB0FF0000 may not trigger illegal
-// instruction exception on all GFX generations. Needs ISA-specific encodings.
-TEST(rocrtstFunc, DISABLED_TrapHandler_IllegalInstruction) {
+// 0xFFFFFFFF is a designated-illegal code word and is unallocated on gfx9
+// through gfx12.5, so the encoding is valid on every supported generation.
+// Faults the GPU on purpose: runs in the "isolated" category only.
+TEST(rocrtstFunc, TrapHandler_IllegalInstruction) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
     TrapHandlerTest th;
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapIllegalInstruction();
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: GPU integer divide-by-zero does NOT trap per AMD ISA.
-// Returns 0 for quotient/remainder. Would need FP exception instead.
-TEST(rocrtstFunc, DISABLED_TrapHandler_MathException) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapMathException();
-    RunCustomTestEpilog(&th);
-}
-
-// DISABLED: Wild pointer access triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_ApertureViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapApertureViolation();
-    RunCustomTestEpilog(&th);
+// The address is outside every aperture on gfx9 through gfx12.5. A hole
+// access may be caught by the hole check (MEMVIOL, delivered as a queue
+// exception) or by address translation (XNACK_ERROR, delivered as a VM
+// fault). The second is not recoverable in-process, so this runs in the
+// forking harness and accepts either.
+// Faults the GPU on purpose: runs in the "isolated" category only.
+TEST(rocrtstFunc, TrapHandler_ApertureViolation) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerFaultTest thf;
+    if (!RunCustomTestProlog(&thf)) return;
+    thf.TestApertureViolationFaults();
+    RunCustomTestEpilog(&thf);
 }
 
 // PC Sampling Tests (AILIROCR-176)

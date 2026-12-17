@@ -66,6 +66,7 @@ RJ_DIAGNOSTIC_POP
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -511,6 +512,45 @@ TEST(KfdProcessGrantIndexTest, ScopesLiveSvmDenialsByGpuAndClearsClaimedBytes) {
   EXPECT_FALSE(process.gpu_access_grant(42, kBase, 1).allowed);
   EXPECT_TRUE(process.gpu_access_grant(42, kBase + 0x2000, 1).allowed);
   EXPECT_TRUE(process.gpu_access_grant(43, kBase + 0x1000, 1).allowed);
+}
+
+TEST(KfdProcessGrantIndexTest, RestoredSvmAccessRenewsOnlyTheBypassedSpan) {
+  using Mode = rocjitsu::KfdProcess::SvmAccessMode;
+  constexpr uint64_t kBase = 0x30000;
+  constexpr uint64_t kPage = 4096;
+  constexpr uint32_t kGpu = 42;
+  rocjitsu::KfdProcess process(123);
+  process.set_svm_gpu_access_locked(kBase, 3 * kPage, kGpu, Mode::AccessInPlace);
+  process.set_svm_gpu_access_locked(kBase, 3 * kPage, kGpu, Mode::Access);
+  process.publish_gpu_grants_locked();
+  const auto original = process.gpu_access_grant(kGpu, kBase, 3 * kPage);
+  ASSERT_TRUE(original.allowed && original.cacheable);
+  ASSERT_NE(original.generation, 0u);
+
+  // Restore the whole buffer after bypassing just the middle page. The
+  // outer pages can still have dirty lines under the original generation.
+  process.set_svm_gpu_access_locked(kBase + kPage, kPage, kGpu, Mode::AccessInPlace);
+  process.set_svm_gpu_access_locked(kBase, 3 * kPage, kGpu, Mode::Access);
+  process.publish_gpu_grants_locked();
+  for (uint64_t page = 0; page < 3; ++page) {
+    const uint64_t start = kBase + page * kPage;
+    std::pair<uint64_t, uint64_t> bounds{};
+    const auto grant = process.gpu_access_grant_bounds(kGpu, start + 1, 1, bounds);
+    ASSERT_TRUE(grant.allowed && grant.cacheable);
+    EXPECT_EQ(bounds, std::make_pair(start, start + kPage));
+    if (page == 1) {
+      EXPECT_NE(grant.generation, 0u);
+      EXPECT_NE(grant.generation, original.generation);
+    } else {
+      EXPECT_EQ(grant.generation, original.generation);
+    }
+  }
+  const auto crossing = process.gpu_access_grant(kGpu, kBase + kPage - 1, 2);
+  EXPECT_TRUE(crossing.allowed);
+  EXPECT_FALSE(crossing.cacheable);
+  const auto other = process.gpu_access_grant(kGpu + 1, kBase, 3 * kPage);
+  EXPECT_TRUE(other.allowed && other.cacheable);
+  EXPECT_EQ(other.generation, 0u);
 }
 
 TEST(KfdProcessGrantIndexTest, CopiesVramOwnershipWithoutRetainingBackingForLocalAccess) {
@@ -3378,6 +3418,30 @@ TEST_F(KfdIoctlTest, IpcPromotionRetriesBeforeAndAfterLocalWriteback) {
   kfd_ioctl_ipc_export_handle_args exported{};
   exported.handle = allocation.handle;
   exported.gpu_id = kGpuId;
+  // Prevent a safe pin above the busy target while leaving low capacity
+  // for the guarded fallback. Failure must precede any GPU writeback.
+  const int slot = fcntl(backing_fd, F_DUPFD_CLOEXEC, 63);
+  ASSERT_GE(slot, 0);
+  rlimit saved{};
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  const int source = dup(backing_fd);
+  ASSERT_GE(source, 0);
+  ASSERT_TRUE(pending.reserve(source, slot));
+  const rlimit limited{static_cast<rlim_t>(slot + 1), saved.rlim_max};
+  EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &limited), 0);
+  EXPECT_EQ(rocjitsu::PrivateKfdFd::close_stream(
+                slot, [&] { return driver_->ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported); }),
+            -EBUSY);
+  EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
+  pending.returned();
+  pending.complete();
+  EXPECT_TRUE(pending.finish());
+  EXPECT_EQ(close(slot), 0);
+  EXPECT_EQ(close(source), 0);
+  expect_local_publication();
+  EXPECT_EQ(l2->backing_write_transactions(), writes);
+
   driver_->fail_next_alias_export_writeback_for_testing();
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported), -ENOMEM);
   EXPECT_EQ(read_backing(), (std::array<uint8_t, 2>{0x12, 0x34}));

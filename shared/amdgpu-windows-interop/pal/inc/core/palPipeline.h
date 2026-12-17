@@ -211,12 +211,7 @@ enum class DepthClampMode : uint32
 {
     Viewport    = 0x0,  ///< Clamps to the viewport min/max depth bounds
     _None       = 0x1,  ///< Disables depth clamping
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 950
-    ZeroToOne   = 0x2,  ///< Clamps between 0.0 and 1.0.
-    UserDefined = 0x3,  ///< Clamps based on ViewportParams::userDepthClamp.
-#else
     UserDefined = 0x2,  ///< Clamps based on ViewportParams::userDepthClamp.
-#endif
 
     /// @note Do not add entries 0x4 or higher. DynamicGraphicsState::depthClampMode is a 2-bit field.
 
@@ -248,7 +243,8 @@ union PipelineCreateFlags
         uint32 condDebugUser         :  1; ///< If set, waves launched from this pipeline have debugging
                                            ///  unconditionally enabled: the DebugBreak() shader intrinsic always
                                            ///  triggers and code guarded by IsDebuggingEnabled() runs, regardless of
-                                           ///  whether a debugger is attached.
+                                           ///  whether a debugger is attached. A graphics pipeline built from shader
+                                           ///  libraries uses each library's own setting instead.
         uint32 reserved              : 28; ///< Reserved for future use.
     };
     uint32 u32All;                         ///< Flags packed as 32-bit uint.

@@ -718,8 +718,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     lines = []
     sign_modifiers = (
         '((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |'
-        # gfx1150's inherited MOV ignores encoded sign modifiers.
-        if mnemonic == 'V_MOV_B16' and is_vop3 and arch != 'rdna3_5'
+        if mnemonic == 'V_MOV_B16' and is_vop3
         else ''
     )
     full_sources = mnemonic in BYTE_SHIFT_NAMES

@@ -56,7 +56,8 @@ def test_sparse_forms_bind_both_wave_widths_and_preserve_operands(
     ctx = context(result, depth, factors)
     body = gen_swmmac(ctx)
     func = 'rj_internal_arith_' + ctx.inst.name.lower()
-    assert f'lanes == 32 ? {func}_w32 : {func}_w64' in body
+    assert f'if (lanes == 32) execute({func}_w32);' in body
+    assert f'else execute({func}_w64);' in body
     assert_routes_to(body, func)
     header = public_headers()
     for function in (func + '_w32', func + '_w64'):

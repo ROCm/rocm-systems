@@ -273,6 +273,14 @@ native siblings.
 For a bound symbol, the kernarg alignment query reports the maximum of the
 original metadata alignment and ROCr's alignment, matching packet admission.
 
+For V4–V6 LDS entries on the supported target/wave modes, the descriptor may
+enable all three workgroup IDs with either workitem X or packed workitem XYZ.
+Workgroup info must be disabled. On complete 1D dispatches, the Y/Z fields of
+packed `v0` are zero, so its lane-zero snapshot gives the wave's first local X.
+The original descriptor supplies workgroup X in TTMP9 and Y/Z in TTMP7 on
+gfx1201 and gfx1250. On gfx942, gfx950 and gfx1100 it supplies consecutive
+system SGPRs for workgroup X, Y and Z.
+
 Dispatches must also match an entry's nonzero `.reqd_workgroup_size`
 exactly in all three dimensions. For example, when `mk_a` requires
 `64x1x1`, a complete `32x1x1` workgroup is rejected even though it fits the
@@ -611,8 +619,8 @@ require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
 
-The device-publication profile supports gfx942 and gfx950 wave64, gfx1201
-wave32 and wave64, and gfx1250 wave32. It admits one returning global U32 add
+The device-publication profile supports gfx942 and gfx950 wave64, gfx1100 and
+gfx1201 wave32 and wave64, and gfx1250 wave32. It admits one returning global U32 add
 of one at device scope in the entry block, within the original release,
 return-ready wait and acquire invalidate sequence. The gfx1250 release uses
 device writeback and an LDS drain. The gfx1201 release uses a store wait and
@@ -666,6 +674,17 @@ An acquire-only gfx1250 control replaces the three-dword device writeback
 and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
 in place. On gfx1201 the acquire-only control replaces the combined load/LDS
 drain with a NOP.
+On gfx1100 an original `s_waitcnt` with a zero LGKM limit completes the
+kernarg pointer loads used to bound the output stores. The same wait can
+also drain other counters. The returning `global_atomic_add_u32 ... glc`
+overwrites a literal zero vector offset and leaves the scalar address intact.
+Two e32 moves establish
+the zero offset and addend one. The original release waits for VS and LGKM. The
+acquire-only control replaces the LGKM drain with a NOP and keeps the VS wait,
+the VM return-ready wait and both cache invalidations (`buffer_gl1_inv` then
+`buffer_gl0_inv`). An earlier load or returning atomic into the address pair or
+either vector operand prevents qualification. The acquire-only form also requires
+that no earlier guest LGKM wait could have completed a preceding LDS writer.
 On gfx942 and gfx950 the returning `global_atomic_add ... sc0` overwrites its zero vector offset.
 The probe takes the token address from the unchanged scalar base after `s_waitcnt vmcnt(0)`.
 The acquire-only control removes both `buffer_wbl2 sc1` and the combined VM/LDS

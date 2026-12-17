@@ -2113,7 +2113,7 @@ def test_replicated_halfwave_dense_layout_does_not_depend_on_arch_name():
     )
 
     assert 'const uint32_t dst = vb + vdst.encoding_value_;' in body
-    assert 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w32 :' in body
+    assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w32')
 
 
 def _generated_matrix_call(body: str, callee: str) -> str:
@@ -2805,8 +2805,8 @@ def test_rdna_wmma_uses_arch_specific_wave32_operand_layout():
         body = _gen_mfma(inst, arch)
 
         assert 'uint32_t dst = vb + vdst.encoding_value_;' in body
-        assert 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w32 :' in body
-        assert 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w64,' in body
+        assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w32')
+        assert_routes_symbol(body, 'rj_internal_arith_v_wmma_f32_16x16x16_f16_w64')
         assert 'amdgpu::exec_f32(cu, 16, 16, 16' not in body
 
     body = _gen_mfma(inst, 'rdna4')
@@ -2824,10 +2824,8 @@ def test_rdna_wmma_i32_uses_measured_accumulation_policy(bits, arch):
     assert 'src2.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc)' in body
     suffix = '_gfx12' if arch == 'rdna4' else ''
     for wave in (32, 64):
-        assert (
-            f'rj_internal_arith_v_wmma_i32_16x16x16_iu{bits}_w{wave}{suffix}'
-            + (' :' if wave == 32 else ',')
-            in body
+        assert_routes_symbol(
+            body, f'rj_internal_arith_v_wmma_i32_16x16x16_iu{bits}_w{wave}{suffix}'
         )
     assert (
         '(inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u)' in body
@@ -2955,10 +2953,9 @@ def test_rdna_wmma_f16_bf16_use_arch_specific_wave32_dispatch():
 
             assert 'uint32_t dst = vb + vdst.encoding_value_;' in body
             for wave in (32, 64):
-                assert (
-                    f'rj_internal_arith_v_wmma_{dtype.lower()}_16x16x16_{dtype.lower()}_w{wave}'
-                    + (' :' if wave == 32 else ',')
-                    in body
+                assert_routes_symbol(
+                    body,
+                    f'rj_internal_arith_v_wmma_{dtype.lower()}_16x16x16_{dtype.lower()}_w{wave}',
                 )
             assert '(inst_.op_sel & 4u) != 0' in body
             assert 'RJ_INTERNAL_ARITH_WMMA_HIGH_C_D' in body
@@ -4450,7 +4447,7 @@ def test_generated_rdna4_local_vop3_pack_paths_use_selected_halves(
             assert 'const uint32_t opsel = amdgpu::vop3_opsel(inst_);' in pknorm
             assert '((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u)' in pknorm
             assert '((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u)' in pknorm
-            assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' not in pknorm
+            assert '((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)' in pknorm
             assert 'execute_float_pack' in pknorm
             if method == 'execute_modifier_impl':
                 assert 'vdst, src0, src1, true, 0xf, route' in pknorm
@@ -8306,7 +8303,7 @@ def test_vopd_subtraction_delegates_nan_policy_to_arith(tmp_path, arch):
         assert 'a(registers, wf, *slot.src0, wf.exec())' in text
         assert 'b(registers, wf, *slot.src1, wf.exec())' in text
         assert 'flags, exec_mask,' in text
-        assert '&a.data, &b.data, state)' in text
+        assert 'a.data, b.data, state)' in text
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])

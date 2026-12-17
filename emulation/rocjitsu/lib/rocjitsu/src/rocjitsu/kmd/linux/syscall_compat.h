@@ -22,3 +22,11 @@
 #define SYS_close_range 436
 #endif
 #endif
+
+#ifndef SYS_statmount
+#ifdef __NR_statmount
+#define SYS_statmount __NR_statmount
+#else
+#define SYS_statmount 457
+#endif
+#endif
