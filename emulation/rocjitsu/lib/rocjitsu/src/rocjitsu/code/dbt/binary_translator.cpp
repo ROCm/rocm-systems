@@ -1651,7 +1651,8 @@ adopted_root_return_offsets(const BlockOffsetIndex &block_index,
     if (!applied_descriptors.insert(translation.descriptor_file_offset).second) {
       continue;
     }
-    if (!patcher.apply_kernel_descriptor_translation(translation, host_arch)) {
+    if (!patcher.apply_kernel_descriptor_translation(translation, host_arch,
+                                                     translated_text.size())) {
       append_error(
           diagnostics, DiagnosticKind::KernelDescriptor,
           translation.skipped
@@ -3654,9 +3655,10 @@ TranslatedCodeObject BinaryTranslator::translate_impl(const AmdGpuCodeObject &ob
       // entry at +256, which hardware enters with unknown EXEC) and pass it to
       // LivenessAnalysis so EXEC-masked vector defs can be promoted to kills where
       // EXEC is provably full, freeing more scratch registers. Reference issue #9733.
-      liveness =
-          LivenessAnalysis(KernelBlockScope(scope.blocks), scope.translation->guest_wavefront_size,
-                           /*exec=*/nullptr, liveness_options, scope_analysis_edges);
+      liveness = LivenessAnalysis(
+          KernelBlockScope(scope.blocks), scope.translation->guest_wavefront_size,
+          /*exec=*/nullptr, liveness_options, scope_analysis_edges,
+          options_.host_cpu_flags ? *options_.host_cpu_flags : resolve_host_cpu_flags());
     }
 
     std::unique_ptr<Gfx1250VgprMsbAnalysis> wmma_completion_wait_vgpr_msb;

@@ -21,6 +21,7 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_set>
 
 namespace rocprofsys::common_utils
 {
@@ -421,20 +422,9 @@ validate_domain_flags(bool gpu_enabled, bool rocm_enabled, bool cpu_enabled,
 
 std::map<std::string, std::string>
 collect_resolved_settings(const std::vector<std::string>&        current_env,
-                          const std::unordered_set<std::string>& initial_envs)
+                          const std::unordered_set<std::string>& updated_envs)
 {
     std::map<std::string, std::string> result;
-
-    // Build a map of initial env vars for efficient lookup
-    std::unordered_map<std::string, std::string> initial_map;
-    for(const auto& env_str : initial_envs)
-    {
-        if(auto const parsed = utility::string::split_key_value(env_str))
-        {
-            initial_map.insert_or_assign(std::string{ parsed->key },
-                                         std::string{ parsed->value });
-        }
-    }
 
     for(const auto& env_entry : current_env)
     {
@@ -445,8 +435,7 @@ collect_resolved_settings(const std::vector<std::string>&        current_env,
         }
 
         const std::string key{ parsed->key };
-        auto const        match = initial_map.find(key);
-        if(match == initial_map.end() || match->second != parsed->value)
+        if(updated_envs.contains(key))
         {
             result[key] = std::string{ parsed->value };
         }
@@ -456,11 +445,11 @@ collect_resolved_settings(const std::vector<std::string>&        current_env,
 
 void
 export_config(const std::vector<std::string>&        current_env,
-              const std::unordered_set<std::string>& initial_envs,
+              const std::unordered_set<std::string>& updated_envs,
               const std::string& preset_name, std::string_view tool_name,
               const std::string& output_file)
 {
-    auto const settings = collect_resolved_settings(current_env, initial_envs);
+    auto const settings = collect_resolved_settings(current_env, updated_envs);
     auto const json_str =
         rocprofsys::json_config::export_config_as_json(settings, preset_name, tool_name);
 

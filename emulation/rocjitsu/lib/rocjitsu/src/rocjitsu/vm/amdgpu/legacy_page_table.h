@@ -7,14 +7,13 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/mtype.h"
+#include "util/reader_shard.h"
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory_resource>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -150,11 +149,7 @@ private:
   mutable std::array<ReaderShard, kReaderShards> readers_;
 
   std::atomic<uint64_t> &reader_count() const {
-    // Thread identity gives inline calls in different shared libraries the
-    // same slot, without retaining thread-owned state in the cache object.
-    static thread_local const std::size_t shard =
-        std::hash<std::thread::id>{}(std::this_thread::get_id()) % kReaderShards;
-    return readers_[shard].count;
+    return readers_[util::reader_shard<kReaderShards>()].count;
   }
 };
 

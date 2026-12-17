@@ -57,7 +57,8 @@ template <bool Signed, bool Odd> __m256i saturated(__m256i a, __m256i b, __m256i
 template <int Bits, bool Signed>
 void integer_mad_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                            const uint32_t *b, const uint32_t *c) {
-  const int sa = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, sb = mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
+  const int sa = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0,
+            sb = mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
   for (int lane = 0; lane < 32; lane += 8) {
     auto x =
         input<Bits, Signed>(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)), sa);
@@ -65,7 +66,7 @@ void integer_mad_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const
         input<Bits, Signed>(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane)), sb);
     auto z = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane));
     __m256i result;
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto even = saturated<Signed, false>(x, y, z), odd = saturated<Signed, true>(x, y, z);
       result = _mm256_or_si256(_mm256_and_si256(even, _mm256_set1_epi64x(INT64_C(0xffffffff))),
                                _mm256_slli_epi64(odd, 32));

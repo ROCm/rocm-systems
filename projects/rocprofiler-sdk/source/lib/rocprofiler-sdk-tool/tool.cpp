@@ -1136,8 +1136,9 @@ code_object_tracing_callback(rocprofiler_callback_tracing_record_t record,
                     ->add_decoder(obj_data, tool::get_config().rocpd_output);
             }
 
-            if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY &&
-               tool::get_config().advanced_thread_trace)
+            if(tool::get_config().advanced_thread_trace &&
+               (obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY ||
+                obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_FILE))
             {
                 const char* gpu_name      = tool_metadata->agents_map.at(obj_data->rocp_agent).name;
                 auto        filename      = fmt::format("{}_code_object_id_{}",
@@ -1147,51 +1148,28 @@ code_object_tracing_callback(rocprofiler_callback_tracing_record_t record,
                 std::string output_filename =
                     get_output_filename(tool::get_config(), filename, ".out");
 
-                // NOLINTNEXTLINE(performance-no-int-to-ptr)
-                output_stream.stream->write(reinterpret_cast<char*>(obj_data->memory_base),
-                                            obj_data->memory_size);
-                tool_metadata->code_object_load.wlock(
-                    [](auto&                                 data_vec,
-                       std::string                           file_name,
-                       tool::rocprofiler_code_object_info_t* obj_data_v) {
-                        data_vec.push_back({std::move(file_name),
-                                            obj_data_v->code_object_id,
-                                            obj_data_v->load_base,
-                                            obj_data_v->load_size});
-                    },
-                    output_filename,
-                    obj_data);
-            }
-            else if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_FILE &&
-                    tool::get_config().advanced_thread_trace)
-            {
-                const char* gpu_name      = tool_metadata->agents_map.at(obj_data->rocp_agent).name;
-                auto        filename      = fmt::format("{}_code_object_id_{}",
-                                            std::string(gpu_name),
-                                            std::to_string(obj_data->code_object_id));
-                auto        output_stream = get_output_stream(tool::get_config(), filename, ".out");
-                std::string output_filename =
-                    get_output_filename(tool::get_config(), filename, ".out");
-
-                uint8_t*      binary      = nullptr;
-                size_t        buffer_size = 0;
-                std::ifstream code_object_file(obj_data->uri, std::ios::binary | std::ios::ate);
-                if(code_object_file.good())
+                if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY)
                 {
-                    buffer_size = code_object_file.tellg();
-                    code_object_file.seekg(0, std::ios::beg);
-                    binary = new(std::nothrow) uint8_t[buffer_size];
-                    if(binary &&
-                       !code_object_file.read(reinterpret_cast<char*>(binary), buffer_size))
+                    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+                    output_stream.stream->write(reinterpret_cast<char*>(obj_data->memory_base),
+                                                obj_data->memory_size);
+                }
+                else
+                {
+                    // memory_base/memory_size alias storage_file here. The URI carries the code
+                    // object's offset and size within the file.
+                    try
                     {
-                        delete[] binary;
-                        binary = nullptr;
+                        if(obj_data->uri == nullptr) throw std::runtime_error("empty URI");
+                        auto binary =
+                            rocprofiler::sdk::codeobj::disassembly::CodeObjectBinary{obj_data->uri};
+                        output_stream.stream->write(binary.buffer.data(), binary.buffer.size());
+                    } catch(std::exception& e)
+                    {
+                        ROCP_ERROR << "Failed to read code object " << obj_data->code_object_id
+                                   << ": " << e.what();
                     }
                 }
-                // NOLINTBEGIN(performance-no-int-to-ptr)
-                output_stream.stream->write(reinterpret_cast<char*>(obj_data->memory_base),
-                                            obj_data->memory_size);
-                // NOLINTEND(performance-no-int-to-ptr)
                 tool_metadata->code_object_load.wlock(
                     [](auto&                                 data_vec,
                        std::string                           file_name,
@@ -2721,7 +2699,7 @@ range_replay_callback(rocprofiler_callback_tracing_record_t record,
        record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
     {
         payload->pass_count_cb = range_replay_pass_count_callback;
-        payload->host_replay   = tool::get_config().range_replay_host ? 1 : 0;
+        payload->host_replay   = 1;
     }
     else if(record.operation == ROCPROFILER_RANGE_REPLAY_PASS)
     {
@@ -2731,81 +2709,6 @@ range_replay_callback(rocprofiler_callback_tracing_record_t record,
             tl_current_replay_pass = payload->current_pass;
         else if(record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
             tl_current_replay_pass.reset();
-    }
-}
-
-// Packet range replay treats an outermost roctx range as the phase. Nested ranges stay markers.
-// Host replay is not started from here: the sigsetjmp has to be in the application's frame.
-struct range_bracket_t
-{
-    int              push_depth     = 0;
-    bool             open           = false;
-    bool             opened_by_push = false;
-    roctx_range_id_t start_id       = 0;
-};
-
-thread_local auto     tl_range_bracket = range_bracket_t{};
-std::atomic<uint64_t> next_range_id{1};
-
-void
-open_marked_replay_range()
-{
-    const auto status = rocprofiler_range_replay_begin(next_range_id.fetch_add(1));
-    if(status != ROCPROFILER_STATUS_SUCCESS)
-    {
-        ROCP_WARNING << "range replay: could not open a range from an roctx marker";
-        return;
-    }
-    tl_range_bracket.open = true;
-}
-
-void
-close_marked_replay_range()
-{
-    if(!tl_range_bracket.open) return;
-    rocprofiler_range_replay_end();
-    tl_range_bracket.open           = false;
-    tl_range_bracket.opened_by_push = false;
-}
-
-void
-range_replay_marker_callback(rocprofiler_callback_tracing_record_t record,
-                             rocprofiler_user_data_t* /*user_data*/,
-                             void* /*data*/)
-{
-    if(!tool::get_config().range_replay || tool::get_config().range_replay_host) return;
-    if(record.kind != ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API) return;
-
-    auto* marker  = static_cast<rocprofiler_callback_tracing_marker_api_data_t*>(record.payload);
-    auto& bracket = tl_range_bracket;
-
-    if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangePushA &&
-       record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
-    {
-        if(bracket.push_depth == 0 && !bracket.open)
-        {
-            open_marked_replay_range();
-            bracket.opened_by_push = bracket.open;
-        }
-        ++bracket.push_depth;
-    }
-    else if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangePop &&
-            record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
-    {
-        if(bracket.push_depth > 0) --bracket.push_depth;
-        if(bracket.opened_by_push && bracket.push_depth == 0) close_marked_replay_range();
-    }
-    else if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStartA &&
-            record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT && !bracket.open)
-    {
-        bracket.start_id = marker->retval.roctx_range_id_t_retval;
-        open_marked_replay_range();
-    }
-    else if(record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStop &&
-            record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER && bracket.open &&
-            !bracket.opened_by_push && marker->args.roctxRangeStop.id == bracket.start_id)
-    {
-        close_marked_replay_range();
     }
 }
 
@@ -2838,7 +2741,6 @@ struct tracing_callbacks_t
     , att_dispatch_consecutive_kernel{att_dispatch_consecutive_kernel_callback}
     , kernel_replay{kernel_replay_callback}
     , range_replay{range_replay_callback}
-    , range_replay_marker{range_replay_marker_callback}
     {}
 
     explicit tracing_callbacks_t(dummy_callbacks_t)
@@ -2854,7 +2756,6 @@ struct tracing_callbacks_t
     , counter_record{dummy_counter_record_callback}
     , kernel_replay{dummy_callback_tracing_callback}
     , range_replay{dummy_callback_tracing_callback}
-    , range_replay_marker{dummy_callback_tracing_callback}
     {}
 
     const rocprofiler_callback_tracing_cb_t               code_object_tracing             = nullptr;
@@ -2872,7 +2773,6 @@ struct tracing_callbacks_t
     const rocprofiler_callback_tracing_cb_t               att_dispatch_consecutive_kernel = nullptr;
     const rocprofiler_callback_tracing_cb_t               kernel_replay                   = nullptr;
     const rocprofiler_callback_tracing_cb_t               range_replay                    = nullptr;
-    const rocprofiler_callback_tracing_cb_t               range_replay_marker             = nullptr;
 };
 
 auto
@@ -3310,14 +3210,10 @@ apply_core_capability_gates(tool::config& cfg)
     {
         ROCP_ERROR << "ROCPROF_RANGE_REPLAY requires counter collection "
                       "(ROCPROF_COUNTER_COLLECTION); continuing without range replay";
-        cfg.range_replay      = false;
-        cfg.range_replay_host = false;
+        cfg.range_replay = false;
     }
     if(cfg.range_replay && !core_supports_kind(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY))
-    {
-        cfg.range_replay      = false;
-        cfg.range_replay_host = false;
-    }
+        cfg.range_replay = false;
 }
 }  // namespace
 
@@ -3730,7 +3626,7 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
     if(tool::get_config().advanced_thread_trace)
     {
         auto     global_parameters = std::vector<rocprofiler_thread_trace_parameter_t>{};
-        uint64_t target_cu         = tool::get_config().att_param_target_cu;
+        int64_t  target_cu         = tool::get_config().att_param_target_cu;
         uint64_t simd_select       = tool::get_config().att_param_simd_select;
         uint64_t buffer_sz         = tool::get_config().att_param_buffer_size;
         uint64_t shader_mask       = tool::get_config().att_param_shader_engine_mask;
@@ -3741,7 +3637,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         bool     att_no_detail     = tool::get_config().att_no_detail;
         bool     att_no_intercept  = tool::get_config().att_no_intercept;
 
-        global_parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU, {target_cu}});
+        global_parameters.push_back(
+            {ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU, {static_cast<uint64_t>(target_cu)}});
         global_parameters.push_back(
             {ROCPROFILER_THREAD_TRACE_PARAMETER_SIMD_SELECT, {simd_select}});
         global_parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_BUFFER_SIZE, {buffer_sz}});
@@ -3757,7 +3654,12 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         if(att_no_intercept)
             global_parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_NUM_BUFFERS, {6}});
 
-        if(exclude_nontarget)
+        if(exclude_nontarget && target_cu < 0)
+        {
+            ROCP_WARNING << "--att-perfcounter-target-only requires a non-negative "
+                            "--att-target-cu; ignoring it";
+        }
+        else if(exclude_nontarget)
         {
             // Create a bitmask with all ones except at the target_cu
             global_parameters.push_back(
@@ -3802,6 +3704,12 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
                             "ATT no-intercept will quick-scan device thread-trace chunks after "
                             "the first code-object upload for each selected GPU agent";
         }
+
+        // Quick-scan orders and stitches chunks as one sequence per agent, but chunk indices are
+        // numbered per shader engine. Clearing the lowest set bit leaves the other engines.
+        ROCP_FATAL_IF(att_no_intercept && (shader_mask & (shader_mask - 1)) != 0)
+            << "--att-no-intercept supports a single shader engine; got --att-shader-engine-mask 0x"
+            << std::hex << shader_mask;
 
         if(!att_no_intercept)
         {
@@ -3922,7 +3830,14 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         if(!defer_counter_start) start_context(counter_collection_ctx, "SPM counter collection");
     }
 
-    if(core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API))
+    // The ROCTx region stack is only read by set_kernel_rename_and_stream_correlation_id for
+    // kernel dispatch records, and the tracing wraps every ROCTx mark/range call, so only enable
+    // it when one of those records is collected.
+    const auto& rename_cfg         = tool::get_config();
+    const bool  needs_roctx_region = rename_cfg.kernel_rename || rename_cfg.kernel_trace ||
+                                    rename_cfg.counter_collection ||
+                                    rename_cfg.spm_counter_collection || rename_cfg.kernel_replay;
+    if(needs_roctx_region && core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API))
     {
         auto rename_ctx            = rocprofiler_context_id_t{0};
         auto marker_core_api_kinds = std::array<rocprofiler_tracing_operation_t, 2>{
@@ -4048,9 +3963,9 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         start_context(kernel_replay_ctx, "kernel replay");
     }
 
-    // Range replay: one snapshot window per marked phase. Packet mode also opens a range around
-    // an outermost roctxRangePush or roctxRangeStart. Host mode does not: the application opens
-    // the range with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.
+    // Range replay: one snapshot window per marked phase. The tool does not open the range: the
+    // sigsetjmp has to be in the application's frame, so the application opens it with
+    // ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.
     if(tool::get_config().range_replay)
     {
         auto range_replay_ctx = rocprofiler_context_id_t{0};
@@ -4070,36 +3985,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
 
         start_context(range_replay_ctx, "range replay");
 
-        if(!tool::get_config().range_replay_host &&
-           core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API))
-        {
-            auto marker_ops = std::array<rocprofiler_tracing_operation_t, 4>{
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangePushA,
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangePop,
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStartA,
-                ROCPROFILER_MARKER_CORE_API_ID_roctxRangeStop,
-            };
-            auto marker_ctx = rocprofiler_context_id_t{0};
-            ROCPROFILER_CALL(rocprofiler_create_context(&marker_ctx),
-                             "failed to create range replay marker context");
-            ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
-                                                     marker_ctx,
-                                                     ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API,
-                                                     marker_ops.data(),
-                                                     marker_ops.size(),
-                                                     callbacks.range_replay_marker,
-                                                     nullptr),
-                                                 ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_API),
-                             "range replay marker tracing configure failed");
-            start_context(marker_ctx, "range replay markers");
-        }
-
-        ROCP_INFO << "range replay: counter groups are collected once per marked phase. "
-                  << (tool::get_config().range_replay_host
-                          ? "The application must open the range with "
-                            "ROCPROFILER_RANGE_REPLAY_HOST_BEGIN."
-                          : "An outermost roctx range, or rocprofiler_range_replay_begin and "
-                            "rocprofiler_range_replay_end, marks the phase.");
+        ROCP_INFO << "range replay: counter groups are collected once per marked phase. The "
+                     "application must open the range with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.";
     }
 
     if(tool::get_config().benchmark_mode != tool::config::benchmark::execution_profile)

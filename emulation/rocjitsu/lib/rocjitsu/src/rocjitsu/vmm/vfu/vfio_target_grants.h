@@ -104,10 +104,11 @@ public:
     std::shared_ptr<std::byte> mapped_bytes;
     std::shared_ptr<amdgpu::VmTransferEffectGate> effect_gate;
 
-    [[nodiscard]] amdgpu::GpuBackingRange retain_backing_range() const noexcept {
-      return {owner_gpu_id, simdojo::RetainedMemoryRange::from_mapping(mapped_bytes, backing_id,
-                                                                       backing_offset, length)};
-    }
+    /// @brief Keep the granted bytes alive for an effect that completes later.
+    /// @details The bytes are the owner's mapped aperture, which its VMM also
+    /// maps, so the range copies them through util/shared_memory.h rather than
+    /// handing out the mapping for plain copies.
+    [[nodiscard]] amdgpu::GpuBackingRange retain_backing_range() const noexcept;
   };
 
   enum class PeerKind : uint8_t {

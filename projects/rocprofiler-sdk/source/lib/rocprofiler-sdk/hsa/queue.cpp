@@ -371,16 +371,6 @@ WriteInterceptor(const void* packets,
 
     auto& queue = *static_cast<Queue*>(data);
 
-    // A range replay pass writes its already-transformed packets to the same ring the application
-    // submits through, which lands back here on this thread. Forward them untouched: transforming
-    // them a second time would mint a second dispatch record and a second completion signal for
-    // each packet.
-    if(interceptor_passthrough())
-    {
-        writer(packets, pkt_count);
-        return;
-    }
-
     auto*      gls                 = ::rocprofiler::hip::graph::current_launch_state();
     const bool graph_launch_active = (gls != nullptr);
     // SPM no longer registers a queue-controller callback, so it does not count toward
@@ -463,8 +453,7 @@ WriteInterceptor(const void* packets,
     }
 
     // Must stay ahead of the graph-launch fast path below: see range_replay/queue_hooks.hpp.
-    if(has_range_replay)
-        range_replay::submission_hook(&queue, packets_arr, pkt_count, graph_launch_active, writer);
+    if(has_range_replay) range_replay::submission_hook(&queue, packets_arr, pkt_count);
 
     if(has_kernel_replay)
     {
@@ -904,6 +893,7 @@ WriteInterceptor(const void* packets,
                 transformed_packets.emplace_back(
                     pc_sampling::hsa::generate_marker_packet_for_kernel(
                         corr_id, _packet_data.tracing_data.external_correlation_ids, dispatch_id));
+                _packet_data.has_pc_sampling_ref = true;
             }
 #endif
 
@@ -1489,12 +1479,11 @@ WriteInterceptor(const void* packets,
     // dispatch's device writes. Hold the per-agent SHARED lock across the submit below so a replay
     // writer waits for in-flight submits to finish and cannot open its window until we return,
     // while ordinary dispatches still run concurrently with each other. Gated on the replay
-    // services so non-replay runs take no lock at all, and skipped on a thread that is replaying a
-    // range: it already holds this same mutex as a writer. (The async GPU tail is handled by the
-    // replay window's agent-wide drain, not by this lock.)
+    // services so non-replay runs take no lock at all. (The async GPU tail is handled by the replay
+    // window's agent-wide drain, not by this lock.)
     std::optional<std::shared_lock<std::shared_mutex>> replay_reader_guard{};
     std::atomic<uint64_t>*                             submit_epoch = nullptr;
-    if((has_kernel_replay || has_range_replay) && !range_replay::this_thread_replaying())
+    if(has_kernel_replay || has_range_replay)
     {
         const auto agent_id = queue.get_agent().get_rocp_agent()->id;
         replay_reader_guard.emplace(agent_replay_mutex(agent_id));
@@ -1808,21 +1797,18 @@ Queue::destroy_signal(pooled_signal_t* signal)
     }
 }
 
-bool
-Queue::sync() const
+uint64_t
+Queue::sync(const uint64_t timeout_ns) const
 {
-    if(_active_kernels == null_hsa_signal) return true;
-
-    const auto _value =
-        _core_api.hsa_signal_wait_relaxed_fn(_active_kernels,
-                                             HSA_SIGNAL_CONDITION_EQ,
-                                             0,
-                                             std::chrono::nanoseconds{drain_slice}.count(),
-                                             HSA_WAIT_STATE_BLOCKED);
+    if(_active_kernels == null_hsa_signal) return 0;
+    auto       timeout = timeout_ns == 0 ? std::chrono::nanoseconds{drain_slice}.count()
+                                         : std::chrono::nanoseconds{timeout_ns}.count();
+    const auto _value  = _core_api.hsa_signal_wait_relaxed_fn(
+        _active_kernels, HSA_SIGNAL_CONDITION_EQ, 0, timeout, HSA_WAIT_STATE_BLOCKED);
 
     ROCP_WARNING_IF(_value != 0) << fmt::format(
         "Timeout while waiting for queue sync: {} kernels still active", _value);
-    return _value == 0;
+    return _value >= 0 ? static_cast<uint64_t>(_value) : 0;
 }
 
 void

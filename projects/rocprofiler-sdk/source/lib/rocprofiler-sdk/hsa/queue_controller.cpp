@@ -652,8 +652,8 @@ QueueController::destroy_queue(hsa_queue_t* id)
     if(!owned) return;
     // One bounded wait. A timeout is reported and destruction still finishes: the runtime queue
     // is going away, so the wrapper cannot stay behind.
-    ROCP_WARNING_IF(!owned->sync()) << "queue destroy proceeding after sync timed out; a "
-                                       "completion callback may still be in flight";
+    ROCP_WARNING_IF(owned->sync() != 0) << "queue destroy proceeding after sync timed out; a "
+                                           "completion callback may still be in flight";
     if(owned->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(owned->block_signal);
 }
 
@@ -1160,8 +1160,8 @@ enable_queue_intercept()
         bool has_hip_event_tracing = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
                                      itr->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_EVENT);
 
-        // Range replay records the dispatches inside a range from WriteInterceptor and re-submits
-        // them through it, so it needs the interceptor for the same reason.
+        // Range replay counts the dispatches inside a range, and detects dispatches from other
+        // threads, from WriteInterceptor, so it needs the interceptor for the same reason.
         bool has_range_replay = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY);
 
         if(itr->dispatch_counter_collection || itr->pc_sampler || has_kernel_tracing ||
@@ -1193,21 +1193,39 @@ queue_controller_init(HsaApiTable* table)
     if(enable_queue_intercept()) queue_init();
 }
 
-bool
-queue_controller_sync()
+uint64_t
+queue_controller_sync(const uint64_t timeout_ns)
 {
     // sync the queue interceptor
-    queue_interposition::interposition_sync();
+    auto outstanding_records = queue_interposition::interposition_sync(timeout_ns);
 
-    bool _drained = true;
     if(get_queue_controller())
     {
         // Every queue is synced even after one times out, so a slow queue cannot hide the state of
         // the ones behind it.
         get_queue_controller()->iterate_queues(
-            [&_drained](const Queue* _queue) { _drained = _queue->sync() && _drained; });
+            [&outstanding_records, timeout_ns](const Queue* _queue) {
+                outstanding_records += _queue->sync(timeout_ns);
+            });
     }
-    return _drained;
+    return outstanding_records;
+}
+
+// Enumerates the same sources as queue_controller_sync: a peek omitting the completion batches
+// reports zero while a drain on the same state would still block.
+uint64_t
+queue_controller_peek_active_async_packets()
+{
+    auto outstanding_records = queue_interposition::interposition_peek_inflight();
+
+    if(get_queue_controller())
+    {
+        get_queue_controller()->iterate_queues([&outstanding_records](const Queue* _queue) {
+            const auto _active = _queue->active_async_packets();
+            if(_active > 0) outstanding_records += static_cast<uint64_t>(_active);
+        });
+    }
+    return outstanding_records;
 }
 
 void

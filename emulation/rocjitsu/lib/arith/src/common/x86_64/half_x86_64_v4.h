@@ -16,11 +16,11 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // Widen one selected FP16 half per lane and apply source sign modifiers.
 inline __m512 half_input(__m512i words, int shift, uint32_t instruction_flags) {
-  auto halves =
-      _mm512_and_si512(_mm512_srl_epi32(words, _mm_cvtsi32_si128(shift)),
-                       _mm512_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-  halves = _mm512_xor_si512(halves,
-                            _mm512_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_A ? 0x8000 : 0));
+  auto halves = _mm512_and_si512(
+      _mm512_srl_epi32(words, _mm_cvtsi32_si128(shift)),
+      _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+  halves = _mm512_xor_si512(
+      halves, _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x8000 : 0));
 
   return _mm512_cvtph_ps(_mm512_cvtepi32_epi16(halves));
 }

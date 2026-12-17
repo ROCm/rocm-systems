@@ -31,32 +31,34 @@ def gen_vopd_execution(
             'v_dual_min_num_f32',
             'v_dual_max_num_f32',
         )
-        inherited_arithmetic = arch == 'rdna3_5' and name in {
+        pre_gfx12_reporting = arch in ('rdna3', 'rdna3_5') and name in {
+            'v_dual_min_f32',
+            'v_dual_max_f32',
             'v_dual_fmac_f32',
             'v_dual_fmaak_f32',
             'v_dual_fmamk_f32',
             'v_dual_mul_f32',
+            'v_dual_mul_dx9_zero_f32',
             'v_dual_add_f32',
             'v_dual_sub_f32',
             'v_dual_subrev_f32',
-            'v_dual_mul_dx9_zero_f32',
         }
-        api = 'rj_arith_' + name
+        func = 'rj_internal_arith_' + name
         if arch == 'cdna5' and (not integer or cnd):
-            api += '_gfx12' if literal_fma else '_gfx1250'
-        if inherited_arithmetic:
-            api += '_gfx1150'
+            func += '_gfx1250'
         if arch == 'rdna4' and not integer and not selection:
-            api += '_gfx12'
+            func += '_gfx12'
         lines = [
             f'case k{op.enum_name}: {{',
             '  uint64_t flags = wf.cu().arithmetic_flags();',
         ]
-        # DX10_CLAMP still gates gfx1150 status, despite VOPD having no CLAMP field.
         if not integer and not dot:
-            expression = f'amdgpu::arith::{"float16_f64_flags" if wide else "float32_flags"}(wf, flags, {str(arch in ("rdna3", "rdna3_5")).lower()})'
-            if not inherited_arithmetic or name == 'v_dual_mul_dx9_zero_f32':
-                expression += ' & ~RJ_ARITH_FP_DX10_CLAMP_OFF'
+            expression = (
+                f'amdgpu::arith::{"float16_f64_flags" if wide else "float32_flags"}'
+                f'(wf, flags, {str(arch in ("rdna3", "rdna3_5")).lower()})'
+            )
+            if not pre_gfx12_reporting:
+                expression += ' & ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF'
             lines.append(f'  flags = {expression};')
         if dot:
             lines += [
@@ -85,11 +87,11 @@ def gen_vopd_execution(
         modifiers = '0'
         if arch == 'cdna5' and (not integer or cnd) and not literal_fma:
             terms = [
-                '((slot.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u)',
-                '((slot.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u)',
+                '((slot.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u)',
+                '((slot.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u)',
             ]
             if ternary or name in ('v_dual_fmaak_f32', 'v_dual_fmamk_f32'):
-                terms += ['((slot.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u)']
+                terms += ['((slot.neg & 4) ? RJ_INTERNAL_ARITH_ALU_NEG_C : 0u)']
             lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
             modifiers = 'modifiers'
         if name == 'v_dual_bitop2_b32':
@@ -100,17 +102,17 @@ def gen_vopd_execution(
             lines += [
                 f'  amdgpu::arith::VectorInput{64 if wide else 32} c(registers, wf, *slot.src2, wf.exec());'
             ]
-        destination = 'd' if wide else '&result'
-        source_a = 'a.data.data()' if wide else '&a.data'
+        destination = 'd' if wide else 'result'
+        source_a = 'a.data.data()' if wide else 'a.data'
         args = f'flags, exec_mask, {modifiers}, {destination}, {source_a}'
         if not mov:
             if name == 'v_dual_fmamk_f32':
                 args += ', slot.src2_imm'
-            args += ', b.data.data()' if wide else ', &b.data'
+            args += ', b.data.data()' if wide else ', b.data'
         if name == 'v_dual_fmaak_f32':
             args += ', slot.src2_imm'
         if ternary:
-            args += ', c.data.data()' if wide else ', &c.data'
+            args += ', c.data.data()' if wide else ', c.data'
         if cnd:
             lines += [
                 '  const uint32_t condition = slot.uses_vcc ? wf.vcc_mask() :',
@@ -119,7 +121,7 @@ def gen_vopd_execution(
             args += ', condition'
         if not integer:
             args += ', state'
-        lines += [f'  return {wave_api(api, 32)}({args});', '}']
+        lines += [f'  return {wave_api(func, 32)}({args});', '}']
         cases.append('\n'.join(lines))
     return (
         (
@@ -144,7 +146,7 @@ def gen_vopd_execution(
     default:
       wf.report_instruction_execution_error(
           amdgpu::InstructionExecutionError::UnimplementedInstruction);
-      return RJ_ARITH_ERROR_INVALID_FLAGS;
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
   });
 }

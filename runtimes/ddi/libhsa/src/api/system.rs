@@ -114,7 +114,7 @@ pub unsafe extern "C" fn hsa_system_get_info(attribute: u32, value: *mut c_void)
                     )
                 }
                 AMD_SYSTEM_INFO_EXT_VERSION_MAJOR => write_value(value, 1_u16),
-                AMD_SYSTEM_INFO_EXT_VERSION_MINOR => write_value(value, 39_u16),
+                AMD_SYSTEM_INFO_EXT_VERSION_MINOR => write_value(value, 41_u16),
                 AMD_SYSTEM_INFO_VIRTUAL_MEM_API_SUPPORTED => write_value(
                     value,
                     !runtime.agents.gpus.is_empty()
@@ -372,6 +372,9 @@ pub unsafe extern "C" fn hsa_system_get_extension_table(
     table: *mut c_void,
 ) -> Status {
     boundary(|| {
+        if !valid_extension(extension) || table.is_null() {
+            return INVALID_ARGUMENT;
+        }
         let table_length = match (extension, version_major, version_minor) {
             (EXTENSION_IMAGES, 1, 0) => 10 * size_of::<usize>(),
             (EXTENSION_AMD_LOADER, 1, 0) => 3 * size_of::<usize>(),
@@ -407,7 +410,7 @@ pub unsafe extern "C" fn hsa_system_get_major_extension_table(
     table: *mut c_void,
 ) -> Status {
     boundary(|| {
-        if table.is_null() || table_length == 0 {
+        if !valid_extension(extension) || table.is_null() || table_length == 0 {
             return INVALID_ARGUMENT;
         }
         let guard = match lock() {

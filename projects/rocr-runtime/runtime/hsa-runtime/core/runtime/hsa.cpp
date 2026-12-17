@@ -58,6 +58,9 @@
 #include "core/inc/queue.h"
 #include "core/inc/signal.h"
 #include "core/inc/cache.h"
+#include <cinttypes>
+
+#include "core/util/logging.h"
 #include "core/inc/amd_elf_image.hpp"
 #include "core/inc/amd_hsa_loader.hpp"
 #include "core/inc/amd_loader_context.hpp"
@@ -291,7 +294,9 @@ hsa_status_t hsa_system_major_extension_supported(uint16_t extension, uint16_t v
   }
 
   if ((extension == HSA_EXTENSION_AMD_LOADER) && (version_major == 1)) {
-    *version_minor = 0;
+    // Matches the sized hsa_ven_amd_loader_1_04_pfn_t table returned by
+    // hsa_system_get_major_extension_table.
+    *version_minor = 4;
     *result = true;
     return HSA_STATUS_SUCCESS;
   }
@@ -352,7 +357,8 @@ hsa_status_t hsa_system_get_major_extension_table(uint16_t extension, uint16_t v
     if (version_major != core::Runtime::runtime_singleton_->extensions_.pcs_api.version.major_id) {
       return HSA_STATUS_ERROR;
     }
-    hsa_ven_amd_pc_sampling_1_00_pfn_t ext_table;
+    hsa_ven_amd_pc_sampling_1_00_pfn_t ext_table{};
+    ext_table.hsa_ven_amd_pcs_iterate_configuration = hsa_ven_amd_pcs_iterate_configuration;
     ext_table.hsa_ven_amd_pcs_create = hsa_ven_amd_pcs_create;
     ext_table.hsa_ven_amd_pcs_create_from_id = hsa_ven_amd_pcs_create_from_id;
     ext_table.hsa_ven_amd_pcs_destroy = hsa_ven_amd_pcs_destroy;
@@ -361,6 +367,7 @@ hsa_status_t hsa_system_get_major_extension_table(uint16_t extension, uint16_t v
     ext_table.hsa_ven_amd_pcs_flush = hsa_ven_amd_pcs_flush;
 
     memcpy(table, &ext_table, Min(sizeof(ext_table), table_length));
+    return HSA_STATUS_SUCCESS;
   }
 
   if (extension == HSA_EXTENSION_FINALIZER) {
@@ -594,6 +601,9 @@ hsa_status_t hsa_queue_create(hsa_agent_t agent_handle, uint32_t size, hsa_queue
                               void* data, uint32_t private_segment_size,
                               uint32_t group_segment_size, hsa_queue_t** queue) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_QUEUE | rocr::LOG_INFO_CAT,
+                   "agent=0x%" PRIx64 " size=%u type=%u private_seg=%u group_seg=%u",
+                   agent_handle.handle, size, type, private_segment_size, group_segment_size);
   IS_OPEN();
 
   if ((queue == nullptr) || (size == 0) || (!IsPowerOfTwo(size)) ||
@@ -624,8 +634,17 @@ hsa_status_t hsa_queue_create(hsa_agent_t agent_handle, uint32_t size, hsa_queue
                               group_segment_size, true, &cmd_queue);
   if (status != HSA_STATUS_SUCCESS) return status;
 
-  assert(cmd_queue != nullptr && "Queue not returned but status was success.\n");
+  if (cmd_queue == nullptr) {
+    assert(false && "Queue not returned but status was success.");
+    return HSA_STATUS_ERROR;
+  }
   *queue = core::Queue::Convert(cmd_queue);
+
+  LogDebug(rocr::LOG_QUEUE,
+           "hsa_queue_create: agent=0x%" PRIx64 " size=%u type=%u queue=%p ring_base=%p",
+           agent_handle.handle, size, type, (void*)*queue, (*queue)->base_address);
+
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_QUEUE | rocr::LOG_INFO_CAT, status);
   return status;
 
   CATCH;
@@ -652,7 +671,10 @@ hsa_status_t hsa_soft_queue_create(hsa_region_t region, uint32_t size, hsa_queue
   void* shared_queue = nullptr;
   hsa_status_t err = HSA::hsa_memory_allocate(region, sizeof(core::SharedQueue), &shared_queue);
   if (err != HSA_STATUS_SUCCESS) return err;
-  assert(shared_queue && "Queue struct is NULL when creating host queue.");
+  if (shared_queue == nullptr) {
+    assert(false && "Queue struct is NULL when creating host queue.");
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
 
   core::HostQueue* host_queue = new core::HostQueue(static_cast<core::SharedQueue*>(shared_queue),
                                                     region, size, type, features, doorbell_signal);
@@ -674,6 +696,9 @@ hsa_status_t hsa_queue_destroy(hsa_queue_t* queue) {
   IS_BAD_PTR(queue);
   core::Queue* cmd_queue = core::Queue::Convert(queue);
   IS_VALID(cmd_queue);
+
+  LogDebug(rocr::LOG_QUEUE, "hsa_queue_destroy: queue=%p", (void*)queue);
+
   cmd_queue->Destroy();
   return HSA_STATUS_SUCCESS;
   CATCH;
@@ -985,6 +1010,8 @@ hsa_status_t hsa_memory_deregister(void* address, size_t size) {
 
 hsa_status_t hsa_memory_allocate(hsa_region_t region, size_t size, void** ptr) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_MEM | rocr::LOG_INFO_CAT, "region=0x%" PRIx64 " size=%zu",
+                   region.handle, size);
   IS_OPEN();
 
   core::MemoryRegion::AllocateFlags alloc_flag = core::MemoryRegion::AllocateNoFlags;
@@ -996,19 +1023,33 @@ hsa_status_t hsa_memory_allocate(hsa_region_t region, size_t size, void** ptr) {
   const core::MemoryRegion* mem_region = core::MemoryRegion::Convert(region);
   IS_VALID(mem_region);
 
-  return core::Runtime::runtime_singleton_->AllocateMemory(mem_region, size, alloc_flag, ptr);
+  hsa_status_t status =
+      core::Runtime::runtime_singleton_->AllocateMemory(mem_region, size, alloc_flag, ptr);
+
+  // *ptr is only defined when the allocation succeeded.
+  LogDebug(rocr::LOG_MEM, "hsa_memory_allocate: region=0x%" PRIx64 " size=%zu ptr=%p status=0x%x",
+           region.handle, size, (status == HSA_STATUS_SUCCESS) ? *ptr : nullptr, status);
+
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_MEM | rocr::LOG_INFO_CAT, status);
+  return status;
   CATCH;
 }
 
 hsa_status_t hsa_memory_free(void* ptr) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_MEM | rocr::LOG_INFO_CAT, "ptr=%p", ptr);
   IS_OPEN();
 
   if (ptr == NULL) {
+    ROCR_TRACE_EXIT(rocr::LOG_MEM | rocr::LOG_INFO_CAT, " -> HSA_STATUS_SUCCESS (null)");
     return HSA_STATUS_SUCCESS;
   }
 
-  return core::Runtime::runtime_singleton_->FreeMemory(ptr);
+  LogDebug(rocr::LOG_MEM, "hsa_memory_free: ptr=%p", ptr);
+
+  hsa_status_t status = core::Runtime::runtime_singleton_->FreeMemory(ptr);
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_MEM | rocr::LOG_INFO_CAT, status);
+  return status;
   CATCH;
 }
 
@@ -1050,14 +1091,32 @@ hsa_status_t hsa_memory_copy(void* dst, const void* src, size_t size) {
 
 hsa_status_t hsa_signal_create(hsa_signal_value_t initial_value, uint32_t num_consumers,
                                const hsa_agent_t* consumers, hsa_signal_t* hsa_signal) {
-  return AMD::hsa_amd_signal_create(initial_value, num_consumers, consumers, 0, hsa_signal);
+  ROCR_TRACE_ENTER(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, "initial=%lld num_consumers=%u",
+                   (long long)initial_value, num_consumers);
+
+  hsa_status_t status =
+      AMD::hsa_amd_signal_create(initial_value, num_consumers, consumers, 0, hsa_signal);
+
+  LogDebug(rocr::LOG_SIGNAL,
+           "hsa_signal_create: initial=%lld num_consumers=%u signal=0x%" PRIx64 " status=0x%x",
+           (long long)initial_value, num_consumers,
+           (status == HSA_STATUS_SUCCESS && hsa_signal) ? hsa_signal->handle : uint64_t(0), status);
+
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, status);
+  return status;
 }
 
 hsa_status_t hsa_signal_destroy(hsa_signal_t hsa_signal) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, "signal=0x%" PRIx64,
+                   hsa_signal.handle);
   IS_OPEN();
+
+  LogDebug(rocr::LOG_SIGNAL, "hsa_signal_destroy: signal=0x%" PRIx64, hsa_signal.handle);
+
   core::Signal* signal = core::Signal::Convert(hsa_signal);
   signal->DestroySignal();
+  ROCR_TRACE_EXIT(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
   CATCH;
 }
@@ -1113,6 +1172,7 @@ hsa_signal_value_t hsa_signal_wait_scacquire(hsa_signal_t hsa_signal,
   TRY;
   core::Signal* signal = core::Signal::Convert(hsa_signal);
   assert(IsValid(signal));
+
   return signal->WaitAcquire(condition, compare_value, timeout_hint, wait_state_hint);
   CATCHRET(hsa_signal_value_t);
 }
@@ -1126,7 +1186,6 @@ hsa_status_t hsa_signal_group_create(uint32_t num_signals, const hsa_signal_t* s
   for (uint i = 0; i < num_signals; i++) IS_VALID(core::Signal::Convert(signals[i]));
   for (uint i = 0; i < num_consumers; i++) IS_VALID(core::Agent::Convert(consumers[i]));
   core::SignalGroup* group = new core::SignalGroup(num_signals, signals);
-  CHECK_ALLOC(group);
   if (!group->IsValid()) {
     delete group;
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
@@ -1980,12 +2039,24 @@ hsa_status_t hsa_executable_symbol_get_info(hsa_executable_symbol_t executable_s
   CATCH;
 }
 
-/* deprecated */
-hsa_status_t hsa_executable_iterate_symbols(
-    hsa_executable_t,
-    hsa_status_t (*)(hsa_executable_t executable, hsa_executable_symbol_t symbol, void* data),
-    void*) {
-  return DeprecatedApiStatus();
+/* deprecated: still implemented, rocprofiler v1 binds this entry point (see the rocprofiler
+ * note in the PR description). */
+hsa_status_t hsa_executable_iterate_symbols(hsa_executable_t executable,
+                                            hsa_status_t (*callback)(hsa_executable_t executable,
+                                                                     hsa_executable_symbol_t symbol,
+                                                                     void* data),
+                                            void* data) {
+  TRY;
+  IS_OPEN();
+  IS_BAD_PTR(callback);
+
+  Executable* exec = Executable::Object(executable);
+  if (!exec) {
+    return HSA_STATUS_ERROR_INVALID_EXECUTABLE;
+  }
+
+  return exec->IterateSymbols(callback, data);
+  CATCH;
 }
 
 hsa_status_t hsa_executable_iterate_agent_symbols(
@@ -2247,6 +2318,11 @@ hsa_status_t hsa_status_string(hsa_status_t status, const char** status_string) 
           "HSA_STATUS_ERROR_INVALID_DISPATCH_PARAMETERS: Kernel dispatch packet parameters "
           "exceed hardware limits for this agent (e.g. register usage, work-group dimensions, "
           "or other dispatch constraints)";
+      break;
+    case HSA_STATUS_ERROR_NOT_SUPPORTED:
+      *status_string =
+          "HSA_STATUS_ERROR_NOT_SUPPORTED: The requested function is not supported by the "
+          "runtime.";
       break;
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;

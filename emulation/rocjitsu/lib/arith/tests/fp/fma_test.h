@@ -29,15 +29,16 @@ namespace rocjitsu::arith::test {
 // FP64's computed reference is used only for loose numeric comparisons.
 // exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Width, int Lanes, bool Accumulate = false, typename Call>
-void check_fma(Call entry_point, bool gfx12, bool exact = true) {
+void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_status = false) {
   static_assert(Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   static_assert(!Accumulate || Width == 32);
   // FMAC reads its addend from D and has no explicit C operand.
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-                  uint32_t *fp_status) {
+  using Destination = std::conditional_t<Width == 64, uint32_t *const *, uint32_t *>;
+  using Source = std::conditional_t<Width == 64, const uint32_t *const *, const uint32_t *>;
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, Destination d,
+                  Source a, Source b, Source c, uint32_t *fp_status) {
     if constexpr (Accumulate) {
       return entry_point(flags, exec_mask, instruction_flags, d, a, b, fp_status);
     } else {
@@ -45,13 +46,15 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
     }
   };
   if constexpr (Width == 32) {
-    check_fma_simd<Width, Lanes>(call, {0, RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_B,
-                                        RJ_ARITH_ALU_CLAMP, RJ_ARITH_ALU_OMOD_2,
-                                        RJ_ARITH_ALU_OMOD_4, RJ_ARITH_ALU_OMOD_HALF, RJ_ARITH_DPP8,
-                                        RJ_ARITH_DPP16 | (0x1bULL << RJ_ARITH_DPP_CTRL_SHIFT) |
-                                            RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK,
-                                        RJ_ARITH_DPP16 | (0x101ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
-                                            RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK});
+    check_fma_simd<Width, Lanes>(
+        call,
+        {0, RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_B, RJ_INTERNAL_ARITH_ALU_CLAMP,
+         RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+         RJ_INTERNAL_ARITH_ALU_OMOD_HALF, RJ_INTERNAL_ARITH_DPP8,
+         RJ_INTERNAL_ARITH_DPP16 | (0x1bULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+             RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK,
+         RJ_INTERNAL_ARITH_DPP16 | (0x101ULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+             RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK});
   }
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
   Registers input = make_fp_inputs<Width, Lanes>();
@@ -60,12 +63,14 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
     Registers r = input;
     int aliasing_offset = 6;
     Mask exec_mask = ~Mask(0);
-    uint32_t fp_status = 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+    uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-    int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
-                      r.v + 4, &fp_status);
+    int result =
+        call(flags, exec_mask, instruction_flags, r.template operand<Width / 32>(aliasing_offset),
+             r.template operand<Width / 32>(0), r.template operand<Width / 32>(2),
+             r.template operand<Width / 32>(4), &fp_status);
     r.expect_preserved(input, 0, 0);
-    EXPECT_EQ(fp_status, 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0);
+    EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
     EXPECT_EQ(
         call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, nullptr, &fp_status),
         result);
@@ -78,14 +83,14 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
   // default guest FP mode; compute_fma_expected accounts for that difference.
   const uint64_t instruction_flag_cases[] = {
       0,
-      RJ_ARITH_ALU_NEG_A,
-      RJ_ARITH_ALU_CLAMP,
-      RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT),
-      RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) | RJ_ARITH_DPP_FI |
-          RJ_ARITH_ALU_NEG_A,
-      RJ_ARITH_ALU_OMOD_2,
-      RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A,
-      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A};
+      RJ_INTERNAL_ARITH_ALU_NEG_A,
+      RJ_INTERNAL_ARITH_ALU_CLAMP,
+      RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT),
+      RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+          RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A,
+      RJ_INTERNAL_ARITH_ALU_OMOD_2,
+      RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_A,
+      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A};
   const int mode_count = Width == 32 ? 7 : 3;
   // The last offset tests partial overlap of the two-VGPR FP64 operands.
   const int aliasing_offsets[] = {6, 0, 2, 4, 1};
@@ -98,7 +103,9 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
     write_fp(r.v + 4, 0, 64, 0);
     check_fp64_omod<Lanes>(
         [&](uint64_t flags, uint64_t modifier, uint32_t *const *d) {
-          return call(flags, Mask(1), modifier, d, r.v, r.v + 2, r.v + 4, nullptr);
+          return call(flags, Mask(1), modifier, d, r.template operand<Width / 32>(0),
+                      r.template operand<Width / 32>(2), r.template operand<Width / 32>(4),
+                      nullptr);
         },
         1.5, gfx12);
   }
@@ -108,34 +115,41 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
       if (gfx12) {
         // OMOD flushes an already-tiny result to +0, but preserves the sign
         // when scaling a normal result into the subnormal range.
-        for (auto sample : {std::array<uint64_t, 3>{0x000fffffffffffffULL, RJ_ARITH_ALU_OMOD_2, 0},
-                            std::array<uint64_t, 3>{0x8010000000000000ULL, RJ_ARITH_ALU_OMOD_HALF,
-                                                    0x8000000000000000ULL}}) {
+        for (auto sample :
+             {std::array<uint64_t, 3>{0x000fffffffffffffULL, RJ_INTERNAL_ARITH_ALU_OMOD_2, 0},
+              std::array<uint64_t, 3>{0x8010000000000000ULL, RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
+                                      0x8000000000000000ULL}}) {
           Registers r;
           write_fp(r.v, 0, 64, sample[0]);
           write_fp(r.v + 2, 0, 64, 0x3ff0000000000000ULL);
           write_fp(r.v + 4, 0, 64, 0);
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, Mask(1), sample[1], r.v + 6, r.v, r.v + 2,
-                         r.v + 4, nullptr),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, Mask(1), sample[1],
+                         r.template operand<Width / 32>(6), r.template operand<Width / 32>(0),
+                         r.template operand<Width / 32>(2), r.template operand<Width / 32>(4),
+                         nullptr),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(read_fp(r.v + 6, 0, 64), sample[2]);
         }
       }
     }
     if constexpr (Width == 32 && !Accumulate) {
       // Independent OMOD witnesses cover x4 and signed tiny results under x0.5.
-      for (auto sample : {std::array<uint32_t, 3>{0x00ffffffU, RJ_ARITH_ALU_OMOD_HALF, 0U},
-                          std::array<uint32_t, 3>{0x80ffffffU, RJ_ARITH_ALU_OMOD_HALF, 0x80000000U},
-                          std::array<uint32_t, 3>{0x3fc00000U, RJ_ARITH_ALU_OMOD_4, 0x40c00000U}}) {
+      for (auto sample :
+           {std::array<uint32_t, 3>{0x00ffffffU, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, 0U},
+            std::array<uint32_t, 3>{0x80ffffffU, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, 0x80000000U},
+            std::array<uint32_t, 3>{0x3fc00000U, RJ_INTERNAL_ARITH_ALU_OMOD_4, 0x40c00000U}}) {
         for (uint64_t semantics :
-             {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+             {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
           Registers r{};
           r.v[0][0] = sample[0];
           r.v[2][0] = 0x3f800000U;
           r.v[4][0] = 0;
-          uint64_t flags = cpu | semantics | (gfx12 ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
-          ASSERT_EQ(call(flags, Mask(1), sample[1], r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
-                    RJ_ARITH_SUCCESS);
+          uint64_t flags =
+              cpu | semantics | (gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+          ASSERT_EQ(call(flags, Mask(1), sample[1], r.template operand<Width / 32>(6),
+                         r.template operand<Width / 32>(0), r.template operand<Width / 32>(2),
+                         r.template operand<Width / 32>(4), nullptr),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[6][0], sample[2]);
         }
       }
@@ -153,31 +167,46 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, r.v + 4, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            const bool reports_status = Width == 32 && (gfx12 || rdna3_status) && exact;
+            int result = call(flags, exec_mask, instruction_flags,
+                              r.template operand<Width / 32>(aliasing_offset),
+                              r.template operand<Width / 32>(0), r.template operand<Width / 32>(2),
+                              r.template operand<Width / 32>(4), &fp_status);
+            if (Width != 64 &&
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                !reports_status) {
+              EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             // FP32 and FP64 support exact numeric results on this domain on both
-            // architectures; loose-only entry points reject them. Neither format currently
-            // supports FP status.
-            if (!exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+            // architectures; loose-only entry points reject them. FP64 has separate captured status
+            // goldens.
+            if (!exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+              EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(fp_status, 0x80000000U);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
+            const bool reporting =
+                exec_mask &&
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            if (reporting && Width == 64 && gfx12 &&
+                !(instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP)) {
+              EXPECT_EQ(fp_status & ~0x3bu, 0x80000000U);
+            } else if (reporting && reports_status) {
+              EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
+            } else {
+              EXPECT_EQ(fp_status, 0x80000000U);
+            }
             compute_fma_expected<Width>(input, exec_mask, instruction_flags, aliasing_offset,
                                         expected_registers, gfx12, Accumulate);
 
             expect_fp_result<Width>(input, r, expected_registers, exec_mask, aliasing_offset,
                                     instruction_flags,
-                                    Width == 64 ? RJ_ARITH_SEMANTICS_LOOSE : semantics,
+                                    Width == 64 ? RJ_INTERNAL_ARITH_SEMANTICS_LOOSE : semantics,
                                     /*atol=*/Width == 64 ? 1e-14 : 1e-5,
                                     /*rtol=*/Width == 64 ? 1e-14 : 1e-6);
           }
