@@ -292,8 +292,7 @@ std::string GetAdjacentThunkLibraryPath(const std::string& library_name) {
       // falls back to the single-sample query when this stays null.
       HSAKMT_PFN(hsaKmtGetClockCountersPrecise) = (HSAKMT_DEF(hsaKmtGetClockCountersPrecise)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtGetClockCountersPrecise");
 
-      // Optional. Only the DXG thunk (Windows, WSL) exports it. A missing export leaves the pfn
-      // null and KfdDriver::SetMlWorkload reports the control as unsupported.
+      // Optional. A missing export is an older WSL library, which sets it itself.
       HSAKMT_PFN(hsaKmtSetMlWorkload) = (HSAKMT_DEF(hsaKmtSetMlWorkload)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtSetMlWorkload");
 
       HSAKMT_PFN(hsaKmtPmcGetCounterProperties) = (HSAKMT_DEF(hsaKmtPmcGetCounterProperties)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtPmcGetCounterProperties");

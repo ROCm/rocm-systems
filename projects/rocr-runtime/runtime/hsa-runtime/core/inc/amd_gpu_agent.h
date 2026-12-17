@@ -1220,6 +1220,7 @@ class GpuAgent : public GpuAgentInt {
 
   size_t persisting_l2_cache_size_;
 
+  std::mutex ml_workload_mutex_;
   bool ml_workload_enabled_ = false;
 
   std::atomic<bool> accelerator_ready_{false};
