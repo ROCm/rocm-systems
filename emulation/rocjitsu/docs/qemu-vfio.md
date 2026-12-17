@@ -92,11 +92,14 @@ IOVA is denied rather than reinterpreted as ordinary guest RAM. GPU peer
 effects cross the modeled local fabric. Ordinary guest RAM uses its usual
 descriptor-backed VFIO-user DMA map and never routes through the GPU fabric.
 
-A former nonstandard peer transport is removed from the active source and
-launch path. Runs that depended on it are historical controls, not evidence
-for the current stock-transport gate. The peer endpoint does not advertise
-AtomicOp completion; peer BAR atomics are rejected. The selected stock
-driver emits UC peer PTEs, so cacheable peer coherence is a later gate.
+An endpoint with shared VRAM advertises 32-bit and 64-bit AtomicOp completion
+when every other local GPU has a unique functional Infinity Fabric route to
+it. For each aligned atomic, the server checks the live route, the target
+width and the mapping permissions. Compare-and-swap requires both read and
+write access. The server pins all grants overlapping the backing line and
+performs a synchronous operation on the same word used by the owner.
+These operations have no modeled link latency. The selected stock driver
+uses uncached peer PTEs. Cacheable peer coherence remains unqualified.
 
 ## GPU VM hardware path
 
@@ -160,10 +163,10 @@ unchanged between those runs.
 With root and switch AtomicOp properties left off, the same driver bound both
 PCI functions, but KFD rejected PCIe atomics and HIP reported no ROCm-capable
 device. The working run enabled root completion and switch routing for the
-VFIO backend's guest-RAM atomic operations. The peer endpoint's AtomicOp
-completer bits stayed clear, and peer BAR atomics are rejected. This checks
-ordinary peer reads and writes on one host; it does not qualify peer atomics,
-cacheable coherence, or the four-guest same-host RCCL exit gate below. The
+VFIO backend's guest-RAM atomic operations. In that run the peer endpoint's
+AtomicOp completer bits stayed clear. The run covered ordinary peer reads and
+writes on one host. It did not qualify peer atomics, cacheable coherence, or
+the four-guest same-host RCCL exit gate below. The
 [original two-GPU record][driver-control] includes the commands and hashes.
 
 ## Host prerequisites
@@ -543,8 +546,8 @@ code or PCIe AtomicOp capability.
 port 32-bit and 64-bit completer properties and PCIe switch routing property
 default to off. The VFIO DMA backend completes aligned 32-bit and 64-bit
 atomics on mapped guest RAM; the launcher enables those PCIe bits only with
-`--p2v-atomic-root`. The peer GPU endpoint continues to advertise no AtomicOp
-completion, and the server rejects atomics aimed at a peer BAR grant.
+`--p2v-atomic-root`. The peer GPU advertises endpoint completion separately
+under the [peer BAR transport rules](#standard-peer-bar-transport).
 
 `qemu-10.1-vfio-user-pending-interrupts.patch` combines the server's
 MSI-X pending bits with QEMU's local pending bits. After the server signals
