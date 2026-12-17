@@ -1298,11 +1298,15 @@ util::Result validate_cwsr_scratch_ids(SoC *soc, rocjitsu::IsaFamily arch, uint3
   return util::Result::success();
 }
 
-/// Assign each CU its physical shader-engine location. Placement belongs to the
-/// hierarchy, not to the device model: providers without a CommandProcessor
-/// still execute instructions that read these identities and use per-SE scratch.
+/// Assign each CU its physical shader-engine location and fixed scratch IDs.
+/// Placement belongs to the hierarchy, not to the device model: providers
+/// without a CommandProcessor still execute instructions that read these
+/// identities and use per-SE scratch. Each CU owns @p scratch_ids_per_cu IDs,
+/// or, with zero, as many as the largest CU it is numbered with has wave
+/// slots, the stride a command processor over those CUs lays out.
 void set_cu_locations(simdojo::CompositeComponent *root, rocjitsu::IsaFamily arch,
-                      uint32_t cus_per_shader_array, uint32_t shader_arrays_per_engine) {
+                      uint32_t cus_per_shader_array, uint32_t shader_arrays_per_engine,
+                      uint32_t scratch_ids_per_cu) {
   std::vector<simdojo::Component *> all;
   root->collect_components(all);
 
@@ -1382,17 +1386,27 @@ void set_cu_locations(simdojo::CompositeComponent *root, rocjitsu::IsaFamily arc
         dynamic_cast<amdgpu::WorkgroupProcessor *>(group)) {
       continue;
     }
+    uint32_t ids = scratch_ids_per_cu;
+    if (ids == 0) {
+      for_each_compute_unit(group, [&](simdojo::Component *component, uint32_t, uint32_t) {
+        ids = std::max(ids, topology_compute_unit_config(component)->num_wf_slots);
+      });
+    }
     for_each_compute_unit(
         group, [&](simdojo::Component *component, uint32_t shader_engine_id, uint32_t cu_index) {
           auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component);
           assert(cu && "CU locations require constructed compute units");
           cu->set_shader_engine_location(shader_engine_id, cu_index, cus_per_shader_array,
                                          cus_per_shader_array ? expected_cus : 0);
+          cu->set_scratch_slots_per_cu(ids);
         });
   }
 }
 
-void do_wire_cps(simdojo::CompositeComponent *root) {
+/// @brief Give each command processor the compute units of its parent and
+/// @p scratch_ids_per_cu fixed scratch IDs per CU, as set_cu_locations() lays
+/// them out.
+void do_wire_cps(simdojo::CompositeComponent *root, uint32_t scratch_ids_per_cu) {
   std::vector<simdojo::Component *> all;
   root->collect_components(all);
   for (auto *comp : all) {
@@ -1402,6 +1416,9 @@ void do_wire_cps(simdojo::CompositeComponent *root) {
     auto *par = static_cast<simdojo::CompositeComponent *>(cp->parent());
     if (!par)
       continue;
+    if (scratch_ids_per_cu != 0) {
+      cp->set_scratch_slots_per_cu(scratch_ids_per_cu);
+    }
     // Flatten the already located physical CUs into the command processor.
     for_each_compute_unit(par, [&](simdojo::Component *component, uint32_t, uint32_t) {
       auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(component);
@@ -1453,18 +1470,6 @@ void wire_spi_to_cp(simdojo::CompositeComponent *root) {
   }
 }
 
-/// @brief Give every command processor under @p root the device's scratch IDs
-/// per CU, whether its shader engines sit in XCDs or stand alone.
-void set_device_scratch_slots_per_cu(simdojo::CompositeComponent &root, uint32_t slots) {
-  std::vector<simdojo::Component *> all;
-  root.collect_components(all);
-  for (auto *component : all) {
-    if (auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(component)) {
-      cp->set_scratch_slots_per_cu(slots);
-    }
-  }
-}
-
 /// @brief Register a shader engine's compute units, with their declared WGPs,
 /// for its SPI, which pairs them within shader arrays of the advertised
 /// @p cus_per_shader_array compute units, as the KFD CU mask walks them.
@@ -1495,8 +1500,8 @@ void set_cu_l2(simdojo::CompositeComponent *root) {
 util::FailureOr<TopologyBuildResult> build_topology(
     const fb::TopologyDef *topology_def, simdojo::ExecMode mode, rocjitsu::IsaFamily arch,
     rj_code_target_id_t target, const AsyncResources &resources, ComponentExecutionConfig execution,
-    uint32_t cus_per_shader_array, uint32_t shader_arrays_per_engine, const CfgMap &cu_overrides,
-    BuildMode build_mode, util::DiagnosticEmitter emit_error) {
+    uint32_t cus_per_shader_array, uint32_t shader_arrays_per_engine, uint32_t scratch_ids_per_cu,
+    const CfgMap &cu_overrides, BuildMode build_mode, util::DiagnosticEmitter emit_error) {
   if (!topology_def || !topology_def->root()) {
     return emit_error.emit() << "TopologyDef missing root ComponentDef";
   }
@@ -1578,8 +1583,9 @@ util::FailureOr<TopologyBuildResult> build_topology(
   // CU placeholders have no execution topology to wire. Configuration checks
   // must use the declarative topology so both build modes apply them.
   if (build_mode == BuildMode::Full) {
-    set_cu_locations(root, arch, cus_per_shader_array, shader_arrays_per_engine);
-    do_wire_cps(root);
+    set_cu_locations(root, arch, cus_per_shader_array, shader_arrays_per_engine,
+                     scratch_ids_per_cu);
+    do_wire_cps(root, scratch_ids_per_cu);
   }
 
   if (topology_def->links()) {
@@ -2008,10 +2014,16 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     return device.present ? kmd::gb_addr_config_for_gfx_target_version(device.gfx_target_version)
                           : kmd::gb_addr_config_for_arch(arch);
   };
-  auto primary_build = build_topology(
-      topo_def, result.exec_mode, arch, result.target, result.async_resources,
-      {result.host_cpu_flags, image_config_for_device(result.device)}, result.device.num_cu_per_sh,
-      result.device.num_shader_arrays_per_engine, cu_overrides, build_mode, emit_error);
+  // Every compute unit owns the device's scratch IDs, with or without a
+  // command processor over it. Without a device, each owns as many as the
+  // largest compute unit numbered with it has wave slots.
+  const uint32_t device_scratch_ids_per_cu =
+      result.device.present ? std::max(result.device.max_slots_scratch_cu, 1u) : 0u;
+  auto primary_build =
+      build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
+                     {result.host_cpu_flags, image_config_for_device(result.device)},
+                     result.device.num_cu_per_sh, result.device.num_shader_arrays_per_engine,
+                     device_scratch_ids_per_cu, cu_overrides, build_mode, emit_error);
   if (primary_build.failed()) {
     return util::Result::failure();
   }
@@ -2080,14 +2092,9 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       return emit_error.emit() << error;
     }
   }
-  if (validate_cwsr_scratch_ids(
-          result.soc(), arch,
-          result.device.present ? std::max(result.device.max_slots_scratch_cu, 1u) : 0u, emit_error)
+  if (validate_cwsr_scratch_ids(result.soc(), arch, device_scratch_ids_per_cu, emit_error)
           .failed()) {
     return util::Result::failure();
-  }
-  if (result.device.present) {
-    set_device_scratch_slots_per_cu(*result.build_result.root, result.device.max_slots_scratch_cu);
   }
 
   // A config that describes no bus still yields usable defaults, so front ends
@@ -2119,13 +2126,11 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
           build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
                          {result.host_cpu_flags, image_config_for_device(result.devices[i])},
                          result.device.num_cu_per_sh, result.device.num_shader_arrays_per_engine,
-                         cu_overrides, build_mode, emit_error);
+                         device_scratch_ids_per_cu, cu_overrides, build_mode, emit_error);
       if (extra_build.failed()) {
         return util::Result::failure();
       }
       result.extra_gpu_builds.push_back(std::move(extra_build.value()));
-      set_device_scratch_slots_per_cu(*result.extra_gpu_builds.back().root,
-                                      result.device.max_slots_scratch_cu);
     }
   }
 

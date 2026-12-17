@@ -2436,6 +2436,65 @@ TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
   EXPECT_EQ(dispatch[1], dispatch[0]);
 }
 
+TEST(ConfigLoaderTest, ShaderEngineRootSpacesScratchIdsAlikeWithOrWithoutACommandProcessor) {
+  // An RDNA4 root shader engine holds one WGP of an 8-slot and a 4-slot
+  // compute unit, and each owns 8 scratch IDs: the device's, or without a
+  // device section the largest wave slot count. CU 1's range starts at 8
+  // whether or not a command processor lays the IDs out, so four-wave
+  // workgroups on CUs 0, 1 and 0 hold IDs 0-3, 8-11 and 4-7.
+  for (const bool cp : {false, true}) {
+    for (const bool device : {true, false}) {
+      SCOPED_TRACE(cp ? "command processor" : "no command processor");
+      SCOPED_TRACE(device ? "max_slots_scratch_cu 8" : "no device section");
+      std::string json = std::string(R"({"config_version": 1, "num_threads": 1,
+        "vm": {"arch": "rdna4")") +
+                         (device ? R"(, "gpu": {"device": {"num_sdma_engines": 0,
+          "max_slots_scratch_cu": 8}})"
+                                 : "") +
+                         R"(},
+        "topology": {"root": {"name": "se", "type": "shader_engine", "children": [
+          {"name": "vram", "type": "gpu_memory"}, {"name": "l2", "type": "l2_cache"},)" +
+                         (cp ? R"({"name": "cp", "type": "command_processor"},)" : "") +
+                         R"({"name": "wgp0", "type": "wgp", "children": [
+            {"name": "cu0", "type": "compute_unit",
+             "config": [{"key": "num_wf_slots", "value": "8"}]},
+            {"name": "cu1", "type": "compute_unit",
+             "config": [{"key": "num_wf_slots", "value": "4"}]}]}]}, "links": []}})";
+      config::LoadedConfig loaded;
+      ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+      auto *se = dynamic_cast<amdgpu::ShaderEngine *>(loaded.build_result.root.get());
+      ASSERT_NE(se, nullptr);
+      ASSERT_EQ(se->find_child("cp") != nullptr, cp);
+      ASSERT_EQ(se->num_compute_units(), 2u);
+      for (uint32_t index = 0; index < 2; ++index) {
+        SCOPED_TRACE(index);
+        const amdgpu::ComputeUnitCore *cu = se->compute_unit(index);
+        EXPECT_EQ(cu->scratch_ids_per_cu(), 8u);
+        EXPECT_EQ(cu->scratch_scoreboard_base(), index * 8u);
+        EXPECT_EQ(cu->scratch_slots_per_cu(), index == 0 ? 8u : 4u);
+      }
+      constexpr uint32_t kScratchWaveLimit = 16;
+      std::vector<amdgpu::Wavefront *> waves;
+      std::vector<std::vector<uint32_t>> ids;
+      for (const uint32_t index : {0u, 1u, 0u}) {
+        ids.emplace_back();
+        for (uint32_t wave = 0; wave < 4; ++wave) {
+          amdgpu::Wavefront *wf = se->compute_unit(index)->dispatch_wf(
+              static_cast<uint32_t>(ids.size() - 1), 0, 32, 8, 32, kScratchWaveLimit);
+          ASSERT_NE(wf, nullptr);
+          waves.push_back(wf);
+          ids.back().push_back(wf->scratch_scoreboard_id());
+        }
+      }
+      EXPECT_EQ(ids,
+                (std::vector<std::vector<uint32_t>>{{0, 1, 2, 3}, {8, 9, 10, 11}, {4, 5, 6, 7}}));
+      for (amdgpu::Wavefront *wf : waves) {
+        wf->halt();
+      }
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, DirectCuShaderArrayGeometryRequiresMatchingCount) {
   for (uint32_t num_cus : {4u, 3u}) {
     SCOPED_TRACE(num_cus);
