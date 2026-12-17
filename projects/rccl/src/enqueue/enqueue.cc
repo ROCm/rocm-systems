@@ -3337,18 +3337,14 @@ static void initCollCostTable(float** collCostTable) {
   }
 }
 
-// Per-call algSelection mask. A registry mask bit IS its tuning id, so a general row sits at
-// (a * NCCL_NUM_PROTOCOLS + p); see src/config/algorithm_registry.cc. Empty means automatic selection.
-// NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL set forced[] and win, as in ncclMakeSymmetricTaskList. Functions
-// past NCCL_NUM_FUNCTIONS have no general tuning, and no forced[] entry to read.
+// Per-call selection mask (a bit is a tuning id; general row = a * NCCL_NUM_PROTOCOLS + p); empty = automatic.
+// NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL win (forced[]); functions past NCCL_NUM_FUNCTIONS have no forced[] entry.
 static rcclTuningMask algSelMask(const struct ncclComm* comm, ncclFunc_t func, const rcclTuningMask& algMask) {
   if ((int)func >= NCCL_NUM_FUNCTIONS || comm->tuningContext.forced[func]) return rcclTuningMask();
   return algMask;
 }
 
-// The general rows a per-call algSelection holds this call to, read from the table updateCollCostTable
-// filtered. Empty when selection is automatic, which includes a force=0 selection none of whose rows is
-// available: updateCollCostTable leaves that table unfiltered.
+// The general rows the selection holds this call to; empty for automatic selection, including the force=0 fallback.
 static rcclTuningMask algSelRows(const struct ncclComm* comm, const struct ncclTaskColl* info,
                                  float (*table)[NCCL_NUM_PROTOCOLS]) {
   rcclTuningMask rows = algSelMask(comm, info->func, info->algMask) & NCCL_TUNING_MASK_GENERAL_KERNELS;
@@ -3360,17 +3356,13 @@ static rcclTuningMask algSelRows(const struct ncclComm* comm, const struct ncclT
   return rcclTuningMask();
 }
 
-// Whether a per-call selection (from algSelRows) lets this call run (algorithm, protocol). RCCL's arch
-// tuning after the argmin checks NCCL_ALGO and NCCL_PROTO only, so each override asks this first.
+// Whether the selection lets this call run (algorithm, protocol). RCCL's arch overrides ask this first.
 static bool algSelAllows(const rcclTuningMask& rows, int algorithm, int protocol) {
   return rows.none() || rows.test(algorithm * NCCL_NUM_PROTOCOLS + protocol);
 }
 
 // numPipeOps: number of pipelined ops. Can be greater than 1 in aggregation mode. Used to adjust latency.
-// The narrowing here holds for the whole selection: topoGetAlgoInfo and getAlgoInfo apply RCCL's arch
-// tuning only inside the selected rows, and getAlgoInfo rejects anything else that ends outside them
-// (a tuner plugin that writes a blanked cell). taskAppend keeps a call with a selection off the Copy
-// Engine, and a per-call config never reaches the rcclSelect*() DDA backends.
+// RCCL's tuning after this filter stays inside the selection (topoGetAlgoInfo, getAlgoInfo, taskAppend's CE gate).
 static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskColl* info, size_t nBytes,
                                         int collNetSupport, int nvlsSupport, int numPipeOps, int userAlgoInput,
                                         float** collCostTable) {
@@ -3386,14 +3378,10 @@ static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskCo
     return ncclSuccess;
   }
 
-  // RCCL_OVERRIDE_* do not win over the selection, and getAlgoInfo drops their error, so a blanked cell
-  // loses the override.
+  // RCCL_OVERRIDE_* do not win over the selection: getAlgoInfo drops their error, so a blanked cell loses it.
   rcclTuningMask effAlgMask = algSelMask(comm, info->func, info->algMask);
   rcclTuningMask generalMask = effAlgMask & NCCL_TUNING_MASK_GENERAL_KERNELS;
-  // A symmetric-only selection ("SYMK") names no general row. Reaching here means the symmetric scheduler
-  // did not take the call (symmetric kernels off, buffers outside a symmetric window, or no kernel fits),
-  // so a general kernel would run instead of the selection. As in NCCL, that is an error unless force is
-  // off, which falls back to automatic selection.
+  // A symmetric-only selection that reaches the general path cannot run; as in NCCL, fail it when forced.
   if (effAlgMask.any() && generalMask.none() && info->forceAlgSelection) {
     WARN("algSelection names only symmetric kernel(s), which cannot run this %s", ncclFuncToString(info->func));
     return ncclInvalidArgument;
@@ -3457,8 +3445,7 @@ static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskCo
     }
   }
 
-  // Apply the filter. A symmetric-only selection with force off names no general row; leave the table
-  // for automatic selection.
+  // Apply the filter. A symmetric-only selection with force off names no general row: leave the table automatic.
   if (generalMask.any()) {
     // Decide before blanking. `>= 0.0`, not `!= IGNORE`: the fp8 relegation above scales a -1.0
     // sentinel cell to -1024.0, and topoGetAlgoInfo's argmin accepts only a non-negative time.
@@ -3547,8 +3534,7 @@ static ncclResult_t topoGetAlgoInfo(struct ncclComm* comm, struct ncclTaskColl* 
     rcclUpdateCollectiveAlgorithm(comm, nBytes, info, table);
     rcclUpdateCollectiveProtocol(comm, nBytes, info, table);
     remoteFlushChannels = rcclUpdateRemoteFlushAlgoProto(comm, nBytes, info, table);
-    // These arch tunings check NCCL_ALGO and NCCL_PROTO only. Keep the cheapest selected pair when
-    // they leave the selection, together with RCCL's own channel count for it.
+    // These arch tunings check NCCL_ALGO/NCCL_PROTO only: undo a move outside the selection, with its channels.
     if (!algSelAllows(selRows, info->algorithm, info->protocol)) {
       info->algorithm = algorithm;
       info->protocol = protocol;
@@ -3827,10 +3813,7 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     info->nWarps = comm->maxThreads[info->algorithm][info->protocol] / comm->WarpSize;
   }
 
-  // RCCL's tuning stays inside a per-call selection, so a pair outside it comes from something that
-  // cannot honor the selection: a tuner plugin that wrote a blanked cell, or an environment setting
-  // such as RCCL_WARP_SPEED_FORCE_ENABLE. Running it would report success for a call that did not do
-  // what was asked, so with force on this is the unsatisfiable-selection error.
+  // A pair outside the selection here came from a tuner plugin or an env override; fail it when forced.
   if (!algSelAllows(selRows, info->algorithm, info->protocol)) {
     if (info->forceAlgSelection) {
       WARN("algSelection cannot be honored for %s: %s/%s would run", ncclFuncToString(info->func),
@@ -5214,9 +5197,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
     // rejects it when forceAlgSelection is set, else logs and falls back to automatic.
     rcclTuningMask algMask{};
     NCCLCHECK(ncclCollConfigGetAlgMask(&info->collConfig, info->coll, &algMask));
-    // A selection names general or symmetric-kernel rows, never a Copy Engine method, so as in NCCL it keeps
-    // the call off every CE path below. NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL win over it, as in getAlgoInfo.
-    const bool algSelected = algSelMask(comm, info->coll, algMask).any();
+    const bool algSelected = algSelMask(comm, info->coll, algMask).any();  // NCCL_ALGO/PROTO/SYM_KERNEL win over it
 
     if (info->datatype == ncclFloat8e4m3 || info->datatype == ncclFloat8e5m2) {
       if (comm->minCompCap < 90 && info->coll != ncclFuncAllGather && info->coll != ncclFuncBroadcast &&
@@ -5269,13 +5250,12 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       bool ceReduceScatterFits = false;
       ncclSymRegType_t winRegType;
       NCCLCHECK(ncclGetSymRegType(sendWin, recvWin, &winRegType));
-      bool ceAvailable = !algSelected && !ceCapturing &&
-                         ncclCeAvailable(comm, info->coll, info->op, info->datatype, winRegType, sendWin, recvWin);
+      bool ceAvailable =
+        !ceCapturing && ncclCeAvailable(comm, info->coll, info->op, info->datatype, winRegType, sendWin, recvWin);
       // Hierarchical CE (sync feature) rides the same symmetric-window ceCollTaskAppend
       // path; keep it graph-capture-safe by gating on !ceCapturing like ceAvailable.
-      bool hierCeAvailable = !algSelected && !ceCapturing &&
-                             ncclHierCeAvailable(comm, info->coll, info->op, info->datatype, winRegType, sendWin,
-                                                 recvWin);
+      bool hierCeAvailable = !ceCapturing && ncclHierCeAvailable(comm, info->coll, info->op, info->datatype, winRegType,
+                                                                 sendWin, recvWin);
 
       // Trigger CE initialization on the first CE-capable collective.
       // This covers collectives whose user buffers ARE registered (AllGather,
@@ -5310,7 +5290,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
         // path) must be closed off when a bias buffer is present, or ncclAllReduceWithBias would
         // silently drop it. Checked once here rather than inside rcclUseCeAr2Shot(), since this
         // function no longer calls it for the AllReduce case.
-        if (algSelected || info->acc != nullptr || !ceArGraphAllowed || !ceAllReduceOpSupported ||
+        if (info->acc != nullptr || !ceArGraphAllowed || !ceAllReduceOpSupported ||
             (info->count % (size_t)comm->nRanks != 0) || !rcclCeAllReduceEnabled(comm)) {
           ceAvailable = false;
         } else if (ceAllReduceOpSupported) {
@@ -5333,7 +5313,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
         const bool ceReduceScatterOpSupported =
           (info->op == ncclSum || info->op == ncclProd || info->op == ncclMin || info->op == ncclMax ||
            (info->op == ncclAvg && info->datatype == ncclBfloat16));
-        if (algSelected || !ceArGraphAllowed || !ceReduceScatterOpSupported || !rcclParamCeReduceScatter()) {
+        if (!ceArGraphAllowed || !ceReduceScatterOpSupported || !rcclParamCeReduceScatter()) {
           ceAvailable = false;
         } else if (ceReduceScatterOpSupported) {
           // Unregistered CE ReduceScatter. Staging is always used and pipelined,
@@ -5349,8 +5329,12 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       }
 
       // Append CE collective task if CE is supported and requested by user
-      bool CeScratchAvailable = !algSelected && !ceCapturing &&
-                                ncclCeScratchAvailable(comm, info->coll, info->op, info->datatype, winRegType);
+      bool CeScratchAvailable =
+        !ceCapturing && ncclCeScratchAvailable(comm, info->coll, info->op, info->datatype, winRegType);
+      // A per-call selection names kernel rows only, so as in NCCL it keeps the call off every CE path below.
+      if (algSelected) {
+        ceAvailable = hierCeAvailable = CeScratchAvailable = ceAllReduceFits = ceReduceScatterFits = false;
+      }
       // Uncapped sym-window CE AllReduce (-R 2), without flipping whole comm to CE mode.
       // CE ReduceScatter always stages through ceARTmpBuf, so it does not use this path.
       bool ceArSymRegistered =

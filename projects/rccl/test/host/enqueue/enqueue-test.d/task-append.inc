@@ -158,34 +158,91 @@ TEST_F(EnqueueMicrotest, CeCollTaskAppend_AllGather_QueuesNoSetup) {
 }
 
 // ROCM-36597: a per-call algSelection names kernel rows only, never a Copy Engine method, so as in NCCL it
-// keeps the call off CE. Without one, this AllGather takes the CE path that CTA policy ZERO opens for an
-// available CE; with one it is appended as a kernel collective, where getAlgoInfo applies the selection.
-// An env-forced function (NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL) ignores the selection, so CE stays open.
+// keeps the call off CE. One case per CE path a config call (no rcclSelect* decision) can take.
+namespace {
+enum class CePath { kRegisteredWindow, kHierarchical, kScratch, kAllReduceTwoShot, kReduceScatter };
+const char* CePathName(CePath p) {
+  switch (p) {
+  case CePath::kRegisteredWindow: return "registered window";
+  case CePath::kHierarchical: return "hierarchical";
+  case CePath::kScratch: return "scratch";
+  case CePath::kAllReduceTwoShot: return "AllReduce 2-shot";
+  default: return "ReduceScatter";
+  }
+}
+// Opens exactly one CE path for a 4-rank, single-node comm and returns the collective that takes it.
+ncclFunc_t OpenCePath(CePath path, ncclComm* comm) {
+  static char scratch[64];
+  static uint8_t symReady;
+  comm->nNodes = 1;
+  switch (path) {
+  case CePath::kRegisteredWindow:  // CTA policy ZERO with CE available
+    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    g_ceAvailableValue = true;
+    return ncclFuncAllGather;
+  case CePath::kHierarchical:  // CTA policy ZERO with hierarchical CE available
+    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    g_hierCeAvailableValue = true;
+    return ncclFuncAllGather;
+  case CePath::kScratch:  // forced CE scratch into the DDA scratch buffer
+    g_rcclForceCeScratchEnabledValue = true;
+    g_ceScratchAvailableValue = true;
+    comm->ddaScratch = scratch;
+    comm->ddaScratchBytes = sizeof(scratch);
+    return ncclFuncAllGather;
+  case CePath::kAllReduceTwoShot:  // forced CE AllReduce on unregistered buffers inside the 2-shot window
+    g_rcclCeArGraphSafe = true;
+    g_rcclForceCeAllReduceEnabledValue = true;
+    g_rcclCeArNonRegCap = [](const ncclComm*) { return size_t(1) << 20; };
+    g_rcclCeAr2ShotMin = [](const ncclComm*) { return size_t(0); };
+    g_ceImplemented = true;
+    comm->symmetricSupport = 1;
+    comm->ceColl.baseUCSymReadyPtr = &symReady;  // CE already set up: no init task to queue
+    return ncclFuncAllReduce;
+  default:  // CE ReduceScatter (opt-in) under CTA policy ZERO
+    g_rcclParamCeReduceScatter = 1;
+    g_rcclCeArGraphSafe = true;
+    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    comm->symmetricSupport = 1;
+    return ncclFuncReduceScatter;
+  }
+}
+}  // namespace
+
 TEST_F(EnqueueMicrotest, TaskAppend_PerCallSelection_KeepsTheCallOffTheCopyEngine) {
+  // Without a selection the call takes CE; with one it is appended as a kernel collective, where getAlgoInfo
+  // applies the selection. An env-forced function (NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL) ignores the
+  // selection, so CE stays open.
   struct {
     const char* name;
     bool selected;
     bool envForced;
     bool ce;
-  } const cases[] = {{"no selection", false, false, true},
+  } const modes[] = {{"no selection", false, false, true},
                      {"RING_SIMPLE", true, false, false},
                      {"RING_SIMPLE on an env-forced function", true, true, true}};
-  for (const auto& c : cases) {
-    CeAppendScene scene;
-    ncclComm* comm = scene.cc.get();
-    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
-    comm->tuningContext.forced[ncclFuncAllGather] = c.envForced;
-    g_ceAvailableValue = true;
-    const bool selected = c.selected;
-    ScopedHook mask(g_collConfigGetAlgMask, [selected](const ncclCollConfig_t*, ncclFunc_t, rcclTuningMask* out) {
-      *out = selected ? rcclTuningMask::bit(NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_SIMPLE) : rcclTuningMask();
-      return ncclSuccess;
-    });
-    ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
-    info.coll = ncclFuncAllGather;
-    ASSERT_EQ(ncclSuccess, taskAppend(comm, &info)) << c.name;
-    EXPECT_EQ(c.ce, !ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)) << c.name;
-    EXPECT_EQ(c.ce ? 0 : 1, comm->planner.nTasksColl) << c.name;
+  for (CePath path : {CePath::kRegisteredWindow, CePath::kHierarchical, CePath::kScratch, CePath::kAllReduceTwoShot,
+                      CePath::kReduceScatter}) {
+    for (const auto& m : modes) {
+      ResetRcclWrapFakes();
+      ResetCeFakes();
+      CeAppendScene scene;
+      ncclComm* comm = scene.cc.get();
+      const ncclFunc_t func = OpenCePath(path, comm);
+      comm->tuningContext.forced[func] = m.envForced;
+      const bool selected = m.selected;
+      ScopedHook mask(g_collConfigGetAlgMask, [selected](const ncclCollConfig_t*, ncclFunc_t, rcclTuningMask* out) {
+        *out = selected ? rcclTuningMask::bit(NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_SIMPLE)
+                        : rcclTuningMask();
+        return ncclSuccess;
+      });
+      ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
+      info.coll = func;
+      const std::string what = std::string(CePathName(path)) + ", " + m.name;
+      ASSERT_EQ(ncclSuccess, taskAppend(comm, &info)) << what;
+      EXPECT_EQ(m.ce, !ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)) << what;
+      EXPECT_EQ(m.ce ? 0 : 1, comm->planner.nTasksColl) << what;
+    }
   }
 }
 

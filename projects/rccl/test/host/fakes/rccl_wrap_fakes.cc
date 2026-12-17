@@ -215,6 +215,9 @@ int64_t rcclParamCeArStagingBytes() { return g_rcclParamCeArStagingBytes; }
 static size_t DefaultCeArNonRegCap(const ncclComm*) { FailLoudUnfaked("rccl_wrap_fakes", "rcclCeArNonRegCap"); }
 std::function<size_t(const ncclComm*)> g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
 size_t rcclCeArNonRegCap(const ncclComm* comm) { return g_rcclCeArNonRegCap(comm); }
+static size_t DefaultCeAr2ShotMin(const ncclComm*) { FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMin"); }
+std::function<size_t(const ncclComm*)> g_rcclCeAr2ShotMin = DefaultCeAr2ShotMin;
+size_t rcclCeAr2ShotMin(const ncclComm* comm) { return g_rcclCeAr2ShotMin(comm); }
 
 static ncclResult_t DefaultSelectAllReduce(struct ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t,
                                            hipStream_t, bool, bool, struct rcclCollDecision*) {
@@ -382,6 +385,9 @@ void ResetRcclWrapFakes() {
   g_rcclParamCeReduceScatter = 0;
   g_rcclParamCeArStagingBytes = -1;
   g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
+  g_rcclCeAr2ShotMin = DefaultCeAr2ShotMin;
+  g_rcclForceCeAllReduceEnabledValue = false;
+  g_rcclForceCeScratchEnabledValue = false;
   g_rcclUpdateCollectiveProtocolCalls = 0;
   g_rcclUpdateCollectiveProtocolTable = nullptr;
   g_rcclUpdateCollectiveAlgorithmCalls = 0;
@@ -463,9 +469,11 @@ bool rcclCeAllReduceEnabled(const struct ncclComm*) {
   if (g_rcclParamCeAllReduce >= 0) return g_rcclParamCeAllReduce != 0;
   return true;  // arch default: enabled
 }
-bool rcclForceCeAllReduceEnabled(const struct ncclComm*) { return false; }
-// taskAppend reads both on its way to the per-peer Send/Recv fan-out: an unset environment.
-bool rcclForceCeScratchEnabled(const ncclComm*) { return false; }
+bool g_rcclForceCeAllReduceEnabledValue = false;
+bool rcclForceCeAllReduceEnabled(const struct ncclComm*) { return g_rcclForceCeAllReduceEnabledValue; }
+// taskAppend reads both on its way to the per-peer Send/Recv fan-out: an unset environment by default.
+bool g_rcclForceCeScratchEnabledValue = false;
+bool rcclForceCeScratchEnabled(const ncclComm*) { return g_rcclForceCeScratchEnabledValue; }
 bool rcclNcclAlgoEnvIsSet() { return false; }
 
 // ===========================================================================
@@ -485,9 +493,6 @@ void rcclSetPxn(struct ncclComm*, int&) { FailLoudUnfaked("rccl_wrap_fakes", "rc
 // fakes above.
 size_t rcclCeAr2ShotMax(const ncclComm*) {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMax");
-}
-size_t rcclCeAr2ShotMin(const ncclComm*) {
-  FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMin");
 }
 // rcclCeArNonRegCap, which taskAppend calls instead of rcclCeAr2ShotMax, is a seam above.
 bool rcclAllGatherCeRegisteredWindow(const ncclComm*, size_t, ncclSymRegType_t, bool) {
