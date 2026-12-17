@@ -14,14 +14,19 @@
 #include "logger/debug.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <ranges>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -33,6 +38,22 @@ namespace rocprofsys::pmc::collectors::nic
 using ::rocprofsys::pmc::device_selection_mode;
 using ::rocprofsys::pmc::device_type;
 using ::rocprofsys::pmc::nic_device_filter;
+
+/**
+ * @brief Emits the NIC discovery report once per process.
+ *
+ * enumerate_devices() runs again on the PMC re-setup that follows a fork, but AMD SMI
+ * takes its NIC list at initialization and the counter selection comes from the
+ * environment, so every later run would repeat the same report word for word.
+ */
+struct report_once_per_process
+{
+    [[nodiscard]] static bool should_report() noexcept
+    {
+        static std::atomic<bool> s_reported{ false };
+        return !s_reported.exchange(true);
+    }
+};
 
 /**
  * @brief Traits type for NIC collector configuration.
@@ -48,8 +69,10 @@ using ::rocprofsys::pmc::nic_device_filter;
  * @tparam BackendProvider Device provider type.
  * @tparam DeviceType      Concrete device type; exposes @c backend_type so traits
  *                         stay decoupled from the AMD SMI backend headers.
+ * @tparam ReportPolicy    Decides whether an enumeration emits its discovery report.
  */
-template <typename BackendProvider, typename DeviceType>
+template <typename BackendProvider, typename DeviceType,
+          typename ReportPolicy = report_once_per_process>
 struct nic_traits
 {
     using metrics_t         = std::vector<port_sample>;
@@ -114,15 +137,13 @@ struct nic_traits
 
         auto devices = provider->template get_nic_devices<device_t>();
         LOG_DEBUG("Discovered {} NIC device(s) via AMD SMI", devices.size());
-        report_missing_nics(filter, devices);
-        if(devices.empty())
-        {
-            return {};
-        }
 
+        discovery_report report;
+        collect_missing_nics(filter, devices, report);
         auto entries = discover_devices(devices, filter, selection,
-                                        max_rdma_ports(provider->get_version()));
+                                        max_rdma_ports(provider->get_version()), report);
         register_nic_agents(entries);
+        emit_report(report, entries, selection);
         return entries;
     }
 
@@ -134,9 +155,9 @@ struct nic_traits
             auto& device = *entry.device;
             if(const auto registered = find_registered_agent(device))
             {
-                LOG_DEBUG("NIC device [{}] ({}) keeps agent {}", device.get_index(),
-                          device.get_name(), registered->device_type_index);
                 device.bind_agent(registered->device_type_index);
+                LOG_DEBUG("{} keeps its agent across the PMC re-setup",
+                          device.describe());
                 continue;
             }
 
@@ -166,36 +187,67 @@ struct nic_traits
     }
 
 private:
+    // Why a skipped NIC is worth a message, which decides both its severity and the
+    // words that name it.
+    enum class skip_notice : std::uint8_t
+    {
+        requested,  ///< the user named this NIC, so not sampling it is an error
+        unmatched,  ///< the counter list matched none of its counters: a warning
+        routine,    ///< a NIC without RDMA under "all": expected, so debug only
+    };
+
+    // Groups the NICs that one message covers. The counter set is part of the key
+    // because a single ROCPROFSYS_AINIC_METRICS value can target several drivers, so
+    // NICs that report different counters each explain themselves, while NICs that
+    // report the same counters share one message.
+    struct skip_key
+    {
+        skip_notice              notice = skip_notice::routine;
+        std::string              reason;
+        std::vector<std::string> counter_names;  ///< what the NIC reports, for debug
+
+        auto operator<=>(const skip_key&) const = default;
+    };
+
+    // What one enumeration learned about the NICs it did not sample, collected so the
+    // messages can be grouped and emitted once, after every agent has bound.
+    struct discovery_report
+    {
+        std::set<std::string>                        available;  ///< NICs by netdev
+        std::vector<std::string>                     missing;    ///< named, not found
+        std::vector<std::string>                     excluded;   ///< not selected
+        std::map<skip_key, std::vector<std::string>> skipped;
+        std::vector<std::string> counter_names;  ///< reported by the selected NICs
+    };
+
     [[nodiscard]] static std::vector<device_entry> discover_devices(
         container_t& devices, const nic_device_filter& filter,
-        const counter_selection& selection, std::size_t max_ports)
+        const counter_selection& selection, std::size_t max_ports,
+        discovery_report& report)
     {
         std::vector<device_entry> entries;
-        std::vector<std::string>  counter_names;
         for(auto& device : devices)
         {
             if(!is_selected(filter, *device))
             {
-                LOG_DEBUG("NIC device [{}] ({}) excluded by {}", device->get_index(),
-                          device->get_name(), env_vars::SAMPLING_AINICS);
+                report.excluded.push_back(device->get_display_name());
                 continue;
             }
 
             auto result = device->discover(selection, max_ports);
-            counter_names.insert(counter_names.end(), result.counter_names.begin(),
-                                 result.counter_names.end());
+            report.counter_names.insert(report.counter_names.end(),
+                                        result.counter_names.begin(),
+                                        result.counter_names.end());
             if(result.outcome != discovery_outcome::sampled)
             {
-                report_skipped_nic(*device, result, filter.mode);
+                skip_key key{ .notice        = notice_for(filter.mode, result.outcome),
+                              .reason        = skip_reason(result),
+                              .counter_names = std::move(result.counter_names) };
+                report.skipped[std::move(key)].push_back(device->get_display_name());
                 continue;
             }
-
-            LOG_INFO("NIC device [{}] ({}) enabled for PMC sampling with {} counter(s)",
-                     device->get_index(), device->get_name(),
-                     device->get_counters().size());
             entries.push_back(device_entry{ std::move(device), {} });
         }
-        warn_unmatched_entries(selection, std::move(counter_names));
         return entries;
     }
 
@@ -236,53 +288,121 @@ private:
         return 1;
     }
 
-    // A NIC the user named that AMD SMI does not report is an error. Profiling continues
-    // without it, as it does for the GPU and CPU selections.
-    static void report_missing_nics(const nic_device_filter& filter,
-                                    const container_t&       devices)
+    // Lists the NICs the user can name, which is every NIC that has a netdev, and the
+    // names they gave that match none of them.
+    static void collect_missing_nics(const nic_device_filter& filter,
+                                     const container_t& devices, discovery_report& report)
     {
         if(filter.mode != device_selection_mode::specific)
         {
             return;
         }
-        auto netdevs = devices | std::views::transform(
-                                     [](const device_ptr_t& device) -> std::string {
-                                         return device->get_name();
-                                     });
-        const std::set<std::string> available(netdevs.begin(), netdevs.end());
-        for(const auto& requested :
-            filter.names | std::views::filter([&available](const std::string& name) {
-                return !available.contains(name);
-            }))
+        for(const auto& device : devices)
         {
-            LOG_ERROR(
-                "Requested NIC '{}' is not sampled: not found. Available NICs: [{}]",
-                requested, fmt::join(available, ", "));
+            // A NIC without a netdev cannot be named in the setting, so it is not
+            // offered as an alternative.
+            if(!device->get_name().empty())
+            {
+                report.available.insert(device->get_name());
+            }
+        }
+        auto missing =
+            filter.names | std::views::filter([&report](const std::string& name) {
+                return !report.available.contains(name);
+            });
+        report.missing.assign(missing.begin(), missing.end());
+    }
+
+    /**
+     * @brief Emit the discovery report, which @c ReportPolicy limits to once per run.
+     *
+     * Runs after register_nic_agents(), so a sampled NIC is named by the index its
+     * tracks carry.
+     */
+    static void emit_report(const discovery_report&          report,
+                            const std::vector<device_entry>& entries,
+                            const counter_selection&         selection)
+    {
+        if(!ReportPolicy::should_report())
+        {
+            return;
+        }
+        report_missing_nics(report);
+        report_skipped_nics(report);
+        report_excluded_nics(report);
+        warn_unmatched_entries(selection, report.counter_names);
+        for(const auto& entry : entries)
+        {
+            LOG_INFO("{} is enabled for PMC sampling with {} counter(s)",
+                     entry.device->describe(), entry.device->get_counters().size());
         }
     }
 
-    // A NIC the user named gets one error with the reason. Under "all", a NIC without
-    // RDMA is normal, and a missing PCI address was warned about when the device was
-    // built; a NIC with counters but none selected is a warning, because the user's
-    // counter list probably names another driver's counters.
-    static void report_skipped_nic(const device_t& device, const discovery_result& result,
-                                   device_selection_mode mode)
+    // A NIC the user named that AMD SMI does not report is an error. Profiling continues
+    // without it, as it does for the GPU and CPU selections.
+    static void report_missing_nics(const discovery_report& report)
     {
-        const auto reason = skip_reason(result);
+        if(report.missing.empty())
+        {
+            return;
+        }
+        LOG_ERROR("{} {} not sampled: not found. Available NICs: [{}]",
+                  name_nics("Requested NIC", report.missing),
+                  is_or_are(report.missing.size()), fmt::join(report.available, ", "));
+    }
+
+    static void report_skipped_nics(const discovery_report& report)
+    {
+        for(const auto& [key, names] : report.skipped)
+        {
+            switch(key.notice)
+            {
+                case skip_notice::requested:
+                    LOG_ERROR("{} {} not sampled: {}", name_nics("Requested NIC", names),
+                              is_or_are(names.size()), key.reason);
+                    break;
+                case skip_notice::unmatched:
+                    LOG_WARNING("{} {} not sampled: {}", name_nics("NIC device", names),
+                                is_or_are(names.size()), key.reason);
+                    break;
+                case skip_notice::routine:
+                    LOG_DEBUG("{} {} not sampled: {}", name_nics("NIC device", names),
+                              is_or_are(names.size()), key.reason);
+                    break;
+                default:
+                    throw std::logic_error(fmt::format("skip_notice {} not handled",
+                                                       static_cast<int>(key.notice)));
+            }
+            if(!key.counter_names.empty())
+            {
+                LOG_DEBUG("Counters reported by {}: [{}]", name_nics("NIC device", names),
+                          fmt::join(key.counter_names, ", "));
+            }
+        }
+    }
+
+    static void report_excluded_nics(const discovery_report& report)
+    {
+        if(report.excluded.empty())
+        {
+            return;
+        }
+        LOG_DEBUG("{} {} not selected by {}", name_nics("NIC device", report.excluded),
+                  is_or_are(report.excluded.size()), env_vars::SAMPLING_AINICS);
+    }
+
+    // A NIC the user named is an error whatever the reason. Under "all", a NIC whose
+    // counters the list matches none of probably means the list names another driver's
+    // counters, while a NIC without RDMA is simply not an RDMA NIC.
+    [[nodiscard]] static skip_notice notice_for(device_selection_mode mode,
+                                                discovery_outcome     outcome)
+    {
         if(mode == device_selection_mode::specific)
         {
-            LOG_ERROR("Requested NIC '{}' is not sampled: {}", device.get_name(), reason);
+            return skip_notice::requested;
         }
-        else if(result.outcome == discovery_outcome::no_selected_counters)
-        {
-            LOG_WARNING("NIC device [{}] ({}) is not sampled: {}", device.get_index(),
-                        device.get_name(), reason);
-        }
-        else
-        {
-            LOG_DEBUG("NIC device [{}] ({}) is not sampled: {}", device.get_index(),
-                      device.get_name(), reason);
-        }
+        return outcome == discovery_outcome::no_selected_counters ? skip_notice::unmatched
+                                                                  : skip_notice::routine;
     }
 
     [[nodiscard]] static std::string skip_reason(const discovery_result& result)
@@ -296,9 +416,9 @@ private:
                            : fmt::format("no RDMA port ({})", result.error);
             case discovery_outcome::no_rdma_counters: return "no RDMA counters";
             case discovery_outcome::no_selected_counters:
-                return fmt::format("{} selects none of its counters: [{}]",
-                                   env_vars::AINIC_METRICS,
-                                   fmt::join(result.counter_names, ", "));
+                return fmt::format("{} matched none of the {} counter{} reported",
+                                   env_vars::AINIC_METRICS, result.counter_names.size(),
+                                   result.counter_names.size() == 1 ? "" : "s");
             default:
                 throw std::logic_error(
                     fmt::format("discovery_outcome {} is not a reason to skip a NIC",
@@ -307,7 +427,7 @@ private:
     }
 
     // One counter list is meant to work across drivers, so an entry that no NIC of this
-    // host reports is a warning.
+    // host reports is a warning. The counters themselves are a debug detail.
     static void warn_unmatched_entries(const counter_selection& selection,
                                        std::vector<std::string> counter_names)
     {
@@ -320,19 +440,33 @@ private:
         counter_names.erase(duplicates.begin(), duplicates.end());
 
         const auto unmatched = selection.unmatched_entries(counter_names);
-        if(!unmatched.empty())
+        if(unmatched.empty())
         {
-            LOG_WARNING(
-                "{} entries [{}] match no counter of the selected NICs. Available "
-                "counters: [{}]",
-                env_vars::AINIC_METRICS, fmt::join(unmatched, ", "),
-                fmt::join(counter_names, ", "));
+            return;
         }
+        LOG_WARNING("{} entries [{}] match no counter of the selected NICs",
+                    env_vars::AINIC_METRICS, fmt::join(unmatched, ", "));
+        LOG_DEBUG("Counters reported by the selected NICs: [{}]",
+                  fmt::join(counter_names, ", "));
+    }
+
+    // "NIC device enp0" for one NIC, "NIC devices [enp0, enp1]" for several, so one
+    // message covers a group without reading as if it were about a single NIC.
+    [[nodiscard]] static std::string name_nics(std::string_view                noun,
+                                               const std::vector<std::string>& names)
+    {
+        return names.size() == 1 ? fmt::format("{} {}", noun, names.front())
+                                 : fmt::format("{}s [{}]", noun, fmt::join(names, ", "));
+    }
+
+    [[nodiscard]] static constexpr std::string_view is_or_are(std::size_t count) noexcept
+    {
+        return count == 1 ? "is" : "are";
     }
 
     // Each PMC re-setup, which follows any fork, enumerates the same NICs again. A NIC
     // keeps its agent when its PCI address matches, which is the NIC's identity and is
-    // always known, since a NIC without one is never sampled. The agent's device id
+    // always known, since a NIC without one is never discovered. The agent's device id
     // cannot help: it is the PCI device id, which two identical NICs share.
     [[nodiscard]] static std::shared_ptr<const agent> find_registered_agent(
         const device_t& device)

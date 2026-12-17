@@ -381,10 +381,12 @@ For example, to sample the byte counters and the retry error counters of the Pen
 
    rocprof-sys-sample --ai-nics=enp229s0 --ai-nic-metrics='[tr]x_rdma_ucast_bytes,*retry*' -- <your command>
 
-A NIC whose counters are all left out by the list is not sampled, and a warning lists
-its counters. An entry that matches no counter of the selected NICs is reported with a
-warning that lists the available counters, because one list can name the counters of
-several drivers.
+A NIC whose counters are all left out by the list is not sampled, and a warning names the
+NIC and says how many counters it reported. An entry that matches no counter of the
+selected NICs is reported with its own warning, because one list can name the counters of
+several drivers. Both warnings are written once per run, and NICs with the same problem
+share one message. Set ``ROCPROFSYS_LOG_LEVEL=debug`` to see the counter names behind
+them.
 
 RDMA ports and RDMA traffic
 ---------------------------

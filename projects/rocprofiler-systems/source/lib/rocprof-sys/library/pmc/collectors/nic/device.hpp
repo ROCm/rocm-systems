@@ -78,7 +78,8 @@ public:
     /**
      * @brief Construct a NIC device wrapper and read the NIC's identity.
      *
-     * Reads the product and vendor names, the first netdev and the PCI address.
+     * Reads the vendor name and PCI device id, the first netdev and the PCI address,
+     * then builds the name messages give this NIC.
      *
      * @param backend Shared pointer to the backend instance (owns the handle)
      * @param logical_index Device index for identification
@@ -89,6 +90,7 @@ public:
     {
         read_identity();
         m_display_name = make_display_name();
+        m_label        = make_label();
     }
 
     /**
@@ -138,10 +140,13 @@ public:
 
     /**
      * @brief Record the NIC's agent, whose type index names the NIC in trace data.
+     *
+     * From here on the NIC's messages carry that index, the one its tracks show.
      */
-    void bind_agent(std::size_t agent_type_index) noexcept
+    void bind_agent(std::size_t agent_type_index)
     {
         m_agent_type_index = agent_type_index;
+        m_label            = make_label();
     }
 
     /**
@@ -153,8 +158,7 @@ public:
     {
         if(!m_agent_type_index)
         {
-            throw std::logic_error(
-                fmt::format("NIC device [{}] ({}) has no agent", m_index, m_device_name));
+            throw std::logic_error(fmt::format("{} has no agent", m_label));
         }
         return *m_agent_type_index;
     }
@@ -202,8 +206,7 @@ public:
         if(failed_reads == m_ports.size())
         {
             throw std::runtime_error(
-                fmt::format("NIC device [{}] ({}): every RDMA port read failed", m_index,
-                            m_device_name));
+                fmt::format("{}: every RDMA port read failed", m_label));
         }
         return m_samples;
     }
@@ -214,12 +217,16 @@ public:
     /// when AMD SMI could not report it.
     [[nodiscard]] const std::string& get_name() const noexcept { return m_device_name; }
 
-    /// What names this NIC to a reader: its netdev, or its PCI address when AMD SMI
-    /// reports no netdev.
+    /// What names this NIC in a list of NICs: its netdev, or the best identity AMD SMI
+    /// gave for it.
     [[nodiscard]] const std::string& get_display_name() const noexcept
     {
         return m_display_name;
     }
+
+    /// How a message about this one NIC names it: "NIC [<track index>] (<netdev>)"
+    /// once the agent is bound, "NIC device <netdev>" before that.
+    [[nodiscard]] const std::string& describe() const noexcept { return m_label; }
 
     [[nodiscard]] std::uint16_t get_device_id() const noexcept { return m_device_id; }
 
@@ -267,8 +274,8 @@ private:
                 stats = m_backend->read_nic_rdma_port_statistics(rdma.index);
             } catch(const std::runtime_error& e)
             {
-                LOG_WARNING("NIC device [{}] ({}): RDMA port {} is not sampled: {}",
-                            m_index, m_device_name, rdma.index, e.what());
+                LOG_WARNING("{}: RDMA port {} is not sampled: {}", m_label, rdma.index,
+                            e.what());
                 continue;
             }
             auto names = stats | std::views::transform([](const stat_view& stat) {
@@ -334,9 +341,9 @@ private:
         {
             if(!std::exchange(port.failure_reported, true))
             {
-                LOG_WARNING("NIC device [{}] ({}): reading RDMA port {} failed, so the "
-                            "port has gaps in its samples: {}",
-                            m_index, m_device_name, port.port.index, e.what());
+                LOG_WARNING("{}: reading RDMA port {} failed, so the port has gaps in "
+                            "its samples: {}",
+                            m_label, port.port.index, e.what());
             }
             return false;
         }
@@ -364,9 +371,9 @@ private:
         {
             return found->selected ? std::optional{ found->id } : std::nullopt;
         }
-        LOG_WARNING("NIC device [{}] ({}): RDMA port {} reports counter '{}', which it "
-                    "did not report at discovery; the counter is not sampled",
-                    m_index, m_device_name, port.port.index, counter_name);
+        LOG_WARNING("{}: RDMA port {} reports counter '{}', which it did not report at "
+                    "discovery; the counter is not sampled",
+                    m_label, port.port.index, counter_name);
         port.counters.insert(found, known_counter{ .name = std::string{ counter_name } });
         return std::nullopt;
     }
@@ -382,7 +389,7 @@ private:
             m_device_id     = asic.device_id;
         } catch(const std::runtime_error& e)
         {
-            LOG_DEBUG("NIC device [{}]: {}", m_index, e.what());
+            LOG_DEBUG("NIC device {}: {}", make_display_name(), e.what());
         }
 
         try
@@ -391,7 +398,7 @@ private:
             m_device_name   = port.device_name;
         } catch(const std::runtime_error& e)
         {
-            LOG_DEBUG("NIC device [{}]: {}", m_index, e.what());
+            LOG_DEBUG("NIC device {}: {}", make_display_name(), e.what());
         }
 
         try
@@ -402,15 +409,14 @@ private:
             // Without its PCI address the NIC's agent cannot be told apart across PMC
             // re-setups, so the NIC is not sampled. AMD SMI answers from data cached at
             // init, so this is unexpected even when every NIC is selected.
-            LOG_WARNING(
-                "NIC device [{}] ({}): PCI address unavailable ({}); NIC not sampled",
-                m_index, m_device_name, e.what());
+            LOG_WARNING("NIC device {}: PCI address unavailable ({}); NIC not sampled",
+                        make_display_name(), e.what());
         }
     }
 
     // The netdev names the NIC, because it is the string the user passes to
-    // ROCPROFSYS_SAMPLING_AINICS. The PCI address stands in when AMD SMI reports no
-    // netdev, and the AMD SMI index when it reports neither, so a NIC is never nameless.
+    // ROCPROFSYS_SAMPLING_AINICS. The fallbacks name the NIC in full rather than by a
+    // bare "[k]", which everywhere else means the index of its tracks.
     [[nodiscard]] std::string make_display_name() const
     {
         if(!m_device_name.empty())
@@ -425,10 +431,18 @@ private:
         return fmt::format("AMD SMI index {}", m_index);
     }
 
+    [[nodiscard]] std::string make_label() const
+    {
+        return m_agent_type_index
+                   ? fmt::format("NIC [{}] ({})", *m_agent_type_index, m_display_name)
+                   : fmt::format("NIC device {}", m_display_name);
+    }
+
     std::shared_ptr<Backend>   m_backend;
     const size_t               m_index;
     std::string                m_device_name;
     std::string                m_display_name;
+    std::string                m_label;
     std::string                m_vendor_name;
     std::uint16_t              m_device_id = 0;
     std::optional<pci_address> m_pci_address;

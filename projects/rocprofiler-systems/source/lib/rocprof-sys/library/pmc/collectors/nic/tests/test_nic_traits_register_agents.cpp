@@ -11,6 +11,7 @@
 #include "library/pmc/common/types.hpp"
 #include "mock_nic_backend.hpp"
 
+#include <fmt/format.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -71,6 +72,11 @@ constexpr size_t k_smi_index_143 = 143;
 constexpr size_t k_smi_index_144 = 144;
 constexpr size_t k_smi_index_145 = 145;
 constexpr size_t k_smi_index_146 = 146;
+constexpr size_t k_smi_index_147 = 147;
+constexpr size_t k_smi_index_148 = 148;
+constexpr size_t k_smi_index_149 = 149;
+constexpr size_t k_smi_index_150 = 150;
+constexpr size_t k_smi_index_151 = 151;
 
 // AMD SMI 27.3.0 is the first version that reads every RDMA port of a NIC correctly.
 constexpr std::uint32_t k_amd_smi_major            = 27;
@@ -147,7 +153,16 @@ struct stub_provider
     [[nodiscard]] const pmc::version& get_version() const { return lib_version; }
 };
 
-using traits_t = nic_traits<stub_provider, test_device_t>;
+// Every test reads the report of its own enumeration. The production policy would give
+// it to whichever test ran first and leave the rest silent, so only the test that pins
+// that policy uses it.
+struct report_always
+{
+    [[nodiscard]] static bool should_report() noexcept { return true; }
+};
+
+using traits_t      = nic_traits<stub_provider, test_device_t, report_always>;
+using once_traits_t = nic_traits<stub_provider, test_device_t>;
 
 class nic_traits_register_agents_test_interface : public ::testing::Test
 {
@@ -613,10 +628,28 @@ TEST_F(nic_traits_register_agents_test_interface,
 
     EXPECT_EQ(entry_indices(entries), (std::set<size_t>{ k_smi_index_140 }));
     EXPECT_THAT(log_lines, Contains(HasSubstr("[error]")).Times(1));
-    EXPECT_THAT(log_lines, Contains(HasSubstr("Requested NIC 'rdma-missing' is not "
+    EXPECT_THAT(log_lines, Contains(HasSubstr("Requested NIC rdma-missing is not "
                                               "sampled: not found. Available NICs: "
                                               "[rdma140]"))
                                .Times(1));
+}
+
+// The names the user got wrong share one error, and the list of what they could have
+// asked for is printed once rather than after every name.
+TEST_F(nic_traits_register_agents_test_interface,
+       requested_nics_that_are_not_found_share_one_error)
+{
+    select_nics({ "rdma147", "rdma-missing-a", "rdma-missing-b" });
+
+    const auto [entries, log_lines] = enumerate_nics_logged(
+        make_provider({ make_nic_device(k_smi_index_147, "rdma147") }));
+
+    EXPECT_EQ(entry_indices(entries), (std::set<size_t>{ k_smi_index_147 }));
+    EXPECT_THAT(log_lines, Contains(HasSubstr("[error]")).Times(1));
+    EXPECT_THAT(log_lines,
+                Contains(HasSubstr("Requested NICs [rdma-missing-a, rdma-missing-b] are "
+                                   "not sampled: not found. Available NICs: [rdma147]"))
+                    .Times(1));
 }
 
 TEST_F(nic_traits_register_agents_test_interface,
@@ -629,7 +662,7 @@ TEST_F(nic_traits_register_agents_test_interface,
 
     EXPECT_THAT(entries, IsEmpty());
     EXPECT_THAT(log_lines, Contains(HasSubstr("[error]")).Times(1));
-    EXPECT_THAT(log_lines, Contains(HasSubstr("Requested NIC 'rdma-no-rdma' is not "
+    EXPECT_THAT(log_lines, Contains(HasSubstr("Requested NIC rdma-no-rdma is not "
                                               "sampled: no RDMA port"))
                                .Times(1));
 }
@@ -644,13 +677,15 @@ TEST_F(nic_traits_register_agents_test_interface,
 
     EXPECT_THAT(entries, IsEmpty());
     EXPECT_THAT(log_lines, Contains(HasSubstr("[error]")).Times(1));
-    EXPECT_THAT(log_lines, Contains(HasSubstr("Requested NIC 'rdma-no-pci' is not "
+    EXPECT_THAT(log_lines, Contains(HasSubstr("Requested NIC rdma-no-pci is not "
                                               "sampled: no PCI address"))
                                .Times(1));
 }
 
+// The warning says how many counters the NIC has, not which: the list is a debug
+// detail, and a NIC can report more than fifty.
 TEST_F(nic_traits_register_agents_test_interface,
-       nic_with_no_selected_counter_warns_with_its_counters)
+       nic_with_no_selected_counter_warns_with_the_counter_count)
 {
     stub_settings::selection = counter_selection::parse("no_such_counter");
 
@@ -660,13 +695,34 @@ TEST_F(nic_traits_register_agents_test_interface,
     EXPECT_THAT(entries, IsEmpty());
     EXPECT_THAT(log_lines, Not(Contains(HasSubstr("[error]"))));
     EXPECT_THAT(log_lines,
-                Contains(HasSubstr("(rdma143) is not sampled: ROCPROFSYS_AINIC_METRICS "
-                                   "selects none of its counters: [rx_rdma_ucast_bytes]"))
+                Contains(HasSubstr("NIC device rdma143 is not sampled: "
+                                   "ROCPROFSYS_AINIC_METRICS matched none of the 1 "
+                                   "counter reported"))
+                    .Times(1));
+    EXPECT_THAT(log_lines, Not(Contains(HasSubstr("rx_rdma_ucast_bytes"))));
+}
+
+// NICs that report the same counters are one problem, so they get one warning.
+TEST_F(nic_traits_register_agents_test_interface,
+       nics_that_report_the_same_counters_share_one_warning)
+{
+    stub_settings::selection = counter_selection::parse("no_such_counter");
+
+    const auto [entries, log_lines] = enumerate_nics_logged(make_provider({
+        make_nic_device(k_smi_index_148, "rdma148"),
+        make_nic_device(k_smi_index_149, "rdma149"),
+    }));
+
+    EXPECT_THAT(entries, IsEmpty());
+    EXPECT_THAT(log_lines,
+                Contains(HasSubstr("NIC devices [rdma148, rdma149] are not sampled: "
+                                   "ROCPROFSYS_AINIC_METRICS matched none of the 1 "
+                                   "counter reported"))
                     .Times(1));
 }
 
 TEST_F(nic_traits_register_agents_test_interface,
-       metric_entry_that_matches_no_counter_warns_once_with_the_counters)
+       metric_entry_that_matches_no_counter_warns_once_without_the_counters)
 {
     stub_settings::selection =
         counter_selection::parse("rx_rdma_ucast_bytes, no_such_counter");
@@ -677,9 +733,48 @@ TEST_F(nic_traits_register_agents_test_interface,
     EXPECT_EQ(entry_indices(entries), (std::set<size_t>{ k_smi_index_144 }));
     EXPECT_THAT(log_lines,
                 Contains(HasSubstr("ROCPROFSYS_AINIC_METRICS entries [no_such_counter] "
-                                   "match no counter of the selected NICs. Available "
-                                   "counters: [rx_rdma_ucast_bytes]"))
+                                   "match no counter of the selected NICs"))
                     .Times(1));
+    EXPECT_THAT(log_lines, Not(Contains(HasSubstr("Available counters"))));
+}
+
+// A sampled NIC is reported with the number its tracks carry, which it has only after
+// its agent binds.
+TEST_F(nic_traits_register_agents_test_interface,
+       a_sampled_nic_is_reported_with_its_track_index)
+{
+    const auto nic_before = nic_agent_count();
+
+    const auto [entries, log_lines] = enumerate_nics_logged(
+        make_provider({ make_nic_device(k_smi_index_150, "rdma150") }));
+
+    ASSERT_EQ(entries.size(), 1U);
+    EXPECT_THAT(log_lines,
+                Contains(HasSubstr(fmt::format(
+                             "NIC [{}] (rdma150) is enabled for PMC sampling with 1 "
+                             "counter(s)",
+                             nic_before)))
+                    .Times(1));
+}
+
+// The report describes a run, not a setup: the re-setup that follows a fork enumerates
+// the same NICs and would otherwise repeat every message.
+TEST_F(nic_traits_register_agents_test_interface, the_report_is_emitted_once_per_process)
+{
+    select_nics({ "rdma151", "rdma-missing" });
+    const auto enumerate_twice = [this] {
+        ::testing::internal::CaptureStdout();
+        static_cast<void>(once_traits_t::enumerate_devices<stub_settings>(
+            make_provider({ make_nic_device(k_smi_index_151, "rdma151") })));
+        return delimit(::testing::internal::GetCapturedStdout(), "\n");
+    };
+
+    const auto first  = enumerate_twice();
+    const auto second = enumerate_twice();
+
+    EXPECT_THAT(first, Contains(HasSubstr("Requested NIC rdma-missing is not sampled")));
+    EXPECT_THAT(second,
+                Not(Contains(HasSubstr("Requested NIC rdma-missing is not sampled"))));
 }
 
 TEST_F(nic_traits_register_agents_test_interface,

@@ -192,11 +192,72 @@ TEST_F(nic_device_test_interface, construction_reads_only_the_identity)
     const auto nic = make_device();
 
     EXPECT_EQ(nic.get_name(), "enp226s0");
-    EXPECT_EQ(nic.get_display_name(), "enp226s0");
     EXPECT_EQ(nic.get_device_id(), k_device_id);
     EXPECT_EQ(nic.get_vendor_name(), "AMD");
     EXPECT_EQ(nic.get_pci_address().domain, k_pci_address.domain);
     EXPECT_EQ(nic.get_pci_address().location_id, k_pci_address.location_id);
+}
+
+// A NIC's messages name it by its netdev, which is the name the user passes to
+// ROCPROFSYS_SAMPLING_AINICS, and carry a number only once that number is the one its
+// tracks show.
+TEST_F(nic_device_test_interface, an_unbound_nic_is_named_by_its_netdev_alone)
+{
+    expect_identity(*m_backend);
+
+    const auto nic = make_device();
+
+    EXPECT_EQ(nic.get_display_name(), "enp226s0");
+    EXPECT_EQ(nic.describe(), "NIC device enp226s0");
+}
+
+TEST_F(nic_device_test_interface, bind_agent_puts_the_track_index_in_the_name)
+{
+    expect_identity(*m_backend);
+
+    auto nic = make_device();
+    nic.bind_agent(k_agent_index);
+
+    EXPECT_EQ(nic.describe(), "NIC [3] (enp226s0)");
+    EXPECT_EQ(nic.get_display_name(), "enp226s0");
+}
+
+TEST_F(nic_device_test_interface, a_nic_without_a_netdev_is_named_by_its_pci_address)
+{
+    EXPECT_CALL(*m_backend, get_nic_asic_info())
+        .Times(1)
+        .WillOnce(Return(asic_info{ .vendor_name = "AMD", .device_id = k_device_id }));
+    EXPECT_CALL(*m_backend, get_nic_port_info())
+        .Times(1)
+        .WillOnce(Throw(std::runtime_error("get_nic_port_info failed")));
+    EXPECT_CALL(*m_backend, get_nic_pci_address())
+        .Times(1)
+        .WillOnce(Return(k_pci_address));
+
+    const auto nic = make_device();
+
+    EXPECT_EQ(nic.get_display_name(), k_pci_bdf);
+    EXPECT_EQ(nic.describe(), "NIC device 0001:86:00.1");
+}
+
+// With neither a netdev nor a PCI address the AMD SMI index is all that is left, and it
+// is spelled out: a bare "[2]" would read as the track index, which this NIC has none.
+TEST_F(nic_device_test_interface, a_nic_without_any_address_spells_out_its_amd_smi_index)
+{
+    EXPECT_CALL(*m_backend, get_nic_asic_info())
+        .Times(1)
+        .WillOnce(Throw(std::runtime_error("get_nic_asic_info failed")));
+    EXPECT_CALL(*m_backend, get_nic_port_info())
+        .Times(1)
+        .WillOnce(Throw(std::runtime_error("get_nic_port_info failed")));
+    EXPECT_CALL(*m_backend, get_nic_pci_address())
+        .Times(1)
+        .WillOnce(Throw(std::runtime_error("amdsmi_get_nic_bus_info failed")));
+
+    const test_device nic{ m_backend, 2 };
+
+    EXPECT_EQ(nic.get_display_name(), "AMD SMI index 2");
+    EXPECT_EQ(nic.describe(), "NIC device AMD SMI index 2");
 }
 
 TEST_F(nic_device_test_interface, discover_selects_every_thor2_counter_under_all)
@@ -449,8 +510,8 @@ TEST_F(nic_device_test_interface, discover_samples_a_nic_whose_asic_info_is_unav
 
     EXPECT_EQ(nic.discover(counter_selection::parse("all"), k_every_port).outcome,
               discovery_outcome::sampled);
-    EXPECT_EQ(nic.get_device_id(), 0);
     EXPECT_THAT(nic.get_vendor_name(), IsEmpty());
+    EXPECT_EQ(nic.get_device_id(), 0);
     EXPECT_EQ(nic.get_name(), "enp226s0");
 }
 
@@ -475,7 +536,6 @@ TEST_F(nic_device_test_interface, discover_samples_a_nic_whose_netdev_is_unavail
     EXPECT_EQ(nic.discover(counter_selection::parse("all"), k_every_port).outcome,
               discovery_outcome::sampled);
     EXPECT_THAT(nic.get_name(), IsEmpty());
-    // Without a netdev the PCI address names the NIC.
     EXPECT_EQ(nic.get_display_name(), k_pci_bdf);
 }
 
