@@ -1673,7 +1673,7 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
                 terms += [
                     f'((opsel & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_HIGH_{operand} : 0u)'
                 ]
-        if not packed:
+        if not packed or (half and arch in ('rdna3', 'rdna4')):
             terms += [
                 '((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)',
             ]
@@ -3330,7 +3330,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         return None
     pre_gfx12 = arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and (
         mnemonic in ('V_FMA_F32', 'V_FMAAK_F32', 'V_FMAMK_F32')
-        or (mnemonic == 'V_FMAC_F32' and (not is_vop3 or arch == 'rdna3_5'))
+        or (mnemonic == 'V_FMAC_F32' and (not is_vop3 or arch in ('rdna3', 'rdna3_5')))
     )
     accumulate = mnemonic in ('V_FMAC_F32', 'V_FMAC_DX9_ZERO_F32', 'V_FMAC_LEGACY_F32')
     if len(dst) != 1 or len(src) != (2 if accumulate else 3):

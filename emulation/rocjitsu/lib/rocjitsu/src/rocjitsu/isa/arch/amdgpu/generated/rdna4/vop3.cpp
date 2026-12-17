@@ -3771,6 +3771,7 @@ VCvtPkF32Fp8Vop3::VCvtPkF32Fp8Vop3(const MachineInst *inst)
                               0xFFFFu),
         true);
   }
+  src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_F32_FP8);
 }
 
@@ -3810,6 +3811,7 @@ VCvtPkF32Bf8Vop3::VCvtPkF32Bf8Vop3(const MachineInst *inst)
                               0xFFFFu),
         true);
   }
+  src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_F32_BF8);
 }
 

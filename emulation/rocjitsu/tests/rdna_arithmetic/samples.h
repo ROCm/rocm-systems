@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Register inputs and digest layout of the gfx1151 arithmetic captures.
+// Register inputs and digest layout of the RDNA arithmetic captures.
 
 #pragma once
 
@@ -15,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-namespace rdna35_capture {
+namespace rdna_capture {
 
 using rocjitsu::arith::test::capture_hash_seed;
 using rocjitsu::arith::test::capture_hash_word;
@@ -83,7 +83,13 @@ constexpr uint32_t kEdge[] = {
 constexpr uint32_t kModes[] = {0x3f0, 0x2f0, 0xf0,     0x1f0,    0x200, 0x250, 0x2a0, 0x2f5,
                                0x2fa, 0x2ff, 0x8002f0, 0x800200, 0x24e, 0x2b1, 0x2c6, 0x239};
 
-inline void registers(uint32_t *p, unsigned w, unsigned sample, bool scalar, bool matrix) {
+inline uint32_t mode(unsigned sample) { return kModes[sample % std::size(kModes)]; }
+
+// Bits 8 (DX10_CLAMP) and 9 (IEEE_MODE) are absent on gfx12.
+constexpr uint32_t kGfx11OnlyMode = 0x300;
+
+inline void registers(uint32_t *p, unsigned w, unsigned sample, bool scalar, bool matrix,
+                      bool gfx12) {
   const uint32_t seed = mix(sample + 1);
   for (unsigned j = 0; j < 8; j++)
     p[j] = mix(seed + j);
@@ -101,7 +107,7 @@ inline void registers(uint32_t *p, unsigned w, unsigned sample, bool scalar, boo
   p[9] = w == 64 ? uint32_t(active >> 32) : mix(seed + 31);
   p[10] = mix(seed);
   p[11] = mix(seed + 2);
-  p[12] = kModes[sample % std::size(kModes)];
+  p[12] = gfx12 ? mode(sample) & ~kGfx11OnlyMode : mode(sample);
   p[13] = sample % 7 == 6 ? 0x42 : 0;
   p[14] = sample & 1;
   p[15] = 2;
@@ -109,11 +115,18 @@ inline void registers(uint32_t *p, unsigned w, unsigned sample, bool scalar, boo
     return;
   for (unsigned r = 0; r < kInputVgprs; r++)
     for (unsigned lane = 0; lane < w; lane++) {
-      // RDNA 3.5 WMMA requires A and B replicated every 16 lanes.
-      const unsigned l = matrix && r >= 8 && r < 24 ? lane % 16 : lane;
+      // GFX11 WMMA requires A and B replicated every 16 lanes.
+      const unsigned l = matrix && !gfx12 && r >= 8 && r < 24 ? lane % 16 : lane;
       const uint32_t x = mix(seed + 64 * r + l);
-      p[kScalarWords + w * r + lane] =
-          sample % 4 == 3 || l % 32 >= 24 ? x : kEdge[x % std::size(kEdge)];
+      uint32_t value = sample % 4 == 3 || l % 32 >= 24 ? x : kEdge[x % std::size(kEdge)];
+      if (matrix && gfx12 && r == 24) {
+        // Sparse WMMA uses v24 for eight ordered pairs of distinct two-bit indices.
+        constexpr uint32_t pairs[] = {4, 8, 12, 9, 13, 14};
+        value = 0;
+        for (unsigned n = 0; n < 8; ++n)
+          value |= pairs[mix(x + n) % std::size(pairs)] << (4 * n);
+      }
+      p[kScalarWords + w * r + lane] = value;
     }
 }
 
@@ -141,21 +154,27 @@ inline std::array<uint32_t, 64> nodes() {
   return data;
 }
 
-inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view name, bool nsa) {
+inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view name,
+                     bool scattered, bool gfx12) {
   auto reg = [&](unsigned r, unsigned l) -> uint32_t & { return p[kScalarWords + r * w + l]; };
   p[0] = kResourceBase >> 8;
   p[1] = 0;
   if (name == "IMAGE_GET_LOD") {
     // 64x64 R32_FLOAT with seven mip levels. The first four lanes of v31
     // also supply the sampler in s[32:35].
-    p[1] |= (6u << 16) | (22u << 20) | (3u << 30);
+    if (gfx12) {
+      p[1] = (6u << 12) | (22u << 17) | ((sample & 2) << 25) | (3u << 30);
+      p[3] = 0x90030fac;
+    } else {
+      p[1] = (6u << 16) | (22u << 20) | (3u << 30);
+      p[3] = 0x90060fac | ((sample & 2) << 12);
+    }
     p[2] = 15 | (63 << 14);
-    p[3] = 0x90060fac | ((sample & 2) << 12);
     p[4] = p[5] = p[6] = p[7] = 0;
     const unsigned ratio = sample % 5;
     const unsigned filter = ratio ? 3 : 1;
     reg(31, 0) = 2 | (2 << 3) | (2 << 6) | (ratio << 9);
-    reg(31, 1) = 4095u << 12;
+    reg(31, 1) = 4095u << (gfx12 ? 13 : 12);
     reg(31, 2) = (filter << 20) | (filter << 22) | ((sample % 3) << 26) | ((sample & 1) ? 64 : 0);
     reg(31, 3) = 0;
     for (unsigned l = 0; l < w; l++) {
@@ -164,7 +183,7 @@ inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view 
           quad % 5 == 0 ? 0.0f : float((1 + (sample + quad) % 31) << (quad % 4)) * 0x1p-10f;
       const float dy = quad % 5 == 0 ? 0.0f : float(1 + sample + quad) * 0x1p-9f;
       reg(8, l) = std::bit_cast<uint32_t>(l & 1 ? dx : 0.0f);
-      reg(nsa ? 10 : 9, l) = std::bit_cast<uint32_t>(l & 2 ? dy : 0.0f);
+      reg(scattered ? 10 : 9, l) = std::bit_cast<uint32_t>(l & 2 ? dy : 0.0f);
     }
     return;
   }
@@ -173,9 +192,9 @@ inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view 
   p[1] |= ((sample % 4) << 23) | ((sample & 4) << 29); // GROW and sorting
   p[2] = 3;
   p[3] = 0x80000000 | ((sample & 1) << 24) | (uint32_t(pointer_flags) << 23);
-  const unsigned extent = nsa ? 11 : 9 + wide;
-  const unsigned origin = nsa ? 12 : extent + 1;
-  const unsigned dir = nsa ? 16 : origin + 3;
+  const unsigned extent = scattered ? 11 : 9 + wide;
+  const unsigned origin = scattered ? 12 : extent + 1;
+  const unsigned dir = scattered ? 16 : origin + 3;
   for (unsigned l = 0; l < w; l++) {
     const unsigned tag = (l + sample) % 6;
     reg(8, l) = (tag < 4 ? 0 : tag == 4 ? 8 : 16) | tag;
@@ -185,9 +204,9 @@ inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view 
     reg(origin, l) = std::bit_cast<uint32_t>(float(l % 13) * 0.125f);
     reg(origin + 1, l) = std::bit_cast<uint32_t>(float(l % 5) * 0.25f);
     reg(origin + 2, l) = 0;
-    // Use A16 for NSA. An inverse direction occupies the high half
+    // The GFX11 NSA forms use A16. An inverse direction occupies the high half
     // of each direction register instead of three additional registers.
-    if (nsa) {
+    if (scattered && !gfx12) {
       reg(dir, l) = reg(dir + 1, l) = 0x7c000000;
       reg(dir + 2, l) = 0x3c003c00;
     } else {
@@ -205,36 +224,38 @@ public:
   unsigned out;
   std::vector<uint32_t> inputs;
 
-  Samples(unsigned w, bool scalar, bool matrix = false)
+  Samples(unsigned w, bool gfx12, bool scalar, bool matrix = false)
       : count(scalar ? 128 : 20), in(kScalarWords + (scalar ? 0 : kInputVgprs * w)),
         out(kScalarWords + (scalar ? 0 : kOutputVgprs * w)), inputs(count * in) {
     for (unsigned i = 0; i < count; i++)
-      registers(inputs.data() + i * in, w, i, scalar, matrix);
+      registers(inputs.data() + i * in, w, i, scalar, matrix, gfx12);
   }
 
-  void setup_image(unsigned w, const Instruction &inst, const Form &form) {
+  void setup_image(unsigned w, bool gfx12, const Instruction &inst, const Form &form) {
     for (unsigned i = 0; i < count; i++) {
       uint32_t *p = inputs.data() + i * in;
-      registers(p, w, i, false, false);
-      graphics(p, w, i, inst.name, form.length == 3);
+      registers(p, w, i, false, false, gfx12);
+      graphics(p, w, i, inst.name, form.length == 3, gfx12);
     }
   }
 };
 // Most forms reuse the same register file. Graphics forms install their
-// descriptors and scatter the vector operands differently for NSA encodings.
+// descriptors and scatter the vector operands for GFX11 NSA and GFX12 encodings.
 class Inputs {
 public:
   Samples scalar, vector, matrix, image;
-  explicit Inputs(unsigned w)
-      : scalar(w, true), vector(w, false), matrix(w, false, true), image(w, false) {}
+  bool gfx12;
+  Inputs(unsigned w, bool gfx12)
+      : scalar(w, gfx12, true), vector(w, gfx12, false), matrix(w, gfx12, false, true),
+        image(w, gfx12, false), gfx12(gfx12) {}
   Samples &batch(const Instruction &ins) {
-    if (ins.name.starts_with("S_"))
+    if (ins.name.starts_with("S_") || ins.name.starts_with("V_S_"))
       return scalar;
-    if (ins.name.starts_with("V_WMMA_"))
+    if (ins.name.starts_with(gfx12 ? "V_SWMMAC_" : "V_WMMA_"))
       return matrix;
     if (ins.name.starts_with("IMAGE_"))
       return image;
     return vector;
   }
 };
-} // namespace rdna35_capture
+} // namespace rdna_capture

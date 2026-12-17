@@ -12,6 +12,9 @@
 #include "sanitizer_diagnostic_test_util.h"
 #include "scoped_temp.h"
 #include "shell_quote.h"
+#include "syscall_error_filter.h"
+
+#include "rocjitsu/kmd/linux/syscall_compat.h"
 
 #include <flatbuffers/util.h>
 #include <gtest/gtest.h>
@@ -208,6 +211,41 @@ TEST(RocjitsuCliDaemon, LaunchesApplicationAfterDaemonIsReady) {
   EXPECT_FALSE(std::filesystem::exists(socket_path));
 }
 
+TEST(RocjitsuCliDaemon, VacantStandardSlotsRemainVacantOnlyInTheApplication) {
+  // The readiness pipe can take two low numbers. Releasing it must
+  // leave the daemon able to allocate even after the application
+  // restores its own files. Exercise each pair and the fully vacant case.
+  for (unsigned mask : {3u, 5u, 6u, 7u}) {
+    SCOPED_TRACE(mask);
+    ScopedTempDirectory directory;
+    ASSERT_TRUE(initialize_runtime_directory(directory, "rj-l-"));
+    const std::string runtime = directory.path() + "/rocjitsu";
+    std::string check;
+    for (int fd = 0; fd <= STDERR_FILENO; ++fd) {
+      check += "[ -L /proc/self/fd/" + std::to_string(fd) + " ] ";
+      check += (mask & (1u << fd)) ? "&& exit 42\n" : "|| exit 43\n";
+    }
+    check += "exec \"$1\" --gtest_filter=InterposerDupTest.TrackedMunmapFailureUsesLibcErrno "
+             "</dev/null >/dev/null 2>/dev/null";
+    const pid_t launcher = fork();
+    ASSERT_GE(launcher, 0);
+    if (launcher == 0) {
+      setenv("XDG_RUNTIME_DIR", directory.path().c_str(), 1);
+      setenv("ROCJITSU_RUNTIME_DIR", runtime.c_str(), 1);
+      for (int fd = 0; fd <= STDERR_FILENO; ++fd)
+        if (mask & (1u << fd))
+          close(fd);
+      execl(daemon_bin(), daemon_bin(), "--daemon", "--config", daemon_config(), "--", "/bin/sh",
+            "-c", check.c_str(), "stdio", interposer_dup_bin(), nullptr);
+      _exit(127);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(launcher, &status, 0), launcher);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+  }
+}
+
 class DaemonTest : public ::testing::Test {
 protected:
   // Config the daemon is launched with. The base fixture uses the plain KMD
@@ -311,7 +349,9 @@ protected:
       cmd += " --gtest_filter=";
       cmd += gtest_filter;
     }
-    cmd += " 2>&1";
+    // Clients exercise descriptor exhaustion even when the test runner
+    // inherits a terminal or regular file that the worker cannot copy.
+    cmd += " </dev/null 2>&1";
 
     ProcessResult result;
     std::array<char, 4096> buf;
@@ -573,10 +613,30 @@ TEST_F(DaemonPluginTest, LoggingPluginDispatchLogged) {
 //
 // Runs the interposer dup/dup2/dup3 regression binary against a live daemon, so
 // open("/dev/kfd") is serviced by the RemoteDriver (Remote backend) rather than
-// the in-process SimulatedKfd. This gives the fd/backend state machine coverage
-// on the remote path — the primary-fd re-mint (reissue_synthetic_kfd_fd) and the
-// invalidation-vs-open serialization — which the CLI-launched (local) variant of
-// the same tests cannot reach.
+// the in-process SimulatedKfd.
+
+TEST_F(DaemonTest, InterposerKfdExhaustionRemote) {
+  auto r = run_hip_test(interposer_dup_bin(),
+                        "InterposerDupTest.KfdOpenAndDupPreserveRoutingOnExhaustion");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
+TEST_F(DaemonTest, InterposerKfdOpenReplacesStaleDrmTrackingRemote) {
+  auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.KfdOpenReplacesStaleDrmTracking");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
+TEST_F(DaemonTest, InterposerEventWaitThreadExitRemote) {
+  auto r =
+      run_hip_test(interposer_dup_bin(), "InterposerDupTest.EventWaitAllowsThreadExitFromSignal");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
+TEST_F(DaemonTest, InterposerKfdOverwriteRaceRemote) {
+  auto r = run_hip_test(interposer_dup_bin(),
+                        "InterposerDupTest.KfdOverwriteRaceKeepsRoutingConsistent");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
 
 TEST_F(DaemonTest, ForkserverChildrenInitializeIndependentBackends) {
   const ProcessResult result =
@@ -588,6 +648,11 @@ TEST_F(DaemonTest, ForkserverChildrenInitializeIndependentBackends) {
 TEST_F(DaemonTest, InterposerDupReopenAfterPrimaryOverwriteRemote) {
   auto r = run_hip_test(interposer_dup_bin(),
                         "InterposerDupTest.ReopenAfterPrimaryOverwriteKeepsBackend");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
+TEST_F(DaemonTest, InterposerRemoteOpenAvoidsPendingTargets) {
+  auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.RemoteOpenAvoidsPendingTargets");
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 
@@ -610,8 +675,22 @@ TEST_F(DaemonTest, InterposerDup2OverPrimaryInvalidatesRemote) {
 }
 
 TEST_F(DaemonTest, InterposerProcMapsNamesRemoteKfdMarker) {
-  auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.ProcMapsNamesRemoteKfdMarker");
-  EXPECT_EQ(r.exit_code, 0) << r.output;
+  const auto check = [&] {
+    auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.ProcMapsNamesRemoteKfdMarker");
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(r.output.find("[  SKIPPED ]"), std::string::npos) << r.output;
+  };
+  std::thread([&] {
+    // Exclude inherited logs and locks from both clients without
+    // closing any files in the fixture's table.
+    ASSERT_EQ(syscall(SYS_close_range, 3U, ~0U, 2U /* CLOSE_RANGE_UNSHARE */), 0);
+    check();
+    // A legacy KFD keeps private fdinfo readers. They must not prevent
+    // the maps worker from copying the table when no spare slot remains.
+    rocjitsu::test::set_syscall_error(SYS_fcntl, EINVAL, 1027 /* F_DUPFD_QUERY */);
+    rocjitsu::test::set_syscall_error(SYS_statmount, ENOSYS);
+    check();
+  }).join();
 }
 
 TEST_F(DaemonTest, ShortHugeReplacementClearsSvmTail) {
@@ -626,6 +705,17 @@ TEST_F(DaemonTest, ShortHugeReplacementClearsSvmTail) {
 TEST_F(DaemonTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   auto r = run_hip_test(interposer_dup_bin(),
                         "InterposerDupTest.ClientHostChangesClearOnlyReplacedSvmPolicy");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
+TEST_F(DaemonTest, InterposerStartupDuringNativeFifoWait) {
+  auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.StartupDuringNativeFifoWait");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
+TEST_F(DaemonTest, RemoteRenderGrowthPreservesBacking) {
+  auto r =
+      run_hip_test(interposer_dup_bin(), "InterposerDupTest.RemoteRenderGrowthPreservesBacking");
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 

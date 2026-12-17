@@ -25,6 +25,12 @@ extern "C" {
 /// @details Represents a fully configured virtual machine including topology,
 /// memory, loaded programs, and pending dispatches. All configuration is driven
 /// by the JSON config passed to rj_vm_create or rj_vm_create_from_string.
+///
+/// On Linux, a native embedding host can leave descriptors 0 through 2
+/// vacant. VM operations that acquire files temporarily occupy vacancies
+/// with non-writable guards. Serialize closes and redirects into vacant
+/// slots with these operations. Native dup2/dup3 can redirect a slot
+/// that stays occupied.
 typedef struct rj_vm_t rj_vm_t;
 
 /// @brief Platform-specific handle type (fd on Linux, HANDLE on Windows).
