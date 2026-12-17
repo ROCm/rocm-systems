@@ -606,19 +606,18 @@ the patch when the upstream handler passes the same check.
 
 These QEMU fixes do not change the VFIO-user protocol. Standard
 descriptorless peer BAR DMA maps carry no owner trailer or socket ordinal;
-the server resolves them through its live PCI BAR address decoder. For a two-
-or four-GPU peer-admission diagnostic, pass
-`--p2v-switch-topology`. It places every ordered GPU socket behind its own
-downstream port of one X3130 switch. The option requires exactly two or four
-sockets and does not change the default PCI layout. A four-GPU run also needs
-BAR0 to cover each GPU's used VRAM; the default 256 MiB aperture with a 1 GiB
-guest VRAM limit is insufficient for peer admission. The switch option alone
+the server resolves them through its live PCI BAR address decoder. For
+two, four or eight local GPUs, `--p2v-switch-topology` places each GPU on
+its own downstream port of one X3130 switch in socket order. Eight GPUs
+require a local run without socket networking. Size each BAR0 to cover
+the VRAM used in the guest. For example, a 1 GiB guest VRAM limit needs
+at least a 1 GiB aperture for peer admission. The switch option alone
 does not qualify peer mappings or coherent traffic.
 Preserve the exact QEMU source commit, patch choice, binary hash, launcher
 arguments, and server binary hash in the run record.
 
 The selected gfx1250 AMDKFD driver requires PCIe atomics to guest RAM before
-it exposes a ROCm device. For the two-GPU switch path, pass
+it exposes a ROCm device. For any of these switch layouts, pass
 `--p2v-atomic-root` only with a server that implements aligned guest-RAM
 atomics. The launcher checks that patched QEMU exposes the root and switch
 properties, then enables both root completion widths and routing on that
