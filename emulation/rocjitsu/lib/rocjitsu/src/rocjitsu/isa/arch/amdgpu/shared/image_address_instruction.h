@@ -81,18 +81,19 @@ class ImageAddressInstruction : public Encoding {
     m.image_address = this->src_operand(0);
     m.image_coordinates = selectors();
     if constexpr (ray) {
-      const auto bases = m.image_coordinates;
-      unsigned words = 0;
-      for (unsigned group = 0; group < 5; ++group) {
-        const auto width = ray_group_width(group);
-        if (!gfx10 && scattered()) {
-          for (unsigned i = 0; i < width; ++i) {
-            m.image_coordinates[words + i] = bases[group] + i;
-          }
-        }
-        words += width;
+      constexpr bool wide = Form.kind == ImageAddressKind::Bvh64;
+      if (!gfx10 && scattered()) {
+        m.image_coordinates = bvh_grouped_registers(wide, e.a16, m.image_coordinates);
       }
-      m.image_prefix_words = words;
+      const unsigned words = bvh_address_words(wide, e.a16);
+      if constexpr (gfx12) {
+        m.bvh_resource = e.rsrc;
+        m.bvh_pointer_words = 1 + wide;
+        // Always read the pointer. Only a fetchable node consumes the ray.
+        m.image_coordinate_count = words;
+      } else {
+        m.image_prefix_words = words;
+      }
       return words;
     } else {
       m.image_a16 = e.a16;

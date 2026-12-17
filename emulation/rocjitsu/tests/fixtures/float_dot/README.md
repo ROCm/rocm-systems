@@ -35,7 +35,7 @@ regressions retain intermediate F16 overflow-mode and cancellation witnesses.
 Comparisons include every output bit, including NaNs and preserved halves.
 
 The GFX11 fixtures also exercise RDNA 3.5 dispatch. For results collected
-directly on a Radeon 8060S, see the [gfx1151 replay](../../rdna35_arithmetic/README.md).
+directly on a Radeon 8060S, see the [gfx1151 replay](../../rdna_arithmetic/README.md).
 
 ## RDNA matrix regressions
 

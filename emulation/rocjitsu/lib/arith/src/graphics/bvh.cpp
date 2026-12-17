@@ -10,15 +10,10 @@
 namespace {
 using namespace rocjitsu::arith;
 // Validate before accessing operands and compute every result before committing D.
-template <int Lanes, bool Gfx115x = false>
+template <int Lanes>
 int execute(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
             const void *nodes, uint32_t node_stride, ExecMask<Lanes> fetch_mask,
             const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls) {
-  if constexpr (!Gfx115x) {
-    if (int error = loose_only(flags, false)) {
-      return error;
-    }
-  }
   if (int error = validate(flags, mode)) {
     return error;
   }
@@ -26,7 +21,9 @@ int execute(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
   if (controls->grow > 255 || controls->sort > 3 || controls->sort_enabled > 1 ||
-      controls->barycentrics > 1 || controls->pointer_flags > 1) {
+      controls->barycentrics > 1 || controls->pointer_flags > 1 || controls->gfx12 > 1 ||
+      controls->sort_triangles_first > controls->gfx12 ||
+      controls->box_node_64b > controls->gfx12) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   uint32_t result[4 * Lanes];
@@ -42,7 +39,7 @@ int execute(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
   }
 #endif
   kernel(Lanes, exec_mask, fetch_mask, nodes, node_stride, rays, *controls, result,
-         Gfx115x && is_exact(flags));
+         is_exact(flags));
   if (exec_mask == ~ExecMask<Lanes>(0)) {
     for (int i = 0; i < 4; ++i) {
       __builtin_memcpy(d[i], result + i * Lanes, Lanes * sizeof(uint32_t));
@@ -85,13 +82,13 @@ int rj_internal_arith_image_bvh_intersect_ray_w32_gfx1150(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const void *nodes, uint32_t node_stride, uint32_t fetch_mask,
     const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls) {
-  return execute<32, true>(flags, exec_mask, instruction_flags, d, nodes, node_stride, fetch_mask,
-                           rays, controls);
+  return execute<32>(flags, exec_mask, instruction_flags, d, nodes, node_stride, fetch_mask, rays,
+                     controls);
 }
 int rj_internal_arith_image_bvh_intersect_ray_w64_gfx1150(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const void *nodes, uint32_t node_stride, uint64_t fetch_mask,
     const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls) {
-  return execute<64, true>(flags, exec_mask, instruction_flags, d, nodes, node_stride, fetch_mask,
-                           rays, controls);
+  return execute<64>(flags, exec_mask, instruction_flags, d, nodes, node_stride, fetch_mask, rays,
+                     controls);
 }

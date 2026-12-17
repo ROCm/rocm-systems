@@ -56,7 +56,7 @@ enum RayFlag {
   SkipProcedural = 512
 };
 
-// The gfx1151 intersection unit uses RTZ and flushes FP32 subnormals on
+// The GFX11 and GFX12 four-child intersection path uses RTZ and flushes FP32 subnormals on
 // input and after each arithmetic step, independently of guest MODE.
 template <bool Exact = true> inline float flush(float value) {
   const uint32_t bits = bit_cast<uint32_t>(value);
@@ -75,6 +75,10 @@ template <bool Exact = true> inline float multiply(float a, float b) {
   return flush<Exact>(graphics_rounding::multiply_f32(a, b, 3));
 }
 
+inline bool culls_both_faces(uint32_t flags) {
+  return (flags & (CullBack | CullFront | DoubleSided)) == (CullBack | CullFront);
+}
+
 // Invalid rays discard the entire node, including triangle ID and barycentrics.
 inline bool prepare_ray(Ray &ray) {
   if (__builtin_isnan(ray.extent)) {
@@ -90,7 +94,7 @@ inline bool prepare_ray(Ray &ray) {
     ray.direction[axis] = flush(ray.direction[axis]);
     ray.inverse[axis] = flush(ray.inverse[axis]);
   }
-  if ((ray.flags & (CullBack | CullFront | DoubleSided)) == (CullBack | CullFront)) {
+  if (culls_both_faces(ray.flags)) {
     ray.flags |= SkipTriangles;
   }
   return true;
@@ -106,16 +110,20 @@ inline bool discards_all_opacities(uint32_t flags) {
 }
 
 // Test opacity and primitive-type culling before evaluating a child box.
-inline bool culled_child(uint32_t flags, uint32_t pointer, uint32_t metadata) {
+inline bool culled_child(uint32_t flags, uint32_t pointer, uint32_t metadata, bool gfx12) {
   const unsigned force = flags & (ForceOpaque | ForceNonOpaque);
+  // gfx12 uses only the child metadata for primitive culling. A triangle tag
+  // can describe a procedural primitive in a triangle slot.
   const auto type = BvhNodeType(pointer & 7);
   return ((metadata & 1) && force != ForceNonOpaque && (flags & CullOpaque)) ||
          ((metadata & 2) && force != ForceOpaque && (flags & CullNonOpaque)) ||
-         (((metadata & 4) || type <= BvhNodeType::Triangle3) && (flags & SkipTriangles)) ||
-         (((metadata & 8) || type == BvhNodeType::Procedural) && (flags & SkipProcedural));
+         (((metadata & 4) || (!gfx12 && type <= BvhNodeType::Triangle3)) &&
+          (flags & SkipTriangles)) ||
+         (((metadata & 8) || (!gfx12 && type == BvhNodeType::Procedural)) &&
+          (flags & SkipProcedural));
 }
 
-// gfx1151 adds GROW units of the last distance's least significant bit.
+// The intersection unit adds GROW units of the last distance's least significant bit.
 // Crossing a power of two doubles the spacing. Discard a partial step.
 inline float grow_box_distance(float last, unsigned grow) {
   if (!(last > 0) || last == kInfinity) {
@@ -126,6 +134,52 @@ inline float grow_box_distance(float last, unsigned grow) {
   const uint32_t steps =
       grow <= to_next_exponent ? grow : to_next_exponent + (grow - to_next_exponent) / 2;
   return bit_cast<float>(minimum(bits + steps, 0x7f7fffffu));
+}
+
+// A gfx12 high-precision 64-byte box stores a common exponent per axis
+// and a sign plus 17 mantissa bits per plane. Reconstruct the outer
+// endpoint of each quantization interval.
+inline uint32_t high_precision_bound(uint32_t plane, unsigned exponent, bool upper) {
+  const uint32_t sign = (plane & 0x20000u) << 14;
+  const uint32_t mantissa = plane & 0x1ffffu;
+  const bool outward = bool(sign) != upper;
+  if (!mantissa) {
+    const uint32_t last = exponent > 17 ? ((exponent - 16) << 23) - 1 : 0x7fffffu;
+    return sign | (outward ? last : 0);
+  }
+  const unsigned shift = minimum(exponent, unsigned(__builtin_clz(mantissa) - 15));
+  exponent -= shift;
+  const unsigned discarded = 7 + shift;
+  const uint32_t tail = outward && exponent != 255 ? (1u << discarded) - 1 : 0;
+  return sign | (exponent << 23) | ((mantissa << discarded) & 0x7fffffu) | tail;
+}
+
+// Expand the 80-bit header and 24 consecutive 18-bit planes to the
+// Box32 layout shared by the scalar and SIMD intersection kernels.
+inline void expand_high_precision_box(uint32_t (&node)[32]) {
+  uint32_t packed[16];
+  __builtin_memcpy(packed, node, sizeof(packed));
+  uint32_t base = packed[0] << 3;
+  const unsigned tags = (packed[0] >> 29) | (packed[1] << 3);
+  const unsigned flags = (packed[1] >> 9) & 0x7fffu;
+  const unsigned exponents = (packed[1] >> 24) | (packed[2] << 8);
+  node[28] = 0;
+  for (unsigned i = 0; i < 4; ++i) {
+    const unsigned tag = (tags >> (3 * i)) & 7;
+    node[i] = base | tag;
+    base += tag == Box32 || tag == Instance ? 16 : 8;
+    node[28] |= ((flags >> (4 * i)) & 15u) << (8 * i);
+  }
+  for (unsigned i = 0; i < 24; ++i) {
+    const unsigned start = 80 + i * 18;
+    const unsigned shift = start % 32;
+    uint32_t plane = packed[start / 32] >> shift;
+    if (shift > 14) {
+      plane |= packed[start / 32 + 1] << (32 - shift);
+    }
+    const unsigned exponent = (exponents >> (8 * (i % 3))) & 255;
+    node[4 + i] = high_precision_bound(plane, exponent, i % 6 >= 3);
+  }
 }
 
 // Intersect four decoded boxes and apply the resource sorting/tie policy.
@@ -142,7 +196,8 @@ inline BvhResultWords box(const Node &node, const rj_internal_arith_bvh_controls
   for (int child_index = 0; child_index < children.size(); ++child_index) {
     children[child_index] = kInvalidNode;
     if (node[child_index] == kInvalidNode ||
-        culled_child(ray.flags, node[child_index], half ? 0 : node[28] >> (8 * child_index))) {
+        culled_child(ray.flags, node[child_index], half ? 0 : node[28] >> (8 * child_index),
+                     resource.gfx12)) {
       continue;
     }
 #if defined(RJ_ARITH_BVH_SIMD)
@@ -206,7 +261,7 @@ inline BvhResultWords box(const Node &node, const rj_internal_arith_bvh_controls
         Exact ? grow_box_distance(last, resource.grow) : last * (1.0f + resource.grow * 0x1p-24f);
     if (first <= limit) {
       children[child_index] = node[child_index];
-      // gfx1151 truncates and flushes the sort keys like the slab distances.
+      // The intersection unit truncates and flushes the sort keys like the slab distances.
       float key = first;
       if (resource.sort == 1) {
         key = Exact ? subtract(first, last) : first - last;
@@ -219,9 +274,23 @@ inline BvhResultWords box(const Node &node, const rj_internal_arith_bvh_controls
   }
   if (resource.sort_enabled) {
     // GPURT's four-input sorting network defines tie order, including missed children.
+    const auto less = [&](int a, int b) {
+      if (resource.sort_triangles_first) {
+        // gfx1201 gives tag 1 priority over the other triangle tags.
+        const auto priority = [](uint32_t child) {
+          const unsigned tag = child & 7;
+          return tag == Triangle1 ? 0 : tag <= Triangle3 ? 1 : 2;
+        };
+        const int pa = priority(children[a]), pb = priority(children[b]);
+        if (pa != pb) {
+          return pa < pb;
+        }
+      }
+      return keys[a] < keys[b];
+    };
     const auto order = [&](int first_child, int second_child) {
       if (children[first_child] == kInvalidNode ||
-          (children[second_child] != kInvalidNode && keys[second_child] < keys[first_child])) {
+          (children[second_child] != kInvalidNode && less(second_child, first_child))) {
         swap(children[first_child], children[second_child]);
         swap(keys[first_child], keys[second_child]);
       }
@@ -239,6 +308,20 @@ inline BvhResultWords box(const Node &node, const rj_internal_arith_bvh_controls
 template <bool Exact>
 inline BvhResultWords triangle(const Node &node, const rj_internal_arith_bvh_controls &resource,
                                const Ray &ray) {
+  const int triangle_index = static_cast<int>(ray.node_type);
+  const unsigned control = (node[15] >> (8 * triangle_index)) & 255;
+  const unsigned force = ray.flags & (ForceOpaque | ForceNonOpaque);
+  const bool opaque = force == ForceOpaque || ((control & 128) && force != ForceNonOpaque);
+  const bool cull_opacity = ray.flags & (opaque ? CullOpaque : CullNonOpaque);
+  const bool gfx12_flags = resource.gfx12 && resource.pointer_flags;
+  if (gfx12_flags && (control & 64)) {
+    // A procedural primitive returns a candidate at zero distance without
+    // testing the vertices. The signs of I and J encode type and opacity.
+    const bool hit = !cull_opacity && !(ray.flags & SkipProcedural);
+    return {bit_cast<uint32_t>(hit ? 0.f : kInfinity), bit_cast<uint32_t>(1.f),
+            resource.barycentrics ? bit_cast<uint32_t>(-1.f) : control,
+            resource.barycentrics ? bit_cast<uint32_t>(opaque ? 1.f : -1.f) : uint32_t(hit)};
+  }
   // RRA TriangleNode::GetTriangle maps each tag onto three of the five vertices.
   static constexpr int vertices[][3] = {{0, 1, 2}, {1, 3, 2}, {2, 3, 4}, {2, 4, 0}};
   const auto vertex = [&](int vertex_index) {
@@ -334,7 +417,7 @@ inline BvhResultWords triangle(const Node &node, const rj_internal_arith_bvh_con
   // the top-left rule uses the same projected endpoints. For a horizontal
   // edge the dominant ray direction determines the orientation of X.
   const auto covers_edge = [&](int edge_index) {
-    // gfx1151 tests the edge before multiplying by the dominant
+    // The intersection unit tests the edge before multiplying by the dominant
     // direction. A nonzero edge can have a flushed barycentric weight.
     const bool reverse = ray.direction[dominant_axis] < 0;
     const float edge =
@@ -361,10 +444,6 @@ inline BvhResultWords triangle(const Node &node, const rj_internal_arith_bvh_con
       Exact ? ((denominator > 0 && numerator >= 0) || (denominator < 0 && numerator <= 0))
             : (denominator != 0 && numerator / denominator >= 0);
   const bool intersect = forward && covers_edge(0) && covers_edge(1) && covers_edge(2);
-  const int triangle_index = static_cast<int>(ray.node_type);
-  const unsigned control = (node[15] >> (8 * triangle_index)) & 255;
-  const unsigned force = ray.flags & (ForceOpaque | ForceNonOpaque);
-  const bool opaque = force == ForceOpaque || ((control & 128) && force != ForceNonOpaque);
   // In pointer-flag mode ID bits 4 and 5 disable face culling and reverse winding, respectively.
   const bool double_sided =
       (ray.flags & DoubleSided) || (resource.pointer_flags && (control & (1u << 4)));
@@ -381,8 +460,7 @@ inline BvhResultWords triangle(const Node &node, const rj_internal_arith_bvh_con
   numerator = orient(numerator);
   denominator = orient(denominator);
   const bool cull_face = !double_sided && (ray.flags & (denominator >= 0 ? CullFront : CullBack));
-  const bool culled = cull_face || (ray.flags & (opaque ? CullOpaque : CullNonOpaque));
-  const bool hit = intersect && !culled;
+  const bool hit = intersect && !cull_face && !cull_opacity && !(ray.flags & SkipTriangles);
   if (resource.barycentrics) {
     if (!hit) {
       numerator =
@@ -394,8 +472,13 @@ inline BvhResultWords triangle(const Node &node, const rj_internal_arith_bvh_con
     const auto encode = [](float value) {
       return __builtin_isnan(value) ? 0xffc00000u : bit_cast<uint32_t>(value);
     };
-    return {bit_cast<uint32_t>(numerator), encode(denominator), encode(bary[control & 3]),
-            encode(bary[(control >> 2) & 3])};
+    uint32_t i = encode(bary[control & 3]);
+    uint32_t j = encode(bary[(control >> 2) & 3]);
+    if (gfx12_flags) {
+      i &= 0x7fffffffu;
+      j = (j & 0x7fffffffu) | (uint32_t(!opaque) << 31);
+    }
+    return {bit_cast<uint32_t>(numerator), encode(denominator), i, j};
   }
   // With pointer flags disabled the node holds a base primitive ID shared by its triangles.
   const uint32_t id = resource.pointer_flags ? control : node[15] + triangle_index;
@@ -416,8 +499,12 @@ inline void execute(int lanes, uint64_t exec_mask, uint64_t fetch_mask, const vo
     if ((fetch_mask >> lane) & 1) {
       auto ray = rays[lane];
       const bool is_triangle = ray.node_type <= Triangle3;
+      // SKIP_TRIANGLES returns a miss on gfx12. Culling both faces still
+      // discards the entire triangle node, including its return metadata.
+      const bool discard_triangle = (exact && culls_both_faces(ray.flags)) ||
+                                    (!controls.gfx12 && (ray.flags & SkipTriangles));
       if (ray.node_type <= Box32 && (!exact || prepare_ray(ray)) &&
-          !discards_all_opacities(ray.flags) && !(is_triangle && (ray.flags & SkipTriangles))) {
+          !discards_all_opacities(ray.flags) && !(is_triangle && discard_triangle)) {
         // Each node kind reads only the words supplied by its complete fetch.
         uint32_t node[32];
         __builtin_memcpy(node,
@@ -427,6 +514,10 @@ inline void execute(int lanes, uint64_t exec_mask, uint64_t fetch_mask, const vo
           value =
               exact ? triangle<true>(node, controls, ray) : triangle<false>(node, controls, ray);
         } else {
+          if (ray.node_type == Box16 && controls.box_node_64b) {
+            expand_high_precision_box(node);
+            ray.node_type = Box32;
+          }
           value = exact ? box<true>(node, controls, ray) : box<false>(node, controls, ray);
         }
       }

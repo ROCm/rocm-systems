@@ -8654,6 +8654,68 @@ TEST(ArithBridgeTest, Fp8WidenSelectorsAndPairAliases) {
   }
 }
 
+// gfx1201 reads inline 1.0 as the packed bytes of 0x3f800000.
+TEST(ArithBridgeTest, Rdna4PackedFp8WidenReadsFullInlineConstant) {
+  constexpr uint16_t one = 242;
+  for (unsigned width : {32u, 64u}) {
+    BridgeFixture f(rocjitsu::IsaFamily::Rdna4, width,
+                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+    ASSERT_FALSE(testing::Test::HasFatalFailure());
+    const unsigned lane = width - 1;
+    f.wave->set_exec(uint64_t{1} << lane);
+    f.wave->set_trapsts(0x42);
+    for (bool bf8 : {false, true}) {
+      for (unsigned form : {0u, 1u, 2u}) {
+        const bool high = form == 2;
+        auto inst =
+            form == 0
+                ? f.decoder->decode_window(rdna4::build_vop1(
+                      bf8 ? rdna4::kVCvtPkF32Bf8Vop1 : rdna4::kVCvtPkF32Fp8Vop1, {.src0 = one}))
+                : f.decoder->decode_window(
+                      rdna4::build_vop3(bf8 ? rdna4::kVCvtPkF32Bf8Vop3 : rdna4::kVCvtPkF32Fp8Vop3,
+                                        {.opsel = uint8_t(high), .src0 = one}));
+        ASSERT_TRUE(inst.succeeded());
+        f.cu->write_vgpr(f.base(), lane, 0xdeadbeef);
+        f.cu->write_vgpr(f.base() + 1, lane, 0xdeadbeef);
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base(), lane), high ? 0x80000000u : 0u);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, lane),
+                  high ? (bf8 ? 0x3fe00000u : 0x3ff00000u) : 0u);
+        EXPECT_EQ(f.wave->trapsts(), 0x42u);
+      }
+    }
+  }
+}
+
+// On gfx1201, SRC0 0x188 addresses v8.h in VOP1 and v136 in VOP3.
+TEST(ArithBridgeTest, Rdna4PackedFp8WidenDecodesShortAndWideVgprSelectors) {
+  for (unsigned width : {32u, 64u}) {
+    BridgeFixture f(rocjitsu::IsaFamily::Rdna4, width,
+                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+    ASSERT_FALSE(testing::Test::HasFatalFailure());
+    f.wave->set_exec(1);
+    f.cu->write_vgpr(f.base() + 8, 0, 0x38380000u);
+    f.cu->write_vgpr(f.base() + 136, 0, 0x00004040u);
+    for (bool bf8 : {false, true}) {
+      for (bool wide : {false, true}) {
+        auto inst =
+            wide ? f.decoder->decode_window(rdna4::build_vop3(
+                       bf8 ? rdna4::kVCvtPkF32Bf8Vop3 : rdna4::kVCvtPkF32Fp8Vop3, {.src0 = 0x188}))
+                 : f.decoder->decode_window(rdna4::build_vop1(
+                       bf8 ? rdna4::kVCvtPkF32Bf8Vop1 : rdna4::kVCvtPkF32Fp8Vop1, {.src0 = 0x188}));
+        ASSERT_TRUE(inst.succeeded());
+        auto src = inst.value()->src_operand(0)->to_register_ref();
+        ASSERT_TRUE(src);
+        EXPECT_EQ(*src, (RegisterRef{RegClass::VGPR, uint16_t(wide ? 136 : 8), 1}));
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        const uint32_t expected = wide ? 0x40000000u : (bf8 ? 0x3f000000u : 0x3f800000u);
+        EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), expected);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), expected);
+      }
+    }
+  }
+}
+
 // Gfx1201 literals include source-byte selection after routing, a destination
 // alias, an integer SGPR seed and an FP32 SGPR observed even on a masked row.
 TEST(ArithBridgeTest, Rdna4Fp8DppRoutesOriginalWordsAndPreservesObservers) {
@@ -9601,7 +9663,7 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
     for (unsigned lanes : {32u, 64u}) {
       for (unsigned form = 0; form < 4; ++form) {
         for (bool is_unsigned : {false, true}) {
-          for (unsigned selection = 0; selection < 4; ++selection) {
+          for (unsigned selection = 0; selection < (form == 2 ? 8u : 4u); ++selection) {
             for (bool modifiers : {false, true}) {
               for (unsigned rounding : {0u, 3u}) {
                 for (unsigned destination : {0u, 1u, 2u}) {
@@ -9609,7 +9671,7 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
                     const bool packed = form >= 2, half_sources = form != 3;
                     const bool high_a = half_sources && (selection & 1);
                     const bool high_b = half_sources && packed && (selection & 2);
-                    const bool high_d = !packed && (selection & 2);
+                    const bool high_d = packed ? (selection & 4) : (selection & 2);
                     ArithmeticPolicy policy{.semantics = ArithmeticSemantics::BitExactBestEffort};
                     if (policy_kind == 1 || policy_kind == 2) {
                       policy.semantics = ArithmeticSemantics::BitExactBestEffort;
@@ -9720,6 +9782,11 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
                                                is_unsigned ? 65535.0 : 32767.0);
                           result |= uint32_t(uint16_t(int32_t(std::nearbyint(scaled))))
                                     << (operand * 16);
+                        }
+                        // On gfx1100 and gfx1201 a packed high destination
+                        // duplicates the converted first source in both halves.
+                        if (packed && high_d) {
+                          result = (result & 0xffffu) * 0x10001u;
                         }
                         const unsigned shift = high_d ? 16 : 0;
                         expected =
