@@ -19,6 +19,7 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:emission-handshake-tls-contract-tests>
     $<TARGET_OBJECTS:output-format-tests>
     $<TARGET_OBJECTS:output-summary-tests>
+    $<TARGET_OBJECTS:generate-tests>
     $<TARGET_OBJECTS:parse-numeric-range-tests>
     $<TARGET_OBJECTS:process-environment-tests>
     $<TARGET_OBJECTS:rank-passes-filter-tests>
@@ -30,6 +31,7 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:logger-tests>
     $<TARGET_OBJECTS:parser-tests>
     $<TARGET_OBJECTS:lib-components-tests>
+    $<TARGET_OBJECTS:lib-thread-data-tests>
     $<TARGET_OBJECTS:rocprofiler-sdk-components-unit-tests>
     $<TARGET_OBJECTS:buffered-domains-unit-tests>
     $<TARGET_OBJECTS:callback-domains-unit-tests>
