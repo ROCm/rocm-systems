@@ -72,6 +72,9 @@
  *   KnobRecoveryMode2FullReset_Reload
  *                         gpu_recovery=4, reset_method=-1: a full reset uses
  *                         MODE2 on parts that support it, not MODE1
+ *   KnobRingResetOffFullReset_HwsOnly_Reload
+ *                         debug_mask bit 0x40: queue reset is disabled, so a
+ *                         hung queue makes the driver reset the whole GPU
  * Tests whose name ends in _Reload need amdgpu loaded with non-default
  * read-only parameters; they are not in any profile (README.txt,
  * "Module-parameter tests").
@@ -124,6 +127,8 @@ const unsigned int kHwsMarginMs = 2000;
 const unsigned int kDefaultPreemptionMs = 9000;
 // A full GPU reset (as opposed to a per-queue one).
 const char *const kFullResetRe = "GPU reset\\(\\d+\\)|GPU reset begin";
+// amdgpu.debug_mask bit that disables ring/queue reset (AMDGPU_DEBUG_DISABLE_GPU_RING_RESET).
+const long long kDebugMaskDisableRingReset = 0x40;
 // halt_if_hws_hang bit that halts before a queue reset (reset_queues_on_hws_hang()).
 const long long kHaltBeforeQueueReset = 0x4;
 // How long a halt must hold (no reset, destroy still blocked) to count as one.
@@ -1300,7 +1305,7 @@ TEST_F(KFDResetTest, KnobRecoveryOff_HwsOnly_Reload) {
     LOG() << "Knobs: " << KnobSummary() << std::endl;
     ASSERT_TRUE(Require(NEED_HWS));
     ASSERT_TRUE(RequireKnobs({{"gpu_recovery", KnobReq::Eq, 0},
-                              {"debug_mask", KnobReq::AllClear, 0x40}},
+                              {"debug_mask", KnobReq::AllClear, kDebugMaskDisableRingReset}},
                              "reload amdgpu with gpu_recovery=0 (README.txt, "
                              "\"Module-parameter tests\")"));
     // Record-only: the hung scheduler keeps the victim's queue and memory, and its
@@ -1522,6 +1527,102 @@ TEST_F(KFDResetTest, KnobRecoveryMode2FullReset_Reload) {
                  "dynamic debug to see it, README.txt)" << std::endl;
     // ForceFullReset() already checked the device from a fresh child; the parent
     // does no GPU work after the reset.
+
+    TEST_END
+}
+
+/**
+ * KFDResetTest.KnobRingResetOffFullReset_HwsOnly_Reload
+ *
+ * With bit 0x40 of amdgpu.debug_mask set, queue (ring) reset is disabled, so a
+ * hung queue on a part that supports per-queue reset must make the driver reset
+ * the whole GPU instead. A victim child hangs a queue (HangByPreemptFail()); the
+ * driver's full reset must succeed ("GPU reset(N) succeeded"), the victim must
+ * get a GPU_HANG event with MemoryLost set, the parent (no queues) must get the
+ * event too, and no per-queue reset may be logged ("Queues reset on process" is
+ * printed only on the per-queue path). The device is then checked from a fresh
+ * child.
+ * The fixture's "the parent went through a full reset" state is private and set
+ * only by ForceFullReset(), so this driver-triggered reset does not set it. The
+ * test copes: the parent does no GPU work after the reset, checks the device
+ * only through RunInChild(), and the test runs alone (FullReset and _Reload in
+ * its name). Fixture follow-up once the KFDResetTest fixture is merged: a way to
+ * mark a driver-triggered full reset, so later tests in the process refuse to run
+ * as they do after ForceFullReset().
+ * Needs amdgpu loaded with debug_mask=0x40, so it is not in any profile (README.txt,
+ * "Module-parameter tests"). HWS only, as the hang path it relies on.
+ */
+TEST_F(KFDResetTest, KnobRingResetOffFullReset_HwsOnly_Reload) {
+    TEST_START(TESTPROFILE_RUNALL);
+
+    LOG() << "Knobs: " << KnobSummary() << std::endl;
+    ASSERT_TRUE(Require(NEED_HWS | NEED_GPU_RECOVERY));
+    ASSERT_TRUE(RequireKnobs({{"debug_mask", KnobReq::AllSet, kDebugMaskDisableRingReset}},
+                             "reload amdgpu with debug_mask=0x40 (README.txt, "
+                             "\"Module-parameter tests\")"));
+    // Without the capability a hang resets the GPU anyway, and debug_mask would
+    // not be what made the difference.
+    const HsaNodeProperties *props = m_NodeInfo.GetNodeProperties(m_Node);
+    ASSERT_NOTNULL(props);
+    ASSERT_TRUE(props->Capability.ui32.PerQueueResetSupported)
+        << "reset lane misconfigured: node " << m_Node << " does not support per-queue "
+           "reset (capability not set; firmware too old?), so disabling it proves nothing";
+    ExpectReset(ResetScope::Full);
+
+    const unsigned int resetMs = ResetTimeoutMs();
+    const unsigned int victimMs = VictimTimeoutMs(resetMs);
+    const unsigned int cmdMs = CommandTimeoutMs(resetMs);
+
+    HwExceptionWatcher parentWatch(m_Node);
+    ASSERT_SUCCESS(parentWatch.Status());
+
+    Child *victim = SpawnChild([this, resetMs, cmdMs](ResetPeer &peer) {
+        HwExceptionWatcher watch(m_Node);
+        ASSERT_SUCCESS(watch.Status());
+        ASSERT_TRUE(peer.Send(MSG_READY)) << "parent gone";
+
+        ASSERT_TRUE(ExpectCommand(peer, "victim", CMD_HANG, cmdMs));
+        HangResult hang = {};
+        AssertionResult hung = HangByPreemptFail(m_Node, &hang);
+        EXPECT_TRUE(hung);
+        HwExceptionInfo info = {};
+        AssertionResult got = hung ? watch.Wait(resetMs, &info) : hung;
+        EXPECT_TRUE(got) << "victim: full reset event";
+        EXPECT_EQ(1u, info.memoryLost);
+        EXPECT_EQ(HSA_EVENTID_HW_EXCEPTION_GPU_HANG, info.resetCause);
+        const bool ok = hung && got && info.memoryLost == 1 &&
+                        info.resetCause == HSA_EVENTID_HW_EXCEPTION_GPU_HANG;
+        ASSERT_TRUE(peer.Send(ok ? MSG_OK : MSG_FAILED)) << "parent gone";
+
+        ASSERT_TRUE(ExpectCommand(peer, "victim", CMD_DONE, cmdMs));
+    });
+    ASSERT_NOTNULL(victim);
+    ASSERT_TRUE(AwaitByte(victim->peer, "victim", MSG_READY, ChildWaitTimeoutMs()));
+
+    LOG() << "The victim hangs a queue" << std::endl;
+    const HSAuint64 hangAt = NowMs();
+    ASSERT_TRUE(victim->peer.Send(CMD_HANG)) << "victim gone";
+
+    std::string line;
+    ASSERT_TRUE(WaitForDmesg("GPU reset\\(\\d+\\) succeeded", victimMs, &line))
+        << "no successful full reset after the hang";
+    LOG() << "Full reset " << NowMs() - hangAt << " ms after the hang command: " << line
+          << std::endl;
+    // Waiting on events is not GPU work, so the parent may do it after the reset.
+    HwExceptionInfo info = {};
+    EXPECT_TRUE(parentWatch.Wait(resetMs, &info)) << "parent: full reset event";
+    ASSERT_TRUE(AwaitReply(victim->peer, "victim", CMD_HANG, victimMs));
+
+    EXPECT_FALSE(WaitForDmesg("Queues reset on process", 0, &line))
+        << "per-queue reset although debug_mask disables it: " << line;
+
+    ASSERT_TRUE(victim->peer.Send(CMD_DONE)) << "victim gone";
+    EXPECT_TRUE(ReapChild(victim)) << "victim: see its failures above";
+
+    // The parent crossed the reset: check the device from a fresh child only.
+    ASSERT_TRUE(RunInChild([this](ResetPeer&) {
+        EXPECT_TRUE(DeviceUsable(m_Node));
+    })) << "device not usable after the full reset";
 
     TEST_END
 }
