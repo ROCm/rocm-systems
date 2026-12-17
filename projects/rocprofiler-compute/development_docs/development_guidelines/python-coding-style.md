@@ -2,8 +2,6 @@
 
 This document outlines coding conventions and best practices for Python development in the ROCprofiler-compute project.
 
-When a change extends code that breaks these rules, fix that code instead of copying it.
-
 ## Table of Contents
 
 - [Function Length](#function-length)
@@ -79,7 +77,6 @@ Prefer descriptive names over brevity. A few extra characters in a name can save
 - The smaller the scope of a function, the more specific its name must be.
 - The larger the scope of a variable, the more specific its name must be.
 - Do not use single-letter names, abbreviations, or vague names (`data`, `info`, `result`, `tmp`, `val`) except within a very tight, obvious loop.
-- Name a module or class for its role, not for the first GPU it supports. Its docstring says which GPUs it covers.
 
 ### Example 1: Concise Helper Functions
 
@@ -406,8 +403,6 @@ The main reasons to break code into smaller functions are:
 
 - **Make code more readable** by defining function signatures with clear inputs and outputs, making it easier to understand high-level logic without reading each function's implementation.
 - **Simplify code reuse (open-closed principle)**: new logic can be written by reusing existing functions in different combinations with minimal or no changes to existing code. Fewer changes to existing functions means a lower probability of regressions.
-
-Extract a helper that only one caller uses when it names a whole step of that caller, such as loading or classifying the samples.
 
 Extract helper functions when you encounter:
 
@@ -842,8 +837,8 @@ def create_filtered_stats(df_in, filter_nodes, ...) -> None:
 - Public functions appear **before** private helpers in every file, except when a private helper is used as a decorator on those public functions. Python evaluates decorators at module load, so the helper must precede the functions it decorates.
 - The `_` prefix marks privacy for module-level helpers and class members only. Do not use it for helpers in test files (`test_*.py`). Test modules are imported only by pytest for collection and should not import each other (use `conftest.py` for shared fixtures), so there is no internal API to mark private.
 - Use `is None` / `is not None`, never `== None` or `!= None`.
-- A module imports only from modules below it. When an upper and a lower module need the same value, move the value down.
-- Give a closed set of names that several modules use, such as execution pipelines, one `Enum`. Do not repeat the names as string literals.
+- Arrange modules into layers by their responsibilities. A module imports only from the layers below it. When an upper and a lower module need the same value, move the value down.
+- Define one `Enum` for a closed set of names that several modules use. Do not repeat the names as string literals.
 
 ### None Comparisons
 
@@ -968,8 +963,8 @@ Comments explain what the code alone cannot tell a new reader.
 
 ### Rules
 
-- Add a one-line comment above each step a new reader cannot follow from the code.
 - Explain the idea in the comment. Do not cite internal documents such as whitepapers or slides.
+- Add a one-line comment above each step a new reader cannot follow from the code.
 
 ## Error Handling
 

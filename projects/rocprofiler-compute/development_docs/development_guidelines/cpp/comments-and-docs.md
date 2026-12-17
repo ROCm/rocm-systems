@@ -10,6 +10,9 @@ Two different things:
 Code that needs neither is the goal. Reach for either only when the code does
 not answer a question a competent reader will have.
 
+Explain the idea in the comment. Do not cite internal documents such as
+whitepapers or slides.
+
 ## When to write a Doxygen block
 
 Add one when any of these is true and the answer is not already in the function
@@ -70,9 +73,6 @@ int sum = a + b;            // add a and b
 std::vector<int> numbers;   // vector of numbers
 m_count = 0;                // initialize count to zero
 ```
-
-Explain the idea in the comment. Do not cite internal documents such as
-whitepapers or slides.
 
 ## Things that need no comment at all
 

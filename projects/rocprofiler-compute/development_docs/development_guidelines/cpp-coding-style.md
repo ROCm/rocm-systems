@@ -12,8 +12,6 @@ The rules apply to new code and to existing code. No file is exempt. Do not
 rewrite untouched code to comply, and do not open a PR that only inventories
 violations. A review flags what the change introduces or moves.
 
-When a change extends code that breaks these rules, fix that code instead of copying it.
-
 ## Rules
 
 | Topic | Rules |
