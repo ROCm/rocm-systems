@@ -215,7 +215,33 @@ def _child(args):
         count_path = "during-detach.count" if args.startup_tool else "detached.count"
         (sync_dir / count_path).write_text(f"{attachment_count}\n", encoding="utf-8")
         (sync_dir / "phase-3.done").touch()
-        if args.startup_tool:
+        if args.reattach_failure:
+            _wait_for(sync_dir / "phase-3.continue")
+
+            # A failed reattach must leave the context stopped until the same tool retries.
+            attachment_count = _tool_count(args.tool)
+            _run_dispatches(kernels)
+            attachment_count = _wait_tool_count(args.tool, attachment_count)
+            (sync_dir / "failed-reattach.done").touch()
+            _wait_for(sync_dir / "reattach.continue")
+
+            attachment_count = _tool_count(args.tool)
+            _run_dispatches(kernels)
+            attachment_count = _wait_tool_count(args.tool, attachment_count + 3)
+            (sync_dir / "attached.count").write_text(
+                f"{attachment_count}\n", encoding="utf-8"
+            )
+            (sync_dir / "phase-4.done").touch()
+            _wait_for(sync_dir / "phase-4.continue")
+
+            attachment_count = _tool_count(args.tool)
+            _run_dispatches(kernels)
+            attachment_count = _wait_tool_count(args.tool, attachment_count)
+            (sync_dir / "detached.count").write_text(
+                f"{attachment_count}\n", encoding="utf-8"
+            )
+            (sync_dir / "phase-5.done").touch()
+        elif args.startup_tool:
             _wait_for(sync_dir / "phase-3.continue")
 
             # Phase 4 verifies the same ownership after tool_detach has returned.
@@ -282,6 +308,7 @@ def _parent(args):
                 if args.callback_failure_tool
                 else []
             ),
+            *(["--reattach-failure"] if args.reattach_failure else []),
             *(["--force-startup-tool"] if args.force_startup_tool else []),
             "--sync-dir",
             str(sync_dir),
@@ -361,6 +388,27 @@ def _parent(args):
             if rocattach.rocattach_detach(child.pid) != 0:
                 raise RuntimeError("rocattach_detach failed")
             (sync_dir / "phase-2.continue").touch()
+            if args.reattach_failure:
+                _wait_for(sync_dir / "phase-3.done", child)
+
+                os.environ["ROCPROFILER_TEST_ATTACH_FAIL_ONCE"] = "1"
+                failed_status = rocattach.rocattach_attach(child.pid)
+                os.environ.pop("ROCPROFILER_TEST_ATTACH_FAIL_ONCE", None)
+                if failed_status == 0:
+                    raise RuntimeError("reattach unexpectedly succeeded")
+
+                (sync_dir / "phase-3.continue").touch()
+                _wait_for(sync_dir / "failed-reattach.done", child)
+
+                if rocattach.rocattach_attach(child.pid) != 0:
+                    raise RuntimeError("same-tool retry after failed reattach failed")
+                (sync_dir / "reattach.continue").touch()
+                _wait_for(sync_dir / "phase-4.done", child)
+
+                if rocattach.rocattach_detach(child.pid) != 0:
+                    raise RuntimeError("final rocattach_detach failed")
+                (sync_dir / "phase-4.continue").touch()
+                _wait_for(sync_dir / "phase-5.done", child)
 
         if child.wait(timeout=TIMEOUT_SECONDS) != 0:
             raise RuntimeError("target failed")
@@ -410,6 +458,7 @@ def main():
     parser.add_argument("--declining-tool")
     parser.add_argument("--callback-success-tool")
     parser.add_argument("--callback-failure-tool")
+    parser.add_argument("--reattach-failure", action="store_true")
     parser.add_argument("--force-startup-tool", action="store_true")
     parser.add_argument("--sync-dir", required=True)
     args = parser.parse_args()

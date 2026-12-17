@@ -42,6 +42,7 @@ namespace
 auto configure_count                 = std::atomic<int>{0};
 auto initialize_count                = std::atomic<int>{0};
 auto attach_attempt_count            = std::atomic<int>{0};
+auto attach_failure_injected         = std::atomic<bool>{false};
 auto attach_count                    = std::atomic<int>{0};
 auto detach_count                    = std::atomic<int>{0};
 auto dispatch_count                  = std::atomic<uint64_t>{0};
@@ -95,11 +96,15 @@ tool_finalize(void*)
 #if defined(ROCPROFILER_TEST_STARTUP_TOOL) || defined(ROCPROFILER_TEST_ROLLBACK_TOOL) ||           \
     defined(ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL)
     constexpr auto expected_attach_count = 0;
+#elif defined(ROCPROFILER_TEST_REATTACH_FAILURE_TOOL)
+    constexpr auto expected_attach_count         = 2;
 #else
     constexpr auto expected_attach_count         = 1;
 #endif
 #if defined(ROCPROFILER_TEST_STARTUP_TOOL) || defined(ROCPROFILER_TEST_ROLLBACK_TOOL)
     constexpr auto expected_attach_attempt_count = 0;
+#elif defined(ROCPROFILER_TEST_REATTACH_FAILURE_TOOL)
+    constexpr auto expected_attach_attempt_count = 3;
 #else
     constexpr auto expected_attach_attempt_count = 1;
 #endif
@@ -139,8 +144,10 @@ tool_attach(rocprofiler_client_detach_t,
     // state established by tool_initialize.
     auto attempt = attach_attempt_count.fetch_add(1);
     if(attempt == 0) first_attach_context_was_active.store(is_active != 0);
-#if defined(ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL)
-    if(attempt == 0 && std::getenv("ROCPROFILER_TEST_ATTACH_FAIL_ONCE")) return -1;
+#if defined(ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL) ||                                             \
+    defined(ROCPROFILER_TEST_REATTACH_FAILURE_TOOL)
+    if(std::getenv("ROCPROFILER_TEST_ATTACH_FAIL_ONCE") && !attach_failure_injected.exchange(true))
+        return -1;
 #endif
     if(is_active == 0 && rocprofiler_start_context(contexts[0]) != ROCPROFILER_STATUS_SUCCESS)
         return -1;
@@ -182,9 +189,11 @@ rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* 
 #elif defined(ROCPROFILER_TEST_ROLLBACK_TOOL)
     client_id->name                              = "minimal-rollback-tool";
 #elif defined(ROCPROFILER_TEST_CALLBACK_SUCCESS_TOOL)
-    client_id->name = "minimal-callback-success-tool";
+    client_id->name                              = "minimal-callback-success-tool";
 #elif defined(ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL)
     client_id->name = "minimal-callback-failure-tool";
+#elif defined(ROCPROFILER_TEST_REATTACH_FAILURE_TOOL)
+    client_id->name = "minimal-reattach-failure-tool";
 #else
     client_id->name = "minimal-attachment-tool";
 #endif

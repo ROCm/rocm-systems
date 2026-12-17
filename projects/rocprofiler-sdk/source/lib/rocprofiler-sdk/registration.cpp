@@ -298,6 +298,7 @@ struct attach_status
 {
     std::atomic<bool>                    has_attach_table{false};
     std::atomic<bool>                    is_attached{false};
+    std::atomic<bool>                    has_successful_attachment{false};
     std::atomic<bool>                    hsa_registered{false};
     std::atomic<bool>                    metadata_connected{false};
     std::atomic<RocAttachDispatchTable*> attach_table{nullptr};
@@ -982,9 +983,14 @@ invoke_client_attaches()
                                                           itr->configure_attach_result->tool_data);
             if(status != 0)
             {
-                rollback_attachment_clients(attachment_clients, completed_attaches, true);
-                if(get_attach_status())
-                    get_attach_status()->is_attached.store(false, std::memory_order_release);
+                auto* attach_status = get_attach_status();
+                auto  clear_selection =
+                    !attach_status ||
+                    !attach_status->has_successful_attachment.load(std::memory_order_acquire);
+                rollback_attachment_clients(
+                    attachment_clients, completed_attaches, clear_selection);
+                if(attach_status)
+                    attach_status->is_attached.store(false, std::memory_order_release);
                 return ROCPROFILER_STATUS_ERROR;
             }
 
@@ -1004,7 +1010,10 @@ invoke_client_attaches()
     }
 
     if(invoked_attaches && get_attach_status())
+    {
+        get_attach_status()->has_successful_attachment.store(true, std::memory_order_release);
         get_attach_status()->is_attached.store(true, std::memory_order_release);
+    }
 
     return ret;
 }

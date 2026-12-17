@@ -97,6 +97,16 @@ target_link_libraries(
     rocattach-minimal-callback-failure-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk
                                                     rocprofiler-sdk::tests-build-flags)
 
+add_library(rocattach-minimal-reattach-failure-tool SHARED)
+target_sources(rocattach-minimal-reattach-failure-tool
+               PRIVATE minimal_attachment_tool.cpp)
+target_compile_definitions(
+    rocattach-minimal-reattach-failure-tool
+    PRIVATE ROCPROFILER_TEST_REATTACH_FAILURE_TOOL=1 __HIP_PLATFORM_AMD__)
+target_link_libraries(
+    rocattach-minimal-reattach-failure-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk
+                                                    rocprofiler-sdk::tests-build-flags)
+
 add_library(rocattach-declining-tool SHARED)
 target_sources(rocattach-declining-tool PRIVATE declining_attachment_tool.cpp)
 target_link_libraries(
@@ -328,6 +338,30 @@ rocprofiler_add_integration_execute_test(
             rocattach-minimal-rollback-tool
             rocattach-declining-tool
             rocattach-minimal-startup-tool
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Ambient persistent-stream attachment test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+    FAIL_REGULAR_EXPRESSION
+        "threw an exception|Permission denied|Could not create logging file|Subprocess aborted|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocattach-failed-reattach-retry-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/ambient_persistent_stream_test.py --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --sdk
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library> --fixture
+        $<TARGET_FILE:rocattach-ambient-configure-fixture> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool
+        $<TARGET_FILE:rocattach-minimal-reattach-failure-tool> --reattach-failure
+        --sync-dir ${CMAKE_CURRENT_BINARY_DIR}/failed-reattach-retry
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+            rocprofiler-sdk::rocprofiler-sdk-shared-library python-hip-kernels
+            rocattach-ambient-configure-fixture rocattach-minimal-reattach-failure-tool
     TIMEOUT 120
     LABELS "attachment"
     ENVIRONMENT "${rocattach-test-env}"
