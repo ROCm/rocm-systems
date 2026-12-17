@@ -411,7 +411,7 @@ testResult_t BroadcastGetDevCommRequirements(int deviceImpl, ncclDevCommRequirem
       }
 #ifdef BC_HAVE_FLOW
       g_bcastFlowCtas = 0;
-      if (BroadcastResolveFlowMin() != 0 && BroadcastResolveFlowMin() != gin_sdma::kThresholdUnset) {
+      if (gin_sdma::bcastFlowProvision(BroadcastResolveFlowMin(), commProperties.nRanks, commProperties.nLsaTeams)) {
         g_bcastFlowCtas = gin_sdma::bcastFlowCtas(testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_FLOW_CTAS"));
         g_bcastFlowChunkBytes =
             gin_sdma::bcastFlowChunkBytes(testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_FLOW_CHUNK_BYTES"));

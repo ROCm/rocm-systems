@@ -209,6 +209,13 @@ static constexpr size_t kBroadcastFlowChunkBytesDefault = 512 * 1024;
 static constexpr size_t kBroadcastFlowChunkBytesMin     = 4 * 1024;
 static constexpr size_t kBroadcastFlowChunkBytesMax     = 1024 * 1024;
 
+// Whether the requirements provision the flow-ring FIFO (ctas * 8 * slot bytes
+// per rank): only when the tier is enabled and could engage, i.e. one LSA team
+// covers the world, the same condition bcastUseFlow checks per launch.
+inline bool bcastFlowProvision(size_t flowMin, int nRanks, int nLsaTeams) {
+  return flowMin != 0 && flowMin != kThresholdUnset && nRanks >= 2 && nLsaTeams == 1;
+}
+
 GIN_SDMA_HD inline bool bcastUseFlow(size_t msgBytes, int nRanks, int lsaSize, size_t flowMin) {
   return flowMin != 0 && flowMin != kThresholdUnset && nRanks >= 2 && lsaSize == nRanks &&
          msgBytes >= flowMin;

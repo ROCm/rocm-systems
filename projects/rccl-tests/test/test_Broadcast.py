@@ -289,22 +289,23 @@ def test_BroadcastGinSdmaPipelinedScatterAllgather(request):
 @_bcast_skip
 @pytest.mark.parametrize("threads", [1, 2])
 def test_BroadcastGinSdmaFlowRing(request, threads):
-    """Opt-in flow-ring tier, 1 MiB over one channel with 4 KiB slots.
+    """Opt-in flow-ring tier, 1 MiB + 12 B over two channels with 4 KiB slots.
 
-    That is 256 steps through 8 FIFO slots, so every slot is reused within one
-    launch. With -t 2 only host thread 0 creates the devComms, so this also
-    checks that every thread picks the flow-ring tier rather than hanging.
-    Every root runs, so the ring is cut at a different rank each time and
-    roots on thread 1 are covered.
+    That is 257 chunks of one 4 KiB step, striped 129/128 over the channels,
+    so each channel reuses its 8 FIFO slots within one launch, and the last
+    chunk is 12 bytes, which takes the scalar tail of the copy. With -t 2 only
+    host thread 0 creates the devComms, so this also checks that every thread
+    picks the flow-ring tier rather than hanging. Every root runs, so the ring
+    is cut at a different rank each time and roots on thread 1 are covered.
     """
     rc, out, debug = _run_bcast_gin_sdma(
         request,
-        1 * MiB,
+        1 * MiB + 12,
         "int32",
         root="all",
         extra_env=[
             "NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES=1M",
-            "NCCL_GIN_ANVIL_BCAST_FLOW_CTAS=1",
+            "NCCL_GIN_ANVIL_BCAST_FLOW_CTAS=2",
             "NCCL_GIN_ANVIL_BCAST_FLOW_CHUNK_BYTES=4K",
         ],
         threads=threads,
@@ -313,7 +314,7 @@ def test_BroadcastGinSdmaFlowRing(request, threads):
         rc,
         out,
         debug,
-        "flow-ring 1 MiB, 4 KiB slots, -t {}".format(threads),
+        "flow-ring 1 MiB + 12 B, 2 channels, 4 KiB slots, -t {}".format(threads),
         expect_tier="flow-ring",
     )
 
@@ -532,6 +533,27 @@ def test_BroadcastGinSdmaLaunchPassesRoot(monkeypatch):
     assert "-r" not in argvs[0]
     assert argvs[1][argvs[1].index("-r") + 1] == "all"
     assert argvs[2][argvs[2].index("-r") + 1] == "2"
+
+
+def test_BroadcastGinSdmaLaunchSplitsRanksOverThreads(monkeypatch):
+    """threads=2 launches np/2 processes at -t 2; threads=1 passes no -t."""
+    from . import gin_sdma_harness as harness
+
+    cmds = []
+    monkeypatch.setattr(
+        harness, "launch_mpi_shell", lambda cmd, *_a: cmds.append(cmd) or (0, "")
+    )
+    monkeypatch.setattr(harness, "read_nccl_debug_logs", lambda _d: "")
+    kwargs = dict(_bcast_launch_kwargs(), np=4)
+    for threads in (1, 2):
+        harness.launch_bcast_gin_sdma(
+            _FakeRequest(), MiB, "int32", threads=threads, **kwargs
+        )
+    argvs = [shlex.split(c) for c in cmds]
+    assert argvs[0][argvs[0].index("-np") + 1] == "4"
+    assert "-t" not in argvs[0]
+    assert argvs[1][argvs[1].index("-np") + 1] == "2"
+    assert argvs[1][argvs[1].index("-t") + 1] == "2"
 
 
 def test_BroadcastGinSdmaPipelinedCaseRunsEveryRoot(monkeypatch):

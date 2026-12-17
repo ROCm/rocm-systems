@@ -285,6 +285,16 @@ TEST(BcastUseFlow, RequiresTwoRanksAndLsaTeamCoveringTheWorld) {
   EXPECT_TRUE(bcastUseFlow(1ull << 30, 48, 48, 1u << 20));
 }
 
+TEST(BcastFlowProvision, OnlyWhenEnabledAndOneLsaTeamCoversTheWorld) {
+  EXPECT_TRUE(bcastFlowProvision(1u << 20, 4, 1));
+  EXPECT_FALSE(bcastFlowProvision(kUnset, 4, 1));
+  EXPECT_FALSE(bcastFlowProvision(0, 4, 1));
+  // Two hosts whose LSA teams stay per host: the tier never engages, so no FIFO.
+  EXPECT_FALSE(bcastFlowProvision(1u << 20, 16, 2));
+  EXPECT_FALSE(bcastFlowProvision(1u << 20, 16, 0));
+  EXPECT_FALSE(bcastFlowProvision(1u << 20, 1, 1));
+}
+
 TEST(BcastLargeTier, FlowRingOutranksRingAndScatterAllgatherWhenEnabled) {
   const size_t ringMin = 32u << 20, sagMin = kBroadcastScatterAgMinDefault;
   EXPECT_EQ(bcastLargeTier(64u << 20, 16u << 20, 8, 8, ringMin, sagMin, 1u << 20), BcastLargeTier::FlowRing);
