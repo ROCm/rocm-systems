@@ -29,7 +29,8 @@ enum class FaultMutationKind {
   LdsWrongAddress,
   AtomicWrongAddress,
   OrdinaryWrongAddress,
-  BarrierIdScope
+  BarrierIdScope,
+  BarrierParticipantCount
 };
 enum class FaultMutationErrorCode {
   None,
@@ -133,6 +134,10 @@ private:
   // lets records/selections observe expiry via weak_ptr, including after address reuse.
   const std::shared_ptr<const AmdGpuCodeObject> source_;
   std::unique_ptr<State> state_;
+  friend FailureOr<struct BarrierCountPlan>
+  plan_barrier_participant_count(const FaultMutationContext &, std::string_view,
+                                 std::optional<uint64_t>, std::optional<uint32_t>,
+                                 FaultMutationError &, std::optional<uint32_t>);
   friend FailureOr<struct DropBarrierResult> apply_drop_barrier(const FaultMutationContext &,
                                                                 const DropBarrierSelection &,
                                                                 FaultMutationError &);

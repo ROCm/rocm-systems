@@ -206,25 +206,55 @@ std::vector<FaultMutationCapability> fault_mutation_capabilities() {
 // CDNA5 SOP1 init/join/signal use SSRC0[7:0] = 128 + ID and zero SDST[22:16].
 // Check the whole word to exclude aliases. SOPP wait carries the ID directly in
 // SIMM16, while leave has fixed-zero SIMM16 and refers to the last join.
-FaultMutationError qualify_named_lifecycles(const FaultSourceFacts &facts,
+FaultMutationError qualify_named_lifecycles(const FaultSourceFacts &facts, NamedInit form,
                                             std::vector<NamedBarrierLifecycle> &lifecycles) {
   std::vector<NamedBarrierLifecycle> runs;
   for (const BasicBlock *block : facts.blocks) {
     const InstructionList &instructions = block->instructions();
+    const Instruction *previous = nullptr;
     InstructionList::ConstIterator cursor = instructions.begin();
     while (cursor != instructions.end()) {
       const Instruction &init = *cursor;
       const std::string_view name = init.mnemonic();
       if (!init.is_barrier() && name.find("barrier") == std::string_view::npos) {
+        previous = &init;
         ++cursor;
         continue;
       }
       uint64_t offset = init.src_loc();
-      const uint32_t id = init.raw_encoding()[0] - 0xbe805180u;
+      NamedBarrierLifecycle run;
+      uint32_t id = init.raw_encoding()[0] - 0xbe805180u;
+      if (form == NamedInit::LiteralM0) {
+        // Only the immediate predecessor in this block can establish M0.
+        // Match the entire SOP1 (SDST=M0, SSRC0=literal) including its extent.
+        const FailureOr<uint32_t> mov = build_s_mov_b32(125, 255, IsaFamily::Cdna5);
+        const InstructionBoundaries::Entry *entry =
+            previous ? facts.boundaries->find(previous->src_loc()) : nullptr;
+        if (!previous || !entry || entry->size != 8 || entry->clause || entry->clause_member ||
+            previous->src_loc() + 8 != offset || previous->size() != 8 ||
+            previous->mnemonic() != "s_mov_b32" || mov.failed() ||
+            previous->raw_encoding()[0] != mov.value() || init.raw_encoding()[0] != 0xbe80517du) {
+          return {.code = FaultMutationErrorCode::UnsupportedForm,
+                  .offset = offset,
+                  .message = "expected literal s_mov_b32 m0 immediately before s_barrier_init m0"};
+        }
+        const uint32_t literal = previous->raw_encoding()[1];
+        id = literal & 0x3fu;
+        if ((literal & ~0x003f003fu) != 0 || (literal >> 16) == 0) {
+          return {.code = FaultMutationErrorCode::UnsupportedForm,
+                  .offset = previous->src_loc(),
+                  .message = "expected count 1..63 and no mask or reserved bits"};
+        }
+        const auto *bytes = reinterpret_cast<const uint8_t *>(previous->raw_encoding());
+        run.count_setup = BarrierCountSetup{
+            .mov = {.offset = previous->src_loc(), .bytes = std::vector<uint8_t>(bytes, bytes + 8)},
+            .count = literal >> 16};
+      }
+      previous = nullptr;
       if (name != "s_barrier_init" || id < 1 || id > 16) {
         return {.code = FaultMutationErrorCode::UnsupportedForm,
                 .offset = offset,
-                .message = "expected canonical immediate named barrier init with ID 1..16"};
+                .message = "expected canonical named barrier init with ID 1..16"};
       }
       auto consume = [&](std::string_view opcode, uint32_t word, StaticBarrierMember &member) {
         const InstructionBoundaries::Entry *entry = facts.boundaries->find(offset);
@@ -244,13 +274,12 @@ FaultMutationError qualify_named_lifecycles(const FaultSourceFacts &facts,
         ++cursor;
         return true;
       };
-      NamedBarrierLifecycle run;
       run.pair = {.form = StaticBarrierForm::NamedSplitPair,
                   .block_offset = block->start_offset(),
                   .barrier_id = static_cast<int32_t>(id),
                   .scope = StaticBarrierScope::Workgroup,
                   .members = std::vector<StaticBarrierMember>(2)};
-      if (!consume("s_barrier_init", 0xbe805180u + id, run.init)) {
+      if (!consume("s_barrier_init", run.count_setup ? 0xbe80517du : 0xbe805180u + id, run.init)) {
         return {.code = FaultMutationErrorCode::UnsupportedForm,
                 .offset = offset,
                 .message = "invalid named barrier init boundary"};
@@ -391,23 +420,17 @@ void FaultMutationContext::qualify_drop() const {
                                .offset = 0,
                                .message = "named barriers require a CDNA5 user kernel"};
       } else {
-        record->named_error = qualify_named_lifecycles(facts, record->lifecycles);
+        record->named_error =
+            qualify_named_lifecycles(facts, NamedInit::Immediate, record->lifecycles);
       }
     }
     state_->kernels.push_back(std::move(record));
   }
 }
 
-FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationContext &context,
-                                                        std::string_view entry,
-                                                        FaultMutationError &error,
-                                                        DropProfile profile) {
-  error = {};
-  if (profile != DropProfile::Logical && profile != DropProfile::Physical &&
-      profile != DropProfile::Named) {
-    return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
-                                 "unknown Drop profile");
-  }
+FailureOr<const FaultSourceFacts *> barrier_source_facts(const FaultMutationContext &context,
+                                                         std::string_view entry,
+                                                         FaultMutationError &error) {
   // Preserve header and recipe-policy error precedence before structural analysis.
   const std::span<const uint8_t> image = context.image();
   Elf64_Ehdr header = {};
@@ -425,7 +448,20 @@ FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationConte
         error, FaultMutationErrorCode::UnsupportedTarget,
         "requires a registered complete-barrier target with matching ELF flags");
   }
-  const FailureOr<const FaultSourceFacts *> facts = context.source_facts(entry, error);
+  return context.source_facts(entry, error);
+}
+
+FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationContext &context,
+                                                        std::string_view entry,
+                                                        FaultMutationError &error,
+                                                        DropProfile profile) {
+  error = {};
+  if (profile != DropProfile::Logical && profile != DropProfile::Physical &&
+      profile != DropProfile::Named) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
+                                 "unknown Drop profile");
+  }
+  const FailureOr<const FaultSourceFacts *> facts = barrier_source_facts(context, entry, error);
   if (facts.failed()) {
     return Result::failure();
   }
