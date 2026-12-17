@@ -18,7 +18,8 @@ namespace rocprofsys::parser
  * environment variable name to textual value. Variables that name a parameter
  * are stored under that parameter's id. A blank value is left unset, as it is in the
  * environment. A value the catalog rejects names the parameter id and is not stored.
- * Other variables are reported and skipped.
+ * Other variables go to unmapped as given, so a verb passes on what its preset sets
+ * without a row for every variable a preset can name.
  */
 class preset_parser
 {

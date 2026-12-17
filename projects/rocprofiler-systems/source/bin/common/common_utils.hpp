@@ -64,6 +64,12 @@ export_config(const std::vector<std::string>&        current_env,
               const std::string& preset_name, std::string_view tool_name,
               const std::string& output_file = "");
 
+/// Export @p settings, name to value, to a JSON file or stdout.
+void
+export_config(const std::map<std::string, std::string>& settings,
+              const std::string& preset_name, std::string_view tool_name,
+              const std::string& output_file = "");
+
 /**
  * Run the shared post-parse validation sequence.
  * Called by both run and sample after argument parsing.

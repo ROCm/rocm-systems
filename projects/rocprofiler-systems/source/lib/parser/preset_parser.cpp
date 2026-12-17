@@ -7,8 +7,6 @@
 
 #include "common/string_utility.hpp"
 
-#include <fmt/format.h>
-
 namespace rocprofsys::parser
 {
 parse_result
@@ -17,19 +15,19 @@ preset_parser::parse(const schema& config_schema, const settings_t& settings) co
     parse_result result{};
     for(const auto& [variable, value] : settings)
     {
-        const auto* param = config_schema.find_param_by_env(variable);
-        if(param == nullptr)
-        {
-            result.errors.push_back(
-                fmt::format("unknown environment variable '{}'", variable));
-            continue;
-        }
         const auto text = utility::string::trim(value);
         if(text.empty())
         {
             continue;
         }
-        result.store_if_valid(*param, text);
+        if(const auto* param = config_schema.find_param_by_env(variable))
+        {
+            result.store_if_valid(*param, text);
+        }
+        else
+        {
+            result.unmapped.emplace(variable, text);
+        }
     }
     return result;
 }
