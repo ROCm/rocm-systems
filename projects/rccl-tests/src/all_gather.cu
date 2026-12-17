@@ -544,20 +544,19 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
   const gin_sdma_allgather::AllGatherTier tier =
       gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0, AllGatherLL128MaxBytes());
   // The timed kernel has no LL128 tier, so LL128 sizes time the production launches on the
-  // host clock: the metric under --device_timing=2, which skips the host loop, and a
-  // "hosttime" line under =1.
+  // host clock: the metric under --device_timing=2, which skips the host loop. Both modes
+  // print a "hosttime" line, which under =2 marks the row as host-timed.
 #ifdef AG_HAVE_LL128
   if (tier == gin_sdma_allgather::AllGatherTier::LL128) {
     double sec = -1.0;
     TESTCHECK(AllGatherHostTime(args, type, op, root, in_place, count, skip, loop, &sec));
-    if (outDeltaSec != nullptr) {
-      *outDeltaSec = sec;
-      return testSuccess;
+    if (outDeltaSec != nullptr) *outDeltaSec = sec;
+    if (in_place == 0) {
+      const gin_sdma_allgather::AllGatherLL128Config ll128 =
+          AllGatherResolveLL128Config(testDevComms(args, 0)->nRanks, chunkBytes);
+      AllGatherAugmentLine(args, count, type, "LL128", ll128.peerCtas * ll128.blocksPerPeer, loop, skip, "hosttime",
+                           sec * 1.0e6);
     }
-    const gin_sdma_allgather::AllGatherLL128Config ll128 =
-        AllGatherResolveLL128Config(testDevComms(args, 0)->nRanks, chunkBytes);
-    AllGatherAugmentLine(args, count, type, "LL128", ll128.peerCtas * ll128.blocksPerPeer, loop, skip, "hosttime",
-                         sec * 1.0e6);
     return testSuccess;
   }
 #endif
@@ -739,6 +738,14 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
       const ncclDevComm* devComm = testDevComms(args, i);
       if (!gin_sdma_allgather::allGatherLL128Capable(devComm->nRanks, devComm->lsaSize)) ll128Max = 0;
     }
+    // Peers also push at their own staging handle. The resource buffer is laid out in
+    // requirements-list order with the LL buffer ahead of it, so a per-rank LL cap moves
+    // the handle; LL128 runs only where every rank's handle is the same.
+    long long ll128BufMin = (long long)g_agLL128Buf;
+    long long ll128BufMax = ll128BufMin;
+    Allreduce(args, &ll128BufMin, /*min*/2);
+    Allreduce(args, &ll128BufMax, /*max*/3);
+    if (ll128BufMin != ll128BufMax) ll128Max = 0;
     Allreduce(args, &ll128Max, /*min*/2);
     g_agLL128MaxBytes = (size_t)ll128Max;
     // The LL cap shrinks only where the agreed LL128 cap takes over.

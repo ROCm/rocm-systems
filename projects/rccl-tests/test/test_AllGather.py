@@ -23,6 +23,7 @@ import os
 import re
 import shlex
 import subprocess
+import functools
 import itertools
 import math
 
@@ -167,7 +168,8 @@ def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, devic
 
     nthreads > 1 runs AG_NP / nthreads processes of nthreads host threads (-t), without
     -p 1, so only host thread 0 of each process creates the devComms. min_total_bytes
-    sweeps from that size up to total_bytes, doubling."""
+    sweeps from that size up to total_bytes, doubling. device_timing is the -B mode
+    (True is 1)."""
     size = str(int(total_bytes))
     gin_kv = ["NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7"] + AG_XENV
     if force_sdma_tier:
@@ -193,7 +195,7 @@ def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, devic
     if min_total_bytes is not None:
         args[args.index("-b") + 1] = str(int(min_total_bytes))
     if device_timing:
-        args += ["-B", "1"]
+        args += ["-B", str(int(device_timing))]
     cmd = " ".join(shlex.quote(a) for a in args)
     hang_msg = gin_hang_msg(
         "AllGather",
@@ -292,6 +294,7 @@ def test_AllGatherGinSdmaLLThreads(request):
 _AG_PROTO_ROW_RE = re.compile(r"^\s*(\d+)\s+\d+\s+\S+\s+\S+\s+-?\d+\s[^\n]*?\sT-\S+\s+(\S+)\s+N/A", re.M)
 
 
+@functools.lru_cache(maxsize=None)
 def _on_gfx1250():
     try:
         out = subprocess.run(["rocminfo"], capture_output=True, text=True, timeout=60).stdout
@@ -415,6 +418,41 @@ def test_AllGatherGinSdmaMaxCtasDataCheck(request, per_rank_bytes, max_ctas):
     assert m, "missing #[ag-devtime] line at {} B/rank".format(per_rank_bytes)
     assert int(m.group(2)) <= max_ctas, "tier {} launched {} CTAs at {} B/rank with at most {}".format(
         m.group(1), m.group(2), per_rank_bytes, max_ctas)
+    if per_rank_bytes == MiB + 16 and _on_gfx1250():
+        assert m.group(1) == "LL128", "expected the LL128 tier at {} B/rank, got {}".format(
+            per_rank_bytes, m.group(1))
+
+
+# -A 1 row: size, the out-of-place time, and the proto column.
+_AG_OOP_TIME_ROW_RE = re.compile(r"^\s*(\d+)\s+\d+\s+\S+\s+\S+\s+-?\d+\s+(\S+)\s[^\n]*?\sT-\S+\s+(\S+)\s+N/A", re.M)
+_AG_LL128_HOSTTIME_RE = re.compile(r"#\[ag-devtime\] size\s+(\d+) B\s+tier LL128\s.*\shosttime\s")
+
+
+# --device_timing=2 has no device-time kernel for LL128, so its sizes report the
+# production launches on the host clock: every LL128 row carries an out-of-place time,
+# and a hosttime line marks it.
+@_ag_skip
+@_ll128_skip
+def test_AllGatherGinSdmaLL128DeviceTimingHostTime(request):
+    rc, out = _run_ag_gin_sdma(request, MiB * AG_NP, "int32", force_sdma_tier=False, ll_max_bytes=0,
+                               ll128_max_bytes=MiB, min_total_bytes=4096 * AG_NP, device_timing=2)
+    assert rc == 0, "AllGather LL128 run under --device_timing=2 failed"
+    text = out or ""
+    assert "no in-kernel device-time" not in text, "an LL128 size had no time:\n{}".format(text[-2000:])
+    rows = {int(s): (t, p) for s, t, p in _AG_OOP_TIME_ROW_RE.findall(text)}
+    marked = {int(s) for s in _AG_LL128_HOSTTIME_RE.findall(text)}
+    total = 4096 * AG_NP
+    while total <= MiB * AG_NP:
+        assert total in rows, "missing the row at total={} bytes in:\n{}".format(total, text[-2000:])
+        t, proto = rows[total]
+        assert proto == "LL128", "expected proto LL128 at total={} bytes, got {}".format(total, proto)
+        try:
+            us = float(t)
+        except ValueError:
+            us = 0.0
+        assert us > 0.0, "out-of-place time {} at total={} bytes".format(t, total)
+        assert total in marked, "missing the LL128 hosttime line at total={} bytes".format(total)
+        total *= 2
 
 
 @pytest.mark.parametrize("nthreads, nprocs, ngpus_mpi, byte_range, op, step_factor, datatype",
