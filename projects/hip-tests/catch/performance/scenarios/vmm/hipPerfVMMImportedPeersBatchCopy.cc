@@ -25,7 +25,7 @@
 
 namespace {
 constexpr int kMaxPeers = 7;                    // device 0 receives from devices 1..7
-constexpr size_t kMinChunkBytes = size_t(16) << 20;  // per peer, above ROC_P2P_SDMA_SIZE
+constexpr size_t kMinChunkBytes = size_t(16) << 20;  // per peer, above the 1 MiB P2P cutoff
 constexpr int kAttempts = 3;  // each attempt times both cases, results are reported per attempt
 
 // Median time, in microseconds, of one hipMemcpyBatchAsync that copies from every source buffer

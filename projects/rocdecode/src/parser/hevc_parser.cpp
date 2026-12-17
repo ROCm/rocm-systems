@@ -79,7 +79,29 @@ rocDecStatus HevcVideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
 
         // Init Roc decoder for the first time or reconfigure the existing decoder
         if (new_seq_activated_) {
-            if (FillSeqCallbackFn(&sps_list_[active_sps_id_]) != PARSER_OK) {
+            // When the callback rejects the sequence, drop the picture that will not be decoded;
+            // otherwise each rejected picture keeps a decode buffer until the pool runs out and the
+            // next sequence cannot be parsed. The pictures decoded before it belong to the previous
+            // sequence, so output them now; the next IRAP picture then starts a new coded video
+            // sequence as after an end of sequence. new_seq_activated_ stays set to retry the
+            // callback. The callback can also reject the sequence by throwing, as RocVideoDecoder
+            // does; rocDecParseVideoData returns ROCDEC_RUNTIME_ERROR for that.
+            auto reject_sequence = [this]() {
+                if (num_slices_ > 0) {
+                    DropCurrentPicture();
+                }
+                FlushDpb();
+                first_pic_after_eos_nal_unit_ = 1;
+            };
+            int seq_ret;
+            try {
+                seq_ret = FillSeqCallbackFn(&sps_list_[active_sps_id_]);
+            } catch (...) {
+                reject_sequence();
+                throw;
+            }
+            if (seq_ret != PARSER_OK) {
+                reject_sequence();
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_RUNTIME_ERROR;
             }
@@ -2494,6 +2516,31 @@ void HevcVideoParser::EmptyDpb() {
     dpb_buffer_.dpb_fullness = 0;
     dpb_buffer_.num_pics_needed_for_output = 0;
     num_output_pics_ = 0;
+}
+
+void HevcVideoParser::DropCurrentPicture() {
+    int dec_buf_idx = curr_pic_info_.dec_buf_idx;
+    HevcPicInfo *p_pic = &dpb_buffer_.frame_buffer_list[curr_pic_info_.pic_idx];
+    if (p_pic->use_status != kNotUsed && p_pic->dec_buf_idx == dec_buf_idx) {
+        if (p_pic->pic_output_flag && dpb_buffer_.num_pics_needed_for_output > 0) {
+            dpb_buffer_.num_pics_needed_for_output--;
+        }
+        p_pic->pic_output_flag = 0;
+        p_pic->is_reference = kUnusedForReference;
+        p_pic->use_status = kNotUsed;
+        if (dpb_buffer_.dpb_fullness > 0) {
+            dpb_buffer_.dpb_fullness--;
+        }
+    }
+    // The picture may already have been bumped into the output list.
+    uint32_t num_kept = 0;
+    for (uint32_t i = 0; i < num_output_pics_; i++) {
+        if (output_pic_list_[i] != static_cast<uint32_t>(dec_buf_idx)) {
+            output_pic_list_[num_kept++] = output_pic_list_[i];
+        }
+    }
+    num_output_pics_ = num_kept;
+    decode_buffer_pool_[dec_buf_idx].use_status = kNotUsed;
 }
 
 int HevcVideoParser::FlushDpb() {

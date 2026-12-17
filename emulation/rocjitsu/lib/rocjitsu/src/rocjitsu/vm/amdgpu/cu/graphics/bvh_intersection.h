@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocjitsu/isa/arch/amdgpu/shared/image_address.h"
 #include "util/result.h"
 #include <cstdint>
 
@@ -11,22 +12,24 @@ class Wavefront;
 class ComputeUnitCore;
 class VectorMemState;
 
-/// @brief Prepare a GFX11 intersection and capture its ray operands.
-/// @details descriptor is an already-scaled SGPR selector. Destination and address
-/// are wave-relative VGPR indices. NSA points to encoding word 2 or is null.
-util::Result prepare_gfx11_bvh_intersection(Wavefront &wf, VectorMemState &state,
-                                            uint32_t descriptor, uint32_t destination,
-                                            uint32_t address, const uint32_t *nsa, bool wide,
-                                            bool a16, bool valid_encoding);
+/// Capture one QBVH node and ray per lane. Registers are wave-relative.
+util::Result prepare_bvh_intersection(Wavefront &wf, VectorMemState &state, uint32_t descriptor,
+                                      uint32_t destination, const ImageAddressRegisters &registers,
+                                      bool wide, bool a16, bool valid_encoding);
 
-/// Require DMASK=15, R128 and UNORM, with zero D16, DIM, LWE, TFE and SSAMP.
-template <typename Mimg>
-util::Result prepare_bvh_intersection(Wavefront &wf, VectorMemState &state, const Mimg &op,
+template <typename Image>
+util::Result prepare_bvh_intersection(Wavefront &wf, VectorMemState &state, const Image &op,
                                       const uint32_t *words, bool wide) {
-  const bool valid = op.dmask == 15 && !op.d16 && op.r128 && op.unorm && !op.dim && !op.lwe &&
-                     !op.tfe && !op.ssamp;
-  return prepare_gfx11_bvh_intersection(wf, state, op.srsrc * 4, op.vdata, op.vaddr,
-                                        op.nsa ? words + 2 : nullptr, wide, op.a16, valid);
+  const bool valid = op.dmask == 15 && !op.d16 && op.r128 && !op.dim && !op.tfe;
+  if constexpr (requires { op.vaddr0; }) {
+    const auto registers = bvh_grouped_registers(wide, op.a16, gfx12_image_address_registers(op));
+    return prepare_bvh_intersection(wf, state, op.rsrc, op.vdata, registers, wide, op.a16, valid);
+  } else {
+    const auto registers =
+        gfx11_bvh_registers(wide, op.a16, op.vaddr, op.nsa ? words + 2 : nullptr);
+    return prepare_bvh_intersection(wf, state, op.srsrc * 4, op.vdata, registers, wide, op.a16,
+                                    valid && op.unorm && !op.lwe && !op.ssamp);
+  }
 }
 
 /// Write all four result words or none if their full VGPR tuple is unallocated.
