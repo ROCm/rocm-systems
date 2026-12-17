@@ -132,12 +132,14 @@ pipeline augmentations that are not selected through the rewrite registry, such
 as WMMA completion-wait insertion; those remain covered by their existing
 implementation-specific tests.
 
-Translation and final verification require every runtime-loaded executable byte
-to reside in one `SHF_ALLOC | SHF_EXECINSTR` section named `.text`. Inputs with
-another allocated executable section, or with executable bytes only in a
+Translation and final verification require exactly one `SHF_ALLOC |
+SHF_EXECINSTR` section, named `.text`, and every kernel entry inside it. Inputs
+with another allocated executable section, or with executable bytes only in a
 differently named section, fail closed instead of leaving an unaudited stream in
-the output object. An input with no `.text` at all is refused too; a data-only
-object keeps an empty `.text`. So is an input that is not a linked shared object
+the output object. Executable bytes outside `.text` that no kernel entry names
+are not detected, in a non-executable section or in none.
+An input with no `.text` at all is refused too; a data-only object keeps an
+empty `.text`. So is an input that is not a linked shared object
 (`ET_DYN`). Translation checks these and the other ELF layout
 assumptions in `dbi-design.md` with `RewritableCodeObject::verify()` before it
 examines any record.

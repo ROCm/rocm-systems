@@ -205,22 +205,31 @@ enum class ElfAssumption {
   /// inserts file bytes after `.text` and moves only the LOADs whose bytes follow them; a LOAD
   /// above `.text` whose bytes come first would stay in place while storage moves onto it.
   MovedLoadsFollowText,
-  /// No record of a target-less SHT_RELA names an SHN_ABS symbol. Growth moves a symbol with its
-  /// section, so ROCr would still compute an absolute symbol's old address.
+  /// No record of a target-less SHT_RELA whose value ROCr computes from its symbol (an
+  /// R_AMDGPU_ABS* type, rocr_dynamic_relocation_uses_symbol_value()) names an SHN_ABS symbol.
+  /// Growth moves a symbol only with its section, and an absolute symbol has none, so ROCr would
+  /// still compute its old address.
   NoAbsoluteSymbolRelocation,
-  /// Every symbol the descriptor scan treats as a kernel descriptor (names_kernel_descriptor(),
-  /// weak included) lies wholly inside the section it names (kernel_descriptor_file_offset()). The
-  /// descriptor scan skips one that does not, so DBI and DBT would miss its kernel, and the
-  /// descriptor repair finds a descriptor through the section its symbol names.
+  /// Every STT_OBJECT ROCr loads as a kernel descriptor (declares_kernel_descriptor(): named
+  /// `*.kd`, any size, any binding but local) is one the descriptor scan reads
+  /// (names_kernel_descriptor(): global or weak, 64 bytes, named `<kernel>.kd`), inside the file
+  /// bytes of the section it names (kernel_descriptor_file_offset(); a zero-fill section has
+  /// none), outside `.text` by file offset and address, with its entry in `.text`
+  /// (kernel_descriptor_entry_vaddr()). The descriptor scan does not read a descriptor that breaks
+  /// this, and a rewrite of `.text` would overwrite one stored there; the descriptor repair finds
+  /// a descriptor through the section its symbol names. Holding this does not mean every tool
+  /// reads the kernel: DBT's descriptor translator currently reads global descriptors only, and a
+  /// `.kd` of type STT_AMDGPU_HSA_KERNEL, which ROCr also loads, is not checked.
   ScannableKernelDescriptors,
   /// Every `*.kd` symbol in a section that growth moves names a kernel descriptor the patcher
   /// recognizes and repairs. A descriptor locates its kernel entry by an offset from itself, so a
   /// moved descriptor the patcher leaves alone would start its kernel at the wrong address.
   RepairableMovedDescriptors,
-  /// The code object is a linked shared object (ET_DYN), the only kind ROCr loads. In a relocatable
-  /// object the linker still writes kernel descriptor entries and PC-relative literals from
-  /// relocation records; the patcher moves addresses, symbols and relocation places only in a
-  /// linked image, and a descriptor entry it rewrites would be overwritten at link time.
+  /// The code object is a linked shared object (ET_DYN), which the AMDHSA ABI requires for loading
+  /// (LLVM AMDGPUUsage, `e_type`). In a relocatable object the linker still writes kernel
+  /// descriptor entries and PC-relative literals from relocation records; the patcher moves
+  /// addresses, symbols and relocation places only in a linked image, and a descriptor entry it
+  /// rewrites would be overwritten at link time.
   LinkedSharedObject,
 };
 

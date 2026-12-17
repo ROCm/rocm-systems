@@ -351,8 +351,8 @@ Result FaultMutationContext::analyze() const {
         }
       }
       const uint8_t type = elf_symbol_type(symbol.st_info);
-      // .text is the only executable section (ElfAssumption::OneExecutableText), so no code owner
-      // lives outside it.
+      // The profile owns .text only; a symbol in another section does not name its bytes.
+      // ElfAssumption::OneExecutableText limits executable sections, not where loaded code lives.
       if (symbol.st_shndx != text.sectionHeaderIndex()) {
         continue;
       }
