@@ -2442,10 +2442,39 @@ void Instrumentor::add_point_by_offset(uint64_t anchor_offset, InstrumentationKi
   add_point(std::move(pt));
 }
 
+const RewritableCodeObject *Instrumentor::rewritable(TextEditError &error) {
+  // An object the loader rejected breaks every assumption; say so instead of naming one.
+  if (!obj_.is_valid()) {
+    error = {.code = TextEditErrorCode::InvalidImage,
+             .offset = 0,
+             .message = "cannot instrument an invalid code object"};
+    return nullptr;
+  }
+  if (!rewritable_ && !broken_assumption_) {
+    ElfAssumption broken = ElfAssumption::OneExecutableText;
+    FailureOr<RewritableCodeObject> verified = RewritableCodeObject::verify(obj_, broken);
+    if (verified.succeeded()) {
+      rewritable_ = std::move(verified).value();
+    } else {
+      broken_assumption_ = broken;
+    }
+  }
+  if (!rewritable_) {
+    error = {.code = TextEditErrorCode::InvalidImage,
+             .offset = 0,
+             .message = std::string(elf_assumption_message(*broken_assumption_))};
+    return nullptr;
+  }
+  return &*rewritable_;
+}
+
 bool Instrumentor::ensure_source_facts(TextEditError &error) {
   error = {};
   if (source_facts_) {
     return true;
+  }
+  if (rewritable(error) == nullptr) {
+    return false;
   }
   if (CheckedTextEdits::validate_source_extent(obj_, error).failed()) {
     return false;
@@ -2626,6 +2655,8 @@ FailureOr<std::unique_ptr<Instrumentor>> Instrumentor::fork(TextEditError &error
   }
   std::unique_ptr<Instrumentor> child = std::make_unique<Instrumentor>(obj_, arch_, options_);
   child->source_facts_ = source_facts_;
+  child->rewritable_ = rewritable_;
+  child->broken_assumption_ = broken_assumption_;
   return child;
 }
 
@@ -2865,7 +2896,9 @@ bool Instrumentor::ensure_liveness_built(uint8_t wave_size,
 
 bool Instrumentor::prepare_mutation_analysis(
     std::span<const ResolvedInstrumentationSite> replacements, TextEditError &error) {
-  CodeObjectPatcher patcher(obj_);
+  // resolve_points() refuses before calling here unless obj_ is rewritable.
+  assert(rewritable_ && "mutation analysis needs a rewritable object");
+  CodeObjectPatcher patcher(*rewritable_);
   const size_t original_size = patcher.text_bytes().size();
   std::vector<uint8_t> text(patcher.text_bytes().begin(), patcher.text_bytes().end());
   std::vector<CheckedTextEdit> edits;
@@ -2925,6 +2958,14 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
        arch_ != rocjitsu::IsaFamily::Cdna5)) {
     out.errors.emplace_back("invalid CDNA5 callable spacing policy or target");
     return out;
+  }
+  {
+    TextEditError error;
+    if (rewritable(error) == nullptr) {
+      out.errors.push_back(error.message);
+      out.edit_error = std::move(error);
+      return out;
+    }
   }
   const bool has_replacements = std::ranges::any_of(points_, [](const InstrumentationPoint &point) {
     return point.kind == InstrumentationKind::ReplaceWithInst;
@@ -3120,7 +3161,7 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
       // much .text grows, so the smallest growth answers whether an address moves.
       TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
       const FailureOr<TextGrowthPlan> planned =
-          CodeObjectPatcher(obj_).plan_text_growth(sizeof(uint32_t), refusal);
+          CodeObjectPatcher(*rewritable_).plan_text_growth(sizeof(uint32_t), refusal);
       if (planned.failed()) {
         out.errors.emplace_back("invalid layout for replacement text growth");
         out.edit_error = TextEditError{
@@ -3697,6 +3738,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     result.errors.emplace_back("explicit entry requests do not admit instruction replacement");
     return result;
   }
+  if (TextEditError verify_error; rewritable(verify_error) == nullptr) {
+    result.errors.push_back(verify_error.message);
+    result.edit_error = std::move(verify_error);
+    return result;
+  }
   std::string error;
   if (!ensure_blocks_built(&error) || obj_.text_sections().size() != 1) {
     result.errors.push_back(error.empty() ? "entry requests require one text section" : error);
@@ -3835,7 +3881,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     return result;
   }
 
-  CodeObjectPatcher patcher(obj_);
+  // Refused above unless obj_ is rewritable.
+  CodeObjectPatcher patcher(*rewritable_);
   uint64_t cursor = patcher.text_size();
   std::vector<EntryPatchPlan> plans(requests.size());
   for (size_t index = 0; index < requests.size(); ++index) {
@@ -4238,8 +4285,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   // Construct the patcher and preflight builder output before mutating it.
   // Each trampoline is appended directly after the original .text bytes as a
-  // local code cave (as in the current DBT design).
-  CodeObjectPatcher patcher(obj_);
+  // local code cave (as in the current DBT design). resolve_points() refused unless obj_ is
+  // rewritable.
+  CodeObjectPatcher patcher(*rewritable_);
   const uint64_t cave_start = planning_cave_offset_.value_or(patcher.text_size());
   const std::vector<KernelDescriptorInfo> &kernels = resolved.kernels;
 

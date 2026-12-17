@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../rewritable_test_util.h"
 #include "amdgpu_elf_test_support.h"
 #include "decode_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -1027,7 +1028,7 @@ TEST(RelocationFunctionTable, PatcherRetargetsRelativeTextAddends) {
   const auto image = make_relocation_function_table_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
                                                  0xbf800000u, 0xbf800000u, 0xbf800000u};
@@ -1067,7 +1068,7 @@ TEST(RelocationFunctionTable, PatcherRejectsRelativeTextAddendWithoutExactOffset
   const auto image = make_relocation_function_table_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
                                                  0xbf800000u, 0xbf800000u, 0xbf800000u};
@@ -1092,7 +1093,7 @@ TEST(RelocationFunctionTable, PatcherRequiresSymbolMappingBeforePartialRelocatio
       const std::vector<uint8_t> original_image = image;
       const AmdGpuCodeObject object(image.data(), image.size());
       ASSERT_TRUE(object.is_valid());
-      CodeObjectPatcher patcher(object);
+      CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
       ASSERT_FALSE(patcher.has_unsupported_relocation_to_text());
       const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
                                                      0xbf800000u, 0xbf800000u, 0xbf800000u};
@@ -1117,7 +1118,7 @@ TEST(RelocationFunctionTable, PatcherRetargetsSymbolBeforePartialRelocationTail)
     const std::vector<uint8_t> original_image = image;
     const AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
-    CodeObjectPatcher patcher(object);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
     ASSERT_FALSE(patcher.has_unsupported_relocation_to_text());
     const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
                                                    0xbf800000u, 0xbf800000u, 0xbf800000u};
@@ -1147,7 +1148,7 @@ TEST(RelocationFunctionTable, PatcherRejectsConflictingRelative64PlacementsAcros
   const auto image = make_relocation_function_table_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 6> expanded_text = {0xbf800000u, 0xbf800000u, 0xbf800000u,
                                                  0xbf800000u, 0xbf800000u, 0xbf800000u};

@@ -90,6 +90,9 @@ enum class TextGrowthRefusal {
   /// The address lies past the end of the last PT_LOAD, outside the loader's allocation, or too
   /// high in the address space to move.
   PastLoadEnd,
+  /// The patcher was not built from a RewritableCodeObject, so nothing has checked that its image
+  /// satisfies the ElfAssumption values growth relies on.
+  NotRewritable,
 };
 
 /// @brief What growing `.text` by a fixed number of bytes moves, decided before any mutation.
@@ -216,7 +219,8 @@ enum class ElfAssumption {
 /// @brief An AmdGpuCodeObject whose image satisfies every ElfAssumption.
 ///
 /// @details Only verify() constructs one, so holding one shows that the checks passed for this
-/// object. It refers to the object and must not outlive it.
+/// object. CodeObjectPatcher grows or rearranges `.text` only for a patcher built from one. It
+/// refers to the object and must not outlive it.
 class RewritableCodeObject {
 public:
   /// @brief Checks every ElfAssumption on @p obj. @p failed is written only on failure, with the
@@ -235,7 +239,12 @@ private:
 
 class CodeObjectPatcher {
 public:
+  /// @brief A patcher for edits that move no storage, such as kernel descriptor fields;
+  /// plan_text_growth() and replace_text() refuse.
   explicit CodeObjectPatcher(const AmdGpuCodeObject &obj);
+
+  /// @brief A patcher that may also grow or rearrange `.text`.
+  explicit CodeObjectPatcher(const RewritableCodeObject &obj);
 
   std::span<uint8_t> text_bytes();
   std::span<const uint8_t> text_bytes() const;
@@ -251,7 +260,9 @@ public:
   /// @details replace_text() executes the same plan for a replacement of text_size() + @p growth
   /// bytes. Refuses with TextGrowthRefusal::InvalidLayout when `.text` has no valid header, a LOAD
   /// that maps the end of `.text` would expose appended bytes at another address, or no padding
-  /// keeps the moved sections and LOADs aligned. @p refusal is written only when planning fails.
+  /// keeps the moved sections and LOADs aligned, and with TextGrowthRefusal::NotRewritable unless
+  /// the patcher was built from a RewritableCodeObject. @p refusal is written only when planning
+  /// fails.
   [[nodiscard]] FailureOr<TextGrowthPlan> plan_text_growth(uint64_t growth,
                                                            TextGrowthRefusal &refusal) const;
 
@@ -280,7 +291,8 @@ public:
   ///
   /// @details Refuses a plan made for another growth than @p new_text's, a plan whose section or
   /// program headers no longer match this patcher's, because another edit changed the image after
-  /// planning, and a plan made for another `.text`.
+  /// planning, and a plan made for another `.text`. Refuses before any change unless this patcher
+  /// was built from a RewritableCodeObject, even for a plan another patcher made.
   [[nodiscard]] bool replace_text(
       std::span<const uint8_t> new_text, const TextGrowthPlan &plan,
       std::span<const TextOffsetRelocation> text_relocations = {},
@@ -414,6 +426,8 @@ public:
 
 private:
   std::vector<uint8_t> image_;
+  /// Built from a RewritableCodeObject; required to plan or replace `.text`.
+  bool rewritable_ = false;
   std::optional<size_t> text_section_index_;
   uint64_t text_offset_;
   uint64_t text_size_;

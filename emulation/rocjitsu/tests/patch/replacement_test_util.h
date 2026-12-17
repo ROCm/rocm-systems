@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../rewritable_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
@@ -254,7 +255,7 @@ expected_replacement_image(const AmdGpuCodeObject &source,
   if (append_code_end_padding(expected_text, arch).failed()) {
     return std::nullopt;
   }
-  CodeObjectPatcher expected_patcher(source);
+  CodeObjectPatcher expected_patcher = rocjitsu::test_support::rewritable_patcher(source);
   if (!expected_patcher.replace_text(expected_text)) {
     return std::nullopt;
   }

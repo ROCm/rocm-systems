@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "../../amdhsa_metadata_test_util.h"
+#include "../../rewritable_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "target_fixture.h"
 
@@ -1956,7 +1957,7 @@ TEST_F(ConSanPrepareImage, SelectedCodeCanBranchPastNativeEntries) {
     // The original first SMEM instruction occupies eight bytes; leave a valid
     // full-section decode after replacing its first word with the branch.
     std::memcpy(code.data() + entry + 4, &nop.value(), sizeof(uint32_t));
-    CodeObjectPatcher patcher(object);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
     ASSERT_TRUE(patcher.replace_text(code));
     original_ = patcher.emit();
     const std::array<std::string_view, 1> selected = {"mk_a"};

@@ -3,6 +3,7 @@
 
 #include "../dbi_test_util.h"
 #include "../elf_test_support.h"
+#include "../rewritable_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
@@ -306,7 +307,8 @@ TextGrowthPlan plan_for(const std::vector<uint8_t> &image, uint64_t growth) {
   EXPECT_TRUE(object.is_valid());
   // The refusal is written only on failure, so a successful plan leaves the caller's value.
   TextGrowthRefusal refusal = TextGrowthRefusal::Hole;
-  FailureOr<TextGrowthPlan> plan = CodeObjectPatcher(object).plan_text_growth(growth, refusal);
+  FailureOr<TextGrowthPlan> plan =
+      rocjitsu::test_support::rewritable_patcher(object).plan_text_growth(growth, refusal);
   EXPECT_TRUE(plan.succeeded());
   EXPECT_EQ(refusal, TextGrowthRefusal::Hole);
   return std::move(plan).value();
@@ -357,6 +359,21 @@ uint64_t symbol_value(const std::vector<uint8_t> &image, size_t index) {
   return test_support::read_elf_struct_for_test<Elf64_Sym>(image, symtab->sh_offset +
                                                                       index * sizeof(Elf64_Sym))
       .st_value;
+}
+
+// The first ElfAssumption @p image does not satisfy, or nullopt when verify() accepts it.
+std::optional<ElfAssumption> broken_assumption(const std::vector<uint8_t> &image) {
+  const AmdGpuCodeObject object(image.data(), image.size());
+  EXPECT_TRUE(object.is_valid());
+  // verify() writes the assumption only on failure.
+  ElfAssumption failed = ElfAssumption::RepairableMovedDescriptors;
+  const FailureOr<RewritableCodeObject> verified = RewritableCodeObject::verify(object, failed);
+  if (verified.failed()) {
+    return failed;
+  }
+  EXPECT_EQ(&verified.value().object(), &object);
+  EXPECT_EQ(failed, ElfAssumption::RepairableMovedDescriptors);
+  return std::nullopt;
 }
 
 TEST(TextGrowthPlan, MovesStorageAboveTextByOnePaddedDelta) {
@@ -412,20 +429,6 @@ TEST(TextGrowthPlan, StorageStartingAtTextEndMovesButItsAddressIsRefused) {
   expect_place(plan, kTextEnd, kTextEnd + kDelta);
 }
 
-// A LOAD that maps file bytes from before .text at the old .text end does not move, so it does not
-// start the moved range.
-TEST(TextGrowthPlan, UnmovedLoadAtTextEndDoesNotStartTheMovedRange) {
-  std::vector<SegmentSpec> segments = storage_segments();
-  segments.insert(
-      segments.begin() + 1,
-      {.flags = kRead, .offset = 0, .vaddr = kTextEnd, .filesz = 4, .memsz = 4, .align = 1});
-  const TextGrowthPlan plan =
-      plan_for(make_layout_elf(storage_sections(), segments, storage_symbols()), kGrowth);
-  EXPECT_FALSE(plan.segment_moves(1));
-  expect_value_refused(plan, kTextEnd + 4, TextGrowthRefusal::Hole);
-  expect_relocated(plan, kDynamicVaddr, kDynamicVaddr + kDelta);
-}
-
 // Empty storage at the old .text end moves, but holds no byte, and a non-LOAD segment only
 // describes storage, so neither starts the moved range.
 TEST(TextGrowthPlan, EmptyStorageAtTextEndDoesNotStartTheMovedRange) {
@@ -451,27 +454,6 @@ TEST(TextGrowthPlan, EmptyStorageAtTextEndDoesNotStartTheMovedRange) {
   EXPECT_TRUE(plan.segment_moves(2));
   expect_value_refused(plan, kTextEnd + 4, TextGrowthRefusal::Hole);
   expect_relocated(plan, kDynamicVaddr, kDynamicVaddr + kDelta);
-}
-
-// A LOAD above .text that maps file bytes from before .text stays where it is while the storage
-// around it moves, so the plan cannot carry an address inside it.
-TEST(TextGrowthPlan, AddressesInALoadLeftInPlaceAreRefused) {
-  constexpr uint64_t kLeftInPlace = 0x2800;
-  std::vector<SegmentSpec> segments = storage_segments();
-  segments.insert(segments.begin() + 1, {.flags = kRead,
-                                         .offset = 0,
-                                         .vaddr = kLeftInPlace,
-                                         .filesz = 0x40,
-                                         .memsz = 0x40,
-                                         .align = 1});
-  const TextGrowthPlan plan =
-      plan_for(make_layout_elf(storage_sections(), segments, storage_symbols()), kGrowth);
-  EXPECT_FALSE(plan.segment_moves(1));
-  expect_value_refused(plan, kLeftInPlace + 0x10, TextGrowthRefusal::Hole);
-  expect_value_refused(plan, kLeftInPlace + 0x40, TextGrowthRefusal::Hole);
-  expect_place_refused(plan, kLeftInPlace + 0x10, TextGrowthRefusal::Hole);
-  expect_place(plan, kLeftInPlace + 0x40, kLeftInPlace + 0x40 + kDelta);
-  expect_relocated(plan, kGapVaddr, kGapVaddr + kDelta);
 }
 
 // Only a LOAD that starts above .text and stays put is left in place. Here `.text`'s own LOAD
@@ -555,7 +537,7 @@ TEST(TextGrowthPlan, ReplaceTextMovesExactlyWhatThePlanSaid) {
   const std::vector<uint8_t> image = make_storage_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
   const std::vector<Elf64_Shdr> before = patcher.section_headers();
   TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
   const FailureOr<TextGrowthPlan> planned = patcher.plan_text_growth(kGrowth, refusal);
@@ -601,7 +583,7 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForAnotherGrowth) {
   const std::vector<uint8_t> image = make_storage_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
   TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
   const FailureOr<TextGrowthPlan> plan = patcher.plan_text_growth(kGrowth, refusal);
   ASSERT_TRUE(plan.succeeded());
@@ -612,20 +594,20 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForAnotherGrowth) {
 }
 
 // A plan carries the section and program headers it was made from, so another patcher accepts it
-// only while both tables are byte-identical.
+// only while both tables are byte-identical, including for another valid layout.
 TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForOtherHeaders) {
   const std::vector<uint8_t> image = make_storage_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
   TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
   const FailureOr<TextGrowthPlan> plan =
-      CodeObjectPatcher(object).plan_text_growth(kGrowth, refusal);
+      rocjitsu::test_support::rewritable_patcher(object).plan_text_growth(kGrowth, refusal);
   ASSERT_TRUE(plan.succeeded());
   const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
   const auto replace_in = [&](const std::vector<uint8_t> &bytes) {
     const AmdGpuCodeObject other(bytes.data(), bytes.size());
     EXPECT_TRUE(other.is_valid());
-    CodeObjectPatcher patcher(other);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(other);
     return patcher.replace_text(text, plan.value());
   };
   EXPECT_TRUE(replace_in(image));
@@ -645,17 +627,22 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForOtherHeaders) {
   data.sh_entsize = 1;
   test_support::write_elf_struct_for_test(other_section, data_offset, data);
   EXPECT_FALSE(replace_in(other_section));
+
+  // .dynamic starts at the old .text end instead of a page later.
+  EXPECT_FALSE(replace_in(make_storage_elf(kTextEnd)));
 }
 
 // `.text` is found by name. Swapping the names of `.text` and `.data` leaves both header tables
-// byte-identical, but the plan describes the other section.
+// byte-identical, but makes the non-executable `.data` the new `.text`, which
+// ElfAssumption::OneExecutableText refuses. A patcher for that image is not rewritable, so it
+// refuses even a plan another patcher made.
 TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForAnotherText) {
   const std::vector<uint8_t> image = make_storage_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
   TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
   const FailureOr<TextGrowthPlan> plan =
-      CodeObjectPatcher(object).plan_text_growth(kGrowth, refusal);
+      rocjitsu::test_support::rewritable_patcher(object).plan_text_growth(kGrowth, refusal);
   ASSERT_TRUE(plan.succeeded());
 
   std::vector<uint8_t> swapped = image;
@@ -675,8 +662,11 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAPlanForAnotherText) {
   ASSERT_TRUE(other.is_valid());
   ASSERT_EQ(other.text_sections().size(), 1u);
   ASSERT_EQ(other.text_sections().front()->vaddr(), kDataVaddr);
+  EXPECT_EQ(broken_assumption(swapped), ElfAssumption::OneExecutableText);
 
   CodeObjectPatcher patcher(other);
+  EXPECT_TRUE(patcher.plan_text_growth(kGrowth, refusal).failed());
+  EXPECT_EQ(refusal, TextGrowthRefusal::NotRewritable);
   const std::vector<uint8_t> text(patcher.text_size() + kGrowth, 0);
   EXPECT_FALSE(patcher.replace_text(text, plan.value()));
   EXPECT_EQ(std::move(patcher).emit(), swapped);
@@ -686,7 +676,7 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAPlanMadeBeforeAnotherEdit) {
   const std::vector<uint8_t> image = make_storage_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
   TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
   const FailureOr<TextGrowthPlan> stale = patcher.plan_text_growth(kGrowth, refusal);
   ASSERT_TRUE(stale.succeeded());
@@ -698,6 +688,43 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAPlanMadeBeforeAnotherEdit) {
   const FailureOr<TextGrowthPlan> fresh = patcher.plan_text_growth(kGrowth, refusal);
   ASSERT_TRUE(fresh.succeeded());
   EXPECT_TRUE(patcher.replace_text(text, fresh.value()));
+}
+
+// A plan made by a patcher built from a RewritableCodeObject fits every patcher over the same
+// bytes, so a patcher built from the plain object must refuse it, even when nothing grows.
+TEST(TextGrowthPlan, ReplaceTextRefusesWithoutAVerifiedObject) {
+  const std::vector<uint8_t> image = make_storage_elf();
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  for (const uint64_t growth : {uint64_t{0}, kGrowth}) {
+    SCOPED_TRACE(growth);
+    TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+    const FailureOr<TextGrowthPlan> plan =
+        rocjitsu::test_support::rewritable_patcher(object).plan_text_growth(growth, refusal);
+    ASSERT_TRUE(plan.succeeded());
+
+    CodeObjectPatcher patcher(object);
+    EXPECT_TRUE(patcher.plan_text_growth(growth, refusal).failed());
+    EXPECT_EQ(refusal, TextGrowthRefusal::NotRewritable);
+    const std::vector<uint8_t> text(kTextSize + growth, 0);
+    EXPECT_FALSE(patcher.replace_text(text, plan.value()));
+    EXPECT_FALSE(patcher.replace_text(text));
+    EXPECT_EQ(std::move(patcher).emit(), image);
+  }
+}
+
+// ROCr sizes its allocation from the last LOAD in header order. Here that is .dynamic's LOAD, so
+// .data's LOAD already ends past the allocation; growth keeps it there and replace_text() refuses.
+TEST(TextGrowthPlan, ReplaceTextRefusesLoadsPastRocrsAllocation) {
+  std::vector<SegmentSpec> segments = storage_segments();
+  std::swap(segments[1], segments[2]);
+  const std::vector<uint8_t> image =
+      make_layout_elf(storage_sections(), segments, storage_symbols());
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  ASSERT_EQ(broken_assumption(image), std::nullopt);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
+  EXPECT_FALSE(patcher.replace_text(std::vector<uint8_t>(kTextSize + kGrowth, 0)));
 }
 
 // Replacement batches ask the plan whether each retained edge's ends move together. A fallthrough
@@ -732,7 +759,8 @@ TEST(TextGrowthPlan, ReplacementRefusesAFallthroughOffTheEndOfText) {
 }
 
 // A second kernel's entry is the first byte of an executable section that starts at the old
-// `.text` end. The plan refuses that address, so the replacement batch cannot keep the entry.
+// `.text` end. ElfAssumption::OneExecutableText refuses the second executable section before the
+// replacement batch asks the plan about that address.
 TEST(TextGrowthPlan, ReplacementRefusesAForeignKernelEntryAtTheTextEnd) {
   constexpr IsaFamily kArch = IsaFamily::Rdna4;
   const util::FailureOr<uint32_t> nop0 = build_s_nop(0, kArch);
@@ -806,6 +834,7 @@ TEST(TextGrowthPlan, ReplacementRefusesAForeignKernelEntryAtTheTextEnd) {
   const AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
   ASSERT_EQ(source.allocated_executable_sections().size(), 2u);
+  EXPECT_EQ(broken_assumption(image), ElfAssumption::OneExecutableText);
 
   Instrumentor instrumentor(source, kArch);
   instrumentor.add_point({.anchor_offset = 0,
@@ -816,11 +845,8 @@ TEST(TextGrowthPlan, ReplacementRefusesAForeignKernelEntryAtTheTextEnd) {
                               .expected_bytes = instruction_bytes({nop0.value()}),
                               .replacement_bytes = instruction_bytes({nop1.value()})}});
   const InstrumentedCodeObject result = instrumentor.patch();
-  ASSERT_TRUE(result.edit_error.has_value())
-      << (result.errors.empty() ? std::string("patched") : result.errors.front());
-  EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-  EXPECT_NE(result.edit_error->message.find("kernel entry"), std::string::npos)
-      << result.edit_error->message;
+  rocjitsu::test_support::expect_elf_assumption_refusal(result.edit_error,
+                                                        ElfAssumption::OneExecutableText);
   EXPECT_TRUE(result.elf_bytes.empty());
 }
 
@@ -834,6 +860,7 @@ constexpr uint64_t kLeftInPlaceVaddr = 0x2800;
 struct RelocationLayout {
   uint64_t dynamic_vaddr = kDynamicVaddr;
   bool load_left_in_place = false;
+  uint64_t left_in_place_vaddr = kLeftInPlaceVaddr;
   // Size of the LOAD holding .dynamic; above 0x20 it also loads bytes no section covers.
   uint64_t dynamic_load_size = 0x20;
   // SHT_REL sections hold Elf64_Rel records. A nonzero target makes the section explicit-target.
@@ -871,7 +898,7 @@ std::vector<uint8_t> make_relocation_elf(std::span<const uint8_t> bytes,
   if (layout.load_left_in_place) {
     segments.insert(segments.begin() + 1, {.flags = kRead,
                                            .offset = 0,
-                                           .vaddr = kLeftInPlaceVaddr,
+                                           .vaddr = layout.left_in_place_vaddr,
                                            .filesz = 0x40,
                                            .memsz = 0x40,
                                            .align = 1});
@@ -898,7 +925,7 @@ relocation_after_growth(const std::vector<uint8_t> &image,
                         std::span<const TextOffsetRelocation> code_map = {}) {
   const AmdGpuCodeObject object(image.data(), image.size());
   EXPECT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
   const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
   if (!patcher.replace_text(text, code_map)) {
     EXPECT_EQ(std::move(patcher).emit(), image);
@@ -909,16 +936,20 @@ relocation_after_growth(const std::vector<uint8_t> &image,
                                                             relocations.sh_offset);
 }
 
-// A RELATIVE64 addend is a stored pointer and moves by the address rule: refused at the old .text
-// end, in the hole and past the last LOAD; moved by the delta in a gap and at the last LOAD's end.
+// A RELATIVE64 addend is a stored pointer and moves by the address rule: refused past the last
+// LOAD; moved by the delta in a gap and at the last LOAD's end. ElfAssumption::NoPointerAtTextEnd
+// refuses an addend at the old .text end or in the hole before growth is planned.
 TEST(TextGrowthPlan, ReplaceTextMovesRelativeAddendsByTheRule) {
   struct Case {
     uint64_t addend;
     std::optional<uint64_t> moved;
+    std::optional<ElfAssumption> refused = std::nullopt;
   };
   const std::array<Case, 5> cases = {{
-      {.addend = kTextEnd, .moved = std::nullopt},
-      {.addend = kTextEnd + 0x800, .moved = std::nullopt},
+      {.addend = kTextEnd, .moved = std::nullopt, .refused = ElfAssumption::NoPointerAtTextEnd},
+      {.addend = kTextEnd + 0x800,
+       .moved = std::nullopt,
+       .refused = ElfAssumption::NoPointerAtTextEnd},
       {.addend = kLoadEnd + 1, .moved = std::nullopt},
       {.addend = kGapVaddr, .moved = kGapVaddr + kDelta},
       {.addend = kLoadEnd, .moved = kLoadEnd + kDelta},
@@ -926,8 +957,12 @@ TEST(TextGrowthPlan, ReplaceTextMovesRelativeAddendsByTheRule) {
   for (const Case &test_case : cases) {
     SCOPED_TRACE(test_case.addend);
     const Elf64_Rela record = relative64(kDataVaddr, test_case.addend);
-    const std::optional<Elf64_Rela> after =
-        relocation_after_growth(make_relocation_elf(std::span(&record, 1)));
+    const std::vector<uint8_t> image = make_relocation_elf(std::span(&record, 1));
+    if (test_case.refused) {
+      EXPECT_EQ(broken_assumption(image), test_case.refused);
+      continue;
+    }
+    const std::optional<Elf64_Rela> after = relocation_after_growth(image);
     ASSERT_EQ(after.has_value(), test_case.moved.has_value());
     if (after) {
       EXPECT_EQ(static_cast<uint64_t>(after->r_addend), *test_case.moved);
@@ -936,25 +971,47 @@ TEST(TextGrowthPlan, ReplaceTextMovesRelativeAddendsByTheRule) {
   }
 }
 
-// A write address names a byte: it moves in a gap between moved storage, and is refused in the
-// hole, at the end of the last LOAD, and inside a LOAD left in place.
+// A write address names a byte: it moves with the data section that holds it.
+// ElfAssumption::LoaderWritesInData refuses a write no section covers, in a gap between moved
+// storage, in the hole or at the end of the last LOAD, and ElfAssumption::MovedLoadsFollowText a
+// LOAD left in place, before growth is planned.
 TEST(TextGrowthPlan, ReplaceTextMovesWriteAddressesByTheRule) {
   struct Case {
     uint64_t place;
     bool load_left_in_place;
     std::optional<uint64_t> moved;
+    std::optional<ElfAssumption> refused = std::nullopt;
   };
-  const std::array<Case, 4> cases = {{
-      {.place = kGapVaddr, .load_left_in_place = false, .moved = kGapVaddr + kDelta},
-      {.place = kTextEnd + 0x800, .load_left_in_place = false, .moved = std::nullopt},
-      {.place = kLoadEnd, .load_left_in_place = false, .moved = std::nullopt},
-      {.place = kLeftInPlaceVaddr + 0x10, .load_left_in_place = true, .moved = std::nullopt},
+  constexpr uint64_t kDynamicTail = kDynamicVaddr + 0x18;
+  const std::array<Case, 5> cases = {{
+      {.place = kDynamicTail, .load_left_in_place = false, .moved = kDynamicTail + kDelta},
+      {.place = kGapVaddr,
+       .load_left_in_place = false,
+       .moved = std::nullopt,
+       .refused = ElfAssumption::LoaderWritesInData},
+      {.place = kTextEnd + 0x800,
+       .load_left_in_place = false,
+       .moved = std::nullopt,
+       .refused = ElfAssumption::LoaderWritesInData},
+      {.place = kLoadEnd,
+       .load_left_in_place = false,
+       .moved = std::nullopt,
+       .refused = ElfAssumption::LoaderWritesInData},
+      {.place = kLeftInPlaceVaddr + 0x10,
+       .load_left_in_place = true,
+       .moved = std::nullopt,
+       .refused = ElfAssumption::MovedLoadsFollowText},
   }};
   for (const Case &test_case : cases) {
     SCOPED_TRACE(test_case.place);
     const Elf64_Rela record = relative64(test_case.place, kTextVaddr - 0x100);
-    const std::optional<Elf64_Rela> after = relocation_after_growth(make_relocation_elf(
-        std::span(&record, 1), {.load_left_in_place = test_case.load_left_in_place}));
+    const std::vector<uint8_t> image = make_relocation_elf(
+        std::span(&record, 1), {.load_left_in_place = test_case.load_left_in_place});
+    if (test_case.refused) {
+      EXPECT_EQ(broken_assumption(image), test_case.refused);
+      continue;
+    }
+    const std::optional<Elf64_Rela> after = relocation_after_growth(image);
     ASSERT_EQ(after.has_value(), test_case.moved.has_value());
     if (after) {
       EXPECT_EQ(after->r_offset, *test_case.moved);
@@ -981,7 +1038,7 @@ TEST(TextGrowthPlan, ReplaceTextRebasesDataTargetsByTheRule) {
     const std::vector<uint8_t> image = make_storage_elf(test_case.dynamic_vaddr);
     const AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
-    CodeObjectPatcher patcher(object);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
     const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
     const PcRelativeDataRelocation relocation = {.target_getpc_offset = 0,
                                                  .target_literal_offset = 8,
@@ -999,27 +1056,32 @@ TEST(TextGrowthPlan, ReplaceTextRebasesDataTargetsByTheRule) {
 }
 
 // The loader applies every target-less record whose write address is in a LOAD, sectioned or
-// not, so the addend of such a record follows the address rule too.
-TEST(TextGrowthPlan, ReplaceTextMovesAddendsOfUnsectionedWrites) {
+// not, but growth finds loader writes through sections. ElfAssumption::LoaderWritesInData refuses
+// a write no section covers before its addend is read, even one naming the old .text end.
+TEST(TextGrowthPlan, RefusesUnsectionedWritesBeforeTheirAddends) {
   constexpr uint64_t kUnsectioned = kDynamicVaddr + 0x28;
   const RelocationLayout layout = {.dynamic_load_size = 0x40};
-  const Elf64_Rela to_data = relative64(kUnsectioned, kDataVaddr);
-  const std::optional<Elf64_Rela> after =
-      relocation_after_growth(make_relocation_elf(std::span(&to_data, 1), layout));
-  ASSERT_TRUE(after);
-  EXPECT_EQ(after->r_offset, kUnsectioned + kDelta);
-  EXPECT_EQ(static_cast<uint64_t>(after->r_addend), kDataVaddr + kDelta);
-
-  const Elf64_Rela to_text_end = relative64(kUnsectioned, kTextEnd);
-  EXPECT_FALSE(relocation_after_growth(make_relocation_elf(std::span(&to_text_end, 1), layout)));
+  for (const uint64_t addend : {kDataVaddr, kTextEnd}) {
+    SCOPED_TRACE(addend);
+    const Elf64_Rela record = relative64(kUnsectioned, addend);
+    EXPECT_EQ(broken_assumption(make_relocation_elf(std::span(&record, 1), layout)),
+              ElfAssumption::LoaderWritesInData);
+  }
 }
 
-// Records are rewritten only after every one passes: a refused second record leaves the first,
-// which would move, as it was.
+// Records are rewritten only after every one passes: a second record whose addend lies past the
+// last LOAD leaves the first, which would move, as it was. Writes no section covers, in a gap or
+// in the hole, are refused by ElfAssumption::LoaderWritesInData before growth is planned.
 TEST(TextGrowthPlan, ReplaceTextWritesNoAddressUntilEveryRecordPasses) {
-  const std::array<Elf64_Rela, 2> records = {relative64(kGapVaddr, kTextVaddr - 0x100),
-                                             relative64(kTextEnd + 0x800, kTextVaddr - 0x100)};
-  EXPECT_FALSE(relocation_after_growth(make_relocation_elf(records)));
+  const std::array<Elf64_Rela, 2> records = {relative64(kDynamicVaddr, kTextVaddr - 0x100),
+                                             relative64(kDataVaddr, kLoadEnd + 1)};
+  const std::vector<uint8_t> image = make_relocation_elf(records);
+  ASSERT_EQ(broken_assumption(image), std::nullopt);
+  EXPECT_FALSE(relocation_after_growth(image));
+
+  const std::array<Elf64_Rela, 2> unsectioned = {relative64(kGapVaddr, kTextVaddr - 0x100),
+                                                 relative64(kTextEnd + 0x800, kTextVaddr - 0x100)};
+  EXPECT_EQ(broken_assumption(make_relocation_elf(unsectioned)), ElfAssumption::LoaderWritesInData);
 }
 
 // The loader never applies an R_AMDGPU_NONE record outside a target-less RELA section, so its
@@ -1056,7 +1118,7 @@ TEST(TextGrowthPlan, ReplaceTextKeepsOffsetsOfIgnoredRecordsItCannotMove) {
         bytes, {.relocations_type = test_case.type, .relocations_target = test_case.target});
     const AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
-    CodeObjectPatcher patcher(object);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
     const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
     ASSERT_TRUE(patcher.replace_text(text));
     const Elf64_Shdr relocations = patcher.section_headers()[kRelocationsIndex];
@@ -1067,9 +1129,9 @@ TEST(TextGrowthPlan, ReplaceTextKeepsOffsetsOfIgnoredRecordsItCannotMove) {
 }
 
 // With a code map, replace_text moves code references (RELATIVE64 addends in .text, and symbols
-// defined in .text) but finds them through sections, so a record naming code whose write address
-// moves while no section covers it is refused. Without a map code does not move, and other records
-// follow the address rule.
+// defined in .text) but finds them through sections. ElfAssumption::LoaderWritesInData refuses a
+// record whose write address no section covers, whatever it names and with or without a map,
+// before growth is planned; a code pointer in a section moves by the map.
 TEST(TextGrowthPlan, ReplaceTextRefusesAMovedCodePointerNoSectionCovers) {
   constexpr uint64_t kCovered = kDynamicVaddr + 0x8;
   constexpr uint64_t kUncovered = kDynamicVaddr + 0x28;
@@ -1085,14 +1147,15 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAMovedCodePointerNoSectionCovers) {
     uint64_t type = R_AMDGPU_RELATIVE64;
     uint64_t symbol = 0;
     bool with_code_map;
-    std::optional<Elf64_Rela> expected;
+    std::optional<Elf64_Rela> expected = std::nullopt;
+    std::optional<ElfAssumption> refused = std::nullopt;
   };
   const std::array<Case, 8> cases = {{
       {.name = "uncovered code pointer",
        .place = kUncovered,
        .addend = kCode,
        .with_code_map = true,
-       .expected = std::nullopt},
+       .refused = ElfAssumption::LoaderWritesInData},
       {.name = "covered code pointer",
        .place = kCovered,
        .addend = kCode,
@@ -1102,51 +1165,52 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAMovedCodePointerNoSectionCovers) {
        .place = kUncovered,
        .addend = kCode,
        .with_code_map = false,
-       .expected = relative64(kUncovered + kDelta, kCode)},
+       .refused = ElfAssumption::LoaderWritesInData},
       {.name = "uncovered data pointer",
        .place = kUncovered,
        .addend = kDataVaddr,
        .with_code_map = true,
-       .expected = relative64(kUncovered + kDelta, kDataVaddr + kDelta)},
+       .refused = ElfAssumption::LoaderWritesInData},
       {.name = "uncovered pointer below .text",
        .place = kUncovered,
        .addend = kTextVaddr - 0x100,
        .with_code_map = true,
-       .expected = relative64(kUncovered + kDelta, kTextVaddr - 0x100)},
+       .refused = ElfAssumption::LoaderWritesInData},
       {.name = "uncovered ABS64 record",
        .place = kUncovered,
        .addend = kCode,
        .type = R_AMDGPU_ABS64,
        .with_code_map = true,
-       .expected = Elf64_Rela{.r_offset = kUncovered + kDelta,
-                              .r_info = R_AMDGPU_ABS64,
-                              .r_addend = static_cast<int64_t>(kCode)}},
+       .refused = ElfAssumption::LoaderWritesInData},
       {.name = "uncovered ABS64 naming a .text symbol",
        .place = kUncovered,
        .addend = 4,
        .type = R_AMDGPU_ABS64,
        .symbol = kTextSymbol,
        .with_code_map = true,
-       .expected = std::nullopt},
+       .refused = ElfAssumption::LoaderWritesInData},
       {.name = "uncovered ABS64 naming a data symbol",
        .place = kUncovered,
        .addend = 0,
        .type = R_AMDGPU_ABS64,
        .symbol = kDataSymbol,
        .with_code_map = true,
-       .expected = Elf64_Rela{.r_offset = kUncovered + kDelta,
-                              .r_info = kDataSymbol << 32 | R_AMDGPU_ABS64,
-                              .r_addend = 0}},
+       .refused = ElfAssumption::LoaderWritesInData},
   }};
   for (const Case &test_case : cases) {
     SCOPED_TRACE(test_case.name);
     const Elf64_Rela record = {.r_offset = test_case.place,
                                .r_info = test_case.symbol << 32 | test_case.type,
                                .r_addend = static_cast<int64_t>(test_case.addend)};
+    const std::vector<uint8_t> image =
+        make_relocation_elf(std::span(&record, 1), {.dynamic_load_size = 0x40});
+    if (test_case.refused) {
+      EXPECT_EQ(broken_assumption(image), test_case.refused);
+      continue;
+    }
     const std::optional<Elf64_Rela> after = relocation_after_growth(
-        make_relocation_elf(std::span(&record, 1), {.dynamic_load_size = 0x40}),
-        test_case.with_code_map ? std::span(&code_map, 1)
-                                : std::span<const TextOffsetRelocation>());
+        image, test_case.with_code_map ? std::span(&code_map, 1)
+                                       : std::span<const TextOffsetRelocation>());
     ASSERT_EQ(after.has_value(), test_case.expected.has_value());
     if (after) {
       EXPECT_EQ(after->r_offset, test_case.expected->r_offset);
@@ -1155,19 +1219,16 @@ TEST(TextGrowthPlan, ReplaceTextRefusesAMovedCodePointerNoSectionCovers) {
   }
 }
 
-// Growth leaves a write address below the old .text end in place, so the refusal above does not
-// apply to it. relocate_relative_text_addends() still skips the slot because no section covers it:
-// the addend keeps its old code address, 0x1210, although the map moves that code to 0x1250.
-// Remapping a slot no section covers is deferred.
-TEST(TextGrowthPlan, ReplaceTextAcceptsAnUncoveredCodePointerGrowthDoesNotMove) {
+// Growth leaves a write address below the old .text end in place, but replace_text finds code
+// pointers through sections and would leave this one at its old code address, 0x1210, although
+// the map moves that code to 0x1250. ElfAssumption::LoaderWritesInData refuses the slot no section
+// covers before growth is planned.
+TEST(TextGrowthPlan, RefusesAnUncoveredCodePointerGrowthDoesNotMove) {
   constexpr uint64_t kBelowText = kTextVaddr - 0x20;
   const Elf64_Rela record = relative64(kBelowText, kTextVaddr + 0x10);
-  const TextOffsetRelocation code_map = {.source_offset = 0x10, .target_offset = 0x10 + kGrowth};
-  const std::optional<Elf64_Rela> after = relocation_after_growth(
-      make_relocation_elf(std::span(&record, 1), {.text_load_vaddr = kTextVaddr - 0x40}),
-      std::span(&code_map, 1));
-  ASSERT_TRUE(after);
-  EXPECT_EQ(after->r_offset, kBelowText);
+  EXPECT_EQ(broken_assumption(
+                make_relocation_elf(std::span(&record, 1), {.text_load_vaddr = kTextVaddr - 0x40})),
+            ElfAssumption::LoaderWritesInData);
 }
 
 // A relocation section that targets nonallocated metadata holds section-relative offsets, not
@@ -1191,28 +1252,13 @@ TEST(TextGrowthPlan, ReplaceTextLeavesMetadataRelocationOffsetsAlone) {
       make_layout_elf(sections, storage_segments(), storage_symbols());
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
   const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
   ASSERT_TRUE(patcher.replace_text(text));
   const Elf64_Shdr relocations = patcher.section_headers()[kMetadataRelocationsIndex];
   const Elf64_Rela after = test_support::read_elf_struct_for_test<Elf64_Rela>(
       std::move(patcher).emit(), relocations.sh_offset);
   EXPECT_EQ(after.r_offset, kDataVaddr);
-}
-
-// The first ElfAssumption @p image does not satisfy, or nullopt when verify() accepts it.
-std::optional<ElfAssumption> broken_assumption(const std::vector<uint8_t> &image) {
-  const AmdGpuCodeObject object(image.data(), image.size());
-  EXPECT_TRUE(object.is_valid());
-  // verify() writes the assumption only on failure.
-  ElfAssumption failed = ElfAssumption::RepairableMovedDescriptors;
-  const FailureOr<RewritableCodeObject> verified = RewritableCodeObject::verify(object, failed);
-  if (verified.failed()) {
-    return failed;
-  }
-  EXPECT_EQ(&verified.value().object(), &object);
-  EXPECT_EQ(failed, ElfAssumption::RepairableMovedDescriptors);
-  return std::nullopt;
 }
 
 Elf64_Rela loader_record(uint64_t place, uint32_t type, uint32_t symbol, int64_t addend) {
@@ -1363,11 +1409,51 @@ TEST(ElfAssumptions, IgnoreAPartialTrailingRelocation) {
   EXPECT_EQ(broken_assumption(make_relocation_elf(bytes, {})), std::nullopt);
 }
 
-// The LOAD at kLeftInPlaceVaddr lies above .text but maps file offset 0, so growth would leave it
-// in place while the storage below it moves up by a page.
+// A LOAD at or above the old .text end that maps file offset 0 would stay in place while the
+// storage around it moves up by a page. One that reserves no memory holds no byte to collide with.
 TEST(ElfAssumptions, RefuseALoadAboveTextThatPrecedesItInTheFile) {
   EXPECT_EQ(broken_assumption(
                 make_relocation_elf(std::span<const Elf64_Rela>{}, {.load_left_in_place = true})),
+            ElfAssumption::MovedLoadsFollowText);
+  struct Case {
+    std::string_view name;
+    uint64_t file_size;
+    uint64_t memory_size;
+    std::optional<ElfAssumption> expected;
+  };
+  const std::array cases = {
+      Case{"file-backed LOAD at the old .text end", 4, 4, ElfAssumption::MovedLoadsFollowText},
+      Case{"zero-fill LOAD at the old .text end", 0, 4, ElfAssumption::MovedLoadsFollowText},
+      Case{"empty LOAD at the old .text end", 0, 0, std::nullopt},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    std::vector<SegmentSpec> segments = storage_segments();
+    segments.insert(segments.begin() + 1, {.flags = kRead,
+                                           .offset = 0,
+                                           .vaddr = kTextEnd,
+                                           .filesz = test.file_size,
+                                           .memsz = test.memory_size,
+                                           .align = 1});
+    EXPECT_EQ(broken_assumption(make_layout_elf(storage_sections(), segments, storage_symbols())),
+              test.expected);
+  }
+}
+
+// A loader write wholly inside .dynamic moves with it, from [0x2258, 0x2260) to
+// [0x3258, 0x3260). A LOAD at 0x325c that maps file offset 0 would stay in place under only the
+// end of the moved write, where a check of the write's first byte would not look.
+TEST(ElfAssumptions, RefuseALoadLeftInPlaceUnderTheEndOfAMovedWrite) {
+  constexpr uint64_t kPlace = kDynamicVaddr + 0x18;
+  constexpr uint64_t kMovedPlace = kPlace + kDelta;
+  constexpr uint64_t kStationary = kMovedPlace + 4;
+  const std::array records = {relative64(kPlace, kTextVaddr)};
+  const std::vector<uint8_t> admitted = make_relocation_elf(records);
+  ASSERT_EQ(broken_assumption(admitted), std::nullopt);
+  expect_place(plan_for(admitted, kGrowth), kPlace, kMovedPlace);
+  static_assert(kStationary > kMovedPlace && kStationary < kMovedPlace + sizeof(uint64_t));
+  EXPECT_EQ(broken_assumption(make_relocation_elf(
+                records, {.load_left_in_place = true, .left_in_place_vaddr = kStationary})),
             ElfAssumption::MovedLoadsFollowText);
 }
 

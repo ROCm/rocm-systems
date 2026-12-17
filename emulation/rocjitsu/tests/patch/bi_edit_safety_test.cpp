@@ -3,6 +3,7 @@
 
 #include "../dbi_test_util.h"
 #include "../elf_test_support.h"
+#include "../rewritable_test_util.h"
 #include "loaded_prefix_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
@@ -160,6 +161,24 @@ void expect_rejected_without_output(const InstrumentedCodeObjectDebug &result) {
   EXPECT_TRUE(result.patches.empty());
 }
 
+// Validation and patching both refuse @p source because it breaks @p assumption, before they
+// resolve a point.
+void expect_refused_at_admission(const AmdGpuCodeObject &source, ElfAssumption assumption,
+                                 std::initializer_list<uint64_t> offsets = {0},
+                                 rocjitsu::IsaFamily arch = kArch) {
+  Instrumentor instrumentor(source, arch);
+  for (uint64_t offset : offsets) {
+    instrumentor.add_point_by_offset(offset);
+  }
+  const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+  EXPECT_TRUE(validation.sites.empty());
+  ASSERT_NO_FATAL_FAILURE(
+      test_support::expect_elf_assumption_refusal(validation.edit_error, assumption));
+  const InstrumentedCodeObjectDebug result = instrumentor.patch_with_debug_summaries();
+  expect_rejected_without_output(result);
+  test_support::expect_elf_assumption_refusal(result.edit_error, assumption);
+}
+
 void expect_loaded_prefix_relocation_policy(uint64_t bytes_before_text, bool overlaps_text) {
   constexpr rocjitsu::IsaFamily arch = test::kLoadedPrefixArch;
   test::LoadedPrefixRelocation fixture;
@@ -167,15 +186,14 @@ void expect_loaded_prefix_relocation_policy(uint64_t bytes_before_text, bool ove
       test::make_loaded_prefix_relocation(bytes_before_text, overlaps_text, fixture));
   const std::vector<uint8_t> pristine = fixture.image;
   const AmdGpuCodeObject source(fixture.image.data(), fixture.image.size());
-  InstrumentedCodeObjectDebug result = {};
-  ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result, {4, 0}, arch));
   if (overlaps_text) {
-    expect_rejected_without_output(result);
-    EXPECT_TRUE(result.edit_error);
-    if (result.edit_error) {
-      EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-    }
+    // ElfAssumption::LoaderWritesInData refuses a loader write that reaches into .text before
+    // any point is resolved.
+    ASSERT_NO_FATAL_FAILURE(
+        expect_refused_at_admission(source, ElfAssumption::LoaderWritesInData, {4, 0}, arch));
   } else {
+    InstrumentedCodeObjectDebug result = {};
+    ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result, {4, 0}, arch));
     ASSERT_TRUE(result.errors.empty()) << result.errors.front();
     ASSERT_EQ(result.sites.size(), 2u);
     ASSERT_EQ(result.patches.size(), 2u);
@@ -264,9 +282,9 @@ void expect_tail_relocation_growth_policy(bool moved_section) {
   ASSERT_FALSE(patcher.has_relocations_within_text());
   ASSERT_FALSE(patcher.has_malformed_rocr_relocation_section());
   ASSERT_FALSE(patcher.has_unsupported_relocation_to_text());
-  InstrumentedCodeObjectDebug result = {};
-  ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result));
   if (moved_section) {
+    InstrumentedCodeObjectDebug result = {};
+    ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result));
     ASSERT_TRUE(result.errors.empty()) << result.errors.front();
     ASSERT_EQ(result.sites.size(), 1u);
     ASSERT_EQ(result.patches.size(), 1u);
@@ -293,7 +311,9 @@ void expect_tail_relocation_growth_policy(bool moved_section) {
                 sizeof(relocated_word));
     EXPECT_EQ(relocated_word, kNop0Word);
   } else {
-    expect_rejected_without_output(result);
+    // ElfAssumption::LoaderWritesInData refuses the write into the unsectioned tail before
+    // placement could put the trampoline there.
+    ASSERT_NO_FATAL_FAILURE(expect_refused_at_admission(source, ElfAssumption::LoaderWritesInData));
   }
   EXPECT_EQ(elf.image, pristine);
   EXPECT_EQ(std::memcmp(source.image_data(), pristine.data(), pristine.size()), 0);
@@ -333,9 +353,10 @@ void make_load_alias_fixture(LoadAliasFixture &fixture, std::optional<uint64_t> 
   ASSERT_EQ(owner.p_offset, text.sectionOffset());
   ASSERT_EQ(owner.p_vaddr, text.vaddr());
   ASSERT_GE(owner.p_filesz, text.size());
+  // A divergent alias maps the same file bytes at a disjoint address in a page below .text's
+  // LOAD, which growth leaves in place.
   constexpr uint64_t kAlignment = 0x1000;
-  const uint64_t address =
-      same_mapping ? text.vaddr() + *text_offset : 0x9000 + file_offset % kAlignment;
+  const uint64_t address = same_mapping ? text.vaddr() + *text_offset : file_offset % kAlignment;
   const Elf64_Phdr alias = {.p_type = PT_LOAD,
                             .p_flags = 0x4, // PF_R
                             .p_offset = file_offset,
@@ -346,7 +367,7 @@ void make_load_alias_fixture(LoadAliasFixture &fixture, std::optional<uint64_t> 
                             .p_align = kAlignment};
   ASSERT_EQ(alias.p_offset % alias.p_align, alias.p_vaddr % alias.p_align);
   if (!same_mapping) {
-    ASSERT_GE(alias.p_vaddr, text.vaddr() + text.size());
+    ASSERT_LE(alias.p_vaddr + alias.p_memsz, owner.p_vaddr - owner.p_vaddr % kAlignment);
   }
   if (text_offset && file_size != 0) {
     ASSERT_LE(*text_offset, text.size());
@@ -573,9 +594,10 @@ struct UnmovedLoadRange {
   uint64_t vaddr;
   uint64_t file_size;
   uint64_t memory_size;
-  bool overlaps_cave;
 };
 
+// .text ends at 0x2000 and grows to 0x21f0; the LOAD at @p range.vaddr maps file bytes from before
+// .text, so growth would leave it in place.
 void expect_unmoved_load_growth_policy(const UnmovedLoadRange &range) {
   constexpr uint64_t kTextFileOffset = 0x1ff0;
   constexpr uint64_t kTextVaddr = 0x1ff0;
@@ -639,13 +661,19 @@ void expect_unmoved_load_growth_policy(const UnmovedLoadRange &range) {
                 sizeof(original_zero_fill));
     ASSERT_EQ(original_zero_fill, 0u);
   }
-  InstrumentedCodeObjectDebug result = {};
-  ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result));
-  if (!result.elf_bytes.empty()) {
+  if (range.memory_size != 0) {
+    // ElfAssumption::MovedLoadsFollowText refuses the image before placement, whether or not the
+    // appended code would reach the LOAD.
+    ASSERT_NO_FATAL_FAILURE(
+        expect_refused_at_admission(source, ElfAssumption::MovedLoadsFollowText));
+  } else {
+    InstrumentedCodeObjectDebug result = {};
+    ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result));
+    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+    ASSERT_EQ(result.sites.size(), 1u);
     const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
     ASSERT_TRUE(candidate.is_valid());
     ASSERT_EQ(candidate.text_sections().size(), 1u);
-    ASSERT_EQ(result.sites.size(), 1u);
     const Section &emitted_text = *candidate.text_sections().front();
     ASSERT_EQ(emitted_text.size(), kPatchedTextSize);
     std::vector<uint8_t> loaded(0x10000, 0);
@@ -662,55 +690,34 @@ void expect_unmoved_load_growth_policy(const UnmovedLoadRange &range) {
     std::memcpy(&loaded_cave_word, loaded.data() + emitted_text.vaddr() + cave_offset,
                 sizeof(loaded_cave_word));
     EXPECT_EQ(loaded_cave_word, file_cave_word);
-    if (range.overlaps_cave && range.file_size != 0) {
-      EXPECT_EQ(loaded_cave_word, kMarker);
-    }
-    if (range.overlaps_cave && range.file_size == 0) {
-      uint32_t emitted_zero_fill = 0;
-      std::memcpy(&emitted_zero_fill, loaded.data() + range.vaddr, sizeof(emitted_zero_fill));
-      EXPECT_EQ(emitted_zero_fill, 0u);
-    }
-    if (range.vaddr == kTextVaddr + kPatchedTextSize) {
-      EXPECT_EQ(range.vaddr, emitted_text.vaddr() + emitted_text.size());
-    }
-  }
-  if (range.overlaps_cave) {
-    expect_rejected_without_output(result);
-  } else {
-    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-    ASSERT_EQ(result.sites.size(), 1u);
-    EXPECT_FALSE(result.elf_bytes.empty());
   }
   EXPECT_EQ(elf.image, pristine);
   EXPECT_EQ(std::memcmp(source.image_data(), pristine.data(), pristine.size()), 0);
 }
 
+// The LOAD maps a marker over the first appended instruction.
 TEST(BiEditSafety, RejectsUnmovedLoadOverwritingAppendedTrampoline) {
-  expect_unmoved_load_growth_policy(
-      {.vaddr = 0x2000, .file_size = 4, .memory_size = 4, .overlaps_cave = true});
+  expect_unmoved_load_growth_policy({.vaddr = 0x2000, .file_size = 4, .memory_size = 4});
 }
 
-TEST(BiEditSafety, AllowsUnmovedLoadClearOfAppendedTrampoline) {
-  expect_unmoved_load_growth_policy(
-      {.vaddr = 0x3000, .file_size = 4, .memory_size = 4, .overlaps_cave = false});
+// The LOAD lies clear of grown .text, but its layout is refused all the same.
+TEST(BiEditSafety, RefusesUnmovedLoadClearOfAppendedTrampoline) {
+  expect_unmoved_load_growth_policy({.vaddr = 0x3000, .file_size = 4, .memory_size = 4});
 }
 
-TEST(BiEditSafety, AllowsUnmovedLoadTouchingFinalTextEnd) {
-  expect_unmoved_load_growth_policy(
-      {.vaddr = 0x21f0, .file_size = 4, .memory_size = 4, .overlaps_cave = false});
-}
-
+// The LOAD's zero fill would clear the first appended instruction.
 TEST(BiEditSafety, RejectsTextGrowthIntoUnmovedZeroFill) {
-  expect_unmoved_load_growth_policy(
-      {.vaddr = 0x2000, .file_size = 0, .memory_size = 4, .overlaps_cave = true});
+  expect_unmoved_load_growth_policy({.vaddr = 0x2000, .file_size = 0, .memory_size = 4});
 }
 
+// A LOAD with no memory reserves no address, so appended code may run over it.
 TEST(BiEditSafety, AllowsEmptyUnmovedLoadAtAppendedText) {
-  expect_unmoved_load_growth_policy(
-      {.vaddr = 0x2000, .file_size = 0, .memory_size = 0, .overlaps_cave = false});
+  expect_unmoved_load_growth_policy({.vaddr = 0x2000, .file_size = 0, .memory_size = 0});
 }
 
-void expect_unedited_load_alias_growth_policy(uint64_t alias_text_offset, bool overlaps_cave) {
+// An alias of .text's second word, which the edit at offset 0 leaves alone, mapped
+// @p alias_text_offset bytes past the start of .text, at or beyond its old end.
+void expect_unedited_load_alias_growth_policy(uint64_t alias_text_offset) {
   LoadAliasFixture fixture = {};
   ASSERT_NO_FATAL_FAILURE(make_load_alias_fixture(fixture, 4, 4, 4));
   const AmdGpuCodeObject original(fixture.image.data(), fixture.image.size());
@@ -739,55 +746,21 @@ void expect_unedited_load_alias_growth_policy(uint64_t alias_text_offset, bool o
   ASSERT_EQ(std::memcmp(original_loaded.data() + source_text.vaddr(), source_text.data(),
                         source_text.size()),
             0);
-  InstrumentedCodeObjectDebug result = {};
-  ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result));
-  if (!result.elf_bytes.empty()) {
-    const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
-    ASSERT_TRUE(candidate.is_valid());
-    ASSERT_EQ(candidate.text_sections().size(), 1u);
-    ASSERT_EQ(result.sites.size(), 1u);
-    const Section &text = *candidate.text_sections().front();
-    ASSERT_EQ(text.size(), kPatchedTextSize);
-    const uint64_t cave_offset = result.sites.front().instrumentation_offset;
-    ASSERT_EQ(cave_offset, original_text.size());
-    ASSERT_NO_FATAL_FAILURE(expect_anchor_branch_to_cave(text, cave_offset));
-    const uint64_t return_offset = kTrampolineReturnOffset;
-    const std::optional<int16_t> return_displacement =
-        compute_sopp_branch_simm16(return_offset, sizeof(uint32_t));
-    ASSERT_TRUE(return_displacement);
-    const util::FailureOr<uint32_t> return_branch = build_s_branch(*return_displacement, kArch);
-    ASSERT_TRUE(return_branch.succeeded());
-    uint32_t file_return_word = 0;
-    std::memcpy(&file_return_word, text.data() + return_offset, sizeof(file_return_word));
-    ASSERT_EQ(file_return_word, return_branch.value());
-    std::vector<uint8_t> loaded(0x10000, 0);
-    ASSERT_NO_FATAL_FAILURE(replay_load_segments(result.elf_bytes, loaded));
-    uint32_t loaded_return_word = 0;
-    std::memcpy(&loaded_return_word, loaded.data() + text.vaddr() + return_offset,
-                sizeof(loaded_return_word));
-    EXPECT_EQ(loaded_return_word, file_return_word);
-    if (overlaps_cave) {
-      EXPECT_EQ(loaded_return_word, kNop1Word);
-    }
-    EXPECT_EQ(std::memcmp(loaded.data() + text.vaddr(), text.data(), text.size()), 0);
-  }
-  if (overlaps_cave) {
-    expect_rejected_without_output(result);
-  } else {
-    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-    ASSERT_EQ(result.sites.size(), 1u);
-    EXPECT_FALSE(result.elf_bytes.empty());
-  }
+  // ElfAssumption::MovedLoadsFollowText refuses the alias before placement, because its bytes
+  // come from .text while its address is above it.
+  ASSERT_NO_FATAL_FAILURE(expect_refused_at_admission(source, ElfAssumption::MovedLoadsFollowText));
   EXPECT_EQ(fixture.image, pristine);
   EXPECT_EQ(std::memcmp(source.image_data(), pristine.data(), pristine.size()), 0);
 }
 
+// The alias would copy the unedited word over the trampoline's return branch.
 TEST(BiEditSafety, RejectsUneditedLoadAliasOverwritingAppendedReturnBranch) {
-  expect_unedited_load_alias_growth_policy(24, true);
+  expect_unedited_load_alias_growth_policy(kTrampolineReturnOffset);
 }
 
-TEST(BiEditSafety, AllowsUneditedLoadAliasClearOfAppendedText) {
-  expect_unedited_load_alias_growth_policy(kPatchedTextSize, false);
+// The alias lies clear of grown .text, but its layout is refused all the same.
+TEST(BiEditSafety, RefusesUneditedLoadAliasClearOfAppendedText) {
+  expect_unedited_load_alias_growth_policy(kPatchedTextSize);
 }
 
 enum class AnchorLoadBacking { SeparateCopy, SameFile, UneditedWord, ZeroFill };
@@ -878,12 +851,17 @@ TEST(BiEditSafety, KeepsZeroFileAnchorMappingEligible) {
 
 enum class BssLoadLayout { None, Fixed, MovedWithEmptyMapping };
 
+// Accepted and Rejected are the patcher's verdict after placement. RefusedAtAdmission is
+// ElfAssumption::MovedLoadsFollowText refusing, before placement, a LOAD above .text that maps
+// file bytes from before .text.
+enum class GrowthOutcome { Accepted, Rejected, RefusedAtAdmission };
+
 struct GrowthLoadContract {
   uint64_t descriptor_file_offset;
   uint64_t descriptor_vaddr;
   uint64_t tail_file_offset;
   uint64_t tail_vaddr;
-  bool accepted;
+  GrowthOutcome outcome;
   BssLoadLayout bss = BssLoadLayout::None;
   uint64_t descriptor_load_file_offset = 0;
 };
@@ -1003,6 +981,12 @@ void expect_growth_load_contract(const GrowthLoadContract &layout) {
   ASSERT_NO_FATAL_FAILURE(replay_load_segments(elf.image, loaded));
   ASSERT_EQ(std::memcmp(loaded.data() + layout.descriptor_vaddr, &descriptor, sizeof(descriptor)),
             0);
+  if (layout.outcome == GrowthOutcome::RefusedAtAdmission) {
+    ASSERT_NO_FATAL_FAILURE(
+        expect_refused_at_admission(source, ElfAssumption::MovedLoadsFollowText));
+    EXPECT_EQ(elf.image, pristine);
+    return;
+  }
   InstrumentedCodeObjectDebug result = {};
   ASSERT_NO_FATAL_FAILURE(patch_eligible_points(source, result));
   if (!result.elf_bytes.empty()) {
@@ -1050,17 +1034,9 @@ void expect_growth_load_contract(const GrowthLoadContract &layout) {
       std::memcpy(&zero_fill, loaded.data() + emitted_sections.back().sh_addr, sizeof(zero_fill));
       EXPECT_EQ(zero_fill, 0u);
     }
-    if (layout.descriptor_vaddr == 0x4000) {
-      EXPECT_EQ(emitted_descriptor.sh_addr, 0x5000u);
-    } else {
-      EXPECT_EQ(allocation, layout.tail_vaddr + sizeof(kDataWord));
-      const std::vector<Elf64_Phdr>::const_iterator text_load =
-          std::ranges::find(*emitted_segments, kTextVaddr, &Elf64_Phdr::p_vaddr);
-      ASSERT_NE(text_load, emitted_segments->end());
-      EXPECT_EQ(text_load->p_vaddr + text_load->p_memsz, 0x3000u);
-    }
+    EXPECT_EQ(emitted_descriptor.sh_addr, layout.descriptor_vaddr + 0x1000);
   }
-  if (layout.accepted) {
+  if (layout.outcome == GrowthOutcome::Accepted) {
     ASSERT_TRUE(result.errors.empty()) << result.errors.front();
     EXPECT_EQ(result.sites.size(), 1u);
   } else {
@@ -1071,12 +1047,14 @@ void expect_growth_load_contract(const GrowthLoadContract &layout) {
   EXPECT_EQ(std::memcmp(source.image_data(), pristine.data(), pristine.size()), 0);
 }
 
+// The descriptor section's bytes precede .text in the file, so its LOAD would stay in place while
+// the section moves.
 TEST(BiEditSafety, RejectsMovedDescriptorLosingItsLoadBacking) {
   expect_growth_load_contract({.descriptor_file_offset = 0x1000,
                                .descriptor_vaddr = 0x4000,
                                .tail_file_offset = 0x4000,
                                .tail_vaddr = 0x6000,
-                               .accepted = false});
+                               .outcome = GrowthOutcome::RefusedAtAdmission});
 }
 
 TEST(BiEditSafety, KeepsMovedDescriptorWithMatchingLoadBackingEligible) {
@@ -1084,31 +1062,36 @@ TEST(BiEditSafety, KeepsMovedDescriptorWithMatchingLoadBackingEligible) {
                                .descriptor_vaddr = 0x4000,
                                .tail_file_offset = 0x4000,
                                .tail_vaddr = 0x6000,
-                               .accepted = true});
+                               .outcome = GrowthOutcome::Accepted});
 }
 
+// The tail LOAD above .text maps bytes from before it, so it would stay in place while the
+// padded .text LOAD grows past ROCr's allocation, which ends at the tail.
 TEST(BiEditSafety, RejectsPaddedLoadBeyondRocrAllocation) {
   expect_growth_load_contract({.descriptor_file_offset = 0x3000,
                                .descriptor_vaddr = 0x1000,
                                .tail_file_offset = 0x1200,
                                .tail_vaddr = 0x2200,
-                               .accepted = false});
+                               .outcome = GrowthOutcome::RefusedAtAdmission});
 }
 
-TEST(BiEditSafety, KeepsPaddedLoadWithinRocrAllocationEligible) {
+// The same tail placed high enough that the padded .text LOAD would stay inside ROCr's
+// allocation; its layout is refused all the same.
+TEST(BiEditSafety, RefusesPaddedLoadWithinRocrAllocation) {
   expect_growth_load_contract({.descriptor_file_offset = 0x3000,
                                .descriptor_vaddr = 0x1000,
                                .tail_file_offset = 0x1200,
                                .tail_vaddr = 0x3200,
-                               .accepted = true});
+                               .outcome = GrowthOutcome::RefusedAtAdmission});
 }
 
+// The .bss LOAD's file offset precedes .text, so it would stay in place while .bss moves.
 TEST(BiEditSafety, RejectsMovedZeroFillLosingItsLoadBacking) {
   expect_growth_load_contract({.descriptor_file_offset = 0x3000,
                                .descriptor_vaddr = 0x4000,
                                .tail_file_offset = 0x4000,
                                .tail_vaddr = 0x8000,
-                               .accepted = false,
+                               .outcome = GrowthOutcome::RefusedAtAdmission,
                                .bss = BssLoadLayout::Fixed});
 }
 
@@ -1117,16 +1100,18 @@ TEST(BiEditSafety, KeepsMovedZeroFillWithEmptyLoadEligible) {
                                .descriptor_vaddr = 0x4000,
                                .tail_file_offset = 0x4000,
                                .tail_vaddr = 0x8000,
-                               .accepted = true,
+                               .outcome = GrowthOutcome::Accepted,
                                .bss = BssLoadLayout::MovedWithEmptyMapping});
 }
 
+// The descriptor's LOAD maps a copy from before .text, so it would stay in place while the
+// section moves.
 TEST(BiEditSafety, RejectsMovedDescriptorWithUntrackedSourceBacking) {
   expect_growth_load_contract({.descriptor_file_offset = 0x3000,
                                .descriptor_vaddr = 0x4000,
                                .tail_file_offset = 0x4000,
                                .tail_vaddr = 0x6000,
-                               .accepted = false,
+                               .outcome = GrowthOutcome::RefusedAtAdmission,
                                .descriptor_load_file_offset = 0x1000});
 }
 
@@ -1135,7 +1120,7 @@ TEST(BiEditSafety, RejectsDescriptorWithoutDeclaredBackingInOrderedLoads) {
                                .descriptor_vaddr = 0x4000,
                                .tail_file_offset = 0x4000,
                                .tail_vaddr = 0x6000,
-                               .accepted = false,
+                               .outcome = GrowthOutcome::Rejected,
                                .descriptor_load_file_offset = 0x3000});
 }
 
