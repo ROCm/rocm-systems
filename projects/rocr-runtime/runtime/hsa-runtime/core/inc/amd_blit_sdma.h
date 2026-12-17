@@ -167,7 +167,7 @@ class BlitSdmaBase : public core::Blit {
 
   /// @brief Unified prologue: dep polls, HDP flush, start timestamp, GCR
   /// invalidate, and prologue_signal decrement — emitted conditionally based on
-  /// @p fused_bodies and the internal profiling_enabled() state.
+  /// @p fused_bodies and @p profiling.
   ///   WaitSignal + !profiling: only GCR invalidate + prologue_signal dec
   ///     (bodies WAIT on deps themselves).
   ///   Classic packets or profiling: dep polls + HDP flush +
@@ -176,7 +176,8 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal& prologue_signal,
-      bool fused_bodies) = 0;
+      bool fused_bodies,
+      bool profiling) = 0;
 
   /// @brief Unified epilogue: drain the engine groups, GCR writeback, end
   /// timestamp (if profiling), a single decrement of @p out_signal, mailbox +
@@ -187,9 +188,13 @@ class BlitSdmaBase : public core::Blit {
   ///   it is one signal per group, each fenced to 0 by its group. It is never
   ///   the caller's completion signal: that signal may be shared with other
   ///   operations of the same batch, so the epilogue only decrements it, once.
+  /// @param profiling  The caller's single profiling_enabled() snapshot for
+  ///   this fan-out operation, the same value passed to SubmitPrologue, so the
+  ///   start and end timestamps are emitted together or not at all.
   virtual hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& rendezvous_signals) = 0;
+      const std::vector<core::Signal*>& rendezvous_signals,
+      bool profiling) = 0;
 
   /// @brief True when the fused coordinator must emit a trailing epilogue
   /// section after its body packets - a cache writeback, a profiling end
@@ -197,7 +202,10 @@ class BlitSdmaBase : public core::Blit {
   /// internal rendezvous signal whenever an epilogue exists, because the
   /// epilogue has to wait for the bodies without observing the caller's
   /// completion signal.
-  virtual bool FanOutEpilogueRequired(const core::Signal& out_signal) const = 0;
+  /// @param profiling  The caller's single profiling_enabled() snapshot for
+  ///   this fan-out operation; never re-read here, so this call and the
+  ///   SubmitFusedCoordinator call it gates agree on the same value.
+  virtual bool FanOutEpilogueRequired(const core::Signal& out_signal, bool profiling) const = 0;
 
   /// @brief Single-doorbell fused submission for the coordinator engine: packs
   /// prologue (if needed) + body entries + epilogue into one ring reservation.
@@ -223,6 +231,9 @@ class BlitSdmaBase : public core::Blit {
   /// @param body_deps  Dependencies for the body WaitSignal packets on this ring.
   ///   When prologue is on the same ring, these are satisfied in-order (the wait
   ///   resolves immediately), but are still encoded for packet correctness.
+  /// @param profiling  The caller's single profiling_enabled() snapshot for this
+  ///   fan-out operation; never re-read here, so size computation and packet
+  ///   building agree with the caller's own prologue/rendezvous decisions.
   virtual hsa_status_t SubmitFusedCoordinator(
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
@@ -235,7 +246,8 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<size_t>& sizes_a,
       const std::vector<size_t>& sizes_b,
       bool indirect_src, bool indirect_dst,
-      const std::vector<core::Signal*>& body_deps) = 0;
+      const std::vector<core::Signal*>& body_deps,
+      bool profiling) = 0;
 
   /// @brief Unified body submission: one ring reservation (one doorbell) for all
   /// entries in an engine group.  Dispatches internally to copy / swap / indirect
@@ -411,13 +423,15 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal& prologue_signal,
-      bool fused_bodies) override;
+      bool fused_bodies,
+      bool profiling) override;
 
   hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& rendezvous_signals) override;
+      const std::vector<core::Signal*>& rendezvous_signals,
+      bool profiling) override;
 
-  bool FanOutEpilogueRequired(const core::Signal& out_signal) const override;
+  bool FanOutEpilogueRequired(const core::Signal& out_signal, bool profiling) const override;
 
   hsa_status_t SubmitFusedCoordinator(
       const std::vector<core::Signal*>& dep_signals,
@@ -431,7 +445,8 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const std::vector<size_t>& sizes_a,
       const std::vector<size_t>& sizes_b,
       bool indirect_src, bool indirect_dst,
-      const std::vector<core::Signal*>& body_deps) override;
+      const std::vector<core::Signal*>& body_deps,
+      bool profiling) override;
 
   hsa_status_t SubmitBodies(
       hsa_amd_memory_copy_op_type_t op,
