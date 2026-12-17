@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "MicroTestData.h"
 #include "ScopedHook.h"
 #include "../../common/ScopedEnv.hpp"
 #include "../../common/TopoRailPlane.hpp"
@@ -2734,10 +2735,13 @@ const TopoModelCpu kTopoModelCpus[] = {
   {"topo_4p1h.xml", NCCL_TOPO_CPU_VENDOR_INTEL, NCCL_TOPO_UNDEF, false},
 };
 
+// tools/topo_expl/models, or its installed copy when run from a package.
+std::string TopoExplModelsDir() { return rcclMicroTestPath(TOPO_EXPL_MODELS_DIR, "data/topo_expl/models"); }
+
 std::vector<std::string> TopoExplModels() {
   std::vector<std::string> models;
-  if (!std::filesystem::is_directory(TOPO_EXPL_MODELS_DIR)) return models;
-  for (const auto& entry : std::filesystem::directory_iterator(TOPO_EXPL_MODELS_DIR)) {
+  if (!std::filesystem::is_directory(TopoExplModelsDir())) return models;
+  for (const auto& entry : std::filesystem::directory_iterator(TopoExplModelsDir())) {
     if (entry.path().extension() == ".xml") models.push_back(entry.path().filename().string());
   }
   std::sort(models.begin(), models.end());
@@ -2748,7 +2752,7 @@ std::vector<std::string> TopoExplModels() {
 // Reports the first <cpu>'s familyid/modelid.
 SystemPtr LoadTopoExplModel(const std::string& model, int* familyId = nullptr, int* modelId = nullptr) {
   XmlPtr xml = NewXml(NCCL_GRAPH_XML_MAX_NODES);
-  const std::string path = std::string(TOPO_EXPL_MODELS_DIR) + "/" + model;
+  const std::string path = TopoExplModelsDir() + "/" + model;
   EXPECT_EQ(ncclSuccess, ncclTopoGetXmlFromFile(path.c_str(), xml.get(), 0)) << model;
   EXPECT_EQ(ncclSuccess, RcclUnitTesting::fillMissingRailPlane(xml.get())) << model;
   uint64_t localHostHash = 0;
@@ -2769,7 +2773,7 @@ SystemPtr LoadTopoExplModel(const std::string& model, int* familyId = nullptr, i
 
 TEST_F(TopoMicrotest, TopoExplModels_LoadWithTheCpuClassOfTheirCpuid) {
   const std::vector<std::string> models = TopoExplModels();
-  if (models.empty()) GTEST_SKIP() << "no topo_expl models under " << TOPO_EXPL_MODELS_DIR;
+  if (models.empty()) GTEST_SKIP() << "no topo_expl models under " << TopoExplModelsDir();
   for (const std::string& model : models) {
     int familyId = NCCL_TOPO_UNDEF, modelId = NCCL_TOPO_UNDEF;
     SystemPtr system = LoadTopoExplModel(model, &familyId, &modelId);
@@ -2790,7 +2794,7 @@ TEST_F(TopoMicrotest, TopoExplModels_LoadWithTheCpuClassOfTheirCpuid) {
 }
 
 TEST_F(TopoMicrotest, TopoExplModels_KnownModelsKeepTheirCpuClass) {
-  if (TopoExplModels().empty()) GTEST_SKIP() << "no topo_expl models under " << TOPO_EXPL_MODELS_DIR;
+  if (TopoExplModels().empty()) GTEST_SKIP() << "no topo_expl models under " << TopoExplModelsDir();
   for (const TopoModelCpu& c : kTopoModelCpus) {
     SystemPtr system = LoadTopoExplModel(c.model);
     ASSERT_NE(nullptr, system) << c.model;
@@ -2803,7 +2807,7 @@ TEST_F(TopoMicrotest, TopoExplModels_KnownModelsKeepTheirCpuClass) {
 
 // The one-GPU APU models put the NIC behind a root port, PHB away from the integrated GPU on the root complex.
 TEST_F(TopoMicrotest, TopoExplModels_ApuModelsPutTheNicPhbFromTheIntegratedGpu) {
-  if (TopoExplModels().empty()) GTEST_SKIP() << "no topo_expl models under " << TOPO_EXPL_MODELS_DIR;
+  if (TopoExplModels().empty()) GTEST_SKIP() << "no topo_expl models under " << TopoExplModelsDir();
   const std::pair<const char*, const char*> kApuModels[] = {
     {"topo_1p_1151_ainic.xml", "gfx1151"},
     {"topo_1p_1151_mlx.xml", "gfx1151"},
