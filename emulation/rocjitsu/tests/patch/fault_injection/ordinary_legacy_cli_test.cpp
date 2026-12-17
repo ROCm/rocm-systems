@@ -467,6 +467,72 @@ TEST_P(FaultLegacyOrdinaryCli, InvalidDeltaOverflowAndUnalignedSumDoNotPublishPa
   }
 }
 
+TEST_P(FaultLegacyOrdinaryCli, ListingChecksNativeOffsetLimitWithoutFilteringQualifiedSites) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  constexpr std::array<int32_t, 7> offsets = {-4096, -2, 2, 4092, -4, 0, 4088};
+  std::vector<uint32_t> words;
+  std::array<uint64_t, offsets.size()> anchors = {};
+  for (size_t index = 0; index < offsets.size(); ++index) {
+    anchors[index] = words.size() * sizeof(uint32_t);
+    const std::vector<uint32_t> acquire = legacy_cli_words(fixture, offsets[index]);
+    words.insert(words.end(), acquire.begin(), acquire.end());
+  }
+  const std::vector<uint8_t> image = test::make_ordinary_words_elf(fixture, std::move(words));
+  ASSERT_NO_FATAL_FAILURE(write(input_, image));
+  std::vector<std::string> list = args();
+  list.push_back("--list");
+  ASSERT_EQ(run(list), 0) << stderr_;
+  EXPECT_EQ(std::ranges::count(stdout_, '\n'), offsets.size());
+  for (size_t index = 0; index < offsets.size(); ++index) {
+    SCOPED_TRACE(offsets[index]);
+    const bool supported = index == 0 || index >= 4;
+    const std::string row = "ordinal=" + std::to_string(index) +
+                            " exact=" + std::to_string(anchors[index]) +
+                            " size=8 byte_offset=" + std::to_string(offsets[index]) +
+                            " address_supported=" + (supported ? "1" : "0");
+    EXPECT_NE(stdout_.find(row), std::string::npos) << stdout_;
+  }
+  const FaultMutationContext source(image);
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> inventory =
+      discover_ordinary_acquires(source, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  ASSERT_EQ(inventory.value().sites().size(), offsets.size());
+  // The last aligned offset cannot admit +4; the preceding one still can.
+  for (size_t index : {3u, 6u}) {
+    SCOPED_TRACE(offsets[index]);
+    const FailureOr<OrdinaryAcquireSelection> selected = select_ordinary_acquire(
+        inventory.value(), {.exact = std::nullopt, .ordinal = index}, error);
+    ASSERT_TRUE(selected.succeeded()) << error.message;
+    EXPECT_EQ(selected.value().site().offset, anchors[index]);
+    EXPECT_EQ(selected.value().site().byte_offset, offsets[index]);
+    const FailureOr<OrdinaryWrongAddressResult> expected =
+        apply_ordinary_wrong_address(source, selected.value(), 4, error);
+    const bool supported = index == 6;
+    ASSERT_EQ(expected.succeeded(), supported) << error.message;
+    for (const std::vector<std::string> &selector :
+         {std::vector<std::string>{"--ordinal", std::to_string(index)},
+          std::vector<std::string>{"--exact", std::to_string(anchors[index]), "--ordinal",
+                                   "999"}}) {
+      std::vector<std::string> command = args();
+      command.insert(command.end(), {"--address-delta", "4", "--output", output_.string()});
+      command.insert(command.end(), selector.begin(), selector.end());
+      if (supported) {
+        ASSERT_EQ(run(command), 0) << stderr_;
+        const std::vector<uint8_t> actual = read(output_);
+        EXPECT_EQ(actual, expected.value().image);
+        EXPECT_TRUE(test::legacy_ordinary_output_matches(source, anchors[index], 4, actual,
+                                                         legacy_cli_form(fixture)));
+        ASSERT_TRUE(std::filesystem::remove(output_));
+      } else {
+        EXPECT_NE(run(command), 0);
+        ASSERT_NO_FATAL_FAILURE(expect_no_partial_output());
+      }
+      EXPECT_EQ(read(input_), image);
+    }
+  }
+}
+
 TEST_P(FaultLegacyOrdinaryCli, RealSharedOwnerRoundtripAndUnrelatedOwnerRefusalAreConcrete) {
   const test::OrdinaryTargetCase &fixture = GetParam();
   const std::vector<uint32_t> body = legacy_cli_words(fixture);

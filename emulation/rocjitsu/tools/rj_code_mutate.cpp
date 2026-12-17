@@ -115,8 +115,10 @@ bool ordinary_address_supported(rj_code_target_id_t target, IsaFamily family,
                                 std::span<const KernelDescriptorInfo> kernels) {
   if (site.affected_owners.empty())
     return false;
-  // The enabled signed24 recipe requires aligned offsets and room for at least +4 bytes.
-  if (site.byte_offset % 4 != 0 || site.byte_offset > 0x7fffff - 4)
+  const int32_t maximum_offset =
+      site.profile == OrdinaryAcquireProfile::Cdna34GlobalDword ? 0xfff : 0x7fffff;
+  // The native recipe requires aligned offsets and room for at least +4 bytes.
+  if (site.byte_offset % 4 != 0 || site.byte_offset > maximum_offset - 4)
     return false;
   for (const FaultMutationOwner &owner : site.affected_owners) {
     const auto matches_owner = [&](const KernelDescriptorInfo &kernel) {
