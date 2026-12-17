@@ -112,10 +112,10 @@ Generic mechanics and recipe semantics have separate responsibilities:
 | Exact and logical-ordinal selection | An exact kernel name chooses one inventory; an exact context-bound handle takes precedence over the zero-based logical ordinal. Invalid exact requests fail without fallback. Ordinal zero chooses the first barrier by first-member offset, or the first LDS instruction or atomic site by source offset. Atomic ordinals include unsupported forms. There is no race ranking or legacy physical-index adapter. | [`DropBarrierSelector`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/drop_barrier.h), [`select_drop_barrier`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/drop_barrier.cpp), [`LdsSelector`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.h) and [`select_lds_wrong_address`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.cpp), [selection regressions](../tests/patch/fault_injection/drop_barrier_test.cpp) |
 | Multiple kernels in one text section | Discovery checks all entries before exposing one exact kernel's inventory. Drop requires independent sibling CFGs; LDS retains complete affected-owner facts for shared helpers. Unresolved or incomplete ownership is rejected. | [`FaultMutationContext`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/fault_mutation_context.h), [ownership analysis](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/fault_mutation_context.cpp), [sibling preservation tests](../tests/patch/fault_injection/drop_barrier_test.cpp) |
 | Shared DBI instruction replacement | Consumed through `InstrumentationKind::ReplaceWithInst`. One transaction replaces complete source instructions through trampolines. Drop supplies one 4-byte NOP body for each qualified 4-byte barrier member. This does not widen observational trampoline-anchor admission. | [Instrumentor contract](../lib/rocjitsu/src/rocjitsu/code/patch/instrumentor.h), [DBI design](dbi-design.md), [transaction tests](../tests/patch/checked_text_edits_test.cpp), [replacement tests](../tests/patch/instrumentor_replacement_test.cpp) |
-| Offline CLI | Lists current-input sites and emits one complete Drop, supported LDS address mutation, or supported atomic address mutation using the same library. | [usage](#command-line-usage), [frontend](../tools/rj_code_mutate.cpp), [integration tests](../tests/patch/fault_injection/mutation_cli_test.cpp) |
+| Offline CLI | Lists current-input sites and emits one logical or physical Drop, supported LDS address mutation, or supported atomic address mutation using the same library. | [usage](#command-line-usage), [frontend](../tools/rj_code_mutate.cpp), [integration tests](../tests/patch/fault_injection/mutation_cli_test.cpp) |
 | Persistent selection files and replay bundles | Not provided; no durable replay format is committed. | — |
 | Helper, indirect-flow and firmware-preload ownership | LDS can list sites reached through shared helpers, recovered calls and supported CDNA preload entry points when complete ownership is proved. Recovered calls may still prevent emission. Drop requires independent direct control flow; unresolved flow remains rejected. | [ownership tests](../tests/patch/fault_injection/lds_ownership_test.cpp) |
-| Other mutation recipes and composition | Planned. Barrier movement, ordinary address changes, order/scope changes, destructive partial Drop, and multi-mutation composition are not implemented here. | — |
+| Other mutation recipes and composition | Planned. Barrier movement, ordinary address changes, order/scope changes, and multi-mutation composition are not implemented here. | — |
 | Multiple text sections or dynamic occurrence selection | Unsupported. | — |
 
 A caller uses `discover_drop_barriers` with an exact kernel name to obtain an
@@ -137,6 +137,22 @@ including other barriers, remain intact. The result retains both sequences in
 `selection.barrier()` and `selection.companion()`. One logical mutation replaces
 two singleton instructions or four split-pair members. `physical_edit_count`
 counts those source instructions. A failure in either sequence returns no mutant.
+
+For a physical Drop, pass `DropProfile::Physical` as the fourth argument to
+`discover_drop_barriers` and inspect `physical_sites()`. On RDNA4 and CDNA5
+each qualified same-block builtin pair contributes two sites in source order.
+Each site records the offset of its peer. RDNA4 also supports kernels whose
+only barrier instructions are standalone `s_barrier_wait 0` instructions.
+Mixed forms, incomplete pairs, named lifecycles and `__amd_rocclr_` runtime
+helpers are excluded from this physical profile.
+
+Use `select_physical_drop` with a physical ordinal or an exact physical handle.
+Selection validates `PhysicalDropSelector::allow_destructive` for either pair
+member, including exact replay. Inspect `selection.physical_site()` for the
+chosen instruction and call `apply_drop_barrier` to emit one logical mutation
+with one physical edit. Physical selections cannot participate in groups.
+**Dropping only one member can hang the workload.** Emission provides no
+execution isolation or timeout.
 
 Atomic callers use `discover_atomic_wrong_address`, `select_atomic_wrong_address`
 and `apply_atomic_wrong_address` with the same context lifetime rule. Inventory
@@ -553,7 +569,7 @@ analysis succeeds, an unknown name reports the descriptor entries in its
 diagnostic. Those names do not promise that each entry passes the selected
 recipe's qualification.
 
-For `DropBarrier`, each listing line includes the zero-based logical `ordinal`,
+For logical `DropBarrier`, each listing line includes the zero-based logical `ordinal`,
 `exact` first-member byte offset relative to `.text`, concrete target, section
 index, form, ID, scope, and ordered `members=offset:size,...`. A singleton has
 one member; a split pair has two. `LdsWrongAddress` listing lines contain
@@ -579,6 +595,21 @@ instead of assigning them a logical ordinal, including when an admitted user
 barrier follows them. CDNA5 cluster ID -3 remains admitted subject to the
 dispatch assumptions described above; listing or mutation does not establish
 that cluster semantics are active.
+
+Use `--physical --list` to list physical ordinals, exact offsets, forms and IDs.
+For a split pair the listing also shows the peer offset and required opt-in.
+For example, if a signal starts at offset 0 and its wait starts at offset 4,
+`--exact 0` drops both. Preview dropping just the wait with
+
+```sh
+rj_code_mutate --input original.hsaco --kernel my_kernel --physical \
+  --exact 4 --allow-destructive --dry-run
+```
+
+The preview validates selection only. Replace `--dry-run` with
+`--output mutant.hsaco` to run checked emission. The physical `--exact`
+offset takes precedence over the zero-based physical `--ordinal` within
+this kernel. A missing offset fails even when the ordinal is valid.
 
 For a grouped Drop, supply `--exact A --companion-exact B`, where both offsets
 are first-member coordinates from the same listing. For example, if split pairs
