@@ -166,12 +166,16 @@ Kernel dispatch timestamp source
       - Internal/advanced. Close-drain threshold in milliseconds. During
         per-queue destruction, this is a bounded budget: ``destroy_queue`` stops
         waiting for in-flight dispatches when it expires and closes the queue.
-        During finalization, it is instead a shared diagnostic threshold: expiry
-        emits an informational message, then finalization continues waiting for
-        the submitted-packet snapshot to retire before stream teardown. Work
-        that never retires can therefore block finalization indefinitely. A
-        negative value is clamped to ``0``. Most tools should leave this at the
-        default.
+        During finalization, it is a shared warning threshold: expiry emits a
+        warning, then finalization keeps waiting for the submitted packets to
+        retire, up to a hard ceiling of the larger of this value and 10 seconds.
+        If packets are still live at the ceiling (for example on a faulted or
+        evicted queue), finalization warns, gives up, and leaves the
+        dispatch-log streams open until process exit instead of closing them
+        under live work; the unfinished dispatches emit no record. A value of
+        ``0`` means no wait in either path: finalization gives up on any queue
+        with live packets immediately. A negative value is clamped to ``0``.
+        Most tools should leave this at the default.
 
     * - ``ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS``
       - ``false``
