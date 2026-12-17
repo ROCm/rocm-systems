@@ -132,6 +132,13 @@ TEST(GpuUnit, TempMetricKeepsSubZeroReading) {
   EXPECT_EQ(fake.Get(AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT, &temperature),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(temperature, -40);
+
+  // So is a value just above absolute zero.
+  fake.WriteHwmon("temp1_crit_hyst", -272000);
+  temperature = kUntouched;
+  EXPECT_EQ(fake.Get(AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CRITICAL_HYST, &temperature),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(temperature, -272);
 }
 
 // A limit the driver leaves undefined must not come back as -273 C.
@@ -148,7 +155,7 @@ TEST(GpuUnit, TempMetricUndefinedLimitIsNotSupported) {
                 AMDSMI_STATUS_NOT_SUPPORTED);
 }
 
-// A hysteresis of zero is a value from the driver, not an undefined limit.
+// Zero cannot be told apart from a real limit, so it is passed through.
 TEST(GpuUnit, TempMetricKeepsZeroHysteresis) {
   FakeThermalDevice fake;
   fake.WriteHwmon("temp1_crit_hyst", 0);
@@ -200,6 +207,31 @@ TEST(GpuUnit, TempMetricNullHandleIsInvalid) {
   }
 }
 
+// A null output is rejected before the support rules are applied.
+TEST(GpuUnit, TempMetricNullOutputIsInvalid) {
+  FakeThermalDevice fake;
+  EXPECT_EQ(fake.Get(AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT, nullptr),
+            AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(fake.Get(AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_SHUTDOWN, nullptr),
+            AMDSMI_STATUS_INVAL);
+  EXPECT_EQ(fake.Get(AMDSMI_TEMPERATURE_TYPE_PLX, AMDSMI_TEMP_CRITICAL, nullptr),
+            AMDSMI_STATUS_INVAL);
+}
+
+// Every declared metric gets an answer, never an internal error.
+TEST(GpuUnit, TempMetricEveryDeclaredMetricIsAnswered) {
+  FakeThermalDevice fake;
+  for (uint32_t type : {static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_EDGE),
+                        static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_FIRST)}) {
+    for (uint32_t metric = AMDSMI_TEMP_FIRST; metric <= AMDSMI_TEMP_LAST; ++metric) {
+      int64_t temperature = kUntouched;
+      const amdsmi_status_t status = fake.Get(AsType(type), AsMetric(metric), &temperature);
+      EXPECT_TRUE(status == AMDSMI_STATUS_SUCCESS || status == AMDSMI_STATUS_NOT_SUPPORTED)
+          << "sensor type " << type << ", metric " << metric << ", status " << status;
+    }
+  }
+}
+
 TEST(GpuUnit, TempMetricUndefinedMetricIsInvalid) {
   FakeThermalDevice fake;
   for (uint32_t metric : {static_cast<uint32_t>(AMDSMI_TEMP_LAST) + 1, 16u, 1000u, UINT32_MAX}) {
@@ -221,7 +253,7 @@ TEST(GpuUnit, TempMetricUndefinedSensorTypeIsInvalid) {
 // are unsupported, not an internal error.
 TEST(GpuUnit, TempMetricDeclaredTypeWithoutSensorIsNotSupported) {
   FakeThermalDevice fake;
-  for (uint32_t type : {static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE_BASEBOARD_IBC) + 1,
+  for (uint32_t type : {static_cast<uint32_t>(RSMI_TEMP_TYPE_LAST) + 1,
                         static_cast<uint32_t>(AMDSMI_TEMPERATURE_TYPE__MAX)}) {
     ExpectFailure(fake, type, AMDSMI_TEMP_CURRENT, AMDSMI_STATUS_NOT_SUPPORTED);
   }

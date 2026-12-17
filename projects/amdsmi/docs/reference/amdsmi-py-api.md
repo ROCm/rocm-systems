@@ -3537,8 +3537,9 @@ The newer layout renumbers sensor IDs, so falling back to the older map would mi
 `VDDIO_HBM_B`/`D` are exposed only via the revisioned support.
 
 Note: A metric the sensor does not report raises `AMDSMI_STATUS_NOT_SUPPORTED`. This includes
-a limit the driver does not define (it was returned as -273 before) and any `PLX` metric other
-than `CURRENT`. The shutdown limit is reported as `AmdSmiTemperatureMetric.EMERGENCY`.
+a limit the driver does not define and any `AmdSmiTemperatureType.PLX` metric other than
+`AmdSmiTemperatureMetric.CURRENT`. The shutdown limit is reported as
+`AmdSmiTemperatureMetric.EMERGENCY`.
 
 Exceptions that can be thrown by `amdsmi_get_temp_metric` function:
 
