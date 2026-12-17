@@ -1693,6 +1693,14 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
           !userSetP2pLLThreshold) {
         llEligibleMax = std::max<ssize_t>(llEligibleMax, std::min<ssize_t>(comm->p2pChunkSize / 8, 65536));
       }
+      // Single-node gfx1250 on the SPX tuning table keeps the pre-v2.32.6-1 choice: no extended LL, so
+      // LL only up to nChannels * P2P_LL_THRESHOLD. Extended LL made SendRecv 256 KiB/peer 0.66x of
+      // BKC there (AICOMRCCL-4035). The DPX table keeps extended LL: on DPX, LL beats Simple between
+      // 32 KiB multiples per peer, so turning it off there needs a Simple fix first.
+      if (comm->nNodes <= 1 && comm->cudaArch == 1250 && !userSetP2pLLThreshold && comm->archName != nullptr &&
+          comm->archThresholds != rcclGetArchThresholds(comm->archName, RCCL_TUNING_PARTITION_DPX)) {
+        llEligibleMax = 0;
+      }
       protocol[dir] = hasLL[dir] && bytes[dir] <= (ssize_t)nChannels[dir] * p2pLlThreshold ? NCCL_PROTO_LL
                                                                                            : NCCL_PROTO_SIMPLE;
       if (hasLL[dir] && protocol[dir] == NCCL_PROTO_SIMPLE && bytes[dir] <= llEligibleMax) {
