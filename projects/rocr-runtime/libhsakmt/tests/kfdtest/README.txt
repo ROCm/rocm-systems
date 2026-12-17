@@ -162,9 +162,11 @@ The reload with the defaults runs whatever the test result, so the box leaves
 the window in its normal configuration, and the exit status is the test's.
 Use the same lock file for every run on that box.
 
-  Test (KFDResetTest.)                 <params>
-  KnobRecoveryOff_HwsOnly_Reload       gpu_recovery=0                (HWS only)
-  KnobRecoveryMode2FullReset_Reload    gpu_recovery=4 reset_method=-1  (GFX 9.4.2 and later GFX9)
+  Test (KFDResetTest.)                       <params>                         Also needs
+  KnobRecoveryOff_HwsOnly_Reload             gpu_recovery=0                   HWS
+  KnobRecoveryMode2FullReset_Reload          gpu_recovery=4 reset_method=-1   GFX 9.4.2 or later GFX9
+  KnobRingResetOffFullReset_HwsOnly_Reload   debug_mask=0x40                  HWS, per-queue reset
+                                                                              support
 
 KnobRecoveryOff_HwsOnly_Reload hangs a queue with GPU recovery disabled. It
 asserts only that nothing is reset (no queue or GPU reset message) and that the
@@ -178,6 +180,12 @@ KnobRecoveryMode2FullReset_Reload forces a full reset and checks that it
 succeeds without a MODE1 reset. The MODE2 handler of these parts logs at debug
 level only, so the test cannot see MODE2 itself; it logs a "MODE2 reset" line if
 there is one. To get those messages into the log, enable amdgpu dynamic debug in
-the window before running the test (the test does not do it):
+the critical section, after loading amdgpu and before running the test (the
+test does not do it):
 
   echo 'module amdgpu +p' > /sys/kernel/debug/dynamic_debug/control
+
+KnobRingResetOffFullReset_HwsOnly_Reload disables queue reset (debug_mask bit
+0x40) and checks that a hung queue makes the driver reset the whole GPU, with
+no per-queue reset. Like every full-reset test it must run in its own kfdtest
+invocation.
