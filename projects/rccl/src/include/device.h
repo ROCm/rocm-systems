@@ -74,6 +74,16 @@ extern const char* ncclProtoStr[NCCL_NUM_PROTOCOLS];
 #define RCCL_TDM_STAGE_BYTES_PER_WARP 0
 #endif
 
+// gfx1250 sub-block barriers use hardware named barriers (sub_barrier.h). Defined here because
+// ncclShmemData's layout depends on it.
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__)) && \
+  __has_builtin(__builtin_amdgcn_s_barrier_init) && __has_builtin(__builtin_amdgcn_s_barrier_join) && \
+  __has_builtin(__builtin_amdgcn_s_barrier_signal_var)
+#define RCCL_HAVE_NAMED_BARRIERS 1
+#else
+#define RCCL_HAVE_NAMED_BARRIERS 0
+#endif
+
 #ifdef __CUDA_ARCH__
 #define NCCL_CUDA_ARCH __CUDA_ARCH__
 #else

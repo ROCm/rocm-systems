@@ -8,6 +8,7 @@
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "SingleProcMemRegTestUtils.hpp"
 #include "StandaloneUtils.hpp"
+#include "ScopedEnvVar.hpp"
 
 namespace RcclUnitTesting
 {
@@ -483,6 +484,22 @@ namespace RcclUnitTesting
       RunBiasTest(ncclFloat16,
                   ncclMax,
                   {GFX1250_CAPPED_CHUNK_TAIL_COUNT},
+                  BIAS_INCREMENTAL_PATTERN,
+                  INPUT_RANK_BASED_PATTERN,
+                  true);
+  }
+
+  // Forces Tree+Simple through runTreeSplit at 160 threads (5 waves): an unrounded split would put
+  // one wave in both groups' named barriers.
+  TEST(AllReduce, BiasGfx1250TreeSimpleOddWaveSplit)
+  {
+      using namespace BiasTestConstants;
+      ScopedEnvVar algo("NCCL_ALGO", "Tree");
+      ScopedEnvVar proto("NCCL_PROTO", "Simple");
+      ScopedEnvVar threads("RCCL_THREADS_PER_BLOCK", "160");
+      RunBiasTest(ncclFloat32,
+                  ncclSum,
+                  {384, 2048, GFX1250_CAPPED_CHUNK_TAIL_COUNT},
                   BIAS_INCREMENTAL_PATTERN,
                   INPUT_RANK_BASED_PATTERN,
                   true);
