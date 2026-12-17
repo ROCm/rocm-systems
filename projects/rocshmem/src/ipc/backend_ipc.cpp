@@ -30,6 +30,7 @@
 #include <cassert>
 
 #include "backend_ipc.hpp"
+#include "kernel_launchers.hpp"
 #include "envvar.hpp"
 #include "ipc_team.hpp"
 #include "mpi_instance.hpp"
@@ -127,6 +128,7 @@ void IPCBackend::init() {
    */
   setup_fence_buffer();
 
+  rocshmem_call_device_init_fns();
   setup_team_world();
 
   setup_team_shared();
@@ -231,25 +233,6 @@ void IPCBackend::setup_ctxs() {
     new (&ctx_array[i]) IPCContext(this, i + 1);
     ctx_free_list.get()->push_back(ctx_array + i);
   }
-}
-
-__device__ bool IPCBackend::create_ctx([[maybe_unused]] int64_t options, rocshmem_ctx_t* ctx) {
-  IPCContext* ctx_{nullptr};
-
-  auto pop_result = ctx_free_list.get()->pop_front();
-  if (!pop_result.success) {
-    return false;
-  }
-  ctx_ = pop_result.value;
-
-  ctx->ctx_opaque = ctx_;
-
-  ctx_->tinfo = reinterpret_cast<TeamInfo*>(ctx->team_opaque);
-  return true;
-}
-
-__device__ void IPCBackend::destroy_ctx(rocshmem_ctx_t* ctx) {
-  ctx_free_list.get()->push_back(static_cast<IPCContext*>(ctx->ctx_opaque));
 }
 
 void IPCBackend::setup_team_world() {

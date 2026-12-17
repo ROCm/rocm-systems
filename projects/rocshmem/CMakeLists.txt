@@ -342,8 +342,35 @@ message(STATUS "Compiling for ${GPU_TARGETS}")
 # CREATE ROCSHMEM LIBRARY
 ###############################################################################
 if (NOT BUILD_TESTS_ONLY)
-  add_library(${PROJECT_NAME})
-  add_library(roc::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+  # Host-only shared library: librocshmem_host.so — no -fgpu-rdc.
+  # Contains all purely host-side sources.
+  add_library(rocshmem_host SHARED)
+  add_library(roc::rocshmem_host ALIAS rocshmem_host)
+  set_target_properties(rocshmem_host PROPERTIES
+    OUTPUT_NAME rocshmem_host
+    VERSION ${VERSION_STRING}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
+  )
+
+  # Device-capable static library: librocshmem_device.a — compiled with -fgpu-rdc.
+  # Contains all sources that have __device__ / __global__ / __host__ __device__
+  # definitions that device kernels reference via RDC linking.
+  add_library(rocshmem_device STATIC)
+  add_library(roc::rocshmem_device ALIAS rocshmem_device)
+
+  # Convenience INTERFACE target: linking roc::rocshmem pulls in both libraries,
+  # keeping all existing consumers (PyTorch, rocshmem4py, RCCL, examples) unchanged.
+  add_library(rocshmem INTERFACE)
+  add_library(roc::${PROJECT_NAME} ALIAS rocshmem)
+  # rocshmem_device.a must be linked with --whole-archive so that object files
+  # with no externally-referenced host symbols (e.g. rocshmem_gpu.cpp.o, which
+  # contains rocshmem_device_sym_ptrs_init / rocshmem_kernel_ptrs_init) are still
+  # pulled into the final binary.  Without this, dlsym() cannot find those
+  # init functions at runtime and device symbols are never populated.
+  target_link_libraries(rocshmem INTERFACE
+    rocshmem_host
+    $<LINK_LIBRARY:WHOLE_ARCHIVE,rocshmem_device>
+  )
 
   #############################################################################
   # PACKAGE DEPENDENCIES
@@ -547,7 +574,7 @@ if (NOT BUILD_TESTS_ONLY)
   # LINKING AND INCLUDE DIRECTORIES
   #############################################################################
   target_compile_options(
-    ${PROJECT_NAME}
+    rocshmem_device
     PUBLIC
       -fgpu-rdc
       $<$<BOOL:${ASAN}>:-fsanitize=address -g>
@@ -557,8 +584,20 @@ if (NOT BUILD_TESTS_ONLY)
       -fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=
   )
 
+  # rocshmem_host: same warning/ASAN flags, but deliberately NO -fgpu-rdc so
+  # the shared library does not impose device-link requirements on consumers.
+  target_compile_options(
+    rocshmem_host
+    PUBLIC
+      $<$<BOOL:${ASAN}>:-fsanitize=address -g>
+    PRIVATE
+      -Wall
+      -Wextra
+      -fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=
+  )
+
   target_include_directories(
-    ${PROJECT_NAME}
+    rocshmem_device
     PUBLIC
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
       $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include>            # rocshmem_config.h
@@ -567,16 +606,34 @@ if (NOT BUILD_TESTS_ONLY)
       $<INSTALL_INTERFACE:include>
   )
 
+  target_include_directories(
+    rocshmem_host
+    PUBLIC
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+      $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include>
+      $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/include/rocshmem>
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+      $<INSTALL_INTERFACE:include>
+  )
+
   target_link_libraries(
-    ${PROJECT_NAME}
+    rocshmem_device
+    PUBLIC
+      rocshmem_host
+      hip::device
+      -fgpu-rdc
+  )
+
+  # rocshmem_host (the .so) carries all host-runtime deps; rocshmem_device (the .a) inherits
+  # them transitively via the PUBLIC link above, so they are not duplicated here.
+  target_link_libraries(
+    rocshmem_host
     PUBLIC
       $<$<BOOL:${HAVE_EXTERNAL_MPI}>:MPI::MPI_CXX>
       Threads::Threads
-      hip::device
       hip::host
       dl
       hsa-runtime64::hsa-runtime64
-      -fgpu-rdc
       $<$<NOT:$<BOOL:${FILESYSTEM_NO_LINK_NEEDED}>>:stdc++fs>
       $<$<BOOL:${USE_SDMA}>:hsakmt::hsakmt>
     PRIVATE
@@ -584,7 +641,13 @@ if (NOT BUILD_TESTS_ONLY)
   )
 
   target_link_options(
-    ${PROJECT_NAME}
+    rocshmem_device
+    PUBLIC
+      $<$<BOOL:${ASAN}>:-fsanitize=address -g -shared-libsan>
+  )
+
+  target_link_options(
+    rocshmem_host
     PUBLIC
       $<$<BOOL:${ASAN}>:-fsanitize=address -g -shared-libsan>
   )
@@ -592,7 +655,12 @@ if (NOT BUILD_TESTS_ONLY)
   if (ASAN)
     # Add ASAN runtime directory to RPATH so executables can find libclang_rt.asan at runtime
     target_link_options(
-      ${PROJECT_NAME}
+      rocshmem_device
+      PUBLIC
+        -Wl,-rpath,${ASAN_RUNTIME_DIR}
+    )
+    target_link_options(
+      rocshmem_host
       PUBLIC
         -Wl,-rpath,${ASAN_RUNTIME_DIR}
     )
@@ -601,13 +669,16 @@ if (NOT BUILD_TESTS_ONLY)
   # ROCSHMEM_ROCPROFILER_REGISTER comes from rocshmem_config.h (#cmakedefine, set above). Defining
   # it here as well redefines it in every source that includes that header (-Wmacro-redefined).
   if(USE_ROCPROFILER_REGISTER AND TARGET rocprofiler-register::rocprofiler-register)
-    target_link_libraries(${PROJECT_NAME}
+    target_link_libraries(rocshmem_device
+                          PRIVATE rocprofiler-register::rocprofiler-register)
+    target_link_libraries(rocshmem_host
                           PRIVATE rocprofiler-register::rocprofiler-register)
   endif()
 
   if(${ROCM_MAJOR_VERSION} LESS 7)
     # ROCm 6.x requires us to explicitly enable warp sync builtins
-    target_compile_definitions(${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:HIP_ENABLE_WARP_SYNC_BUILTINS=1>)
+    target_compile_definitions(rocshmem_device PUBLIC $<BUILD_INTERFACE:HIP_ENABLE_WARP_SYNC_BUILTINS=1>)
+    target_compile_definitions(rocshmem_host PUBLIC $<BUILD_INTERFACE:HIP_ENABLE_WARP_SYNC_BUILTINS=1>)
   endif()
 
   #############################################################################
@@ -621,7 +692,7 @@ if (NOT BUILD_TESTS_ONLY)
   include(ROCMInstallTargets)
   include(ROCMCreatePackage)
 
-  rocm_install(TARGETS rocshmem)
+  rocm_install(TARGETS rocshmem_host rocshmem_device rocshmem)
 
   rocm_install(
     DIRECTORY ${CMAKE_SOURCE_DIR}/include/
@@ -691,7 +762,7 @@ if (NOT BUILD_TESTS_ONLY)
     set(_rocshmem_include_arg INCLUDE "${_rocshmem_numa_include}")
   endif()
   rocm_export_targets(
-    TARGETS roc::rocshmem
+    TARGETS roc::rocshmem_host roc::rocshmem_device roc::rocshmem
     NAMESPACE roc::
     DEPENDS ${_rocshmem_export_deps}
     ${_rocshmem_include_arg}

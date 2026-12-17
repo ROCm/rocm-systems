@@ -106,6 +106,8 @@ ROBackend::ROBackend(MPI_Comm comm) : Backend(comm) {
   team_tracker.set_team_world(team_world_proxy_->get());
 
   host::ROCSHMEM_TEAM_WORLD = reinterpret_cast<rocshmem_team_t>(team_world_proxy_->get());
+  rocshmem_device_sym_ptrs_init();
+  rocshmem_kernel_ptrs_init();
   set_team_world_device(host::ROCSHMEM_TEAM_WORLD);
 
   /*
@@ -183,23 +185,6 @@ ROBackend::~ROBackend() {
     ipcImpl.ipcHostStop();
   ro_net_free_runtime();
   CHECK_HIP(hipFree(ctx_array));
-}
-
-__device__ bool ROBackend::create_ctx([[maybe_unused]] int64_t options, rocshmem_ctx_t* ctx) {
-  ROContext* ctx_;
-
-  auto pop_result = ctx_free_list.get()->pop_front();
-  if (!pop_result.success) {
-    return false;
-  }
-  ctx_ = pop_result.value;
-
-  ctx->ctx_opaque = ctx_;
-  return true;
-}
-
-__device__ void ROBackend::destroy_ctx(rocshmem_ctx_t* ctx) {
-  ctx_free_list.get()->push_back(static_cast<ROContext*>(ctx->ctx_opaque));
 }
 
 void ROBackend::setup_team_shared() {

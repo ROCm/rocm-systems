@@ -203,6 +203,28 @@ void set_team_world_device(rocshmem_team_t team_world);
  */
 void set_team_shared_device(rocshmem_team_t team_shared);
 
+/**
+ * Called from the device lib at backend init time to register the host-side
+ * shadow pointers for device symbols defined in rocshmem_gpu.cpp.  Must be
+ * called before any hipMemcpyToSymbol / hipMemcpyFromSymbol via the host lib.
+ */
+void rocshmem_register_device_sym_ptrs(const void* ctx_sym, const void* world_sym,
+                                       const void* shared_sym, const void* constmem_sym);
+
+/**
+ * Defined in rocshmem_gpu.cpp (device lib).  Calls hipGetSymbolAddress for
+ * each device symbol then forwards to rocshmem_register_device_sym_ptrs().
+ * Each backend's init() calls this before the first set_*_device() call.
+ */
+void rocshmem_device_sym_ptrs_init();
+
+/**
+ * Called by each backend's init() to register host-callable wrappers for all
+ * non-template on-stream kernels.  Defined in rocshmem_gpu.cpp (device lib);
+ * stores function pointers in the host lib via rocshmem_register_kernel_ptrs().
+ */
+void rocshmem_kernel_ptrs_init();
+
 const rocshmem_team_t ROCSHMEM_TEAM_INVALID = nullptr;
 
 /**

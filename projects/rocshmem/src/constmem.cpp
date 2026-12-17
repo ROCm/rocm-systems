@@ -98,9 +98,9 @@ void init_constant_memory(void) {
     // Reserve 16KB for rocSHMEM's own (small) static __shared__ usage plus
     // headroom for the caller's, then halve the rest for double buffering.
     constexpr size_t reserve_bytes = 16 * 1024;
-    const size_t avail_bytes = (static_cast<size_t>(max_shared_mem_per_block) > reserve_bytes)
-                                   ? static_cast<size_t>(max_shared_mem_per_block) - reserve_bytes
-                                   : 0;
+    const size_t avail_bytes       = (static_cast<size_t>(max_shared_mem_per_block) > reserve_bytes)
+                                         ? static_cast<size_t>(max_shared_mem_per_block) - reserve_bytes
+                                         : 0;
     const uint32_t avail_tile_bytes =
         static_cast<uint32_t>((avail_bytes / 2) / element_bytes) * element_bytes;
     const uint32_t fittable_tile_bytes =
@@ -167,7 +167,7 @@ void init_constant_memory(void) {
   }
 #endif
 
-  CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), &constmem_values, sizeof(constmem_t)));
+  upload_constmem(&constmem_values);
 }
 
 }  // namespace rocshmem

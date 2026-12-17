@@ -23,6 +23,7 @@
  *****************************************************************************/
 
 #include "context_ipc_host.hpp"
+#include "context_ipc_device.hpp"
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
 #include "backend_type.hpp"
@@ -45,6 +46,17 @@ __global__ static void ipc_fcas(T* dst, T cond, T val, T* result) {
 }
 
 namespace rocshmem {
+
+__host__ IPCContext::IPCContext(Backend* b, unsigned int ctx_id) : Context(b) {
+  IPCBackend* backend{static_cast<IPCBackend*>(b)};
+  ipcImpl_.initFrom(b->ipcImpl);
+  ipcImpl_.assignSdmaChannel(ctx_id);
+
+  barrier_sync         = backend->barrier_sync;
+  fence_pool           = backend->fence_pool;
+  wrk_sync_pool_bases_ = backend->get_wrk_sync_bases();
+  ctx_id_              = ctx_id;
+}
 
 __host__ IPCHostContext::IPCHostContext(Backend* backend, [[maybe_unused]] int64_t options)
     : Context(backend) {
