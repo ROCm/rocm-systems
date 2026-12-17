@@ -23,6 +23,7 @@
 
 #include <hip_test_kernels.hh>
 #include <hip_test_common.hh>
+#include <resource_guards.hh>
 
 #include "hip_vmm_common.hh"
 
@@ -1434,6 +1435,61 @@ HIP_TEST_CASE(Unit_hipMemSetAccess_negative) {
   CTX_DESTROY();
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - `hipMemSetAccess` must reject an out-of-range device ID in the second descriptor.
+ *  - On AMD, the first descriptor must not upgrade read-only access to read-write.
+ *
+ * BACKEND-DIFF: CUDA does not specify whether rejection preserves earlier permissions.
+ * Test source
+ * ------------------------
+ *  - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccess_Negative_InvalidSecondDescriptor) {
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  checkVMMSupported(device);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location = {hipMemLocationTypeDevice, device};
+  size_t size = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&size, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(size > 0);
+
+  hipMemGenericAllocationHandle_t handle{};
+  void* addr = nullptr;
+  HIP_CHECK(hipMemCreate(&handle, size, &prop, 0));
+  HIP_CHECK(hipMemAddressReserve(&addr, size, 0, nullptr, 0));
+  HIP_CHECK(hipMemMap(addr, size, 0, handle, 0));
+  HIP_CHECK(hipMemRelease(handle));
+
+  const hipMemAccessDesc readOnly{prop.location, hipMemAccessFlagsProtRead};
+  HIP_CHECK(hipMemSetAccess(addr, size, &readOnly, 1));
+
+  int deviceCount = 0;
+  HIP_CHECK(hipGetDeviceCount(&deviceCount));
+  const hipMemAccessDesc desc[] = {
+      {prop.location, hipMemAccessFlagsProtReadWrite},
+      {{hipMemLocationTypeDevice, deviceCount}, hipMemAccessFlagsProtReadWrite},
+  };
+  HIP_CHECK_ERROR(hipMemSetAccess(addr, size, desc, 2), hipErrorInvalidValue);
+  consumeLastError();
+
+#if HT_AMD
+  unsigned long long flags = hipMemAccessFlagsProtNone;
+  HIP_CHECK(hipMemGetAccess(&flags, &prop.location, addr));
+  REQUIRE(flags == hipMemAccessFlagsProtRead);
+#endif  // HT_AMD
+
+  HIP_CHECK(hipMemUnmap(addr, size));
+  HIP_CHECK(hipMemAddressFree(addr, size));
+}
+
 HIP_TEST_CASE(Unit_hipMemSetGetAccess_Capture) {
   CTX_CREATE();
 
@@ -1568,53 +1624,71 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHostDevice_hostalloc) {
   HIP_CHECK(hipMemRelease(handle));
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - Checks `hipMemSetAccess` when requesting host read-write access
+ *    to a device-backed allocation.
+ *  - On AMD, `hipMemSetAccess` must return `hipSuccess` and allow CPU writes.
+ *  - On NVIDIA, `hipMemSetAccess` returns `hipErrorNotSupported` and
+ *    `hipMemGetAccess` must still report `hipMemAccessFlagsProtNone`
+ *    for the device.
+ *
+ * BACKEND-DIFF: AMD supports host access to device-backed mappings (SWDEV-563752).
+ * CUDA restricts host access to host-backed mappings.
+ * Test source
+ * ------------------------
+ *  - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ *  - Host VMM support.
+ */
 HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
-  // Ensure device 0 is selected
-  REQUIRE(hipSetDevice(0) == hipSuccess);
+  constexpr int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+  checkVMMSupported(device);
+  checkHostVMMSupported(device);
 
-  checkVMMSupported(0);
-
-  // ---- Describe a DEVICE-backed allocation
   hipMemAllocationProp prop{};
-  prop.type = hipMemAllocationTypePinned;         // pinned system RAM
-  prop.location.type = hipMemLocationTypeDevice;  // generic host
-  prop.location.id = 0;                           // host id must be 0
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = device;
   prop.requestedHandleTypes = hipMemHandleTypeNone;
 
   constexpr size_t N = 1024;
   constexpr size_t bytes = N * sizeof(int);
 
-  // get minimum granularity
   size_t gran = 0;
   HIP_CHECK(hipMemGetAllocationGranularity(&gran, &prop, hipMemAllocationGranularityMinimum));
-  size_t mapSize = ((bytes + gran - 1) / gran) * gran;
+  REQUIRE(gran > 0);
+  const size_t mapSize = ((bytes + gran - 1) / gran) * gran;
 
-  // Create host-backed allocation handle
   hipMemGenericAllocationHandle_t handle{};
   HIP_CHECK(hipMemCreate(&handle, mapSize, &prop, 0 /*flags*/));
 
-  // Reserve VA and map
   void* addr = nullptr;
-  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0 /*align*/, 0 /*addr*/, 0 /*flags*/));
-
+  HIP_CHECK(hipMemAddressReserve(&addr, mapSize, 0, nullptr, 0));
   HIP_CHECK(hipMemMap(addr, mapSize, 0 /*offset*/, handle, 0 /*flags*/));
 
-  // Grant HOST access.
   hipMemAccessDesc accHost{};
   accHost.flags = hipMemAccessFlagsProtReadWrite;
   accHost.location.type = hipMemLocationTypeHost;
-  accHost.location.id = 0;
-#if HT_AMD
-  // SWDEV-563752: we need to allow setAccess to the host even if location is set to
-  // hipMemLocationTypeDevice in hipMemCreate
-  HIP_CHECK(hipMemSetAccess(addr, mapSize, &accHost, 1));
 
-  // Exercise access to the virtual memory range from the host
-  int* hostPtr = reinterpret_cast<int*>(addr);
-  for (size_t i = 0; i < N; ++i) hostPtr[i] = static_cast<int>(i);
+#if HT_AMD
+  HIP_CHECK(hipMemSetAccess(addr, mapSize, &accHost, 1));
+  auto* hostPtr = static_cast<int*>(addr);
+  for (size_t i = 0; i < N; ++i) {
+    hostPtr[i] = static_cast<int>(i);
+  }
 #else
   HIP_CHECK_ERROR(hipMemSetAccess(addr, mapSize, &accHost, 1), hipErrorNotSupported);
-#endif
+  consumeLastError();
+
+  unsigned long long flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemGetAccess(&flags, &prop.location, addr));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+#endif  // HT_AMD
 
   HIP_CHECK(hipMemUnmap(addr, mapSize));
   HIP_CHECK(hipMemAddressFree(addr, mapSize));

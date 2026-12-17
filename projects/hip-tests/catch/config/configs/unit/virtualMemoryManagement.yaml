@@ -247,14 +247,12 @@ virtualMemoryManagement:
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
+  Unit_hipMemSetAccess_Negative_InvalidSecondDescriptor: *level_default
   Unit_hipMemSetGetAccess_Capture: *level_default
   Unit_hipMemSetAccessHostDevice_hostalloc:
     <<: *level_default
   Unit_hipMemSetAccessHost_devicealloc:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs with a crash/abort (access violation); gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemGetAllocationPropertiesFromHandle_functional:
     <<: *level_default
   Unit_hipMemGetAllocationPropertiesFromHandle_Negative:

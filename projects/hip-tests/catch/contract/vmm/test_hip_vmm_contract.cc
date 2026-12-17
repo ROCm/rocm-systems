@@ -11,6 +11,8 @@
 #include <hip/hip_runtime_api.h>
 #include <hip_test_common.hh>
 #include <contract_cleanup.hh>
+#include <resource_guards.hh>
+#include <utils.hh>
 
 namespace {
 constexpr size_t kElementCount = 128;
@@ -166,3 +168,28 @@ HIP_TEST_CASE(Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported)
 
   REQUIRE(dst == src);
 }
+
+// BACKEND-DIFF: CUDA exposes the host VMM support attribute starting in 13.0.
+#if HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
+// @asserts: hipMemCreate - host allocations succeed if supported, else return hipErrorNotSupported
+HIP_TEST_CASE(Contract_Vmm_HipMemCreate_HostAllocation_SucceedsWhenSupported) {
+  SkipIfVmmUnsupported();
+  hip::contract::ContractCleanup cleanup;
+  hipMemAllocationProp host{};
+  host.type = hipMemAllocationTypePinned;
+  host.location.type = hipMemLocationTypeHost;
+  size_t hostSize = 0;
+  HIP_CHECK(hipMemGetAllocationGranularity(&hostSize, &host, hipMemAllocationGranularityMinimum));
+  REQUIRE(hostSize > 0);
+
+  hipMemGenericAllocationHandle_t hostHandle{};
+  if (DeviceAttributesSupport(CurrentDevice(),
+                              hipDeviceAttributeHostVirtualMemoryManagementSupported)) {
+    HIP_CHECK(hipMemCreate(&hostHandle, hostSize, &host, 0));
+    cleanup.Add([hostHandle] { (void)hipMemRelease(hostHandle); });
+  } else {
+    HIP_CHECK_ERROR(hipMemCreate(&hostHandle, hostSize, &host, 0), hipErrorNotSupported);
+    consumeLastError();
+  }
+}
+#endif  // HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)

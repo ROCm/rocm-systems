@@ -90,7 +90,7 @@ The first domains are:
 - `pointer_info`: pointer attribute, address-range, and memory-capacity query contracts
 - `pointer_query`: driver-style pointer attribute, pointer-attribute set, and allocation-size query contracts
 - `memory_pool`: default memory pool, release-threshold, and stream-ordered allocation contracts
-- `vmm`: virtual memory management granularity, reserve, map, access, and roundtrip contracts
+- `vmm`: virtual memory management granularity, host allocation capability, reserve, map, access, and roundtrip contracts
 - `vmm_handle`: VMM allocation-handle retain, property query, and dma-buf address-range export contracts
 - `mem_map_array`: sparse array map/unmap (`hipMemMapArrayAsync`) and sparse layout query (`hipArrayGetSparseProperties`) invalid-input rejection contracts
 - `copy3d`: 3D pitched allocation and host-device 3D copy contracts

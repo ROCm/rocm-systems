@@ -33,6 +33,16 @@ static_assert(static_cast<uint32_t>(hipMemLocationTypeHostNumaCurrent) ==
                   static_cast<uint32_t>(amd::Device::VmmLocationType::kHostNumaCurrent),
               "Mem Location Type HostNumaCurrent mismatch with ROCclr!");
 
+namespace {
+bool IsValidHostVmmLocation(const hipMemLocation& location, const amd::Device& device) {
+  if (location.type == hipMemLocationTypeHostNuma) {
+    return location.id >= 0 && static_cast<uint32_t>(location.id) < device.numHostNumaNodes();
+  }
+  return location.type == hipMemLocationTypeHost ||
+         location.type == hipMemLocationTypeHostNumaCurrent;
+}
+}  // namespace
+
 int VmmOwnerDeviceIndex(const hipMemAllocationProp& prop) {
   // For host-backed allocations location.id is not a device index (it is a NUMA
   // node id for HostNuma, ignored otherwise). The VA-level map/unmap operations
@@ -95,27 +105,18 @@ hipError_t hipMemCreate(hipMemGenericAllocationHandle_t* handle, size_t size,
                         const hipMemAllocationProp* prop, unsigned long long flags) {
   HIP_INIT_API(hipMemCreate, handle, size, prop, flags);
 
-  //  Currently we do not support Pinned memory
   if (handle == nullptr || size == 0 || flags != 0 || prop == nullptr ||
-      (prop->type != hipMemAllocationTypePinned && prop->type != hipMemAllocationTypeUncached) ||
-      (prop->location.type != hipMemLocationTypeDevice &&
-          prop->location.type != hipMemLocationTypeHost &&
-          prop->location.type != hipMemLocationTypeHostNuma &&
-          prop->location.type != hipMemLocationTypeHostNumaCurrent)) {
+      (prop->type != hipMemAllocationTypePinned && prop->type != hipMemAllocationTypeUncached)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  // location.id is interpreted per location type: a device index for Device, a
-  // NUMA node id for HostNuma, and ignored for Host / HostNumaCurrent.
+  hip::Device* dev = hip::getCurrentDevice();
   if (prop->location.type == hipMemLocationTypeDevice) {
     if (prop->location.id < 0 || static_cast<size_t>(prop->location.id) >= g_devices.size()) {
       HIP_RETURN(hipErrorInvalidDevice);
     }
-  } else if (prop->location.type == hipMemLocationTypeHostNuma) {
-    uint32_t numNumaNodes = hip::getCurrentDevice()->devices()[0]->numHostNumaNodes();
-    if (prop->location.id < 0 || static_cast<uint32_t>(prop->location.id) >= numNumaNodes) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
+  } else if (!IsValidHostVmmLocation(prop->location, *dev->devices()[0])) {
+    HIP_RETURN(hipErrorInvalidValue);
   }
 
   if (prop->requestedHandleTypes != hipMemHandleTypeNone &&
@@ -149,7 +150,6 @@ hipError_t hipMemCreate(hipMemGenericAllocationHandle_t* handle, size_t size,
     ihipFlags |= (static_cast<cl_svm_mem_flags>(numaNode + 2) << ROCCLR_MEM_HOST_NUMA_NODE_SHIFT) &
                  ROCCLR_MEM_HOST_NUMA_NODE_MASK;
   }
-  hip::Device* dev = hip::getCurrentDevice();
   amd::Context* curDevContext = dev->asContext();
   amd::Context* amdContext = isHostMemBacked ? hip::host_context : curDevContext;
 
@@ -164,6 +164,9 @@ hipError_t hipMemCreate(hipMemGenericAllocationHandle_t* handle, size_t size,
   }
   if (size % dev_info.memBaseAddrAlign_ != 0) {
     HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (isHostMemBacked && !dev->devices()[0]->info().hostVirtualMemoryManagement_) {
+    HIP_RETURN(hipErrorNotSupported);
   }
 
   void* ptr = amd::SvmBuffer::malloc(*amdContext, ihipFlags, size, dev_info.memBaseAddrAlign_,
@@ -510,47 +513,39 @@ hipError_t hipMemSetAccess(void* ptr, size_t size, const hipMemAccessDesc* desc,
     HIP_RETURN(status);
   }
 
-  for (size_t desc_idx = 0; desc_idx < count; ++desc_idx) {
-    hipMemLocationType accessLocationType = desc[desc_idx].location.type;
-    if (accessLocationType != hipMemLocationTypeDevice &&
-        accessLocationType != hipMemLocationTypeHost &&
-        accessLocationType != hipMemLocationTypeHostNuma &&
-        accessLocationType != hipMemLocationTypeHostNumaCurrent) {
+  // An unsupported host descriptor must not apply the device grants that precede it.
+  auto* currentDevice = hip::getCurrentDevice()->devices()[0];
+  for (size_t i = 0; i < count; ++i) {
+    const auto& location = desc[i].location;
+    const auto flags = desc[i].flags;
+    if (flags != hipMemAccessFlagsProtNone && flags != hipMemAccessFlagsProtRead &&
+        flags != hipMemAccessFlagsProtReadWrite) {
       HIP_RETURN(hipErrorInvalidValue);
     }
 
-    // location.id is a device index for Device access and a NUMA node id for
-    // HostNuma (ignored for Host / HostNumaCurrent). Validate accordingly and pick
-    // a device to dispatch through (the CPU agent is resolved inside SetMemAccess).
-    int numaNode = -1;
-    amd::Device* accessDev = nullptr;
-    if (accessLocationType == hipMemLocationTypeDevice) {
-      if (desc[desc_idx].location.id < 0 ||
-          static_cast<size_t>(desc[desc_idx].location.id) >= g_devices.size()) {
+    if (location.type == hipMemLocationTypeDevice) {
+      if (location.id < 0 || static_cast<size_t>(location.id) >= g_devices.size()) {
         HIP_RETURN(hipErrorInvalidValue);
       }
-      accessDev = g_devices[desc[desc_idx].location.id]->devices()[0];
     } else {
-      accessDev = hip::getCurrentDevice()->devices()[0];
-      if (accessLocationType == hipMemLocationTypeHostNuma) {
-        if (desc[desc_idx].location.id < 0 ||
-            static_cast<uint32_t>(desc[desc_idx].location.id) >= accessDev->numHostNumaNodes()) {
-          HIP_RETURN(hipErrorInvalidValue);
-        }
-        numaNode = desc[desc_idx].location.id;
+      if (!IsValidHostVmmLocation(location, *currentDevice)) {
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+      if (!currentDevice->info().hostVirtualMemoryManagement_) {
+        HIP_RETURN(hipErrorNotSupported);
       }
     }
+  }
 
-    amd::Device::VmmAccess access_flags = static_cast<amd::Device::VmmAccess>(desc[desc_idx].flags);
-    if (access_flags != amd::Device::VmmAccess::kNone &&
-        access_flags != amd::Device::VmmAccess::kReadOnly &&
-        access_flags != amd::Device::VmmAccess::kReadWrite) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-
-    if (!accessDev->SetMemAccess(ptr, size, access_flags,
-                                 static_cast<amd::Device::VmmLocationType>(accessLocationType),
-                                 numaNode)) {
+  for (size_t i = 0; i < count; ++i) {
+    const auto& location = desc[i].location;
+    auto* accessDev = location.type == hipMemLocationTypeDevice
+                          ? g_devices[location.id]->devices()[0]
+                          : currentDevice;
+    const int numaNode = location.type == hipMemLocationTypeHostNuma ? location.id : -1;
+    const auto flags = static_cast<amd::Device::VmmAccess>(desc[i].flags);
+    const auto type = static_cast<amd::Device::VmmLocationType>(location.type);
+    if (!accessDev->SetMemAccess(ptr, size, flags, type, numaNode)) {
       HIP_RETURN(hipErrorInvalidValue);
     }
   }

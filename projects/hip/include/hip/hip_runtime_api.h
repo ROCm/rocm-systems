@@ -10835,6 +10835,11 @@ hipError_t hipMemRetainAllocationHandle(hipMemGenericAllocationHandle_t* handle,
  * @param [in] count - number of hipMemAccessDesc in desc.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
+ * On AMD, a host access descriptor requires support for the corresponding host location
+ * described in #hipMemCreate, even when the allocation is device-backed. If the current
+ * device lacks that support, the call returns #hipErrorNotSupported without changing
+ * permissions for any location in @p desc.
+ *
  */
 hipError_t hipMemSetAccess(void* ptr, size_t size, const hipMemAccessDesc* desc, size_t count);
 

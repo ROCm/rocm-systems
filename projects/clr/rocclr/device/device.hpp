@@ -707,7 +707,7 @@ struct Info : public amd::EmbeddedObject {
   bool pcie_atomics64_;  //!< 64-bit Pcie atomics support flag
 
   bool virtualMemoryManagement_;       //!< Virtual memory management support
-  bool hostVirtualMemoryManagement_;   //!< VMM support for host and host NUMA allocations
+  bool hostVirtualMemoryManagement_;   //!< VMM support for host and host NUMA locations
   size_t virtualMemAllocGranularityMinimum_;  //!< minimum virtual memory allocation size/addr granularity
   size_t virtualMemAllocGranularityRecommended_;  //!< recommended virtual memory allocation size/addr granularity
   uint32_t driverNodeId_;
