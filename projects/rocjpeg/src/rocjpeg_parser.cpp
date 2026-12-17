@@ -863,6 +863,19 @@ bool RocJpegStreamParser::ParseSOS() {
         DebugLog(g_rocjpeg_logger, oss.str());
     }
 
+    // ISO/IEC 10918-1 B.2.2: component identifiers are labels whose only role
+    // is to tie each scan component to its frame component, and the loop above
+    // has already checked that the scan lists the frame's components in frame
+    // order. The hardware decoder gave wrong pixels with SUCCESS for some
+    // labels other than 1, 2, 3 (82,71,66 and 200,100,7, for example; on a
+    // Radeon RX 7900 XT, every set with two labels equal in their two low
+    // bits). Relabel the components 1 to n by position, which keeps the image
+    // the same and gives the decoder the labels it decodes correctly.
+    for (uint32_t i = 0; i < num_components; i++) {
+        jpeg_stream_parameters_.picture_parameter_buffer.components[i].component_id = static_cast<uint8_t>(i + 1);
+        jpeg_stream_parameters_.slice_parameter_buffer.components[i].component_selector = static_cast<uint8_t>(i + 1);
+    }
+
     stream_ += 3;
 
     return true;
