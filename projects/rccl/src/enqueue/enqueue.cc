@@ -3447,14 +3447,9 @@ static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskCo
 
   // Apply the filter. A symmetric-only selection with force off names no general row: leave the table automatic.
   if (generalMask.any()) {
-    // Decide before blanking. `>= 0.0`, not `!= IGNORE`: the fp8 relegation above scales a -1.0
-    // sentinel cell to -1024.0, and topoGetAlgoInfo's argmin accepts only a non-negative time.
-    bool anyLeft = false;
-    for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
-      for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
-        if (algNamed(a, p) && table[a][p] >= 0.0) anyLeft = true;
-      }
-    }
+    // Decide before blanking. algSelRows tests `>= 0.0`, not `!= IGNORE`: the fp8 relegation above scales a
+    // -1.0 sentinel cell to -1024.0, and topoGetAlgoInfo's argmin accepts only a non-negative time.
+    const bool anyLeft = algSelRows(comm, info, table).any();
     // Every named row is ineligible here (NVLS_SIMPLE without NVLS). nccl.h.in makes that an error
     // by default; with force off the contract is automatic selection, so leave the table alone.
     if (!anyLeft && info->forceAlgSelection) {

@@ -31,6 +31,7 @@ ASSERT_HOOK_MATCHES_PROD(g_rcclSetCeAllReduceFastPath, rcclSetCeAllReduceFastPat
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetRegSegmentCount, rcclNetRegSegmentCount);
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetGraphRegSegmentCount, rcclNetGraphRegSegmentCount);
 ASSERT_HOOK_MATCHES_PROD(g_rcclCeArNonRegCap, rcclCeArNonRegCap);
+ASSERT_HOOK_MATCHES_PROD(g_rcclCeAr2ShotMin, rcclCeAr2ShotMin);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 // ===========================================================================

@@ -648,9 +648,9 @@ TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_ArchMoveOutsideTheSelection_IsUndoneWit
   }
 }
 
-// The pivot-A2A arm (Tree/LL up to its 2200008-byte cutoff, Ring/Simple above it) and the treeDefined arm
-// (Tree for AllReduce, keeping the protocol) apply only inside the selection. Their unselected behavior is
-// pinned above.
+// The pivot-A2A arm (Tree/LL capped at 24 channels up to its 2200008-byte cutoff, Ring/Simple above it) and
+// the treeDefined arm (Tree for AllReduce, keeping the protocol) apply only inside the selection, channel cap
+// included. Their unselected behavior is pinned above.
 TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_PivotAndTreeDefinedArms_ApplyOnlyInsideTheSelection) {
   struct {
     const char* name;
@@ -673,6 +673,7 @@ TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_PivotAndTreeDefinedArms_ApplyOnlyInside
   };
   for (const auto& c : cases) {
     AlgoInfoComm cc;
+    cc.get()->nChannels = 32;
     if (c.pivot) {
       cc.base.topo().pivotA2ANumBiRings = 3;
     } else {
@@ -686,6 +687,7 @@ TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_PivotAndTreeDefinedArms_ApplyOnlyInside
     ASSERT_EQ(ncclSuccess, topoGetAlgoInfo(cc.get(), &task, c.nBytes, tbl.ptr(), /*simInfo=*/nullptr)) << c.name;
     EXPECT_EQ(c.algo, task.algorithm) << c.name;
     EXPECT_EQ(c.proto, task.protocol) << c.name;
+    EXPECT_EQ(32, task.nMaxChannels) << c.name << ": no arm ran a 24-channel cap";
   }
 }
 

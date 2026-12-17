@@ -232,8 +232,7 @@ TEST_F(EnqueueMicrotest, TaskAppend_PerCallSelection_KeepsTheCallOffTheCopyEngin
       comm->tuningContext.forced[func] = m.envForced;
       const bool selected = m.selected;
       ScopedHook mask(g_collConfigGetAlgMask, [selected](const ncclCollConfig_t*, ncclFunc_t, rcclTuningMask* out) {
-        *out = selected ? rcclTuningMask::bit(NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_SIMPLE)
-                        : rcclTuningMask();
+        *out = selected ? GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE) : rcclTuningMask();
         return ncclSuccess;
       });
       ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
