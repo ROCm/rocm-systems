@@ -372,6 +372,36 @@ class TestOpenMPTarget(RocprofsysTest):
 
 
 # ============================================================================
+# Test Class: OpenMP Init-Deadlock Regression Test
+# ============================================================================
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.class_name("openmp-init-deadlock")
+class TestOpenMPInitDeadlock(RocprofsysTest):
+    """Regression test: the LD_PRELOAD shim must not deadlock when
+    ompt_start_tool() is called with the OpenMP init lock held.
+
+    The binary's DT_INIT_ARRAY constructor calls omp_get_num_places() before
+    main(), which triggers OpenMP initialization and ompt_start_tool() while
+    the OpenMP init lock is held on the main thread.  Running under
+    rocprof-sys-run or rocprof-sys-sample with ROCPROFSYS_USE_OMPT=ON
+    reproduces the scenario; the test passes if the binary exits within the
+    30-second timeout.
+    """
+
+    PASS_REGEX = (
+        r"\[openmp-init-deadlock\] omp_get_num_places\(\)=\d+",
+        r"\[openmp-init-deadlock\] omp_get_num_threads\(\)=\d+",
+    )
+
+    @pytest.mark.parametrize("mode", ["baseline", "sys_run", "sampling"])
+    def test(self, mode, ompt_base_env):
+        result = self.run_test(mode, "openmp-init-deadlock", env=ompt_base_env)
+        self.assert_regex(result, pass_regex=self.PASS_REGEX)
+
+
+# ============================================================================
 # Test Class: OpenMP Fortran Tests
 # ============================================================================
 

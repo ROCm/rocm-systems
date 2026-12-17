@@ -4259,6 +4259,13 @@ ncclResult_t ncclLaunchCeColl(struct ncclComm* comm, struct ncclKernelPlan* plan
       break;
     }
   }
+  // The DDA-scratch path also syncs after its copy-back: no rank leaves the call, and so no peer's next call pushes
+  // into this rank's scratch, until every rank has copied its result out. Every rank syncs,
+  // including the non-root ranks of a Gather that copied nothing. A failed collective skips it, as a failure inside
+  // one skips that collective's own syncs.
+  if (args->useDda && ret == ncclSuccess) {
+    NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
+  }
 
 exit:
   // As ncclLaunchKernel does: CE copies may write peer DDA scratch, so teardown's

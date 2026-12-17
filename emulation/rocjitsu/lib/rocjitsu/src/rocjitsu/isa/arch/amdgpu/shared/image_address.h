@@ -235,15 +235,29 @@ constexpr bool bvh_node_can_load(uint64_t pointer, uint64_t last_node, bool poin
          (index < last_node || (index == last_node && type != Gfx11BvhNodeType::Box32));
 }
 
-// GFX11 NSA names the start of each contiguous group. GFX10.3 shares only the total width.
+// GFX11 NSA and GFX12 VIMAGE name each group. GFX10.3 shares only the total width.
 constexpr std::array<unsigned, 5> gfx11_bvh_group_widths(bool wide, bool a16) {
   return {1u + wide, 1, 3, 3, a16 ? 0u : 3u};
 }
 
-// GFX10.3 and GFX11 consume 11/12 words for a 32/64-bit pointer, or 8/9 with A16.
+// Four-result BVH instructions consume 11/12 words for a 32/64-bit pointer, or 8/9 with A16.
 constexpr uint32_t bvh_address_words(bool wide, bool a16) {
   const auto widths = gfx11_bvh_group_widths(wide, a16);
   return std::accumulate(widths.begin(), widths.end(), 0u);
+}
+
+/// Expand the five ray operand groups shared by GFX11 NSA and GFX12 VIMAGE.
+inline ImageAddressRegisters bvh_grouped_registers(bool wide, bool a16,
+                                                   const ImageAddressRegisters &bases) {
+  ImageAddressRegisters registers{};
+  const auto widths = gfx11_bvh_group_widths(wide, a16);
+  unsigned word = 0;
+  for (unsigned group = 0; group < widths.size(); ++group) {
+    for (unsigned i = 0; i < widths[group]; ++i) {
+      registers[word++] = bases[group] + i;
+    }
+  }
+  return registers;
 }
 
 /// @brief Decode the grouped GFX11 BVH NSA selectors.
@@ -255,16 +269,8 @@ inline ImageAddressRegisters gfx11_bvh_registers(bool wide, bool a16, uint32_t f
   if (!nsa) {
     return contiguous_image_address_registers(first);
   }
-  ImageAddressRegisters registers{};
-  const auto widths = gfx11_bvh_group_widths(wide, a16);
-  unsigned word = 0;
-  for (unsigned group = 0; group < widths.size(); ++group) {
-    const unsigned start = group ? (*nsa >> ((group - 1) * 8)) & 255 : first;
-    for (unsigned i = 0; i < widths[group]; ++i) {
-      registers[word++] = start + i;
-    }
-  }
-  return registers;
+  return bvh_grouped_registers(
+      wide, a16, {first, *nsa & 255, (*nsa >> 8) & 255, (*nsa >> 16) & 255, *nsa >> 24});
 }
 
 /// @brief Decode GFX12 explicit selectors and its trailing consecutive group.

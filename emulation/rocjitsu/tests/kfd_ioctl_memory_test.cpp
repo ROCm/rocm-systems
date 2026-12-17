@@ -1110,6 +1110,7 @@ TEST_F(KfdIoctlTest, NewSvmHostGrantClaimsOnlyItsFreedUserptrSpan) {
   attr->value = kGpuId;
   ASSERT_EQ(driver_->ioctl(request, svm), 0);
   EXPECT_TRUE(process->gpu_access_grant(kGpuId, base + kPage, 1).allowed);
+  EXPECT_FALSE(process->gpu_access_grant(kGpuId, base + kPage, 1).cacheable);
   EXPECT_FALSE(process->gpu_access_grant(kGpuId + 1, base + kPage, 1).allowed);
   EXPECT_EQ(access->read(base + kPage, std::span(&value, 1)), VmAccessOutcome::Complete);
   EXPECT_EQ(value, std::byte{0x5a});
@@ -1293,6 +1294,76 @@ TEST_F(KfdIoctlTest, LiveHostSvmNoAccessRevokesOnlyRequestedGpuSpan) {
   EXPECT_TRUE(process->gpu_access_grant(kGpuId, base + kPage, 1).allowed);
   EXPECT_EQ(access->read(base + kPage, std::span(&value, 1)), VmAccessOutcome::Complete);
   EXPECT_EQ(value, std::byte{0x5a});
+}
+
+TEST_F(KfdIoctlTest, InPlaceSvmLoadsObserveReusedHostBuffers) {
+  using namespace rocjitsu::amdgpu;
+  constexpr size_t kPage = 4096;
+  alignas(kPage) std::array<uint8_t, 3 * kPage> pages{};
+  const uint64_t address = reinterpret_cast<uint64_t>(&pages[kPage]);
+  const uint32_t pid = driver_->local_process_id();
+  auto process = driver_->find_process(pid);
+  ASSERT_NE(process, nullptr);
+
+  alignas(kfd_ioctl_svm_args)
+      std::array<std::byte, sizeof(kfd_ioctl_svm_args) + sizeof(kfd_ioctl_svm_attribute)>
+          buffer{};
+  auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
+  auto *attr = reinterpret_cast<kfd_ioctl_svm_attribute *>(svm + 1);
+  svm->start_addr = address;
+  svm->size = kPage;
+  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
+  svm->nattr = 1;
+  attr->value = kGpuId;
+  const auto request = rocjitsu::ioctl_with_size(AMDKFD_IOC_SVM, buffer.size());
+  const auto set_access = [&](uint32_t mode) {
+    attr->type = mode;
+    return driver_->ioctl(request, svm);
+  };
+
+  L2Cache l2("svm_l2", soc_->cache_coherence());
+  l2.set_backing_memory(soc_->memory());
+  l2.set_gpu_vm(&soc_->gpu_vm());
+  uint8_t value = 0;
+  ASSERT_EQ(l2.read(address, &value, 1, Mtype::NT, pid), VmAccessOutcome::Complete);
+  // Leave the line resident throughout the host update. A GPU read during
+  // ACCESS_IN_PLACE would flush the line and mask a stale hit on restoration.
+  for (uint8_t payload : {1, 2}) {
+    ASSERT_EQ(set_access(KFD_IOCTL_SVM_ATTR_ACCESS_IN_PLACE), 0);
+    pages[kPage] = payload;
+    ASSERT_EQ(set_access(KFD_IOCTL_SVM_ATTR_ACCESS), 0);
+    const auto restored = process->gpu_access_grant(kGpuId, address, 1);
+    ASSERT_TRUE(restored.allowed);
+    EXPECT_TRUE(restored.cacheable);
+    ASSERT_EQ(l2.read(address, &value, 1, Mtype::NT, pid), VmAccessOutcome::Complete);
+    EXPECT_EQ(value, payload);
+  }
+
+  // A peer may refill the same slot without a store through this GPU's caches.
+  ASSERT_EQ(set_access(KFD_IOCTL_SVM_ATTR_ACCESS_IN_PLACE), 0);
+  for (uint8_t payload : {3, 4, 5}) {
+    pages[kPage] = payload;
+    ASSERT_EQ(l2.read(address, &value, 1, Mtype::NT, pid), VmAccessOutcome::Complete);
+    EXPECT_EQ(value, payload);
+  }
+
+  std::pair<uint64_t, uint64_t> bounds{};
+  const auto before = process->gpu_access_grant_bounds(kGpuId, address - 1, 1, bounds);
+  EXPECT_TRUE(before.allowed && before.cacheable);
+  EXPECT_LT(bounds.first, address);
+  EXPECT_EQ(bounds.second, address);
+  const auto after = process->gpu_access_grant_bounds(kGpuId, address + kPage, 1, bounds);
+  EXPECT_TRUE(after.allowed && after.cacheable);
+  EXPECT_EQ(bounds.first, address + kPage);
+  EXPECT_GT(bounds.second, address + kPage);
+  EXPECT_FALSE(process->gpu_access_grant(kGpuId, address - 1, 2).cacheable);
+  EXPECT_FALSE(process->gpu_access_grant_bounds(kGpuId, address + 1, 1, bounds).cacheable);
+  EXPECT_EQ(bounds.first, bounds.second);
+  const auto other = process->gpu_access_grant(kGpuId + 1, address, 1);
+  EXPECT_TRUE(other.allowed && other.cacheable);
+
+  ASSERT_EQ(set_access(KFD_IOCTL_SVM_ATTR_NO_ACCESS), 0);
+  EXPECT_EQ(l2.read(address, &value, 1, Mtype::NT, pid), VmAccessOutcome::Faulted);
 }
 
 TEST_F(KfdIoctlTest, DriverScratchFreeRetainsBackingForForeignPteOwnerAndRetries) {

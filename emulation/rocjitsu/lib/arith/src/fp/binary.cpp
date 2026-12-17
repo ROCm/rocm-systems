@@ -454,7 +454,7 @@ int routed_binary(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const u
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
-// Ordinary VOP binary arithmetic on GFX10/11, including the gfx1100 VALU proxy.
+// Ordinary VOP binary arithmetic on GFX10/11, including RDNA 3.5.
 template <rocjitsu::arith::Binary Op, typename Mask, typename Numeric, typename Wave32>
 int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
                 const uint32_t *b, uint32_t *state, Numeric numeric, Wave32 wave32) {
