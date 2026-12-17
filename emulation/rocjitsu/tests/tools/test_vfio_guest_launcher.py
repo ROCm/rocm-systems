@@ -13,7 +13,6 @@ import importlib.util
 import io
 import json
 import os
-import platform
 import selectors
 from pathlib import Path
 import shlex
@@ -167,10 +166,10 @@ def fake_server(path: Path, behavior: str, supports_vfio: bool = True) -> None:
     )
 
 
-requires_pidfd_syscall = unittest.skipUnless(
+requires_libc_pidfd = unittest.skipUnless(
     sys.platform.startswith("linux")
-    and platform.machine() in RUNNER.PIDFD_SYSCALL_ARCHES,
-    "the launcher needs a known pidfd_open syscall number",
+    and hasattr(RUNNER.ctypes.CDLL(None), "pidfd_open"),
+    "host libc does not provide pidfd_open",
 )
 
 
@@ -180,14 +179,34 @@ def without_python_pidfd_open() -> contextlib.AbstractContextManager:
     return mock.patch.object(RUNNER, "os", old_os)
 
 
-@requires_pidfd_syscall
 class PidfdTest(unittest.TestCase):
+    def test_missing_process_handle_bindings_are_optional(self) -> None:
+        with without_python_pidfd_open(), mock.patch.object(
+            RUNNER.ctypes, "CDLL", return_value=object()
+        ):
+            self.assertIsNone(RUNNER.open_pidfd(123))
+
+    def test_kernel_without_pidfd_uses_polling_with_either_binding(self) -> None:
+        with mock.patch.object(
+            RUNNER.os, "pidfd_open", create=True, side_effect=OSError(errno.ENOSYS, "")
+        ):
+            self.assertIsNone(RUNNER.open_pidfd(123))
+        libc = mock.Mock()
+        libc.pidfd_open.return_value = -1
+        with without_python_pidfd_open(), mock.patch.object(
+            RUNNER.ctypes, "CDLL", return_value=libc
+        ), mock.patch.object(RUNNER.ctypes, "get_errno", return_value=errno.ENOSYS):
+            self.assertIsNone(RUNNER.open_pidfd(123))
+
+    @requires_libc_pidfd
     def test_missing_python_wrapper_still_observes_child_exit(self) -> None:
         # Force the manylinux Python path but use a real kernel process handle.
         with without_python_pidfd_open():
             child = subprocess.Popen([sys.executable, "-c", "pass"])
             try:
                 fd = RUNNER.open_pidfd(child.pid)
+                if fd is None:
+                    self.skipTest("kernel does not support pidfd_open")
                 try:
                     self.assertFalse(os.get_inheritable(fd))
                     with selectors.DefaultSelector() as selector:
@@ -201,11 +220,20 @@ class PidfdTest(unittest.TestCase):
                     child.kill()
                 child.wait()
 
-    def test_missing_python_wrapper_preserves_kernel_errors(self) -> None:
-        with without_python_pidfd_open():
+    def test_both_bindings_preserve_permission_errors(self) -> None:
+        with mock.patch.object(
+            RUNNER.os, "pidfd_open", create=True, side_effect=OSError(errno.EPERM, "")
+        ), self.assertRaises(OSError) as caught:
+            RUNNER.open_pidfd(123)
+        self.assertEqual(caught.exception.errno, errno.EPERM)
+        libc = mock.Mock()
+        libc.pidfd_open.return_value = -1
+        with without_python_pidfd_open(), mock.patch.object(
+            RUNNER.ctypes, "CDLL", return_value=libc
+        ), mock.patch.object(RUNNER.ctypes, "get_errno", return_value=errno.EPERM):
             with self.assertRaises(OSError) as caught:
-                RUNNER.open_pidfd(-1)
-            self.assertEqual(caught.exception.errno, errno.EINVAL)
+                RUNNER.open_pidfd(123)
+        self.assertEqual(caught.exception.errno, errno.EPERM)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "VFIO launcher is Linux-only")
@@ -1670,13 +1698,76 @@ class RunVfioGuestTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("rocjitsu exited with status 23", diagnostics)
 
-    @requires_pidfd_syscall
+    @requires_libc_pidfd
     def test_guest_and_server_cleanup_without_python_pidfd_open(self) -> None:
         with tempfile.TemporaryDirectory() as temporary, without_python_pidfd_open():
             root = Path(temporary)
             status, diagnostics = self.run_fake_guest(root, "clean")
             self.assertEqual(status, 0, diagnostics)
             self.assert_fake_processes_reaped(root)
+
+    def test_without_pidfd_bindings_observes_either_child_exit(self) -> None:
+        for server_first in (False, True):
+            with self.subTest(
+                server_first=server_first
+            ), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with without_python_pidfd_open(), mock.patch.object(
+                    RUNNER.ctypes, "CDLL", return_value=object()
+                ):
+                    status, diagnostics = self.run_fake_guest(
+                        root,
+                        "exit_clean" if server_first else "clean",
+                        qemu_wait_for_signal=server_first,
+                    )
+                self.assert_fake_processes_reaped(root)
+                self.assertEqual(status, 1 if server_first else 0, diagnostics)
+                if server_first:
+                    self.assertIn("rocjitsu exited while QEMU was running", diagnostics)
+
+    def test_clean_exit_of_both_children_before_shutdown_fails(self) -> None:
+        run_qemu = RUNNER.run_qemu
+
+        def race_server_exit(arguments, server, guest_log):
+            status = run_qemu(arguments, server, guest_log)
+            self.assertEqual(status, 0)
+            # Make both successful exits visible to the caller before it
+            # requests shutdown, independent of how long QEMU took to run.
+            os.kill(server.pid, signal.SIGUSR1)
+            self.assertEqual(server.wait(timeout=5), 0)
+            return status
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with mock.patch.object(
+                RUNNER, "open_pidfd", return_value=None
+            ), mock.patch.object(RUNNER, "run_qemu", side_effect=race_server_exit):
+                status, diagnostics = self.run_fake_guest(root, "exit_clean")
+            self.assert_fake_processes_reaped(root)
+            self.assertEqual(status, 1, diagnostics)
+            self.assertIn("rocjitsu exited before shutdown (status 0)", diagnostics)
+
+    def test_server_exit_seen_by_send_signal_fails_before_shutdown(self) -> None:
+        real_send_signal = subprocess.Popen.send_signal
+
+        def exit_before_internal_poll(server, signum):
+            self.assertEqual(signum, signal.SIGTERM)
+            os.kill(server.pid, signal.SIGUSR1)
+            # Observe its exit without reaping. Popen's own poll must set the
+            # cached returncode and skip sending SIGTERM to this process.
+            os.waitid(os.P_PID, server.pid, os.WEXITED | os.WNOWAIT)
+            real_send_signal(server, signum)
+            self.assertEqual(server.returncode, 0)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with mock.patch.object(
+                subprocess.Popen, "send_signal", new=exit_before_internal_poll
+            ):
+                status, diagnostics = self.run_fake_guest(root, "exit_clean")
+            self.assert_fake_processes_reaped(root)
+            self.assertEqual(status, 1, diagnostics)
+            self.assertIn("rocjitsu exited before shutdown (status 0)", diagnostics)
 
     def test_clean_server_shutdown_is_accepted(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

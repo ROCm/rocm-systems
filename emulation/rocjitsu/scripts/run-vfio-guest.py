@@ -10,11 +10,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
+import errno
 import ipaddress
 import json
 import math
 import os
-import platform
 from pathlib import Path
 import selectors
 import signal
@@ -30,7 +30,6 @@ SocketIdentity = tuple[int, int]
 DEFAULT_PROBE_TIMEOUT_SECONDS = 10.0
 DEFAULT_STARTUP_TIMEOUT_SECONDS = 60.0
 SERVER_SHUTDOWN_GRACE_SECONDS = 5.0
-PIDFD_SYSCALL_ARCHES = ("x86_64", "aarch64")
 MANAGED_TERMINATION_SIGNALS = frozenset((signal.SIGTERM, signal.SIGINT))
 
 
@@ -94,21 +93,28 @@ class SocketNetwork:
         object.__setattr__(self, "mac", validate_network_mac(self.mac))
 
 
-def open_pidfd(pid: int) -> int:
-    """Open a process handle even when Python was built against old glibc."""
+def open_pidfd(pid: int) -> int | None:
+    """Open a process handle if Python or the host libc provides the binding."""
 
     if hasattr(os, "pidfd_open"):
-        return os.pidfd_open(pid)
-    # manylinux Python lacks os.pidfd_open despite the runtime kernel supporting
-    # it. These are the same Linux syscall numbers used by simulated_kfd.cpp.
-    if platform.machine() not in PIDFD_SYSCALL_ARCHES:
-        raise GuestRunError("this host requires Python with os.pidfd_open")
-    libc = ctypes.CDLL(None, use_errno=True)
-    syscall = libc.syscall
-    syscall.restype = ctypes.c_long
-    fd = syscall(ctypes.c_long(434), ctypes.c_int(pid), ctypes.c_uint(0))
+        try:
+            return os.pidfd_open(pid)
+        except OSError as error:
+            if error.errno == errno.ENOSYS:
+                return None
+            raise
+    # A manylinux interpreter may omit the binding on a newer host.
+    try:
+        pidfd_open = ctypes.CDLL(None, use_errno=True).pidfd_open
+    except AttributeError:
+        return None
+    pidfd_open.argtypes = (ctypes.c_int, ctypes.c_uint)
+    pidfd_open.restype = ctypes.c_int
+    fd = pidfd_open(pid, 0)
     if fd < 0:
         error = ctypes.get_errno()
+        if error == errno.ENOSYS:
+            return None
         raise OSError(error, os.strerror(error))
     return int(fd)
 
@@ -635,8 +641,8 @@ def run_qemu(
     """Run QEMU until it exits or the vfio-user server terminates."""
 
     guest: subprocess.Popen[Any] | None = None
-    guest_pidfd = -1
-    server_pidfd = -1
+    guest_pidfd = None
+    server_pidfd = None
     try:
         with block_termination_signals() as child_signal_mask:
 
@@ -649,31 +655,40 @@ def run_qemu(
                 stderr=subprocess.STDOUT,
                 preexec_fn=restore_child_signal_mask,
             )
-        guest_pidfd = open_pidfd(guest.pid)
-        server_pidfd = open_pidfd(server.pid)
-        with selectors.DefaultSelector() as selector:
-            selector.register(guest_pidfd, selectors.EVENT_READ, "guest")
-            selector.register(server_pidfd, selectors.EVENT_READ, "server")
-            ready = {key.data for key, _events in selector.select()}
+            guest_pidfd = open_pidfd(guest.pid)
+            if guest_pidfd is not None:
+                server_pidfd = open_pidfd(server.pid)
 
-            if "guest" in ready:
-                return guest.wait()
+        if guest_pidfd is not None and server_pidfd is not None:
+            with selectors.DefaultSelector() as selector:
+                selector.register(guest_pidfd, selectors.EVENT_READ, "guest")
+                selector.register(server_pidfd, selectors.EVENT_READ, "server")
+                if any(key.data == "guest" for key, _events in selector.select()):
+                    return guest.wait()
+        else:
+            # Both are our children. On older hosts wait through Popen, checking
+            # server liveness even when QEMU is blocked on the device.
+            while server.poll() is None:
+                try:
+                    return guest.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    pass
 
-            server_status = server.wait()
-            guest_status = guest.poll()
-            if guest_status is not None:
-                return guest_status
-            raise GuestRunError(
-                "rocjitsu exited while QEMU was running " f"(status {server_status})"
-            )
+        server_status = server.wait()
+        guest_status = guest.poll()
+        if guest_status is not None:
+            return guest_status
+        raise GuestRunError(
+            f"rocjitsu exited while QEMU was running (status {server_status})"
+        )
     finally:
         # Once cleanup owns the child, do not let a first termination signal
         # interrupt the kill/reap sequence. The pending signal is delivered
         # after the child is gone and then unwinds the caller normally.
         with block_termination_signals():
-            if guest_pidfd >= 0:
+            if guest_pidfd is not None:
                 os.close(guest_pidfd)
-            if server_pidfd >= 0:
+            if server_pidfd is not None:
                 os.close(server_pidfd)
             if guest is not None:
                 stop_after_failure(guest)
@@ -922,12 +937,17 @@ def main(arguments: list[str] | None = None) -> int:
                 # node its guest is done as soon as that exit is observed;
                 # reading a large guest log must not consume the group's
                 # disconnect grace period before shutdown is requested.
+                # Both exits can become visible in one wait. A clean server
+                # exit is only expected after we request shutdown.
                 if server.poll() is None:
-                    try:
-                        server.send_signal(signal.SIGTERM)
-                        server_stop_requested = True
-                    except ProcessLookupError:
-                        pass
+                    server.send_signal(signal.SIGTERM)
+                # send_signal() can reap the child in its own poll and skip the signal.
+                server_status = server.returncode
+                if server_status is not None:
+                    raise GuestRunError(
+                        f"rocjitsu exited before shutdown (status {server_status})"
+                    )
+                server_stop_requested = True
             except (GuestRunError, OSError, subprocess.SubprocessError) as error:
                 run_error = error
             finally:
