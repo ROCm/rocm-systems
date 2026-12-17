@@ -52,9 +52,10 @@ void check(Call call) {
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Sources a,
                     Sources b, Sources c) {
     if constexpr (Stochastic || (!Gfx1250 && Src == 0)) {
-      return call(flags, exec_mask, mode, d, a, b, c);
+      return call(flags, exec_mask, mode, RegisterOperand{d}, a, RegisterOperand{b},
+                  RegisterOperand{c});
     } else {
-      return call(flags, exec_mask, mode, d, a, c);
+      return call(flags, exec_mask, mode, RegisterOperand{d}, a, RegisterOperand{c});
     }
   };
   constexpr int elements = Gfx1250 ? (bits == 6 ? 16 : 8) : 32;

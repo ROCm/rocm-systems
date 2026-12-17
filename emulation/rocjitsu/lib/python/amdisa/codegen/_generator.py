@@ -1528,14 +1528,14 @@ class CodeGenerator:
             and sem.name == 'V_CNDMASK_B32'
         ):
             return 1 << 31
-        if self.isa_spec.arch_name in ('rdna3', 'rdna4'):
+        if self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4'):
+            # Moves that stage SRC0 themselves apply signs after resolving M0.
+            if self._semantic_stages_src0(sem):
+                return 0
             if sem.name in ('V_MOV_B32', 'V_MOVRELD_B32', 'V_CNDMASK_B32'):
                 return 1 << 31
             if sem.name == 'V_MOV_B16':
                 return 1 << 15
-            # Relative-source moves apply signs after resolving M0.
-            if sem.semantic_class == 'vector_movrel':
-                return 0
         if sem.name == 'V_PK_FMAC_F16':
             return 0
         bit = {
@@ -6740,14 +6740,17 @@ class CodeGenerator:
               controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
               controls |= uint64_t(matrix_a_scale & 1) << 12;
               controls |= uint64_t(matrix_b_scale & 1) << 13;
-              auto entry = wide ? (scale16 ? rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32
-                                           : rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32)
-                                : (scale16 ? rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32
-                                           : rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32);
               auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                 const uint32_t *const *a, const uint32_t *const *b,
                                 const uint32_t *const *c) {
-                return entry(flags, controls, d, a, b, c, sa, sb);
+                if (scale16) {
+                  auto entry = wide ? rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32
+                                    : rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32;
+                  return entry(flags, controls, d, a, b, c, sa, sb);
+                }
+                auto entry = wide ? rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32
+                                  : rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32;
+                return entry(flags, controls, d, a, b, c, sa[0], sb[0]);
               };
               auto registers_for = [](uint32_t fmt) { return fmt < 2 ? 16u : fmt < 4 ? 12u : 8u; };
               if (wide) {
@@ -15807,7 +15810,7 @@ class CodeGenerator:
                                         if index == 1
                                         and inst.name == 'V_CNDMASK_B32'
                                         and self.isa_spec.arch_name
-                                        in ('rdna2', 'rdna3', 'rdna4')
+                                        in ('rdna2', 'rdna3', 'rdna3_5', 'rdna4')
                                         else ''
                                     )
                                     _dpp_source_setup += (
@@ -16324,14 +16327,7 @@ class CodeGenerator:
                                     '    amdgpu::arith::execute_move32(*this, wf, vdst, src0);\n'
                                     '    return;\n  }\n'
                                 )
-                            if (
-                                inst.name == 'V_MOV_B16'
-                                and self.isa_spec.arch_name == 'rdna3_5'
-                            ):
-                                # gfx1150's inherited MOV ignores encoded sign modifiers,
-                                # matching gen_integer16's non-DPP binding.
-                                sign_fields = None
-                            elif _enc_upper == 'ENC_VOP3':
+                            if _enc_upper == 'ENC_VOP3':
                                 sign_fields = 'inst_.abs', 'inst_.neg'
                             elif any(_dpp_sign_bits[:1]):
                                 sign_fields = (

@@ -43,8 +43,10 @@ public:
       : memory("dot_memory"), cache("dot_cache") {
     cache.set_backing_memory(&memory);
     amdgpu::ComputeUnitCore::Config cfg{};
-    // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    // gfx1151 reproduces the gfx1100 fixtures at both wave sizes and preserves TRAPSTS.
+    cfg.arithmetic.semantics = arch == IsaFamily::Rdna3_5
+                                   ? amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus
+                                   : amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;
@@ -57,6 +59,7 @@ public:
     decoder = Decoder::create(arch);
     wave = cu->dispatch_wf(0, 0, 106, 256, width);
     wave->set_exec(width == 64 ? ~uint64_t{0} : 0xffffffff);
+    wave->set_trapsts(0x10);
     base = wave->vgpr_alloc().base;
   }
   ~DotMachine() {
@@ -71,7 +74,9 @@ public:
     auto result = decoder->decode(words.data());
     ASSERT_TRUE(result.succeeded());
     auto instruction = std::move(result).value();
+    const uint32_t seed = wave->trapsts();
     ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+    EXPECT_EQ(wave->trapsts(), seed);
   }
   amdgpu::GpuMemory memory;
   amdgpu::L2Cache cache;

@@ -3,6 +3,7 @@
 
 // Sparse integer matrix metadata, wrapping/clamping and tied-accumulator aliasing.
 #include "common/cpu.h"
+#include "common/registers.h"
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
@@ -17,7 +18,7 @@ using namespace rocjitsu::arith::test;
 using Entry = decltype(&rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64);
 
 // The reference follows the inherited scalar executor, using int64 sums.
-template <int M, int K, bool Wmma = false> void arithmetic(Entry entry) {
+template <int M, int K, bool Wmma = false> void arithmetic(auto entry) {
   constexpr int L = Wmma ? 32 : 64, A = M * K / (8 * L), B = 2 * A, D = M * M / L, I = Wmma ? 2 : 1;
   constexpr int Index = A + B, Dest = Index + I, Count = Dest + 2 * D;
   std::array<std::array<uint32_t, L>, Count> input;
@@ -137,7 +138,8 @@ template <int M, int K, bool Wmma = false> void arithmetic(Entry entry) {
           for (int reg = 0; reg < D; ++reg) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
-          ASSERT_EQ(entry(cpu | semantics, controls, d, a, b, index), RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(entry(cpu | semantics, controls, d, a, b, RegisterOperand{index}),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < D; ++reg) {
             for (int lane = 0; lane < L; ++lane) {
               ASSERT_EQ(d[reg][lane], expected[reg][lane]);
@@ -190,7 +192,6 @@ TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesPerHardwarePass) {
   }
   const uint32_t *src_a[] = {a[0].data(), a[1].data()};
   const uint32_t *src_b[] = {b[0].data(), b[1].data(), b[2].data(), b[3].data()};
-  const uint32_t *src_idx[] = {idx.data()};
   uint32_t *dst[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (bool gfx950 : {false, true}) {
@@ -202,7 +203,7 @@ TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesPerHardwarePass) {
                                (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
         Entry fn = gfx950 ? rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64_gfx950
                           : rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64;
-        ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, src_idx), RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, idx.data()), RJ_INTERNAL_ARITH_SUCCESS);
         // MI300A (unsuffixed) and MI350X (_gfx950) both saturate after each pass.
         const uint32_t expected = saturate ? 0x7fffffefu : 0x7ffffffcu;
         for (const auto &reg : result) {
@@ -232,7 +233,6 @@ TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesEachPassMi300aWitness) {
   }
   const uint32_t *src_a[] = {a[0].data(), a[1].data()};
   const uint32_t *src_b[] = {b[0].data(), b[1].data(), b[2].data(), b[3].data()};
-  const uint32_t *src_idx[] = {idx.data()};
   uint32_t *dst[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (bool saturate : {false, true}) {
@@ -242,7 +242,7 @@ TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesEachPassMi300aWitness) {
       const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                              (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
       ASSERT_EQ(
-          rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64(flags, 0, dst, src_a, src_b, src_idx),
+          rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64(flags, 0, dst, src_a, src_b, idx.data()),
           RJ_INTERNAL_ARITH_SUCCESS);
       for (const auto &reg : result) {
         for (uint32_t value : reg) {
@@ -269,7 +269,7 @@ TEST(SparseIntegerMatrix, SmfmacGfx950PerPassSaturationWideShapes) {
   const uint32_t *src_a[] = {a[0].data(), a[1].data(), a[2].data(), a[3].data()};
   const uint32_t *src_b[] = {b[0].data(), b[1].data(), b[2].data(), b[3].data(),
                              b[4].data(), b[5].data(), b[6].data(), b[7].data()};
-  const uint32_t *src_idx[] = {idx.data()};
+  const uint32_t *src_idx = idx.data();
   auto check = [&]<int OutputRegs>(Entry fn) {
     std::array<std::array<uint32_t, 64>, OutputRegs> ref;
     std::array<uint32_t *, OutputRegs> ref_d;

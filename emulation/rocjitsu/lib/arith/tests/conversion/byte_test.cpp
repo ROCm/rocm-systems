@@ -83,10 +83,10 @@ void check_byte_pack(Call call) {
             uint32_t ts = init_ts;
             ASSERT_EQ(
                 call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest,
-                     ~Mask(0), mode, r.v + 6, r.v, r.v + 2, r.v + 4, &ts),
+                     ~Mask(0), mode, r.v[6], r.v[0], r.v[2], r.v[4], &ts),
                 RJ_INTERNAL_ARITH_SUCCESS);
             ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | guest, ~Mask(0),
-                           mode, want.v + 6, want.v, want.v + 2, want.v + 4, nullptr),
+                           mode, want.v[6], want.v[0], want.v[2], want.v[4], nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(ts, init_ts);
             for (int lane = 0; lane < Lanes; ++lane) {
@@ -99,7 +99,7 @@ void check_byte_pack(Call call) {
         auto r = input;
         uint32_t ts = 0x55U;
         EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~Mask(0),
-                       RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 6, r.v, r.v + 2, r.v + 4, &ts),
+                       RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[6], r.v[0], r.v[2], r.v[4], &ts),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(ts, 0x55U);
@@ -107,7 +107,7 @@ void check_byte_pack(Call call) {
       auto r = input;
       uint32_t ts = 0x55U;
       EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~Mask(0),
-                     RJ_INTERNAL_ARITH_DPP8, r.v + 6, r.v, r.v + 2, r.v + 4, &ts),
+                     RJ_INTERNAL_ARITH_DPP8, r.v[6], r.v[0], r.v[2], r.v[4], &ts),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       r.expect_preserved(input, 0, 0);
       EXPECT_EQ(ts, 0x55U);
@@ -333,8 +333,8 @@ void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
       uint32_t *d = dv;
       uint32_t status = 0x55;
       auto invoke = [&](uint64_t flags, uint64_t modifiers) {
-        return wave64 ? fn_w64(flags, 1ULL, modifiers, &d, &a, &b, &c, &status)
-                      : fn_w32(flags, 1U, modifiers, &d, &a, &b, &c, &status);
+        return wave64 ? fn_w64(flags, 1ULL, modifiers, d, a, b, c, &status)
+                      : fn_w32(flags, 1U, modifiers, d, a, b, c, &status);
       };
       dv[0] = 0xdeadbeefU;
       if constexpr (Mode3) {

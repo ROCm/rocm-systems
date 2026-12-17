@@ -142,9 +142,9 @@ template <int Lanes, bool Half, typename Call> void check_bitop3(Call call) {
                                   : 0);
   for (uint32_t table : {0U, 0x96U}) {
     check_integer_word<Lanes, 3, true>(
-        [=](uint64_t flags, auto exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, const uint32_t *const *b,
-            const uint32_t *const *c) { return call(flags, exec_mask, mode | table, d, a, b, c); },
+        [=](uint64_t flags, auto exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+            const uint32_t *b,
+            const uint32_t *c) { return call(flags, exec_mask, mode | table, d, a, b, c); },
         [=](uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t mode, int) {
           mode |= table;
           int sa = Half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0;

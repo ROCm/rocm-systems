@@ -2918,11 +2918,6 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
 
   // Predicts whether this 1D memcpy will bypass the SDMA engine so the
   // caller can skip SDMA-specific cross-engine sync setup.
-  //
-  // The H2D/D2H size threshold deliberately mirrors GPU_FORCE_BLIT_COPY_SIZE
-  // used by KernelBlitManager::{read,write}Buffer. That flag is a process-wide
-  // runtime constant, so sharing it keeps both decisions in sync without
-  // introducing a separate source of truth.
   virtual bool WillBypassSdmaEngine() const override {
     size_t sOffset = 0, dOffset = 0;
     amd::Memory* srcMemory = getMemoryObjectForCurrentDevice(src_, sOffset);
@@ -2947,10 +2942,12 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
         // shader staging-blit path.
         return true;
       case hipWriteBuffer:
-      case hipReadBuffer:
-        // H2D/D2H fall through to the shader path when the transfer is at
-        // or below sdmaCopyThreshold_ (GPU_FORCE_BLIT_COPY_SIZE * Ki).
-        return count_ <= GPU_FORCE_BLIT_COPY_SIZE * Ki;
+      case hipReadBuffer: {
+        // H2D/D2H take the shader path at or below the device's SDMA copy cutoff, the rule
+        // KernelBlitManager::{read,write}Buffer applies.
+        hip::Device* dev = hip::getCurrentDevice();
+        return dev != nullptr && dev->devices()[0]->settings().useShaderHostCopy(count_);
+      }
       case hipCopyBufferSDMA:
       case hipCopyBufferP2P:
       case hipHostToHost:

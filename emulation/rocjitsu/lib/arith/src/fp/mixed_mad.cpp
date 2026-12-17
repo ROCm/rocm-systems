@@ -37,8 +37,8 @@ uint32_t rocjitsu::arith::mixed_mad_value(MixedFma destination, uint64_t flags, 
 namespace {
 // Validate before any output write, then dispatch one or two Wave32 blocks.
 template <rocjitsu::arith::MixedFma Destination, typename Mask>
-int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
-        const uint32_t *const *b, const uint32_t *const *c) {
+int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+        const uint32_t *b, const uint32_t *c) {
   using namespace rocjitsu::arith;
 
   const uint32_t known =
@@ -68,31 +68,30 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
     const uint32_t active = uint32_t(exec_mask >> offset);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-      mixed_mad_x86_64_v4(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
-                          b[0] + offset, c[0] + offset);
+      mixed_mad_x86_64_v4(Destination, flags, active, uint32_t(mode), d + offset, a + offset,
+                          b + offset, c + offset);
       continue;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
     if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-      mixed_mad_x86_64_v3(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
-                          b[0] + offset, c[0] + offset);
+      mixed_mad_x86_64_v3(Destination, flags, active, uint32_t(mode), d + offset, a + offset,
+                          b + offset, c + offset);
       continue;
     }
 #endif
     uint32_t result[32];
     for (int lane = 0; lane < 32; ++lane) {
-      result[lane] = mixed_mad_value(Destination, flags, uint32_t(mode), a[0][offset + lane],
-                                     b[0][offset + lane], c[0][offset + lane]);
+      result[lane] = mixed_mad_value(Destination, flags, uint32_t(mode), a[offset + lane],
+                                     b[offset + lane], c[offset + lane]);
     }
     for (int lane = 0; lane < 32; ++lane) {
       if ((active >> lane) & 1) {
         if constexpr (Destination == MixedFma::Float) {
-          d[0][offset + lane] = result[lane];
+          d[offset + lane] = result[lane];
         } else {
           constexpr int shift = Destination == MixedFma::High ? 16 : 0;
-          d[0][offset + lane] =
-              (d[0][offset + lane] & ~(0xffffU << shift)) | (result[lane] << shift);
+          d[offset + lane] = (d[offset + lane] & ~(0xffffU << shift)) | (result[lane] << shift);
         }
       }
     }
@@ -103,54 +102,48 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
 
 // Evaluate selected mixed MAD lanes; errors leave destination and FP status unchanged.
 int rj_internal_arith_v_mad_mix_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c,
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b, const uint32_t *c,
                                         [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Float>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected mixed MAD lanes; errors leave destination and FP status unchanged.
 int rj_internal_arith_v_mad_mix_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c,
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b, const uint32_t *c,
                                         [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Float>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected mixed MAD lanes; errors leave destination and FP status unchanged.
 int rj_internal_arith_v_mad_mixlo_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Low>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected mixed MAD lanes; errors leave destination and FP status unchanged.
 int rj_internal_arith_v_mad_mixlo_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::Low>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected mixed MAD lanes; errors leave destination and FP status unchanged.
 int rj_internal_arith_v_mad_mixhi_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::High>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Evaluate selected mixed MAD lanes; errors leave destination and FP status unchanged.
 int rj_internal_arith_v_mad_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c,
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::High>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -158,8 +151,8 @@ int rj_internal_arith_v_mad_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask,
 namespace {
 template <typename MadCall, typename FmaCall, typename Mask>
 int run_cdna_exact(MadCall mad_call, FmaCall fma_call, uint64_t flags, Mask exec_mask,
-                   uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-                   const uint32_t *const *b, const uint32_t *const *c, uint32_t *trapsts) {
+                   uint64_t instruction_flags, uint32_t *d, const uint32_t *a, const uint32_t *b,
+                   const uint32_t *c, uint32_t *trapsts) {
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
   if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
     return mad_call(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
@@ -182,104 +175,104 @@ int run_cdna_exact(MadCall mad_call, FmaCall fma_call, uint64_t flags, Mask exec
 } // namespace
 
 int rj_internal_arith_v_mad_mix_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mix_f32_w32, rj_internal_arith_v_fma_mix_f32_w32,
                         flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mix_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mix_f32_w64, rj_internal_arith_v_fma_mix_f32_w64,
                         flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixlo_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixlo_f16_w32,
                         rj_internal_arith_v_fma_mixlo_f16_w32, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixlo_f16_w64,
                         rj_internal_arith_v_fma_mixlo_f16_w64, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixhi_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixhi_f16_w32,
                         rj_internal_arith_v_fma_mixhi_f16_w32, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixhi_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixhi_f16_w64,
                         rj_internal_arith_v_fma_mixhi_f16_w64, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mix_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mix_f32_w32, rj_internal_arith_v_fma_mix_f32_w32,
                         flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mix_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *trapsts) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mix_f32_w64, rj_internal_arith_v_fma_mix_f32_w64,
                         flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixlo_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixlo_f16_w32,
                         rj_internal_arith_v_fma_mixlo_f16_w32, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixlo_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixlo_f16_w64,
                         rj_internal_arith_v_fma_mixlo_f16_w64, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixhi_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixhi_f16_w32,
                         rj_internal_arith_v_fma_mixhi_f16_w32, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);
 }
 
 int rj_internal_arith_v_mad_mixhi_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c, uint32_t *trapsts) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *trapsts) {
   return run_cdna_exact(rj_internal_arith_v_mad_mixhi_f16_w64,
                         rj_internal_arith_v_fma_mixhi_f16_w64, flags, exec_mask, instruction_flags,
                         d, a, b, c, trapsts);

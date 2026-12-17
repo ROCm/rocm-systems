@@ -35,7 +35,9 @@ template <int Words, int Lanes, typename Call> void check_sad(Call call, Sad ope
   expect_alu_invalid_flags<Words == 1>(
       [&](uint64_t flags, uint64_t mode) {
         auto r = input;
-        int error = call(flags, ~Mask(0), mode, r.v + 8, r.v, r.v + 2, r.v + 4);
+        int error = call(flags, ~Mask(0), mode, r.template operand<Words>(8),
+                         r.template operand < Words == 1 ? 1 : 2 > (0), r.v[2],
+                         r.template operand<Words>(4));
         expect_integer_registers(r, input);
         EXPECT_EQ(call(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, nullptr),
                   RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
@@ -69,8 +71,10 @@ template <int Words, int Lanes, typename Call> void check_sad(Call call, Sad ope
             }
           }
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode,
-                         exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
-                         exec_mask ? r.v + 2 : nullptr, exec_mask ? r.v + 4 : nullptr),
+                         exec_mask ? r.template operand<Words>(aliasing_offset) : nullptr,
+                         exec_mask ? r.template operand < Words == 1 ? 1 : 2 > (0) : nullptr,
+                         exec_mask ? r.v[2] : nullptr,
+                         exec_mask ? r.template operand<Words>(4) : nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           expect_integer_registers(r, expected);
         }

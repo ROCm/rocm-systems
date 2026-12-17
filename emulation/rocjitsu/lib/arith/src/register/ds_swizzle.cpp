@@ -18,8 +18,8 @@
 namespace {
 // Swizzle VGPR lanes for the selected lanes. Reject invalid controls before changing outputs.
 template <int Lanes>
-int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-            const uint32_t *const *a, uint16_t offset) {
+int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *d,
+            const uint32_t *a, uint16_t offset) {
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -31,13 +31,13 @@ int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::ds_swizzle_x86_64_v4(Lanes, exec_mask, d[0], a[0], offset);
+    rocjitsu::arith::ds_swizzle_x86_64_v4(Lanes, exec_mask, d, a, offset);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::ds_swizzle_x86_64_v3(Lanes, exec_mask, d[0], a[0], offset);
+    rocjitsu::arith::ds_swizzle_x86_64_v3(Lanes, exec_mask, d, a, offset);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -64,11 +64,11 @@ int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
       source = ((lane & mask) | ((offset >> 5) & 31)) ^ ((offset >> 10) & 31);
     }
     source = (lane & 32) | (source & 31);
-    result[lane] = ((exec_mask >> source) & 1) ? a[0][source] : 0;
+    result[lane] = ((exec_mask >> source) & 1) ? a[source] : 0;
   }
   for (int lane = 0; lane < Lanes; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -78,8 +78,8 @@ int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
 // Swizzle source VGPR lanes for selected lanes.
 // Return errors before changing outputs.
 int rj_internal_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, uint16_t offset) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         uint16_t offset) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -89,8 +89,8 @@ int rj_internal_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Swizzle source VGPR lanes for selected lanes.
 // Return errors before changing outputs.
 int rj_internal_arith_ds_swizzle_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, uint16_t offset) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         uint16_t offset) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

@@ -43,8 +43,8 @@ TEST(ConversionCvtF16U16, RdnaEncodedOmodAndDx10Gate) {
             uint32_t status = 0x40;
             const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                    (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
-            ASSERT_EQ(call(flags, uint64_t{1} << 63, omod ? RJ_INTERNAL_ARITH_ALU_OMOD_2 : 0, &d,
-                           &a, &status),
+            ASSERT_EQ(call(flags, uint64_t{1} << 63, omod ? RJ_INTERNAL_ARITH_ALU_OMOD_2 : 0, d, a,
+                           &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(output[63], 0x7c00u);
             EXPECT_EQ(status, 0x40u | (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT &&
@@ -57,7 +57,7 @@ TEST(ConversionCvtF16U16, RdnaEncodedOmodAndDx10Gate) {
       output[63] = 0x1234;
       EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                     uint64_t{1} << 63, 0, &d, &a, nullptr),
+                     uint64_t{1} << 63, 0, d, a, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(output[63], 0x1234u);
     }
@@ -87,8 +87,8 @@ TEST(ConversionCvtF16F32, Gfx12DistinguishesConversionAndScaleOverflow) {
         input[31] = sample.raw;
         output[31] = 0xa5a50000;
         uint32_t status = 0x40;
-        ASSERT_EQ(rj_internal_arith_v_cvt_f16_f32_w32_gfx12(flags, 1u << 31, sample.mode, &dest,
-                                                            &source, &status),
+        ASSERT_EQ(rj_internal_arith_v_cvt_f16_f32_w32_gfx12(flags, 1u << 31, sample.mode, dest,
+                                                            source, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(output[31], 0xa5a50000u | sample.result);
         EXPECT_EQ(status, 0x40u | sample.causes);
@@ -208,10 +208,10 @@ TEST(ConversionGfx10, SdwaNarrowsBeforeOutputScaling) {
             const uint64_t mode = RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
             const int error = wave64 ? (from_float ? rj_internal_arith_v_cvt_f16_f32_w64_gfx10
                                                    : rj_internal_arith_v_cvt_f16_u16_w64_gfx10)(
-                                           flags, active, mode, &d, &a, &state)
+                                           flags, active, mode, d, a, &state)
                                      : (from_float ? rj_internal_arith_v_cvt_f16_f32_w32_gfx10
                                                    : rj_internal_arith_v_cvt_f16_u16_w32_gfx10)(
-                                           flags, uint32_t(active), mode, &d, &a, &state);
+                                           flags, uint32_t(active), mode, d, a, &state);
             ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(output[0], saturate ? 0x77ffU : 0x7c00U);
             EXPECT_EQ(output[63], wave64 ? (saturate ? 0x77ffU : 0x7c00U) : 0xdeadbeefU);
@@ -423,7 +423,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
       ASSERT_EQ(
           rj_internal_arith_v_cvt_f16_f32_w64_gfx942(
               cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-              ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, &d, &a, &status),
+              ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, d, a, &status),
           RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(result[lane], expected[lane % 4]);
@@ -437,7 +437,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
     EXPECT_EQ(rj_internal_arith_v_cvt_f16_f32_w64_gfx942(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  1ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, &d, &a,
+                  1ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, d, a,
                   &status),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(result[0], 0xdeadbeefU);
@@ -457,12 +457,12 @@ TEST(ConversionCvtF32F16W32Gfx11, AllEncodings) {
       }
       uint32_t *d = expected;
       ASSERT_EQ(rj_internal_arith_v_cvt_f32_f16_w32(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | ieee, ~0U,
-                                                    0, &d, &a, nullptr),
+                                                    0, d, a, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (uint64_t cpu : levels) {
         d = actual;
         ASSERT_EQ(rj_internal_arith_v_cvt_f32_f16_w32(
-                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | ieee, ~0U, 0, &d, &a, nullptr),
+                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | ieee, ~0U, 0, d, a, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           ASSERT_EQ(actual[lane], expected[lane]) << "half=" << input[lane] << " cpu=" << cpu;
@@ -502,7 +502,7 @@ TEST(ConversionCvtF16IntegerGfx1250, UnsupportedStatusPrecedesInvalidModifiers) 
     for (uint64_t exec : {uint64_t(0), UINT64_MAX}) {
       uint32_t status = 0x8055;
       EXPECT_EQ(convert(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
-                        RJ_INTERNAL_ARITH_ALU_ABS_A, &d, &a, &status),
+                        RJ_INTERNAL_ARITH_ALU_ABS_A, d, a, &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       EXPECT_EQ(status, 0x8055U);
       for (auto word : output) {
@@ -708,10 +708,8 @@ TEST(ConversionCvtF16F32W64Gfx10, Arithmetic) {
 // IEEE mode disables the multiplier but an encoded OMOD still suppresses status.
 TEST(ConversionCvtF16F32Gfx10, ScaledSdwaNarrowingRoundsBeforeOmod) {
   using namespace rocjitsu::arith::test;
-  using W32 =
-      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
-  using W64 =
-      int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
+  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
   struct Case {
     W32 w32;
     W64 w64;
@@ -755,8 +753,8 @@ TEST(ConversionCvtF16F32Gfx10, ScaledSdwaNarrowingRoundsBeforeOmod) {
               const uint32_t *a = source;
               uint32_t *d32 = result32, *d64 = result64;
               uint32_t status32 = 0x40, status64 = 0x40;
-              ASSERT_EQ(c.w32(flags, 1, mode, &d32, &a, &status32), RJ_INTERNAL_ARITH_SUCCESS);
-              ASSERT_EQ(c.w64(flags, 1ULL << 63, mode, &d64, &a, &status64),
+              ASSERT_EQ(c.w32(flags, 1, mode, d32, a, &status32), RJ_INTERNAL_ARITH_SUCCESS);
+              ASSERT_EQ(c.w64(flags, 1ULL << 63, mode, d64, a, &status64),
                         RJ_INTERNAL_ARITH_SUCCESS);
               const uint32_t causes =
                   semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
@@ -811,7 +809,7 @@ TEST(ConversionFloat16Gfx10, ExactMatchesHardware) {
     ASSERT_EQ(rj_internal_arith_v_cvt_f32_f16_w64_gfx10(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, &out, &a,
+                  ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, out, a,
                   &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(dst[0], 0x40000000U);
@@ -823,7 +821,7 @@ TEST(ConversionFloat16Gfx10, ExactMatchesHardware) {
       status = 0x10U;
       ASSERT_EQ(rj_internal_arith_v_cvt_f32_f16_w64_gfx10(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | dx10, ~0ULL,
-                    RJ_INTERNAL_ARITH_CVT_SDWA, &out, &a, &status),
+                    RJ_INTERNAL_ARITH_CVT_SDWA, out, a, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(dst[0], 0x3f800000U);
       EXPECT_EQ(dst[1], 0x7f802000U);
@@ -930,7 +928,7 @@ TEST(ConversionCvtF32F16W64Gfx11, SdwaOutput) {
       ASSERT_EQ(
           rj_internal_arith_v_cvt_f32_f16_w64(
               cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-              ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, &d, &a, &status),
+              ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, d, a, &status),
           RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(result[lane], expected[lane % 4]);
@@ -968,7 +966,7 @@ TEST(ConversionCvtF16IntGfx12, StatusRules) {
       uint32_t status = 0x80U;
       auto fn = sample.is_unsigned ? rj_internal_arith_v_cvt_f16_u16_w32_gfx12
                                    : rj_internal_arith_v_cvt_f16_i16_w32_gfx12;
-      ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status),
+      ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v[1], r.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U | sample.causes);
     }
