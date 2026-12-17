@@ -71,10 +71,12 @@ endif()
 message(STATUS "ROCM_PATH: ${ROCM_PATH}")
 
 if(CLR_BUILD_HIP)
-    message(STATUS "HIP Common Directory: ${HIP_COMMON_DIR}")
-    if(NOT DEFINED HIP_COMMON_DIR)
-        message(FATAL_ERROR "Please pass HIP using -DHIP_COMMON_DIR. HIP_COMMON_DIR is incorrect")
+    # The hip project sits beside the clr repo in the rocm-systems monorepo, so
+    # default HIP_COMMON_DIR to that sibling when the caller does not supply one.
+    if(NOT HIP_COMMON_DIR)
+        get_filename_component(HIP_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hip" ABSOLUTE)
     endif()
+    message(STATUS "HIP Common Directory: ${HIP_COMMON_DIR}")
     # HIP_PLATFORM selects the HIP backend: "amd" (default) or "nvidia".
     # Pass -DHIP_PLATFORM=nvidia explicitly for NVIDIA builds.
     # Note: ENV{HIP_PLATFORM} (hipcc's env var) is intentionally not read here.
