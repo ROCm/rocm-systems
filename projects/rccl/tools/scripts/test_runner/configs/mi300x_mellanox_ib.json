@@ -1285,7 +1285,7 @@
         {
           "name": "DdaFabricEligibilityTest",
           "description": "Dda Fabric eligibility and block-cap tests",
-          "test_filter": "DdaFabricEligibilityTest.*:DdaFabricLL128EligibilityTest.*:DdaFabricMaxBlocksTest.*:DdaFabricScratchSizingTest.*"
+          "test_filter": "DdaFabricEligibilityTest.*:DdaFabricLL128EligibilityTest.*:DdaFabricMaxBlocksTest.*:DdaFabricRegionLayoutTest.*:DdaFabricThresholdsTest.*"
         },
         {
           "name": "CeAlltoAllvEligibilityTest",
