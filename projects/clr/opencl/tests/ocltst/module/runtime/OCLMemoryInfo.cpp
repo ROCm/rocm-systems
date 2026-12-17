@@ -138,7 +138,6 @@ void OCLMemoryInfo::run(void) {
                                                 BufSize * sizeof(cl_int4), values, 0, NULL, NULL);
         CHECK_RESULT((error_ != CL_SUCCESS), "clEnqueueWriteBuffer() failed");
 #endif
-        sizeAll += bufSizeKB;
         size_t memoryInfo2[2];
         _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
                                   2 * sizeof(size_t), memoryInfo2, NULL);
@@ -146,7 +145,10 @@ void OCLMemoryInfo::run(void) {
         if (currFree < (0x50000 + bufSizeKB)) {
           break;
         }
-        if (currFree >= prevFree || (prevFree - currFree) < (bufSizeKB / 2)) {
+        // Keep this threshold well below the ratio check's 0.5x bound, so a
+        // consistently under-reported allocation is still counted and caught
+        // there rather than being mistaken for a cached one and skipped.
+        if (currFree >= prevFree || (prevFree - currFree) < (bufSizeKB / 4)) {
           // The buffer memory may come from the cached memory pool, which
           // doesn't move the reported free memory. Only once the reading has
           // tracked at least one allocation does a plateau mean the device is
@@ -156,9 +158,15 @@ void OCLMemoryInfo::run(void) {
           }
           continue;
         }
+        // Only count allocations the reported free memory actually tracked.
+        // Counting cached ones here would inflate sizeAll against a dif that
+        // didn't move, and fail the ratio check below.
+        sizeAll += bufSizeKB;
         prevFree = currFree;
         const size_t dif = memoryInfo[0] - currFree;
-        if ((dif <= (sizeAll * 2)) && (sizeAll <= (dif * 2))) {
+        // Accept dif within (0.5x, 2x) of sizeAll, matching the tolerance the
+        // original integer-division ratio check enforced.
+        if (((dif * 2) > sizeAll) && (dif < (sizeAll * 2))) {
           progressed = true;
         } else {
           mismatch = true;
