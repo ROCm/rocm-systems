@@ -14,7 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <vector>
+#include <initializer_list>
 
 #include "amd_smi/amdsmi.h"
 
@@ -48,29 +48,9 @@ enum class Refused {
 bool RefuseStatCalls(int err, Refused refused);
 
 // Makes the calls numbered `nrs` fail with `err` in this process from now on;
-// other calls are allowed. Returns false where a seccomp filter cannot be set.
-template <size_t N>
-bool RefuseCalls(const uint32_t (&nrs)[N], int err) {
-  // With n = N calls: instruction 1 goes to 3 + n, which allows, for another
-  // architecture; 3 + i, the check of call i (from 0), goes to 4 + n, which
-  // refuses, when the number is that call's, and to the next one otherwise.
-  static_assert(N <= 254, "A jump skips at most 255 instructions; the first skips N + 1");
-  const auto n = static_cast<uint8_t>(N);
-  std::vector<sock_filter> filter = {
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
-      {BPF_JMP | BPF_JEQ | BPF_K, 0, static_cast<uint8_t>(n + 1), kAuditArch},
-      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
-  };
-  uint8_t i = 0;
-  for (const uint32_t nr : nrs) {
-    filter.push_back({BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint8_t>(n - i), 0, nr});
-    ++i;
-  }
-  filter.push_back({BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW});
-  filter.push_back(
-      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)});
-  return SetSeccompFilter(filter.data(), filter.size());
-}
+// other calls are allowed. Returns false where a seccomp filter cannot be set,
+// or for more than 254 calls, which its jumps cannot skip.
+bool RefuseCalls(std::initializer_list<uint32_t> nrs, int err);
 
 // Makes getdents64() (and getdents(), where there is one), through which
 // readdir() reads a directory, fail with `err` in this process from now on.

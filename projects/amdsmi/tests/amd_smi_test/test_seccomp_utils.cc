@@ -15,6 +15,7 @@
 #include <exception>
 #include <iostream>
 #include <iterator>
+#include <vector>
 
 namespace amd::smi::testing {
 
@@ -52,6 +53,31 @@ bool RefuseStatCalls(int err, Refused refused) {
       {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW},
   };
   return SetSeccompFilter(filter, std::size(filter));
+}
+
+bool RefuseCalls(std::initializer_list<uint32_t> nrs, int err) {
+  // With n calls: instruction 1 goes to 3 + n, which allows, for another
+  // architecture; 3 + i, the check of call i (from 0), goes to 4 + n, which
+  // refuses, when the number is that call's, and to the next one otherwise. A
+  // jump skips at most 255 instructions, and the first skips n + 1.
+  if (nrs.size() > 254) {
+    return false;
+  }
+  const auto n = static_cast<uint8_t>(nrs.size());
+  std::vector<sock_filter> filter = {
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, arch)},
+      {BPF_JMP | BPF_JEQ | BPF_K, 0, static_cast<uint8_t>(n + 1), kAuditArch},
+      {BPF_LD | BPF_W | BPF_ABS, 0, 0, offsetof(seccomp_data, nr)},
+  };
+  uint8_t i = 0;
+  for (const uint32_t nr : nrs) {
+    filter.push_back({BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint8_t>(n - i), 0, nr});
+    ++i;
+  }
+  filter.push_back({BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW});
+  filter.push_back(
+      {BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | (static_cast<uint32_t>(err) & SECCOMP_RET_DATA)});
+  return SetSeccompFilter(filter.data(), filter.size());
 }
 
 bool RefuseDirectoryReads(int err) {
