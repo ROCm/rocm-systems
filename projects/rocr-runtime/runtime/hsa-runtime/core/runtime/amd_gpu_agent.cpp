@@ -2453,11 +2453,7 @@ void GpuAgent::PrepareBatchOpEngines(const hsa_amd_memory_copy_op_t& op, uint32_
     uint32_t rec_mask = 0;
     DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
     int engine_offset = NthSdmaEngine(rec_mask, index);
-    if (!engine_offset) {
-      const bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
-                           dst_agent->device_type() == core::Agent::kAmdGpuDevice);
-      engine_offset = is_h2d ? BlitHostToDev : BlitDevToHost;
-    }
+    if (!engine_offset) engine_offset = DefaultSdmaBlitIndex(*dst_agent, *src_agent);
     if (ResolveDmaEngine(*dst_agent, *src_agent, true, &engine_offset) == HSA_STATUS_SUCCESS)
       (void)GetBlitObject(engine_offset)->isSDMA();
     return;
@@ -2799,11 +2795,7 @@ hsa_status_t GpuAgent::PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uin
         uint32_t rec_mask = 0;
         DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
         int engine_offset = NthSdmaEngine(rec_mask, i);
-        if (!engine_offset) {
-          bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
-                         dst_agent->device_type() == core::Agent::kAmdGpuDevice);
-          engine_offset = is_h2d ? BlitHostToDev : BlitDevToHost;
-        }
+        if (!engine_offset) engine_offset = DefaultSdmaBlitIndex(*dst_agent, *src_agent);
         status = ResolveDmaEngine(*dst_agent, *src_agent, true, &engine_offset);
         if (status != HSA_STATUS_SUCCESS) return status;
         if (!GetBlitObject(engine_offset)->isSDMA()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -2832,11 +2824,7 @@ hsa_status_t GpuAgent::PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uin
       uint32_t rec_mask = 0;
       DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
       int engine_offset = int(NthSdmaEngine(rec_mask, 0));
-      if (!engine_offset) {
-        bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
-                       dst_agent->device_type() == core::Agent::kAmdGpuDevice);
-        engine_offset = is_h2d ? BlitHostToDev : BlitDevToHost;
-      }
+      if (!engine_offset) engine_offset = int(DefaultSdmaBlitIndex(*dst_agent, *src_agent));
       status = ResolveDmaEngine(*dst_agent, *src_agent, true, &engine_offset);
       if (status != HSA_STATUS_SUCCESS) return status;
       status = GetBlitObject(engine_offset)->PlanLinearCopyCommand(num_deps, op.size);
@@ -2921,11 +2909,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
       // Rotate by op index so one batch's entries don't queue behind each other.
       int engine_offset = NthSdmaEngine(rec_mask, i);
-      if (!engine_offset) {
-        bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
-                       dst_agent->device_type() == core::Agent::kAmdGpuDevice);
-        engine_offset = is_h2d ? BlitHostToDev : BlitDevToHost;
-      }
+      if (!engine_offset) engine_offset = DefaultSdmaBlitIndex(*dst_agent, *src_agent);
       status = ResolveDmaEngine(*dst_agent, *src_agent, true, &engine_offset);
       if (status != HSA_STATUS_SUCCESS) return status;
       lazy_ptr<core::Blit>& blit = GetBlitObject(engine_offset);
@@ -2991,11 +2975,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
         uint32_t rec_mask = 0;
         DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
         uint32_t engine_offset = NthSdmaEngine(rec_mask, 0);
-        if (!engine_offset) {
-          bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
-                         dst_agent->device_type() == core::Agent::kAmdGpuDevice);
-          engine_offset = is_h2d ? BlitHostToDev : BlitDevToHost;
-        }
+        if (!engine_offset) engine_offset = DefaultSdmaBlitIndex(*dst_agent, *src_agent);
         status = DmaCopyOnEngine(op.dst, *dst_agent, op.src, *src_agent, op.size, *op_deps,
                                  out_signal, engine_offset, true);
       }
@@ -4546,7 +4526,7 @@ lazy_ptr<core::Blit>& GpuAgent::GetBlitObject(uint32_t engine_offset) {
   return blits_[engine_offset];
 }
 
-lazy_ptr<core::Blit>& GpuAgent::GetXgmiBlit(const core::Agent& dst_agent) {
+uint32_t GpuAgent::GetXgmiBlitIndex(const core::Agent& dst_agent) {
   // Determine if destination is a member xgmi peers list
   uint32_t xgmi_engine_cnt = properties_.NumSdmaXgmiEngines;
   assert((xgmi_engine_cnt > 0) && ("Illegal condition, should not happen"));
@@ -4557,22 +4537,46 @@ lazy_ptr<core::Blit>& GpuAgent::GetXgmiBlit(const core::Agent& dst_agent) {
     uint64_t dst_handle = dst_agent.public_handle().handle;
     uint64_t peer_handle = xgmi_peer_list_[idx]->public_handle().handle;
     if (peer_handle == dst_handle) {
-      return blits_[(idx % xgmi_engine_cnt) + DefaultBlitCount];
+      return (idx % xgmi_engine_cnt) + DefaultBlitCount;
     }
   }
 
   // Add agent to the xGMI neighbours list
   xgmi_peer_list_.push_back(&dst_agent);
-  return GetBlitObject(((xgmi_peer_list_.size() - 1) % xgmi_engine_cnt) + DefaultBlitCount);
+  return ((xgmi_peer_list_.size() - 1) % xgmi_engine_cnt) + DefaultBlitCount;
+}
+
+lazy_ptr<core::Blit>& GpuAgent::GetXgmiBlit(const core::Agent& dst_agent) {
+  return GetBlitObject(GetXgmiBlitIndex(dst_agent));
+}
+
+uint32_t GpuAgent::DefaultSdmaBlitIndex(const core::Agent& dst_agent,
+                                        const core::Agent& src_agent) {
+  // Kept in step with the conditions ResolveDmaEngine() validates the choice against.
+  bool is_same_gpu = (src_agent.public_handle().handle == dst_agent.public_handle().handle) &&
+      (dst_agent.public_handle().handle == public_handle_.handle);
+
+  bool is_p2p = !is_same_gpu && src_agent.device_type() == core::Agent::kAmdGpuDevice &&
+      dst_agent.device_type() == core::Agent::kAmdGpuDevice;
+
+  bool use_p2p_engines =
+      is_p2p && dst_agent.HiveId() && src_agent.HiveId() == dst_agent.HiveId() && num_p2p_engines_;
+
+  if (use_p2p_engines && properties_.NumSdmaXgmiEngines) return GetXgmiBlitIndex(dst_agent);
+
+  return GetPcieBlitIndex(dst_agent, src_agent);
+}
+
+uint32_t GpuAgent::GetPcieBlitIndex(const core::Agent& dst_agent, const core::Agent& src_agent) {
+  bool is_h2d = (src_agent.device_type() == core::Agent::kAmdCpuDevice &&
+                 dst_agent.device_type() == core::Agent::kAmdGpuDevice);
+
+  return is_h2d ? BlitHostToDev : BlitDevToHost;
 }
 
 lazy_ptr<core::Blit>& GpuAgent::GetPcieBlit(const core::Agent& dst_agent,
                                             const core::Agent& src_agent) {
-  bool is_h2d = (src_agent.device_type() == core::Agent::kAmdCpuDevice &&
-                 dst_agent.device_type() == core::Agent::kAmdGpuDevice);
-
-  lazy_ptr<core::Blit>& blit = GetBlitObject(is_h2d ? BlitHostToDev : BlitDevToHost);
-  return blit;
+  return GetBlitObject(GetPcieBlitIndex(dst_agent, src_agent));
 }
 
 lazy_ptr<core::Blit>& GpuAgent::GetBlitObject(const core::Agent& dst_agent,
