@@ -23,7 +23,8 @@ struct pc_sample_record_t
     uint32_t wave_count         = 0;
     uint8_t  wave_issued        = 0;
     uint8_t  inst_type          = 0;
-    /// The stall reason, and the issue and stall bits of each pipeline of the SIMD.
+    /// Why the sampled wave did not issue, and which execution pipelines of its SIMD issued or
+    /// stalled.
     rocprofiler_pc_sampling_snapshot_v0_t snapshot{};
     bool                                  stochastic = false;
 };
