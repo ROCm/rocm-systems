@@ -29,4 +29,9 @@ AMDSMI_TEST_HOOK const std::string& KfdNodesPathRoot();
 // leaving files that a later real run on the same host would read.
 AMDSMI_TEST_HOOK const std::string& AppTmpDir();
 
+// Device node whose presence selects the WSL (dxg) GPU backend over KFD/DRM discovery. Defaults to
+// "/dev/dxg". A test that fakes the KFD and DRM trees points it at a path that does not exist, so
+// discovery reads the fake trees on a host that has the dxg device too.
+AMDSMI_TEST_HOOK const std::string& DxgDevPath();
+
 }  // namespace amd::smi::test_hooks

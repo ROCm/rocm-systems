@@ -331,7 +331,9 @@ FakeKfdTopology::FakeKfdTopology(FakeSysfsTree& tree)
       drm_root_guard_(amd::smi::test_hooks::SysfsDrmRoot, amd::smi::test_hooks::SetSysfsDrmRoot,
                       tree.root()),
       tmp_dir_guard_(amd::smi::test_hooks::AppTmpDir, amd::smi::test_hooks::SetAppTmpDir,
-                     tree.root()) {
+                     tree.root()),
+      dxg_dev_guard_(amd::smi::test_hooks::DxgDevPath, amd::smi::test_hooks::SetDxgDevPath,
+                     tree.root() + "/dxg") {
   const amdsmi_status_t init_status = amdsmi_init(AMDSMI_INIT_AMD_GPUS);
   if (init_status != AMDSMI_STATUS_SUCCESS) {
     throw std::runtime_error("amdsmi_init() failed with status " + std::to_string(init_status));

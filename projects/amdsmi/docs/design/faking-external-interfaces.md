@@ -145,6 +145,10 @@ The one piece that must live in production code (compiled into
   read-only `rocmsmi_boot_*` files there, which later real runs on the same host read
   as the boot state. `FakeKfdTopology` points the hook at its tree, so tests neither
   leave those files behind nor read another run's.
+- The dxg device hook: `DxgDevPath()` and `SetDxgDevPath()`, default `/dev/dxg`. When
+  the WSL backend is built in, discovery uses it instead of KFD/DRM wherever that path
+  exists. `FakeKfdTopology` points the hook at an absent path in its tree, so its
+  discovery reads the fake KFD and DRM trees on WSL hosts too.
 
 Each test uses the `FakeSysfsTree` fixture helper to build a real, temporary,
 hardware-inert file tree, and constructs a real `AMDSmiDrm` + `AMDSmiGPUDevice`

@@ -19,6 +19,7 @@
 #include "amd_smi/impl/amd_smi_drm.h"
 #include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_socket.h"
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
 #include "amd_smi/impl/amd_smi_uuid.h"
 #include "amd_smi/impl/amd_smi_wsl_syms.h"
@@ -63,7 +64,6 @@ static void copy_rocdxg_string(char* dst, const char* src) {
   if (src != nullptr) std::snprintf(dst, AMDSMI_MAX_STRING_LENGTH, "%s", src);
 }
 
-static constexpr const char* kDxgDevPath = "/dev/dxg";
 static constexpr const char* kRocdxgSoV = "librocdxg.so.1";
 static constexpr const char* kRocdxgSo = "librocdxg.so";
 
@@ -185,7 +185,7 @@ WSLGPUBackend::WSLGPUBackend(uint32_t gpu_id, uint32_t node_id, const HsaNodePro
 amdsmi_status_t WSLGPUBackend::TryPopulate(std::vector<AMDSmiSocket*>& sockets,
                                            std::set<AMDSmiProcessor*>& processors) {
   // Not WSL if /dev/dxg is absent.
-  if (access(kDxgDevPath, F_OK) != 0) return AMDSMI_STATUS_NOT_SUPPORTED;
+  if (access(test_hooks::DxgDevPath().c_str(), F_OK) != 0) return AMDSMI_STATUS_NOT_SUPPORTED;
 
   if (!load_rocdxg()) return AMDSMI_STATUS_DRIVER_NOT_LOADED;
 
