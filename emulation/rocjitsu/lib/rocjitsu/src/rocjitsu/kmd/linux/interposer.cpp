@@ -58,6 +58,7 @@ RJ_DIAGNOSTIC_POP
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cerrno>
 #include <charconv>
@@ -112,11 +113,13 @@ RJ_DIAGNOSTIC_POP
 #include <vector>
 
 using rocjitsu::DeferCancellation;
+using rocjitsu::DeferredSignals;
 using rocjitsu::GuestKfd;
 using rocjitsu::LinuxKfd;
 using rocjitsu::RemoteDriver;
 using rocjitsu::SimulatedKfd;
 using rocjitsu::Sysfs;
+using rocjitsu::with_deferred_signals;
 
 // Guest execution may forward to the same simulator that owns exported
 // files and the published topology. The caller retains the outer driver.
@@ -127,6 +130,8 @@ static SimulatedKfd *execution_simulator(LinuxKfd *driver) {
 }
 
 #ifdef RJ_INTERPOSER_TEST_HOOKS
+static thread_local void (*borrow_hook)(int, void *) = nullptr;
+static thread_local void *borrow_arg = nullptr;
 static thread_local void (*fd_hook)(int, void *) = nullptr;
 static thread_local void *fd_hook_arg = nullptr;
 static thread_local void (*stat_hook)(int, void *) = nullptr;
@@ -272,26 +277,201 @@ bool is_proc_maps_path(const char *path) {
   return name.ends_with("/maps") || name.ends_with("/smaps");
 }
 
-std::optional<int> open_proc_maps_snapshot(const char *path, int flags,
-                                           rocjitsu::PrivateKfdFd &output) {
-  if (!is_proc_maps_path(path) || (flags & O_ACCMODE) != O_RDONLY || (flags & O_PATH)) {
-    return std::nullopt;
+// A fresh process can read another GPU client's maps. Keep the output
+// counted until it becomes a public file or is closed on error.
+// Fork handlers may hold the allocator while a maps reader drains a
+// pipe. A new anonymous allocation can also land in a sparse GPU
+// reservation. Borrow pages from the loaded image, as for worker stacks.
+class ProcSnapshot {
+public:
+  void admit() { admission_.acquire(); }
+  rocjitsu::PrivateKfdFd &file() { return file_; }
+  void finish() {
+    if (file_)
+      file_ = {};
+    clear();
+    admission_.reset();
   }
 
+  void rewrite_gpu_paths(std::string_view marker, std::string_view token_marker);
+  std::string_view text() const { return {data_, size_}; }
+
+  int append(std::string_view chunk) {
+    if (chunk.size() > sizeof(pool_) - size_)
+      return ENOMEM;
+    if (size_ + chunk.size() > capacity_ && !grow(size_ + chunk.size()))
+      return ENOMEM;
+    if (!chunk.empty())
+      std::memcpy(data_ + size_, chunk.data(), chunk.size());
+    size_ += chunk.size();
+    return 0;
+  }
+
+private:
+  // Lease aligned power-of-two groups. A larger group either contains
+  // the old one or is disjoint. Claim both before moving any bytes.
+  static constexpr size_t kBlock = 2U << 20;
+  static constexpr size_t kBlocks = 64;
+  alignas(65536) static inline char pool_[kBlock * kBlocks];
+  static inline constinit std::atomic<uint64_t> busy_{0};
+  uint64_t lease_ = 0;
+
+  bool grow(size_t bytes) {
+    const size_t blocks = std::bit_ceil((bytes + kBlock - 1) / kBlock);
+    const uint64_t group = UINT64_MAX >> (kBlocks - blocks);
+    auto busy = busy_.load();
+    for (size_t first = 0; first < kBlocks; first += blocks) {
+      const auto mask = group << first;
+      while (!(busy & ~lease_ & mask)) {
+        if (!busy_.compare_exchange_strong(busy, busy | mask))
+          continue;
+        char *next = pool_ + first * kBlock;
+        if (data_ && data_ != next) {
+          std::memmove(next, data_, size_);
+          if (!(mask & lease_))
+            release();
+        }
+        data_ = next;
+        capacity_ = blocks * kBlock;
+        lease_ = mask;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void release() {
+    const int saved = errno;
+    syscall(SYS_madvise, data_, capacity_, MADV_DONTNEED);
+    busy_.fetch_and(~lease_);
+    errno = saved;
+  }
+
+  void clear() {
+    if (lease_) {
+      release();
+      lease_ = 0;
+      data_ = nullptr;
+      capacity_ = size_ = 0;
+    }
+  }
+  rocjitsu::PrivateKfdFd::ForkPin admission_;
+  rocjitsu::PrivateKfdFd file_{rocjitsu::PrivateKfdFd::Mode::Busy};
+  char *data_ = nullptr;
+  size_t size_ = 0, capacity_ = 0;
+};
+
+// Each replacement fits in its source span. Compact in place so even
+// the render-node digits need no scratch allocation.
+void ProcSnapshot::rewrite_gpu_paths(std::string_view marker, std::string_view token_marker) {
+  constexpr std::string_view kDeleted = " (deleted)";
+  constexpr std::string_view kMemfd = "/memfd:";
+  constexpr auto backing = rocjitsu::kmd::kDeviceBackingNamePrefix;
+  constexpr std::string_view kRender = "/dev/dri/renderD";
+  constexpr std::string_view kShared = "/dev/dri/renderD-shared";
+  static_assert(kRender.size() <= kMemfd.size() + backing.size());
+  static_assert(kShared.size() <=
+                5 + 2 * sizeof(rocjitsu::kmd::kDeviceTokenKeyPrefix) + kDeleted.size());
+
+  auto input = text();
+  size_t written = 0;
+  auto emit = [&](std::string_view bytes) {
+    std::memmove(data_ + written, bytes.data(), bytes.size());
+    written += bytes.size();
+  };
+  while (!input.empty()) {
+    if (input.starts_with(marker)) {
+      emit("/dev/kfd");
+      input.remove_prefix(marker.size());
+      continue;
+    }
+    // ROCr identifies device-backed pages by their render-node minor.
+    if (input.starts_with(kMemfd) && input.substr(kMemfd.size()).starts_with(backing)) {
+      const auto digits = input.substr(kMemfd.size() + backing.size());
+      const size_t n = digits.find_first_not_of("0123456789");
+      if (n != 0 && n != digits.npos && digits.substr(n).starts_with(kDeleted)) {
+        emit(kRender);
+        emit(digits.substr(0, n));
+        input = digits.substr(n + kDeleted.size());
+        continue;
+      }
+    }
+    // A System V marker survives IPC_RMID but carries no device minor.
+    if (input.starts_with(token_marker)) {
+      const auto suffix = input.substr(token_marker.size());
+      constexpr auto n = rocjitsu::kmd::kDeviceTokenSlotHexDigits;
+      if (suffix.find_first_not_of("0123456789abcdef") == n &&
+          suffix.substr(n).starts_with(kDeleted)) {
+        emit(kShared);
+        input = suffix.substr(n + kDeleted.size());
+        continue;
+      }
+    }
+    const size_t n = std::min(input.size(), input.find('/', 1));
+    emit(input.substr(0, n));
+    input.remove_prefix(n);
+  }
+  size_ = written;
+}
+
+std::optional<int> open_proc_maps_snapshot(const char *path, int flags, ProcSnapshot &result) {
+  constexpr std::string_view marker = "/memfd:rocjitsu_remote_kfd (deleted)";
+  static constexpr auto token = [] {
+    constexpr size_t digits =
+        sizeof(rocjitsu::kmd::kDeviceTokenKeyPrefix) * 2 - rocjitsu::kmd::kDeviceTokenSlotHexDigits;
+    std::array<char, 5 + digits> bytes{'/', 'S', 'Y', 'S', 'V'};
+    auto key = rocjitsu::kmd::kDeviceTokenKeyPrefix >> rocjitsu::kmd::kDeviceTokenSlotBits;
+    for (size_t i = 1; i <= digits; ++i) {
+      bytes[bytes.size() - i] = "0123456789abcdef"[key & 15];
+      key >>= 4;
+    }
+    return bytes;
+  }();
+  constexpr std::string_view token_marker(token.data(), token.size());
+  constexpr auto backing = rocjitsu::kmd::kDeviceBackingNamePrefix;
+  const auto needs_snapshot = [&](std::string_view text) {
+    return text.find(marker) != text.npos || text.find(backing) != text.npos ||
+           text.find(token_marker) != text.npos;
+  };
+
   DeferCancellation guard;
-  std::string contents;
   const int read_errno = errno;
   const int error = rocjitsu::read_proc_file(
       path,
       [&](rocjitsu::ProcReader fd) {
+#ifdef RJ_INTERPOSER_TEST_HOOKS
+        if (auto hook = std::exchange(borrow_hook, nullptr))
+          hook(fd.fd(), borrow_arg);
+#endif
+        // A pipe reader may open maps while a fork handler holds the
+        // allocator lock. Probe seekable files on the stack and rewind
+        // only for a GPU marker. Keep split markers across short reads.
+        bool probe = fd.invoke(SYS_lseek, 0, SEEK_CUR) == 0;
+        constexpr size_t overlap =
+            std::max({marker.size(), backing.size(), token_marker.size()}) - 1;
         std::array<char, 16384> buffer;
+        size_t tail = 0;
         for (;;) {
-          const ssize_t n = fd.invoke(SYS_read, buffer.data(), buffer.size());
+          const ssize_t n = fd.invoke(SYS_read, buffer.data() + tail, buffer.size() - tail);
           if (n < 0 && errno == EINTR)
             continue;
           if (n <= 0)
             return n == 0 ? 0 : errno;
-          contents.append(buffer.data(), static_cast<size_t>(n));
+          const std::string_view chunk(buffer.data(), tail + static_cast<size_t>(n));
+          if (!probe) {
+            if (rocjitsu::PrivateKfdFd::fork_in_runtime())
+              return EAGAIN;
+            if (const int error = result.append(chunk))
+              return error;
+          } else if (needs_snapshot(chunk)) {
+            if (fd.invoke(SYS_lseek, 0, SEEK_SET) < 0)
+              return errno;
+            probe = false;
+            tail = 0;
+          } else {
+            tail = std::min(chunk.size(), overlap);
+            std::memmove(buffer.data(), chunk.end() - tail, tail);
+          }
         }
       },
       flags);
@@ -299,75 +479,56 @@ std::optional<int> open_proc_maps_snapshot(const char *path, int flags,
     errno = error;
     return -1;
   }
-  const std::string token_marker = std::format(
-      "/SYSV{:0{}x}", rocjitsu::kmd::kDeviceTokenKeyPrefix >> rocjitsu::kmd::kDeviceTokenSlotBits,
-      sizeof(rocjitsu::kmd::kDeviceTokenKeyPrefix) * 2 - rocjitsu::kmd::kDeviceTokenSlotHexDigits);
-  if (contents.find("/memfd:rocjitsu_remote_kfd (deleted)") == std::string::npos &&
-      contents.find(rocjitsu::kmd::kDeviceBackingNamePrefix) == std::string::npos &&
-      contents.find(token_marker) == std::string::npos) {
+#ifdef RJ_INTERPOSER_TEST_HOOKS
+  if (!result.text().empty())
+    test_fd_operation(-1);
+#endif
+  if (!needs_snapshot(result.text())) {
     errno = read_errno;
     return std::nullopt;
   }
 
-  constexpr std::string_view marker = "/memfd:rocjitsu_remote_kfd (deleted)";
-  size_t position = 0;
-  while ((position = contents.find(marker, position)) != std::string::npos) {
-    contents.replace(position, marker.size(), "/dev/kfd");
-    position += sizeof("/dev/kfd") - 1;
-  }
-
-  // ROCr selects device-backed regions for both full and lightweight GPU
-  // cores by their render-node path. Preserve that identity on shared backing
-  // descriptors so another process reading this map sees the same device.
-  constexpr std::string_view kDeleted = " (deleted)";
-  const std::string allocation_marker =
-      "/memfd:" + std::string(rocjitsu::kmd::kDeviceBackingNamePrefix);
-  position = 0;
-  while ((position = contents.find(allocation_marker, position)) != std::string::npos) {
-    const size_t digits = position + allocation_marker.size();
-    size_t end = digits;
-    while (end < contents.size() && contents[end] >= '0' && contents[end] <= '9') {
-      ++end;
-    }
-    if (end != digits && contents.compare(end, kDeleted.size(), kDeleted) == 0) {
-      const std::string device = "/dev/dri/renderD" + contents.substr(digits, end - digits);
-      contents.replace(position, end + kDeleted.size() - position, device);
-      position += device.size();
-    } else {
-      position = end;
-    }
-  }
-
-  // System V preserves its creation key in the VMA name after IPC_RMID,
-  // including after all tokens close or a view moves. ROCr only needs the
-  // render-node prefix to select GPU pages; this marker carries no device minor.
-  position = 0;
-  while ((position = contents.find(token_marker, position)) != std::string::npos) {
-    const size_t suffix = position + token_marker.size();
-    const size_t end = suffix + rocjitsu::kmd::kDeviceTokenSlotHexDigits;
-    if (end <= contents.size() && contents.find_first_not_of("0123456789abcdef", suffix) == end &&
-        contents.compare(end, kDeleted.size(), kDeleted) == 0) {
-      constexpr std::string_view kDevice = "/dev/dri/renderD-shared";
-      contents.replace(position, end + kDeleted.size() - position, kDevice);
-      position += kDevice.size();
-    } else {
-      position = suffix;
-    }
-  }
-
-  int snapshot = output.ensure([] { return rocjitsu::create_scratch_fd("rocjitsu_proc_maps"); });
-  if (snapshot < 0) {
-    if (errno == EMFILE) {
-      for (int slot = 0; slot < rocjitsu::PrivateKfdFd::kFirstPrivate; ++slot)
-        if (rocjitsu::PrivateKfdFd::vacant(slot))
-          return rocjitsu::publish_private_snapshot(output, contents.data(), contents.size());
-      errno = EMFILE;
-    }
+  if (rocjitsu::PrivateKfdFd::fork_in_runtime()) {
+    errno = EAGAIN;
     return -1;
+  }
+
+  result.rewrite_gpu_paths(marker, token_marker);
+  const auto contents = result.text();
+  auto &output = result.file();
+  bool low_slot;
+  const int snapshot = output.create_snapshot(&low_slot);
+  if (snapshot < 0) {
+    if (!low_slot)
+      return -1;
+    if (rocjitsu::PrivateKfdFd::fork_in_runtime()) {
+      errno = EAGAIN;
+      return -1;
+    }
+    return rocjitsu::publish_private_snapshot(output, contents.data(), contents.size());
   }
   if (rocjitsu::populate_backing_file(snapshot, contents.data(), contents.size(), true) != 0)
     return -1;
   return output.reopen_snapshot();
+}
+
+// Keep one admission from the first read through publication and
+// buffer disposal. A fork between input and output must account
+// for the scratch descriptor that this reader can still create.
+template <typename Publish>
+auto publish_proc_maps_snapshot(const char *path, int flags, Publish publish)
+    -> std::optional<std::invoke_result_t<Publish, int, ProcSnapshot &>> {
+  if (!is_proc_maps_path(path) || (flags & O_ACCMODE) != O_RDONLY || (flags & O_PATH))
+    return std::nullopt;
+  ProcSnapshot output;
+  std::optional<std::invoke_result_t<Publish, int, ProcSnapshot &>> result;
+  auto finish = [&] { output.finish(); };
+  rocjitsu::with_native_cleanup(finish, [&] {
+    output.admit();
+    if (const auto fd = open_proc_maps_snapshot(path, flags, output))
+      result = publish(*fd, output);
+  });
+  return result;
 }
 
 bool require_selected_daemon() {
@@ -654,6 +815,9 @@ public:
         [] {
           if (!ctx.backend_started_.load(std::memory_order_acquire) && ctx.owner_pid_ == getpid())
             rocjitsu::PrivateKfdFd::prepare_fork();
+#ifdef RJ_INTERPOSER_TEST_HOOKS
+          test_fd_operation(-1);
+#endif
         },
         rocjitsu::PrivateKfdFd::parent_after_fork, reset_unused_context_after_fork);
     if (fork_error != 0) {
@@ -750,7 +914,7 @@ public:
   /// remaining context state is bookkeeping; immutable launch metadata can be
   /// shared across fork. This handler does not run for vfork/posix_spawn.
   static void reset_unused_context_after_fork() {
-    if (ctx.backend_started_.load(std::memory_order_acquire)) {
+    if (!rocjitsu::PrivateKfdFd::stable_after_fork() || ctx.backend_started()) {
       return;
     }
     const int saved_errno = errno;
@@ -808,6 +972,8 @@ public:
     }
     // Destroyed here, outside publish_mutex_, for the reason publish_driver() gives.
   }
+
+  bool backend_started() const { return backend_started_.load(std::memory_order_acquire); }
 
   /// @brief True if the active driver is the local SimulatedKfd (not remote/guest).
   bool driver_is_simulated() { return dynamic_cast<SimulatedKfd *>(driver().get()) != nullptr; }
@@ -1102,15 +1268,15 @@ public:
       auto active_remote = remote();
       const bool first = !active_remote;
       if (first) {
-        auto allocation_failed = [] {
-          return errno == EBADF || errno == EMFILE || errno == ENFILE || errno == EBUSY ||
-                 errno == ENOMEM;
+        auto allocation_failed = [](int error) {
+          return error == EBADF || error == EMFILE || error == ENFILE || error == EBUSY ||
+                 error == ENOMEM;
         };
         rocjitsu::PrivateKfdFd socket;
         int sock = guard.allow([&] { return connect_to_daemon(invocation_runtime_dir(), socket); },
                                [&] { lock.unlock(); });
         if (sock < 0) {
-          if (allocation_failed())
+          if (allocation_failed(errno))
             return -1;
           return std::nullopt;
         }
@@ -1128,12 +1294,10 @@ public:
         if (result < 0) {
           // A lost socket or exhausted descriptor table must not turn
           // a connected daemon open into a different backend.
-          if (allocation_failed()) {
-            const int error = errno;
-            active_remote.reset();
-            errno = error;
+          active_remote.reset();
+          errno = -result;
+          if (allocation_failed(-result) || require_selected_daemon())
             return -1;
-          }
           return std::nullopt;
         }
       }
@@ -1477,12 +1641,18 @@ public:
     }
 
     static bool reserve_dup(int source, int target, rocjitsu::PrivateKfdFd::Replacement &pending) {
-      std::lock_guard lock(mutex_);
+      std::unique_lock lock(mutex_);
       if (ctx.private_drm_fds_.contains(source)) {
         errno = EBADF;
         return false;
       }
-      return pending.reserve(source, ctx.private_drm_fds_.contains(target) ? -1 : target);
+      // A blocked KFD registry must not strand the outer DRM lock.
+      bool reserved;
+      auto unlock = [&] { lock.unlock(); };
+      rocjitsu::with_native_cleanup(unlock, [&] {
+        reserved = pending.reserve(source, ctx.private_drm_fds_.contains(target) ? -1 : target);
+      });
+      return reserved;
     }
 
     template <typename F> static int replace(int target, F &&operation) {
@@ -1923,38 +2093,55 @@ public:
     std::optional<FileIdentity> identity;
     uint64_t serial;
     DisplacedFd stale;
+    PendingClose *next = nullptr;
   };
+
+  // Closing a pipe reader's maps must also work while a fork handler
+  // holds allocator locks. Link the stack records under closing_mutex_.
+  PendingClose *&pending_close(int fd) {
+    auto **link = &closing_fds_[static_cast<unsigned>(fd) % closing_fds_.size()];
+    while (*link && (*link)->fd != fd)
+      link = &(*link)->next;
+    return *link;
+  }
 
   bool closing(int fd) {
     std::lock_guard lock(closing_mutex_);
-    const auto it = closing_fds_.find(fd);
-    if (it == closing_fds_.end())
+    auto &pending = pending_close(fd);
+    if (!pending)
       return false;
     const int saved = errno;
     const auto current = file_identity(fd);
     const bool detached =
-        current ? it->second->identity && it->second->identity != current : errno == EBADF;
+        current ? pending->identity && pending->identity != current : errno == EBADF;
     errno = saved;
     if (detached) {
-      closing_fds_.erase(it);
+      pending = pending->next;
       fd_closed_.notify_all();
     }
     return !detached;
   }
 
-  void wait_for_fds(std::unique_lock<std::mutex> &lock, int target, int source = -1,
+  bool wait_for_fds(std::unique_lock<std::mutex> &lock, int target, int source = -1,
                     const DeferCancellation *guard = nullptr) {
     for (;;) {
       const bool closing_slot =
           target >= 0 && (closing(target) || (source >= 0 && closing(source)));
       if (!closing_slot && !rocjitsu::PrivateKfdFd::Replacement::blocks(target, source))
-        return;
+        return true;
+      // Only close passes a cancellation guard. Do not wait on a
+      // reserved target if its private owner needs the caller.
+      if (guard && rocjitsu::PrivateKfdFd::busy(target))
+        return false;
       const auto wait = [&] {
         // Linux can detach the slot without waking us until flush returns.
         if (closing_slot)
           fd_closed_.wait_for(lock, std::chrono::milliseconds(10));
         else
-          fd_closed_.wait(lock);
+          // Older libstdc++ treats condition_variable::wait as noexcept.
+          // A signal handler calling pthread_exit must unwind through the
+          // native wait to our lock-release cleanup below.
+          pthread_cond_wait(fd_closed_.native_handle(), lock.mutex()->native_handle());
         return 0;
       };
       if (guard) {
@@ -2053,12 +2240,12 @@ public:
   // That close must neither block nor clear a later close of the same number.
   bool retire_close(int fd, uint64_t before = UINT64_MAX) {
     std::lock_guard lock(closing_mutex_);
-    auto it = closing_fds_.find(fd);
-    if (it == closing_fds_.end())
+    auto &pending = pending_close(fd);
+    if (!pending)
       return true;
-    if (it->second->serial > before)
+    if (pending->serial > before)
       return false;
-    closing_fds_.erase(it);
+    pending = pending->next;
     fd_closed_.notify_all();
     return true;
   }
@@ -2073,10 +2260,20 @@ public:
     errno = saved;
     {
       std::lock_guard closing_lock(closing_mutex_);
-      closing_fds_[fd] = &pending;
+      auto &slot = pending_close(fd);
+      if (slot)
+        pending.next = slot->next;
+      slot = &pending;
     }
     lock.unlock();
-    driver.reset(); // Unrelated VM teardown may be waiting for this snapshot.
+    return close_pending(pending, guard, driver);
+  }
+
+  // Another close in the bucket can relink pending.next during the
+  // syscall. Keep that mutable record outside the native jump frame.
+  int close_pending(PendingClose &pending, const DeferCancellation *guard,
+                    std::shared_ptr<LinuxKfd> &driver) {
+    const int fd = pending.fd;
     const auto finish = +[](void *arg) {
       const int error = errno;
       auto &p = *static_cast<PendingClose *>(arg);
@@ -2087,6 +2284,9 @@ public:
     };
     int result;
     pthread_cleanup_push(finish, &pending);
+    // The last snapshot can join a VM thread. Drop it outside lifecycle
+    // with retirement armed for the stack-backed bucket entry.
+    driver.reset();
     auto detach = [&] {
 #ifdef RJ_INTERPOSER_TEST_HOOKS
       test_fd_operation(fd);
@@ -2276,6 +2476,7 @@ public:
     *link = watch.next;
     if (watch.original_render || !watch.files.empty() || drm_fds_.contains(watch.source))
       ++retired_render_routes_;
+    watch.source = -1;
   }
 
   // Both locks held. Transfer the counted KFD and DRM references out
@@ -2525,12 +2726,18 @@ public:
   int open_file(int dirfd, const char *path, int flags, mode_t mode,
                 const std::string *sysfs = nullptr) {
     const uint64_t before = fd_serial_.load();
-    rocjitsu::PrivateKfdFd output(rocjitsu::PrivateKfdFd::Mode::Busy);
     const auto closing = rocjitsu::PrivateKfdFd::before_open();
-    const auto snapshot = open_proc_maps_snapshot(path, flags, output);
-    const int fd = snapshot ? *snapshot : rocjitsu::PrivateKfdFd::install([&] {
-      return real().openat(dirfd, path, flags, mode);
-    });
+    if (auto snapshot = publish_proc_maps_snapshot(path, flags, [&](int fd, ProcSnapshot &output) {
+          return finish_open(fd, before, closing, sysfs, &output);
+        }))
+      return *snapshot;
+    const int fd =
+        rocjitsu::PrivateKfdFd::install([&] { return real().openat(dirfd, path, flags, mode); });
+    return finish_open(fd, before, closing, sysfs, nullptr);
+  }
+
+  int finish_open(int fd, uint64_t before, uint64_t closing, const std::string *sysfs,
+                  ProcSnapshot *output) {
     if (fd < 0)
       return fd;
     DeferCancellation guard;
@@ -2540,8 +2747,12 @@ public:
       test_fd_operation(fd);
 #endif
     auto lifecycle = lock_fd_lifecycle();
-    if (snapshot)
-      output.release();
+    if (output) {
+      pthread_cleanup_push(
+          +[](void *arg) { static_cast<decltype(lifecycle) *>(arg)->unlock(); }, &lifecycle);
+      output->file().release();
+      pthread_cleanup_pop(0);
+    }
     wait_for_route(lifecycle, fd);
     if (!retire_close(fd, before))
       return fd;
@@ -5230,7 +5441,7 @@ private:
   // One stamp for the slot regardless of which table retains its metadata.
   std::unordered_map<int, Publication> publications_;
   std::atomic<uint64_t> fd_serial_{0};
-  std::unordered_map<int, const PendingClose *> closing_fds_;
+  std::array<PendingClose *, 64> closing_fds_{};
   std::condition_variable fd_closed_;
   std::mutex remote_mutex_;
   std::unordered_map<int, std::string> sysfs_fds_;
@@ -5491,10 +5702,26 @@ static_assert(MREMAP_DONTUNMAP == kMremapDontunmapFlag);
 /// Children of an unused context get a fresh lock in the atfork handler.
 template <typename F> auto with_host_mapping_held(F &&syscall) {
   auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
-  return syscall();
+  // A syscall or a procfs recheck can block here. A signal handler that
+  // exits the thread may bypass the C++ guard in this build.
+  auto unlock = [&] { lock.unlock(); };
+  decltype(syscall()) result;
+  rocjitsu::with_exit_cleanup(unlock, [&] { result = syscall(); });
+  return result;
 }
 
 std::shared_ptr<LinuxKfd> snapshot_local_driver() { return InterposerContext::ctx.driver(); }
+
+// Hugetlb VMAs can replace more than the base-page-rounded request. Transparent
+// huge pages still have base-page mapping granularity. On x86-64 the smallest
+// hugetlb mapping is 2 MiB, and its start must be aligned to that size.
+static bool may_start_hugetlb(uintptr_t address) {
+#if defined(__x86_64__)
+  return address % (2 * 1024 * 1024) == 0;
+#else
+  return address % (2 * static_cast<size_t>(::getpagesize())) == 0;
+#endif
+}
 
 template <typename Result, typename F>
 Result with_svm_host_vma_update(std::span<const std::pair<uint64_t, uint64_t>> ranges,
@@ -5507,27 +5734,33 @@ Result with_svm_host_vma_update(std::span<const std::pair<uint64_t, uint64_t>> r
   };
   auto remote = InterposerContext::ctx.remote();
   auto local = InterposerContext::ctx.driver();
-  if (remote && local) {
-    // Hold the remote RPC writer across the local operation as well. Both
-    // policies then observe one syscall, ordered with their SVM ioctl paths.
-    bool succeeded = false;
-    remote->run_host_vma_replacement(
-        ranges,
-        [&] {
-          local->run_host_vma_replacement(ranges, [&] {
-            succeeded = bare_mapping_change();
+  if (!local && !remote)
+    return with_host_mapping_held(syscall);
+  // Any live transaction must reconcile views and release driver locks,
+  // whether or not a large-page recheck is needed.
+  with_deferred_signals([&] {
+    if (remote && local) {
+      // Hold the remote RPC writer across the local operation as well. Both
+      // policies then observe one syscall, ordered with their SVM ioctl paths.
+      bool succeeded = false;
+      remote->run_host_vma_replacement(
+          ranges,
+          [&] {
+            local->run_host_vma_replacement(ranges, [&] {
+              succeeded = bare_mapping_change();
+              return succeeded;
+            });
             return succeeded;
-          });
-          return succeeded;
-        },
-        remap);
-  } else if (remote) {
-    remote->run_host_vma_replacement(ranges, bare_mapping_change, remap);
-  } else if (local) {
-    local->run_host_vma_replacement(ranges, bare_mapping_change);
-  } else {
-    (void)bare_mapping_change();
-  }
+          },
+          remap);
+    } else if (remote) {
+      remote->run_host_vma_replacement(ranges, bare_mapping_change, remap);
+    } else {
+      local->run_host_vma_replacement(ranges, bare_mapping_change);
+    }
+    local.reset();
+    remote.reset();
+  });
   return result;
 }
 
@@ -5609,6 +5842,29 @@ RJ_INTERPOSER_EXPORT off64_t lseek64(int fd, off64_t offset, int whence) {
 }
 
 #ifdef RJ_INTERPOSER_TEST_HOOKS
+RJ_INTERPOSER_EXPORT void rj_interposer_test_hold_mappings(void (*hold)(void *), void *arg) {
+  auto lock = rocjitsu::host_mapping_lock().lock_exclusive();
+  hold(arg);
+}
+
+RJ_INTERPOSER_EXPORT void rj_interposer_test_borrowed(void (*hook)(int, void *), void *arg) {
+  borrow_hook = hook;
+  borrow_arg = arg;
+}
+
+static thread_local void (*preflight_hook)(bool (*)(), void *) = nullptr;
+static thread_local void *preflight_arg = nullptr;
+
+RJ_INTERPOSER_EXPORT void rj_interposer_test_next_remap(void (*hook)(bool (*)(), void *),
+                                                        void *arg) {
+  preflight_hook = hook;
+  preflight_arg = arg;
+}
+
+RJ_INTERPOSER_EXPORT bool rj_interposer_test_owns_context() {
+  return InterposerContext::ctx.owned_by_current_process();
+}
+
 RJ_INTERPOSER_EXPORT void rj_interposer_test_next_fd(void (*hook)(int, void *), void *arg) {
   fd_hook = hook;
   fd_hook_arg = arg;
@@ -6309,7 +6565,7 @@ RJ_INTERPOSER_EXPORT int close(int fd) {
   // separate descriptor table. Descriptor cleanup in that window must close the
   // child's fd without clearing the parent's KFD/DRM bookkeeping.
   if (!InterposerContext::ctx.owned_by_current_process()) {
-    return static_cast<int>(InterposerContext::real().close(fd));
+    return InterposerContext::real().close(fd);
   }
   pthread_testcancel();
   int result;
@@ -6334,18 +6590,29 @@ static int close_owned_fd(int fd, const DeferCancellation &guard, rocjitsu::Priv
     // which may wait for the last snapshot to complete VM destruction.
     std::shared_ptr<LinuxKfd> driver;
     auto lifecycle = ctx.lock_fd_lifecycle();
-    if (pin)
-      pin->release();
-    else if (rocjitsu::PrivateKfdFd::busy(fd)) {
+    // Only an unrelated close must refuse a busy slot. Our mapping
+    // can borrow the source of a returned but still unpublished dup.
+    // Wait with cancellation masked until its route can be retired.
+    if (!ctx.wait_for_fds(lifecycle, fd, -1, pin ? nullptr : &guard)) {
       errno = EBUSY;
       return -1;
     }
-    ctx.wait_for_fds(lifecycle, fd, -1, &guard);
     // A native close can leave application tracking on a now-private
     // slot. Retire the tracking, but never close the new owner's file.
     const bool absent = fd < 0 || (ctx.real().fcntl(fd, F_GETFD) < 0 && errno == EBADF);
-    const bool owned =
-        !absent && (rocjitsu::PrivateKfdFd::owns(fd) || InterposerContext::PrivateDrmFd::owns(fd));
+    // A busy mapping pin is ours until detach. If thread exit interrupts
+    // its registry wait, unlock before the outer handler retries. Once
+    // detached, never look up or close that number a second time.
+    if (pin) {
+      auto unlock = [&] { lifecycle.unlock(); };
+      rocjitsu::with_exit_cleanup(unlock, [&] { pin->release(); });
+    }
+    const auto mode = pin ? std::nullopt : rocjitsu::PrivateKfdFd::mode_of(fd);
+    if (mode == rocjitsu::PrivateKfdFd::Mode::Busy) {
+      errno = EBUSY;
+      return -1;
+    }
+    const bool owned = !absent && !pin && (mode || InterposerContext::PrivateDrmFd::owns(fd));
     ctx.begin_publication(fd);
     const bool ordinary = !absent && !owned && !ctx.has_live_route(fd);
     ctx.drop_gem_export(fd);
@@ -7114,7 +7381,9 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
 } // extern "C"
 
 namespace {
-template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate &&invoke) {
+template <typename Duplicate>
+int duplicate_fd(int source, int target, Duplicate &&invoke,
+                 rocjitsu::PrivateKfdFd::ForkPin *mapping = nullptr) {
   DeferCancellation guard;
   if (target >= 0 && rocjitsu::PrivateKfdFd::busy(target)) {
     errno = EBUSY;
@@ -7125,8 +7394,14 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
     // Reserve outside the fd lock. Backend initialization and teardown can
     // themselves re-enter close(). A reservation pins the backend generation.
     std::optional<InterposerContext::KfdBackend> reserved;
+    // Classifying an eventfd can wait under the descriptor mutex.
+    // Defer exit until native cleanup owns the retained reference.
+    DeferredSignals capture;
+    capture.block();
     if (!ctx.reserve_dup_backend(source, reserved)) {
-      if (ctx.kfd_backend_of(source) != reserved) {
+      const bool changed = ctx.kfd_backend_of(source) != reserved;
+      capture.restore();
+      if (changed) {
         continue; // The last release retired the candidate during the retain.
       }
       errno = EBADF;
@@ -7135,46 +7410,101 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
     InterposerContext::SourceHistory watch;
     InterposerContext::DupSource file;
     InterposerContext::DisplacedFd displaced;
-    int rc;
-    int error;
-    {
-      const bool fixed_target = target >= 0;
-      auto lifecycle = ctx.lock_fd_lifecycle();
-      // The wait unlocks lifecycle first if a signal exits this thread.
-      pthread_cleanup_push(
-          +[](void *arg) {
-            auto &held = *static_cast<std::optional<InterposerContext::KfdBackend> *>(arg);
-            if (held)
-              InterposerContext::ctx.release_backend(*held);
-          },
-          &reserved);
+    int rc = -1;
+    int error = 0;
+    bool retry = false;
+    const bool fixed_target = target >= 0;
+    rocjitsu::PrivateKfdFd::ForkPin redirect;
+    auto *admission = fixed_target ? &redirect : mapping;
+    std::unique_lock<std::mutex> lifecycle;
+    rocjitsu::PrivateKfdFd::Replacement pending;
+    int socket_pin = -1;
+    uint64_t before = UINT64_MAX;
+    bool published = false;
+    // Native exit may skip destructors at any of the route, registry
+    // or close waits. Keep the transaction in the caller of the
+    // cleanup frame and transfer the socket to close exactly once.
+    auto finish = [&] {
+      if (pending.linked()) {
+        if (!lifecycle.owns_lock())
+          lifecycle.lock();
+        // The redirect may have succeeded before a wait to reacquire
+        // lifecycle. Publish the installed file on either exit path.
+        auto publish = [&] {
+          if (!published) {
+            if (pending.complete())
+              displaced = ctx.publish_fd(target, std::nullopt);
+            else if (rc >= 0)
+              displaced = ctx.publish_dup(source, rc, before, lifecycle, watch, file, reserved);
+            published = true;
+          }
+          ctx.finish_source(watch);
+          ctx.finish_replacement(pending, rc >= 0);
+        };
+        with_deferred_signals(publish);
+      }
+      if (socket_pin >= 0)
+        ctx.close_unlocked(std::exchange(socket_pin, -1), lifecycle);
+      if (lifecycle.owns_lock())
+        lifecycle.unlock();
+      redirect.reset();
+      watch = {};
+      if (reserved)
+        ctx.release_backend(*std::exchange(reserved, std::nullopt));
+      ctx.release_drm_file_reservation(file.drm);
+      file = {};
+      ctx.reconcile_dup_target(std::move(displaced));
+    };
+    rocjitsu::with_native_cleanup(finish, [&] {
+      capture.restore();
+      lifecycle = ctx.lock_fd_lifecycle();
       ctx.wait_for_fds(lifecycle, target, source);
-      pthread_cleanup_pop(0);
+      // A route waiter owns no private file. Count it only once it
+      // can acquire an alias, and release lifecycle if fork needs us
+      // to wait. Check the route again before reacquiring admission.
+      if (admission && !ctx.backend_started()) {
+        admission->acquire([&](auto wait) {
+          lifecycle.unlock();
+          const bool retry = wait();
+          lifecycle.lock();
+          ctx.wait_for_fds(lifecycle, target, source);
+          return retry;
+        });
+      }
       // A close or replacement may have changed even an ordinary source into
       // KFD. Retry before touching the kernel or the target in either direction.
       int identity_error = 0;
-      file = ctx.dup_source(source, identity_error);
+      with_deferred_signals([&] { file = ctx.dup_source(source, identity_error); });
       if (identity_error ||
           (file.kfd ? std::optional(file.kfd->backend) : std::nullopt) != reserved) {
-        lifecycle.unlock();
-        ctx.release_drm_file_reservation(file.drm);
-        if (reserved) {
-          ctx.release_backend(*reserved);
-        }
-        if (identity_error) {
-          errno = identity_error;
-          return -1;
-        }
-        continue;
+        if (admission)
+          admission->reset();
+        retry = !identity_error;
+        error = identity_error;
+        return;
       }
-      const int socket_pin = fixed_target ? ctx.pin_socket_target(source, target) : -1;
-      rocjitsu::PrivateKfdFd::Replacement pending;
-      uint64_t before = UINT64_MAX;
+      socket_pin = fixed_target ? ctx.pin_socket_target(source, target) : -1;
+#ifdef RJ_INTERPOSER_TEST_HOOKS
+      if (socket_pin >= 0)
+        if (auto hook = std::exchange(borrow_hook, nullptr))
+          hook(socket_pin, borrow_arg);
+#endif
+      if (socket_pin < 0)
+        redirect.reset();
       if (!InterposerContext::PrivateDrmFd::reserve_dup(source, socket_pin >= 0 ? -1 : target,
                                                         pending)) {
         rc = -1;
       } else if (fixed_target) {
-        rc = ctx.replace_fd(source, target, lifecycle, invoke, pending, watch, before);
+        auto swap = [&] {
+          rc = invoke();
+          return rc;
+        };
+        auto replace = [&] {
+          rc = ctx.replace_fd(source, target, lifecycle, swap, pending, watch, before);
+        };
+        // Linux may install the file before a slow implicit close.
+        // Record the result even when a signal is pending on syscall return.
+        with_deferred_signals(replace);
       } else {
         const auto closing = rocjitsu::PrivateKfdFd::before_open();
 #ifdef RJ_INTERPOSER_TEST_HOOKS
@@ -7190,22 +7520,9 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
       if (fixed_target && before == UINT64_MAX && file.drm && rc >= 0)
         test_fd_operation(target);
 #endif
-      if (pending.complete()) {
-        displaced = ctx.publish_fd(target, std::nullopt);
-      } else if (rc >= 0) {
-        displaced = ctx.publish_dup(source, rc, before, lifecycle, watch, file, reserved);
-      }
-      ctx.finish_source(watch);
-      ctx.finish_replacement(pending, rc >= 0);
-      if (socket_pin >= 0) {
-        ctx.close_unlocked(socket_pin, lifecycle);
-      }
-    }
-    watch.files.clear();
-    if (reserved)
-      ctx.release_backend(*reserved);
-    ctx.release_drm_file_reservation(file.drm);
-    ctx.reconcile_dup_target(std::move(displaced));
+    });
+    if (retry)
+      continue;
     if (target >= 0)
       rocjitsu::retry_generated_tree_cleanup();
     if (rc < 0) {
@@ -7499,9 +7816,6 @@ RJ_INTERPOSER_EXPORT int fcntl64(int fd, int cmd, ...) {
 // those calls bypass the child real-GPU refusal, local/remote KFD routing, per-file
 // DRM lease routing, and doorbell/daemon shared-memory handling. Both symbols share
 // one implementation so the two can never drift.
-static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
-                       int pin_error);
-
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset);
 
@@ -7521,7 +7835,7 @@ RJ_INTERPOSER_EXPORT void *mmap64(void *addr, size_t length, int prot, int flags
 }
 
 static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
-                       int pin_error) {
+                       int pin_error, uint64_t &generation, DeferredSignals &signals) {
   if (!InterposerContext::real().ready() || !InterposerContext::real().mmap) {
     return raw_mmap_syscall(addr, length, prot, flags, fd, offset);
   }
@@ -7539,6 +7853,11 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
   }
 
   assert(InterposerContext::real().ready());
+  // Lookup itself may wait for a private file while holding the descriptor
+  // mutex. Protect capture as well as dispatch and release of the snapshots.
+  const bool fixed = (flags & MAP_FIXED) != 0;
+  if (fd >= 0 || fixed)
+    signals.block();
   {
     auto route = InterposerContext::ctx.lookup_kfd(fd);
     if (route.error) {
@@ -7597,17 +7916,24 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
     }
   }
   auto map = [&] {
-    return with_host_mapping_held(
-        [&] { return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset); });
+    return with_host_mapping_held([&] {
+      // A pinned token can still need the registry to reopen its backing.
+      // Finish the file transaction and transfer its result before unmasking.
+      if (fd >= 0 && !(flags & MAP_ANONYMOUS))
+        signals.block();
+      generation = rocjitsu::host_mapping_lock().generation();
+      return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset);
+    });
   };
-  const bool fixed = (flags & MAP_FIXED) != 0;
   const bool wrapped = pin_error == EMFILE && rocjitsu::is_file_backing_token(fd);
-  if (!fixed && !wrapped)
+  auto local = fixed ? InterposerContext::ctx.driver() : nullptr;
+  auto remote = fixed ? InterposerContext::ctx.remote() : nullptr;
+  if (!local && !remote && !wrapped) {
+    // With no driver or worker to release, the wait for the host mapping
+    // lock can be interrupted. The caller still owns the pin cleanup.
+    signals.restore();
     return map();
-  auto local = InterposerContext::ctx.driver();
-  auto remote = InterposerContext::ctx.remote();
-  if (!local && !remote && !wrapped)
-    return map();
+  }
 
   // At capacity, pin the source in an independent file table. A
   // wrapped file also needs two reply slots to resolve the backing.
@@ -7655,6 +7981,7 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
     if (!pin_error)
       return map();
     return with_host_mapping_held([&] {
+      generation = rocjitsu::host_mapping_lock().generation();
       void *result = MAP_FAILED;
       const int error = worker.call([&] {
         result = rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset, resolved);
@@ -7686,11 +8013,21 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
   return mapped;
 }
 
+static void discard_mapping(void *addr, size_t length, int flags, int pinned, uint64_t generation);
+
 static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flags, int fd,
                                    off_t offset) {
+  uint64_t generation = 0;
+  void *mapped = MAP_FAILED;
+  const auto apply = [&](int source, int pin_error) {
+    DeferredSignals signals;
+    mapped = mmap_impl(addr, length, prot, flags, source, offset, pin_error, generation, signals);
+    signals.restore();
+  };
   if (fd < 0 || (flags & MAP_ANONYMOUS) || !InterposerContext::real().ready() ||
       !rj_owns_interposer_state()) {
-    return mmap_impl(addr, length, prot, flags, fd, offset, 0);
+    apply(fd, 0);
+    return mapped;
   }
 
   // Pin both the file object and its simulated-driver metadata for the whole
@@ -7699,34 +8036,61 @@ static void *mmap_with_dump_policy(void *addr, size_t length, int prot, int flag
   // mmap is not a cancellation point. In particular, its internal close
   // must drop the counted route even when cancellation is already pending.
   DeferCancellation guard;
+  rocjitsu::PrivateKfdFd::ForkPin mapping;
   rocjitsu::PrivateKfdFd pin(rocjitsu::PrivateKfdFd::Mode::Busy);
-  const int pinned = duplicate_fd(fd, -1, [&] { return pin.pin(fd); });
-  if (pinned < 0) {
-    // Linux reports EINVAL for an out-of-range F_DUPFD minimum,
-    // even if the source predates a reduction of the soft limit.
-    if (errno == EINVAL) {
-      struct rlimit limit {};
-      if (getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
-          limit.rlim_cur <= rocjitsu::PrivateKfdFd::kFirstPrivate)
-        errno = EMFILE;
-      else
-        errno = EINVAL;
+  // Arm cleanup before duplicate_fd admits the mapping. The alias
+  // can already be live even if the duplicate hasn't returned yet.
+  auto finish = [&] {
+    const int saved = errno;
+    if (pin)
+      close_owned_fd(pin.get(), DeferCancellation{}, &pin);
+    mapping.reset();
+    errno = saved;
+  };
+  auto abandon = [&] {
+    // A thread exiting during alias retirement never returns the new
+    // address to its caller. Another thread can already have replaced
+    // a caller-selected range, including MAP_FIXED_NOREPLACE or a hint.
+    if (mapped != MAP_FAILED && generation && !addr && !(flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)))
+      discard_mapping(mapped, length, flags, pin.get(), generation);
+    finish();
+  };
+  rocjitsu::with_exit_cleanup(abandon, [&] {
+    const int pinned = duplicate_fd(fd, -1, [&] { return pin.pin(fd); }, &mapping);
+    if (pinned < 0) {
+      mapping.reset();
+      // Linux reports EINVAL for an out-of-range F_DUPFD minimum,
+      // even if the source predates a reduction of the soft limit.
+      if (errno == EINVAL) {
+        struct rlimit limit {};
+        if (getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
+            limit.rlim_cur <= rocjitsu::PrivateKfdFd::kFirstPrivate)
+          errno = EMFILE;
+        else
+          errno = EINVAL;
+      }
+      // Advice can be skipped under descriptor exhaustion. Pass the error
+      // through so a fixed mapping that needs the file's extent can refuse.
+      if (errno != EMFILE && errno != ENFILE)
+        return;
+      apply(fd, errno);
+      return;
     }
-    // Advice can be skipped under descriptor exhaustion. Pass the error
-    // through so a fixed mapping that needs the file's extent can refuse.
-    if (errno != EMFILE && errno != ENFILE)
-      return MAP_FAILED;
-    return mmap_impl(addr, length, prot, flags, fd, offset, errno);
-  }
-  void *mapped = mmap_impl(addr, length, prot, flags, pinned, offset, 0);
-  const int mmap_errno = errno;
-  if (mapped != MAP_FAILED && rocjitsu::kmd::is_device_memory_backing(pinned)) {
-    // Device memory belongs in ROCr's GPU core, whose filter decides which
-    // regions to save, rather than also appearing in the host core.
-    InterposerContext::real().madvise(mapped, length, MADV_DONTDUMP);
-  }
-  close_owned_fd(pinned, guard, &pin);
-  errno = mmap_errno;
+
+    apply(pinned, 0);
+    const int mmap_errno = errno;
+#ifdef RJ_INTERPOSER_TEST_HOOKS
+    if (auto hook = std::exchange(borrow_hook, nullptr))
+      hook(pinned, borrow_arg);
+#endif
+    if (mapped != MAP_FAILED && rocjitsu::kmd::is_device_memory_backing(pinned)) {
+      // Device memory belongs in ROCr's GPU core, whose filter decides which
+      // regions to save, rather than also appearing in the host core.
+      InterposerContext::real().madvise(mapped, length, MADV_DONTDUMP);
+    }
+    errno = mmap_errno;
+    finish();
+  });
   return mapped;
 }
 
@@ -7761,17 +8125,6 @@ RJ_INTERPOSER_EXPORT int madvise(void *addr, size_t length, int advice) {
     }
   }
   return InterposerContext::real().madvise(addr, length, advice);
-}
-
-// Hugetlb VMAs can replace more than the base-page-rounded request. Transparent
-// huge pages still have base-page mapping granularity. On x86-64 the smallest
-// hugetlb mapping is 2 MiB, and its start must be aligned to that size.
-static bool may_start_hugetlb(uintptr_t address) {
-#if defined(__x86_64__)
-  return address % (2 * 1024 * 1024) == 0;
-#else
-  return address % (2 * static_cast<size_t>(::getpagesize())) == 0;
-#endif
 }
 
 static size_t host_mapping_page_size(uintptr_t address,
@@ -7849,6 +8202,102 @@ static size_t host_mapping_page_size(uintptr_t address,
   return page;
 }
 
+// Hugetlb rejects a partial unmap. Inspect the extent only on that
+// error: even an aligned ordinary mmap must not wait on a filesystem
+// server for fstatfs. The alias may be gone if exit interrupted close.
+static void discard_mapping(void *addr, size_t length, int flags, int pinned, uint64_t generation) {
+  const auto start = reinterpret_cast<uintptr_t>(addr);
+  // Even a kernel-selected address may be in a known sparse range.
+  // A bare map records the layout generation under the exclusive lock.
+  // Each attempt to unmap takes that lock and increments it once.
+  // If anything intervened, keep the view instead of risking a new one.
+  auto unmap = [&](size_t bytes) {
+    const std::array range{std::pair{static_cast<uint64_t>(start), static_cast<uint64_t>(bytes)}};
+    return with_svm_host_vma_update(range, -1, [&] {
+      if (rocjitsu::host_mapping_lock().generation() != ++generation) {
+        errno = EBUSY;
+        return -1;
+      }
+      return InterposerContext::real().munmap(addr, bytes);
+    });
+  };
+  if (unmap(length) == 0 || errno != EINVAL || !may_start_hugetlb(start))
+    return;
+  if (pinned >= 0) {
+    if (auto extent = rocjitsu::fixed_mapping_extent(length, flags, pinned)) {
+      if (extent->hugetlb && extent->length > length)
+        unmap(extent->length);
+      return;
+    }
+  }
+  const size_t page = host_mapping_page_size(start);
+  if (page > static_cast<size_t>(getpagesize()) && start % page == 0 && length % page != 0 &&
+      length <= SIZE_MAX - (page - 1))
+    unmap(((length + page - 1) / page) * page);
+}
+
+static void *remap_pages(void *old_address, size_t old_size, size_t new_size, int flags,
+                         void *new_address) {
+  const auto old_va = reinterpret_cast<uint64_t>(old_address);
+  const auto target = flags & MREMAP_FIXED ? reinterpret_cast<uintptr_t>(new_address) : old_va;
+  rocjitsu::IsolatedFileTable worker(target, new_size);
+  auto perform = [&]() -> void * {
+    const size_t page = host_mapping_page_size(old_va, &worker);
+    if (!page) {
+      return MAP_FAILED;
+    }
+    if (old_size > SIZE_MAX - (page - 1) || new_size > SIZE_MAX - (page - 1)) {
+      errno = EINVAL;
+      return MAP_FAILED;
+    }
+    const size_t old_rounded = ((old_size + page - 1) / page) * page;
+    const size_t new_rounded = ((new_size + page - 1) / page) * page;
+    if (worker.overlaps(target, new_rounded) || worker.overlaps(old_va, old_rounded)) {
+      errno = ENOMEM;
+      return MAP_FAILED;
+    }
+    std::array<std::pair<uint64_t, uint64_t>, 2> replaced{};
+    // A clone takes its file and offset from the first VMA. Adjacent
+    // source VMAs are untouched even if the clone extends beyond that VMA.
+    replaced[0] = {old_va, old_size ? old_rounded : page};
+    if (flags & MREMAP_FIXED) {
+      replaced[1] = {reinterpret_cast<uint64_t>(new_address), new_rounded};
+    }
+#ifdef RJ_INTERPOSER_TEST_HOOKS
+    if (auto hook = std::exchange(preflight_hook, nullptr))
+      hook(rocjitsu::PrivateKfdFd::fork_pending, preflight_arg);
+#endif
+    rocjitsu::RemoteDriver::HostRemap change{old_va, 0, old_rounded, new_rounded};
+    return with_svm_host_vma_update(
+        replaced, MAP_FAILED,
+        [&] {
+          // The source could have changed since preflight. Check under the host
+          // mapping lock before letting the kernel use a different granularity.
+          if (may_start_hugetlb(old_va) && host_mapping_page_size(old_va, &worker, true) != page) {
+            errno = EAGAIN;
+            return MAP_FAILED;
+          }
+          void *mapped =
+              InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
+          if (mapped != MAP_FAILED) {
+            change.target = reinterpret_cast<uint64_t>(mapped);
+            replaced = {};
+            if (mapped != old_address) {
+              if (!(flags & kMremapDontunmapFlag)) {
+                replaced[0] = {old_va, old_rounded};
+              }
+              replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
+            } else if (new_rounded < old_rounded) {
+              replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
+            }
+          }
+          return mapped;
+        },
+        &change);
+  };
+  return may_start_hugetlb(old_va) ? worker.protect(perform) : perform();
+}
+
 /// @brief mremap moves or resizes an existing mapping, so it can pull an
 /// identity page out from under an in-flight emulated atomic exactly as munmap
 /// and mprotect can. Check both the source and any fixed destination.
@@ -7877,55 +8326,14 @@ RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new
     return with_host_mapping_held(remap);
   }
   const auto old_va = reinterpret_cast<uint64_t>(old_address);
-  const auto target = flags & MREMAP_FIXED ? reinterpret_cast<uintptr_t>(new_address) : old_va;
-  rocjitsu::IsolatedFileTable worker(target, new_size);
-  const size_t page = host_mapping_page_size(old_va, &worker);
-  if (!page) {
-    return MAP_FAILED;
-  }
-  if (old_size > SIZE_MAX - (page - 1) || new_size > SIZE_MAX - (page - 1)) {
-    errno = EINVAL;
-    return MAP_FAILED;
-  }
-  const size_t old_rounded = ((old_size + page - 1) / page) * page;
-  const size_t new_rounded = ((new_size + page - 1) / page) * page;
-  if (worker.overlaps(target, new_rounded) || worker.overlaps(old_va, old_rounded)) {
-    errno = ENOMEM;
-    return MAP_FAILED;
-  }
-  std::array<std::pair<uint64_t, uint64_t>, 2> replaced{};
-  // A clone takes its file and offset from the first VMA. Adjacent
-  // source VMAs are untouched even if the clone extends beyond that VMA.
-  replaced[0] = {old_va, old_size ? old_rounded : page};
-  if (flags & MREMAP_FIXED) {
-    replaced[1] = {reinterpret_cast<uint64_t>(new_address), new_rounded};
-  }
-  rocjitsu::RemoteDriver::HostRemap change{old_va, 0, old_rounded, new_rounded};
-  return with_svm_host_vma_update(
-      replaced, MAP_FAILED,
-      [&] {
-        // The source could have changed since preflight. Check under the host
-        // mapping lock before letting the kernel use a different granularity.
-        if (may_start_hugetlb(old_va) && host_mapping_page_size(old_va, &worker, true) != page) {
-          errno = EAGAIN;
-          return MAP_FAILED;
-        }
-        void *mapped = remap();
-        if (mapped != MAP_FAILED) {
-          change.target = reinterpret_cast<uint64_t>(mapped);
-          replaced = {};
-          if (mapped != old_address) {
-            if (!(flags & kMremapDontunmapFlag)) {
-              replaced[0] = {old_va, old_rounded};
-            }
-            replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
-          } else if (new_rounded < old_rounded) {
-            replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
-          }
-        }
-        return mapped;
-      },
-      &change);
+  // Keep a single admission across preflight and the locked recheck.
+  // Neither nested proc query may wait for a fork draining this remap.
+  rocjitsu::PrivateKfdFd::ForkPin mapping(may_start_hugetlb(old_va) &&
+                                          !InterposerContext::ctx.backend_started());
+  void *result;
+  mapping.finish_with(
+      [&] { result = remap_pages(old_address, old_size, new_size, flags, new_address); });
+  return result;
 }
 
 RJ_INTERPOSER_EXPORT void *shmat(int shmid, const void *addr, int flags) noexcept {
@@ -8022,21 +8430,23 @@ RJ_INTERPOSER_EXPORT int munmap(void *addr, size_t length) {
     }
     return result;
   };
-  // Try the daemon while any descriptor or DRM lease keeps it alive.
+  // Keep each driver-owned unmap and its snapshot release together,
+  // including doorbells that bypass the bare SVM update below.
+  DeferredSignals signals;
+  int ret = -ENOENT;
   if (auto remote = InterposerContext::ctx.remote()) {
-    int ret = remote->munmap(addr, length, snapshot_local_driver);
-    if (ret != -ENOENT) {
-      return libc_result(ret);
-    }
+    signals.block();
+    ret = remote->munmap(addr, length, snapshot_local_driver);
   }
-  {
+  if (ret == -ENOENT) {
     if (auto drv = InterposerContext::ctx.driver()) {
-      int ret = munmap_local_driver(drv, addr, length, InterposerContext::ctx.remote());
-      if (ret != -ENOENT) {
-        return libc_result(ret);
-      }
+      signals.block();
+      ret = munmap_local_driver(drv, addr, length, InterposerContext::ctx.remote());
     }
   }
+  signals.restore();
+  if (ret != -ENOENT)
+    return libc_result(ret);
   const std::array replaced{
       std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
   return with_svm_host_vma_update(replaced, -1,
@@ -8164,17 +8574,19 @@ RJ_INTERPOSER_EXPORT FILE *fopen(const char *path, const char *mode) {
   int open_flags = InterposerContext::fopen_flags_from_mode(mode);
   if (is_proc_maps_path(path)) {
     DeferCancellation guard;
-    rocjitsu::PrivateKfdFd output(rocjitsu::PrivateKfdFd::Mode::Busy);
-    if (auto snapshot = open_proc_maps_snapshot(path, open_flags, output)) {
-      if (*snapshot < 0)
-        return nullptr;
-      FILE *stream = fdopen(*snapshot, mode);
-      if (stream) {
-        InterposerContext::ctx.retire_close(*snapshot);
-        output.release();
-      }
-      return stream;
-    }
+    const auto snapshot =
+        publish_proc_maps_snapshot(path, open_flags, [&](int fd, ProcSnapshot &output) -> FILE * {
+          if (fd < 0)
+            return nullptr;
+          FILE *stream = fdopen(fd, mode);
+          if (stream) {
+            InterposerContext::ctx.retire_close(fd);
+            output.file().release();
+          }
+          return stream;
+        });
+    if (snapshot)
+      return *snapshot;
   }
 
   const char *actual = path;

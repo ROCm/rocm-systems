@@ -7,44 +7,85 @@
 #include "rocjitsu/kmd/linux/syscall_compat.h"
 #include <csignal>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <linux/magic.h>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <poll.h>
 #include <pthread.h>
-#include <semaphore>
+#include <string>
+#include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <type_traits>
-
-#if defined(__GLIBC__) && __has_include(<sys/single_threaded.h>)
-#include <sys/single_threaded.h>
-extern "C" void _IO_list_lock();
-extern "C" void _IO_list_unlock();
-#endif
-
-#if defined(__SANITIZE_THREAD__)
-#define RJ_PRIVATE_FD_TSAN 1
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define RJ_PRIVATE_FD_TSAN 1
-#endif
-#endif
-#ifdef RJ_PRIVATE_FD_TSAN
-#include <sanitizer/tsan_interface.h>
-#endif
+#include <utility>
 
 namespace rocjitsu {
+
+// Without C++ exceptions glibc can use setjmp for native cleanup.
+// Keep mutable state in the caller. Locals changed in the frame with
+// setjmp may revert to their initial values on forced thread exit.
+template <typename Finish, typename Use> void with_exit_cleanup(Finish &finish, const Use &use) {
+  pthread_cleanup_push(+[](void *arg) { (*static_cast<Finish *>(arg))(); }, &finish);
+  use();
+  pthread_cleanup_pop(0);
+}
+
+template <typename Finish, typename Use> void with_native_cleanup(Finish &finish, const Use &use) {
+  with_exit_cleanup(finish, [&] {
+    use();
+    // Cleanup itself may wait. Keep the handler armed until it returns.
+    finish();
+  });
+}
+
+// Keep a signal-driven thread exit out of a transaction that must
+// publish a kernel result or update live driver state. The caller
+// arms native cleanup before a pending signal can run on restoration.
+class DeferredSignals {
+public:
+  void block() {
+    if (masked_)
+      return;
+    sigset_t blocked;
+    sigfillset(&blocked);
+    masked_ = pthread_sigmask(SIG_SETMASK, &blocked, &previous_) == 0;
+  }
+
+  // Restoring can immediately run a signal handler that exits the
+  // thread. Do this explicitly, after transferring any syscall result.
+  void restore() {
+    if (std::exchange(masked_, false)) {
+      const int saved = errno;
+      pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+      errno = saved;
+    }
+  }
+
+private:
+  sigset_t previous_;
+  bool masked_ = false;
+};
+
+template <typename F> void with_deferred_signals(F &&use) {
+  DeferredSignals signals;
+  signals.block();
+  use();
+  signals.restore();
+}
 
 /// Native cancellation can bypass C++ destructors in a -fno-exceptions
 /// build. Mask it while a descriptor transaction owns locks or references.
@@ -98,6 +139,8 @@ inline std::optional<FileIdentity> file_identity(int fd) {
 /// A driver-owned descriptor. A successful fixed dup disarms the actual
 /// owner even before VM publication or during deferred close.
 class PrivateKfdFd {
+  using Clock = std::chrono::steady_clock;
+
 public:
   enum class Mode { Disarm, Relocate, Busy, Managed };
   static bool observes_replacements() {
@@ -216,11 +259,14 @@ public:
     // A pending target near the soft limit can exclude every slot
     // above it. Protect any holes before trying the original minimum.
     if (pending_ && (errno == EINVAL || errno == EMFILE)) {
-      const int retry = ensure([&] {
+      auto low = [&] {
         return host_call(libc_passthrough().fcntl, ::fcntl, source, F_DUPFD_CLOEXEC, first);
-      });
-      if (retry >= 0)
+      };
+      const int retry = allocate_locked(low, Allocation::Single);
+      if (retry >= 0) {
+        attach(retry);
         return retry;
+      }
     }
     // F_DUPFD_CLOEXEC returns EINVAL when our minimum reaches
     // RLIMIT_NOFILE. The caller supplied no invalid minimum.
@@ -267,11 +313,14 @@ public:
     return missing;
   }
 
-  static bool busy(int fd) {
+  static std::optional<Mode> mode_of(int fd) {
     std::lock_guard lock(mutex_);
-    const auto *owner = *find(fd);
-    return owner && owner->mode_ == Mode::Busy;
+    if (const auto *owner = *find(fd))
+      return owner->mode_;
+    return std::nullopt;
   }
+
+  static bool busy(int fd) { return mode_of(fd) == Mode::Busy; }
 
   int release() {
     std::lock_guard lock(mutex_);
@@ -372,7 +421,7 @@ public:
     DeferCancellation guard;
     std::lock_guard lock(mutex_);
     const auto before = before_open();
-    const int fd = allocate_locked(create, true);
+    const int fd = allocate_locked(create, Allocation::Public);
     delivered(fd, before);
     return fd;
   }
@@ -386,6 +435,37 @@ public:
     if (fd >= 0)
       attach(fd);
     return fd;
+  }
+
+  int create_snapshot(bool *low_slot = nullptr) {
+    DeferCancellation guard;
+    std::unique_lock registry(mutex_, std::defer_lock);
+    if (low_slot)
+      *low_slot = false;
+    if (!lock_for_reader(registry)) {
+      errno = EAGAIN;
+      return -1;
+    }
+    if (get() < 0) {
+      auto create = [] {
+        bool discarded;
+        const int fd = create_scratch_fd("rocjitsu_proc_maps", &discarded);
+        // If fchmod failed, the temporary file could have crossed the
+        // fork. Its close prevents acquire_one from undoing the open.
+        if (discarded)
+          changing_files();
+        return fd;
+      };
+      const int fd = allocate_locked(create, Allocation::Single);
+      if (fd >= 0) {
+        attach(fd);
+      } else if (errno == EMFILE && low_slot) {
+        // Sample the fallback slots under the same lock.
+        for (int slot = 0; slot < kFirstPrivate && !*low_slot; ++slot)
+          *low_slot = vacant(slot);
+      }
+    }
+    return get();
   }
 
   // Publish a completed proc snapshot into an available standard
@@ -417,59 +497,143 @@ public:
     return duplicate_locked(fd, first);
   }
 
-  // Ordinary closes and fixed dups can take this lock even before GPU use.
+  // libc and other fork handlers may wait on a thread doing a dup,
+  // mapping a file or reading procfs. Only the revision and absence
+  // of private owners decide safety. Neither side may wait indefinitely.
   static void prepare_fork() {
-#if defined(__GLIBC__) && __has_include(<sys/single_threaded.h>)
-    // Multithreaded glibc fork takes the recursive stream list lock
-    // after prepare handlers and resets it in the child. A global
-    // flush may need another thread to duplicate a pipe and drain it.
-    // Never wait on either lock while holding the other.
-    if (!__libc_single_threaded) {
-      for (;;) {
-        _IO_list_lock();
-        if (mutex_.try_lock()) {
-          prepared_fork_ = fork_stream_lock_ = true;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(100);
+    fork_deadline_.store(deadline);
+    ++forks_;
+    bool retry = true;
+    for (;;) {
+      uint32_t active;
+      {
+        // An observer can be in a blocking openat, waiting for a
+        // writer that will only run once this fork returns.
+        std::unique_lock lock(mutex_, std::defer_lock);
+        lock_registry_until(lock, deadline);
+        active = shared_pins_.load();
+        if (!lock || !active || !retry) {
+          // A mapping can have detached its owner but still be in
+          // native close. An empty registry alone cannot clear it.
+          // Save a nonzero revision even on timeout so the parent
+          // retires this fork. The child must then require exec.
+          ++prepared_forks_;
+          fork_drained_ = lock.owns_lock() && !active;
+          fork_revision_ = revision_.load();
           return;
         }
-        _IO_list_unlock();
-        std::lock_guard wait(mutex_);
+      }
+      retry = wait_for_change(shared_pins_, active, deadline);
+    }
+  }
+
+  static bool fork_pending() { return !fork_revision_ && forks_.load(); }
+
+  // After the admission deadline another fork handler may own the
+  // allocator and thread registry until this caller drains a pipe.
+  // Count prepared forks separately. A later fork can publish a new
+  // deadline while an earlier one is still in libc.
+  static bool fork_in_runtime() { return !fork_revision_ && prepared_forks_.load(); }
+
+  class ForkPin {
+  public:
+    ForkPin() = default;
+    explicit ForkPin(bool fresh, bool can_wait = true) {
+      if (fresh)
+        acquire(can_wait);
+    }
+    ~ForkPin() { reset(); }
+
+    void acquire(bool can_wait = true) {
+      acquire([](auto wait) { return wait(); }, can_wait);
+    }
+
+    // Count the outer operation only. A caller that holds a lifecycle
+    // lock must release it and recheck the route around any wait.
+    template <typename Yield> void acquire(Yield yield, bool can_wait = true) {
+      if (admitted_)
+        return;
+      ++shared_pins_;
+      reader_deadline_ = Clock::time_point::max();
+      if (can_wait && fork_pending()) {
+        // A flush can need many mappings. A later fork must not
+        // extend the deadline of an operation already waiting.
+        const auto deadline = fork_deadline_.load();
+        reader_deadline_ = deadline;
+        while (const auto active = forks_.load()) {
+          finish();
+          const bool retry = yield([&] { return wait_for_change(forks_, active, deadline); });
+          ++shared_pins_;
+          if (!retry)
+            break;
+        }
+      }
+      admitted_ = shared_ = true;
+    }
+    void reset() {
+      if (shared_) {
+        admitted_ = shared_ = false;
+        reader_deadline_ = Clock::time_point::max();
+        finish();
       }
     }
-#endif
-    mutex_.lock();
-    prepared_fork_ = true;
-  }
+
+    // A signal-driven thread exit in native close or a nested observer
+    // can bypass C++ destructors. Cover the last use of the outer pin.
+    template <typename Use> void finish_with(Use use) {
+      if (!shared_) {
+        use();
+        return;
+      }
+      pthread_cleanup_push(+[](void *arg) { static_cast<ForkPin *>(arg)->reset(); }, this);
+      use();
+      pthread_cleanup_pop(1);
+    }
+    ForkPin(const ForkPin &) = delete;
+    ForkPin &operator=(const ForkPin &) = delete;
+
+  private:
+    static void finish() {
+      if (--shared_pins_ == 0 && forks_.load())
+        wake_waiters(shared_pins_);
+    }
+    static inline thread_local bool admitted_ = false;
+    bool shared_ = false;
+  };
+
   static void parent_after_fork() {
-    if (prepared_fork_) {
-      prepared_fork_ = false;
-      mutex_.unlock();
-#if defined(__GLIBC__) && __has_include(<sys/single_threaded.h>)
-      if (fork_stream_lock_) {
-        fork_stream_lock_ = false;
-        _IO_list_unlock();
+    if (fork_revision_) {
+      --prepared_forks_;
+      fork_revision_ = 0;
+      if (!--forks_) {
+        wake_waiters(forks_);
+        join_retired_readers();
       }
-#endif
     }
   }
+
+  static bool stable_after_fork() {
+    prepared_forks_.store(0);
+    forks_.store(0);
+    shared_pins_.store(0);
+    const auto revision = fork_revision_;
+    fork_revision_ = 0;
+    if (!revision || !fork_drained_ || revision != revision_.load())
+      return false;
+    // An earlier child callback can reuse a number or take a POSIX
+    // record lock on the same inode. Never retire an inherited alias
+    // by number. Even closing the original file can drop the lock.
+    if (markers_)
+      return false;
+    for (auto *first : owners_)
+      if (first)
+        return false;
+    return true;
+  }
+
   static void reset_lock_after_fork() {
-    // Pre-startup files belong to transient operations whose threads do not survive.
-    while (first_) {
-      auto *owner = first_;
-      first_ = owner->next_;
-      const int fd = owner->get();
-      host_close_fd(fd);
-      owner->fd_.store(-1, std::memory_order_release);
-    }
-#ifdef RJ_PRIVATE_FD_TSAN
-    // The child discards the lock acquired by prepare_fork(). Placement
-    // new alone leaves TSan tracking it as held across subsequent dups.
-    if (prepared_fork_) {
-      __tsan_mutex_pre_unlock(mutex_.native_handle(), __tsan_mutex_recursive_unlock);
-      __tsan_mutex_post_unlock(mutex_.native_handle(), 0);
-    }
-#endif
-    prepared_fork_ = fork_stream_lock_ = false;
-    new (&mutex_) std::recursive_mutex();
+    new (&mutex_) std::recursive_timed_mutex();
     new (&stream_mutex_) std::mutex();
     installs_.store(0);
     streams_ = nullptr;
@@ -500,19 +664,47 @@ public:
   // A numeric close can itself wait for a GPU copy. A read-only
   // observer may retry a disappearing standard slot, just as for a
   // libc close. It must never wait for the close to finish.
-  template <typename Open> void open_observer(const Open &open) {
+  template <typename Open, typename Read>
+  static std::optional<int> observe(const Open &open, const Read &read, bool can_wait) {
     DeferCancellation guard;
-    std::lock_guard lock(mutex_);
-    if (get() < 0) {
-      const int fd = allocate_locked(open, false, true);
+    ForkPin pin;
+    PrivateKfdFd source(Mode::Busy);
+    std::optional<int> result;
+    // Native cleanup must also cover the open and retirement waits.
+    // Forced thread exit can bypass C++ destructors at either lock.
+    std::unique_lock registry(mutex_, std::defer_lock);
+    int guards = 0;
+    bool outer = false;
+    auto finish = [&] {
+      if (registry.owns_lock()) {
+        // openat may still be waiting for a FIFO writer. Undo only
+        // our own guards and pending-slot transaction under the lock.
+        if (guards > 0)
+          release_stdio(guards, -1);
+        if (outer && creating_)
+          finish_creation();
+        registry.unlock();
+      }
+      source.reset();
+      pin.reset();
+    };
+    with_native_cleanup(finish, [&] {
+      pin.acquire(can_wait);
+      if (!lock_for_reader(registry)) {
+        result = EAGAIN;
+        return;
+      }
+      outer = !creating_;
+      const int fd = allocate_locked(open, Allocation::Observer, &guards);
       if (fd >= 0)
-        attach(fd);
-    }
-  }
-
-  template <typename Copy> static int capture_table(const Copy &copy) {
-    std::lock_guard lock(mutex_);
-    return copy();
+        source.attach(fd);
+      else if (errno != EMFILE && errno != EBUSY)
+        result = errno;
+      registry.unlock();
+      if (source)
+        result = read(source.get());
+    });
+    return result;
   }
 
   // A factory with an external effect (e.g. clone creating a writer)
@@ -542,6 +734,8 @@ public:
       errno = EBUSY;
       return -1;
     }
+    if (owner)
+      changing_files();
     int moved = -1;
     if (owner && owner->mode_ == Mode::Relocate) {
       const int saved = errno;
@@ -561,8 +755,9 @@ public:
     const int result = invoke();
     after_redirect(target, result >= 0);
     if (result >= 0 && owner) {
-      if (moved < 0)
-        *link = owner->next_;
+      *link = owner->next_;
+      if (moved >= 0)
+        owner->insert(moved);
       owner->fd_.store(moved, std::memory_order_release);
     } else if (moved >= 0) {
       const int error = errno;
@@ -573,17 +768,116 @@ public:
   }
 
 private:
-  // Usually one or two live entries. The list and its lock need no heap or
-  // static destructor, so late interposed closes and repeated dlclose are safe.
+  // Intrusive buckets need no allocation or static destruction. A
+  // close only visits owners whose descriptor hashes to its bucket.
   static_assert(std::is_trivially_destructible_v<std::mutex>);
   // A file factory may borrow a keeper reply pair. Register its nested
   // owners under the same lock and keep the outer vacancy guard intact.
-  static_assert(std::is_trivially_destructible_v<std::recursive_mutex>);
-  static inline constinit std::recursive_mutex mutex_;
-  static inline thread_local bool prepared_fork_ = false;
-  static inline thread_local bool fork_stream_lock_ = false;
-  static inline constinit PrivateKfdFd *first_ = nullptr;
+  static_assert(std::is_trivially_destructible_v<std::recursive_timed_mutex>);
+  static inline constinit std::recursive_timed_mutex mutex_;
+  // Advance under mutex_ before a private syscall or list edit. The
+  // prepare handler samples between transactions, so a mismatch also
+  // catches a transaction whose native syscall has not returned yet.
+  static inline constinit std::atomic<uint64_t> revision_{1};
+  static inline thread_local uint64_t fork_revision_ = 0;
+  static inline thread_local bool fork_drained_ = false;
+  static inline constinit std::atomic<uint32_t> forks_{0};
+  static inline constinit std::atomic<uint32_t> prepared_forks_{0};
+  static inline constinit std::atomic<uint32_t> shared_pins_{0};
+
+  static inline constinit std::atomic<Clock::time_point> fork_deadline_{};
+  static inline thread_local Clock::time_point reader_deadline_ = Clock::time_point::max();
+  static_assert(decltype(fork_deadline_)::is_always_lock_free);
+  static bool lock_registry_until(std::unique_lock<std::recursive_timed_mutex> &registry,
+                                  Clock::time_point deadline) {
+#if defined(_GLIBCXX_USE_PTHREAD_MUTEX_CLOCKLOCK) && _GLIBCXX_USE_PTHREAD_MUTEX_CLOCKLOCK
+    return registry.try_lock_until(deadline);
+#else
+    // Older libstdc++ converts steady deadlines to wall time for
+    // pthread_mutex_timedlock. Relative futex waits stay monotonic.
+    while (!registry.try_lock()) {
+      const auto now = Clock::now();
+      if (now >= deadline)
+        return false;
+      wait_for_change(forks_, forks_.load(),
+                      std::min(deadline, now + std::chrono::milliseconds(1)));
+    }
+    return true;
+#endif
+  }
+
+  // A FIFO opener can hold the registry until the child supplies a
+  // writer. Notice forks that start after the reader was admitted,
+  // too. Never start a second grace period for the registry.
+  // If a worker is already running, leave time to join it before
+  // the runtime's fork handlers take the thread and allocator locks.
+  static bool lock_for_reader(std::unique_lock<std::recursive_timed_mutex> &registry,
+                              bool worker = false) {
+    while (!registry.try_lock()) {
+      // An earlier prepare callback can run on the forking thread
+      // after ours timed out. Only it can now make the child run.
+      if (fork_revision_)
+        return false;
+      if (fork_pending())
+        return !worker && !fork_in_runtime() &&
+               lock_registry_until(registry, std::min(reader_deadline_, fork_deadline_.load()));
+      if (lock_registry_until(registry, Clock::now() + std::chrono::milliseconds(10)))
+        return true;
+    }
+    return true;
+  }
+
+  static bool wait_for_change(std::atomic<uint32_t> &count, uint32_t active,
+                              std::chrono::steady_clock::time_point deadline) {
+    using namespace std::chrono;
+    const auto left = duration_cast<nanoseconds>(deadline - steady_clock::now()).count();
+    if (left <= 0)
+      return false;
+    const timespec timeout{0, static_cast<long>(left)};
+    const int saved = errno;
+    const bool retry =
+        syscall(SYS_futex, &count, FUTEX_WAIT_PRIVATE, active, &timeout, nullptr, 0) == 0 ||
+        errno == EAGAIN || errno == EINTR;
+    errno = saved;
+    return retry;
+  }
+  static void wake_waiters(std::atomic<uint32_t> &count) {
+    const int saved = errno;
+    syscall(SYS_futex, &count, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+    errno = saved;
+  }
+
+  static uint64_t changing_files() {
+    const auto previous = revision_++;
+    // Earlier prepare callbacks on this thread finish before the kernel
+    // copies either table. Never hide a change made by another thread.
+    if (fork_revision_ == previous)
+      ++fork_revision_;
+    return previous;
+  }
+
+  // Stamp each single-file syscall before it can change the table. On
+  // failure it installed nothing. Under mutex_ we can withdraw just that
+  // stamp, preserving earlier scratch files and any nested mutation.
+  template <typename Open> static int acquire_one(const Open &open) {
+    const auto before = changing_files();
+    const int fd = open();
+    if (fd < 0) {
+      auto expected = before + 1;
+      if (revision_.compare_exchange_strong(expected, before) && fork_revision_ == expected)
+        fork_revision_ = before;
+    }
+    return fd;
+  }
+
+  static constexpr unsigned kBuckets = 1024;
+  static inline constinit PrivateKfdFd *owners_[kBuckets]{};
+  static PrivateKfdFd *&bucket(int fd) { return owners_[static_cast<unsigned>(fd) % kBuckets]; }
   static inline constinit Replacement *pending_ = nullptr;
+  // Pending placeholders have no bucket entry. Count them under mutex_
+  // so the child need not follow pointers into other threads' stacks.
+  static inline constinit unsigned markers_ = 0;
+  static void join_retired_readers();
   friend class IsolatedFileTable;
   static inline constinit std::atomic<int> installs_{0};
   static int check_redirects(unsigned last, bool (*can_copy)(unsigned));
@@ -684,6 +978,10 @@ private:
     if ((fd < 0 || fd >= kFirstPrivate) && !streams_.load())
       return;
     std::lock_guard lock(stream_mutex_);
+    before_redirect_locked(fd, source);
+  }
+
+  static void before_redirect_locked(int fd, int source) {
     const int saved = errno;
     // Uninstrumented allocations such as pipe2 and socketpair can
     // reuse a detached high number. Compare the live file before a
@@ -715,8 +1013,14 @@ private:
   // file. Compare later allocations with that file, never with the
   // one displaced by the swap. The same rule handles a failed swap.
   static void after_redirect(int fd, bool installed) {
+    if ((fd < 0 || fd >= kFirstPrivate) && !streams_.load())
+      return;
+    std::lock_guard lock(stream_mutex_);
+    after_redirect_locked(fd, installed);
+  }
+
+  static void after_redirect_locked(int fd, bool installed) {
     if (fd >= kFirstPrivate && streams_.load()) {
-      std::lock_guard lock(stream_mutex_);
       const int saved = errno;
       for (auto *s = streams_.load(); s; s = s->next)
         if (s->fd == fd && s->high_close)
@@ -726,7 +1030,6 @@ private:
     if (fd < 0 || fd >= kFirstPrivate || reservation(fd))
       return;
     const int saved = errno;
-    std::lock_guard lock(stream_mutex_);
     auto &swap = stream_swaps_[fd];
     for (auto *s = streams_.load(); s; s = s->next)
       if (s->fd == fd && s->closing_live_stdio) {
@@ -749,28 +1052,39 @@ private:
   // target exclusion as the private factory. Disjoint swaps can proceed.
   template <typename F> static int with_pending_slots(F create, bool public_fd, bool observer) {
     const int result = guard_holes(public_fd, observer) ? create() : -1;
+    finish_creation();
+    return result;
+  }
+  static void finish_creation() {
     std::lock_guard lock(stream_mutex_);
     creating_ = nullptr;
     checking_sources_ = public_source_ = false;
-    return result;
   }
   static bool can_guard_stdio(bool &unstable, bool observer);
   static int guard_slots(bool &reserved, bool observer);
   static constexpr const char *kGuard = "/proc/thread-self";
   static int release_stdio(int guards, int fd);
   static int guard_released_slot(int fd);
+  enum class Allocation { Private, Public, Observer, Single };
   template <typename F>
-  static int allocate_locked(F &create, bool public_fd = false, bool observer = false);
+  static int allocate_locked(F &create, Allocation kind = Allocation::Private, int *held = nullptr);
 
   void attach(int fd) {
+    changing_files();
     fd_.store(fd, std::memory_order_release);
-    next_ = first_;
-    first_ = this;
+    insert(fd);
+  }
+
+  void insert(int fd) {
+    auto &head = bucket(fd);
+    next_ = head;
+    head = this;
   }
 
   int detach() {
     const int fd = get();
     if (fd >= 0) {
+      changing_files();
       *find(fd) = next_;
       fd_.store(-1, std::memory_order_release);
     }
@@ -778,7 +1092,7 @@ private:
   }
 
   static PrivateKfdFd **find(int fd) {
-    auto **link = &first_;
+    auto **link = &bucket(fd);
     while (*link && (*link)->get() != fd) {
       link = &(*link)->next_;
     }
@@ -789,6 +1103,7 @@ private:
     std::lock_guard lock(mutex_);
     mode_ = other.mode_;
     if (const int fd = other.get(); fd >= 0) {
+      changing_files();
       *find(fd) = this;
       next_ = other.next_;
       fd_.store(fd, std::memory_order_release);
@@ -800,12 +1115,17 @@ private:
     if (get() < 0)
       return;
     DeferCancellation guard;
-    std::lock_guard lock(mutex_);
-    if (const int fd = detach(); fd >= 0) {
-      const int saved = errno;
-      host_close_fd(fd);
-      errno = saved;
-    }
+    std::unique_lock lock(mutex_);
+    auto unlock = [&] { lock.unlock(); };
+    with_exit_cleanup(unlock, [&] {
+      // Detach exactly once. A signal can exit the observer in close
+      // after Linux has already freed and reused this number.
+      if (const int fd = detach(); fd >= 0) {
+        const int saved = errno;
+        host_close_fd(fd);
+        errno = saved;
+      }
+    });
   }
 };
 
@@ -819,33 +1139,35 @@ public:
   Replacement &operator=(const Replacement &) = delete;
 
   bool reserve(int source, int target) {
-    std::lock_guard lock(mutex_);
-    // Check ownership under the same lock that excludes new private
-    // acquisitions. A stale FILE can free even a previously valid source.
-    if (source < 0 || *find(source)) {
-      errno = EBADF;
-      return false;
-    }
-    if (target >= 0 &&
-        (*find(target) || host_call(libc_passthrough().fcntl, ::fcntl, target, F_GETFD) < 0))
-      target = -1;
-    before_redirect(target, source);
-    source_ = source;
-    target_ = target;
-    std::lock_guard streams(stream_mutex_);
-    if (target >= 0) {
-      const int saved = errno;
-      original_ = file_identity(target);
-      incoming_ = file_identity(source);
-      for (auto *s = streams_.load(); s; s = s->next)
-        if (s->fd == target)
-          original_.reset();
-      errno = saved;
-    }
-    next_ = pending_;
-    pending_ = this;
-    return true;
+    return update([&] {
+      // Check ownership under the same lock that excludes new private
+      // acquisitions. A stale FILE can free even a previously valid source.
+      if (source < 0 || *find(source)) {
+        errno = EBADF;
+        return false;
+      }
+      if (target >= 0 &&
+          (*find(target) || host_call(libc_passthrough().fcntl, ::fcntl, target, F_GETFD) < 0))
+        target = -1;
+      before_redirect_locked(target, source);
+      if (target >= 0) {
+        const int saved = errno;
+        original_ = file_identity(target);
+        incoming_ = file_identity(source);
+        for (auto *s = streams_.load(); s; s = s->next)
+          if (s->fd == target)
+            original_.reset();
+        errno = saved;
+      }
+      source_ = source;
+      target_ = target;
+      next_ = pending_;
+      pending_ = this;
+      return true;
+    });
   }
+
+  bool linked() const { return source_ >= 0; }
 
   bool unlocked() const { return target_ >= 0; }
 
@@ -872,18 +1194,23 @@ public:
   }
 
   bool finish(bool installed = false) {
-    if (source_ < 0)
+    if (!linked())
       return false;
-    std::lock_guard lock(mutex_);
-    {
-      std::lock_guard streams(stream_mutex_);
+    return update([&] {
       auto **link = &pending_;
       while (*link != this)
         link = &(*link)->next_;
       *link = next_;
-    }
-    after_redirect(target_, installed);
-    return true;
+      source_ = -1;
+      if (marker_[0]) {
+        // Linux may have copied the placeholder before retirement and
+        // copied this count afterward. Invalidate any such sample.
+        changing_files();
+        --markers_;
+      }
+      after_redirect_locked(target_, installed);
+      return true;
+    });
   }
 
   // List updates hold both the interposer lifecycle and registry locks.
@@ -897,6 +1224,25 @@ public:
   }
 
 private:
+  // A concurrent fclose can hold stream_mutex_ after we acquire
+  // the registry. Release both before the outer cleanup checks
+  // membership. Only publish source_ when actually linking the record.
+  template <typename Change> static bool update(const Change &change) {
+    std::unique_lock registry(mutex_);
+    std::unique_lock streams(stream_mutex_, std::defer_lock);
+    auto unlock = [&] {
+      if (streams.owns_lock())
+        streams.unlock();
+      registry.unlock();
+    };
+    bool result;
+    with_exit_cleanup(unlock, [&] {
+      streams.lock();
+      result = change();
+    });
+    return result;
+  }
+
   friend class PrivateKfdFd;
   int source_ = -1;
   int target_ = -1;
@@ -930,7 +1276,8 @@ inline int PrivateKfdFd::duplicate_locked(int fd, int first) {
     if (p->source_ >= first && !p->returned_.load(std::memory_order_acquire))
       first = p->source_ + 1;
   }
-  return host_call(libc_passthrough().fcntl, ::fcntl, fd, F_DUPFD_CLOEXEC, first);
+  return acquire_one(
+      [&] { return host_call(libc_passthrough().fcntl, ::fcntl, fd, F_DUPFD_CLOEXEC, first); });
 }
 
 inline PrivateKfdFd::Replacement *PrivateKfdFd::reservation(int fd) {
@@ -1095,20 +1442,26 @@ inline bool PrivateKfdFd::guard_holes(bool public_fd, bool observer) {
     auto *p = reservation(fd);
     if (!p || (public_fd && p->returned_before_create_))
       return false;
+    if (!p->marker_[0])
+      ++markers_;
     std::snprintf(p->marker_, sizeof(p->marker_), "%s%s (deleted)", prefix, label);
     return true;
   };
   int scratch;
   do {
-    scratch = readonly ? -1 : host_call(host.memfd_create, ::memfd_create, label, MFD_CLOEXEC);
+    scratch = readonly ? -1 : acquire_one([&] {
+      return host_call(host.memfd_create, ::memfd_create, label, MFD_CLOEXEC);
+    });
     if (readonly || (scratch < 0 && errno == ENOSYS)) {
       // Keep the tag independent of the returned number on hosts
       // without memfd_create. O_EXCL prevents replacing an existing file.
       prefix = "/dev/shm/";
       char path[96];
       std::snprintf(path, sizeof(path), "%s%s", prefix, label);
-      scratch = host_call(host.openat, ::openat, AT_FDCWD, path,
-                          O_CREAT | O_EXCL | O_RDONLY | O_CLOEXEC, 0600);
+      scratch = acquire_one([&] {
+        return host_call(host.openat, ::openat, AT_FDCWD, path,
+                         O_CREAT | O_EXCL | O_RDONLY | O_CLOEXEC, 0600);
+      });
       if (scratch >= 0)
         syscall(SYS_unlinkat, AT_FDCWD, path, 0);
     }
@@ -1194,7 +1547,8 @@ inline int PrivateKfdFd::guard_slots(bool &reserved, bool observer) {
       continue;
     if (errno != EBADF)
       return release_stdio(guards, -1);
-    const int slot = host_call(host.openat, ::openat, AT_FDCWD, kGuard, O_PATH | O_CLOEXEC, 0);
+    const int slot = acquire_one(
+        [&] { return host_call(host.openat, ::openat, AT_FDCWD, kGuard, O_PATH | O_CLOEXEC, 0); });
     if (slot < 0)
       return release_stdio(guards, -1);
     if (slot < i && reserved) {
@@ -1272,16 +1626,24 @@ inline int PrivateKfdFd::guard_released_slot(int fd) {
   return result;
 }
 
-template <typename F> int PrivateKfdFd::allocate_locked(F &factory, bool public_fd, bool observer) {
+template <typename F> int PrivateKfdFd::allocate_locked(F &factory, Allocation kind, int *held) {
+  const bool public_fd = kind == Allocation::Public;
+  const bool observer = kind == Allocation::Observer;
+  // General factories may install multiple files even on failure.
+  const bool single = observer || kind == Allocation::Single;
+  if (!single)
+    changing_files();
   const auto create = [&] {
     if (public_fd)
       return factory();
     bool reserved = false;
-    int guards = guard_slots(reserved, observer);
+    int local;
+    int &guards = held ? *held : local;
+    guards = guard_slots(reserved, observer);
     if (guards < 0)
       return -1;
     for (;;) {
-      const int fd = factory();
+      const int fd = single ? acquire_one(factory) : factory();
       if (!observes_replacements_ && !reserved && fd >= 0 && fd < kFirstPrivate) {
         // An unobserved close raced the factory. The host may already
         // have redirected this number. Release only the known guards.
@@ -1349,6 +1711,8 @@ private:
 // Preserve at most one source and never enter the process descriptor
 // registry from the callback. Return an errno value to the caller.
 class IsolatedFileTable {
+  friend class PrivateKfdFd;
+
 public:
   explicit IsolatedFileTable(uintptr_t avoid = 0, size_t length = 0)
       : avoid_(avoid), length_(length) {}
@@ -1363,71 +1727,179 @@ public:
     return base < start ? start - base < kBytes : base - start < size;
   }
 
+  // Wrap borrowed stack frames as well as the outer owner. Native
+  // exit can skip destructors and must join before either disappears.
+  template <typename Use> auto protect(const Use &use) -> decltype(use()) {
+    decltype(use()) result;
+    auto abandon = [&] { reset(); };
+    with_exit_cleanup(abandon, [&] { result = use(); });
+    return result;
+  }
+
   // The caller owns the worker until destruction. Start it before
   // acquiring the host mapping lock. Later calls only wake it.
   int start(int keep) {
-    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &saved_cancel_state_);
+    int saved;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &saved);
     pthread_attr_t attr;
     int error = pthread_attr_init(&attr);
     if (error) {
-      restore_cancellation();
+      pthread_setcancelstate(saved, nullptr);
       return error;
     }
     error = prepare_stack(attr);
+    // The caller holds the registry during capture. Block application
+    // signals before creating the worker so it inherits the mask.
+    sigset_t blocked, previous;
+    sigfillset(&blocked);
     if (!error)
+      error = pthread_sigmask(SIG_SETMASK, &blocked, &previous);
+    const bool masked = !error;
+    if (masked) {
+      auto &w = workers_[slot_];
+      w.work_.store(Idle);
       error = pthread_create(
-          &thread_, &attr,
+          &w.thread_, &attr,
           [](void *arg) -> void * {
-            auto &self = *static_cast<IsolatedFileTable *>(arg);
-            for (;;) {
-              self.request_.acquire();
-              if (!self.task_)
-                return nullptr;
+            auto &self = *static_cast<Worker *>(arg);
+            while (self.wait_while(Idle) == Requested) {
               self.result_ = self.task_(self.arg_);
-              self.reply_.release();
+              self.arg_ = nullptr;
+              self.post(Idle);
             }
+            return nullptr;
           },
-          this);
+          &w);
+    }
     pthread_attr_destroy(&attr);
     if (error) {
       release_stack();
-      restore_cancellation();
+      if (masked)
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+      pthread_setcancelstate(saved, nullptr);
       return error;
     }
-    error = PrivateKfdFd::capture_table([&] { return call([&] { return isolate(keep); }); });
-    if (error)
-      stop();
-    return error;
+    reader_ = keep < 0;
+    saved_cancel_state_ = saved;
+    // Unmasking can immediately deliver a signal that exits this
+    // thread. Establish ownership and arm cleanup before that call.
+    return protect([&] {
+      pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+      const int status = capture_table(keep);
+      if (status)
+        reset();
+      return status;
+    });
   }
 
   template <typename Use> int call(const Use &use) {
-    arg_ = &use;
-    task_ = [](const void *arg) { return (*static_cast<const Use *>(arg))(); };
-    request_.release();
-    reply_.acquire();
-    return result_;
+    return protect([&] {
+      auto &w = workers_[slot_];
+      w.arg_ = &use;
+      w.task_ = [](const void *arg) { return (*static_cast<const Use *>(arg))(); };
+      w.post(Requested);
+      w.wait_while(Requested);
+      return w.result_;
+    });
   }
 
-  ~IsolatedFileTable() {
-    if (active())
-      stop();
+  int deliver_snapshot(PrivateKfdFd &output, const char *path) {
+    DeferCancellation guard;
+    return protect([&] {
+      std::unique_lock registry(PrivateKfdFd::mutex_, std::defer_lock);
+      if (!PrivateKfdFd::lock_for_reader(registry, true)) {
+        errno = EAGAIN;
+        return -1;
+      }
+      return output.receive_public([&] {
+        return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0));
+      });
+    });
+  }
+
+  ~IsolatedFileTable() { reset(); }
+
+  void reset() {
+    if (!active())
+      return;
+    const int saved = errno;
+    // Don't interrupt the join or deliver signals between releasing
+    // the thread and retiring its storage.
+    sigset_t blocked, previous;
+    sigfillset(&blocked);
+    const bool masked = pthread_sigmask(SIG_SETMASK, &blocked, &previous) == 0;
+    auto &w = workers_[slot_];
+    if (w.work_.load() == Requested) {
+      // Exit may interrupt post before it wakes the worker. Finish
+      // the request while its arguments and result still exist.
+      PrivateKfdFd::wake_waiters(w.work_);
+      w.wait_while(Requested);
+    }
+    w.post(Stop);
+    if (reader_ && PrivateKfdFd::forks_.load()) {
+      // ASan may hold its thread registry until libc drains a pipe
+      // serviced by this reader. All requests have finished. Hand
+      // the join and stack to the last returning fork in the parent.
+      stack_ = MAP_FAILED;
+      owners_[slot_].store(-getpid());
+      if (vm_query_)
+        owners_[slot_].notify_one();
+      // The last parent may have scanned the slot before publication.
+      if (!PrivateKfdFd::forks_.load())
+        join_retired(slot_);
+    } else {
+      pthread_join(w.thread_, nullptr);
+      release_stack();
+    }
+    const int state = saved_cancel_state_;
+    saved_cancel_state_ = -1;
+    if (masked)
+      pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    pthread_setcancelstate(state, nullptr);
+    errno = saved;
   }
 
 private:
-  void restore_cancellation() {
-    const int saved = saved_cancel_state_;
-    saved_cancel_state_ = -1;
-    pthread_setcancelstate(saved, nullptr);
-  }
+  // A single caller submits at most one request. Publishing Idle
+  // means the worker no longer refers to the callable. Wait directly
+  // because libstdc++ can terminate on forced unwind from a semaphore.
+  enum : uint32_t { Idle, Requested, Stop };
 
-  void stop() {
-    const int saved = errno;
-    task_ = nullptr;
-    request_.release();
-    pthread_join(thread_, nullptr);
-    release_stack();
-    restore_cancellation();
-    errno = saved;
+  // Only a Requested worker borrows application storage. Idle and
+  // stopped workers touch only this persistent command slot.
+  class Worker {
+  public:
+    void post(uint32_t state) {
+      work_.store(state);
+      PrivateKfdFd::wake_waiters(work_);
+    }
+
+    uint32_t wait_while(uint32_t expected) {
+      uint32_t state;
+      while ((state = work_.load()) == expected)
+        syscall(SYS_futex, &work_, FUTEX_WAIT_PRIVATE, expected, nullptr, nullptr, 0);
+      return state;
+    }
+
+    pthread_t thread_{};
+    std::atomic<uint32_t> work_{Idle};
+    const void *arg_ = nullptr;
+    int (*task_)(const void *) = nullptr;
+    int result_ = 0;
+  };
+
+  int capture_table(int keep) {
+    std::unique_lock registry(PrivateKfdFd::mutex_, std::defer_lock);
+    if (keep < 0) {
+      if (!PrivateKfdFd::lock_for_reader(registry, true))
+        return EAGAIN;
+    } else {
+      registry.lock();
+    }
+    int result;
+    auto unlock = [&] { registry.unlock(); };
+    with_exit_cleanup(unlock, [&] { result = call([&] { return isolate(keep); }); });
+    return result;
   }
 
   // A different thread can fill any existing hole during a fixed
@@ -1439,6 +1911,8 @@ private:
   static constexpr size_t kSlots = 16;
   static constexpr size_t kBytes = 2U << 20;
   alignas(65536) static inline unsigned char stacks_[kSlots][kBytes];
+  static Worker workers_[kSlots];
+  // Positive PID while in use, negative PID until the deferred join.
   static inline constinit std::atomic<pid_t> owners_[kSlots]{};
 
   int prepare_stack(pthread_attr_t &attr) {
@@ -1449,6 +1923,12 @@ private:
       // An unused-context fork can inherit leases held by threads
       // that do not exist in the child.
       auto owner = owners_[i].load();
+      if (owner == -process) {
+        if (vm_query_)
+          return EAGAIN;
+        ++i;
+        continue;
+      }
       if (owner == process || !owners_[i].compare_exchange_strong(owner, process)) {
         if (vm_query_)
           owners_[i].wait(process);
@@ -1470,16 +1950,32 @@ private:
     return EAGAIN;
   }
 
-  void release_stack() {
-    if (stack_ == MAP_FAILED)
+  static void join_retired(size_t slot) {
+    const auto process = getpid();
+    auto retired = -process;
+    if (owners_[slot].load() != retired)
       return;
+    DeferCancellation guard;
+    if (!owners_[slot].compare_exchange_strong(retired, process))
+      return;
+    pthread_join(workers_[slot].thread_, nullptr);
+    release_slot(slot);
+  }
+
+  static void release_slot(size_t slot) {
     const size_t page = static_cast<size_t>(getpagesize());
-    syscall(SYS_mprotect, stack_, page, PROT_READ | PROT_WRITE);
-    syscall(SYS_madvise, stack_, kBytes, MADV_DONTNEED);
-    stack_ = MAP_FAILED;
-    owners_[slot_].store(0);
-    if (vm_query_)
-      owners_[slot_].notify_one();
+    syscall(SYS_mprotect, stacks_[slot], page, PROT_READ | PROT_WRITE);
+    syscall(SYS_madvise, stacks_[slot], kBytes, MADV_DONTNEED);
+    owners_[slot].store(0);
+    if (slot == kSlots - 1)
+      owners_[slot].notify_one();
+  }
+
+  void release_stack() {
+    if (stack_ != MAP_FAILED) {
+      stack_ = MAP_FAILED;
+      release_slot(slot_);
+    }
   }
 
   const uintptr_t avoid_;
@@ -1493,6 +1989,11 @@ private:
   // ->flush. Do not make an unrelated FUSE or network file wait for
   // writeback. The slow path is optional on unfamiliar filesystems.
   static bool can_copy(unsigned fd) {
+    // O_PATH has no filesystem flush operation, even on a mount
+    // whose ordinary files the worker must leave alone.
+    const long flags = syscall(SYS_fcntl, fd, F_GETFL);
+    if (flags >= 0 && (flags & O_PATH))
+      return true;
     // The statmount ABI uses a 32-byte request and a 512-byte
     // reply. Use it even when the build headers predate BY_FD.
     struct {
@@ -1501,7 +2002,8 @@ private:
     } req{32, fd, 0, 1 /* STATMOUNT_SB_BASIC */, 0};
     uint64_t mount[64]{};
     if (syscall(SYS_statmount, &req, mount, sizeof(mount), 1U /* STATMOUNT_BY_FD */) == 0)
-      return (mount[1] & 1) && local_filesystem(static_cast<unsigned>(mount[3]));
+      return (mount[1] & 1) && local_filesystem(static_cast<unsigned>(mount[3])) &&
+             safe_file_type(fd, false, static_cast<unsigned>(mount[3]) == DEVPTS_SUPER_MAGIC);
     if (errno == EBADF)
       return true;
 
@@ -1527,7 +2029,23 @@ private:
     }
     return std::strncmp(name, "pipe:[", 6) == 0 || std::strncmp(name, "socket:[", 8) == 0 ||
            std::strncmp(name, "anon_inode:", 11) == 0 || std::strncmp(name, "/memfd:", 7) == 0 ||
-           std::strcmp(name, "/dev/null") == 0 || std::strcmp(name, "/dev/zero") == 0;
+           ((std::strcmp(name, "/dev/null") == 0 || std::strcmp(name, "/dev/zero") == 0) &&
+            safe_file_type(fd, true));
+  }
+
+  // A local filesystem can carry device nodes with arbitrary flush
+  // operations. Only accept the known memory devices and Unix98 PTYs.
+  static bool safe_file_type(unsigned fd, bool memory_device_only = false, bool devpts = false) {
+    struct stat info {};
+    if (syscall(SYS_fstat, fd, &info) != 0)
+      return false;
+    if (!S_ISCHR(info.st_mode))
+      return !memory_device_only && !S_ISBLK(info.st_mode);
+    const auto device = major(info.st_rdev);
+    if (device == 1 && (minor(info.st_rdev) == 3 || minor(info.st_rdev) == 5))
+      return true;
+    return !memory_device_only && ((device >= 136 && device <= 143) ||
+                                   (devpts && device == 5 && minor(info.st_rdev) == 2));
   }
 
   static bool local_filesystem(unsigned type) {
@@ -1543,7 +2061,6 @@ private:
     case EXT4_SUPER_MAGIC:
     case BTRFS_SUPER_MAGIC:
     case XFS_SUPER_MAGIC:
-    case OVERLAYFS_SUPER_MAGIC:
     case 0x50494446: // pidfs
       return true;
     default:
@@ -1557,10 +2074,6 @@ private:
   }
 
   static int isolate(int keep) {
-    sigset_t blocked;
-    sigfillset(&blocked);
-    if (pthread_sigmask(SIG_SETMASK, &blocked, nullptr))
-      return EMFILE;
     // Only this signal-masked worker excludes new opens. It never
     // calls interposed operations while the count is negative.
     int idle = 0;
@@ -1590,12 +2103,15 @@ private:
   }
 
   int saved_cancel_state_ = -1;
-  pthread_t thread_{};
-  std::binary_semaphore request_{0}, reply_{0};
-  const void *arg_ = nullptr;
-  int (*task_)(const void *) = nullptr;
-  int result_ = 0;
+  bool reader_ = false;
 };
+
+inline constinit IsolatedFileTable::Worker IsolatedFileTable::workers_[kSlots];
+
+inline void PrivateKfdFd::join_retired_readers() {
+  for (size_t i = 0; i < IsolatedFileTable::kSlots; ++i)
+    IsolatedFileTable::join_retired(i);
+}
 
 template <typename Use> int isolated_file_table(int keep, const Use &use) {
   IsolatedFileTable table;
@@ -1629,42 +2145,131 @@ private:
   IsolatedFileTable *table_;
 };
 
+// A worker has its own descriptor table. Name any task links on the
+// caller, including links reached through root or another fd. Keep the
+// intervening path intact so Linux resolves magic links and .. in order.
+// Linux follows at most 40 symbolic links. Each task substitution
+// below adds less than 64 bytes to the original pathname.
+using ProcTaskPath = char[PATH_MAX + 40 * 64];
+
+inline int name_proc_task_links(std::string_view path, ProcTaskPath &named) {
+  if (path.size() >= PATH_MAX)
+    return ENAMETOOLONG;
+  const auto original = path;
+  size_t size = 0;
+  auto append = [&](std::string_view part) {
+    if (part.size() >= sizeof(named) - size)
+      return false;
+    part.copy(named + size, part.size());
+    size += part.size();
+    named[size] = '\0';
+    return true;
+  };
+  constexpr std::string_view link = "/thread-self/";
+  for (;;) {
+    const auto pos = path.find(link);
+    if (pos == path.npos)
+      return !size || append(path) ? 0 : ENAMETOOLONG;
+    const auto end = pos + link.size() - 1;
+    if (!append(path.substr(0, end)))
+      return ENAMETOOLONG;
+    path.remove_prefix(end);
+    char target[64];
+    // Query the original spelling on the caller. Even a prefix of
+    // the expanded spelling might already exceed the syscall limit.
+    char prefix[PATH_MAX];
+    const size_t length = original.size() - path.size();
+    original.copy(prefix, length);
+    prefix[length] = '\0';
+    const auto n = syscall(SYS_readlinkat, AT_FDCWD, prefix, target, sizeof(target));
+    if (n < 0) {
+      if (errno == EINVAL)
+        continue; // An ordinary directory with this name.
+      return errno;
+    }
+    // A procfs task link is relative and has the form PID/task/TID.
+    // Leave unrelated links to the kernel.
+    const std::string_view task(target, static_cast<size_t>(n));
+    const auto split = task.find("/task/");
+    if (split == task.npos || !split || split + 6 == task.size() || task.size() == sizeof(target) ||
+        task.find_first_not_of("0123456789") != split ||
+        task.find_first_not_of("0123456789", split + 6) != task.npos)
+      continue;
+    size -= link.size() - 2;
+    if (!append(task))
+      return ENAMETOOLONG;
+  }
+}
+
+// Split an expanded path at a directory boundary in the isolated
+// table. Preserve .. and magic-link ordering across the two lookups.
+inline int open_named_proc_path(ProcTaskPath &named, int flags) {
+  const auto size = std::strlen(named);
+  if (size < PATH_MAX)
+    return static_cast<int>(syscall(SYS_openat, AT_FDCWD, named, flags | O_CLOEXEC, 0));
+  char *split = std::strchr(named + size / 2, '/');
+  if (!split || split - named >= PATH_MAX) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  *split = '\0';
+  const long dir = syscall(SYS_openat, AT_FDCWD, named, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+  if (dir < 0)
+    return -1;
+  do {
+    ++split;
+  } while (*split == '/');
+  const int fd = static_cast<int>(syscall(SYS_openat, dir, split, flags | O_CLOEXEC, 0));
+  const int saved = errno;
+  syscall(SYS_close, dir);
+  errno = saved;
+  return fd;
+}
+
 // Hold a procfs descriptor only for the duration of one query.
 template <typename Read>
 int read_proc_file(const char *path, const Read &read, int flags = O_RDONLY | O_CLOEXEC,
                    IsolatedFileTable *worker = nullptr, bool recheck = false) {
-  PrivateKfdFd source(PrivateKfdFd::Mode::Busy);
   auto open = [&] {
     return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, flags | O_CLOEXEC, 0));
   };
-  source.open_observer(open);
-  if (source)
-    return read(ProcReader(source.get()));
-  if (errno != EMFILE && errno != EBUSY)
-    return errno;
+  // Fork handlers can hold runtime thread locks. Only try isolation if
+  // the caller actually needs it to obtain a slot.
+  if (const auto result =
+          PrivateKfdFd::observe(open, [&](int fd) { return read(ProcReader(fd)); }, !recheck))
+    return *result;
 
+  if (PrivateKfdFd::fork_in_runtime())
+    return EAGAIN;
   IsolatedFileTable temporary;
   if (!worker)
     worker = &temporary;
-  if (!worker->active()) {
-    // Capacity changed after preflight. Do not start a new thread
-    // under the host mapping lock.
-    if (recheck)
-      return EAGAIN;
-    if (const int error = worker->start(-1))
+  return worker->protect([&] {
+    if (!worker->active()) {
+      // Capacity changed after preflight. Do not start a new thread
+      // under the host mapping lock.
+      if (recheck)
+        return EAGAIN;
+      if (const int error = worker->start(-1))
+        return error;
+    }
+    // A fork handler may hold the allocator until this reader returns.
+    ProcTaskPath named;
+    named[0] = '\0';
+    if (const int error = name_proc_task_links(path, named))
       return error;
-  }
-  int fd = -1;
-  const int status = worker->call([&] {
-    fd = open();
-    return fd < 0 ? errno : 0;
+    int fd = -1;
+    const int status = worker->call([&] {
+      fd = named[0] ? open_named_proc_path(named, flags) : open();
+      return fd < 0 ? errno : 0;
+    });
+    if (status)
+      return status;
+    const ProcReader reader(fd, worker);
+    const int error = read(reader);
+    reader.invoke(SYS_close);
+    return error;
   });
-  if (status)
-    return status;
-  const ProcReader reader(fd, worker);
-  const int error = read(reader);
-  reader.invoke(SYS_close);
-  return error;
 }
 
 template <typename Read> int read_vm_maps(const Read &read) {

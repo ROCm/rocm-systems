@@ -973,7 +973,8 @@ void RemoteDriver::watch_disconnect() {
 }
 
 int RemoteDriver::open() {
-  if (open_connection() < 0) {
+  if (const int result = open_connection(); result < 0) {
+    errno = -result;
     return -1;
   }
   const int fd = reissue_synthetic_kfd_fd();
@@ -989,8 +990,7 @@ int RemoteDriver::open() {
 int RemoteDriver::open_connection() {
   DeferCancellation guard;
   if (sock_.get() < 0) {
-    errno = EBADF;
-    return -1;
+    return -EBADF;
   }
   ptracer_verdict_.reset();
   closing_.store(false, std::memory_order_release);
@@ -1007,7 +1007,7 @@ int RemoteDriver::open_connection() {
   // never consume data from the replacement.
   PrivateKfdFd pin(PrivateKfdFd::Mode::Busy);
   if (pin.pin(sock_) < 0)
-    return -1;
+    return -errno;
   const int result = guard.allow([&] { return handshake_locked(pin.get()); },
                                  [&] {
                                    poison_stream();
@@ -1015,8 +1015,7 @@ int RemoteDriver::open_connection() {
                                    lock.unlock();
                                  });
   if (!sock_) {
-    errno = EBADF;
-    return -1;
+    return -EBADF;
   }
   if (result != 0)
     return result;
@@ -1071,42 +1070,56 @@ int RemoteDriver::handshake_locked(int socket) {
   // a request that stopped mid-write, or a reply we abandon part-read or leave
   // undrained, desyncs the stream for whatever the caller does next. Poison
   // before returning so a failed handshake cannot be followed by ioctls that
-  // decode their replies out of leftover handshake bytes. The failure code stays
-  // -1 because open() returns an fd, not an errno.
+  // decode their replies out of leftover handshake bytes. Return a reason
+  // even at EOF or on malformed input, where there is no native errno.
   size_t handshake_bytes = 0;
+  errno = 0;
   if (!rpc_send_exact(socket, &hdr, sizeof(hdr), &handshake_bytes)) {
+    const int error = errno;
     if (handshake_bytes > 0) {
       poison_stream();
     }
-    return -1;
+    return error ? -error : -EPIPE;
   }
 
-  RpcHeader resp = {};
-  if (!rpc_recv_exact(socket, &resp, sizeof(resp))) {
+  auto receive = [&](void *data, size_t bytes) {
+    if (rpc_recv_exact(socket, data, bytes))
+      return 0;
+    const int error = errno;
     poison_stream();
-    return -1;
+    return -error;
+  };
+  RpcHeader resp = {};
+  if (const int error = receive(&resp, sizeof(resp)))
+    return error;
+
+  if (resp.opcode != hdr.opcode || resp.request_id != hdr.request_id || resp.reserved != 0) {
+    poison_stream();
+    return -EPROTO;
   }
 
   if (resp.result != 0) {
+    if (resp.payload_bytes != 0 || resp.result > 0 || resp.result < -4095) {
+      poison_stream();
+      return -EPROTO;
+    }
     return resp.result;
   }
 
   if (resp.payload_bytes < sizeof(RpcHandshakeResponse) || resp.payload_bytes > kMaxPayloadBytes) {
     poison_stream();
-    return -1;
+    return -EPROTO;
   }
 
   RpcHandshakeResponse hs = {};
-  if (!rpc_recv_exact(socket, &hs, sizeof(hs))) {
-    poison_stream();
-    return -1;
-  }
+  if (const int error = receive(&hs, sizeof(hs)))
+    return error;
 
   // Every rejection from here on abandons path bytes the reply header already
   // declared, which is the same misalignment as a short read.
   if (hs.version != kRpcProtocolVersion || hs.strict_render_minor > 1) {
     poison_stream();
-    return -1;
+    return -EPROTO;
   }
 
   constexpr uint32_t kMaxPathLen = 4096;
@@ -1116,7 +1129,7 @@ int RemoteDriver::handshake_locked(int socket) {
       expected_bytes != resp.payload_bytes ||
       (hs.extra_gpu_infos != 0 && hs.gpu_info.present == 0)) {
     poison_stream();
-    return -1;
+    return -EPROTO;
   }
   if (hs.gpu_info.present != 0) {
     gpu_infos_.push_back(gpu_info_from_rpc(hs.gpu_info));
@@ -1124,27 +1137,24 @@ int RemoteDriver::handshake_locked(int socket) {
   strict_render_minor_ = hs.strict_render_minor != 0;
   if (hs.topology_path_len > 0) {
     topology_path_.resize(hs.topology_path_len);
-    if (!rpc_recv_exact(socket, topology_path_.data(), hs.topology_path_len)) {
-      poison_stream();
-      return -1;
-    }
+    if (const int error = receive(topology_path_.data(), hs.topology_path_len))
+      return error;
   }
 
   if (hs.drm_path_len > 0) {
     drm_path_.resize(hs.drm_path_len);
-    if (!rpc_recv_exact(socket, drm_path_.data(), hs.drm_path_len)) {
-      poison_stream();
-      return -1;
-    }
+    if (const int error = receive(drm_path_.data(), hs.drm_path_len))
+      return error;
   }
   for (uint32_t i = 0; i < hs.extra_gpu_infos; ++i) {
     RpcGpuInfo extra{};
-    if (!rpc_recv_exact(socket, &extra, sizeof(extra)) || extra.present == 0 ||
-        std::ranges::any_of(gpu_infos_, [&](const Sysfs::GpuInfo &gpu) {
+    if (const int error = receive(&extra, sizeof(extra)))
+      return error;
+    if (extra.present == 0 || std::ranges::any_of(gpu_infos_, [&](const Sysfs::GpuInfo &gpu) {
           return gpu.drm_render_minor == extra.drm_render_minor;
         })) {
       poison_stream();
-      return -1;
+      return -EPROTO;
     }
     gpu_infos_.push_back(gpu_info_from_rpc(extra));
   }

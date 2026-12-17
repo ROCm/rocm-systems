@@ -641,6 +641,61 @@ bool wait_for_peer_child(pid_t &child, int &status) {
   return false;
 }
 
+constexpr const char *kPeerManifest = R"({
+    "config_version": 1,
+    "vm":{"arch":"cdna5","gpu":{"device":{
+      "gpu_id":1250,"gfx_target_version":120500,"unique_id":1250,
+      "num_sdma_engines":1,"num_sdma_queues_per_engine":8}}},
+    "topology":{"root":{"name":"soc","type":"soc","children":[
+      {"name":"vram","type":"gpu_memory"},
+      {"name":"xcd0","type":"xcd","children":[
+        {"name":"l2","type":"l2_cache"},
+        {"name":"cp","type":"command_processor"},
+        {"name":"se0","type":"shader_engine","children":[
+          {"name":"cu[0:16]","type":"compute_unit"}]}]}]}},
+    "system":{"advertise_sdma_peer_links":true,
+      "endpoints":[{"id":"e5","kind":"gpu","gpu":"g5"},{"id":"e9","kind":"gpu","gpu":"g9"}],
+      "links":[{"src":"e5","dst":"e9","link_class":"infinity_fabric"}],
+      "nodes":[{"id":"tray7","gpus":[
+      {"id":"g5","gpu_id":505,"unique_id":3005,
+       "location_id":1024,"drm_render_minor":129},
+      {"id":"g9","gpu_id":909,"unique_id":3009,
+       "location_id":1280,"drm_render_minor":130}]}]},
+    "local_node":"tray7"
+  })";
+
+// Exercise the policy advertised by the manifest even when the host
+// does not permit writing topology files. The device list is inline.
+int map_embedded_peers(rj_vm_t *vm) {
+  uint32_t process = 0;
+  if (rj_vm_device_open(vm, getpid(), &process) != ROCJITSU_STATUS_SUCCESS)
+    return 5;
+  auto execute = [&](unsigned long opcode, auto &args) {
+    rj_vm_cmd_t cmd{};
+    cmd.cmd = opcode;
+    cmd.buf = &args;
+    cmd.buf_size = sizeof(args);
+    cmd.in_handle = cmd.in_mem_handle = cmd.in_proc_handle = -1;
+    return rj_vm_execute_as(vm, process, &cmd) == ROCJITSU_STATUS_SUCCESS && cmd.result == 0;
+  };
+  kfd_ioctl_alloc_memory_of_gpu_args alloc{};
+  alloc.size = 64;
+  alloc.gpu_id = 505;
+  alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
+                KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
+  if (!execute(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, alloc))
+    return 6;
+  struct {
+    kfd_ioctl_map_memory_to_gpu_args args{};
+    uint32_t ids[2]{505, 909};
+  } map;
+  map.args.handle = alloc.handle;
+  map.args.n_devices = 2;
+  if (!execute(AMDKFD_IOC_MAP_MEMORY_TO_GPU, map) || map.args.n_success != 2)
+    return 7;
+  return rj_vm_device_close(vm, process) == ROCJITSU_STATUS_SUCCESS ? 0 : 8;
+}
+
 TEST(DaemonApi, OnlyEmbeddingCanUseDeviceMetadataWithoutDiscoveryFiles) {
   ScopedTempDirectory directory;
   ASSERT_TRUE(initialize_runtime_directory(directory, "rj-da-"));
@@ -654,7 +709,7 @@ TEST(DaemonApi, OnlyEmbeddingCanUseDeviceMetadataWithoutDiscoveryFiles) {
           if (setrlimit(RLIMIT_FSIZE, &limit) != 0)
             _exit(1);
           rj_vm_t *vm = nullptr;
-          if (rj_vm_create_from_string(daemon_json().c_str(), RJ_VM_MODE_DAEMON, &vm) !=
+          if (rj_vm_create_from_string(kPeerManifest, RJ_VM_MODE_DAEMON, &vm) !=
               ROCJITSU_STATUS_SUCCESS)
             _exit(2);
           const char *topology = nullptr;
@@ -662,6 +717,10 @@ TEST(DaemonApi, OnlyEmbeddingCanUseDeviceMetadataWithoutDiscoveryFiles) {
           if (rj_vm_topology_path(vm, &topology) != ROCJITSU_STATUS_SUCCESS || !topology ||
               *topology || rj_vm_gpu_id(vm, &id) != ROCJITSU_STATUS_SUCCESS || id == 0)
             _exit(3);
+          if (bytes) {
+            if (const int error = map_embedded_peers(vm))
+              _exit(error);
+          }
           rj_vm_destroy(vm);
           TestDaemon daemon(path);
           _exit(daemon.start_status() == ROCJITSU_STATUS_ERROR && !daemon.get() &&
@@ -704,29 +763,10 @@ TEST(DaemonApi, RejectsInvalidArguments) {
 }
 
 TEST(DaemonApi, HandshakePublishesEachSelectedRenderMinor) {
-  constexpr const char *json = R"({
-    "config_version": 1,
-    "vm":{"arch":"cdna5","gpu":{"device":{
-      "gpu_id":1250,"gfx_target_version":120500,"unique_id":1250,
-      "num_sdma_engines":0}}},
-    "topology":{"root":{"name":"soc","type":"soc","children":[
-      {"name":"vram","type":"gpu_memory"},
-      {"name":"xcd0","type":"xcd","children":[
-        {"name":"l2","type":"l2_cache"},
-        {"name":"cp","type":"command_processor"},
-        {"name":"se0","type":"shader_engine","children":[
-          {"name":"cu[0:4]","type":"compute_unit"}]}]}]}},
-    "system":{"nodes":[{"id":"tray7","gpus":[
-      {"id":"g5","gpu_id":505,"unique_id":3005,
-       "location_id":1024,"drm_render_minor":129},
-      {"id":"g9","gpu_id":909,"unique_id":3009,
-       "location_id":1280,"drm_render_minor":130}]}]},
-    "local_node":"tray7"
-  })";
   ScopedTempDirectory directory;
   ASSERT_TRUE(initialize_runtime_directory(directory, "rj-da-"));
   const std::filesystem::path socket = std::filesystem::path(directory.path()) / "daemon.sock";
-  TestDaemon daemon(json, socket.c_str());
+  TestDaemon daemon(kPeerManifest, socket.c_str());
   ASSERT_EQ(daemon.start_status(), ROCJITSU_STATUS_SUCCESS);
 
   const int connection = connect_to(socket);
