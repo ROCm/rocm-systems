@@ -4,6 +4,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Removed
+
+* Removed the embedded precompiled header (PCH) and the `__HIP_ENABLE_PCH` CMake option, which has been off by default since ROCm 10.2. `__hipGetPCH` is still exported for binary compatibility and always returns a null pointer and a size of 0, and `__HIP_HAS_GET_PCH` is always `0`.
+
 ### Resolved issues
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
