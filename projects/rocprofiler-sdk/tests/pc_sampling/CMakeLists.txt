@@ -92,8 +92,8 @@ target_link_libraries(
     PRIVATE rocprofiler-sdk::rocprofiler-sdk rocprofiler-sdk::tests-build-flags
             Threads::Threads)
 
-# Only the first, pre-sampling dispatch may register for signal-less completion.
-# On systems without dispatch-log support, all five dispatches use signals.
+# Only the first, pre-sampling dispatch may register for signal-less completion. On
+# systems without dispatch-log support, all five dispatches use signals.
 foreach(_signal_less 0 1)
     rocprofiler_add_integration_execute_test(
         pc-sampling-late-configuration-signal-less-${_signal_less}
@@ -101,9 +101,9 @@ foreach(_signal_less 0 1)
         TIMEOUT 45
         LABELS "integration-tests;pc-sampling"
         PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
-        ENVIRONMENT "ROCPROFILER_PC_SAMPLING_BETA_ENABLED=on"
-                    "ROCPROFILER_QUEUE_INTERPOSITION=1"
-                    "ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS=${_signal_less}"
+        ENVIRONMENT
+            "ROCPROFILER_PC_SAMPLING_BETA_ENABLED=on" "ROCPROFILER_QUEUE_INTERPOSITION=1"
+            "ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS=${_signal_less}"
         FAIL_REGULAR_EXPRESSION
             "${ROCPROFILER_DEFAULT_FAIL_REGEX}|signal-less summary: registered=([2-9]|[1-9][0-9]+)"
         SKIP_REGULAR_EXPRESSION "PC sampling unavailable"

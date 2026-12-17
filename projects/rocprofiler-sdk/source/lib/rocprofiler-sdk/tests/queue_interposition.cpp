@@ -658,7 +658,7 @@ TEST_F(QueueInterpositionConsumerTransition, sampled_batch_matches_submitted_rin
     ASSERT_EQ(hsa_queue_create(
                   gpu.get_hsa_agent(), 256, HSA_QUEUE_TYPE_MULTI, nullptr, nullptr, 0, 0, &queue),
               HSA_STATUS_SUCCESS);
-    auto cleanup = common::scope_destructor{[&]() { hsa_queue_destroy(queue); }};
+    auto     cleanup  = common::scope_destructor{[&]() { hsa_queue_destroy(queue); }};
     uint64_t doorbell = 0;
     ASSERT_EQ(hsa_amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_DOORBELL_ID, &doorbell),
               HSA_STATUS_SUCCESS);

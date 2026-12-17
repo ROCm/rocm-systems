@@ -98,7 +98,11 @@ configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* id)
         return 0;
     };
     static auto result = rocprofiler_tool_configure_result_t{
-        sizeof(rocprofiler_tool_configure_result_t), init, [](void*) {}, nullptr,};
+        sizeof(rocprofiler_tool_configure_result_t),
+        init,
+        [](void*) {},
+        nullptr,
+    };
     return &result;
 }
 
