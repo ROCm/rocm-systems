@@ -42,15 +42,10 @@ function(hipfile_set_compiler_flags target)
         set(compiler_id "${CMAKE_${language}_COMPILER_ID}")
         set(compiler_version "${CMAKE_${language}_COMPILER_VERSION}")
 
-        # Only use default flags with include-what-you-use. Otherwise you'll
-        # clutter the output with a lot of "unrecognized flags" warnings if
-        # there's mismatch between IWYU's clang and the compiler you are using.
-        if(NOT HIPFILE_USE_IWYU)
-            if(compiler_id STREQUAL "GNU" OR compiler_id STREQUAL "NVIDIA")
-                get_hipfile_gnu_warning_flags(compiler_flags ${language} ${compiler_version})
-            elseif(compiler_id STREQUAL "Clang")
-                get_hipfile_clang_warning_flags(compiler_flags ${language} ${compiler_version})
-            endif()
+        if(compiler_id STREQUAL "GNU" OR compiler_id STREQUAL "NVIDIA")
+            get_hipfile_gnu_warning_flags(compiler_flags ${language} ${compiler_version})
+        elseif(compiler_id STREQUAL "Clang")
+            get_hipfile_clang_warning_flags(compiler_flags ${language} ${compiler_version})
         endif()
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANG_AND_ID:${language},${compiler_id}>:${compiler_flags}>)
         if(HIPFILE_USE_CODE_COVERAGE)
@@ -75,9 +70,7 @@ function(hipfile_set_compiler_flags target)
     # built as C++17 when installed and can't use std::span.
     #
     # C++ only, since HIP kernels use raw pointers by necessity, and device
-    # code can't call the standard library's assertion handlers. The
-    # warnings are skipped with IWYU for the same reason as the warning
-    # flags, above.
+    # code can't call the standard library's assertion handlers.
     #
     # CMake puts these definitions ahead of CMAKE_CXX_FLAGS on the command
     # line, so a -D or -U for either macro in CMAKE_CXX_FLAGS overrides them.
@@ -88,11 +81,9 @@ function(hipfile_set_compiler_flags target)
             $<$<COMPILE_LANGUAGE:CXX>:_GLIBCXX_ASSERTIONS>
             $<$<COMPILE_LANGUAGE:CXX>:_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST>
         )
-        if(NOT HIPFILE_USE_IWYU)
-            target_compile_options(${target} PRIVATE
-                $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Wunsafe-buffer-usage -fsafe-buffer-usage-suggestions>
-            )
-        endif()
+        target_compile_options(${target} PRIVATE
+            $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Wunsafe-buffer-usage -fsafe-buffer-usage-suggestions>
+        )
     endif()
 
     if(HIPFILE_WERROR)

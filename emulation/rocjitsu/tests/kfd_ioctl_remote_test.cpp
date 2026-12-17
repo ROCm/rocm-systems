@@ -3,6 +3,7 @@
 
 #include "kfd_ioctl_test_util.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -262,6 +263,64 @@ TEST(RemoteDriverDisconnectTest, ReportsPeerExitWithoutAnotherRpc) {
   EXPECT_EQ(notifications, 1u);
 }
 
+TEST(RemoteDriverDisconnectTest, HangupOnReusedSlotRechecksLiveSocket) {
+  int pair[2], pipefd[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+  const util::UniqueHandle peer{pair[1]};
+  rocjitsu::PrivateKfdFd socket(pair[0]);
+  socket.set_mode(rocjitsu::PrivateKfdFd::Mode::Relocate);
+  ASSERT_EQ(pipe(pipefd), 0);
+  const util::UniqueHandle reader{pipefd[0]};
+  ASSERT_EQ(close(pipefd[1]), 0);
+  // Snapshot first, then redirect before the monitor enters poll.
+  const int observed = socket.get();
+  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(observed, [&] { return dup2(pipefd[0], observed); }),
+            observed);
+  const util::UniqueHandle replacement{observed};
+  ASSERT_NE(socket.get(), observed);
+  pollfd stale{observed, POLLRDHUP, 0};
+  ASSERT_EQ(poll(&stale, 1, 0), 1);
+  ASSERT_NE(stale.revents & POLLHUP, 0);
+  EXPECT_FALSE(socket.poll_disconnect(observed));
+  // Linux returns EINVAL from poll(nfds=1) at a zero soft limit.
+  // Inject it only on this thread so sanitizer pipes still work.
+  std::thread no_poll([&] {
+#ifdef SYS_poll
+    rocjitsu::test::set_syscall_error(SYS_poll, EINVAL);
+#endif
+    rocjitsu::test::set_syscall_error(SYS_ppoll, EINVAL);
+    EXPECT_FALSE(socket.poll_disconnect(observed));
+    EXPECT_EQ(write(pair[1], "x", 1), 1);
+    EXPECT_FALSE(socket.poll_disconnect(observed));
+    char byte = 0;
+    EXPECT_EQ(recv(socket.get(), &byte, 1, MSG_DONTWAIT), 1);
+    EXPECT_EQ(byte, 'x');
+    EXPECT_EQ(shutdown(pair[1], SHUT_WR), 0);
+    EXPECT_TRUE(socket.poll_disconnect(observed));
+  });
+  no_poll.join();
+  EXPECT_TRUE(socket.poll_disconnect(observed));
+  EXPECT_TRUE(socket.poll_disconnect(socket.get()));
+}
+
+TEST(RemoteDriverDisconnectTest, ReportsSocketDisplacedBeforeMonitorStarts) {
+  int sv[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  const util::UniqueHandle server_closer{sv[1]};
+  std::jthread server([fd = sv[1]] { serve_one_handshake(fd, 0); });
+  std::promise<void> disconnected;
+  auto notified = disconnected.get_future();
+  rocjitsu::RemoteDriver driver(sv[0], [&] { disconnected.set_value(); });
+  ASSERT_EQ(driver.open_connection(), 0);
+  server.join();
+  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(sv[0], [&] { return dup2(sv[1], sv[0]); }), sv[0]);
+  const util::UniqueHandle replacement{sv[0]};
+  ASSERT_EQ(driver.start_disconnect_monitor(), 0);
+  ASSERT_EQ(notified.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  kfd_ioctl_get_version_args version{};
+  EXPECT_EQ(driver.ioctl(AMDKFD_IOC_GET_VERSION, &version), -EPROTO);
+}
+
 TEST(RemoteDriverDisconnectTest, GracefulCloseAndDestructionStopTheMonitor) {
   for (bool explicit_close : {false, true}) {
     SCOPED_TRACE(explicit_close);
@@ -310,6 +369,31 @@ TEST(RemoteDriverDisconnectTest, FailedHandshakeDoesNotStartTheMonitor) {
     EXPECT_LT(driver.open(), 0);
   }
   EXPECT_EQ(notifications.load(), 0u);
+}
+
+TEST(RemoteDriverDisconnectTest, FailedFirstAllocationDoesNotReportPeerExit) {
+  int sv[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  std::jthread server([fd = sv[1]] {
+    serve_one_handshake(fd, 0);
+    close(fd);
+  });
+  std::promise<void> disconnected;
+  auto notified = disconnected.get_future();
+  {
+    rocjitsu::RemoteDriver driver(sv[0], [&] { disconnected.set_value(); });
+    // Fail allocation of the application eventfd after a valid handshake.
+    // Keep the filter off the test runner.
+    std::jthread opener([&] {
+      rocjitsu::test::set_syscall_error(SYS_eventfd2, EMFILE);
+      EXPECT_EQ(driver.open(), -1);
+      EXPECT_EQ(errno, EMFILE);
+    });
+    opener.join();
+    server.join();
+    EXPECT_EQ(notified.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+  }
+  EXPECT_EQ(notified.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
 }
 
 // Both ends of a socketpair belong to this process, so SO_PEERCRED reports this
@@ -602,6 +686,37 @@ protected:
   void *queue_view_ = MAP_FAILED;
   size_t queue_view_size_ = 0;
 };
+
+TEST_F(DbgTrapDaemonTest, AbortingDeliveryWaitsForAnActiveRetirement) {
+  auto *driver = vm_->vm->driver();
+  driver->stage_daemon_allocations();
+  kfd_ioctl_alloc_memory_of_gpu_args alloc{};
+  alloc.size = 4096;
+  alloc.gpu_id = driver->gpu_id();
+  alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(execute(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc, sizeof(alloc), -1, nullptr), 0);
+  const auto process = driver->find_process(process_id_);
+  ASSERT_NE(process, nullptr);
+  // Model a sibling's canonical retirement while it owns the operation
+  // lock. A disconnected session has no caller to retry an ordinary FREE.
+  std::unique_lock operation(process->op_mutex_);
+  ++process->canonical_retirements_pending_;
+  std::promise<void> started;
+  auto result = std::async(std::launch::async, [&] {
+    started.set_value();
+    return driver->finish_allocation_delivery(process_id_, alloc.handle, true);
+  });
+  started.get_future().wait();
+  EXPECT_EQ(result.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+  --process->canonical_retirements_pending_;
+  operation.unlock();
+  ASSERT_EQ(result.get(), 0);
+  const auto address = alloc.va_addr;
+  alloc.va_addr = 0;
+  ASSERT_EQ(execute(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc, sizeof(alloc), -1, nullptr), 0);
+  EXPECT_EQ(alloc.va_addr, address);
+  EXPECT_EQ(driver->finish_allocation_delivery(process_id_, alloc.handle, true), 0);
+}
 
 TEST_F(DbgTrapDaemonTest, SharedMemDupFailureIsNotReportedAsMissingBacking) {
   kfd_ioctl_alloc_memory_of_gpu_args allocation{};
@@ -1548,6 +1663,30 @@ void check_mmap_reply_ownership(bool fallback) {
     allocation.size = page;
     ASSERT_EQ(driver.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
     ASSERT_EQ(aliases(), 2);
+    // Fill the client table while the peer still sends SCM_RIGHTS.
+    // Use the retained allocation only for its matching offset.
+    if (!fallback) {
+      rlimit saved{};
+      ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+      const int first_free = dup(backing.get());
+      ASSERT_GE(first_free, 0);
+      ASSERT_EQ(close(first_free), 0);
+      auto full = saved;
+      full.rlim_cur = first_free;
+      ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &full), 0);
+      auto *view = driver.mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_SHARED, 1 << 12);
+      auto *missing = driver.mmap(nullptr, page, PROT_READ, MAP_SHARED, 2 << 12);
+      const int error = errno;
+      ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
+      ASSERT_NE(view, MAP_FAILED);
+      *static_cast<unsigned char *>(view) = 19;
+      unsigned char value{};
+      EXPECT_EQ(pread(backing.get(), &value, 1, 0), 1);
+      EXPECT_EQ(value, 19);
+      EXPECT_EQ(munmap(view, page), 0);
+      EXPECT_EQ(missing, MAP_FAILED);
+      EXPECT_EQ(error, EMFILE);
+    }
     for (unsigned index = 0; index < 12; ++index) {
       SCOPED_TRACE(index);
       const unsigned operation = index % 3;
@@ -1609,6 +1748,9 @@ TEST(RemoteDriverExportTest, ExportRequiresTransferredDescriptor) {
     SCOPED_TRACE(transfer);
     int sv[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    const int slot = dup(unrelated.get());
+    ASSERT_GE(slot, 0);
+    ASSERT_EQ(close(slot), 0);
     std::jthread server([&, server_fd = sv[1]] {
       const CloseOnScopeExit closer{server_fd};
       rocjitsu::RpcHeader header{};
@@ -1626,6 +1768,16 @@ TEST(RemoteDriverExportTest, ExportRequiresTransferredDescriptor) {
         const int fd = backing.get();
         ASSERT_EQ(rocjitsu::rpc_send_msg(server_fd, &response, sizeof(response), &fd, 1),
                   sizeof(response));
+        // The reply is not complete until we send its payload. Replace
+        // the received alias in that interval, before the caller can
+        // publish it. The file and policy must travel together.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::yield();
+        ASSERT_TRUE(rocjitsu::PrivateKfdFd::owns(slot));
+        EXPECT_EQ(
+            rocjitsu::PrivateKfdFd::replace(slot, [&] { return dup2(unrelated.get(), slot); }),
+            slot);
       } else {
         ASSERT_TRUE(rocjitsu::rpc_send_exact(server_fd, &response, sizeof(response)));
       }
@@ -1634,22 +1786,242 @@ TEST(RemoteDriverExportTest, ExportRequiresTransferredDescriptor) {
     });
     rocjitsu::RemoteDriver driver(sv[0]);
     kfd_ioctl_export_dmabuf_args exported{};
-    uint32_t received_mapping_flags = 0;
-    EXPECT_EQ(driver.ioctl(AMDKFD_IOC_EXPORT_DMABUF, &exported, {}, &received_mapping_flags),
+    rocjitsu::RemoteDriver::ExportedBuffer buffer;
+    EXPECT_EQ(driver.ioctl(AMDKFD_IOC_EXPORT_DMABUF, &exported, {}, &buffer),
               transfer ? 0 : -EPROTO);
     if (transfer) {
-      EXPECT_EQ(received_mapping_flags, mapping_flags);
-      const CloseOnScopeExit received{static_cast<int>(exported.dmabuf_fd)};
+      EXPECT_EQ(buffer.mapping_flags, mapping_flags);
+      const CloseOnScopeExit received{buffer.fd.release()};
+      EXPECT_EQ(received.get(), static_cast<int>(exported.dmabuf_fd));
+      EXPECT_NE(received.get(), slot);
+      EXPECT_EQ(close(slot), 0);
       EXPECT_NE(received.get(), unrelated.get());
       struct stat info {};
       ASSERT_EQ(fstat(received.get(), &info), 0);
       EXPECT_EQ(info.st_size, bytes);
     } else {
-      EXPECT_EQ(received_mapping_flags, 0u);
+      EXPECT_EQ(buffer.mapping_flags, 0u);
       EXPECT_EQ(static_cast<int>(exported.dmabuf_fd), -1);
     }
     EXPECT_GE(fcntl(unrelated.get(), F_GETFD), 0);
     server.join();
+  }
+}
+
+static void check_refused_allocation(bool vacant_source) {
+  int sv[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  const CloseOnScopeExit backing{memfd_create("busy-reply", MFD_CLOEXEC)};
+  ASSERT_TRUE(backing);
+  const CloseOnScopeExit slot{dup(backing.get())};
+  ASSERT_TRUE(slot);
+  std::jthread server([&] {
+    const CloseOnScopeExit peer{sv[1]};
+    for (unsigned long op : {AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, AMDKFD_IOC_GET_VERSION}) {
+      rocjitsu::RpcHeader header{};
+      ASSERT_TRUE(rocjitsu::rpc_recv_exact(peer.get(), &header, sizeof(header)));
+      rocjitsu::RpcIoctlRequest request{};
+      ASSERT_TRUE(rocjitsu::rpc_recv_exact(peer.get(), &request, sizeof(request)));
+      ASSERT_EQ(request.ioctl_cmd, op);
+      header.payload_bytes -= sizeof(request);
+      std::vector<uint8_t> data(header.payload_bytes);
+      ASSERT_TRUE(rocjitsu::rpc_recv_exact(peer.get(), data.data(), data.size()));
+      const int fd = backing.get();
+      const bool alloc = op == AMDKFD_IOC_ALLOC_MEMORY_OF_GPU;
+      if (alloc) {
+        header.opcode = rocjitsu::RPC_ACCEPT_ALLOCATION;
+        kfd_ioctl_alloc_memory_of_gpu_args reply{};
+        reply.handle = 42;
+        ASSERT_EQ(data.size(), sizeof(reply));
+        std::memcpy(data.data(), &reply, sizeof(reply));
+      }
+      ASSERT_EQ(rocjitsu::rpc_send_msg(peer.get(), &header, sizeof(header), &fd, alloc ? 1 : 0),
+                sizeof(header));
+      ASSERT_TRUE(rocjitsu::rpc_send_exact(peer.get(), data.data(), data.size()));
+      if (alloc) {
+        rocjitsu::RpcHeader undo{};
+        ASSERT_TRUE(rocjitsu::rpc_recv_exact(peer.get(), &undo, sizeof(undo)));
+        ASSERT_EQ(undo.opcode, rocjitsu::RPC_ABORT_ALLOCATION);
+        ASSERT_EQ(undo.request_id, header.request_id);
+        ASSERT_EQ(undo.payload_bytes, 0u);
+        ASSERT_TRUE(rocjitsu::rpc_send_exact(peer.get(), &undo, sizeof(undo)));
+      }
+    }
+  });
+  rocjitsu::RemoteDriver driver(sv[0]);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  const int source = vacant_source ? dup(slot.get()) : backing.get();
+  ASSERT_GE(source, 0);
+  ASSERT_TRUE(pending.reserve(source, vacant_source ? -1 : slot.get()));
+  // A fixed mapping can pick a pin above the flushing slot even
+  // though a new SCM_RIGHTS arrival cannot choose its number.
+  EXPECT_EQ(rocjitsu::PrivateKfdFd::close_stream(slot.get(),
+                                                 [&] {
+                                                   rocjitsu::PrivateKfdFd pin(
+                                                       rocjitsu::PrivateKfdFd::Mode::Busy);
+                                                   EXPECT_GT(pin.pin(backing.get()), slot.get());
+                                                   return 0;
+                                                 }),
+            0);
+  kfd_ioctl_alloc_memory_of_gpu_args alloc{};
+  if (vacant_source) {
+    // Native dup and F_DUPFD can read this number until the syscall.
+    // A daemon reply must not install an alias of the GPU buffer here.
+    EXPECT_EQ(close(source), 0);
+    EXPECT_EQ(driver.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc), -EBUSY);
+    EXPECT_EQ(dup(source), -1);
+    EXPECT_EQ(errno, EBADF);
+  } else {
+    EXPECT_EQ(rocjitsu::PrivateKfdFd::close_stream(
+                  slot.get(), [&] { return driver.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc); }),
+              -EBUSY);
+  }
+  EXPECT_EQ(alloc.handle, 0u);
+  pending.returned();
+  pending.complete();
+  EXPECT_TRUE(pending.finish());
+  kfd_ioctl_get_version_args version{};
+  EXPECT_EQ(driver.ioctl(AMDKFD_IOC_GET_VERSION, &version), 0);
+}
+
+TEST(RemoteDriverExportTest, BusySlotDrainsReplyAndUndoesRemoteAllocation) {
+  check_refused_allocation(false);
+  check_refused_allocation(true);
+}
+
+TEST(RemoteDriverDisconnectTest, CancellationBeforeSendKeepsConnection) {
+  int sv[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  const util::UniqueHandle peer{sv[1]};
+  std::atomic<bool> lost{false};
+  rocjitsu::RemoteDriver driver(sv[0], [&] { lost.store(true); });
+  std::jthread handshake([fd = sv[1]] { serve_one_handshake(fd, 0); });
+  const util::UniqueHandle kfd{driver.open()};
+  ASSERT_TRUE(kfd);
+  handshake.join();
+  auto version = [&] {
+    kfd_ioctl_get_version_args args{};
+    EXPECT_EQ(driver.ioctl(AMDKFD_IOC_GET_VERSION, &args), 0);
+    EXPECT_EQ(args.major_version, 1u);
+  };
+  for (bool queue : {true, false}) {
+    std::jthread first(version);
+    rocjitsu::RpcHeader header{};
+    ASSERT_TRUE(rocjitsu::rpc_recv_exact(sv[1], &header, sizeof(header)));
+    std::vector<uint8_t> body(header.payload_bytes);
+    ASSERT_TRUE(rocjitsu::rpc_recv_exact(sv[1], body.data(), body.size()));
+    pthread_t second{};
+    std::atomic<bool> pending{false};
+    auto worker = [&] {
+      pthread_cancel(pthread_self());
+      pending.store(true);
+      version();
+    };
+    if (queue) {
+      ASSERT_EQ(pthread_create(
+                    &second, nullptr,
+                    +[](void *arg) -> void * {
+                      (*static_cast<decltype(worker) *>(arg))();
+                      return nullptr;
+                    },
+                    &worker),
+                0);
+      while (!pending.load())
+        std::this_thread::yield();
+    }
+    kfd_ioctl_get_version_args reply{};
+    reply.major_version = 1;
+    header.payload_bytes = sizeof(reply);
+    ASSERT_TRUE(rocjitsu::rpc_send_exact(sv[1], &header, sizeof(header)));
+    ASSERT_TRUE(rocjitsu::rpc_send_exact(sv[1], &reply, sizeof(reply)));
+    first.join();
+    if (queue) {
+      void *result = nullptr;
+      ASSERT_EQ(pthread_join(second, &result), 0);
+      EXPECT_EQ(result, PTHREAD_CANCELED);
+    }
+    pollfd pfd{sv[1], POLLIN, 0};
+    ASSERT_EQ(poll(&pfd, 1, 0), 0);
+    EXPECT_FALSE(lost.load());
+  }
+}
+
+TEST(RemoteDriverExportTest, CancellationReleasesAReceivedDescriptor) {
+#if defined(__clang__)
+#if __has_feature(thread_sanitizer)
+  GTEST_SKIP() << "Clang TSan misses mutex operations during cancellation of recvmsg";
+#endif
+#endif
+  for (bool debug : {false, true}) {
+    int sv[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    std::promise<void> disconnected;
+    auto notified = disconnected.get_future();
+    rocjitsu::RemoteDriver driver(sv[0], [&] { disconnected.set_value(); });
+    std::jthread handshake([fd = sv[1]] { serve_one_handshake(fd, 0); });
+    const util::UniqueHandle kfd{driver.open()};
+    ASSERT_TRUE(kfd);
+    handshake.join();
+    const CloseOnScopeExit server{sv[1]};
+    const CloseOnScopeExit file{memfd_create("reply", MFD_CLOEXEC)};
+    ASSERT_TRUE(file);
+    const int slot = dup(file.get());
+    ASSERT_GE(slot, 0);
+    ASSERT_EQ(close(slot), 0);
+    auto call = [&] {
+      if (debug) {
+        kfd_ioctl_dbg_trap_args args{};
+        args.pid = getpid();
+        args.op = KFD_IOC_DBG_TRAP_ENABLE;
+        args.enable.dbg_fd = file.get();
+        return driver.ioctl(AMDKFD_IOC_DBG_TRAP, &args);
+      }
+      kfd_ioctl_export_dmabuf_args out{};
+      return driver.ioctl(AMDKFD_IOC_EXPORT_DMABUF, &out);
+    };
+    pthread_t client;
+    ASSERT_EQ(pthread_create(
+                  &client, nullptr,
+                  +[](void *arg) -> void * {
+                    (*static_cast<decltype(call) *>(arg))();
+                    return nullptr;
+                  },
+                  &call),
+              0);
+    rocjitsu::RpcHeader header{};
+    int transferred[3];
+    size_t n = 3;
+    ASSERT_EQ(rocjitsu::rpc_recv_msg(server.get(), &header, sizeof(header), transferred, &n),
+              sizeof(header));
+    ASSERT_EQ(n, debug ? 3u : 0u);
+    for (size_t i = 0; i < n; ++i)
+      EXPECT_EQ(close(transferred[i]), 0);
+    std::vector<uint8_t> request(header.payload_bytes);
+    ASSERT_TRUE(rocjitsu::rpc_recv_exact(server.get(), request.data(), request.size()));
+    if (!debug) {
+      const int fd = file.get();
+      header.payload_bytes = sizeof(kfd_ioctl_export_dmabuf_args) + sizeof(uint32_t);
+      ASSERT_EQ(rocjitsu::rpc_send_msg(server.get(), &header, sizeof(header), &fd, 1),
+                sizeof(header));
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+      EXPECT_TRUE(rocjitsu::PrivateKfdFd::owns(slot));
+    } else {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (fcntl(slot, F_GETFD) != -1 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+      EXPECT_EQ(fcntl(slot, F_GETFD), -1);
+    }
+    EXPECT_EQ(pthread_cancel(client), 0);
+    void *result{};
+    ASSERT_EQ(pthread_join(client, &result), 0);
+    EXPECT_EQ(result, PTHREAD_CANCELED);
+    EXPECT_EQ(notified.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    EXPECT_FALSE(rocjitsu::PrivateKfdFd::owns(slot));
+    EXPECT_EQ(fcntl(slot, F_GETFD), -1);
+    kfd_ioctl_get_version_args version{};
+    EXPECT_EQ(driver.ioctl(AMDKFD_IOC_GET_VERSION, &version), -EPROTO);
   }
 }
 
@@ -2928,6 +3300,23 @@ TEST(RemoteDriverStreamPoisonTest, DaemonReportedEpermReachesTheCallerAsEperm) {
   errno = 12345;
   EXPECT_EQ(rd.mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, 0), MAP_FAILED);
   EXPECT_EQ(errno, EPERM) << "the daemon's EPERM was mistaken for an absent errno";
+}
+
+// A sibling may lack the original ALLOC descriptor. A render response
+// without the alias must never turn its mapping into anonymous memory.
+TEST(RemoteDriverStreamPoisonTest, MissingRenderBackingRejectsWithoutReplacing) {
+  int sv[2];
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+  const CloseOnScopeExit server_closer{sv[1]};
+  rocjitsu::RpcHeader reply{};
+  reply.opcode = rocjitsu::RPC_MMAP;
+  reply.payload_bytes = sizeof(rocjitsu::RpcMmapResponse);
+  rocjitsu::RpcMmapResponse body{};
+  ASSERT_TRUE(rocjitsu::rpc_send_exact(sv[1], &reply, sizeof(reply)));
+  ASSERT_TRUE(rocjitsu::rpc_send_exact(sv[1], &body, sizeof(body)));
+  rocjitsu::RemoteDriver driver(sv[0]);
+  EXPECT_EQ(driver.mmap(nullptr, 4096, PROT_READ, MAP_SHARED, 4096), MAP_FAILED);
+  EXPECT_EQ(errno, EAGAIN);
 }
 
 // A munmap whose reply never arrives has already put its request on the wire, so

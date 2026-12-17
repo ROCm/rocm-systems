@@ -534,10 +534,12 @@ void Recorder::record(ncclComm_t* comms, int ndev, const int* devlist) {
 
   rcclApiCall call(rrCommInitAll);
   call.root = ndev;
-  call.sendbuff = devlist;
+  // Recorded before ncclCommInitAll validates ndev, so a non-positive count must not index devlist.
+  // The replayer reads a devlist only when sendbuff is set, so the header must agree with the payload.
+  call.sendbuff = ndev > 0 ? devlist : nullptr;
   record(call);
 
-  if (devlist) {
+  if (call.sendbuff) {
     if (output_json) {
       outputFile << ", devlist : [";
       for (int i = 0; i < call.root - 1; i++) outputFile << devlist[i] << ", ";
