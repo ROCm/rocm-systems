@@ -339,7 +339,8 @@ foreach(_dda_param
     "RCCL_PARAM(DdaLLOneShotThreshold, \"DDA_LL_ONESHOT_THRESHOLD\", (size_t)(1) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128OneShotThreshold, \"DDA_LL128_ONESHOT_THRESHOLD\", (size_t)(4) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128AsyncWire, \"DDA_LL128_ASYNC_WIRE\", 0)"
-    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)")
+    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)"
+    "RCCL_PARAM(DdaAgHier, \"DDA_AG_HIER\", 0)")
   rccl_assert_source_line("${_rccl_src_root}/rccl_wrap.cc" "${_dda_param}" "algorithms/dda/dda-coll-seams.cc")
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/dda-coll-seams.cc" "${_dda_param}"
     "the rccl_wrap.cc DDA param")
@@ -1247,6 +1248,7 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollectives collectives-test.cc
     fakes/profiler_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
+    fakes/sched_stubs.cc
     fakes/strongstream_stubs.cc
     fakes/sym_kernels_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)

@@ -12,6 +12,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include "ScopedHook.h"
@@ -58,8 +59,23 @@ ncclRmaSocketProxyRequest& ArmRequest(Scene& scene, ncclRmaSocketProxyRequestTyp
   return req;
 }
 
-TEST_F(RmaSocketMicrotest, Init_AmdPlatformReportsUnsupportedAndClearsContext) {
-  ncclGdrCopy = reinterpret_cast<gdr_t>(0x1);
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+TEST_F(RmaSocketMicrotest, Init_AmdPlatformInitializesSocketDevicesWithoutGdrCopy) {
+  ncclGdrCopy = nullptr;  // AMD copies device buffers through hipMemcpy staging; GDRCopy is not needed
+  ScopedHook initDevices(g_ncclNetSocketInitDevices, [](const char* name) {
+    EXPECT_STREQ(name, "RMA/Socket");
+    return ncclSuccess;
+  });
+  void* ctx = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(ncclRmaSocketProxyInit(&ctx, 7, nullptr), ncclSuccess);
+  EXPECT_EQ(ctx, nullptr);
+  EXPECT_EQ(ncclRmaSocketProxyRefCount, 1);
+  EXPECT_EQ(initDevices.calls, 1);
+}
+#else
+TEST_F(RmaSocketMicrotest, Init_WithoutGdrCopyFailsAndClearsContext) {
+  ncclGdrCopy = nullptr;
   ScopedHook initDevices(g_ncclNetSocketInitDevices, [](const char*) { return ncclSuccess; });
   void* ctx = reinterpret_cast<void*>(0x1);
 
@@ -67,6 +83,17 @@ TEST_F(RmaSocketMicrotest, Init_AmdPlatformReportsUnsupportedAndClearsContext) {
   EXPECT_EQ(ctx, nullptr);
   EXPECT_EQ(ncclRmaSocketProxyRefCount, 0);
   EXPECT_EQ(initDevices.calls, 0);
+}
+#endif
+
+TEST_F(RmaSocketMicrotest, Init_SocketDeviceDiscoveryFailureLeavesPluginUninitialized) {
+  ncclGdrCopy = reinterpret_cast<gdr_t>(0x1);
+  ScopedHook initDevices(g_ncclNetSocketInitDevices, [](const char*) { return ncclSystemError; });
+  void* ctx = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(ncclRmaSocketProxyInit(&ctx, 7, nullptr), ncclSystemError);
+  EXPECT_EQ(ncclRmaSocketProxyRefCount, 0);
+  EXPECT_EQ(initDevices.calls, 1);
 }
 
 TEST_F(RmaSocketMicrotest, Init_ExistingInitializationAddsReferenceWithoutReinitializingDevices) {
@@ -115,6 +142,8 @@ TEST_F(RmaSocketMicrotest, GetProperties_DelegatesThenMarksGinProxyDevice) {
   EXPECT_EQ(ncclRmaSocketProxyGetProperties(2, &props), ncclSuccess);
   EXPECT_EQ(props.speed, 123);
   EXPECT_EQ(props.netDeviceType, NCCL_NET_DEVICE_GIN_PROXY);
+  // The socket NET plugin is host-only, but RMA/Socket registers device MRs itself.
+  EXPECT_EQ(props.ptrSupport, NCCL_PTR_HOST | NCCL_PTR_CUDA);
   EXPECT_EQ(getProperties.calls, 1);
 }
 
@@ -426,6 +455,7 @@ TEST_F(RmaSocketMicrotest, ProgressSendTask_InvalidOrClosedPutAckReturnsRemoteEr
   EXPECT_EQ(ncclRmaSocketProxyProgressSendTask(&scene.comm, 0, &task), ncclRemoteError);
 }
 
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketMicrotest, ProgressSendTask_CudaPayloadReadsChunkThroughGdrMappingAndKeepsLocalWatermark) {
   Scene scene(/*nranks=*/1);
   std::array<unsigned char, 12> device{};
@@ -469,6 +499,45 @@ TEST_F(RmaSocketMicrotest, ProgressSendTask_CudaPayloadReadsChunkThroughGdrMappi
   EXPECT_EQ(sender.count, 0);
   EXPECT_EQ(sender.lastCompletedRequestGlobalId, UINT64_MAX);
 }
+#else
+TEST_F(RmaSocketMicrotest, ProgressSendTask_CudaPayloadReadsChunkThroughHipCopyAndKeepsLocalWatermark) {
+  Scene scene(/*nranks=*/1);
+  std::array<unsigned char, 12> device{{0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0}};
+  auto source = Scene::MakeDeviceMr(device.data(), device.size());
+  std::array<unsigned char, 8> staging{};
+  auto& sender = scene.senders[0];
+  sender.buffer = staging.data();
+  sender.count = 1;
+  auto& task = sender.tasks[0];
+  // The remote requester's id: completing the reply must not move this side's PUT watermark.
+  task.controlMsg.type = ncclRmaSocketProxyMsgTypeRespondGetData;
+  task.controlMsg.requestId = 99;
+  task.controlMsgOffset = sizeof(task.controlMsg);
+  task.srcPtr = device.data() + 2;
+  task.srcHandle = &source;
+  task.srcType = NCCL_PTR_CUDA;
+  task.size = staging.size();
+  rma_socket_test::ScopedHipDeviceCopy hip;
+  ScopedHook progress(g_ncclSocketProgress, [&staging](int op, ncclSocket*, void* ptr, int size, int* offset,
+                                                       bool* closed) {
+    EXPECT_EQ(op, NCCL_SOCKET_SEND);
+    EXPECT_EQ(ptr, staging.data());
+    EXPECT_EQ(size, static_cast<int>(staging.size()));
+    *offset = size;
+    *closed = false;
+    return ncclSuccess;
+  });
+
+  EXPECT_EQ(ncclRmaSocketProxyProgressSendTask(&scene.comm, 0, &task), ncclSuccess);
+  ASSERT_EQ(g_hipMemcpyAsyncArgs.size(), 1u);
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].dst, staging.data());
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].src, device.data() + 2);
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].bytes, staging.size());
+  EXPECT_EQ(staging, (std::array<unsigned char, 8>{{1, 2, 3, 4, 5, 6, 7, 8}}));
+  EXPECT_EQ(sender.count, 0);
+  EXPECT_EQ(sender.lastCompletedRequestGlobalId, UINT64_MAX);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 
 TEST_F(RmaSocketMicrotest, ProgressSendTask_MultiChunkPayloadAdvancesSourceAndCompletesOnSecondChunk) {
   Scene scene(/*nranks=*/1);
@@ -644,6 +713,28 @@ TEST_F(RmaSocketMicrotest, ValidatePutArgs_SignalOnlyPutPublishesSignalMetadata)
   EXPECT_EQ(args.signalMrId, 7u);
 }
 
+// Graph-captured RMA without GDRCopy registers its persistent signals as host memory.
+TEST_F(RmaSocketMicrotest, ValidatePutArgs_HostBackedSignalIsAccepted) {
+  Scene scene;
+  alignas(uint64_t) std::array<unsigned char, 16> signalData{};
+  auto signal = scene.MakeMr(signalData.data(), signalData.size(), NCCL_PTR_HOST, 7);
+  ncclRmaSocketProxyPutArgs args{};
+
+  ASSERT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 1, true,
+                                              sizeof(uint64_t), &signal, NCCL_NET_SIGNAL_OP_ADD, &args),
+            ncclSuccess);
+  EXPECT_EQ(args.opFlags, NCCL_RMA_SOCKET_OP_HAS_SIGNAL);
+  EXPECT_EQ(args.signalMrId, 7u);
+
+  // The alignment and range checks apply to host signals too.
+  EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true, 1,
+                                              &signal, NCCL_NET_SIGNAL_OP_INC, &args),
+            ncclInvalidArgument);
+  EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true,
+                                              signalData.size(), &signal, NCCL_NET_SIGNAL_OP_INC, &args),
+            ncclInvalidArgument);
+}
+
 TEST_F(RmaSocketMicrotest, ValidatePutArgs_InvalidSignalHandleOperationTypeAlignmentOrRangeIsRejected) {
   Scene scene;
   alignas(uint64_t) std::array<unsigned char, 16> signalData{};
@@ -656,7 +747,7 @@ TEST_F(RmaSocketMicrotest, ValidatePutArgs_InvalidSignalHandleOperationTypeAlign
   EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true, 0,
                                               &signal, 99, &args),
             ncclInvalidArgument);
-  signal.type = NCCL_PTR_HOST;
+  signal.type = NCCL_PTR_DMABUF;
   EXPECT_EQ(ncclRmaSocketProxyValidatePutArgs(scene.contexts.data(), 0, 0, nullptr, 0, 0, nullptr, 0, true, 0,
                                               &signal, NCCL_NET_SIGNAL_OP_INC, &args),
             ncclInvalidUsage);
@@ -1010,6 +1101,58 @@ TEST_F(RmaSocketMicrotest, ProgressComm_SendFailureRecordsLastError) {
   EXPECT_EQ(ncclRmaSocketProxyProgressComm(&scene.comm), ncclRemoteError);
   EXPECT_EQ(scene.comm.lastError, ncclRemoteError);
 }
+
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+// The progress thread starts on the default device. ProgressComm must bind it to the comm's device once per
+// thread (not per call) and rebind when the comm's device differs, or the staging copies miss the pooled side
+// stream. boundDev is thread_local, so each case runs on a fresh thread.
+TEST_F(RmaSocketMicrotest, ProgressComm_BindsProgressThreadToSideStreamDeviceOncePerThread) {
+  Scene scene(/*nranks=*/1);
+  scene.receivers[0].recvState = ncclRmaSocketProxyRecvStateClosed;
+  scene.comm.sideStreamHeld = true;
+  scene.comm.sideStreamDev = 3;
+  std::vector<int> devices;
+  ScopedHook setDevice(g_hipSetDevice, [&devices](int dev) {
+    devices.push_back(dev);
+    return hipSuccess;
+  });
+
+  ncclResult_t results[4] = {ncclInternalError, ncclInternalError, ncclInternalError, ncclInternalError};
+  std::thread([&] {
+    results[0] = ncclRmaSocketProxyProgressComm(&scene.comm);
+    results[1] = ncclRmaSocketProxyProgressComm(&scene.comm);
+    scene.comm.sideStreamDev = 5;
+    results[2] = ncclRmaSocketProxyProgressComm(&scene.comm);
+    results[3] = ncclRmaSocketProxyProgressComm(&scene.comm);
+  }).join();
+
+  for (ncclResult_t r : results) EXPECT_EQ(r, ncclSuccess);
+  EXPECT_EQ(devices, (std::vector<int>{3, 5}));
+}
+
+TEST_F(RmaSocketMicrotest, ProgressComm_SetDeviceFailureIsReturned) {
+  Scene scene(/*nranks=*/1);
+  scene.comm.sideStreamHeld = true;
+  scene.comm.sideStreamDev = 7;
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipErrorInvalidDevice; });
+
+  ncclResult_t res = ncclSuccess;
+  std::thread([&] { res = ncclRmaSocketProxyProgressComm(&scene.comm); }).join();
+  EXPECT_EQ(res, ncclUnhandledCudaError);
+}
+
+TEST_F(RmaSocketMicrotest, ProgressComm_WithoutSideStreamDoesNotBindDevice) {
+  Scene scene(/*nranks=*/1);
+  scene.receivers[0].recvState = ncclRmaSocketProxyRecvStateClosed;
+  scene.comm.sideStreamHeld = false;
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipSuccess; });
+
+  ncclResult_t res = ncclInternalError;
+  std::thread([&] { res = ncclRmaSocketProxyProgressComm(&scene.comm); }).join();
+  EXPECT_EQ(res, ncclSuccess);
+  EXPECT_EQ(setDevice.calls, 0);
+}
+#endif
 
 TEST_F(RmaSocketMicrotest, Progress_NullContextIsNoOpAndValidContextUsesOwningComm) {
   EXPECT_EQ(ncclRmaSocketProxyProgress(nullptr), ncclSuccess);

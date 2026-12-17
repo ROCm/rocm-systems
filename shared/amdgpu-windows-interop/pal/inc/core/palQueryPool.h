@@ -33,6 +33,7 @@
 
 #include "pal.h"
 #include "palGpuMemoryBindable.h"
+#include "palSpan.h"
 
 namespace Pal
 {
@@ -140,54 +141,87 @@ public:
     ///
     /// Multiple consecutive query results can be retrieved with one call.
     ///
-    /// @param [in]     flags      Flags that control the result data layout and how the results are retrieved.
-    /// @param [in]     queryType  Specifies what data the query slots must produce.
-    /// @param [in]     startQuery First query pool slot to retrieve data for.
-    /// @param [in]     queryCount Number of query pool slots to retrieve data for.
-    /// @param [in]     pMappedGpuAddr Specify the query buffer mapped address. If the parameter equals nullptr,
-    //                                 this method will use Map\UnMap to access the data.
-    /// @param [in,out] pDataSize  Input value specifies the available size in pData in bytes; output value reports the
-    ///                            number of bytes required to hold all result data.
-    /// @param [out]    pData      Location where the query results should be written. Can be null in order to query the
-    ///                            required size. The data returned depends on the query pool type and flags. All data
-    ///                            entries are either uint32 or uint64 integers. One or more type-specific entries will
-    ///                            be optionally followed by one entry for availability. The type-specific data is:<br>
-    ///                            + QueryOcclusion: One entry to store the zPass count.
-    ///                            + QueryPipelineStats: One entry per statistic enabled in the create info. The stats
-    ///                              will be written in the appropriate order for each PAL client.
-    /// @param [in]     stride     Stride in bytes between subsequent query result data or zero to request tightly
-    ///                            packed result data.
+    /// @param [in]  flags       Flags that control the result data layout and how the results are retrieved.
+    /// @param [in]  queryType   Specifies what data the query slots must produce.
+    /// @param [in]  startQuery  First query pool slot to retrieve data for.
+    /// @param [in]  queryCount  Number of query pool slots to retrieve data for.
+    /// @param [in]  stride      Stride in bytes between subsequent query result data or zero to request tightly
+    ///                          packed result data.
+    /// @param [out] pDataSize   Reports the number of bytes required to hold all result data. If "data" is valid, this
+    ///                          can be thought of as the length of its written subspan.
+    /// @param [out] data        Location where the query results should be written. Can be empty in order to query the
+    ///                          required size. The data returned depends on the query pool type and flags. All data
+    ///                          entries are either uint32 or uint64 integers. One or more type-specific entries will
+    ///                          be optionally followed by one entry for availability. The type-specific data is:<br>
+    ///                          + QueryOcclusion: One entry to store the zPass count.
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION >= 1023
+    ///                          + StreamoutStats: One entry for primStorageNeeded if the OnlyPrimNeeded flag is used,
+    ///                            otherwise two entires for primCountWritten and primStorageNeeded, in that order.
+#endif
+    ///                          + QueryPipelineStats: One entry per statistic enabled in the create info. The stats
+    ///                            will be written in the appropriate order for each PAL client.
+    /// @param [in]  mappedMem   The query pool's mapped CPU memory range starting at the beginning of the pool. This is
+    ///                          an optional optimization. If it is an empty span, PAL will internally Map and Unmap the
+    ///                          query pool's bound GPU memory.
     ///
-    /// @returns Success if query results were successfully returned in pData, or NotReady if any of the requested query
+    /// @returns Success if query results were successfully written to "data", or NotReady if any of the requested query
     ///          slots does not yet have results available.  Otherwise, one of the following error codes may be
     ///          returned:
     ///          + ErrorInvalidValue if the range defined by startQuery and queryCount is not valid for this query pool.
     ///          + ErrorGpuMemoryNotBound if the query pool requires GPU memory but none is bound.
-    ///          + ErrorInvalidMemorySize if pData is non-null and the value stored in pDataSize is too small.
+    ///          + ErrorInvalidMemorySize if "data" is non-empty and is too small.
     virtual Result GetResults(
+        QueryResultFlags           flags,
+        QueryType                  queryType,
+        uint32                     startQuery,
+        uint32                     queryCount,
+        size_t                     stride,
+        size_t*                    pDataSize,
+        const Util::ByteSpan&      data,
+        const Util::ConstByteSpan& mappedMem) = 0;
+
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1021
+    Result GetResults(
         QueryResultFlags flags,
         QueryType        queryType,
         uint32           startQuery,
         uint32           queryCount,
         const void*      pMappedGpuAddr,
-        size_t*          pDataSize,
+        size_t*          pDataSize, // In the old interface, it tells us how big pData is as well as being an output.
         void*            pData,
-        size_t           stride) = 0;
+        size_t           stride)
+    {
+        return GetResults(flags, queryType, startQuery, queryCount, stride, pDataSize,
+                          Util::ByteSpan::FromBytes(pData, (pDataSize != nullptr) ? *pDataSize : 0),
+                          Util::ConstByteSpan::FromBytes(pMappedGpuAddr, SIZE_MAX));
+    }
+#endif
 
     /// Use CPU to reset the query pool slots.
     ///
     /// Supported for occlusion and video decode statistics query pools.
     ///
-    /// @param [in]     startQuery     First query pool slot to reset.
-    /// @param [in]     queryCount     Number of query pool slots to reset.
-    /// @param [in]     pMappedCpuAddr Specify the query buffer mapped address. If the parameter equals nullptr,
-    //                                 this method will use Map/UnMap to access the data.
+    /// @param [in] startQuery   First query pool slot to reset.
+    /// @param [in] queryCount   Number of query pool slots to reset.
+    /// @param [out] mappedMem   The query pool's mapped CPU memory range starting at the beginning of the pool. This is
+    ///                          an optional optimization. If it is an empty span, PAL will internally Map and Unmap the
+    ///                          query pool's bound GPU memory.
     ///
     /// @returns Success if the reset was successfully performed.
     virtual Result Reset(
+        uint32                startQuery,
+        uint32                queryCount,
+        const Util::ByteSpan& mappedMem) = 0;
+
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1021
+    Result Reset(
         uint32  startQuery,
         uint32  queryCount,
-        void*   pMappedCpuAddr) = 0;
+        void*   pMappedCpuAddr)
+    {
+        return Reset(startQuery, queryCount, Util::ByteSpan::FromBytes(pMappedCpuAddr, SIZE_MAX));
+    }
+#endif
 
     /// Returns the distance, in bytes, between successive query slots in the bound GPU memory.
     /// This method is only supported for @ref QueryPoolType::VideoDecodeStats

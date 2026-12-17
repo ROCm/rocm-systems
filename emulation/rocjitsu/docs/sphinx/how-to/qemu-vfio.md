@@ -21,9 +21,9 @@ initramfs, AMDGPU package, ROCm runtime, or rocBLAS payload. Those inputs must
 come from one mutually compatible public release or nightly. Record their
 versions and SHA-256 digests when publishing a result.
 For the external QEMU, libvfio-user, driver, kernel, and ROCm inputs, use the
-[pod guest payload recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/guest/README.md).
-At this revision, omit `--ip-discovery "$IP_DISCOVERY"` from the
-`build_images.py` command. The guest discovers IP blocks over PCI.
+[pod guest payload recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+The guest discovers IP blocks over PCI. If an older recipe passes
+`--ip-discovery` to `build_images.py`, omit that argument.
 The recipe records inputs used by the same-host peer/RCCL gates and
 distinguishes the zero-patch final driver module from earlier diagnostic patch
 runs.
@@ -349,9 +349,8 @@ when `NCCL_SHM_DISABLE=1`; creating it in the staging root before the
 `devtmpfs` mount is insufficient.
 
 The `hip_rccl_gfx1250_test` rank binary supports a two-guest TCP bootstrap.
-Build it with
-`cmake --build build-vfio --target hip_rccl_gfx1250_test_target`, then
-package it with matched `librccl`, its transitive ELF dependencies, and the
+Build it using the [standalone corpus RCCL recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
+Package the rank with matched `librccl`, its transitive ELF dependencies, and the
 gfx1250 RCCL code object. Rank 0 uses `--rank=0 --world-size=2` and
 `--bootstrap-listen=GUEST_IP:PORT`; rank 1 uses `--rank=1 --world-size=2` and
 `--bootstrap-connect=RANK0_GUEST_IP:PORT`. Generate a fresh 128-bit

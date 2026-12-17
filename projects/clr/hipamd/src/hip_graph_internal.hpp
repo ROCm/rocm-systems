@@ -255,6 +255,8 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     nodeSet_.insert(this);
     isEnabled_ = node.isEnabled_;
     dev_id_ = node.dev_id_;
+    captureStream_ = node.captureStream_;
+    captureSeq_ = node.captureSeq_;
   }
 
   // Delete copy-assignment operator to prevent accidental copies causing unexpected behaviors.
@@ -513,6 +515,12 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   }
   Graph* GetParentGraph() { return parentGraph_; }
   GraphNode* GetOriginalNode() const { return originalNode_; }
+  void SetCaptureOrigin(const void* stream, uint64_t seq) {
+    captureStream_ = stream;
+    captureSeq_ = seq;
+  }
+  const void* GetCaptureStream() const { return captureStream_; }
+  uint64_t GetCaptureSeq() const { return captureSeq_; }
   //! True when committed params have stale packets from a failed recapture.
   bool NeedsRecapture() const { return needsRecapture_; }
   void SetNeedsRecapture(bool needsRecapture) { needsRecapture_ = needsRecapture; }
@@ -630,6 +638,8 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   size_t kernargSegmentAlignment_ = 256;  //!< Kernel arg segment alignment
   int dev_id_;  //!< Device Id when node is created(dev id from capture stream/current device
                 //!< when explicitly added)
+  const void* captureStream_ = nullptr;  //!< Stream that captured this node, if any
+  uint64_t captureSeq_ = 0;              //!< Position of this node on captureStream_
   bool wait_ = false;
   //! Dependencies to preserve when a disabled node has no command to carry its wait list.
   amd::Command::EventWaitList eventWaitList_;
@@ -772,12 +782,16 @@ class Graph {
   GraphNode* AddExternalEventWaitNode(hip::GraphNode* pDependencies, size_t numDependencies,
     hipEvent_t event) {
     GraphNode* node = new GraphEventWaitNode(event);
+    amd::ScopedLock lock(nodeLock_);
     for (size_t i = 0; i < numDependencies; i++) {
       pDependencies[i].AddEdgeDep(node);
     }
     AddNode(node);
     return node;
   }
+
+  //! Serializes node and edge insertion; host threads capturing into this graph add nodes concurrently.
+  amd::Monitor& NodeLock() { return nodeLock_; }
 
   void RemoveManualNodesDuringCapture() {
     capturedNodes_.erase(capturedNodes_.begin(), capturedNodes_.end());
@@ -1123,6 +1137,7 @@ class Graph {
   uint64_t updateTopoOrderVersion_ = ~uint64_t{0};
   std::vector<Node> updateTopoOrder_;
   amd::Monitor updateTopoOrderLock_;  //!< Guards the updateTopoOrder_ cache rebuild
+  amd::Monitor nodeLock_;
   //! Map of device ID to vector of streams allocated for that device during graph execution.
   //! Each device may require multiple streams to handle parallel execution of graph nodes.
   std::unordered_map<int, std::vector<hip::Stream*>> streams_dev_;
@@ -1399,6 +1414,9 @@ class GraphExecSegmented : public GraphExecBase {
     // 64-byte aligned so NT copies from this buffer can use aligned SIMD loads.
     amd::AlignedVector64<uint8_t> flatPacketData;
     std::vector<uint32_t> validPacketFullHeaders;
+    // Whether the flat buffer may hold format-4 packets, whose launch descriptor pointers the
+    // dispatch fills in per ring slot.
+    bool flatHasLaunchDescriptors = false;
 
     // Pre-built flat metadata buffer (kMetadataPktSize per AQL packet).
     std::vector<uint8_t> flatMetadataData;
@@ -1407,6 +1425,7 @@ class GraphExecSegmented : public GraphExecBase {
     // Allows the fast flat-dispatch path even in the partially-disabled case.
     amd::AlignedVector64<uint8_t> filteredFlatPacketData;
     std::vector<uint32_t> filteredValidPacketFullHeaders;
+    bool filteredHasLaunchDescriptors = false;
     std::vector<uint8_t> filteredFlatMetadataData;
     bool filteredCacheValid = false;
     // Slot of each dispatchPackets entry in the filtered buffers, or kNotFiltered when its
@@ -1466,9 +1485,15 @@ class GraphExecSegmented : public GraphExecBase {
     // Restore flat_packet pointers in patch_list back to flatPacketData when
     // all nodes are re-enabled (disabledNodeCount == 0).
     void restorePatchListPointers(std::vector<amd::Device::HwEventPatch>& patch_list);
+    // Point |patch| at slot |idx| of a flat packet buffer and of its index-aligned metadata
+    // buffer, which ApplyHwEventPatches patches at launch.
+    static void pointPatchAtSlot(amd::Device::HwEventPatch& patch,
+                                 amd::AlignedVector64<uint8_t>& flatData,
+                                 std::vector<uint8_t>& flatMetadata, size_t idx);
     // Append one 64-byte AQL packet to a flat buffer: copies the body, saves the
     // full_header dword, and invalidates the header. Zeroes completion_signal
-    // (ApplyHwEventPatches re-patches it directly via flat_packet pointers at launch).
+    // (ApplyHwEventPatches re-patches it directly via flat_packet pointers at launch, and the
+    // metadata event_id via flat_metadata).
     // Also appends the matching kMetadataPktSize metadata packet to flatMetadata,
     // keeping it index-aligned with flatData. |metadata_raw| may be nullptr, in
     // which case an invalid metadata slot is appended.
@@ -1731,6 +1756,7 @@ class GraphKernelNode : public GraphNode {
   dim3 clusterDim_;                    //!< Cluster dimensions for cluster launch
   bool clusterDimsSpecified_ = false;  //!< Cluster dimensions were explicitly supplied
   uint32_t launchFlags_;               //!< Ext launch flags (e.g. hipExtAnyOrderLaunch)
+  amd::DynDataPrefetchConfig dynDataPrefetchConfig_;  //!< Dynamic data prefetch (stream capture)
   hipFunction_t resolvedFunc_ = nullptr;  //!< Cached resolved function to avoid redundant lookups
   hipError_t paramCopyStatus_ = hipSuccess;
   bool paramsValidated_ = false;
@@ -1748,6 +1774,7 @@ class GraphKernelNode : public GraphNode {
     clusterDim_ = rhs.clusterDim_;
     clusterDimsSpecified_ = rhs.clusterDimsSpecified_;
     launchFlags_ = rhs.launchFlags_;
+    dynDataPrefetchConfig_ = rhs.dynDataPrefetchConfig_;
     hipError_t status = copyParams(&rhs.kernelParams_);
     paramCopyStatus_ = status;
     if (status != hipSuccess) {
@@ -2056,6 +2083,7 @@ class GraphKernelNode : public GraphNode {
         clusterDim_.z != other->clusterDim_.z ||
         clusterDimsSpecified_ != other->clusterDimsSpecified_ ||
         launchFlags_ != other->launchFlags_ ||
+        !SameDynDataPrefetchConfig(dynDataPrefetchConfig_, other->dynDataPrefetchConfig_) ||
         std::memcmp(&accessPolicyWindow_, &other->accessPolicyWindow_, sizeof(accessPolicyWindow_)) != 0 ||
         cooperative_ != other->cooperative_ ||
         priority_ != other->priority_ ||
@@ -2144,6 +2172,10 @@ class GraphKernelNode : public GraphNode {
     if (status != hipSuccess) {
       return status;
     }
+    if (dynDataPrefetchConfig_.isEnabled()) {
+      static_cast<amd::NDRangeKernelCommand*>(command)->setDynDataPrefetchConfig(
+          dynDataPrefetchConfig_);
+    }
     if (signal_is_required_) {
       // Optimize the barriers by adding a signal into the dispatch packet directly
       command->RequireSignal();
@@ -2153,6 +2185,27 @@ class GraphKernelNode : public GraphNode {
   }
 
   void GetParams(hipKernelNodeParams* params) { *params = kernelParams_; }
+
+  //! Dynamic data prefetch regions of a captured hipLaunchKernelExC launch.
+  void SetDynDataPrefetchConfig(const amd::DynDataPrefetchConfig& cfg) {
+    dynDataPrefetchConfig_ = cfg;
+  }
+
+  static bool SameDynDataPrefetchConfig(const amd::DynDataPrefetchConfig& a,
+                                        const amd::DynDataPrefetchConfig& b) {
+    if (a.numRegions != b.numRegions || a.hints != b.hints) {
+      return false;
+    }
+    for (uint32_t i = 0; i < a.numRegions && i < amd::kDynDataPrefetchMaxRegions; ++i) {
+      if (a.regions[i].baseAddress != b.regions[i].baseAddress ||
+          a.regions[i].burstSize != b.regions[i].burstSize ||
+          a.regions[i].numBursts != b.regions[i].numBursts ||
+          a.regions[i].stride != b.regions[i].stride) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   hipError_t SetParams(const hipKernelNodeParams* params) {
     return SetParams(params, clusterDim_, clusterDimsSpecified_);
@@ -2328,6 +2381,7 @@ class GraphKernelNode : public GraphNode {
     }
     launchFlags_ = kernelNode->launchFlags_;
     kernelEvents_ = kernelNode->kernelEvents_;
+    dynDataPrefetchConfig_ = kernelNode->dynDataPrefetchConfig_;
     const dim3 resolvedClusterDim = clusterDim_;
     status = CopyAttr(kernelNode);
     clusterDim_ = resolvedClusterDim;
@@ -2864,11 +2918,6 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
 
   // Predicts whether this 1D memcpy will bypass the SDMA engine so the
   // caller can skip SDMA-specific cross-engine sync setup.
-  //
-  // The H2D/D2H size threshold deliberately mirrors GPU_FORCE_BLIT_COPY_SIZE
-  // used by KernelBlitManager::{read,write}Buffer. That flag is a process-wide
-  // runtime constant, so sharing it keeps both decisions in sync without
-  // introducing a separate source of truth.
   virtual bool WillBypassSdmaEngine() const override {
     size_t sOffset = 0, dOffset = 0;
     amd::Memory* srcMemory = getMemoryObjectForCurrentDevice(src_, sOffset);
@@ -2893,10 +2942,12 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
         // shader staging-blit path.
         return true;
       case hipWriteBuffer:
-      case hipReadBuffer:
-        // H2D/D2H fall through to the shader path when the transfer is at
-        // or below sdmaCopyThreshold_ (GPU_FORCE_BLIT_COPY_SIZE * Ki).
-        return count_ <= GPU_FORCE_BLIT_COPY_SIZE * Ki;
+      case hipReadBuffer: {
+        // H2D/D2H take the shader path at or below the device's SDMA copy cutoff, the rule
+        // KernelBlitManager::{read,write}Buffer applies.
+        hip::Device* dev = hip::getCurrentDevice();
+        return dev != nullptr && dev->devices()[0]->settings().useShaderHostCopy(count_);
+      }
       case hipCopyBufferSDMA:
       case hipCopyBufferP2P:
       case hipHostToHost:
@@ -4580,6 +4631,7 @@ inline void hip::Stream::SetLastCapturedNode(hip::GraphNode* graphNode) {
     return;
   }
   lastCapturedNodes_ = {graphNode};
+  graphNode->SetCaptureOrigin(this, ++captureSeq_);
   // Every caller passes a node freshly created on this stream during capture,
   // so this is the point where a captured kernel inherits the stream priority.
   // Fork/join propagation goes through AddCrossCapturedNode, which never

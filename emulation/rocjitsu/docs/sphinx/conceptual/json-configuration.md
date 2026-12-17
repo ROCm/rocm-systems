@@ -68,6 +68,11 @@ the corresponding modeled transport admits an operation.
 not grant peer access or alter runtime cache maintenance, which is assembled
 per SoC from the modeled routes.
 
+`system.advertise_sdma_peer_links` defaults to `false`. Enable it on a
+direct Infinity Fabric mesh to expose SDMA engine recommendations to
+libhsakmt in functional daemon mode. This adds peers to the default VRAM
+map. Use an explicit owner-only map for local cacheable allocations.
+
 `num_threads` and `cpu_dispatch_threads` control different layers.
 `num_threads` partitions whole XCD subtrees across Simdojo engine threads. A
 single XCD is never split between engine partitions. In functional mode,
@@ -209,7 +214,9 @@ The `configs/` directory ships several ready-to-use topology files:
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
-Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
+Existing HIP test builds can retain the retired single-GPU path in `CMakeCache.txt`.
+Reconfigure with `-U RJ_HIP_TEST_CONFIG` to restore the MI350X default if that
+entry points to a retired file.
 
 
 The `_kmd` suffix identifies presets intended for KFD or daemon use; the VM

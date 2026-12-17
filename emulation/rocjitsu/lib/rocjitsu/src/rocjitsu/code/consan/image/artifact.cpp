@@ -27,6 +27,14 @@ struct InspectedImage {
   amdhsa::MetadataDocument metadata;
 };
 
+std::optional<uint32_t> code_object_abi(uint8_t elf_abi) {
+  const std::optional<amdhsa::CodeObjectVersion> version = amdhsa::code_object_version(elf_abi);
+  if (!version || !supports_code_object_version(version->number)) {
+    return std::nullopt;
+  }
+  return version->number;
+}
+
 const amdhsa::MetadataValue *metadata_entry(const amdhsa::MetadataDocument &document,
                                             std::string_view name) {
   const amdhsa::MetadataValue *kernels = document.root().field("amdhsa.kernels");
@@ -134,11 +142,12 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
     return diagnostic.emit() << "artifact has truncated ELF header";
   }
   std::memcpy(&header, image.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
   if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
       header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
-      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA ||
-      header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V5 || header.e_type != ET_DYN ||
-      header.e_machine != EM_AMDGPU || (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || !abi || *abi != facts.code_object_abi ||
+      header.e_type != ET_DYN || header.e_machine != EM_AMDGPU ||
+      (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
       (header.e_flags & ~uint32_t{0xfff}) != 0 || header.e_shentsize != sizeof(Elf64_Shdr) ||
       header.e_phentsize != sizeof(Elf64_Phdr) || header.e_shstrndx >= header.e_shnum) {
     return diagnostic.emit() << "artifact ELF target, ABI or tables are inconsistent";
@@ -239,11 +248,16 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
         return diagnostic.emit() << "artifact kernarg wrapper overflows";
       }
       kernarg = wrapper->wrapper_size;
+      if (kernel.descriptor.kernarg_size != kernarg) {
+        return diagnostic.emit()
+               << "artifact prepared descriptor does not declare its kernarg wrapper size";
+      }
+    } else if (kernel.descriptor.kernarg_size != 0 && kernel.descriptor.kernarg_size != kernarg) {
+      return diagnostic.emit() << "artifact descriptor differs from its binding facts";
     }
     if (kernel.entry_text_offset != entry_offset || entry_offset > UINT64_MAX - text->sh_addr ||
         ((text->sh_addr + entry_offset) % 256) != 0 ||
         kernel_wavefront_size(target->arch, kernel.descriptor) != facts.wave_size ||
-        kernel.descriptor.kernarg_size != kernarg ||
         kernel.descriptor.private_segment_fixed_size !=
             (prepared ? entry.prepared_private_bytes : entry.original_private_bytes) ||
         kernel.descriptor.group_segment_fixed_size !=
@@ -283,6 +297,9 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
                                                                      : MetadataPolicy::Selected);
     if (metadata.failed()) {
       return diagnostic.emit() << metadata_error;
+    }
+    if (metadata.value().kernarg_bytes != kernarg) {
+      return diagnostic.emit() << "artifact kernarg metadata differs from its binding facts";
     }
     const uint32_t expected_sgprs = prepared ? entry.prepared_sgprs : row.original_sgprs;
     const uint32_t expected_vgprs = prepared ? entry.prepared_vgprs : row.original_vgprs;
@@ -359,6 +376,10 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   }
   Elf64_Ehdr header = {};
   std::memcpy(&header, original.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
+  if (!abi) {
+    return diagnostic.emit() << "unsupported native code-object ABI";
+  }
   const std::optional<std::vector<Elf64_Shdr>> sections =
       read_elf_table<Elf64_Shdr>(original, header.e_shoff, header.e_shnum, header.e_shentsize);
   if (!sections) {
@@ -416,7 +437,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   bindings.prepared = bindings.original;
   bindings.target = target->id;
   bindings.wave_size = kernel_wavefront_size(target->arch, kernels.front().descriptor);
-  bindings.code_object_abi = 5;
+  bindings.code_object_abi = *abi;
   bindings.original_text_bytes = text->sh_size;
   bindings.prepared_text_bytes = text->sh_size;
   for (const KernelDescriptorInfo &kernel : kernels) {
@@ -436,7 +457,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
         .prepared_descriptor_offset = entry.key,
         .original_entry_offset = kernel.entry_text_offset,
         .prepared_entry_offset = kernel.entry_text_offset,
-        .original_kernarg_bytes = kernel.descriptor.kernarg_size,
+        .original_kernarg_bytes = metadata.value().kernarg_bytes,
         .kernarg_alignment = metadata.value().kernarg_alignment,
         .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
         .prepared_group_bytes = kernel.descriptor.group_segment_fixed_size,
