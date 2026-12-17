@@ -370,6 +370,7 @@ dl_tu_flags(DL_TU_FLAGS)
 # Flags of both halves of every fat object, and those only the device half adds. The device half
 # is self-contained, so it internalizes; LTO and codegen are a separate step, see ir_codegen_cmd.
 # Without -fno-offload-lto, a -fgpu-rdc device-only compile writes LLVM IR, not an object or assembly.
+# The device half writes it as text for internalize_odr_lds to edit; ROCm 7.0 ships no llvm-dis.
 set(DL_FAT_OBJECT_FLAGS ${DL_HIP_COMPILER_FLAGS} --offload-new-driver -fgpu-rdc)
 set(DL_FAT_OBJECT_DEVICE_FLAGS -fno-offload-lto -mllvm -amdgpu-internalize-symbols)
 
@@ -487,8 +488,8 @@ function(dl_add_fat_object NAME SRC)
       set(_obj "${DEVICE_BUILD_DIR}/${_half}/${NAME}.o")
       file(MAKE_DIRECTORY "${DEVICE_BUILD_DIR}/${_half}")
       set(_half_flags --offload-device-only --offload-arch=${DL_TARGET_ID_${_half}}
-        ${DL_FAT_OBJECT_DEVICE_FLAGS} -emit-llvm)
-      set(_out "${_obj}.bc")
+        ${DL_FAT_OBJECT_DEVICE_FLAGS} -emit-llvm -S)
+      set(_out "${_obj}.ll")
       set(_codegen COMMAND ${CMAKE_RCCLDEV_COMPILER} --ir-codegen --arch=${_half}
         --target-id=${DL_TARGET_ID_${_half}} --clang=${DL_CLANG}
         ${_flags} -o ${_obj} ${_out})
