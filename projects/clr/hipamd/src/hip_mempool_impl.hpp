@@ -322,9 +322,6 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   /// Set memory pool access by different devices
   void GetAccess(hip::Device* device, hipMemAccessFlags* flags);
 
-  /// Frees all busy memory
-  void FreeAllMemory(hip::Stream* stream = nullptr);
-
   /// Exports memory pool into an OS specific handle
   amd::Os::FileDesc Export();
 

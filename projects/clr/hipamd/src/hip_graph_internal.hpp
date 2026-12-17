@@ -1032,8 +1032,6 @@ class Graph {
     return false;
   }
 
-  void FreeAllMemory(hip::Stream* stream) { mem_pool_->FreeAllMemory(stream); }
-
   bool IsGraphInstantiated() const { return graphInstantiated_; }
 
   void SetGraphInstantiated(bool graphInstantiate) { graphInstantiated_ = graphInstantiate; }
@@ -3825,6 +3823,12 @@ class GraphMemAllocNode final : public GraphNode {
   GraphMemAllocNode& operator=(const GraphMemAllocNode&) = delete;
 
   virtual GraphNode* clone() const final { return new GraphMemAllocNode(*this); }
+
+  // Physical allocation currently mapped at this node's address, or nullptr if the VA is unmapped.
+  amd::Memory* MappedPhysMemory() const {
+    auto* sub_obj = amd::MemObjMap::FindMemObj(node_params_.dptr);
+    return (sub_obj != nullptr) ? sub_obj->getUserData().phys_mem_obj : nullptr;
+  }
 
   void ReleaseCachedMapping(MemoryPool* pool, hip::Stream* launch_stream = nullptr) {
     if (!mapped_) return;
