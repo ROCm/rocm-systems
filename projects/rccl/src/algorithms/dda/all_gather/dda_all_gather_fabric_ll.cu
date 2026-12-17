@@ -71,34 +71,34 @@ static ncclResult_t ncclAllGatherDdaFabricLLTyped(
   const dim3 block = gridBlock.second;
   const uint32_t blocksPerPeer = grid.y;
 
-  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
+  T** peers = reinterpret_cast<T**>(comm->ddaRegionLL.peersDev);
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
-  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
+  const size_t bankSize = ddaBankSize(comm->ddaRegionLL.bytes);
 
   INFO(NCCL_COLL, "DDA fabric AllGather LL: nRanks=%d perRankBytes=%zu grid=%ux%u block=%u (block-per-peer, bpp=%u)",
        nRanks, perRankBytes, grid.x, grid.y, block.x, blocksPerPeer);
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
+  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), perRankBytes, comm->rank, nRanks,
+                          epochDev, epochLen, bankSize, params);
+  };
+  // In place (sendbuff is recvbuff's self slot), the kInPlace instance reads it through recvbuff
+  // (all_gather_dda_fabric_ll.h).
+  const bool inPlace = static_cast<const char*>(recvbuff) + (size_t)comm->rank * perRankBytes == sendbuff;
   // NRANKS_CT 4/8: unrolled; 0: runtime fallback.
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  }
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
+    if (inPlace) {
+      launch(dda::common::ddaAllGatherFabricLL<T, kN, true>);
+    } else {
+      launch(dda::common::ddaAllGatherFabricLL<T, kN>);
+    }
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -114,7 +114,8 @@ bool ncclAllGatherDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+  if (comm->ddaFabricMemHandler == nullptr || comm->ddaRegionLL.self == nullptr ||
+      comm->ddaRegionLL.peersDev == nullptr) {
     return false;
   }
   if (sendcount == 0) {
@@ -138,7 +139,7 @@ bool ncclAllGatherDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void
   // One packet carries 8B of payload, so this rank's contribution has to fit the
   // slot the bank gives each rank. A bank too small for one packet per rank takes
   // the tier out entirely.
-  if ((perRankBytes >> 3) > ddaLLAgSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
+  if ((perRankBytes >> 3) > ddaLLAgSlotPkts(ddaBankSize(comm->ddaRegionLL.bytes), comm->nRanks)) {
     return false;
   }
 

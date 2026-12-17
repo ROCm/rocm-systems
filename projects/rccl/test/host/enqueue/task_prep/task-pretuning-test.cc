@@ -345,6 +345,35 @@ TEST_F(TaskPreTuningMicrotest, FillCollTuningInput_NvlsSupport_NeedsTheCommFlagA
   }
 }
 
+// Only the transport flag may reach the tuner: the symmetric-multimem flag is consumed by the symmetric kernels, not here.
+TEST_F(TaskPreTuningMicrotest, FillCollTuningInput_NvlsHostMode_GatesNvlsSupportOnTheTransportFlagOnly) {
+  struct Case {
+    int nvlsHostMode;
+    int expectedWhenCommSupportsNvls;
+  };
+  const std::vector<Case> cases = {{ncclNvlsHostModeEnable, 1},
+                                   {ncclNvlsHostModeDisableTransport, 0},
+                                   {ncclNvlsHostModeDisableSymmetricMultimem, 1},
+                                   {ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem, 0},
+                                   {ncclNvlsHostModeDisable, 0}};
+  for (const Case& c : cases) {
+    // Without NVLS hardware (always the case on AMD) no mode may switch NVLS on.
+    for (int commNvlsSupport : {0, 1}) {
+      TaskPrepScene scene;
+      scene.comm()->nvlsSupport = commNvlsSupport;
+      scene.comm()->config.nvlsHostMode = c.nvlsHostMode;
+      struct ncclRawTask* raw = scene.NewColl(ncclFuncAllReduce, ncclFloat32);
+      raw->coll.opDev.op = ncclDevSum;
+      ncclTuningInput_t in = TaskPrep_Poisoned<ncclTuningInput_t>();
+
+      ASSERT_EQ(ncclSuccess, fillCollTuningInput(scene.comm(), &raw->coll, &in));
+
+      EXPECT_EQ(commNvlsSupport ? c.expectedWhenCommSupportsNvls : 0, in.nvlsSupport)
+        << "nvlsHostMode = " << c.nvlsHostMode << " comm nvlsSupport = " << commNvlsSupport;
+    }
+  }
+}
+
 // Raw addresses differ by rank, so without windows the answer could too, aligned or not.
 TEST_F(TaskPreTuningMicrotest, FillCollTuningInput_NoWindows_NeverAligned) {
   for (size_t recvGap : {kAlignedGap, kMisalignedGap}) {

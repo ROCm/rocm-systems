@@ -45,8 +45,9 @@ HIP_TEST_CASE(Unit_hipKernelSetCacheConfig_Negative) {
             HIP_CHECK(hipLibraryUnload(*ptr));
           };
         };
-  std::unique_ptr<hipLibrary_t, decltype(unloadLibrary)> libraryPtr(nullptr, unloadLibrary);
+  // Declared before libraryPtr so it outlives the deleter, which dereferences &library.
   hipLibrary_t library;
+  std::unique_ptr<hipLibrary_t, decltype(unloadLibrary)> libraryPtr(nullptr, unloadLibrary);
 
   LoadLibraryKernel(&library, &kernel);
   libraryPtr.reset(&library);

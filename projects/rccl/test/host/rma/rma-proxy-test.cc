@@ -42,14 +42,17 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "ScopedHook.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
+#include "fakes/rccl_mseg_fakes.h"
 #include "fakes/rma_fakes.h"
 
 // rma_proxy.cc declares params of its own. Route the generated bodies through
@@ -72,10 +75,40 @@
 // They must precede the #include of the unit under test.
 // NCCL_PARAM(IbDataDirect, "IB_DATA_DIRECT", 1), declared by src/transport/net_ib/init.cc.
 int64_t ncclParamIbDataDirect() { return 1; }
-// src/graph/topo.cc. Only ncclRmaProxyConnectOnce calls it, which these tests do not.
-ncclResult_t ncclTopoGetLocalRmaDevs(struct ncclComm*, int*, int*) { return ncclInternalError; }
+// src/graph/topo.cc and src/bootstrap.cc link seams for ncclRmaProxyConnectOnce.
+static int g_localRmaDevCount = -1;
+static int g_rmaAllGatherNRanks = 1;
+static int g_peerRmaCommCount = 2;
+static int g_rmaAllGatherCalls = 0;
+static int g_lastSentRmaCommCount = -1;
+
+ncclResult_t ncclTopoGetLocalRmaDevs(struct ncclComm*, int* localRmaDevs, int* localRmaCount) {
+    if (g_localRmaDevCount < 0) return ncclInternalError;
+    for (int i = 0; i < g_localRmaDevCount; i++) localRmaDevs[i] = i;
+    *localRmaCount = g_localRmaDevCount;
+    return ncclSuccess;
+}
+
+ncclResult_t bootstrapAllGather(void*, void* allData, int size) {
+    g_rmaAllGatherCalls++;
+    if (size == static_cast<int>(sizeof(int))) {
+        int* counts = static_cast<int*>(allData);
+        g_lastSentRmaCommCount = counts[0];
+        for (int r = 1; r < g_rmaAllGatherNRanks; r++) counts[r] = g_peerRmaCommCount;
+    }
+    return ncclSuccess;
+}
 // src/rma/rma_proxy_progress.cc. Only the proxy thread calls it; never started here.
 ncclResult_t ncclRmaProxyProgress(ncclRma_t*, void*) { return ncclInternalError; }
+// src/rma/rma.cc. Only ncclRmaWantInternalCtx calls it; steered by the tests that drive that function.
+static bool g_rmaProxyEnabled = false;
+bool ncclRmaProxyEnabled(struct ncclComm*) { return g_rmaProxyEnabled; }
+// src/dev_runtime.cc. Only ncclRmaWantInternalCtx calls these two. This target links neither
+// dev_runtime.cc nor its fakes, so the LSA topology it asks about is plain values here.
+static bool g_devrIsOneLsaTeam = false;
+static int g_lsaTeamSize = 1;
+bool ncclDevrIsOneLsaTeam(struct ncclComm*) { return g_devrIsOneLsaTeam; }
+int computeLsaTeamSize(struct ncclComm*) { return g_lsaTeamSize; }
 // Defined by src/init.cc. Not a hook: allocMemCPUAccessible() is a header-static
 // template, so this global is the only way to steer it. NULL is production's
 // default (NCCL_GDRCOPY_ENABLE defaults to 0) and selects host-NUMA memory.
@@ -90,7 +123,6 @@ gdr_t ncclGdrCopy = NULL;
 // not link fakes/comm_fakes.cc.
 // Must follow the include, which brings allocationTracker into scope.
 struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU] = {};
-
 namespace {
 
 // Sentinel GDRCopy handle. ncclGdrInit() on AMD returns this exact value for a
@@ -112,6 +144,10 @@ struct Registration {
     size_t   size     = 0;
     int      type     = 0;
     uint64_t mrFlags  = 0;
+    // Set only for regMrSymDmaBuf, with the fd and offset production passed.
+    bool     dmaBuf   = false;
+    int      fd       = -1;
+    uint64_t offset   = 0;
 };
 
 struct FakeRma {
@@ -127,6 +163,20 @@ struct FakeRma {
     int              regAttempts     = 0;
     std::set<void*>* hostAddrs     = nullptr;
     int              destroyCtxCalls = 0;
+    // destroyContext handed no context: a createContext that failed and whose cleanup still ran
+    // the plugin's destroy. A real plugin dereferences it.
+    int              nullDestroyCtxCalls = 0;
+    // What createContext returns; anything but ncclSuccess leaves *rmaCtx unset.
+    ncclResult_t     createContextResult = ncclSuccess;
+    // What the last createContext was handed: its config and a copy of its
+    // peerArray (production frees the array once createContext returns).
+    ncclRmaConfig_t  createConfig{};
+    std::vector<int> createPeers;
+    int              ndev            = 2;
+    int              listenCalls     = 0;
+    // What the last connect was handed; connect then fails, so ConnectOnce stops before its progress thread.
+    int                connectCalls     = 0;
+    volatile uint32_t* connectAbortFlag = nullptr;
 
     const Registration* find(const void* addr) const {
         for (const auto& r : regs) {
@@ -153,6 +203,9 @@ struct FakeRma {
 
     ncclRma_t vtable() {
         ncclRma_t v{};
+        v.devices        = &FakeRma::TrampDevices;
+        v.listen         = &FakeRma::TrampListen;
+        v.connect        = &FakeRma::TrampConnect;
         v.createContext  = &FakeRma::TrampCreateContext;
         v.regMrSym       = &FakeRma::TrampRegMrSym;
         v.regMrSymDmaBuf = &FakeRma::TrampRegMrSymDmaBuf;
@@ -160,6 +213,8 @@ struct FakeRma {
         v.destroyContext = &FakeRma::TrampDestroyContext;
         return v;
     }
+
+    static FakeRma* current;
 
     // Production's rmaCtx and rmaCollComm are distinct objects: rmaCollComm from
     // connect(), rmaCtx from createContext(collComm, ...). Keep them distinct here
@@ -170,8 +225,28 @@ struct FakeRma {
 
 private:
     static FakeRma* Rma(void* h) { return static_cast<Handle*>(h)->rma; }
-    static ncclResult_t TrampCreateContext(void* collComm, ncclRmaConfig_t*, void** rmaCtx) {
-        *rmaCtx = &Rma(collComm)->ctxH;
+    static ncclResult_t TrampDevices(int* ndev) {
+        *ndev = current ? current->ndev : 0;
+        return ncclSuccess;
+    }
+    static ncclResult_t TrampListen(void*, int, void*, void**) {
+        if (current) ++current->listenCalls;
+        return ncclSuccess;
+    }
+    static ncclResult_t TrampConnect(void*, void**, int, int, void*, void**, volatile uint32_t* abortFlag) {
+        if (current) {
+            ++current->connectCalls;
+            current->connectAbortFlag = abortFlag;
+        }
+        return ncclSystemError;
+    }
+    static ncclResult_t TrampCreateContext(void* collComm, ncclRmaConfig_t* config, void** rmaCtx) {
+        FakeRma* rma      = Rma(collComm);
+        if (rma->createContextResult != ncclSuccess) return rma->createContextResult;
+        rma->createConfig = *config;
+        rma->createPeers.assign(config->peerArray,
+                                config->peerArray + (config->peerArray ? config->peerArrayCount : 0));
+        *rmaCtx = &rma->ctxH;
         return ncclSuccess;
     }
     static ncclResult_t TrampRegMrSym(void* collComm, void* data, size_t size, int type,
@@ -179,19 +254,32 @@ private:
         return Rma(collComm)->reg(data, size, type, mrFlags, mhandle);
     }
     static ncclResult_t TrampRegMrSymDmaBuf(void* collComm, void* data, size_t size, int type,
-                                            uint64_t /*offset*/, int /*fd*/, uint64_t mrFlags,
+                                            uint64_t offset, int fd, uint64_t mrFlags,
                                             void** mhandle) {
-        return Rma(collComm)->reg(data, size, type, mrFlags, mhandle);
+        FakeRma* rma = Rma(collComm);
+        ncclResult_t res = rma->reg(data, size, type, mrFlags, mhandle);
+        if (res == ncclSuccess) {
+            rma->regs.back().dmaBuf = true;
+            rma->regs.back().fd     = fd;
+            rma->regs.back().offset = offset;
+        }
+        return res;
     }
     static ncclResult_t TrampDeregMrSym(void* collComm, void* mhandle) {
         Rma(collComm)->deregs.push_back(mhandle);
         return ncclSuccess;
     }
     static ncclResult_t TrampDestroyContext(void* rmaCtx) {
+        if (rmaCtx == nullptr) {
+            if (current) ++current->nullDestroyCtxCalls;
+            return ncclInvalidArgument;
+        }
         ++Rma(rmaCtx)->destroyCtxCalls;
         return ncclSuccess;
     }
 };
+
+FakeRma* FakeRma::current = nullptr;
 
 // ===========================================================================
 // Fixture: builds the minimum ncclComm a context needs, then drives the public
@@ -230,6 +318,15 @@ protected:
 
         savedGdrCopy_ = ncclGdrCopy;
         ncclGdrCopy   = NULL;  // production default: GDRCopy off
+        FakeRma::current       = &rmaNet_;
+        g_localRmaDevCount     = -1;
+        g_rmaAllGatherNRanks   = 1;
+        g_peerRmaCommCount     = 2;
+        g_rmaAllGatherCalls    = 0;
+        g_lastSentRmaCommCount = -1;
+        g_rmaProxyEnabled      = false;
+        g_devrIsOneLsaTeam     = false;
+        g_lsaTeamSize          = 1;
         // DMABUF_ENABLE=0 keeps ncclRmaProxyRegMrSym on its plain regMrSym arm: the
         // DMA-BUF arm reaches hsa_amd_portable_export_dmabuf through a function
         // pointer no host-only build can satisfy.
@@ -305,11 +402,11 @@ protected:
 
     // The entry point a production client calls. On failure production destroys
     // the partial context itself, so ctx_ is only adopted on success.
-    ncclResult_t CreateCtx() {
+    ncclResult_t CreateCtx(int rankStride = 1) {
         void* out = nullptr;
         const int destroysBefore = rmaNet_.destroyCtxCalls;
         ncclResult_t res =
-            ncclRmaProxyCreateContext(comm_.get(), &rmaNet_.collH, /*rankStride=*/1, props_, 0, &out);
+            ncclRmaProxyCreateContext(comm_.get(), &rmaNet_.collH, rankStride, props_, 0, &out);
         if (res == ncclSuccess) {
             ctx_ = static_cast<ncclRmaProxyCtx*>(out);
             // A successful create must not have torn the context back down.
@@ -452,6 +549,165 @@ TEST_F(RmaProxyAllocGraphTest, FlushBufferStaysCudaOnBothGdrArms) {
     }
 }
 
+// allocMemCPUAccessible / freeMemCPUAccessible's host arm runs while a graph
+// capture may be active. Each hipHostMalloc and hipHostFree is bracketed by a
+// switch to relaxed capture mode and a restore of the mode the thread held on
+// entry. The thread starts in thread-local mode so a second request for
+// relaxed cannot be mistaken for that restore.
+TEST_F(RmaProxyAllocGraphTest, GdrCopyOff_RelaxesCaptureModeAroundHostAllocAndFree) {
+    ncclGdrCopy = NULL;
+    hipStreamCaptureMode threadMode = hipStreamCaptureModeThreadLocal;
+    std::vector<std::string> trace;
+
+    ScopedHook<hipError_t(hipStreamCaptureMode*)> exchange(
+        g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* mode) {
+            trace.push_back("exchange:" + std::to_string(static_cast<int>(*mode)));
+            hipStreamCaptureMode previous = *mode;
+            *mode = threadMode;
+            threadMode = previous;
+            return hipSuccess;
+        });
+    // Shadows the fixture hook for this test. Keep hostAddrs_ in step so the
+    // registration provenance check still sees these pointers.
+    ScopedHook<hipError_t(void**, std::size_t, unsigned)> mallocTrace(
+        g_hipHostMalloc, [this, &trace](void** ptr, std::size_t size, unsigned) {
+            trace.push_back("hostMalloc");
+            void* p = std::malloc(size);
+            if (p == nullptr) return hipErrorOutOfMemory;
+            *ptr = p;
+            hostAddrs_.insert(p);
+            return hipSuccess;
+        });
+    ScopedHook<hipError_t(void*)> freeTrace(g_hipHostFree, [this, &trace](void* ptr) {
+        trace.push_back("hostFree");
+        hostAddrs_.erase(ptr);
+        std::free(ptr);
+        return hipSuccess;
+    });
+
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    DestroyCtx();
+
+    const std::string relaxed = "exchange:" + std::to_string(static_cast<int>(hipStreamCaptureModeRelaxed));
+    const std::string restored = "exchange:" + std::to_string(static_cast<int>(hipStreamCaptureModeThreadLocal));
+    ASSERT_FALSE(trace.empty());
+    ASSERT_EQ(0u, trace.size() % 3) << "a host alloc or free was not bracketed by two exchanges";
+    bool sawMalloc = false;
+    bool sawFree = false;
+    for (size_t i = 0; i < trace.size(); i += 3) {
+        EXPECT_EQ(relaxed, trace[i]) << i;
+        EXPECT_TRUE(trace[i + 1] == "hostMalloc" || trace[i + 1] == "hostFree") << trace[i + 1];
+        EXPECT_EQ(restored, trace[i + 2]) << i;
+        sawMalloc = sawMalloc || trace[i + 1] == "hostMalloc";
+        sawFree = sawFree || trace[i + 1] == "hostFree";
+    }
+    EXPECT_TRUE(sawMalloc);
+    EXPECT_TRUE(sawFree);
+    // The last restore put the thread back where the test started.
+    EXPECT_EQ(hipStreamCaptureModeThreadLocal, threadMode);
+}
+
+// ---------------------------------------------------------------------------
+// The per-peer in-flight limit is the plugin's request count after the
+// multi-segment cap for the comm's rcclMultiSegRma.
+// ---------------------------------------------------------------------------
+TEST_F(RmaProxyAllocGraphTest, MaxInflightRequestsTakesTheMultiSegmentCap) {
+    props_.maxRecvs = 4;
+    comm_->rcclMultiSegRma = true;
+    std::vector<std::pair<bool, uint32_t>> calls;
+    ScopedHook cap(g_rmaMaxInflightRequests, [&](bool multiSeg, uint32_t n) {
+        calls.emplace_back(multiSeg, n);
+        return 32u;
+    });
+    ASSERT_EQ(ncclSuccess, CreateCtx());
+    EXPECT_EQ(32u, ctx_->maxInflightRequests);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_TRUE(calls[0].first);
+    EXPECT_EQ(uint32_t{NCCL_NET_MAX_REQUESTS * 4}, calls[0].second);
+}
+
+// ---------------------------------------------------------------------------
+// The RMA_USE_DMABUF=0 default strips DMA-BUF only from a NIC that takes GPU VAs: one without NCCL_PTR_CUDA
+// registers GPU memory only through DMA-BUF. RMA_USE_DMABUF=1 keeps it everywhere.
+// ---------------------------------------------------------------------------
+TEST(RmaProxyStripDmaBufTest, DefaultStripsOnlyWhereTheNicTakesGpuVas) {
+    for (int useDmaBuf : {0, 1}) {
+        ScopedHook param(g_loadParam, ParamOverride({{"RCCL_RMA_USE_DMABUF", useDmaBuf}}));
+        for (int cuda : {0, NCCL_PTR_CUDA}) {
+            SCOPED_TRACE(testing::Message() << "RMA_USE_DMABUF=" << useDmaBuf << " cuda=" << cuda);
+            ncclNetProperties_t props{};
+            props.ptrSupport = NCCL_PTR_HOST | NCCL_PTR_DMABUF | cuda;
+            rcclRmaProxyStripDmaBuf(&props);
+            EXPECT_EQ(useDmaBuf == 0 && cuda != 0, (props.ptrSupport & NCCL_PTR_DMABUF) == 0);
+            EXPECT_EQ(NCCL_PTR_HOST | cuda, props.ptrSupport & ~NCCL_PTR_DMABUF);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window registration over one RMA comm whose backend supports DMA-BUF. With
+// DMABUF_ENABLE=1 the develop path still registers plain here: the fixture's
+// cuMem-off and RMA_USE_DMABUF=0 defaults strip its DMA-BUF bit, so it never exports.
+// ---------------------------------------------------------------------------
+class RmaProxyRegisterWindowTest : public RmaProxyAllocGraphTest {
+protected:
+    char  window_[4096] = {};
+    void* wins_[NCCL_GIN_MAX_CONNECTIONS] = {};
+    std::unique_ptr<ScopedHook<int64_t(const char*, int64_t)>> dmaBufOn_;
+
+    void SetUp() override {
+        RmaProxyAllocGraphTest::SetUp();
+        dmaBufOn_ = std::make_unique<ScopedHook<int64_t(const char*, int64_t)>>(
+            g_loadParam, ParamOverride({{"DMABUF_ENABLE", 1}}));
+        auto& state        = comm_->rmaState.rmaProxyState;
+        state.rmaCommCount = 1;
+        state.rmaComms[0]  = &rmaNet_.collH;
+        state.props[0]     = props_;
+    }
+    void TearDown() override {
+        dmaBufOn_.reset();
+        RmaProxyAllocGraphTest::TearDown();
+    }
+};
+
+// With comm->rcclMultiSegRma a multi-segment window reaches the backend as fd -1
+// (offset 0, the export flags), so a per-segment backend walks the segments itself.
+TEST_F(RmaProxyRegisterWindowTest, MultiSeg_FlagOn_PassesFdMinusOneWithoutAnExport) {
+    comm_->rcclMultiSegRma = true;
+    ASSERT_EQ(ncclSuccess, rcclRmaProxyRegisterMultiSeg(comm_.get(), window_, sizeof(window_), wins_));
+    ASSERT_EQ(1u, rmaNet_.regs.size());
+    const Registration& reg = rmaNet_.regs[0];
+    EXPECT_TRUE(reg.dmaBuf);
+    EXPECT_EQ(-1, reg.fd);
+    EXPECT_EQ(0u, reg.offset);
+    EXPECT_EQ(static_cast<void*>(window_), reg.addr);
+    EXPECT_EQ(sizeof(window_), reg.size);
+    EXPECT_EQ(NCCL_PTR_CUDA, reg.type);
+    EXPECT_NE(nullptr, wins_[0]);
+}
+
+// Without DMA-BUF on the backend the per-segment window still exports nothing: it registers plain.
+TEST_F(RmaProxyRegisterWindowTest, MultiSeg_FlagOnWithoutDmaBufSupport_RegistersPlain) {
+    comm_->rcclMultiSegRma = true;
+    comm_->rmaState.rmaProxyState.props[0].ptrSupport &= ~NCCL_PTR_DMABUF;
+    ASSERT_EQ(ncclSuccess, rcclRmaProxyRegisterMultiSeg(comm_.get(), window_, sizeof(window_), wins_));
+    ASSERT_EQ(1u, rmaNet_.regs.size());
+    EXPECT_FALSE(rmaNet_.regs[0].dmaBuf);
+    EXPECT_EQ(NCCL_PTR_CUDA, rmaNet_.regs[0].type);
+}
+
+// Flag off, or the single-segment entry with the flag on, keeps the develop registration.
+TEST_F(RmaProxyRegisterWindowTest, FlagOffOrSingleSegment_KeepsTheDevelopPath) {
+    ASSERT_EQ(ncclSuccess, rcclRmaProxyRegisterMultiSeg(comm_.get(), window_, sizeof(window_), wins_));
+    comm_->rcclMultiSegRma = true;
+    ASSERT_EQ(ncclSuccess, ncclRmaProxyRegister(comm_.get(), window_, sizeof(window_), wins_));
+    ASSERT_EQ(2u, rmaNet_.regs.size());
+    for (const Registration& reg : rmaNet_.regs) {
+        EXPECT_FALSE(reg.dmaBuf);
+        EXPECT_EQ(NCCL_PTR_CUDA, reg.type);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Whichever type is chosen, the proxy polls these signals from the host, so the
 // registration must keep NCCL_NET_MR_FLAG_FORCE_SO.
@@ -466,6 +722,239 @@ TEST_F(RmaProxyAllocGraphTest, ForceStrongOrderingPreservedOnBothGdrArms) {
         EXPECT_EQ(static_cast<uint64_t>(NCCL_NET_MR_FLAG_FORCE_SO), reg->mrFlags)
             << "gdr=" << (void*)gdr;
     }
+}
+
+// ---------------------------------------------------------------------------
+// NCCL 2.32.6 host RMA rail connections: with NCCL_CROSS_NIC=0 init.cc sets
+// rmaBaseStride to the ranks per host, the network is connected per rail, and a
+// context addresses world ranks at ctxStride = rmaBaseStride * rankStride only.
+// 8 ranks, 2 per host, rank 5: rail {1,3,5,7} (rail peers 0..3, this rank is 2);
+// a user context at rankStride 2 reaches world ranks 1 and 5 only.
+// ---------------------------------------------------------------------------
+class RmaProxyRailTest : public RmaProxyAllocGraphTest {
+protected:
+    // 8 ranks, 2 per host: the rail of an odd rank is {1,3,5,7}.
+    ncclResult_t CreateRailCtx(int rank, int rankStride) {
+        comm_->nRanks              = 8;
+        comm_->rank                = rank;
+        comm_->rmaBaseStride       = 2;
+        comm_->rmaBaseStride_rcp32 = idivRcp32(2u);
+        return CreateCtx(rankStride);
+    }
+};
+
+TEST_F(RmaProxyRailTest, ContextMapsWorldRanksToRailPeersAtItsStride) {
+    ASSERT_EQ(ncclSuccess, CreateRailCtx(/*rank=*/5, /*rankStride=*/2));
+    EXPECT_EQ(4, ctx_->ctxStride);
+    // The plugin is asked for rail peers, not world ranks: this rank's own (2) and 0.
+    EXPECT_EQ(1, rmaNet_.createConfig.nContexts);
+    EXPECT_EQ((std::vector<int>{0, 2}), rmaNet_.createPeers);
+
+    // Rail peer -> world rank. This pins ncclRmaProxyPeerToWorld only; the
+    // order ncclRmaProxyConnectOnce gathers the railmates' handles in is not
+    // driven here.
+    EXPECT_EQ(1, ncclRmaProxyPeerToWorld(comm_.get(), 0));
+    EXPECT_EQ(3, ncclRmaProxyPeerToWorld(comm_.get(), 1));
+    EXPECT_EQ(7, ncclRmaProxyPeerToWorld(comm_.get(), 3));
+
+    // iput/iputSignal take the rail peer, not the world rank.
+    int peer = -1;
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyWorldToPeer(ctx_, 1, &peer));
+    EXPECT_EQ(0, peer);
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyWorldToPeer(ctx_, 5, &peer));
+    EXPECT_EQ(2, peer);
+    // On the rail but another context's; off the rail; outside the comm.
+    EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 3, &peer));
+    EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 2, &peer));
+    EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 9, &peer));
+}
+
+// Rank 7 is rail peer 3, so its context's peers start at 3 % rankStride = 1:
+// {1, 3}, world ranks 3 and 7. A peerArray that started at 0 would hand the
+// plugin {0, 2}, another context's peers.
+TEST_F(RmaProxyRailTest, PeerArrayStartsAtThisRanksResidueOnTheRail) {
+    ASSERT_EQ(ncclSuccess, CreateRailCtx(/*rank=*/7, /*rankStride=*/2));
+    EXPECT_EQ(4, ctx_->ctxStride);
+    EXPECT_EQ((std::vector<int>{1, 3}), rmaNet_.createPeers);
+
+    int peer = -1;
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyWorldToPeer(ctx_, 3, &peer));
+    EXPECT_EQ(1, peer);
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyWorldToPeer(ctx_, 7, &peer));
+    EXPECT_EQ(3, peer);
+    EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 1, &peer));
+    EXPECT_EQ(ncclInvalidArgument, ncclRmaProxyWorldToPeer(ctx_, 6, &peer));
+}
+
+// At rankStride 1 the context reaches the whole rail: every rail peer, in order.
+TEST_F(RmaProxyRailTest, StrideOneContextConnectsTheWholeRail) {
+    ASSERT_EQ(ncclSuccess, CreateRailCtx(/*rank=*/5, /*rankStride=*/1));
+    EXPECT_EQ(2, ctx_->ctxStride);
+    EXPECT_EQ((std::vector<int>{0, 1, 2, 3}), rmaNet_.createPeers);
+}
+
+// ---------------------------------------------------------------------------
+// ROCM-34699: When any rank's local RMA NIC is cross-domain on gfx1250,
+// ncclTopoGetLocalRmaDevs reports count 0 so all ranks see 0 after the
+// bootstrapAllGather and return ncclInvalidUsage without hanging peers.
+// ---------------------------------------------------------------------------
+TEST_F(RmaProxyAllocGraphTest, ConnectOnce_LocalWithNoUsableNicRejectsAfterAllGather) {
+    comm_->rank   = 0;
+    comm_->nRanks = 2;
+    comm_->globalRmaProxySupport = true;
+    comm_->rmaState.rmaProxyState.connected = false;
+    g_localRmaDevCount   = 0;
+    g_rmaAllGatherNRanks = 2;
+    g_peerRmaCommCount   = 2;
+
+    EXPECT_EQ(ncclInvalidUsage, ncclRmaProxyConnectOnce(comm_.get()));
+    EXPECT_EQ(1, g_rmaAllGatherCalls);
+    EXPECT_EQ(0, g_lastSentRmaCommCount);
+    EXPECT_EQ(0, rmaNet_.listenCalls);
+    EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
+    EXPECT_FALSE(comm_->globalRmaProxySupport);
+}
+
+TEST_F(RmaProxyAllocGraphTest, ConnectOnce_PeerWithNoUsableNicRejectsAfterAllGather) {
+    comm_->rank   = 0;
+    comm_->nRanks = 2;
+    comm_->globalRmaProxySupport = true;
+    comm_->rmaState.rmaProxyState.connected = false;
+    g_localRmaDevCount   = 2;
+    g_rmaAllGatherNRanks = 2;
+    g_peerRmaCommCount   = 0;
+
+    EXPECT_EQ(ncclInvalidUsage, ncclRmaProxyConnectOnce(comm_.get()));
+    EXPECT_EQ(1, g_rmaAllGatherCalls);
+    EXPECT_EQ(2, g_lastSentRmaCommCount);
+    EXPECT_EQ(0, rmaNet_.listenCalls);
+    EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
+    EXPECT_FALSE(comm_->globalRmaProxySupport);
+}
+
+// The RMA plugin's connect gets the comm's abort flag, so ncclCommAbort can interrupt a blocked handshake.
+TEST_F(RmaProxyAllocGraphTest, ConnectOnce_HandsTheCommAbortFlagToConnect) {
+    uint32_t abortFlag = 0;
+    uint32_t* const savedAbortFlag = comm_->abortFlag;
+    comm_->abortFlag = &abortFlag;
+    comm_->rank   = 0;
+    comm_->nRanks = 2;
+    comm_->rmaState.rmaProxyState.connected = false;
+    g_localRmaDevCount   = 1;
+    g_rmaAllGatherNRanks = 2;
+    g_peerRmaCommCount   = 1;
+
+    EXPECT_EQ(ncclSystemError, ncclRmaProxyConnectOnce(comm_.get()));
+    EXPECT_EQ(1, rmaNet_.connectCalls);
+    EXPECT_EQ(&abortFlag, rmaNet_.connectAbortFlag);
+    EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
+    comm_->abortFlag = savedAbortFlag;
+}
+
+// ---------------------------------------------------------------------------
+// AICOMRCCL-4266: ncclRmaWantInternalCtx decides whether ncclRmaProxyConnectOnce builds the
+// internal RMA contexts that only the hierarchical CE collectives use. Every context is a
+// full-rail QP mesh, so building them for a comm that can never take that path can exhaust a
+// NIC's queues and fail init. The path needs a symmetric comm whose LSA team covers the
+// largest node (ncclHierCeAvailable), which a comm with unequal ranks per node never
+// satisfies. The decision gates a collective (ncclRmaProxyCreateContext), so every rank of
+// a comm must reach the same answer; a rank that builds the contexts alone leaves its
+// peers' handshake unanswered.
+// ---------------------------------------------------------------------------
+class RmaProxyInternalCtxTest : public RmaProxyAllocGraphTest {
+protected:
+    // 2 nodes of 4 ranks each, CTA policy ZERO, proxy enabled, a symmetric comm with a LSA
+    // team of one node: the one shape that provisions the internal contexts.
+    void SetUp() override {
+        RmaProxyAllocGraphTest::SetUp();
+        comm_->nRanks           = 8;
+        comm_->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+        comm_->nNodes           = 2;
+        comm_->maxLocalRanks    = 4;
+        comm_->symmetricSupport = 1;
+        g_rmaProxyEnabled       = true;
+        g_devrIsOneLsaTeam      = false;
+        g_lsaTeamSize           = 4;
+    }
+};
+
+TEST_F(RmaProxyInternalCtxTest, EqualNodesWithZeroCtaPolicy_ProvisionsInternalContexts) {
+    EXPECT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+}
+
+// 2 ranks on one node and 4 on the other: the LSA team is their gcd (2), below the largest
+// node (4), so the hierarchical CE path is never taken and nothing needs the contexts.
+TEST_F(RmaProxyInternalCtxTest, LsaTeamSmallerThanLargestNode_DoesNotProvisionInternalContexts) {
+    g_lsaTeamSize = 2;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get()));
+}
+
+// A comm without symmetric windows never takes the hierarchical CE path, and once the device
+// runtime is initialised its LSA team is each rank's own node (not the comm-wide gcd). With 4
+// ranks on one node and 2 on the other, the larger node's ranks would pass the LSA comparison and
+// the smaller node's would not, so only the larger node would build the contexts. Every rank
+// must answer alike, and the answer is that the contexts are not built.
+TEST_F(RmaProxyInternalCtxTest, NonSymmetricComm_DoesNotProvisionInternalContextsOnAnyNode) {
+    comm_->symmetricSupport = 0;
+    comm_->maxLocalRanks    = 4;
+    const int ownNodeSizes[] = {4, 2};  // the larger node's ranks, then the smaller node's
+    for (int ownNodeSize : ownNodeSizes) {
+        g_lsaTeamSize = ownNodeSize;
+        EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "rank on a node of " << ownNodeSize;
+    }
+}
+
+// One LSA team spanning the comm means the CE collectives run over load/store, not RMA.
+TEST_F(RmaProxyInternalCtxTest, SingleLsaTeam_DoesNotProvisionInternalContexts) {
+    g_devrIsOneLsaTeam = true;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get()));
+}
+
+// Each of the other terms alone turns the baseline provisioning off.
+TEST_F(RmaProxyInternalCtxTest, WithoutZeroCtaPolicyMultiNodeOrProxy_DoesNotProvisionInternalContexts) {
+    ASSERT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+
+    comm_->config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "CTA policy without ZERO";
+    comm_->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    ASSERT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+
+    comm_->nNodes = 1;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "single node";
+    comm_->nNodes = 2;
+    ASSERT_TRUE(ncclRmaWantInternalCtx(comm_.get()));
+
+    g_rmaProxyEnabled = false;
+    EXPECT_FALSE(ncclRmaWantInternalCtx(comm_.get())) << "RMA proxy disabled";
+}
+
+// ---------------------------------------------------------------------------
+// AICOMRCCL-4266: when the plugin's createContext fails (e.g. the NIC rejects a QP), the context
+// shell is destroyed by ncclRmaProxyCreateContext's own cleanup with rmaCtx still NULL. That
+// teardown must skip the plugin's destroyContext, which dereferences its argument.
+// ---------------------------------------------------------------------------
+TEST_F(RmaProxyAllocGraphTest, PluginCreateContextFailure_IsReturnedWithoutDestroyingANullPluginContext) {
+    rmaNet_.createContextResult = ncclSystemError;
+    EXPECT_EQ(ncclSystemError, CreateCtx());
+    EXPECT_EQ(nullptr, ctx_);
+    EXPECT_EQ(0, rmaNet_.nullDestroyCtxCalls);
+    EXPECT_EQ(0, rmaNet_.destroyCtxCalls);
+}
+
+// ncclRmaProxyCtxAlloc callocs circularBuffers, pis and cis one after the other, so an allocation
+// failure between them hands the teardown a context with the buffers but no indices. The pending
+// descriptor walk reads both indices, so it must be skipped, and the buffer array still released.
+TEST_F(RmaProxyAllocGraphTest, DestroyContext_CircularBuffersWithoutIndices_SkipsThePendingWalk) {
+    auto* partial = static_cast<ncclRmaProxyCtx*>(calloc(1, sizeof(ncclRmaProxyCtx)));
+    ASSERT_NE(nullptr, partial);
+    partial->comm      = comm_.get();
+    partial->queueSize = 4;
+    partial->circularBuffers =
+        static_cast<ncclRmaProxyDesc**>(calloc(static_cast<size_t>(comm_->nRanks) * partial->queueSize, sizeof(void*)));
+    ASSERT_NE(nullptr, partial->circularBuffers);
+
+    // The buffers are freed by the teardown; a crash here is the failure this test pins.
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, partial));
 }
 
 }  // namespace

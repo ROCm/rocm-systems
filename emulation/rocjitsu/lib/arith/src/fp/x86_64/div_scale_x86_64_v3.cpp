@@ -108,7 +108,7 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
   constexpr int threshold = Width == 32 ? 96 : 768, scale = Width == 32 ? 64 : 128;
   auto zero = VectorOps::set(0), one = VectorOps::set(1), inf = VectorOps::set(F::infinity),
        signbit = VectorOps::set(F::sign), magmask = VectorOps::set(F::sign - 1);
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     a = VectorOps::select(VectorOps::eq(_mm256_and_si256(a, inf), zero),
                           _mm256_and_si256(a, signbit), a);
     b = VectorOps::select(VectorOps::eq(_mm256_and_si256(b, inf), zero),
@@ -189,7 +189,7 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
                                                                      _mm256_and_si256(kept, one))),
                           shift);
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   auto overflow_limit = inf;
   if (rounding) {
     auto away = rounding == 1   ? VectorOps::eq(sign, zero)
@@ -211,7 +211,7 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
       _mm256_or_si256(a, quiet), result);
   result = VectorOps::select(VectorOps::either(VectorOps::eq(bm, zero), VectorOps::eq(cm, zero)),
                              VectorOps::set(F::sign | F::infinity | F::quiet), result);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     result = VectorOps::select(VectorOps::eq(_mm256_and_si256(result, inf), zero),
                                _mm256_and_si256(result, signbit), result);
   }
@@ -239,14 +239,14 @@ __m256i scale_value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool quiet_n
     result = VectorOps::select(VectorOps::eq(exponent, inf), result, scaled);
     result = VectorOps::select(VectorOps::eq(exponent, zero), zero, result);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     const auto unclamped = result;
     auto negative = VectorOps::inverse(VectorOps::eq(_mm256_and_si256(result, signbit), zero));
     result =
         VectorOps::select(VectorOps::either(negative, VectorOps::gt(result, inf)), zero, result);
     auto one = VectorOps::set(uint64_t(F::bias) << F::fraction);
     result = VectorOps::select(VectorOps::gt(result, one), one, result);
-    if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
       result = VectorOps::select(
           VectorOps::gt(_mm256_and_si256(unclamped, VectorOps::set(F::sign - 1)), inf), unclamped,
           result);
@@ -269,7 +269,7 @@ template <int Width> __m256i load(const uint32_t *const *v, int lane, uint32_t m
   } else {
     result = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v[0] + lane));
   }
-  auto flip = VectorOps::set(mode & (RJ_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
+  auto flip = VectorOps::set(mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
   return _mm256_xor_si256(result, flip);
 }
 
@@ -311,7 +311,8 @@ namespace rocjitsu::arith {
 template <int Width>
 uint32_t div_scale_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                              const uint32_t *const *a, const uint32_t *const *b,
-                             const uint32_t *const *c, bool quiet_nan, uint64_t flags) {
+                             const uint32_t *const *c, bool quiet_nan, uint64_t flags,
+                             bool rdna_scale_down) {
   constexpr int lanes = Width == 64 ? 4 : 8;
   uint32_t staged[2][32], conditions = 0;
   for (int lane = 0; lane < 32; lane += lanes) {
@@ -325,7 +326,7 @@ uint32_t div_scale_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const 
     } else {
       marked = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(repair)));
     }
-    if (__builtin_expect(marked != 0, 0)) {
+    if (__builtin_expect(rdna_scale_down && marked != 0, 0)) {
       result = repair_lanes<Width>(result, marked, lane, mode, a, b, c, quiet_nan, flags);
     }
     if constexpr (Width == 64) {
@@ -361,9 +362,9 @@ uint32_t div_scale_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const 
 
 template uint32_t div_scale_x86_64_v3<32>(uint32_t, uint32_t, uint32_t *const *,
                                           const uint32_t *const *, const uint32_t *const *,
-                                          const uint32_t *const *, bool, uint64_t);
+                                          const uint32_t *const *, bool, uint64_t, bool);
 template uint32_t div_scale_x86_64_v3<64>(uint32_t, uint32_t, uint32_t *const *,
                                           const uint32_t *const *, const uint32_t *const *,
-                                          const uint32_t *const *, bool, uint64_t);
+                                          const uint32_t *const *, bool, uint64_t, bool);
 
 } // namespace rocjitsu::arith

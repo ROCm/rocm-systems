@@ -441,7 +441,7 @@ TEST_F(PatForcedMPITest, AllGatherTakesPat) {
   expectNoFailuresOnAnyRank(kNumTypes * kNumCounts * kNumPlacements);
 }
 
-// PAT ReduceScatter has no scaling step, so the PAT filter in enqueue.cc routes avg elsewhere; the rearch tuner (pat.cc) has no such filter yet.
+// Avg must not take PAT (no scaling step): it runs on ring even with NCCL_ALGO=PAT, on the legacy and rearch paths.
 TEST_F(PatForcedMPITest, ReduceScatterAvgRunsWithoutPat) {
   PAT_FORCED_REQUIRE();
   ASSERT_NO_FATAL_FAILURE(createPatComm());
@@ -449,6 +449,19 @@ TEST_F(PatForcedMPITest, ReduceScatterAvgRunsWithoutPat) {
     for (bool inPlace : {false, true}) {
       ASSERT_TRUE(reduceScatter<float>(count, ncclAvg, inPlace,
                                        /*expectPat=*/false));
+    }
+  }
+  expectNoFailuresOnAnyRank(kNumCounts * kNumPlacements);
+}
+
+// int32 avg lowers to SumPostDiv (float avg lowers to PreMulSum); neither may take PAT.
+TEST_F(PatForcedMPITest, ReduceScatterAvgInt32RunsWithoutPat) {
+  PAT_FORCED_REQUIRE();
+  ASSERT_NO_FATAL_FAILURE(createPatComm());
+  for (size_t count : patCounts<int32_t>()) {
+    for (bool inPlace : {false, true}) {
+      ASSERT_TRUE(reduceScatter<int32_t>(count, ncclAvg, inPlace,
+                                         /*expectPat=*/false));
     }
   }
   expectNoFailuresOnAnyRank(kNumCounts * kNumPlacements);

@@ -423,9 +423,10 @@ Vop1::Vop1(std::string_view mnemonic, const Vop1MachineInst *inst, ExecuteFn exe
 void Vop1::implicit_uses(RegisterSet &uses) const {
   bool sdwa_preserve =
       sdwa_dst_sel_ != amdgpu::sdwa::DWORD && sdwa_dst_unused_ == amdgpu::sdwa::UNUSED_PRESERVE;
-  bool dpp_partial = inst_.src0 == amdgpu::SRC_DPP &&
-                     (dpp_row_mask_ != 0xF || dpp_bank_mask_ != 0xF ||
-                      (dpp_bound_ctrl_ == 0 && amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)));
+  bool dpp_partial =
+      inst_.src0 == amdgpu::SRC_DPP &&
+      (dpp_row_mask_ != 0xF || dpp_bank_mask_ != 0xF ||
+       (dpp_bound_ctrl_ == 0 && (amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || dpp_fi_ == 0)));
   if (sdwa_preserve || dpp_partial) {
     for (int i = 0; i < num_dst_operands(); ++i) {
       if (const auto *dst = dst_operand(i)) {
@@ -451,6 +452,22 @@ bool Vop1::has_sdwa() { return (inst_.src0 == 249); }
 bool Vop1::has_dpp8() { return (inst_.src0 == 233 || inst_.src0 == 234); }
 
 bool Vop1::has_dpp16() { return (inst_.src0 == 250); }
+
+bool Vopc::has_encoded_dpp() const {
+  if (!(inst_.src0 == amdgpu::SRC_DPP)) {
+    return false;
+  }
+  return inst_.op == 133 || inst_.op == 141;
+}
+
+void Vopc::append_mnemonic(std::string &out) const {
+  if (!(has_encoded_dpp()) || !mnemonic_.ends_with("_e32")) {
+    out += mnemonic_;
+    return;
+  }
+  out.append(mnemonic_.data(), mnemonic_.size() - 4);
+  out += "";
+}
 
 bool Vopc::has_encoded_literal32() const {
   switch (inst_.op) {
@@ -667,11 +684,15 @@ Vopc::Vopc(std::string_view mnemonic, const VopcMachineInst *inst, ExecuteFn exe
   raw_encoding_ = reinterpret_cast<const uint32_t *>(&inst_);
   encoding_id_ = raw_encoding_[0] >> 23;
   opcode_ = inst_.op;
-  if (has_encoded_sdwa() || has_encoded_literal32()) {
+  if (has_encoded_dpp() || has_encoded_sdwa() || has_encoded_literal32()) {
     size_ += sizeof(MachineInst);
   }
   std::memcpy(raw_words_.data(), inst, size_);
   raw_encoding_ = raw_words_.data();
+  if (has_encoded_dpp()) {
+    dpp_modifiers_ = amdgpu::dpp::SourceModifiers::decode(
+        *reinterpret_cast<const Vop1VopDpp16MachineInst *>(inst));
+  }
 }
 
 bool Vopc::default_encoding() {
@@ -798,9 +819,10 @@ Vop2::Vop2(std::string_view mnemonic, const Vop2MachineInst *inst, ExecuteFn exe
 void Vop2::implicit_uses(RegisterSet &uses) const {
   bool sdwa_preserve =
       sdwa_dst_sel_ != amdgpu::sdwa::DWORD && sdwa_dst_unused_ == amdgpu::sdwa::UNUSED_PRESERVE;
-  bool dpp_partial = inst_.src0 == amdgpu::SRC_DPP &&
-                     (dpp_row_mask_ != 0xF || dpp_bank_mask_ != 0xF ||
-                      (dpp_bound_ctrl_ == 0 && amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)));
+  bool dpp_partial =
+      inst_.src0 == amdgpu::SRC_DPP &&
+      (dpp_row_mask_ != 0xF || dpp_bank_mask_ != 0xF ||
+       (dpp_bound_ctrl_ == 0 && (amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || dpp_fi_ == 0)));
   if (sdwa_preserve || dpp_partial) {
     for (int i = 0; i < num_dst_operands(); ++i) {
       if (const auto *dst = dst_operand(i)) {
@@ -879,7 +901,10 @@ void Vop3::append_interp_operand(std::string &out, uint8_t index,
 }
 
 bool Vop3::displays_vop3_op_sel() const {
-  return inst_.op == 832 || inst_.op == 843 || (inst_.op >= 862 && inst_.op <= 863);
+  return (inst_.op >= 771 && inst_.op <= 773) || (inst_.op >= 775 && inst_.op <= 782) ||
+         inst_.op == 788 || inst_.op == 832 || inst_.op == 843 ||
+         (inst_.op >= 850 && inst_.op <= 851) || (inst_.op >= 853 && inst_.op <= 854) ||
+         (inst_.op >= 856 && inst_.op <= 857) || (inst_.op >= 862 && inst_.op <= 863);
 }
 
 uint32_t Vop3::vop3_encoded_source_count() const {

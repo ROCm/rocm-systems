@@ -240,7 +240,8 @@ union ImageCreateFlags
 #else
         uint32 reservedSwMode          :  1; ///< Reserved for future use.
 #endif
-        uint32 reserved                :  4; ///< Reserved for future use.
+        uint32 reservedGuest           :  1; ///< Reserved for future use.
+        uint32 reserved                :  3; ///< Reserved for future use.
     };
     uint32 u32All;                           ///< Flags packed as 32-bit uint.
 };
@@ -890,27 +891,6 @@ public:
     ///
     /// @returns Reports info on the full range of the image's subresources such as number of mips and planes.
     virtual SubresRange GetFullSubresourceRange() const = 0;
-
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 953
-    /// Reports information on the full range of the image's subresources.
-    ///
-    /// @param [out] pRange  Reports info on the full range of the image's subresources such as number of mips and
-    ///                      planes.
-    ///
-    /// @returns Success if the layout was successfully reported.  Otherwise, one of the following error codes may be
-    ///          returned:
-    ///          + ErrorInvalidPointer if pRange is null.
-    Result GetFullSubresourceRange(SubresRange* pRange) const
-    {
-        Result result = Result::ErrorInvalidPointer;
-        if (pRange != nullptr)
-        {
-            *pRange = GetFullSubresourceRange();
-            result = Result::Success;
-        }
-        return result;
-    }
-#endif
 
     /// Reports information on the layout of the specified subresource in memory.
     ///

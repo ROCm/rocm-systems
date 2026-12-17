@@ -31,6 +31,8 @@
 #define CUDA_12080 12080
 #define CUDA_13000 13000
 #define CUDA_13010 13010
+#define CUDA_13020 13020
+#define CUDA_13050 13050
 
 #ifdef __cplusplus
 extern "C" {
@@ -1883,8 +1885,15 @@ typedef enum cudaGraphNodeType hipGraphNodeType;
 #define hipGraphNodeTypeEventRecord cudaGraphNodeTypeEventRecord
 #define hipGraphNodeTypeExtSemaphoreSignal cudaGraphNodeTypeExtSemaphoreSignal
 #define hipGraphNodeTypeExtSemaphoreWait cudaGraphNodeTypeExtSemaphoreWait
+#if CUDA_VERSION >= CUDA_11040
+#define hipGraphNodeTypeMemAlloc cudaGraphNodeTypeMemAlloc
+#define hipGraphNodeTypeMemFree cudaGraphNodeTypeMemFree
+#endif
 #define hipGraphNodeTypeMemcpyFromSymbol cudaGraphNodeTypeMemcpyFromSymbol
 #define hipGraphNodeTypeMemcpyToSymbol cudaGraphNodeTypeMemcpyToSymbol
+#if CUDA_VERSION >= CUDA_13050
+#define hipGraphNodeTypeMemcpyBatch cudaGraphNodeTypeMemcpyBatch
+#endif
 #define hipGraphNodeTypeCount cudaGraphNodeTypeCount
 
 typedef cudaHostFn_t hipHostFn_t;
@@ -1893,6 +1902,9 @@ typedef struct cudaKernelNodeParams hipKernelNodeParams;
 typedef struct cudaMemsetParams hipMemsetParams;
 #if CUDA_VERSION >= CUDA_12020
 typedef struct cudaGraphNodeParams hipGraphNodeParams;
+#endif
+#if CUDA_VERSION >= CUDA_13050
+typedef struct cudaMemcpyBatchNodeParams hipMemcpyBatchNodeParams;
 #endif
 
 #if CUDA_VERSION >= CUDA_11040
@@ -1994,6 +2006,9 @@ typedef enum cudaGraphDebugDotFlags hipGraphDebugDotFlags;
 #define hipGraphDebugDotFlagsExtSemasWaitNodeParams cudaGraphDebugDotFlagsExtSemasWaitNodeParams
 #define hipGraphDebugDotFlagsKernelNodeAttributes cudaGraphDebugDotFlagsKernelNodeAttributes
 #define hipGraphDebugDotFlagsHandles cudaGraphDebugDotFlagsHandles
+#if CUDA_VERSION >= CUDA_13050
+#define hipGraphDebugDotFlagsMemcpyBatchNodeParams cudaGraphDebugDotFlagsMemcpyBatchNodeParams
+#endif
 #endif
 
 #if CUDA_VERSION >= CUDA_10020
@@ -2640,6 +2655,10 @@ inline static hipError_t hipMipmappedArrayGetMemoryRequirements(
     hipDevice_t device) {
   return hipCUDAErrorTohipError(
       cudaMipmappedArrayGetMemoryRequirements(memoryRequirements, mipmap, device));
+}
+inline static hipError_t hipArrayGetMemoryRequirements(
+    hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device) {
+  return hipCUDAErrorTohipError(cudaArrayGetMemoryRequirements(memoryRequirements, array, device));
 }
 
 inline static hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
@@ -5505,6 +5524,15 @@ inline static hipError_t hipGraphExecNodeSetParams(hipGraphExec_t graphExec, hip
 inline static hipError_t hipGraphNodeSetParams(hipGraphNode_t node,
                                                hipGraphNodeParams* nodeParams) {
   return hipCUDAErrorTohipError(cudaGraphNodeSetParams(node, nodeParams));
+}
+
+inline static hipError_t hipGraphNodeGetParams(hipGraphNode_t node,
+                                               hipGraphNodeParams* nodeParams) {
+#if CUDA_VERSION >= CUDA_13020
+  return hipCUDAErrorTohipError(cudaGraphNodeGetParams(node, nodeParams));
+#else
+  return hipErrorNotSupported;
+#endif
 }
 #endif
 

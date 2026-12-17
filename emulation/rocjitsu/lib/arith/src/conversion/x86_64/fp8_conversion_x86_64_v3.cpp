@@ -26,9 +26,6 @@ void fp8_conversion_x86_64_v3(uint32_t exec_mask, unsigned shift, uint32_t *cons
     if (policy == Fp8WidenPolicy::Gfx942) {
       return widen_fp8<Bf8, false, true>(value);
     }
-    if (policy == Fp8WidenPolicy::Gfx950) {
-      return widen_fp8<Bf8, false>(value);
-    }
     return widen_fp8<Bf8, true>(value);
   };
   for (int lane = 0; lane < 32; lane += 8) {
@@ -41,13 +38,19 @@ void fp8_conversion_x86_64_v3(uint32_t exec_mask, unsigned shift, uint32_t *cons
       auto half = [flags](__m256i value) {
         auto result = _mm256_cvtepu16_epi32(_mm256_cvtps_ph(
             _mm256_castsi256_ps(value), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
-        if (flags & RJ_ARITH_FP16_OVFL) {
+        if (flags & RJ_INTERNAL_ARITH_FP16_OVFL) {
           auto magnitude = _mm256_and_si256(value, _mm256_set1_epi32(0x7fffffff));
           auto finite = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x7f800000), magnitude);
           auto overflow = _mm256_cmpeq_epi32(_mm256_and_si256(result, _mm256_set1_epi32(0x7fff)),
                                              _mm256_set1_epi32(0x7c00));
           result = _mm256_blendv_epi8(result, _mm256_sub_epi32(result, _mm256_set1_epi32(1)),
                                       _mm256_and_si256(finite, overflow));
+        }
+        if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+          auto subnormal = _mm256_cmpeq_epi32(_mm256_and_si256(result, _mm256_set1_epi32(0x7c00)),
+                                              _mm256_setzero_si256());
+          result =
+              _mm256_andnot_si256(_mm256_and_si256(subnormal, _mm256_set1_epi32(0x7fff)), result);
         }
         return result;
       };
@@ -58,7 +61,7 @@ void fp8_conversion_x86_64_v3(uint32_t exec_mask, unsigned shift, uint32_t *cons
         low = _mm256_or_si256(low, _mm256_slli_epi32(high, 16));
       } else {
         auto old = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(d[0] + lane));
-        bool high = mode & RJ_ARITH_ALU_HIGH_D;
+        bool high = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D;
         auto keep = _mm256_set1_epi32(high ? 0xffff : int(0xffff0000U));
         low = _mm256_or_si256(_mm256_and_si256(old, keep), high ? _mm256_slli_epi32(low, 16) : low);
       }

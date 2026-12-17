@@ -31,6 +31,7 @@ This testcase works only on gfx90a, gfx942, gfx950.
 #include <hip_test_checkers.hh>
 #include <hip_test_common.hh>
 #include <hip_test_features.hh>
+#include <resource_guards.hh>
 #include <type_traits>
 
 #define INC_VAL 10
@@ -53,13 +54,14 @@ Output: unsafeAtomicAdd API behavior depends on the flag used
 // Helper function for "with -mno-unsafe-fp-atomics flag" test
 template <typename TestType>
 static void runUnsafeAtomicAddNonCoherentNoUnsafeFlagTest() {
-  TestType *A_h{nullptr}, *result{nullptr};
+  LinearAllocGuard<TestType> A_h_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                       hipHostMallocNonCoherent);
+  LinearAllocGuard<TestType> result_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                          hipHostMallocNonCoherent);
+  TestType* A_h = A_h_guard.ptr();
+  TestType* result = result_guard.ptr();
   TestType *A_d{nullptr}, *result_d{nullptr};
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&A_h), sizeof(TestType),
-                          hipHostMallocNonCoherent));
   A_h[0] = INITIAL_VAL;
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&result), sizeof(TestType),
-                          hipHostMallocNonCoherent));
   result[0] = INITIAL_VAL;
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&A_d), A_h, 0));
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&result_d), result, 0));
@@ -78,20 +80,19 @@ static void runUnsafeAtomicAddNonCoherentNoUnsafeFlagTest() {
         "unsafeAtomicAdd_NonCoherent_withnounsafeflag-hip-amdgcn(.*)\\.s", "global_atomic_add_f64");
     REQUIRE(testResult == true);
   }
-  HIP_CHECK(hipHostFree(A_h));
-  HIP_CHECK(hipHostFree(result));
 }
 
 // Helper function for "without any flag" test
 template <typename TestType>
 static void runUnsafeAtomicAddNonCoherentWithoutFlagTest() {
-  TestType *A_h{nullptr}, *result{nullptr};
+  LinearAllocGuard<TestType> A_h_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                       hipHostMallocNonCoherent);
+  LinearAllocGuard<TestType> result_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                          hipHostMallocNonCoherent);
+  TestType* A_h = A_h_guard.ptr();
+  TestType* result = result_guard.ptr();
   TestType *A_d{nullptr}, *result_d{nullptr};
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&A_h), sizeof(TestType),
-                          hipHostMallocNonCoherent));
   A_h[0] = INITIAL_VAL;
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&result), sizeof(TestType),
-                          hipHostMallocNonCoherent));
   result[0] = INITIAL_VAL;
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&A_d), A_h, 0));
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&result_d), result, 0));
@@ -110,20 +111,19 @@ static void runUnsafeAtomicAddNonCoherentWithoutFlagTest() {
         "unsafeAtomicAdd_NonCoherent_withoutflag-hip-amdgcn(.*)\\.s", "global_atomic_add_f64");
     REQUIRE(testResult == true);
   }
-  HIP_CHECK(hipHostFree(A_h));
-  HIP_CHECK(hipHostFree(result));
 }
 
 // Helper function for "with -munsafe-fp-atomics flag" test
 template <typename TestType>
 static void runUnsafeAtomicAddNonCoherentUnsafeFlagTest() {
-  TestType *A_h{nullptr}, *result{nullptr};
+  LinearAllocGuard<TestType> A_h_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                       hipHostMallocNonCoherent);
+  LinearAllocGuard<TestType> result_guard(LinearAllocs::hipHostMalloc, sizeof(TestType),
+                                          hipHostMallocNonCoherent);
+  TestType* A_h = A_h_guard.ptr();
+  TestType* result = result_guard.ptr();
   TestType *A_d{nullptr}, *result_d{nullptr};
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&A_h), sizeof(TestType),
-                          hipHostMallocNonCoherent));
   A_h[0] = INITIAL_VAL;
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&result), sizeof(TestType),
-                          hipHostMallocNonCoherent));
   result[0] = INITIAL_VAL;
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&A_d), A_h, 0));
   HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&result_d), result, 0));
@@ -142,8 +142,6 @@ static void runUnsafeAtomicAddNonCoherentUnsafeFlagTest() {
         "unsafeAtomicAdd_NonCoherent_withunsafeflag-hip-amdgcn(.*)\\.s", "global_atomic_add_f64");
     REQUIRE(testResult == true);
   }
-  HIP_CHECK(hipHostFree(A_h));
-  HIP_CHECK(hipHostFree(result));
 }
 
 TEST_CASE(Unit_unsafeAtomicAdd_NonCoherent) {

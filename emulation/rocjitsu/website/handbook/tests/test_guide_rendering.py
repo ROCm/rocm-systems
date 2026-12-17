@@ -64,6 +64,19 @@ class GuideRenderingTests(unittest.TestCase):
     def page(self, name):
         return (self.site / name / 'index.html').read_text()
 
+    def test_homepage_publishes_the_readme_logo(self):
+        self.assertIn('src="assets/rocjitsu.svg"', self.page(''))
+        self.assertEqual(
+            (self.site / 'assets' / 'rocjitsu.svg').read_bytes(),
+            (HANDBOOK.parents[1] / 'docs' / 'assets' / 'rocjitsu.svg').read_bytes(),
+        )
+
+    def test_guide_pages_use_the_wordmark_and_rock_favicon(self):
+        guide = self.page('building')
+        self.assertIn('src="../assets/rocjitsu.svg"', guide)
+        self.assertIn('rel="icon" href="../assets/rocjitsu-rock.svg"', guide)
+        self.assertTrue((self.site / 'assets' / 'rocjitsu-rock.svg').is_file())
+
     def test_race_checks_belong_to_step_five_of_six(self):
         lists = RenderedLists(self.page('race-detector'))
         steps = [
@@ -90,7 +103,7 @@ class GuideRenderingTests(unittest.TestCase):
             ('dbi-design', 'build_scratch_store_dword / build_scratch_load_dword'),
             (
                 'rocjitsu-cli',
-                'RPC_IOCTL (ALLOC_MEMORY and IPC_IMPORT_HANDLE responses)',
+                'RPC_ACCEPT_ALLOCATION replies to ALLOC_MEMORY, IPC_IMPORT_HANDLE',
             ),
             ('rocjitsu-cli', 'UnixTransport::listen(endpoint)'),
             ('rocjitsu-cli', 'Unix: Unix domain socket + SCM_RIGHTS'),

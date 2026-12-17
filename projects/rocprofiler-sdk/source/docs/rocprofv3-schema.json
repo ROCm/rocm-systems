@@ -199,7 +199,7 @@
                                         },
                                         "uCodeRes": {
                                             "type": "integer",
-                                            "description": "Reserved microcode version"
+                                            "description": "Full 16-bit compute (MEC) microcode version"
                                         }
                                     },
                                     "required": [
@@ -213,7 +213,7 @@
                                     "properties": {
                                         "uCode": {
                                             "type": "integer",
-                                            "description": "Microcode version"
+                                            "description": "Low 10 bits of the compute microcode version. Kept for backward compatibility"
                                         },
                                         "Major": {
                                             "type": "integer",
