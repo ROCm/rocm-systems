@@ -800,6 +800,16 @@ class Settings {
   size_t stagedXferSize_ = 0;     //!< Staged buffer size
   size_t sdma_swap_alignment_ = 0;  //!< SDMA swap address alignment
   size_t sdma_indirect_max_size_ = 0;  //!< Max SDMA indirect copy size
+  size_t sdmaCopyThreshold_ = 0;   //!< Use SDMA to copy above this size
+  size_t sdma_p2p_threshold_ = 0;  //!< Use SDMA in P2P above this size
+
+  //! Host-to-device or device-to-host copy: shader at or below the SDMA copy cutoff.
+  bool useShaderHostCopy(size_t size) const { return size <= sdmaCopyThreshold_; }
+
+  //! Copy between device memories: shader unless it is P2P/IPC above the P2P cutoff.
+  bool useShaderCopy(size_t size, bool p2pOrIpc) const {
+    return size <= sdmaCopyThreshold_ || !p2pOrIpc || size <= sdma_p2p_threshold_;
+  }
 
  private:
   //! Disable copy constructor
@@ -1563,14 +1573,16 @@ class MemObjMap : public AllStatic {
   static void FindMemObjBatch(const void* const* ptrs, size_t count,
                               std::vector<amd::Memory*>& memories,
                               std::vector<size_t>& offsets, Device* dev = nullptr);
-  //!< Batched pairs version: find src/dst pairs in one lock acquisition
+  //!< Batched pairs version: find src/dst pairs in one lock acquisition. `object_count`, when
+  //!< given, receives the number of distinct memory objects the lookup's range cache saw: the
+  //!< objects of the batch when it fits the cache (0 when the cache is off, full or gave up).
   static void FindMemObjBatchPairs(const void* const* srcs, const void* const* dsts,
                                    size_t count,
                                    std::vector<amd::Memory*>& src_memories,
                                    std::vector<amd::Memory*>& dst_memories,
                                    std::vector<size_t>& src_offsets,
                                    std::vector<size_t>& dst_offsets,
-                                   Device* dev = nullptr);
+                                   Device* dev = nullptr, size_t* object_count = nullptr);
   //!< Single pair version: find one src/dst pair in one lock acquisition
   static void FindMemObjPairs(const void* src, const void* dst,
                               amd::Memory*& src_memory, amd::Memory*& dst_memory,

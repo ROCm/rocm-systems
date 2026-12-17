@@ -4447,7 +4447,7 @@ def test_generated_rdna4_local_vop3_pack_paths_use_selected_halves(
             assert 'const uint32_t opsel = amdgpu::vop3_opsel(inst_);' in pknorm
             assert '((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u)' in pknorm
             assert '((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u)' in pknorm
-            assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' not in pknorm
+            assert '((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)' in pknorm
             assert 'execute_float_pack' in pknorm
             if method == 'execute_modifier_impl':
                 assert 'vdst, src0, src1, true, 0xf, route' in pknorm

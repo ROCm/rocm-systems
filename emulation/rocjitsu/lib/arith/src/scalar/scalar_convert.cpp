@@ -124,8 +124,8 @@ int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a, uint32_t b = 0) 
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
-// Reproduce the scalar conversion causes, without host FP-state changes. gfx12 uses the
-// shared hardware rule, also used as the gfx115x scalar cause proxy.
+// Gfx12 and gfx1151 share the scalar conversion causes. The gfx115x
+// entry point gates reporting on DX10_CLAMP before using this classifier.
 // Packed RTZ conversion deliberately leaves FP status unchanged on gfx12.
 template <Convert Op> uint32_t conversion_causes(uint64_t flags, uint32_t a, uint32_t result) {
   using namespace rocjitsu::arith;

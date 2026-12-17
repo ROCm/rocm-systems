@@ -923,12 +923,11 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
                      wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5;
   const bool gfx12_image_atomic =
       wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 && modifiers.image_atomic_data;
-  const bool gfx11_or_gfx12_sample = (gfx11 || wf.cu().arch() == rocjitsu::IsaFamily::Rdna4) &&
-                                     modifiers.image_sample_sources &&
-                                     !modifiers.image_sample_sources->query;
-  const bool check_image_result = modifiers.gfx10_lod_query_quad ||
-                                  (gfx11 && modifiers.image_address) || gfx12_image_atomic ||
-                                  gfx11_or_gfx12_sample || modifiers.image_resource_info;
+  const bool gfx11_or_gfx12_sample =
+      (gfx11 || wf.cu().arch() == rocjitsu::IsaFamily::Rdna4) && modifiers.image_sample_sources;
+  const bool check_image_result =
+      modifiers.gfx10_lod_query_quad || (gfx11 && modifiers.image_address) || gfx12_image_atomic ||
+      gfx11_or_gfx12_sample || modifiers.image_resource_info || modifiers.bvh_resource;
   if (check_image_result) {
     for (int i = 0; i < inst.num_dst_operands(); ++i) {
       const auto &dst = *inst.dst_operand(i);
@@ -937,7 +936,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
         if (!gfx12_image_atomic && !modifiers.bvh_resource) {
           return;
         }
-        // GFX11 BVH and GFX12 atomics read the scalar descriptor before suppressing vector work.
+        // BVH and GFX12 atomics read the scalar descriptor before suppressing vector work.
         lanes = 0;
         break;
       }
