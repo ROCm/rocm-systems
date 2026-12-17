@@ -17,7 +17,7 @@ from tabulate import tabulate
 import config
 from membw_analysis.models import MemBwAnalysisResult
 from membw_analysis.summary import status_line
-from memory_chart.loader import Layouts
+from memory_chart.loader import Layouts, mem_chart_values
 from memory_chart.render import plot_mem_chart
 from memory_chart.units import panel_units
 from rocprof_compute_soc.metric_views.loader import (
@@ -547,26 +547,6 @@ def mem_chart_tables(
             args, panel_id, table_config, filter_panel_ids
         )
     ]
-
-
-def mem_chart_values(
-    dfs: dict[int, pd.DataFrame], table_ids: Iterable[int]
-) -> dict[str, Any]:
-    """Metric library id -> value of the given memory chart tables.
-
-    Values are as evaluated, not rounded to --decimal: the chart rounds each one
-    once, for display.
-    """
-    values: dict[str, Any] = {}
-    for table_id in table_ids:
-        table_df = dfs[table_id]
-        if (
-            not table_df.empty
-            and "Metric_ID" in table_df.columns
-            and "Value" in table_df.columns
-        ):
-            values.update(zip(table_df["Metric_ID"], table_df["Value"]))
-    return values
 
 
 def _gpu_arch(runs: dict[str, Any]) -> Optional[str]:
