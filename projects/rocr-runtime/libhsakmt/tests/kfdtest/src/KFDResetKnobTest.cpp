@@ -64,6 +64,11 @@
  *                         halts before resetting a hung queue; once the test
  *                         sets it back to 0 the queue is reset alone (see
  *                         HaltGuard for how 0 is restored on every exit path)
+ *   KnobRecoveryOff_HwsOnly_Reload
+ *                         gpu_recovery=0: nothing is reset when a queue hangs;
+ *                         record-only apart from that and the crash markers
+ *                         (its expected behaviour is to be confirmed by
+ *                         reviewers)
  * Tests whose name ends in _Reload need amdgpu loaded with non-default
  * read-only parameters; they are not in any profile (README.txt,
  * "Module-parameter tests").
@@ -1260,6 +1265,166 @@ TEST_F(KFDResetTest, KnobHaltOnQueueReset_HwsOnly) {
     } else {
         EXPECT_TRUE(DeviceUsable(m_Node));
     }
+
+    TEST_END
+}
+
+/**
+ * KFDResetTest.KnobRecoveryOff_HwsOnly_Reload
+ *
+ * With amdgpu.gpu_recovery=0 the driver does not recover from a hung queue:
+ * KFD reports the hang ("GPU recovery disabled.") and resets neither the queue
+ * nor the GPU, so the scheduler stays hung until amdgpu is reloaded. A victim
+ * child hangs a queue (HangByPreemptFail()) while a bystander child keeps a PM4
+ * queue busy.
+ * Asserted: no queue or GPU reset message (ResetScope::None, the SetUp()
+ * default) and no kernel crash marker (hung task, WARNING, ...), plus the
+ * harness: the children start, answer and exit with success.
+ * Recorded in the log only: the destroy status and time of the hung queue, the
+ * HW exception events of the victim, bystander and parent, when the victim exits
+ * and its KFD process (sysfs kfd/proc) goes away, the bystander's progress
+ * before and after the hang, other kernel messages, and whether a fresh child
+ * can use the device afterwards. The leak check is off and every kernel warning
+ * is allowed. Which of these should become checks is to be confirmed by
+ * reviewers.
+ * Needs amdgpu loaded with gpu_recovery=0 and debug_mask without 0x40, so it is
+ * not in any profile (README.txt, "Module-parameter tests"). HWS only: the
+ * reported hang path (kfd_hws_hang()) is the HWS one.
+ */
+TEST_F(KFDResetTest, KnobRecoveryOff_HwsOnly_Reload) {
+    TEST_START(TESTPROFILE_RUNALL);
+
+    LOG() << "Knobs: " << KnobSummary() << std::endl;
+    ASSERT_TRUE(Require(NEED_HWS));
+    ASSERT_TRUE(RequireKnobs({{"gpu_recovery", KnobReq::Eq, 0},
+                              {"debug_mask", KnobReq::AllClear, 0x40}},
+                             "reload amdgpu with gpu_recovery=0 (README.txt, "
+                             "\"Module-parameter tests\")"));
+    // Record-only: the hung scheduler keeps the victim's queue and memory, and its
+    // warnings are what this test records. ResetScope::None still forbids every
+    // reset message, and crash markers can never be allowed.
+    m_CheckSnapshotOnTearDown = false;
+    AllowDmesg(".");
+
+    const unsigned int resetMs = ResetTimeoutMs();
+    const unsigned int cmdMs = CommandTimeoutMs(resetMs);
+    const unsigned int stallMs = StallLimitMs(Scheduler());
+    // A bystander may be inside one operation (<= resetMs) and does one more.
+    const unsigned int windowMs = 2 * resetMs + ChildWaitTimeoutMs();
+
+    HwExceptionWatcher parentWatch(m_Node);
+    ASSERT_SUCCESS(parentWatch.Status());
+
+    Child *bystander = SpawnChild([this, resetMs, cmdMs, stallMs](ResetPeer &peer) {
+        HwExceptionWatcher watch(m_Node);
+        ASSERT_SUCCESS(watch.Status());
+        ProgressPump pump(m_Node, resetMs);
+        ASSERT_TRUE(pump.Start()) << "bystander";
+        ASSERT_TRUE(peer.Send(MSG_READY)) << "parent gone";
+
+        const char *const windows[] = {"before the hang", "after the hang"};
+        for (const char *when : windows) {
+            char cmd = 0;
+            const PumpWindow w = pump.PumpUntilCommand(peer, &cmd, cmdMs);
+            ASSERT_EQ(CMD_CHECK, cmd) << "bystander: no 'c' from the parent within " << cmdMs
+                                      << " ms (parent gone?)";
+            AssertionResult progress = CheckWindow("bystander", when, w, stallMs);
+            if (!progress)
+                LOG() << progress.message() << " (recorded, not judged)" << std::endl;
+            AssertionResult quiet = watch.ExpectNone(kCheckQuietMs);
+            LOG() << "bystander " << when << ": "
+                  << (quiet ? std::string("no HW exception event") : quiet.message())
+                  << " (recorded, not judged)" << std::endl;
+            ASSERT_TRUE(peer.Send(MSG_OK)) << "parent gone";
+        }
+
+        ASSERT_TRUE(ExpectCommand(peer, "bystander", CMD_DONE, cmdMs));
+        LOG() << "bystander: destroying its queue returned " << pump.Destroy()
+              << " (recorded, not judged)" << std::endl;
+    });
+    ASSERT_NOTNULL(bystander);
+    DoneOnExit bystanderDone(bystander->peer);
+
+    Child *victim = SpawnChild([this, cmdMs](ResetPeer &peer) {
+        HwExceptionWatcher watch(m_Node);
+        ASSERT_SUCCESS(watch.Status());
+        ASSERT_TRUE(peer.Send(MSG_READY)) << "parent gone";
+
+        ASSERT_TRUE(ExpectCommand(peer, "victim", CMD_HANG, cmdMs));
+        HangResult hang = {};
+        ASSERT_TRUE(HangByPreemptFail(m_Node, &hang));
+        LOG() << "victim: destroying the hung queue returned " << hang.destroyStatus
+              << " after " << hang.destroyMs << " ms (recorded, not judged)" << std::endl;
+        AssertionResult quiet = watch.ExpectNone(kCheckQuietMs);
+        LOG() << "victim: " << (quiet ? std::string("no HW exception event") : quiet.message())
+              << " (recorded, not judged)" << std::endl;
+        // Exits after the reply; the parent records when.
+        ASSERT_TRUE(peer.Send(MSG_OK)) << "parent gone";
+    });
+    ASSERT_NOTNULL(victim);
+    const pid_t victimPid = victim->pid;
+
+    ASSERT_TRUE(AwaitByte(bystander->peer, "bystander", MSG_READY, ChildWaitTimeoutMs()));
+    ASSERT_TRUE(AwaitByte(victim->peer, "victim", MSG_READY, ChildWaitTimeoutMs()));
+    ASSERT_TRUE(Command(bystander->peer, "bystander", CMD_CHECK, windowMs));
+
+    LOG() << "The victim hangs a queue" << std::endl;
+    const HSAuint64 hangAt = NowMs();
+    ASSERT_TRUE(Command(victim->peer, "victim", CMD_HANG, VictimTimeoutMs(resetMs)));
+    LOG() << "victim answered " << NowMs() - hangAt << " ms after the hang command" << std::endl;
+
+    // When the victim exits and its KFD process goes away: recorded only.
+    HSAuint64 deadline = NowMs() + resetMs;
+    while (ChildAlive(victimPid) && NowMs() < deadline)
+        Delay(50);
+    LOG() << "victim " << (ChildAlive(victimPid) ? "still running " : "exited ")
+          << NowMs() - hangAt << " ms after the hang command (recorded, not judged)"
+          << std::endl;
+    EXPECT_TRUE(ReapChild(victim)) << "victim: see its failures above";
+
+    const std::string procDir = "/sys/class/kfd/kfd/proc/" + std::to_string(victimPid);
+    deadline = NowMs() + 10000;
+    while (access(procDir.c_str(), F_OK) == 0 && NowMs() < deadline)
+        Delay(50);
+    LOG() << "victim's KFD process " << (access(procDir.c_str(), F_OK) == 0 ? "still listed "
+                                                                              : "gone ")
+          << NowMs() - hangAt << " ms after the hang command (recorded, not judged)"
+          << std::endl;
+
+    ASSERT_TRUE(Command(bystander->peer, "bystander", CMD_CHECK, windowMs));
+    AssertionResult parentQuiet = parentWatch.ExpectNone(kCheckQuietMs);
+    LOG() << "parent: "
+          << (parentQuiet ? std::string("no HW exception event") : parentQuiet.message())
+          << " (recorded, not judged)" << std::endl;
+    bystanderDone.Disarm();
+    ASSERT_TRUE(bystander->peer.Send(CMD_DONE)) << "bystander gone";
+    EXPECT_TRUE(ReapChild(bystander)) << "bystander: see its failures above";
+
+    // Whether a fresh process can still use the device: recorded only, so the
+    // child reports through the channel and does not fail on it.
+    Child *probe = SpawnChild([this](ResetPeer &peer) {
+        AssertionResult usable = DeviceUsable(m_Node);
+        if (!usable)
+            LOG() << "probe: " << usable.message() << std::endl;
+        peer.Send(usable ? MSG_OK : MSG_FAILED);
+    });
+    ASSERT_NOTNULL(probe);
+    char c = 0;
+    // DeviceUsable() waits up to 15 s for a queue and 10 s for the packet.
+    const bool answered = probe->peer.Recv(&c, 25000 + ChildWaitTimeoutMs());
+    LOG() << "Device after the hang: "
+          << (!answered ? "no answer from the probe child" :
+              c == MSG_OK ? "usable from a fresh process" : "not usable from a fresh process")
+          << " (recorded, not judged)" << std::endl;
+    AssertionResult probeOk = ReapChild(probe);
+    LOG() << "probe child: " << (probeOk ? std::string("exited cleanly") : probeOk.message())
+          << " (recorded, not judged)" << std::endl;
+
+    // The kernel messages of this GPU so far, for the record; TearDown() still
+    // checks every one of them for reset messages and crash markers.
+    std::string line;
+    for (unsigned int n = 0; n < 200 && WaitForDmesg(".", 0, &line); n++)
+        LOG() << "kernel log: " << line << std::endl;
 
     TEST_END
 }

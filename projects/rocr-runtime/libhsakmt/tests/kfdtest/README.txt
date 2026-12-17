@@ -161,3 +161,14 @@ with the defaults:
 The reload with the defaults runs whatever the test result, so the box leaves
 the window in its normal configuration, and the exit status is the test's.
 Use the same lock file for every run on that box.
+
+  Test (KFDResetTest.)                 <params>
+  KnobRecoveryOff_HwsOnly_Reload       gpu_recovery=0                (HWS only)
+
+KnobRecoveryOff_HwsOnly_Reload hangs a queue with GPU recovery disabled. It
+asserts only that nothing is reset (no queue or GPU reset message) and that the
+kernel log has no crash marker; the destroy result, the processes' events and
+exit, the bystander's progress and whether the device is still usable are
+logged. Its expected behaviour beyond that is to be confirmed by reviewers. The
+hung scheduler is not recovered, so the device is unusable until amdgpu is
+reloaded, which the window does.
