@@ -7,6 +7,7 @@
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_weaken_order.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
+#include "rocjitsu/code/patch/fault_injection/barrier_id_scope.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 #include "rocjitsu/code/patch/fault_injection/lds_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/ordinary_weaken_order.h"
@@ -44,6 +45,9 @@ constexpr std::string_view kMutationHelp =
     "the first member of a barrier, or the LDS instruction. For atomic sites, it selects\n"
     "the complete atomic instruction. Exact takes precedence\n"
     "over the zero-based --ordinal (default 0); invalid exact never falls back.\n"
+    "BarrierIdScope requires --exact SIGNAL and --barrier-id ID (no ordinal).\n"
+    "Use --dry-run to preview both members. RDNA4 admits -2 as a destination,\n"
+    "CDNA5 admits -1 through -4. IDs -2 and -4 are trap-only destinations.\n"
     "Split pairs count as one barrier. For DropBarrier use --exact A and\n"
     "--companion-exact B to drop two complete barriers in source order as one mutation.\n"
     "DropBarrier --named selects a CDNA5 immediate lifecycle (ID 1..16) by signal\n"
@@ -62,7 +66,7 @@ constexpr std::string_view kMutationHelp =
     "Full s_barrier singletons: RDNA3/CDNA3/CDNA4. See --capabilities for linked\n"
     "concrete target/wave admission. Default logical Drop rejects partial/named/dynamic barriers\n"
     "and shared owners/helpers. Multiple .text sections are not supported.\n"
-    "Trap-handler barrier IDs are rejected. Cluster barriers require a clustered\n"
+    "Trap-handler source IDs are rejected. Cluster barriers require a clustered\n"
     "dispatch that activates cluster semantics.\n"
     "LdsWrongAddress admits gfx1100/gfx1200/gfx1201 wave32/wave64 scalar and two-address\n"
     "loads/stores, gfx942/gfx950 wave64 scalar and read2/write2 forms, and\n"
@@ -361,11 +365,16 @@ int run(int argc, char **argv) {
                     .aliases = {},
                     .description = "Permit a physical half-pair Drop (may hang)",
                     .value_mode = cli::ValueMode::Switch});
-  auto dry_run_flag = std::make_shared<MutationFlag<bool>>(
-      cli::FlagInfo{.name = "--dry-run",
+  auto barrier_id_flag = std::make_shared<MutationFlag<std::string>>(
+      cli::FlagInfo{.name = "--barrier-id",
                     .aliases = {},
-                    .description = "Check physical Drop selection without emission",
-                    .value_mode = cli::ValueMode::Switch});
+                    .description = "Destination ID for BarrierIdScope",
+                    .value_placeholder = "ID"});
+  auto dry_run_flag = std::make_shared<MutationFlag<bool>>(cli::FlagInfo{
+      .name = "--dry-run",
+      .aliases = {},
+      .description = "Check physical Drop or BarrierIdScope selection without emission",
+      .value_mode = cli::ValueMode::Switch});
   auto companion_flag = std::make_shared<MutationFlag<uint64_t>>(
       cli::FlagInfo{.name = "--companion-exact",
                     .aliases = {},
@@ -411,9 +420,9 @@ int run(int argc, char **argv) {
   if (command
           .add_flags("Mutation",
                      {input_flag, kernel_flag, output_flag, kind_flag, target_flag, exact_flag,
-                      named_flag, physical_flag, destructive_flag, dry_run_flag, companion_flag,
-                      ordinal_flag, address_vgpr_flag, address_delta_flag, order_edge_flag,
-                      list_flag},
+                      named_flag, physical_flag, destructive_flag, dry_run_flag, barrier_id_flag,
+                      companion_flag, ordinal_flag, address_vgpr_flag, address_delta_flag,
+                      order_edge_flag, list_flag},
                      diagnostic)
           .failed() ||
       command.add_flags("Information", {capabilities_flag, help_flag}, diagnostic).failed()) {
@@ -437,6 +446,12 @@ int run(int argc, char **argv) {
   if (capabilities_flag->value()) {
     for (const FaultMutationCapability &capability : fault_mutation_capabilities()) {
       const IsaTargetBinding *target = default_isa_target_registry().find_target(capability.target);
+      if (capability.form == StaticBarrierForm::BuiltinSplitPair) {
+        std::cout << "kind=BarrierIdScope target=" << target->id << " wave=" << capability.wave_size
+                  << " form=split-pair exact=signal destinations="
+                  << (capability.architecture == IsaFamily::Cdna5 ? "-1,-2,-3,-4" : "-2")
+                  << " admission=canonical-user-pair,different-id\n";
+      }
       std::cout << "kind=DropBarrier target=" << target->id << " wave=" << capability.wave_size
                 << " form="
                 << (capability.form == StaticBarrierForm::BuiltinSplitPair ? "split-pair"
@@ -516,11 +531,29 @@ int run(int argc, char **argv) {
   if (physical && (kind != "DropBarrier" || companion)) {
     return reject("--physical requires DropBarrier without --companion-exact");
   }
-  if ((dry_run || destructive) && (!physical || list)) {
-    return reject("--dry-run and --allow-destructive require physical Drop selection");
+  const bool retarget = kind == "BarrierIdScope";
+  std::optional<int32_t> destination;
+  if (barrier_id_flag->value()) {
+    if (!retarget || list) {
+      return reject("--barrier-id requires a BarrierIdScope mutation");
+    }
+    const std::string &value = *barrier_id_flag->value();
+    int32_t id = 0;
+    const char *end = value.data() + value.size();
+    const std::from_chars_result parsed_id = std::from_chars(value.data(), end, id);
+    if (parsed_id.ec != std::errc{} || parsed_id.ptr != end) {
+      return reject("expected signed decimal --barrier-id");
+    }
+    destination = id;
   }
-  if (dry_run && output_flag->value()) {
-    return reject("--dry-run does not write output");
+  if (retarget && !list && (!exact || ordinal_flag->value() || !destination)) {
+    return reject("BarrierIdScope requires --exact and --barrier-id without --ordinal");
+  }
+  if (destructive && (!physical || list)) {
+    return reject("--allow-destructive requires physical Drop selection");
+  }
+  if (dry_run && ((!retarget && !physical) || list || output_flag->value())) {
+    return reject("--dry-run requires physical Drop or BarrierIdScope without --list or --output");
   }
   if (companion && (kind != "DropBarrier" || !exact || list)) {
     return reject("--companion-exact requires a DropBarrier mutation with --exact");
@@ -532,9 +565,9 @@ int run(int argc, char **argv) {
     std::cerr << cli::format_help(command) << kMutationHelp;
     return reject("require input, exact kernel, and --list, --dry-run or --output");
   }
-  if (kind != "DropBarrier" && kind != "LdsWrongAddress" && kind != "AtomicWrongAddress" &&
-      kind != "AtomicWeakenOrder" && kind != "OrdinaryWrongAddress" &&
-      kind != "OrdinaryWeakenOrder") {
+  if (!retarget && kind != "DropBarrier" && kind != "LdsWrongAddress" &&
+      kind != "AtomicWrongAddress" && kind != "AtomicWeakenOrder" &&
+      kind != "OrdinaryWrongAddress" && kind != "OrdinaryWeakenOrder") {
     return reject("unsupported mutation kind: " + kind);
   }
   if ((kind != "LdsWrongAddress" && address_vgpr) || (list && address_vgpr)) {
@@ -929,11 +962,54 @@ int run(int argc, char **argv) {
     std::cout << '\n';
     return finish_stdout();
   }
+  if (retarget && !list) {
+    const FailureOr<BarrierIdPlan> selected =
+        plan_barrier_id_scope(context, kernel, exact, destination, error);
+    if (selected.failed()) {
+      return reject(error, "selection");
+    }
+    const IsaTargetBinding *target =
+        default_isa_target_registry().find_target(context.source().target_id());
+    if (!target_assertion.empty() && target_assertion != target->id) {
+      return reject("target assertion does not match source ELF identity");
+    }
+    const BarrierIdPlan &plan = selected.value();
+    const StaticBarrier &pair = plan.barrier();
+    for (const std::string_view warning : plan.warnings()) {
+      std::cerr << warning << '\n';
+    }
+    std::cerr << "Execution and detector qualification have not been performed.\n";
+    if (!std::cerr) {
+      return 3;
+    }
+    size_t output_bytes = 0;
+    if (!dry_run) {
+      const FailureOr<BarrierIdResult> result = apply_barrier_id_scope(context, plan, error);
+      if (result.failed()) {
+        return reject(error, "mutation");
+      }
+      if (!write_new_file(output.c_str(), result.value().image)) {
+        std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
+        return 3;
+      }
+      output_bytes = result.value().image.size();
+    }
+    std::cout << "kind=BarrierIdScope target=" << target->id << " exact=" << *exact
+              << " wait=" << pair.members.back().offset << " id=" << pair.barrier_id << " scope="
+              << (pair.scope == StaticBarrierScope::Workgroup ? "workgroup" : "cluster")
+              << " target_id=" << plan.destination().id << " target_scope="
+              << (plan.destination().scope == StaticBarrierScope::Workgroup ? "workgroup"
+                                                                            : "cluster")
+              << (dry_run ? " dry_run=true planned=1" : " logical_mutations=1")
+              << " members=" << pair.members.size() << " output_bytes=" << output_bytes << '\n';
+    return finish_stdout();
+  }
   const FailureOr<FaultBarrierInventory> inventory =
-      discover_drop_barriers(context, kernel, error,
-                             named      ? DropProfile::Named
-                             : physical ? DropProfile::Physical
-                                        : DropProfile::Logical);
+      retarget ? discover_barrier_id_scope(context, kernel, error)
+               : discover_drop_barriers(context, kernel, error,
+                                        named      ? DropProfile::Named
+                                        : physical ? DropProfile::Physical
+                                                   : DropProfile::Logical);
   if (inventory.failed()) {
     return reject(error, "discovery");
   }
@@ -972,9 +1048,11 @@ int run(int argc, char **argv) {
     }
     size_t logical_ordinal = 0;
     for (const StaticBarrier &barrier : inventory.value().barriers()) {
-      std::cout << "ordinal=" << logical_ordinal++ << " exact=" << barrier.members.front().offset
-                << " target=" << target->id << " section=" << inventory.value().section().index
-                << " form="
+      if (!retarget) {
+        std::cout << "ordinal=" << logical_ordinal++ << " ";
+      }
+      std::cout << "exact=" << barrier.members.front().offset << " target=" << target->id
+                << " section=" << inventory.value().section().index << " form="
                 << (barrier.form == StaticBarrierForm::BuiltinSplitPair ? "split-pair"
                                                                         : "full-singleton")
                 << " id=" << barrier.barrier_id << " scope="
