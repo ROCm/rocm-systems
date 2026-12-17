@@ -2751,12 +2751,18 @@ hsa_status_t hsa_amd_queue_create(hsa_agent_t agent_handle,
       continue;
     }
 
-    const bool requests_device_mem_queue =
-        (d.flags & (HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF |
-                    HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR)) != 0;
-    if (requests_device_mem_queue) {
-      if (agent->device_type() != core::Agent::kAmdGpuDevice ||
-          !static_cast<AMD::GpuAgent*>(agent)->LargeBarEnabled()) {
+    // A device-memory ring needs VRAM the host can write: large BAR, or host-access VRAM.
+    // The queue descriptor still requires large BAR.
+    if ((d.flags & (HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF |
+                    HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR)) != 0) {
+      const auto* gpu = agent->device_type() == core::Agent::kAmdGpuDevice
+                            ? static_cast<AMD::GpuAgent*>(agent)
+                            : nullptr;
+      const bool ring_ok = ((d.flags & HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF) == 0) ||
+                           (gpu != nullptr && gpu->DeviceMemRingBufSupported());
+      const bool desc_ok = ((d.flags & HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR) == 0) ||
+                           (gpu != nullptr && gpu->LargeBarEnabled());
+      if (!ring_ok || !desc_ok) {
         if (first_error == HSA_STATUS_SUCCESS)
           first_error = HSA_STATUS_ERROR_INVALID_QUEUE_CREATION;
         continue;
