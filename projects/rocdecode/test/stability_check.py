@@ -120,6 +120,7 @@ FAULT_OWNER_RE = re.compile(
     r"[Pp]rocess\s+(?:information:\s+process\s+)?\S+\s+pid\s+(\d+)"
 )
 OWNER_LOOKAHEAD = 3
+OWNER_PENDING = -1  # poll(): a reset whose owner line may not be logged yet
 KILL_GRACE_SECONDS = 30
 # Longer than amdgpu's default 10 s job timeout, so a timeout for the last decode's
 # jobs is logged before the final kernel log check.
@@ -180,6 +181,7 @@ class KernelLog:
     def __init__(self):
         self.available = False
         self.seen = set()
+        self.pending = set()  # held-back resets already reported as OWNER_PENDING
         if IS_WINDOWS or not shutil.which("journalctl"):
             return
         probe = subprocess.run(
@@ -190,12 +192,18 @@ class KernelLog:
         )
         self.available = probe.returncode == 0 and probe.stdout.strip() != ""
 
-    def poll(self, since):
+    def poll(self, since, final=False):
         """New amdgpu fault lines logged since the datetime SINCE, as (line, pid)
-        pairs. PID is the process amdgpu names on one of the next lines ("Process
-        videodecode pid N"), or None when the line names none (e.g. "Starting ...
-        ring reset"). Each line is returned once across calls, so callers can poll
-        from the start of the sweep and still catch lines journald stored late."""
+        pairs. PID is the process amdgpu names in the line itself ("... for process
+        videodecode pid N ...") or on one of the next lines ("Process videodecode
+        pid N"), or None when it names none (e.g. "Starting ... ring reset"). Each
+        line is returned once across calls, so callers can poll from the start of
+        the sweep and still catch lines journald stored late.
+
+        A fault at the end of the snapshot may have its owner line still to come, so
+        it is held back for a later poll, which re-reads it with its owner; a reset or
+        ring timeout among those is returned at once with pid OWNER_PENDING, so the
+        caller can stop. FINAL (the last poll) holds nothing back."""
         if not self.available:
             return []
         out = subprocess.run(
@@ -216,19 +224,27 @@ class KernelLog:
         lines = out.splitlines()
         faults = []
         for i, l in enumerate(lines):
-            if FAULT_OWNER_RE.search(l) or not GPU_FAULT_RE.search(l):
+            if not GPU_FAULT_RE.search(l) or l in self.seen:
                 continue
-            if l in self.seen:
-                continue
-            self.seen.add(l)
-            owner = None
-            for nxt in lines[i + 1 : i + 1 + OWNER_LOOKAHEAD]:
+            m = FAULT_OWNER_RE.search(l)
+            owner = int(m.group(1)) if m else None
+            next_fault = False
+            following = lines[i + 1 : i + 1 + OWNER_LOOKAHEAD]
+            for nxt in following if owner is None else []:
                 if GPU_FAULT_RE.search(nxt):
+                    next_fault = True
                     break
                 m = FAULT_OWNER_RE.search(nxt)
                 if m:
                     owner = int(m.group(1))
                     break
+            truncated = len(following) < OWNER_LOOKAHEAD and not next_fault
+            if owner is None and truncated and not final:
+                if GPU_FATAL_RE.search(l) and l not in self.pending:
+                    self.pending.add(l)
+                    faults.append((l, OWNER_PENDING))
+                continue
+            self.seen.add(l)
             faults.append((l, owner))
         return faults
 
@@ -660,12 +676,15 @@ def main():
         """Match new amdgpu fault lines to decodes. A line naming a decode's pid marks
         that decode GPU even if it already finished (amdgpu can report a job timeout
         after the process exits); a line naming no process goes to CURRENT, the
-        decode that just ran. AFTER_SWEEP means CURRENT is already in the CSV too.
+        decode that just ran, and one whose owner is not logged yet (OWNER_PENDING)
+        to no decode until a later check. AFTER_SWEEP means the last check, with
+        CURRENT already in the CSV.
         Return the first reset/ring timeout line, whoever it names, since it leaves
         later results unreliable."""
         fatal_line = None
         late = False
-        for line, owner in klog.poll(sweep_start):
+        for line, owner in klog.poll(sweep_start, final=after_sweep):
+            # OWNER_PENDING matches no decode, so it only counts toward stopping.
             rec = current if owner is None else pid_records.get(owner)
             if GPU_FATAL_RE.search(line) and fatal_line is None:
                 fatal_line = line.strip()
@@ -767,16 +786,16 @@ def main():
     csvf.close()
 
     # amdgpu reports a job timeout about 10 s after the job was submitted, which can
-    # be after the last decode exited; wait for it before reporting.
-    drain_fatal = None
-    if klog.available and last_run is not None and not stopped:
+    # be after the last decode exited; wait for it before reporting. After a stop
+    # too, so the fault that stopped the sweep reaches the decode that caused it.
+    if klog.available and last_run is not None:
         print(
             "\nWaiting %ds for late kernel messages..." % KERNEL_DRAIN_SECONDS,
             flush=True,
         )
         time.sleep(KERNEL_DRAIN_SECONDS)
         drain_fatal = check_kernel_log(last_run, after_sweep=True)
-        if drain_fatal:
+        if drain_fatal and not stopped:
             stopped = "GPU fault after the last decode: %s" % drain_fatal
 
     # Per codec x demuxer summary.
