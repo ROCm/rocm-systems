@@ -152,10 +152,9 @@ admission still enforces the missing-reference metadata guards below.
 
 Source admission validates expected bytes, bounds/overflow, physical overlap,
 one complete source extent, clause membership, and collected incoming references.
-References include direct branches throughout pristine allocated executable
-sections in linked objects, symbol starts/ends, supported raw relocation
-destinations and descriptor entries. ET_REL symbols
-remain section-relative. Interior references reject the batch; boundary references
+References include direct branches in `.text`, symbol starts/ends, supported raw
+relocation destinations and descriptor entries. Interior references reject the
+batch; boundary references
 remain permitted. Known `s_cbranch_cdbg*`, `s_subvector_loop_begin`, and
 `s_subvector_loop_end` forms without destination metadata reject source admission;
 the same forms cannot be emitted as replacement payloads without relocation
@@ -173,25 +172,16 @@ whose actual target stays fixed while unrelated metadata moves. Removing every
 source getpc in the batch remains permitted. The check uses immutable source
 facts across queries and forks; this movement guard does not require liveness.
 
-Retained direct branches and section-tail fallthrough edges in every allocated
-executable section of a linked object are checked against storage moved by growth,
-including allocated sections and unsectioned loaded tails.
-A batch that changes the distance between a retained edge's source and destination
-is rejected before publishing ELF bytes or sites. Edges whose source and target
-both stay fixed or move together remain supported. Only edges removed from
-`.text` by the batch are excluded. Foreign sections are decoded separately without
-adding their offsets to the public `.text` index; incomplete or undecodable streams
-and supported dynamic loader writes into executable bytes reject admission.
-Foreign branch destinations also participate in interior-reference checks, and
-foreign getpc instructions retain the conservative restriction above.
-Descriptor entries in other allocated executable sections are also retained
-references. Growth that moves such a kernel entry rejects even when the descriptor
-moves too: the writer's descriptor adjustment preserves the old absolute entry.
-Fixed entries retain the existing descriptor-only movement handling.
-ET_REL sections retain their separate section-relative coordinate spaces and the
-existing text-local reference proof.
-These checks reuse the boundary index's checked destination arithmetic and shared
-source-facts lifetime across queries and forks.
+Retained direct branches and the fallthrough off the end of `.text` are checked
+against storage moved by growth, including allocated sections and unsectioned
+loaded tails. A batch that changes the distance between a retained edge's source
+and destination is rejected before publishing ELF bytes or sites. Edges whose
+source and target both stay fixed or move together remain supported. Only edges
+removed from `.text` by the batch are excluded. `.text` is the only executable
+section and no loader write lands in it (see
+[ELF layout assumptions](#elf-layout-assumptions)), so these checks decode
+`.text` alone. They reuse the boundary index's checked destination arithmetic
+and shared source-facts lifetime across queries and forks.
 
 A replacement point can carry the normal callable-probe fields; its probe runs
 before the replacement body. One separate callable `BeforeInst` at the same offset
@@ -517,32 +507,56 @@ each assumption and the code that relies on it:
 
 - **One executable `.text`.** Exactly one section is named `.text`, exactly one
   allocated section is executable, and they are the same section; it may be
-  empty. Growth moves every other allocated section above `.text` as data.
-- **Well-formed tables.** Header, relocation and symbol tables lie in the image,
-  every relocation section names a valid target, and no target-less `RELA`
-  section holds `R_AMDGPU_NONE`, which ROCr rejects there.
+  empty. Growth moves every other allocated section above `.text` as data, so a
+  branch into a second executable section would not follow it. DBT translates,
+  and checked edits decode, `.text` only.
+- **Well-formed tables.** Header, relocation and symbol tables lie in the image.
+  The passes named below read these tables directly.
+- **Relocations ROCr accepts.** Each `SHT_RELA` section either has `sh_info`
+  zero or names a valid target section, and no target-less `SHT_RELA` record is
+  `R_AMDGPU_NONE`; ROCr refuses to load an object that breaks either. `SHT_REL`
+  sections are not checked; ROCr does not apply them. The search for relocations
+  into `.text` that checked edits use skips a section it cannot sort by target.
 - **Loader writes in data.** Every record of a target-less `RELA` section writes
   all of its bytes inside one allocated, non-executable section. The passes that
   remap code pointers and collect edit references find these records through
   sections.
 - **No pointer at the old `.text` end.** No `R_AMDGPU_RELATIVE64` addend, and no
-  symbol value plus addend, is the old `.text` end or lies between it and the
-  first byte that moves.
+  symbol value plus addend of a loader relocation, is the old `.text` end or
+  lies between it and the first byte that moves. The growth plan cannot tell
+  whether a pointer at the old end names the end of `.text` or the storage after
+  it, and grown `.text` takes over the addresses in between.
 - **Moved LOADs follow `.text`.** Every nonempty LOAD at or above the old
   `.text` end stores its bytes after `.text` in the file, so growth moves it.
-- **No absolute symbols.** No target-less record names an `SHN_ABS` symbol,
-  whose value growth cannot move.
+- **No absolute symbols.** No target-less record of an `R_AMDGPU_ABS*` type,
+  whose value ROCr computes from its symbol, names an `SHN_ABS` symbol. Growth
+  moves a symbol only with its section, and an absolute symbol has none, so ROCr
+  would still compute its old address.
+- **Scannable kernel descriptors.** Every object (`STT_OBJECT`) ROCr loads as a
+  kernel descriptor (named `*.kd`, any size, any binding but local) is a global
+  or weak 64-byte descriptor named `<kernel>.kd`, wholly inside the file bytes
+  of the section it names (not a zero-fill section), outside `.text` by file
+  offset and address, whose entry lies in `.text`. The descriptor scan does not
+  read a descriptor that breaks this, and a rewrite of `.text` would overwrite
+  one stored there. Holding this does not mean every tool reads the kernel:
+  DBT's descriptor translator currently reads global descriptors only, and a
+  `.kd` of type `STT_AMDGPU_HSA_KERNEL`, which ROCr also loads, is not checked.
 - **Repairable descriptors.** Every `*.kd` symbol in moved storage is a 64-byte
   global object, so the patcher recognizes the descriptor and repairs its entry
   offset.
-- **Linked shared object.** The code object is `ET_DYN`, the only kind ROCr
-  loads. In a relocatable object the linker still writes descriptor entries and
-  PC-relative literals from relocation records the rewrite does not update.
+- **Linked shared object.** The code object is `ET_DYN`, which the AMDHSA ABI
+  requires for loading (LLVM `AMDGPUUsage`, `e_type`). In a relocatable object
+  the linker still writes descriptor entries and PC-relative literals from
+  relocation records the rewrite does not update.
 
 These assumptions narrow what rocjitsu rewrites. Some hand-built layouts that
 earlier versions accepted are refused, such as a second executable section below
 `.text`, a loader write no section covers, a LOAD above `.text` whose bytes
 come first in the file, or a relocatable (`ET_REL`) object.
+
+The checks do not detect every `R_AMDGPU_ABS*` record whose symbol and S + A lie
+on different sides of the moved storage. ROCr then computes the symbol's value,
+moved or not, plus the old addend, which does not follow the target.
 
 #### Text growth safety
 
@@ -628,9 +642,9 @@ standalone full-section decode when no existing index is available, using the
 same decoder-selection policy as observation. For symbol-bounded RDNA4 alignment,
 it instead reuses the original CFG so fallthrough and returning calls into a gap
 retain the shared rejection rules. Descriptor entries and known branch destinations
-into those gaps also reject admission. Gap classification belongs only to the
-original `.text`; foreign sections keep their independent decoding. A fork shares
-only the resulting immutable structural facts. Each Instrumentor creates its own
+into those gaps also reject admission. Gap classification belongs to `.text`,
+the only executable section. A fork shares only the resulting immutable
+structural facts. Each Instrumentor creates its own
 decoder. Source admission checks complete 4/8/12-byte extents and incoming references;
 final branch splices preserve those
 extents while effective guest bodies can have different lengths. The transaction borrows those inputs for a synchronous call
@@ -673,16 +687,16 @@ moved storage, and the final loader layout. Descriptor ownership and whole-kerne
 mapping qualification remain consumer responsibilities.
 
 The reference checks cover decoded direct-branch destinations, text-symbol
-start/end offsets, raw symbol-less RELATIVE64 destinations under the existing
-allocation policy, and the kernel entries already collected by observation
+start/end offsets, raw RELATIVE64 addend destinations whatever symbol the record
+names (ROCr writes load bias plus addend) under the existing allocation policy,
+and the kernel entries already collected by observation
 resolution. A destination strictly inside an edited instruction is rejected,
 including a direct reference from unreachable code. Exact start/end boundaries
 remain permitted by this check. Direct branches are resolved with checked
 arithmetic in source virtual-address coordinates before comparison with text
-offsets. A valid backward branch into an earlier unchanged executable section
-is not an address underflow; genuinely unrepresentable addresses are rejected.
-ET_REL symbol values are section-relative;
-linked-image symbol values are normalized by the text address. Relocation
+offsets. A valid backward branch to an address below `.text` is not an address
+underflow; genuinely unrepresentable addresses are rejected. Symbol values are
+normalized by the text address. Relocation
 admission and symbol remapping inspect complete records before a partial tail;
 unrelated and nonallocated references retain the existing patcher policy.
 
