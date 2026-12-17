@@ -379,21 +379,18 @@ struct FdTarget {
 // which rejects AT_STATX_DONT_SYNC (EINVAL).
 static bool StatxRefused(int err) { return err == EPERM || err == ENOSYS || err == EINVAL; }
 
-// 0 if fstatat() may stat the file that the fd entry `name` of the open fd
-// directory `fd_dir_fd` points to, as where its link names a path under /dev/;
-// ENOENT, as for a closed fd, if it names another path. A readlinkat() that
-// fails with ENOENT (the fd was closed) or EACCES (the caller may not read the
-// link) gives that errno; another error gives 0, so that fstatat() decides, as
-// for a path whose last component is not a link (EINVAL), such as the /proc
-// probe's.
+// ENOENT if the link of the fd entry `name` names a path outside /dev/ or the fd is closed, EACCES
+// if the caller may not read it, else 0: on another readlinkat() error, fstatat() decides.
 static int DevLinkErrno(int fd_dir_fd, const char* name) {
-  char prefix[sizeof("/dev/") - 1];
-  const ssize_t len = readlinkat(fd_dir_fd, name, prefix, sizeof(prefix));
+  constexpr char kDevPrefix[] = "/dev/";
+  constexpr size_t kDevPrefixLen = sizeof(kDevPrefix) - 1;
+  char head[kDevPrefixLen];
+  const ssize_t len = readlinkat(fd_dir_fd, name, head, sizeof(head));
   if (len < 0) {
     return (errno == ENOENT || errno == EACCES) ? errno : 0;
   }
   const bool is_under_dev =
-      len == static_cast<ssize_t>(sizeof(prefix)) && memcmp(prefix, "/dev/", sizeof(prefix)) == 0;
+      len == static_cast<ssize_t>(kDevPrefixLen) && memcmp(head, kDevPrefix, kDevPrefixLen) == 0;
   return is_under_dev ? 0 : ENOENT;
 }
 
