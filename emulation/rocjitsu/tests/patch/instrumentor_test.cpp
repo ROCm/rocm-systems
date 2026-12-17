@@ -9600,20 +9600,48 @@ TEST(InstrumentorDisjointEntries, RejectsWeakAndAliasedDescriptorSymbolsBeforeDe
       // Two exported names resolve to one descriptor, but have separate metadata.
       symbols[2].st_value = symbols[1].st_value;
     } else if (scenario == 4) {
-      // A weak descriptor name in storage growth does not move passes admission, and entry
-      // requests refuse it themselves.
+      // A weak descriptor in storage growth does not move passes admission, and entry requests
+      // refuse it themselves. Kernel 1's descriptor is copied into a new section in the free
+      // file bytes between the program headers and .text, below .text and outside it.
       const auto text = std::ranges::find_if(sections, [](const Elf64_Shdr &section) {
         return (section.sh_flags & SHF_EXECINSTR) != 0;
       });
       ASSERT_NE(text, sections.end());
+      constexpr uint64_t kWeakOffset = 0xc0;
+      using Descriptor = amdhsa::kernel_descriptor_t;
+      ASSERT_LE(header.e_phoff + header.e_phnum * sizeof(Elf64_Phdr), kWeakOffset);
+      ASSERT_LE(kWeakOffset + sizeof(Descriptor), text->sh_offset);
+      const uint64_t weak_vaddr = text->sh_addr - (text->sh_offset - kWeakOffset);
+      Descriptor descriptor = kernels[1].descriptor;
+      descriptor.kernel_code_entry_byte_offset =
+          static_cast<int64_t>(text->sh_addr + kernels[1].entry_text_offset - weak_vaddr);
+      std::memcpy(image.data() + kWeakOffset, &descriptor, sizeof(descriptor));
       symbols[2].st_info = elf_symbol_info(kElfSymbolBindWeak, kElfSymbolTypeObject);
-      symbols[2].st_shndx = static_cast<uint16_t>(text - sections.begin());
-      symbols[2].st_value = text->sh_addr;
-    }
-    if (scenario < 2 || scenario == 4) {
+      symbols[2].st_shndx = static_cast<uint16_t>(sections.size());
+      symbols[2].st_value = weak_vaddr;
       std::memcpy(image.data() + symtab->sh_offset, symbols.data(),
                   symbols.size() * sizeof(Elf64_Sym));
-    } else {
+      sections.push_back({.sh_name = 0,
+                          .sh_type = SHT_PROGBITS,
+                          .sh_flags = SHF_ALLOC,
+                          .sh_addr = weak_vaddr,
+                          .sh_offset = kWeakOffset,
+                          .sh_size = sizeof(Descriptor),
+                          .sh_link = 0,
+                          .sh_info = 0,
+                          .sh_addralign = sizeof(Descriptor),
+                          .sh_entsize = 0});
+      header.e_shoff = image.size();
+      header.e_shnum = static_cast<uint16_t>(sections.size());
+      image.resize(image.size() + sections.size() * sizeof(Elf64_Shdr));
+      std::memcpy(image.data() + header.e_shoff, sections.data(),
+                  sections.size() * sizeof(Elf64_Shdr));
+      std::memcpy(image.data(), &header, sizeof(header));
+    }
+    if (scenario < 2) {
+      std::memcpy(image.data() + symtab->sh_offset, symbols.data(),
+                  symbols.size() * sizeof(Elf64_Sym));
+    } else if (scenario != 4) {
       // Duplicate definitions across .symtab/.dynsym are legal only when the
       // name and descriptor location agree. Scenario 3 hides B's alias solely
       // in .dynsym, after the original descriptors have already been scanned.

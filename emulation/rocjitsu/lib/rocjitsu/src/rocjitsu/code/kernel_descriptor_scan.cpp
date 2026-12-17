@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -66,6 +67,48 @@ using KD = rocjitsu::amdhsa::kernel_descriptor_t;
 
 static_assert(sizeof(KD) == 64, "AMDHSA kernel descriptor size changed");
 
+// The name of an object symbol that ends in ".kd", or nullopt for any other symbol. An
+// unnamed object is ambiguous, so stripped or minimized symbol records are never descriptors.
+[[nodiscard]] std::optional<std::string_view>
+descriptor_object_name(const Elf64_Sym &sym, const char *strtab, size_t strtab_size) {
+  if (elf_symbol_type(sym.st_info) != kElfSymbolTypeObject || strtab == nullptr ||
+      strtab_size == 0 || sym.st_name == 0 || sym.st_name >= strtab_size) {
+    return std::nullopt;
+  }
+  const char *name = strtab + sym.st_name;
+  const size_t avail = strtab_size - sym.st_name;
+  const size_t len = strnlen(name, avail);
+  // No NUL within bounds: the name is unterminated, so the comparison below would read
+  // past the table (the image span is arbitrary). Reject before the suffix check.
+  if (len == avail) {
+    return std::nullopt;
+  }
+  const std::string_view view(name, len);
+  if (!view.ends_with(".kd")) {
+    return std::nullopt;
+  }
+  return view;
+}
+
+// The kernel name of a symbol the scan reads as a descriptor, whatever its size: an object named
+// "<kernel>.kd" with a nonempty kernel name.
+[[nodiscard]] std::optional<std::string> declared_kernel_name(const Elf64_Sym &sym,
+                                                              const char *strtab,
+                                                              size_t strtab_size,
+                                                              bool include_weak) {
+  // Waitcheck also admits weak definitions; other callers retain the original global-only
+  // policy.
+  const auto binding = elf_symbol_bind(sym.st_info);
+  if (binding != kElfSymbolBindGlobal && !(include_weak && binding == kElfSymbolBindWeak)) {
+    return std::nullopt;
+  }
+  const std::optional<std::string_view> name = descriptor_object_name(sym, strtab, strtab_size);
+  if (!name || name->size() == 3) {
+    return std::nullopt;
+  }
+  return std::string(name->substr(0, name->size() - 3));
+}
+
 [[nodiscard]] std::optional<std::string> kernel_descriptor_symbol_name(const Elf64_Sym &sym,
                                                                        const char *strtab,
                                                                        size_t strtab_size,
@@ -73,37 +116,7 @@ static_assert(sizeof(KD) == 64, "AMDHSA kernel descriptor size changed");
   if (sym.st_size != sizeof(KD)) {
     return std::nullopt;
   }
-
-  // AMDHSA kernel descriptors are named object symbols. Waitcheck also admits
-  // weak definitions; other callers retain the original global-only policy.
-  const auto binding = elf_symbol_bind(sym.st_info);
-  if (elf_symbol_type(sym.st_info) != kElfSymbolTypeObject ||
-      (binding != kElfSymbolBindGlobal && !(include_weak && binding == kElfSymbolBindWeak))) {
-    return std::nullopt;
-  }
-
-  // AMDHSA descriptors are named "<kernel>.kd". An unnamed 64-byte global object
-  // is ambiguous, so require the ABI suffix instead of treating stripped or
-  // minimized symbol records as descriptors.
-  if (strtab == nullptr || strtab_size == 0 || sym.st_name == 0) {
-    return std::nullopt;
-  }
-  if (sym.st_name >= strtab_size) {
-    return std::nullopt;
-  }
-
-  const char *name = strtab + sym.st_name;
-  const size_t avail = strtab_size - sym.st_name;
-  const size_t len = strnlen(name, avail);
-  // No NUL within bounds: the name is unterminated, so the strcmp below would read
-  // past the table (the image span is arbitrary). Reject before the suffix check.
-  if (len == avail) {
-    return std::nullopt;
-  }
-  if (len <= 3 || std::strcmp(name + len - 3, ".kd") != 0) {
-    return std::nullopt;
-  }
-  return std::string(name, len - 3);
+  return declared_kernel_name(sym, strtab, strtab_size, include_weak);
 }
 
 [[nodiscard]] std::optional<uint64_t>
@@ -129,6 +142,48 @@ text_vaddr_for_section(uint64_t text_offset, uint64_t text_size,
 }
 
 } // namespace
+
+bool declares_kernel_descriptor(const Elf64_Sym &symbol, std::span<const char> strtab) {
+  return elf_symbol_bind(symbol.st_info) != kElfSymbolBindLocal &&
+         descriptor_object_name(symbol, strtab.data(), strtab.size()).has_value();
+}
+
+bool names_kernel_descriptor(const Elf64_Sym &symbol, std::span<const char> strtab,
+                             bool include_weak) {
+  return kernel_descriptor_symbol_name(symbol, strtab.data(), strtab.size(), include_weak)
+      .has_value();
+}
+
+std::optional<uint64_t> kernel_descriptor_entry_vaddr(std::span<const uint8_t> image,
+                                                      uint64_t file_offset,
+                                                      const Elf64_Sym &symbol) {
+  if (!util::is_range_in_bounds(file_offset, sizeof(KD), image.size())) {
+    return std::nullopt;
+  }
+  KD desc;
+  std::memcpy(&desc, image.data() + file_offset, sizeof(desc));
+  return add_signed_offset(symbol.st_value, desc.kernel_code_entry_byte_offset);
+}
+
+std::optional<uint64_t> kernel_descriptor_file_offset(std::span<const Elf64_Shdr> sections,
+                                                      uint64_t image_size,
+                                                      const Elf64_Sym &symbol) {
+  // Every step is checked so a crafted symbol cannot form an out-of-bounds pointer: the value
+  // must sit at or above the section's address (so the address-to-file delta cannot underflow),
+  // the section must fit in the image, and the whole descriptor must fit in that section, not
+  // merely in the image.
+  if (symbol.st_shndx >= sections.size() || symbol.st_value < sections[symbol.st_shndx].sh_addr) {
+    return std::nullopt;
+  }
+  const Elf64_Shdr &owner = sections[symbol.st_shndx];
+  const uint64_t delta = symbol.st_value - owner.sh_addr;
+  if (owner.sh_type == SHT_NOBITS ||
+      !util::is_range_in_bounds(owner.sh_offset, owner.sh_size, image_size) ||
+      !util::is_range_in_bounds(delta, sizeof(KD), owner.sh_size)) {
+    return std::nullopt;
+  }
+  return owner.sh_offset + delta;
+}
 
 std::vector<KernelDescriptorInfo> scan_kernel_descriptors(std::span<const uint8_t> image,
                                                           uint64_t text_offset, uint64_t text_size,
@@ -192,27 +247,13 @@ std::vector<KernelDescriptorInfo> scan_kernel_descriptors(std::span<const uint8_
         continue;
       }
 
-      // Map the descriptor symbol to the file bytes it points at, validating every
-      // step so a crafted symbol cannot form an out-of-bounds pointer: its section
-      // index must exist; its value must sit at or above that section's vaddr (so the
-      // vaddr->file delta does not underflow); the owning section must fit within the
-      // image; and the full 64-byte descriptor must fit within *that section* -- not
-      // merely the image -- so a .kd near the section's end cannot extend past sh_size
-      // into an adjacent section and later be mutated across the boundary. Any failure
-      // skips this symbol rather than reading past the section.
-      const uint16_t owner_index = symbol.st_shndx;
-      if (owner_index >= section_hdrs->size() ||
-          symbol.st_value < (*section_hdrs)[owner_index].sh_addr) {
+      // A descriptor that leaves its section is skipped rather than read across the boundary.
+      const std::optional<uint64_t> descriptor_offset =
+          kernel_descriptor_file_offset(*section_hdrs, image.size(), symbol);
+      if (!descriptor_offset) {
         continue;
       }
-
-      const Elf64_Shdr &owner = (*section_hdrs)[owner_index];
-      const uint64_t delta = symbol.st_value - owner.sh_addr;
-      if (!util::is_range_in_bounds(owner.sh_offset, owner.sh_size, image.size()) ||
-          !util::is_range_in_bounds(delta, sizeof(KD), owner.sh_size)) {
-        continue;
-      }
-      const uint64_t file_offset = owner.sh_offset + delta;
+      const uint64_t file_offset = *descriptor_offset;
       if (!seen_descriptor_offsets.insert(file_offset).second) {
         continue;
       }
@@ -220,7 +261,7 @@ std::vector<KernelDescriptorInfo> scan_kernel_descriptors(std::span<const uint8_
       KD desc;
       std::memcpy(&desc, image.data() + file_offset, sizeof(desc));
       const std::optional<uint64_t> entry_vaddr =
-          add_signed_offset(symbol.st_value, desc.kernel_code_entry_byte_offset);
+          kernel_descriptor_entry_vaddr(image, file_offset, symbol);
       if (!entry_vaddr) {
         continue;
       }
