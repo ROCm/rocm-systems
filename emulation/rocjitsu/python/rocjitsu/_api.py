@@ -20,6 +20,7 @@ from ._launch import (
     environment,
     launcher,
     launch_options,
+    open_session_pidfd,
     positive_timeout,
 )
 from ._protocol import PROTOCOL_VERSION, dumps, receive, receive_payload, send
@@ -213,8 +214,11 @@ class Session:
                 else []
             )
             send(self._channel, dumps(paths), deadline)
-            if receive(self._channel, deadline) != ("initialized", self.pid):
+            initialized = receive(self._channel, deadline)
+            if len(initialized) != 3 or initialized[:2] != ("initialized", self.pid):
                 raise self._error("Worker initialization handshake failed")
+            if initialized[2] is not None:
+                self._hand_daemon_to_supervisor(int(initialized[2]))
         except BaseException as error:
             if child is not None:
                 child.close()
@@ -227,6 +231,20 @@ class Session:
                 raise self._error("Rocjitsu worker failed to start") from error
             raise
         atexit.register(self.close)
+
+    def _hand_daemon_to_supervisor(self, daemon_pid):
+        # The daemon runs in its own process group, which the supervisor's final group kill does
+        # not reach, but it stays in the supervisor's session. The worker may report a daemon that
+        # has since exited, so only a pidfd for a process still in that session is handed over;
+        # a reused pid would otherwise be killed at close. The worker's exit makes the daemon
+        # stop, and the supervisor kills it if not.
+        pidfd = open_session_pidfd(daemon_pid, self._process.pid)
+        if pidfd is None:
+            return
+        try:
+            socket.send_fds(self._control, [b"d"], [pidfd])
+        finally:
+            os.close(pidfd)
 
     def _receive_status(self):
         payload = bytearray()

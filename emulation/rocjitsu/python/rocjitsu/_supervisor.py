@@ -8,6 +8,7 @@ Only the worker receives its RPC descriptor; helpers cannot retain our control F
 """
 
 import os
+import select
 import signal
 import socket
 import struct
@@ -15,6 +16,19 @@ import subprocess
 import sys
 import threading
 import traceback
+
+DAEMON_EXIT_TIMEOUT_MS = 1000
+
+
+def stop_daemon(pidfd):
+    """Gives a daemon whose worker is gone time to stop itself, then kills it."""
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
+    if not poller.poll(DAEMON_EXIT_TIMEOUT_MS):
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def main():
@@ -29,6 +43,7 @@ def main():
         worker = None
         worker_done = threading.Event()
         watch_started = False
+        daemon_pidfds = []
         try:
             worker = subprocess.Popen(sys.argv[3:], pass_fds=(worker_fd,))
             os.close(worker_fd)
@@ -55,7 +70,12 @@ def main():
             # Remain the live group leader even after worker exit. Closing the
             # caller endpoint is the only cleanup request; no numeric group ID
             # crosses that boundary, so delayed cleanup cannot hit a reused ID.
-            control.recv(1)
+            # A daemon outside this group arrives as a pidfd.
+            while True:
+                message, fds, _, _ = socket.recv_fds(control, 1, 1)
+                daemon_pidfds += fds
+                if not message:
+                    break
         except BaseException:
             traceback.print_exc()
         finally:
@@ -76,6 +96,8 @@ def main():
                     except subprocess.TimeoutExpired:
                         # An uninterruptible kernel wait cannot be cancelled.
                         pass
+                for pidfd in daemon_pidfds:
+                    stop_daemon(pidfd)
             finally:
                 os.killpg(0, signal.SIGKILL)
 

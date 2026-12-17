@@ -28,6 +28,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -2430,22 +2431,55 @@ TEST_F(MemoryBackingDeathTest, HelperDoesNotChangeChildWaitsAndRecoversAfterFail
       ::testing::ExitedWithCode(0), "");
 }
 
-void check_subreaper_warning() {
-  // GTest captures stderr in a regular file, which cannot accept the warning
-  // under hard FSIZE=0. A pipe observes it without relaxing the file limit.
+// Redirects stderr into `target` and restores it on destruction, so a failed assertion cannot
+// leave the process writing into a closed pipe.
+class StderrRedirect {
+public:
+  explicit StderrRedirect(int target) : saved_(dup(STDERR_FILENO)) {
+    if (saved_ >= 0 && dup2(target, STDERR_FILENO) < 0) {
+      close(saved_);
+      saved_ = -1;
+    }
+  }
+  StderrRedirect(const StderrRedirect &) = delete;
+  StderrRedirect &operator=(const StderrRedirect &) = delete;
+  ~StderrRedirect() {
+    if (saved_ >= 0) {
+      dup2(saved_, STDERR_FILENO);
+      close(saved_);
+    }
+  }
+  bool active() const { return saved_ >= 0; }
+
+private:
+  int saved_;
+};
+
+// Runs `body` with stderr captured into `output`. GTest captures stderr in a regular file, which
+// cannot accept a warning under hard FSIZE=0; a pipe observes it without relaxing that limit.
+void capture_stderr(std::string &output, const std::function<void()> &body) {
   int diagnostics[2];
-  ASSERT_EQ(pipe2(diagnostics, O_CLOEXEC), 0);
-  ASSERT_GE(dup2(diagnostics[1], STDERR_FILENO), 0);
-  close(diagnostics[1]);
-  check_helper_lifecycle(true);
-  close(STDERR_FILENO);
-  std::string output;
+  ASSERT_EQ(pipe2(diagnostics, O_CLOEXEC), 0) << strerror(errno);
+  {
+    StderrRedirect redirect(diagnostics[1]);
+    close(diagnostics[1]);
+    if (!redirect.active()) {
+      close(diagnostics[0]);
+      FAIL() << "cannot redirect stderr: " << strerror(errno);
+    }
+    body();
+  }
   char buffer[1024];
   ssize_t bytes;
   while ((bytes = read(diagnostics[0], buffer, sizeof(buffer))) > 0) {
     output.append(buffer, bytes);
   }
   close(diagnostics[0]);
+}
+
+void check_subreaper_warning() {
+  std::string output;
+  capture_stderr(output, [] { check_helper_lifecycle(true); });
   const std::string warning = "Memory keeper child-wait isolation is unsupported for child "
                               "subreapers";
   const auto first = output.find(warning);
@@ -2457,6 +2491,53 @@ TEST_F(MemoryBackingDeathTest, SubreaperWarnsAboutChildWaitsAndRecoversAfterFail
   ASSERT_EXIT(
       {
         check_subreaper_warning();
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
+// Creates one token backing and returns what the keeper logged.
+std::string capture_keeper_diagnostics() {
+  std::string output;
+  capture_stderr(output, [] {
+    const int fd = rocjitsu::create_memory_backing(kSize);
+    EXPECT_GE(fd, 0);
+    close(fd);
+  });
+  return output;
+}
+
+constexpr char kKeeperAdopterWarning[] = "Memory keeper child-wait isolation is unsupported";
+
+// With the launcher's verdict installed, the parent PID no longer decides.
+void check_adopter_verdict_replaces_parent_pid(bool may_not_reap) {
+  rocjitsu::set_keeper_adopter_may_not_reap(may_not_reap);
+  const std::string output = capture_keeper_diagnostics();
+  EXPECT_EQ(output.find(kKeeperAdopterWarning) != std::string::npos, may_not_reap) << output;
+}
+
+TEST_F(MemoryBackingDeathTest, AdopterVerdictWarnsOnlyWhenAdopterMayNotReap) {
+  for (const bool may_not_reap : {true, false}) {
+    ASSERT_EXIT(
+        {
+          check_adopter_verdict_replaces_parent_pid(may_not_reap);
+          _exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
+}
+
+void check_adopter_verdict_keeps_subreaper_warning() {
+  ASSERT_EQ(prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0), 0);
+  rocjitsu::set_keeper_adopter_may_not_reap(false);
+  const std::string output = capture_keeper_diagnostics();
+  EXPECT_NE(output.find(kKeeperAdopterWarning), std::string::npos) << output;
+}
+
+TEST_F(MemoryBackingDeathTest, AdopterVerdictKeepsSubreaperWarning) {
+  ASSERT_EXIT(
+      {
+        check_adopter_verdict_keeps_subreaper_warning();
         _exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");
@@ -2815,6 +2896,58 @@ void check_namespace_init(bool without_pidfd) {
     GTEST_SKIP() << "Neither privileged nor user-namespace PID isolation is available";
   }
   EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+// A direct child of the namespace's init has getppid() == 1 without being PID 1 itself.
+void check_namespace_init_child(bool adopter_may_not_reap_verdict, bool expect_warning) {
+  const pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    const int error = enter_test_namespace(CLONE_NEWPID);
+    if (error) {
+      _exit(error == EPERM || error == EACCES || error == EINVAL || error == ENOSPC
+                ? kPrerequisiteSkipExitCode
+                : 1);
+    }
+    const pid_t init = fork();
+    if (init == 0) {
+      const pid_t orphan_parent_is_init = fork();
+      if (orphan_parent_is_init == 0) {
+        EXPECT_EQ(getppid(), 1);
+        if (adopter_may_not_reap_verdict) {
+          rocjitsu::set_keeper_adopter_may_not_reap(false);
+        }
+        const std::string output = capture_keeper_diagnostics();
+        EXPECT_EQ(output.find(kKeeperAdopterWarning) != std::string::npos, expect_warning)
+            << output;
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+      }
+      int status = 0;
+      _exit(orphan_parent_is_init > 0 &&
+                    waitpid(orphan_parent_is_init, &status, 0) == orphan_parent_is_init &&
+                    WIFEXITED(status)
+                ? WEXITSTATUS(status)
+                : 1);
+    }
+    int status = 0;
+    _exit(init > 0 && waitpid(init, &status, 0) == init && WIFEXITED(status) ? WEXITSTATUS(status)
+                                                                             : 1);
+  }
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  if (WEXITSTATUS(status) == kPrerequisiteSkipExitCode) {
+    GTEST_SKIP() << "Neither privileged nor user-namespace PID isolation is available";
+  }
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(MemoryBackingNamespaceTest, ChildOfInitWarnsByDefault) {
+  check_namespace_init_child(false, true);
+}
+
+TEST(MemoryBackingNamespaceTest, AdopterVerdictSilencesChildOfInit) {
+  check_namespace_init_child(true, false);
 }
 
 TEST(MemoryBackingNamespaceTest, NamespaceInitWarnsAndReapsKeepers) { check_namespace_init(false); }

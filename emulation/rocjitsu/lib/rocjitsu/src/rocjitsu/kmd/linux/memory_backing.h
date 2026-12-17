@@ -42,6 +42,12 @@ inline constexpr char kMemoryBackingDefaultName[] = "rocjitsu_backing";
 /// @returns Zero after preparation or -1 with errno set on startup failure.
 int prepare_memory_keeper();
 
+/// @brief Replace the memory keeper's "parent is PID 1" adopter diagnosis for this process.
+/// @details A daemon the CLI launched is deliberately orphaned, so PID 1 as its parent says
+/// nothing about its environment. The launcher judges the adopter before forking and passes the
+/// result here. PID-1 owners and child-subreaper owners are diagnosed regardless.
+void set_keeper_adopter_may_not_reap(bool may_not_reap);
+
 /// @brief Create fixed-size shared RAM, independent of RLIMIT_FSIZE.
 /// @details Preallocation is best effort for native memfds; token storage stays
 /// sparse. RJ_TEST_FORCE_TOKEN_BACKING=1 selects tokens for integration testing
