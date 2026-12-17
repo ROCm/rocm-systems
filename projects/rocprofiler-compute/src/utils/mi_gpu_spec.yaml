@@ -641,7 +641,8 @@ mi_gpu_spec:
               physical: 6402
 
   # GFX11.7 (gfx117x). A GFX11.5 graphics core with a GFX12 shader processor.
-  # It uses the gfx115x metric library and views: no GFX11.7-versus-GFX11.5
+  # It inherits the gfx115x metric library via child gfx117x/ (GL0 Busy uses
+  # one TCP per CU) and falls back to gfx115x views. No GFX11.7-versus-GFX11.5
   # counter additions or removals are established, so the GFX12 counter
   # changes are not applied.
   - gpu_series: gfx117x_series

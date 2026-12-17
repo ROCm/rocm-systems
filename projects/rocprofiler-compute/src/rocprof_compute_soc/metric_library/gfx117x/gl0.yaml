@@ -1,0 +1,9 @@
+# GFX11.7 inherits gfx115x GL0 metrics. Override only GL0 Busy: this IP has one
+# TCP per CU, so aggregate TCP_GATE_EN2 saturates at GRBM_GUI_ACTIVE * cu_per_gpu
+# (not cu_per_gpu / 2 as on gfx115x, which has one TCP per WGP).
+gl0.busy:
+  description: >-
+    Percentage of cycles the GL0 vector cache (TCP) is actively processing requests.
+    Each CU has its own GL0/TCP instance on GFX11.7. Low utilization may indicate
+    compute-bound workloads with minimal memory traffic or idle shader engines.
+  formula: 100 * SUM(TCP_GATE_EN2) / SUM(GRBM_GUI_ACTIVE * $cu_per_gpu)

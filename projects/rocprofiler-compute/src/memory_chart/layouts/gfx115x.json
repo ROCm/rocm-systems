@@ -1,6 +1,6 @@
 {
-  "archs": ["gfx1103", "gfx115x"],
-  "description": "RDNA3 Ryzen APU (gfx1103) and RDNA 3.5 APU (gfx115x): WGPs, LDS/GL0/SQC, GL1, GL2, GCEA, system DRAM.",
+  "archs": ["gfx1103", "gfx115x", "gfx117x"],
+  "description": "RDNA3 Ryzen APU (gfx1103), RDNA 3.5 APU (gfx115x), and GFX11.7 (gfx117x): WGPs, LDS/GL0/SQC, GL1, GL2, GCEA, system DRAM.",
   "scope": {"labels": ["GPU", "System Memory"], "split": "dram"},
   "blocks": [
     {"id": "cu", "title": "WGPs", "column": 0, "row": 0, "order": 0, "style": "list", "content": [

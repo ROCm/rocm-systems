@@ -105,12 +105,15 @@ def is_gfx120x(gpu_arch: Optional[str]) -> bool:
 def canonical_config_arch(gpu_arch: Optional[str]) -> Optional[str]:
     """Map a GPU arch to the directory name its metric library and views use.
 
-    gfx1150–gfx1153 and gfx117x share ``gfx115x/``. No GFX11.7 counter
-    specification exists yet, so gfx117x uses the GFX11.5-base configs.
+    gfx1150–gfx1153 use ``gfx115x/``. gfx117x is a child of that library (one
+    TCP per CU for GL0 Busy) and maps to ``gfx117x/``. Views fall back to the
+    gfx115x panels when a child has no view directory of its own.
     """
     if gpu_arch is None:
         return None
-    if is_gfx115x(gpu_arch) or is_gfx117x(gpu_arch):
+    if is_gfx117x(gpu_arch):
+        return "gfx117x"
+    if is_gfx115x(gpu_arch):
         return "gfx115x"
     if is_gfx110x(gpu_arch):
         return "gfx110x"

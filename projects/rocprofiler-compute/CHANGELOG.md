@@ -15,9 +15,10 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics and the Memory Chart for gfx1100, gfx1101, gfx1102 and gfx1103.
 
 * Added GPU metrics and the Memory Chart for gfx1170 and gfx1171 (GFX11.7).
-  * GFX11.7 combines a GFX11.5 base with a GFX12 shader processor. It uses the gfx115x metrics and counter definitions, because no GFX11.7 counter additions or removals are established.
+  * GFX11.7 combines a GFX11.5 base with a GFX12 shader processor. It inherits the gfx115x metric library (child ``gfx117x/``) and gfx115x views; no GFX11.7 counter additions or removals are established.
   * gfx1170 and gfx1171 support is experimental and requires the `--experimental` option.
   * Roofline benchmarking is not supported on gfx117x.
+  * GL0 Busy (TCP) normalizes by ``$cu_per_gpu`` (one TCP per CU), not ``$cu_per_gpu / 2`` as on gfx115x.
 
 * Added the arguments of each Triton launch to the operator call tree.
 
