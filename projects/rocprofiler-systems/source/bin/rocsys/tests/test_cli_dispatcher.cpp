@@ -179,7 +179,7 @@ TEST(cli_dispatcher_test, a_word_that_is_not_a_subcommand_asks_for_an_options_he
 TEST(cli_dispatcher_test, no_rocsys_option_is_named_like_a_subcommand)
 {
     constexpr std::string_view k_long_prefix = "--";
-    const auto                 catalog       = rocprofsys::rocsys::make_schema();
+    const auto                 catalog       = rocprofsys::rocsys::make_schema({});
     for(const auto& param : catalog.params())
     {
         if(!param.arg)

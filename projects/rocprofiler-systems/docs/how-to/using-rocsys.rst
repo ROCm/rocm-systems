@@ -67,10 +67,11 @@ option: ``rocsys causal --log-level debug -- ./app`` uses the ``--log-level`` of
    * - Option
      - Effect
    * - ``--traces <names>``
-     - Selects what is traced: the ROCm APIs ``hip-api`` (or ``hip``), ``hsa-api``
-       (or ``hsa``), ``roctx``, ``kernel-dispatch``, ``memory-copy``,
-       ``memory-allocation``, and ``rocshmem``, and the runtimes ``mpi``, ``openmp``,
-       ``rccl``, ``ucx``, and ``openshmem``.
+     - Selects what is traced: ROCm domains, named as ``ROCPROFSYS_ROCM_DOMAINS``
+       names them (for example ``hip_runtime_api``, ``kernel_dispatch``, or
+       ``memory_copy``), the short names ``hip`` (``hip_api``), ``hsa``
+       (``hsa_api``), ``rccl`` (``rccl_api``), and ``openmp`` (``ompt``), and the
+       runtimes ``mpi``, ``ucx``, and ``openshmem``.
    * - ``--output-path <dir>``
      - Directory for the output files.
    * - ``--log-level <level>``
@@ -82,11 +83,14 @@ option: ``rocsys causal --log-level debug -- ./app`` uses the ``--log-level`` of
    rocsys --traces hip mpi -- ./app
    rocsys --traces hip,mpi -- ./app
    rocsys --traces hip --traces mpi -- ./app
-   rocsys instrument --traces kernel-dispatch -- ./app
+   rocsys instrument --traces kernel_dispatch -- ./app
    rocsys --output-path out --log-level debug -- ./app
 
 Names are separated by spaces or commas, and ``--traces`` can be repeated. With ``=``,
-separate names with commas only: ``--traces=hip,mpi``. An unknown name is an error.
+separate names with commas only: ``--traces=hip,mpi``. An unknown name, or a domain the
+installed ROCprofiler-SDK does not support, is an error. ``rocsys traces --help`` lists
+the domains traced by default, and ``rocsys avail -S -d -r ROCM_DOMAINS`` lists every
+domain name.
 ``--traces`` is the whole selection: a name you leave out is not traced, so
 ``rocsys --traces hip -- ./app`` also turns MPI tracing off. Without ``--traces``, the
 tool's own defaults apply.

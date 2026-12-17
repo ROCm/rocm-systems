@@ -31,27 +31,29 @@ struct example
     tokens              tool_args;
 };
 
-/// The domain of every --traces ROCm API name, as an SDK that supports them all lists
-/// them.
-tokens
-every_domain()
+/// Domains as an SDK lists them, and the ones the tool traces by default.
+rocm_domains
+sdk_domains()
 {
-    return { "hip_api",     "hsa_api",           "marker_api",  "kernel_dispatch",
-             "memory_copy", "memory_allocation", "rocshmem_api" };
+    return { .supported = { "hip_api", "hip_runtime_api", "hsa_api", "kernel_dispatch",
+                            "marker_api", "memory_copy", "rocshmem_api",
+                            "scratch_memory" },
+             .defaults  = { "hip_runtime_api", "marker_api", "kernel_dispatch",
+                            "memory_copy", "scratch_memory" } };
 }
 
-/// parse_options() with an SDK that supports every --traces domain.
+/// parse_options() with sdk_domains().
 [[nodiscard]] options
 parse(const tokens& args)
 {
-    return parse_options(args, every_domain());
+    return parse_options(args, sdk_domains());
 }
 
-/// options_help() with an SDK that supports every --traces domain.
+/// options_help() with sdk_domains().
 [[nodiscard]] std::optional<std::string>
 help(std::string_view topic)
 {
-    return options_help(topic, every_domain());
+    return options_help(topic, sdk_domains());
 }
 
 void
@@ -115,8 +117,8 @@ TEST(rocsys_options, accepts_the_jira_examples)
         { .args        = { "-t", "0", "--traces", "hip", "--", "./app" },
           .environment = hip,
           .tool_args   = { "-t", "0" } },
-        { .args        = { "--traces", "kernel-dispatch", "-E", "foo", "--", "./app" },
-          .environment = traces_environment({ "kernel-dispatch" }),
+        { .args        = { "--traces", "kernel_dispatch", "-E", "foo", "--", "./app" },
+          .environment = traces_environment({ "kernel_dispatch" }),
           .tool_args   = { "-E", "foo" } },
     };
     for(const auto& item : examples)
@@ -171,6 +173,8 @@ TEST(rocsys_options, reports_bad_values)
 {
     EXPECT_TRUE(reports({ "--traces", "hip", "bogus", "--", "./app" },
                         "invalid value 'bogus' for parameter 'traces'"));
+    EXPECT_TRUE(reports({ "--traces", "hip-api", "--", "./app" },
+                        "invalid value 'hip-api' for parameter 'traces'"));
     EXPECT_TRUE(reports({ "--traces", "hip", "./app" },
                         "invalid value './app' for parameter 'traces'"));
     EXPECT_TRUE(reports({ "--log-level", "loud", "--", "./app" },
@@ -204,33 +208,36 @@ TEST(rocsys_options, a_word_right_after_a_rocsys_value_is_refused)
 
 TEST(rocsys_options, refuses_a_trace_name_the_installed_sdk_does_not_support)
 {
+    const auto only_hip = rocm_domains{ .supported = { "hip_api" }, .defaults = {} };
     const auto refused =
-        parse_options({ "--traces", "hip", "rocshmem", "--", "./app" }, { "hip_api" });
-    EXPECT_EQ(
-        refused.errors,
-        (tokens{ "invalid value 'rocshmem' for parameter 'traces' from command line" }));
+        parse_options({ "--traces", "hip", "rocshmem_api", "--", "./app" }, only_hip);
+    EXPECT_EQ(refused.errors,
+              (tokens{ "invalid value 'rocshmem_api' for parameter 'traces' from "
+                       "command line" }));
     EXPECT_TRUE(refused.environment.empty());
+    EXPECT_EQ(
+        parse_options({ "--traces", "rccl", "--", "./app" }, only_hip).errors,
+        (tokens{ "invalid value 'rccl' for parameter 'traces' from command line" }));
 
     const auto accepted =
-        parse_options({ "--traces", "hip", "mpi", "--", "./app" }, { "hip_api" });
+        parse_options({ "--traces", "hip", "mpi", "--", "./app" }, only_hip);
     EXPECT_TRUE(accepted.errors.empty());
     EXPECT_EQ(accepted.environment, traces_environment({ "hip", "mpi" }));
 }
 
-TEST(rocsys_options, help_lists_only_the_trace_names_the_installed_sdk_supports)
+TEST(rocsys_options, accepts_every_domain_the_installed_sdk_lists)
 {
-    const auto traces =
-        options_help("--traces", { "hip_api", "kernel_dispatch" }).value_or("");
-    EXPECT_NE(traces.find("      choices: rccl mpi openmp ucx openshmem hip-api hip "
-                          "kernel-dispatch\n"),
-              std::string::npos)
-        << traces;
+    const auto found =
+        parse({ "--traces", "hip_runtime_api", "scratch_memory", "hsa", "--", "./app" });
+    EXPECT_TRUE(found.errors.empty()) << found.errors.front();
+    EXPECT_EQ(found.environment.at(env_vars::ROCM_DOMAINS),
+              "hip_runtime_api,scratch_memory,hsa_api");
 }
 
 TEST(rocsys_options, summary_lists_each_option_on_one_line)
 {
     EXPECT_EQ(
-        options_summary(),
+        options_summary(sdk_domains()),
         "tracing\n"
         "  --traces       APIs and runtimes to trace; names left out are not traced\n"
         "\n"
@@ -254,14 +261,18 @@ TEST(rocsys_options, help_prints_a_category_or_one_option_in_full)
     EXPECT_EQ(help("logging"), logging);
     EXPECT_EQ(help("--log-level"), logging);
 
-    const auto traces = help("--traces").value_or("");
-    EXPECT_NE(traces.find("  --traces <value>\n"), std::string::npos) << traces;
-    EXPECT_NE(
-        traces.find("choices: rccl mpi openmp ucx openshmem hip-api hip hsa-api hsa "
-                    "roctx kernel-dispatch memory-copy memory-allocation rocshmem\n"),
-        std::string::npos)
-        << traces;
-    EXPECT_EQ(traces.find("--output-path"), std::string::npos) << traces;
+    EXPECT_EQ(help("--traces"),
+              "tracing\n"
+              "  --traces <value>\n"
+              "      APIs and runtimes to trace; names left out are not traced\n"
+              "      default: hip_runtime_api marker_api kernel_dispatch memory_copy "
+              "scratch_memory mpi\n"
+              "      choices: hip (hip_api), hsa (hsa_api), rccl (rccl_api), openmp "
+              "(ompt), mpi, ucx, openshmem\n"
+              "      Run 'rocsys avail -S -d -r ROCM_DOMAINS' to list every supported "
+              "SDK trace domain name\n"
+              "\n");
+    EXPECT_EQ(help("tracing"), help("--traces"));
 }
 
 TEST(rocsys_options, help_all_prints_every_option_in_full)
