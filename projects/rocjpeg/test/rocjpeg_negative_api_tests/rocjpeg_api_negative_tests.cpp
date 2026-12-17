@@ -279,6 +279,69 @@ const std::vector<uint8_t> &CrossDeviceJpeg() {
 }
 
 /**
+ * @brief The image of CrossDeviceJpeg coded in three scans, one per component
+ *        (non-interleaved), as a 64x64 4:2:0 baseline JPEG.
+ *
+ * libjpeg-turbo 2.1.5 rewrote the DCT coefficients of CrossDeviceJpeg without
+ * changing them (jpeg_read_coefficients and jpeg_write_coefficients, with
+ * optimized Huffman tables, each scan's tables defined just before it), so it
+ * decodes with libjpeg-turbo to the same pixels as CrossDeviceJpeg.
+ */
+const std::vector<uint8_t> &MultiScanJpeg() {
+    static const std::vector<uint8_t> kJpeg = {
+        0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06,
+        0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D,
+        0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12, 0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F,
+        0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20, 0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C,
+        0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29, 0x2C, 0x30, 0x31, 0x34, 0x34, 0x34,
+        0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32, 0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF,
+        0xDB, 0x00, 0x43, 0x01, 0x09, 0x09, 0x09, 0x0C, 0x0B, 0x0C, 0x18, 0x0D,
+        0x0D, 0x18, 0x32, 0x21, 0x1C, 0x21, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+        0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0xFF, 0xC0, 0x00, 0x11,
+        0x08, 0x00, 0x40, 0x00, 0x40, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01,
+        0x03, 0x11, 0x01, 0xFF, 0xC4, 0x00, 0x17, 0x00, 0x01, 0x01, 0x01, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x03, 0x06, 0x07, 0xFF, 0xC4, 0x00, 0x17, 0x10, 0x00, 0x03, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x02, 0x03, 0x61, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00,
+        0x00, 0x3F, 0x00, 0xE4, 0xE9, 0x0C, 0x10, 0x91, 0xC2, 0xE9, 0x1C, 0x10,
+        0x90, 0xC1, 0x09, 0x0C, 0x10, 0x91, 0xC2, 0xE9, 0x1C, 0x10, 0x90, 0x33,
+        0x49, 0x0C, 0x10, 0x91, 0xC2, 0xE9, 0x1C, 0x10, 0x90, 0x10, 0x90, 0xC1,
+        0x09, 0x1C, 0x2E, 0x91, 0xC1, 0x09, 0x03, 0x34, 0x90, 0xC1, 0x09, 0x1C,
+        0x2E, 0x91, 0xC1, 0x09, 0x01, 0x09, 0x0C, 0x10, 0x91, 0xC2, 0xE9, 0x1C,
+        0x10, 0x90, 0x33, 0x49, 0x1C, 0x10, 0x91, 0xC2, 0xE9, 0x1C, 0x10, 0x90,
+        0x10, 0x91, 0xC2, 0xE9, 0x1C, 0x10, 0x90, 0xC1, 0x09, 0x03, 0x34, 0x91,
+        0xC2, 0xE9, 0x1C, 0x10, 0x90, 0xC1, 0x09, 0x01, 0x09, 0x1C, 0x2E, 0x91,
+        0xC1, 0x09, 0x0C, 0x10, 0x90, 0x33, 0x49, 0x1C, 0x2E, 0x91, 0xC1, 0x09,
+        0x0C, 0x10, 0x90, 0x10, 0x91, 0xC2, 0xE9, 0x1C, 0x10, 0x90, 0xC1, 0x09,
+        0x0C, 0x33, 0x49, 0x1C, 0x2E, 0x91, 0xC1, 0x09, 0x0C, 0x10, 0x90, 0xC1,
+        0x09, 0x1C, 0x2E, 0x91, 0xC1, 0x09, 0x01, 0x09, 0x0C, 0x33, 0x49, 0x1C,
+        0x2E, 0x91, 0xC1, 0x09, 0x01, 0x09, 0x0C, 0x10, 0x91, 0xC2, 0xE9, 0x1C,
+        0x10, 0x90, 0x10, 0x90, 0xC3, 0xFF, 0xC4, 0x00, 0x16, 0x01, 0x01, 0x01,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x05, 0x06, 0x07, 0xFF, 0xC4, 0x00, 0x16, 0x11, 0x00, 0x03,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x03, 0x04, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x02, 0x11,
+        0x00, 0x3F, 0x00, 0xD5, 0xDF, 0x48, 0x3B, 0xE9, 0x07, 0x7D, 0x20, 0xEF,
+        0xA4, 0xA7, 0x7D, 0x20, 0xEF, 0xA4, 0x1D, 0xF4, 0x83, 0xBE, 0x92, 0x99,
+        0xF4, 0x84, 0x3E, 0x90, 0x77, 0xD2, 0x0E, 0xFA, 0x4A, 0x67, 0xD2, 0x10,
+        0xFA, 0x41, 0xDF, 0x48, 0x3B, 0xE9, 0x3F, 0xFF, 0xC4, 0x00, 0x16, 0x01,
+        0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x05, 0x07, 0x04, 0xFF, 0xC4, 0x00, 0x16, 0x11,
+        0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x04, 0xFF, 0xDA, 0x00, 0x08, 0x01,
+        0x03, 0x11, 0x00, 0x3F, 0x00, 0xC3, 0x33, 0x87, 0xE6, 0x70, 0xF4, 0xCE,
+        0x1F, 0x99, 0xC4, 0x36, 0x67, 0x0F, 0xCC, 0xE1, 0xF9, 0x9C, 0x3F, 0x33,
+        0x88, 0x6C, 0xCE, 0x1F, 0x99, 0xC3, 0xD3, 0x38, 0x7E, 0x67, 0x10, 0xD9,
+        0x9C, 0x3F, 0x33, 0x87, 0xE6, 0x70, 0xFC, 0xCE, 0x3F, 0xFF, 0xD9
+    };
+    return kJpeg;
+}
+
+/**
  * @brief The gradient of CrossDeviceJpeg as a 64x64 4:2:2 baseline JPEG, decoded
  *        by TestCropMatchesFullDecode.
  */
@@ -1410,6 +1473,110 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
                       << rocJpegGetErrorName(rocjpeg_status) << std::endl;
             return EXIT_FAILURE;
         }
+    }
+
+    // Scenario 14: A baseline JPEG coded in more than one scan. ISO/IEC 10918-1 (A.2, B.2.3) lets a sequential frame
+    // be coded in several scans that each hold some of its components in frame order, but rocJPEG decodes only a frame
+    // coded in one scan that holds every component. Such a stream is valid, so it must give
+    // ROCJPEG_STATUS_JPEG_NOT_SUPPORTED, not ROCJPEG_STATUS_BAD_JPEG, which says the stream is corrupt. Previously every
+    // one of them gave ROCJPEG_STATUS_BAD_JPEG. The first scan header of the multi-scan image (frame components 1, 2,
+    // 3) is replaced by other component subsets, which stay unsupported, and by headers that are invalid in a baseline frame.
+    struct ScanHeaderCase {
+        const char *name;
+        std::vector<uint8_t> components;  // a component identifier and a table byte for each scan component
+        RocJpegStatus expected;
+    };
+    const ScanHeaderCase scan_header_cases[] = {
+        {"component 1 (the image as coded)", {1, 0x00}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
+        {"component 2", {2, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
+        {"components 1 and 2", {1, 0x00, 2, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
+        {"components 1 and 3", {1, 0x00, 3, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
+        {"components 2 and 3", {2, 0x11, 3, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
+        {"component 4, which the frame does not have", {4, 0x00}, ROCJPEG_STATUS_BAD_JPEG},
+        {"components 3 and 2, out of frame order", {3, 0x11, 2, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
+        {"component 2 twice", {2, 0x11, 2, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
+        {"component 1 with AC Huffman table 2", {1, 0x02}, ROCJPEG_STATUS_BAD_JPEG},
+        {"component 1 with DC Huffman table 2", {1, 0x20}, ROCJPEG_STATUS_BAD_JPEG},
+    };
+    const std::vector<uint8_t> &multi_scan = MultiScanJpeg();
+    const size_t multi_scan_sos_offset = FindStructuralMarker(multi_scan, 0xDA);
+    // The scan header holds the marker, a 2-byte length (8 for one component), the component count, the component
+    // identifier and table byte, and the Ss, Se, and Ah/Al bytes.
+    if (multi_scan_sos_offset + 10 > multi_scan.size() || multi_scan[multi_scan_sos_offset + 3] != 8 ||
+        multi_scan[multi_scan_sos_offset + 4] != 1) {
+        std::cerr << "The multi-scan image no longer starts with a one-component scan header." << std::endl;
+        return EXIT_FAILURE;
+    }
+    for (const ScanHeaderCase &scan_header_case : scan_header_cases) {
+        const uint8_t num_scan_components = static_cast<uint8_t>(scan_header_case.components.size() / 2);
+        std::vector<uint8_t> data(multi_scan.begin(), multi_scan.begin() + multi_scan_sos_offset);
+        data.insert(data.end(), {0xFF, 0xDA, 0x00, static_cast<uint8_t>(6 + 2 * num_scan_components), num_scan_components});
+        data.insert(data.end(), scan_header_case.components.begin(), scan_header_case.components.end());
+        data.insert(data.end(), multi_scan.begin() + multi_scan_sos_offset + 7, multi_scan.end());
+        rocjpeg_status = rocJpegStreamParse(data.data(), data.size(), rocjpeg_stream_handle_);
+        if (rocjpeg_status != scan_header_case.expected) {
+            std::cerr << "First scan of a three-component frame with " << scan_header_case.name << ": Expected "
+                      << rocJpegGetErrorName(scan_header_case.expected) << " but got " << rocJpegGetErrorName(rocjpeg_status)
+                      << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+    // A scan with more components than its frame is invalid. The one-component gray seed gets a two-component scan.
+    const std::vector<uint8_t> &gray_seed = GraySeedJpeg();
+    const size_t gray_sos_offset = FindStructuralMarker(gray_seed, 0xDA);
+    if (gray_sos_offset + 10 > gray_seed.size() || gray_seed[gray_sos_offset + 3] != 8 || gray_seed[gray_sos_offset + 4] != 1) {
+        std::cerr << "The gray seed no longer has a one-component scan header." << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::vector<uint8_t> gray_two_components(gray_seed.begin(), gray_seed.begin() + gray_sos_offset);
+    gray_two_components.insert(gray_two_components.end(), {0xFF, 0xDA, 0x00, 0x0A, 0x02, gray_seed[gray_sos_offset + 5], 0x00, 0x02, 0x00});
+    gray_two_components.insert(gray_two_components.end(), gray_seed.begin() + gray_sos_offset + 7, gray_seed.end());
+    rocjpeg_status = rocJpegStreamParse(gray_two_components.data(), gray_two_components.size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {
+        std::cerr << "Two-component scan of a one-component frame: Expected ROCJPEG_STATUS_BAD_JPEG but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    // A multi-scan stream that is corrupt in a way a single-scan stream would be rejected for stays invalid: cut right
+    // after its first scan header, so the scan has no coded data, or without quantization tables.
+    struct CorruptMultiScanCase {
+        const char *name;
+        std::vector<uint8_t> data;
+    };
+    std::vector<CorruptMultiScanCase> corrupt_multi_scan_cases;
+    corrupt_multi_scan_cases.push_back({"cut after the first scan header",
+                                        std::vector<uint8_t>(multi_scan.begin(), multi_scan.begin() + multi_scan_sos_offset + 10)});
+    std::vector<uint8_t> without_dqt = multi_scan;
+    for (size_t dqt = FindStructuralMarker(without_dqt, 0xDB); dqt + 4 <= without_dqt.size();
+         dqt = FindStructuralMarker(without_dqt, 0xDB)) {
+        const size_t segment_size = 2 + (static_cast<size_t>(without_dqt[dqt + 2]) << 8 | without_dqt[dqt + 3]);
+        without_dqt.erase(without_dqt.begin() + dqt, without_dqt.begin() + std::min(dqt + segment_size, without_dqt.size()));
+    }
+    if (without_dqt.size() == multi_scan.size()) {
+        std::cerr << "The multi-scan image no longer has a quantization table segment." << std::endl;
+        return EXIT_FAILURE;
+    }
+    corrupt_multi_scan_cases.push_back({"without quantization tables", without_dqt});
+    for (const CorruptMultiScanCase &corrupt_case : corrupt_multi_scan_cases) {
+        rocjpeg_status = rocJpegStreamParse(corrupt_case.data.data(), corrupt_case.data.size(), rocjpeg_stream_handle_);
+        if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {
+            std::cerr << "Multi-scan image " << corrupt_case.name << ": Expected ROCJPEG_STATUS_BAD_JPEG but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+    // The same image coded in one scan still parses right after the unsupported multi-scan image on the same handle.
+    rocjpeg_status = rocJpegStreamParse(multi_scan.data(), multi_scan.size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_JPEG_NOT_SUPPORTED) {
+        std::cerr << "Multi-scan image: Expected ROCJPEG_STATUS_JPEG_NOT_SUPPORTED but got " << rocJpegGetErrorName(rocjpeg_status)
+                  << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegStreamParse(CrossDeviceJpeg().data(), CrossDeviceJpeg().size(), rocjpeg_stream_handle_);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "The single-scan image after the multi-scan one: Expected ROCJPEG_STATUS_SUCCESS but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+        return EXIT_FAILURE;
     }
 
     return EXIT_SUCCESS;

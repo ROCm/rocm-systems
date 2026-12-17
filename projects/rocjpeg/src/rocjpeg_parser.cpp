@@ -49,6 +49,8 @@ RocJpegStreamParser::~RocJpegStreamParser() {
 bool RocJpegStreamParser::ParseJpegStream(const uint8_t *jpeg_stream, uint32_t jpeg_stream_size) {
     FunctionEntryLogWithArgs(g_rocjpeg_logger, RocJpegFmtPtr(jpeg_stream) + ", " + ROCJPEG_TOSTR(jpeg_stream_size));
     std::lock_guard<std::mutex> lock(mutex_);
+    stream_not_supported_ = false;
+    multi_scan_frame_ = false;
     if (jpeg_stream == nullptr) {
         CriticalLog(g_rocjpeg_logger, "Invalid argument!");
         FunctionExitLog(g_rocjpeg_logger);
@@ -254,6 +256,15 @@ bool RocJpegStreamParser::ParseJpegStream(const uint8_t *jpeg_stream, uint32_t j
     }
 
     if (!ParseEOI()) {
+        FunctionExitLog(g_rocjpeg_logger);
+        return false;
+    }
+
+    if (multi_scan_frame_) {
+        ErrorLog(g_rocjpeg_logger, "Unsupported JPEG: the first scan codes only some of the " +
+            ROCJPEG_TOSTR(static_cast<int>(jpeg_stream_parameters_.picture_parameter_buffer.num_components)) +
+            " frame components, so the image is coded in more than one scan, which is not supported!");
+        stream_not_supported_ = true;
         FunctionExitLog(g_rocjpeg_logger);
         return false;
     }
@@ -798,12 +809,45 @@ bool RocJpegStreamParser::ParseSOS() {
             " components, exceeds maximum supported (" + ROCJPEG_TOSTR(NUM_COMPONENTS - 1) + ")!");
         return false;
     }
-    if (num_components != jpeg_stream_parameters_.picture_parameter_buffer.num_components) {
-        ErrorLog(g_rocjpeg_logger, "SOS component count (" + ROCJPEG_TOSTR(num_components) +
-            ") does not match SOF component count (" +
-            ROCJPEG_TOSTR(static_cast<int>(jpeg_stream_parameters_.picture_parameter_buffer.num_components)) +
-            ") - this may be a multi-scan progressive JPEG, which is not supported!");
+    const uint32_t frame_components = jpeg_stream_parameters_.picture_parameter_buffer.num_components;
+    if (num_components > frame_components) {
+        ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOS component count (" + ROCJPEG_TOSTR(num_components) +
+            ") exceeds SOF component count (" + ROCJPEG_TOSTR(frame_components) + ")!");
         return false;
+    }
+    // ISO/IEC 10918-1 A.2 and B.2.3: a sequential frame may be coded in several
+    // scans, each holding some of the frame's components in frame order, for
+    // example one scan per component (non-interleaved). Such a stream is valid,
+    // but the decoder handles only a frame coded in a single scan that holds
+    // every component, so it is reported as unsupported rather than invalid.
+    // The scan's components and Huffman selectors are checked here, and
+    // ParseJpegStream reports the stream as unsupported only after the checks
+    // that follow the scan header pass, so that a corrupt stream stays invalid.
+    if (num_components < frame_components) {
+        uint32_t frame_index = 0;
+        for (uint32_t i = 0; i < num_components; i++) {
+            const uint8_t scan_component_id = stream_[3 + 2 * i];
+            const uint8_t scan_table = stream_[4 + 2 * i];
+            if ((scan_table & 0xF) >= HUFFMAN_TABLES || (scan_table >> 4) >= HUFFMAN_TABLES) {
+                ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOS component " + ROCJPEG_TOSTR(i) +
+                    " selects Huffman table byte " + ROCJPEG_TOSTR(static_cast<int>(scan_table)) +
+                    ", but baseline JPEG allows only tables 0 and 1!");
+                return false;
+            }
+            while (frame_index < frame_components &&
+                   jpeg_stream_parameters_.picture_parameter_buffer.components[frame_index].component_id != scan_component_id) {
+                frame_index++;
+            }
+            if (frame_index == frame_components) {
+                ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOS component " + ROCJPEG_TOSTR(i) + " (id " +
+                    ROCJPEG_TOSTR(static_cast<int>(scan_component_id)) +
+                    ") is not a frame component or is out of frame order!");
+                return false;
+            }
+            frame_index++;
+        }
+        multi_scan_frame_ = true;
+        return true;
     }
     jpeg_stream_parameters_.slice_parameter_buffer.num_components = num_components;
 

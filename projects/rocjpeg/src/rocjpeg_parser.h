@@ -232,6 +232,13 @@ class RocJpegStreamParser {
          */
         const JpegStreamParameters* GetJpegStreamParameters() const { return &jpeg_stream_parameters_; };
 
+        /**
+         * @brief Tells whether the last ParseJpegStream call failed because the stream is valid but uses a feature
+         *        the decoder does not support, rather than because the stream is invalid.
+         * @return True if the last failure was an unsupported stream, false otherwise.
+         */
+        bool IsStreamNotSupported() const { return stream_not_supported_; };
+
     private:
         /**
          * @brief Parses the Start of Image (SOI) marker.
@@ -293,6 +300,8 @@ class RocJpegStreamParser {
         const uint8_t *stream_end_; ///< Pointer to the end of the JPEG stream.
         uint32_t stream_length_; ///< Length of the JPEG stream.
         JpegStreamParameters jpeg_stream_parameters_; ///< JPEG stream parameters.
+        bool stream_not_supported_ = false; ///< Set when the last parse failed on a valid but unsupported stream.
+        bool multi_scan_frame_ = false; ///< Set when the first scan does not hold every frame component.
         std::mutex mutex_; ///< Mutex for thread safety.
 };
 
