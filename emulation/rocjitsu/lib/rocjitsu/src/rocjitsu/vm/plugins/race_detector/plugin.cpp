@@ -1607,7 +1607,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   ranges.reserve(issue.lds_ranges.size());
   // A load's zero-filled bytes are known when it issues; its copied bytes are not.
   std::shared_ptr<LdsStoredBytes> storedBytes;
-  if (lds_waw_ && issue.is_load) {
+  if (lds_waw_ && issue.is_load && !issue.lds_ranges.empty()) {
     storedBytes = std::make_shared<LdsStoredBytes>();
   }
   for (const auto &range : issue.lds_ranges) {
@@ -1653,7 +1653,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   s->tensor_transfer = rs->registerLdsRangeEvent(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
       ranges, obligations, memoryOrder);
-  if (issue.is_load) {
+  if (issue.is_load && !ranges.empty()) {
     if (storedBytes) {
       storedBytes->finalize();
       // The copied bytes become known when the load writes its tile to LDS,
