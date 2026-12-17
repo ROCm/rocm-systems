@@ -7,6 +7,7 @@
 #include "configuration.h"
 #include "context.h"
 #include "hipfile-literals.h"
+#include "hipfile-span.h"
 #include "hipfile-warnings.h"
 #include "hipfile.h"
 
@@ -22,6 +23,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <optional>
+#include <span>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -57,9 +59,9 @@ slackElems()
 // Host-side file preparation.
 // ---------------------------------------------------------------------------
 inline void
-fillIndexPattern(int32_t *arr, size_t n)
+fillIndexPattern(std::span<int32_t> arr)
 {
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; i < arr.size(); ++i) {
         arr[i] = kPatternBase + static_cast<int32_t>(i);
     }
 }
@@ -68,7 +70,7 @@ inline void
 seedFilePattern(int fd, hoff_t byte_offset, size_t n)
 {
     std::vector<int32_t> host(n);
-    fillIndexPattern(host.data(), n); // host[i] == i+1
+    fillIndexPattern(host); // host[i] == i+1
     ssize_t rv = pwrite(fd, host.data(), n * sizeof(int32_t), byte_offset);
     ASSERT_EQ(static_cast<ssize_t>(n * sizeof(int32_t)), rv);
 }
@@ -139,9 +141,9 @@ assertHoleZero(int fd, hoff_t from, hoff_t to)
 
 // Asserts every element was doubled: arr[i] == 2 * (kPatternBase + i).
 inline void
-assertDoubledPattern(const int32_t *arr, size_t n)
+assertDoubledPattern(std::span<const int32_t> arr)
 {
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; i < arr.size(); ++i) {
         ASSERT_EQ(2 * (kPatternBase + static_cast<int32_t>(i)), arr[i]) << "doubled mismatch at index " << i;
     }
 }
@@ -149,10 +151,10 @@ assertDoubledPattern(const int32_t *arr, size_t n)
 // Asserts the every-Nth-element modify policy: element i is doubled iff
 // (i % modify_stride == 0), otherwise it still holds the un-doubled seed.
 inline void
-assertModifiedPattern(const int32_t *arr, size_t n, size_t modify_stride)
+assertModifiedPattern(std::span<const int32_t> arr, size_t modify_stride)
 {
     ASSERT_NE(0U, modify_stride) << "modify_stride must be >= 1";
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; i < arr.size(); ++i) {
         const int32_t seed = kPatternBase + static_cast<int32_t>(i);
         const int32_t want = (i % modify_stride == 0) ? 2 * seed : seed;
         ASSERT_EQ(want, arr[i]) << "modify-policy mismatch at index " << i;
@@ -160,7 +162,7 @@ assertModifiedPattern(const int32_t *arr, size_t n, size_t modify_stride)
 }
 
 inline void
-assertConstant(const int32_t *arr, size_t from, size_t to, int32_t value)
+assertConstant(std::span<const int32_t> arr, size_t from, size_t to, int32_t value)
 {
     ASSERT_LE(from, to);
     for (size_t i = from; i < to; ++i) {
@@ -176,10 +178,10 @@ inline constexpr uint8_t kByteFileSlack = 0x55;
 // Asserts the every-Nth-byte modify policy over n Data bytes: byte i equals
 // kByteModified iff (i % modify_stride == 0), otherwise it still holds kByteEntry.
 inline void
-assertBytesModified(const uint8_t *arr, size_t n, size_t modify_stride)
+assertBytesModified(std::span<const uint8_t> arr, size_t modify_stride)
 {
     ASSERT_NE(0U, modify_stride) << "modify_stride must be >= 1";
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; i < arr.size(); ++i) {
         const uint8_t want = (i % modify_stride == 0) ? kByteModified : kByteEntry;
         ASSERT_EQ(want, arr[i]) << "byte modify-policy mismatch at index " << i;
     }
@@ -187,7 +189,7 @@ assertBytesModified(const uint8_t *arr, size_t n, size_t modify_stride)
 
 // Asserts bytes in [from, to) all equal `value` to verify untouched data was truly untouched.
 inline void
-assertBytesConstant(const uint8_t *arr, size_t from, size_t to, uint8_t value)
+assertBytesConstant(std::span<const uint8_t> arr, size_t from, size_t to, uint8_t value)
 {
     ASSERT_LE(from, to);
     for (size_t i = from; i < to; ++i) {
@@ -216,7 +218,7 @@ inline void
 seedDevicePattern(void *device_buffer, hoff_t byte_offset, size_t n)
 {
     std::vector<int32_t> host(n);
-    fillIndexPattern(host.data(), n); // host[i] == i+1
+    fillIndexPattern(host); // host[i] == i+1
     ASSERT_EQ(hipSuccess, hipMemcpy(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(device_buffer) +
                                                              static_cast<size_t>(byte_offset)),
                                     host.data(), n * sizeof(int32_t), hipMemcpyHostToDevice));
@@ -526,14 +528,14 @@ struct IntElementPolicy {
         return readFileInts(fd, off, n);
     }
 
-    static void assertFileSlack(const Elem *arr, size_t from, size_t to)
+    static void assertFileSlack(std::span<const Elem> arr, size_t from, size_t to)
     {
         assertConstant(arr, from, to, kSentinel);
     }
 
-    static void assertModified(const Elem *arr, size_t n, size_t stride)
+    static void assertModified(std::span<const Elem> arr, size_t stride)
     {
-        assertModifiedPattern(arr, n, stride);
+        assertModifiedPattern(arr, stride);
     }
 
     static void verifyAndModify(Elem *start, size_t alloc_n, size_t data_start, size_t n, dim3 grid,
@@ -565,8 +567,10 @@ struct ByteElementPolicy {
 
     static void seedDeviceData(void *buf, hoff_t off, size_t n)
     {
-        ASSERT_EQ(hipSuccess,
-                  hipMemset(static_cast<uint8_t *>(buf) + static_cast<size_t>(off), kByteEntry, n));
+        // The span is over device memory, so only its address is used
+        const size_t start{static_cast<size_t>(off)};
+        const auto   data{hipFile::spanFromPointer(static_cast<uint8_t *>(buf), start + n).subspan(start)};
+        ASSERT_EQ(hipSuccess, hipMemset(data.data(), kByteEntry, data.size()));
     }
 
     static std::vector<Elem> readFile(int fd, hoff_t off, size_t n)
@@ -574,14 +578,14 @@ struct ByteElementPolicy {
         return readFileBytes(fd, off, n);
     }
 
-    static void assertFileSlack(const Elem *arr, size_t from, size_t to)
+    static void assertFileSlack(std::span<const Elem> arr, size_t from, size_t to)
     {
         assertBytesConstant(arr, from, to, kByteFileSlack);
     }
 
-    static void assertModified(const Elem *arr, size_t n, size_t stride)
+    static void assertModified(std::span<const Elem> arr, size_t stride)
     {
-        assertBytesModified(arr, n, stride);
+        assertBytesModified(arr, stride);
     }
 
     static void verifyAndModify(Elem *start, size_t alloc_bytes, size_t data_start, size_t n, dim3 grid,
@@ -702,13 +706,13 @@ runAllRegionsTest(DataModificationBase<Policy> &f)
     assertHoleZero(f.tmpfile.fd, 0, head_off);
     // Existing data before write is fully intact.
     std::vector<Elem> head = Policy::readFile(f.tmpfile.fd, head_off, slack_n);
-    Policy::assertFileSlack(head.data(), 0, slack_n);
+    Policy::assertFileSlack(head, 0, slack_n);
     // Modified data is correctly modified.
     std::vector<Elem> body = Policy::readFile(f.tmpfile.fd, file_off, n);
-    Policy::assertModified(body.data(), n, s.stride);
+    Policy::assertModified(body, s.stride);
     // Existing data after write is fully intact.
     std::vector<Elem> tail = Policy::readFile(f.tmpfile.fd, tail_off, slack_n);
-    Policy::assertFileSlack(tail.data(), 0, slack_n);
+    Policy::assertFileSlack(tail, 0, slack_n);
 }
 
 // A write that extends the file size. If hipFileWrite is made past the current EOF, that
@@ -749,7 +753,7 @@ runExtendTest(DataModificationBase<Policy> &f)
               hipFileWrite(f.tmpfile_handle, f.device_buffer, f.io_bytes, file_off, buf_off));
 
     std::vector<Elem> body = Policy::readFile(f.tmpfile.fd, file_off, n);
-    Policy::assertModified(body.data(), n, s.stride);
+    Policy::assertModified(body, s.stride);
 
     // Hole was zero-filled.
     if (file_off > base_len) {
@@ -762,7 +766,7 @@ runExtendTest(DataModificationBase<Policy> &f)
     // Existing data below the write is fully intact.
     if (preserved_n > 0) {
         std::vector<Elem> head = Policy::readFile(f.tmpfile.fd, 0, preserved_n);
-        Policy::assertFileSlack(head.data(), 0, preserved_n);
+        Policy::assertFileSlack(head, 0, preserved_n);
     }
 }
 
@@ -804,7 +808,7 @@ TEST_P(HipFileVerify, WritePersistsDoubledData)
     ASSERT_EQ(static_cast<ssize_t>(io_bytes), hipFileWrite(tmpfile_handle, device_buffer, io_bytes, 0, 0));
 
     std::vector<int32_t> file = readFileInts(tmpfile.fd, 0, n);
-    assertDoubledPattern(file.data(), n);
+    assertDoubledPattern(file);
 }
 
 // Isolated hipFileRead test.
@@ -818,7 +822,7 @@ TEST_P(HipFileVerify, ReadDeliversDoubledData)
     assertVerifyAndModify(buffer_start, buffer_elems, 0, n, defaultGrid(n), dim3(kDefaultWorkgroupSize));
 
     std::vector<int32_t> buf = readbackInts(device_buffer, 0, n);
-    assertDoubledPattern(buf.data(), n);
+    assertDoubledPattern(buf);
 }
 
 // hipFileRead + hipFileWrite at offset into device buffer (places sentinels before and after data).
@@ -841,7 +845,7 @@ TEST_P(HipFileVerify, RoundTripGuardsDeviceSlack)
               hipFileWrite(tmpfile_handle, device_buffer, io_bytes, 0, buf_off));
 
     std::vector<int32_t> file = readFileInts(tmpfile.fd, 0, n);
-    assertDoubledPattern(file.data(), n);
+    assertDoubledPattern(file);
 }
 
 // hipFileRead + hipFileWrite at offset into file buffer (places sentinels before and after data).
@@ -869,9 +873,9 @@ TEST_P(HipFileVerify, RoundTripGuardsFileSlack)
               hipFileWrite(tmpfile_handle, device_buffer, io_bytes, file_off, 0));
 
     std::vector<int32_t> file = readFileInts(tmpfile.fd, 0, total_n);
-    assertConstant(file.data(), 0, bracket_n, kSentinel);
-    assertDoubledPattern(file.data() + bracket_n, n);
-    assertConstant(file.data(), bracket_n + n, total_n, kSentinel);
+    assertConstant(file, 0, bracket_n, kSentinel);
+    assertDoubledPattern(std::span{file}.subspan(bracket_n, n));
+    assertConstant(file, bracket_n + n, total_n, kSentinel);
 }
 
 HIPFILE_WARN_NO_EXIT_DTOR_OFF
@@ -953,11 +957,12 @@ struct HipFileExtend : public DataModificationBase<IntElementPolicy> {
     {
         // Every scenario must actually extend the file; the final-size assertion in the
         // body depends on it.
-        ASSERT_TRUE(GetParam().ext.has_value());
-        ASSERT_GT(GetParam().ext->file_off + static_cast<hoff_t>(io_bytes), GetParam().ext->base_len);
+        const auto &ext{GetParam().ext};
+        ASSERT_TRUE(ext.has_value());
+        ASSERT_GT(ext->file_off + static_cast<hoff_t>(io_bytes), ext->base_len);
 
         // Size file to base_len to be extended.
-        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(GetParam().ext->base_len)));
+        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(ext->base_len)));
         DataModificationBase::SetUp();
     }
 };
@@ -1065,10 +1070,11 @@ struct HipFileExtendUnaligned : public DataModificationBase<ByteElementPolicy> {
     void SetUp() override
     {
         // Every scenario must actually extend the file.
-        ASSERT_TRUE(GetParam().ext.has_value());
-        ASSERT_GT(GetParam().ext->file_off + static_cast<hoff_t>(io_bytes), GetParam().ext->base_len);
+        const auto &ext{GetParam().ext};
+        ASSERT_TRUE(ext.has_value());
+        ASSERT_GT(ext->file_off + static_cast<hoff_t>(io_bytes), ext->base_len);
 
-        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(GetParam().ext->base_len)));
+        ASSERT_EQ(0, ftruncate(tmpfile.fd, static_cast<off_t>(ext->base_len)));
         DataModificationBase::SetUp();
     }
 };

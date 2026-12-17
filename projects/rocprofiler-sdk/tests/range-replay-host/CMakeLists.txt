@@ -5,7 +5,7 @@
 # protocol: per step an FFT / spectral filter / inverse FFT, a stencil, Jacobi sweeps, a
 # device-to-device copy, a memset, a device-to-host residual the host reduces, and a
 # host-computed boundary row copied back for the next step, on two streams joined by
-# events. Packet replay cannot re-execute any of that; host replay re-runs the host code
+# events. Re-submitting dispatch packets cannot reproduce any of that; host replay re-runs the host code
 # for every pass from the restored entry state. The application checks that every pass
 # ends in the same device and host state and that registered host state was rewound; the
 # tool checks the range's CLOSE status, the PASS sequence, the divergence count, and the
@@ -111,7 +111,7 @@ add_rr_host_test(test-range-replay-host-continue-cb ENVIRONMENT
 add_rr_host_test(test-range-replay-host-local-stop ENVIRONMENT
                  "RR_HOST_PASSES=4;RR_HOST_EXPECT_PASSES=4;RR_HOST_STOP_PASS=2")
 
-# The same range under packet replay is declined and runs once.
+# The same range with the tool not setting host_replay runs once and is declined.
 add_rr_host_test(test-range-replay-host-packet-declines ENVIRONMENT
                  "RR_HOST_TOOL_MODE=packet;RR_HOST_PASSES=4;RR_HOST_EXPECT_PASSES=1")
 

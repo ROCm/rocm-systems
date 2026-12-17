@@ -6,28 +6,20 @@ project(rocprofiler-sdk-range-replay-tests LANGUAGES C CXX)
 
 include(GoogleTest)
 
-# Range eligibility bookkeeping, divergence checking, the queue hook's early-return paths,
-# the kernarg block retention policy, the configuration path (rocprofiler_force_configure,
-# the domain's name/operation tables, the range API's no-service error returns), the
-# pass-loop decisions and CONFIG/PASS/CLOSE user_data lifecycle, and the executor's
-# pre-GPU decisions are pure host logic with no GPU or HSA runtime dependency, so these
-# are plain CXX unit tests that run unconditionally. The replay window's drain accounting
-# and the host fences run against queues whose signals are plain counters
-# (fake_queue.hpp), so they need no runtime either.
+# Range eligibility bookkeeping, divergence checking, snapshot digests, the queue hook's
+# early-return paths, the configuration path (rocprofiler_force_configure, the domain's
+# name/operation tables, the range API's no-service error returns), and the pass-loop
+# decisions and CONFIG/PASS/CLOSE user_data lifecycle are pure host logic with no GPU or
+# HSA runtime dependency, so these are plain CXX unit tests that run unconditionally. The
+# replay window's drain accounting and the host fences run against queues whose signals
+# are plain counters (fake_queue.hpp), so they need no runtime either.
 #
 # They share one executable: every executable that links the static library carries its
 # own copy of the SDK's debug info (about 250 MB in RelWithDebInfo) into the tests
 # package. ctest still runs each test in its own process.
 set(RANGE_REPLAY_TEST_SOURCES
-    range_state.cpp
-    digest.cpp
-    queue_hooks.cpp
-    retained_kernarg.cpp
-    host_replay.cpp
-    replay_window.cpp
-    replay_configure.cpp
-    replay_phases.cpp
-    executor.cpp)
+    range_state.cpp digest.cpp queue_hooks.cpp host_replay.cpp replay_window.cpp
+    replay_configure.cpp replay_phases.cpp snapshot_digest.cpp)
 
 add_executable(range-replay-tests)
 target_sources(range-replay-tests PRIVATE ${RANGE_REPLAY_TEST_SOURCES})

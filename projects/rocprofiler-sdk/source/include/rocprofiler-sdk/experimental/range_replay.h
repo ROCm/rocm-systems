@@ -40,6 +40,9 @@ ROCPROFILER_EXTERN_C_INIT
 /**
  * @brief Outcome of a range replay attempt.
  *
+ * The values are ABI. The statuses marked "not reported" belonged to the packet re-submit path,
+ * which has been removed; they are kept so the numbering of the others does not change.
+ *
  * Delivered on @ref ROCPROFILER_RANGE_REPLAY_CLOSE so a tool can tell a replayed range from a
  * declined one and report why. Range replay declines rather than aborts: the application's own
  * (live) execution of the range is never altered by a decline, only the extra passes are skipped.
@@ -49,24 +52,26 @@ typedef enum rocprofiler_range_replay_status_t  // NOLINT(performance-enum-size)
     ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED = 0,   ///< The range was replayed
     ROCPROFILER_RANGE_REPLAY_STATUS_NO_DISPATCH,    ///< No dispatch was recorded in the range
     ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT,  ///< Tool asked for <= 1 pass (opt-out)
-    ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE,    ///< Range spanned more than one HSA queue
-    ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_AGENT,    ///< Range spanned more than one agent
-    ROCPROFILER_RANGE_REPLAY_STATUS_GRAPH_LAUNCH,   ///< Range contained a HIP graph launch
-    ROCPROFILER_RANGE_REPLAY_STATUS_UNKNOWN_KERNARG_SIZE,  ///< A kernel's kernarg size was not
-                                                           ///< resolvable at record time
+    ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE,    ///< Not reported: only packet re-submit used it
+    ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_AGENT,    ///< Not reported: only packet re-submit used it
+    ROCPROFILER_RANGE_REPLAY_STATUS_GRAPH_LAUNCH,   ///< Not reported: only packet re-submit used it
+    ROCPROFILER_RANGE_REPLAY_STATUS_UNKNOWN_KERNARG_SIZE,  ///< Not reported: only packet re-submit
+                                                           ///< used it
     ROCPROFILER_RANGE_REPLAY_STATUS_MEMORY_COPY_IN_RANGE,  ///< An async copy touched device memory
                                                            ///< inside the range
     ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH,  ///< Another thread dispatched to the same
                                                           ///< agent inside the range, or (host
                                                           ///< replay) GPU work on an agent did not
                                                           ///< finish within the fence's wait
-    ROCPROFILER_RANGE_REPLAY_STATUS_PROGRAM_TOO_LARGE,    ///< Range exceeded the record budget
+    ROCPROFILER_RANGE_REPLAY_STATUS_PROGRAM_TOO_LARGE,    ///< Not reported: only packet re-submit
+                                                          ///< used it
     ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED,      ///< Device-memory snapshot was incomplete
-    ROCPROFILER_RANGE_REPLAY_STATUS_STAGING_FAILED,  ///< Kernarg staging or signal setup failed
+    ROCPROFILER_RANGE_REPLAY_STATUS_STAGING_FAILED,  ///< Not reported: only packet re-submit used
+                                                     ///< it
     ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE,  ///< A device allocation was made
                                                                   ///< or freed inside the range
     ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH,  ///< The queue submission path in use
-                                                             ///< cannot re-submit recorded packets
+                                                             ///< is not covered by range replay
     ROCPROFILER_RANGE_REPLAY_STATUS_CODE_OBJECT_CHANGED_IN_RANGE,  ///< A code object was unloaded,
                                                                    ///< or a kernel from one loaded
                                                                    ///< after the range began was
@@ -109,9 +114,9 @@ typedef enum rocprofiler_range_replay_status_t  // NOLINT(performance-enum-size)
  * earlier decline or an opt-out applies.
  *
  * Host replay (@c host_replay set during CONFIG, range opened with
- * @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN) lifts the packet restrictions: nothing is recorded, and
- * each extra pass re-runs the application's own code between begin and end, so memory copies,
- * memsets, multiple queues and agents, HIP graphs, balanced allocate/free pairs, and host
+ * @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN) is the only way a range is replayed: nothing is
+ * recorded, and each extra pass re-runs the application's own code between begin and end, so memory
+ * copies, memsets, multiple queues and agents, HIP graphs, balanced allocate/free pairs, and host
  * computation all take part in every pass. Device memory on every GPU agent and the host regions
  * registered with @ref rocprofiler_range_replay_host_track_memory are restored before each extra
  * pass. Another thread dispatching or copying to a device inside the range, or a device allocation

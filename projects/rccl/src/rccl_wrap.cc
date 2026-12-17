@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include "graph/topo.h"
 #include "enqueue.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 #include "debug.h"
@@ -46,6 +47,7 @@ THE SOFTWARE.
 #include "algorithms/dda/broadcast/dda_broadcast.h"
 #include "algorithms/gin/gin_alltoall.h"
 #include "group.h"
+#include "hier_host.h"
 #include "sym_kernels.h"
 #include "dev_runtime.h"
 #include "strongstream.h"
@@ -117,10 +119,11 @@ RCCL_PARAM(DdaLL128AsyncWire, "DDA_LL128_ASYNC_WIRE", 0);
 RCCL_PARAM(DdaLL128ArPeerParallel, "DDA_LL128_AR_PEER_PARALLEL", 1);
 RCCL_PARAM(DdaLL128, "DDA_LL128", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL128Threshold, "DDA_LL128_THRESHOLD", kDdaThresholdUnset);
+// 0 (default) leaves the hierarchical fabric AllGather off, and the scratch it needs unrequested. 1 lets the
+// selector take it inside the arch table's ddaAgHier window.
+RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 0);
 // Broadcast DDA: unset follows the arch table (any Broadcast DDA tier), 0 off, >0 on.
 RCCL_PARAM(DdaBc, "DDA_BC", kDdaThresholdUnset);
-// Development only: lets Broadcast LL run on the single-node IPC DDA path (e.g. gfx950).
-RCCL_PARAM(DdaBcAllowIpc, "DDA_BC_ALLOW_IPC", 0);
 // When set, bypass the per-arch tuning table entirely and use base-commit
 // env-var defaults for all thresholds (DDA, CE, symMaxR2).  Useful for
 // isolating arch-table effects without rebuilding.
@@ -234,6 +237,72 @@ static const rcclArchThresholds* rcclBroadcastTotalByteTable(const struct ncclCo
   return t;
 }
 
+// x^(halves / 2): whole powers by multiplication, the odd half by one sqrt. IEEE rounds both exactly the same way on
+// every rank, so ranks given the same x and halves get the same bits. Unsigned halves: no negative powers.
+static double rcclHalfPow(int x, unsigned int halves) {
+  double v = 1.0;
+  for (unsigned int i = 0; i < halves / 2; ++i) {
+    v *= x;
+  }
+  if (halves % 2 != 0) {
+    v *= std::sqrt((double)x);
+  }
+  return v;
+}
+
+// Largest single-node rank count the Broadcast Ring LL ceilings were measured at (SPX nodes, one rank per GPU).
+static constexpr int kBcSingleNodeRingLLMaxRanks = 8;
+
+// True if any rank sits on a GPU partition. init.cc leaves mloPart undefined only on an unpartitioned GPU, so this
+// also sees partition 0, which comm->hasMloPart skips.
+static bool rcclCommHasPartitionRank(const struct ncclComm* comm) {
+  for (int i = 0; i < comm->nRanks; ++i) {
+    if (comm->peerInfo[i].mloPart != NCCL_TOPO_UNDEF) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool rcclCommHasSharedGpuRank(const struct ncclComm* comm) {
+  for (int rank = 1; rank < comm->nRanks; ++rank) {
+    for (int peer = 0; peer < rank; ++peer) {
+      if (comm->peerInfo[rank].hostHash == comm->peerInfo[peer].hostHash &&
+          comm->peerInfo[rank].busId == comm->peerInfo[peer].busId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Single-node Broadcast Ring LL ceiling in total bytes (rcclArchThresholds::bcSingleNodeRingLL*); 0 = tuning model.
+// min(base x nChannels^(p / 2) x (nRanks - 1)^(q / 2), cap). Every input is uniform across ranks, so every rank
+// computes the same ceiling.
+// Measured domain: 2 to 8 ranks on SPX nodes, one rank per GPU, all-pairs XGMI with P2P on. A comm outside it keeps the
+// model. NCCL_PROTO remains the explicit protocol override for measurements outside this domain.
+static size_t rcclBcSingleNodeRingLLMaxBytes(const struct ncclComm* comm) {
+  const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/false);
+  if (t == nullptr || comm->nRanks < 2) {
+    return 0;
+  }
+  if (comm->nRanks > kBcSingleNodeRingLLMaxRanks || !(comm->topo->type & RCCL_TOPO_XGMI_ALL) ||
+      ncclParamP2pDisable() || comm->peerInfo == nullptr || rcclCommHasPartitionRank(comm) ||
+      rcclCommHasSharedGpuRank(comm)) {
+    return 0;
+  }
+  if (t->bcSingleNodeRingLLBaseBytes == 0 || t->bcSingleNodeRingLLCapBytes == 0) {
+    return 0;
+  }
+  const double formula = (double)t->bcSingleNodeRingLLBaseBytes *
+                         rcclHalfPow(comm->nChannels, t->bcSingleNodeRingLLChannelPowHalves) *
+                         rcclHalfPow(comm->nRanks - 1, t->bcSingleNodeRingLLHopPowHalves);
+  if (formula >= (double)t->bcSingleNodeRingLLCapBytes) {
+    return t->bcSingleNodeRingLLCapBytes;
+  }
+  return (size_t)formula;
+}
+
 // ReduceScatter Ring LL128 ceiling per rank for 2- and 4-byte types.
 static size_t rcclRsRingLL128MaxPerRank(const rcclArchThresholds* t, int nRanks) {
   if (rcclRsSmallComm(t, nRanks) && t->rsSmallCommRingLL128MaxPerRank != 0) return t->rsSmallCommRingLL128MaxPerRank;
@@ -243,6 +312,16 @@ static size_t rcclRsRingLL128MaxPerRank(const rcclArchThresholds* t, int nRanks)
 // Arch-table replacements for the tuning model's LL / LL128 ranges (rank-scaled entries).
 static void rcclArchProtoRanges(const struct ncclComm* comm, const struct ncclTaskColl* info, uint64_t& llMax,
                                 uint64_t& ll128Min, uint64_t& ll128Max) {
+  if (comm->nNodes > 1) {
+    const rcclArchThresholds* mn = extAlgoArchTable(comm);
+    if (mn == nullptr) return;
+    if (info->func == ncclFuncAllGather) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->agRingLL128MaxPerRankMultiNode);
+    } else if (info->func == ncclFuncReduceScatter) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->rsRingLL128MaxPerRankMultiNode);
+    }
+    return;
+  }
   const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true);
   if (t == nullptr) return;
   const uint64_t nRanks = (uint64_t)comm->nRanks;
@@ -289,7 +368,8 @@ static bool rcclRemoteFlushTuned(struct ncclComm* comm) {
          IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950");
 }
 
-void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info) {
+void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info,
+                                  float (*table)[NCCL_NUM_PROTOCOLS]) {
   // Honor user input for protocol choice
   const bool userProtocolInput = rcclNcclProtoEnvIsSet();
   size_t sizePerRank = rcclGetSizePerRank(info->func, nBytes, comm->nRanks);
@@ -332,12 +412,12 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
       info->protocol = rcclGetProtoForGfx120x(info->func, sizePerRank);
     }
     /**
-     * We prefer simple protocol when p2p_disabled = 1,
-     * This is due to a fix in LL protocol implementation
-     * for gfx120x with __MEMORY_SCOPE_SYSTEM in prims_ll.h
-     * causing poor performance but keeps the LL protocol functional
+     * Prefer Simple when P2P is off for any pair (NCCL_P2P_DISABLE, or a pair blocked by IPC export or peer access).
+     * LL over SHM is correct (prims_ll.h polls the host-memory send head with system scope); Simple was chosen because
+     * system-scope LL performs poorly on gfx120x. This is a performance choice, not needed for correctness, and keeps
+     * a blocked pair on the protocol that NCCL_P2P_DISABLE=1 already selects.
      */
-    bool p2p_disabled = ncclParamP2pDisable();
+    bool p2p_disabled = rcclP2pOffSomewhere(comm);
     if (p2p_disabled) {
       info->protocol = NCCL_PROTO_SIMPLE;
     }
@@ -403,6 +483,15 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
         WARN("LL cutoff points not detected for a supported arch %s", comm->topo->nodes[GPU].nodes[0].gpu.gcn);
         failedWarn = true;
       }
+    }
+  }
+
+  // Single-node Broadcast: Ring Simple becomes Ring LL up to the per-arch ceiling when the cost table offers Ring LL.
+  if (!userProtocolInput && info->func == ncclFuncBroadcast && info->algorithm == NCCL_ALGO_RING &&
+      info->protocol == NCCL_PROTO_SIMPLE && table != nullptr && table[NCCL_ALGO_RING][NCCL_PROTO_LL] >= 0.0) {
+    const size_t llMax = rcclBcSingleNodeRingLLMaxBytes(comm);
+    if (nBytes > 0 && nBytes <= llMax) {
+      info->protocol = NCCL_PROTO_LL;
     }
   }
 }
@@ -786,6 +875,12 @@ ncclResult_t rcclHierarchicalAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, ui
   return ncclSuccess;
 }
 
+static void rcclAlltoAllFallback(struct ncclComm* comm, struct rcclCollDecision* decision) {
+  decision->algo = RCCL_DIRECT_ALLTOALL;
+  decision->protocol = NCCL_PROTO_SIMPLE;
+  decision->nMaxChannels = comm->p2pnChannels;
+}
+
 ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                              int collNetSupport, int nvlsSupport, int numPipeOps, int* algo, int* protocol,
                              int* maxChannels) {
@@ -807,9 +902,11 @@ ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
   // Send/Recv over the p2p channels, so report that shape. The backend-aware
   // answer (DDA / CE / pivot for these operands) comes from rcclGetCollImplInfo().
   if (coll == ncclFuncAlltoAll) {
-    *algo = rcclAddonAlgos_t::RCCL_DIRECT_ALLTOALL;
-    *protocol = NCCL_PROTO_SIMPLE;
-    *maxChannels = comm->p2pnChannels;
+    struct rcclCollDecision decision{};
+    rcclAlltoAllFallback(comm, &decision);
+    *algo = decision.algo;
+    *protocol = decision.protocol;
+    *maxChannels = decision.nMaxChannels;
     return ncclSuccess;
   }
   struct ncclTaskColl task = {};
@@ -828,6 +925,10 @@ ncclResult_t rcclGetAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
   return ncclSuccess;
 }
 
+static ncclResult_t rcclRingFallback(struct ncclComm* comm, const void* sendbuff, void* recvbuff, ncclFunc_t func,
+                                     size_t count, ncclDataType_t datatype, bool query,
+                                     struct rcclCollDecision* decision, uint32_t* threadsPerBlock);
+
 ncclResult_t rcclGetCollImplInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                                  ncclRedOp_t op, const void* sendbuff, void* recvbuff, int graphCapturing, int* algo,
                                  int* protocol, int* maxChannels) {
@@ -839,49 +940,41 @@ ncclResult_t rcclGetCollImplInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_
   // these operands so rccl-tests can label numbers with the implementation that
   // ran. graphCapturing lets the caller declare graph mode, which the
   // (out-of-capture) query cannot detect on its own -- see the header comment.
-  if (coll == ncclFuncAllReduce) {
+  if (coll == ncclFuncAllReduce || coll == ncclFuncAllGather || coll == ncclFuncReduceScatter ||
+      coll == ncclFuncAlltoAll) {
     struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectAllReduce(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*stream=*/nullptr,
-                                  /*query=*/true, /*graphCapturingHint=*/graphCapturing != 0, &decision));
+    const bool capturing = graphCapturing != 0;
+    if (coll == ncclFuncAllReduce) {
+      NCCLCHECK(rcclSelectAllReduce(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*stream=*/nullptr,
+                                    /*query=*/true, /*graphCapturingHint=*/capturing, &decision));
+    } else if (coll == ncclFuncAllGather) {
+      NCCLCHECK(rcclSelectAllGather(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
+                                    /*query=*/true, /*graphCapturingHint=*/capturing, &decision));
+    } else if (coll == ncclFuncReduceScatter) {
+      NCCLCHECK(rcclSelectReduceScatter(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*query=*/true,
+                                        &decision, /*graphCapturingHint=*/capturing));
+    } else {
+      NCCLCHECK(rcclSelectAlltoAll(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
+                                   /*query=*/true, /*graphCapturingHint=*/capturing, &decision));
+    }
+    if (rcclCollectiveEnqueueWillPlan(comm) && !rcclEnqueueRunsDecision(coll, decision.algo)) {
+      if (coll == ncclFuncAlltoAll) {
+        // taskAppend() splits AlltoAll into per-peer Send/Recv over the p2p channels.
+        rcclAlltoAllFallback(comm, &decision);
+      } else {
+        NCCLCHECK(rcclRingFallback(comm, sendbuff, recvbuff, coll, (size_t)count, dataType, /*query=*/true,
+                                   &decision, /*threadsPerBlock=*/nullptr));
+      }
+    }
     *algo = decision.algo;
     *protocol = decision.protocol;
     *maxChannels = decision.nMaxChannels;
     return ncclSuccess;
   }
 
-  if (coll == ncclFuncAllGather) {
-    struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectAllGather(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
-                                  /*query=*/true, /*graphCapturingHint=*/graphCapturing != 0, &decision));
-    *algo = decision.algo;
-    *protocol = decision.protocol;
-    *maxChannels = decision.nMaxChannels;
-    return ncclSuccess;
-  }
-
-  if (coll == ncclFuncReduceScatter) {
-    struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectReduceScatter(comm, sendbuff, recvbuff, (size_t)count, dataType, op, /*query=*/true,
-                                      &decision, /*graphCapturingHint=*/graphCapturing != 0));
-    *algo = decision.algo;
-    *protocol = decision.protocol;
-    *maxChannels = decision.nMaxChannels;
-    return ncclSuccess;
-  }
-
-  if (coll == ncclFuncAlltoAll) {
-    struct rcclCollDecision decision;
-    NCCLCHECK(rcclSelectAlltoAll(comm, sendbuff, recvbuff, (size_t)count, dataType, /*stream=*/nullptr,
-                                 /*query=*/true, /*graphCapturingHint=*/graphCapturing != 0, &decision));
-    *algo = decision.algo;
-    *protocol = decision.protocol;
-    *maxChannels = decision.nMaxChannels;
-    return ncclSuccess;
-  }
-
-  // Broadcast: report DDA when picked, else the generic query below. Check-mode, suspended and
-  // revoked comms always enqueue, so they skip the selector like ncclBroadcast_impl does.
-  if (coll == ncclFuncBroadcast && !rcclCollectiveMustUseEnqueuePath(comm)) {
+  // Broadcast uses the same planning gate as the other collectives. Suspended
+  // and revoked communicators never plan, so they keep the selector's answer.
+  if (coll == ncclFuncBroadcast && !rcclCollectiveEnqueueWillPlan(comm)) {
     struct rcclCollDecision decision;
     NCCLCHECK(rcclSelectBroadcast(comm, (size_t)count, dataType, /*root=*/0, /*query=*/true, &decision));
     if (decision.algo >= NCCL_NUM_ALGORITHMS) {
@@ -1038,6 +1131,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_DDA_IPC:
       *algoName = "DDA-IPC";
       break;
+    case rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER:
+      *algoName = "DDA-Hier";
+      break;
     case rcclAddonAlgos_t::RCCL_GIN_SDMA:
       *algoName = "GIN-SDMA";
       break;
@@ -1052,6 +1148,12 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
       break;
     case rcclAddonAlgos_t::RCCL_AG_GIN_SDMA:
       *algoName = "AG-GIN";
+      break;
+    case rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE:
+      *algoName = "HierAR";
+      break;
+    case rcclAddonAlgos_t::RCCL_FP8_WIDEN_REDUCESCATTER:
+      *algoName = "Fp8Wide";
       break;
     default:
       WARN("Invalid algorithm value: %d", algo);
@@ -1107,6 +1209,19 @@ inline size_t rcclSymMaxR2CapTab(const rcclArchThresholds* table, ncclFunc_t fun
   return funcThresholdFromTable(caps, func);
 }
 
+// AllReduce R2 symk cap, per rcclArchThresholds::arSymMaxR2PerRankElems.
+inline size_t rcclArSymMaxR2CapTab(const rcclArchThresholds* table, bool graphMode, int nRanks,
+                                   ncclDataType_t datatype) {
+  const size_t cap = rcclSymMaxR2CapTab(table, ncclFuncAllReduce, graphMode);
+  if (rcclParamSymKMaxBytes() >= 0 || table == nullptr || graphMode || nRanks < 1 ||
+      nRanks < table->arSymMaxR2MinRanks) {
+    return cap;
+  }
+  size_t perRankCap = (size_t)nRanks * table->arSymMaxR2PerRankElems * ncclTypeSize(datatype);
+  if (table->arSymMaxR2MaxBytes != 0) perRankCap = std::min(perRankCap, table->arSymMaxR2MaxBytes);
+  return std::max(cap, perRankCap);
+}
+
 // R2 symmetric-kernel lower-bound per collective.  Below this size DDA is
 // faster than symk; symk is suppressed so DDA can win.  0 = no suppression.
 inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func) {
@@ -1128,6 +1243,24 @@ inline size_t rcclAgSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 inline size_t rcclAgSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table) {
   if (rcclParamSymKMinBytes() < 0 && rcclAgHierSymWindow(comm, table)) return table->agHierSymMinR2;
   return rcclSymMinR2CapTab(table, ncclFuncAllGather);
+}
+
+// The same for the hierarchical AllReduce, which is built for fp32 and bf16 only.
+inline bool rcclArHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
+  return table != nullptr && table->arHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 &&
+         (datatype == ncclFloat32 || datatype == ncclBfloat16);
+}
+inline size_t rcclArSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype,
+                                bool graphMode) {
+  if (rcclParamSymKMaxBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) return table->arHierSymMaxR2;
+  return rcclArSymMaxR2CapTab(table, graphMode, comm != nullptr ? comm->nRanks : 0, datatype);
+}
+// topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
+inline size_t rcclArSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
+  if (rcclParamSymKMinBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
+    return rcclArHierSymMinR2(table, comm->topo->nHosts > 1);
+  }
+  return rcclSymMinR2CapTab(table, ncclFuncAllReduce);
 }
 
 // True when totalBytes is in the TDM window. RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES narrow it.
@@ -1246,7 +1379,7 @@ size_t rcclCeArNonRegCap(const ncclComm* comm) {
   if (param >= 0) return (size_t)param;
   // Read comm->archThresholds directly (not extAlgoArchTable) so that
   // RCCL_IGNORE_ARCH_TABLE does not substitute the nullptr-fallback 256 MiB
-  // default; the ZERO-policy override applies on the same basis as ncclCeInit.
+  // default; only the ZERO-policy override below supplies it.
   const size_t tableMax = (comm->archThresholds != nullptr)
       ? comm->archThresholds->ceNonRegMax[ncclFuncAllReduce] : 0;
   if (tableMax != 0) return tableMax;
@@ -1372,6 +1505,12 @@ inline bool rcclDdaArRegEagerShardFitsTab(const rcclArchThresholds* table, int n
 }
 bool rcclDdaArRegEagerShardFits(const ncclComm* comm, size_t bytes) {
   return rcclDdaArRegEagerShardFitsTab(extAlgoArchTable(comm), comm != nullptr ? comm->nRanks : 0, bytes);
+}
+size_t rcclArSymMaxR2Cap(const ncclComm* comm, bool graphMode, ncclDataType_t datatype) {
+  return rcclArSymMaxR2Cap(const_cast<ncclComm*>(comm), extAlgoArchTable(comm), datatype, graphMode);
+}
+size_t rcclCeArRegMaxBytes(const ncclComm* comm) {
+  return rcclCeRegMaxTab(extAlgoArchTable(comm), ncclFuncAllReduce);
 }
 
 // Elements per CE-registered reduce launch: ncclCeAllReduce's chunk for the staging size ncclCeInit resolves.
@@ -1526,6 +1665,25 @@ int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes) {
   return std::min(cap, table->ddaA2aLL128MaxBlocks);
 }
 
+// The hierarchical AllGather window comes from the table only. Env thresholds turn it off so RCCL_DDA_*_THRESHOLD
+// keep their meaning.
+static bool rcclDdaAgHierTableOn(const rcclArchThresholds* table) {
+  size_t unused;
+  return table != nullptr && !ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused);
+}
+
+static bool rcclDdaFabricAgHierInWindow(const ncclComm* comm, size_t totalBytes) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  if (!rcclDdaAgHierTableOn(table)) return false;
+  const bool manyNodes = table->ddaAgHierManyNodes > 0 && comm->nNodes >= table->ddaAgHierManyNodes;
+  const size_t maxBytes = manyNodes ? table->ddaAgHierManyNodesMaxBytes : table->ddaAgHierMaxBytes;
+  const bool largeComm = table->ddaAgHierSmallCommMaxRanks > 0 && comm->nRanks > table->ddaAgHierSmallCommMaxRanks;
+  const size_t minBytes = largeComm ? table->ddaAgHierLargeCommMinBytes : table->ddaAgHierMinBytes;
+  return rcclWindowFits(totalBytes, minBytes, maxBytes);
+}
+
 int rcclDdaFabricBcLL128Threads(const ncclComm* comm) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
   if (table == nullptr) return 0;
@@ -1546,9 +1704,21 @@ size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) {
   return std::min(nRanks * shard, table->ddaRsLL128PeerMaxBytes);
 }
 
+const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  if (table == nullptr || table->rankScaledMinRanks <= 0 || comm->nRanks < table->rankScaledMinRanks) {
+    return nullptr;
+  }
+  return table;
+}
+
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
   return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
+}
+
+const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) {
+  return extAlgoArchTable(comm);
 }
 
 // Widest window any enabled DDA tier can serve for this collective. The entry
@@ -1561,12 +1731,17 @@ size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
 // branch, which checks rcclDdaVmmThreshold() there.
 // ddaVmmMaxGraph is also folded in: it is 0 for all collectives except AR
 // (256 MiB on gfx1250), so it only widens the gate for graph-mode AR calls
-// and is a no-op for all other collectives.
+// and is a no-op for all other collectives. The AllGather hierarchical window
+// is folded in the same way.
 inline size_t rcclDdaEntryThresholdTab(const rcclArchThresholds* table, ncclFunc_t func, int nRanks) {
   size_t cap = rcclDdaVmmThresholdTab(table, func, nRanks);
   cap = std::max(cap, rcclDdaLLThresholdTab(table, func, nRanks));
   cap = std::max(cap, rcclDdaLL128ThresholdTab(table, func, nRanks));
   if (table != nullptr)    cap = std::max(cap, funcThresholdFromTable(table->ddaVmmMaxGraph, func));
+  if (func == ncclFuncAllGather && rcclDdaAgHierTableOn(table)) {
+    cap = std::max(cap, table->ddaAgHierMaxBytes);
+    cap = std::max(cap, table->ddaAgHierManyNodesMaxBytes);
+  }
   return cap;
 }
 size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func) {
@@ -1611,6 +1786,9 @@ size_t rcclDdaScratchPayloadCap(const ncclComm* comm) {
     // ddaScratch, so that window must fit. AR 2-shot uses ceARTmpBuf.
     if (i != (int)ncclFuncAllReduce) bump(table->ceNonRegMax[i]);
   }
+  // The hierarchical AllGather stages every chunk in scratch, in rounds once a receive outgrows it. Only when
+  // RCCL_DDA_AG_HIER enables it: the switch that turns the algorithm off also stops it asking for scratch.
+  if (rcclParamDdaAgHier() && rcclDdaAgHierTableOn(table)) bump(table->ddaAgHierScratchBytes);
   return cap;
 }
 
@@ -2074,14 +2252,27 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     }
   #endif
 
-    // Symmetric-window lookup hoisted ahead of the symk signals: winRegType is needed
-    // for the symMaxR2 gate below, and the lookup is unconditional regardless, so
-    // pulling it up eliminates the redundant ncclDevrFindWindow inside
-    // isSymmetricKernelRequested when symk turns out to be requested.
+    // Symmetric-window lookup hoisted ahead of the host-hierarchical and symk signals:
+    // winRegType is needed for the symMaxR2 gate below, and the lookup is
+    // unconditional regardless, so pulling it up eliminates the redundant
+    // ncclDevrFindWindow inside isSymmetricKernelRequested when symk turns out to be
+    // requested.
     struct ncclDevrWindow* sendWin = nullptr;
     struct ncclDevrWindow* recvWin = nullptr;
     ncclDevrFindWindow(comm, sendbuff, &sendWin);
     ncclDevrFindWindow(comm, recvbuff, &recvWin);
+
+    // Host-hierarchical AllReduce. The first live call splits the comm, which is
+    // collective and blocking, so the context gates must agree on every rank.
+    // A failed split falls through to the paths below and is not retried.
+    if (ncclGroupDepth == 0 && !ceCapturing && !rcclCollectiveMustUseEnqueuePath(comm) &&
+        rcclAllReducePreferredBackends(comm) == RCCL_BACKEND_ALL &&
+        rcclHostHierAllReduceEligible(comm, count, datatype, op, sendWin != nullptr || recvWin != nullptr) &&
+        (query || rcclHostHierEnsure(comm) == ncclSuccess)) {
+      decision->algo = RCCL_HOST_HIER_ALLREDUCE;
+      return rcclSelectDone("AR", query, decision);
+    }
+
     const bool hasSysmemSegment =
       ncclDevrWindowHasSysmemSegment(sendWin) || ncclDevrWindowHasSysmemSegment(recvWin);
     ncclSymRegType_t winRegType;
@@ -2100,8 +2291,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     // recvRegistered is not needed here: isSymmetricKernelRequestedWin requires
     // both windows to carry NCCL_WIN_COLL_SYMMETRIC, so symkRequested=true already
     // implies recv is registered; when symkRequested=false suppression is moot.
-    const size_t symMaxR2 = rcclSymMaxR2CapTab(archTable, ncclFuncAllReduce, ceCapturing);
-    const size_t symMinR2 = rcclSymMinR2CapTab(archTable, ncclFuncAllReduce);
+    const size_t symMaxR2 = rcclArSymMaxR2Cap(comm, archTable, datatype, ceCapturing);
+    const size_t symMinR2 = rcclArSymMinR2Cap(comm, archTable, datatype);
     const bool symSuppressedByMax = msgBytes > symMaxR2;
     const bool symSuppressedByMin = symMinR2 > 0 && msgBytes < symMinR2;
     const bool symkRequested =
@@ -2324,8 +2515,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
   // ceRegBeatsSymk: CE wins over symk within the arch table window; under DEFAULT (preferred=ALL) this
   // gates CE as preferred. Under ZERO (preferred=CE) qualifiesAsPreferred=true regardless of ceRegBeatsSymk.
   const bool ceRegBeatsSymk = !symEligible && ceRegInWindow;
-  // ZERO policy arm: ignores zero ceNonRegMax table entries (placeholder arches),
-  // caps at ceArMaxBytes. Suppressed only by explicit RCCL_FORCE_CE_ALLREDUCE=0.
+  // ZERO policy arm: window [arTwoShotMin, rcclCeArNonRegCap(comm)], whose cap ignores zero
+  // ceNonRegMax table entries (placeholder arches). Explicit RCCL_FORCE_CE_ALLREDUCE=0 suppresses it.
   const bool ceZeroStagedWindow = arCeZeroPolicy &&
       rcclParamForceCeAllReduce() != 0 &&
       rcclWindowFits(msgBytes, arTwoShotMin, rcclCeArNonRegCap(comm));
@@ -2494,6 +2685,15 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       if (agFabricArch) {
         const size_t agDdaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
         const size_t agDdaLL128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+        // Hierarchical tier (only the DPX table opens its window). Unregistered buffers only: every chunk goes
+        // through the peers' scratch.
+        if (winRegType == ncclSymSendNonregRecvNonreg && rcclDdaFabricAgHierInWindow(comm, totalBytes) &&
+            ncclAllGatherDdaFabricHierEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+          decision->algo = RCCL_DDA_FABRIC_HIER;
+          decision->protocol = NCCL_PROTO_SIMPLE;
+          decision->nMaxChannels = ncclAllGatherDdaFabricHierBlocks(comm, sendcount, datatype);
+          return rcclSelectDone("AG", query, decision);
+        }
         if (agDdaLLMax > 0 && msgSize <= agDdaLLMax &&
             ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
           decision->algo = RCCL_DDA_FABRIC_LL;
@@ -2663,14 +2863,15 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
   return rcclRingFallback(comm, sendbuff, recvbuff, ncclFuncAllGather, sendcount, datatype, query, decision);
 }
 
-// Broadcast DDA gate: RCCL_DDA_BC when set, else whether the table has a Broadcast LL/LL128 tier,
-// so a global DDA threshold set for another collective does not turn Broadcast on.
+// Broadcast DDA gate: RCCL_DDA_BC when set, else whether the table has a Broadcast DDA tier (LL, LL128 or the
+// IPC Simple cap), so a global DDA threshold set for another collective does not turn Broadcast on.
 static bool rcclDdaBcEnabled(const rcclArchThresholds* table, int nRanks) {
   const int64_t param = rcclParamDdaBc();
   if (param != kDdaThresholdUnset) return param > 0;
   return table != nullptr &&
          (ddaTierCapFromTable(table, table->ddaLLMax, table->ddaLLMaxPerRank, ncclFuncBroadcast, nRanks) != 0 ||
-          ddaTierCapFromTable(table, table->ddaLL128Max, table->ddaLL128MaxPerRank, ncclFuncBroadcast, nRanks) != 0);
+          ddaTierCapFromTable(table, table->ddaLL128Max, table->ddaLL128MaxPerRank, ncclFuncBroadcast, nRanks) != 0 ||
+          ddaTierCapFromTable(table, table->ddaVmmMax, table->ddaVmmMaxPerRank, ncclFuncBroadcast, nRanks) != 0);
 }
 
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
@@ -2690,9 +2891,17 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   if (!rcclDdaBcEnabled(archTable, comm->nRanks)) return ncclSuccess;
   const size_t entryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   if (!rcclDdaEnabled(comm, bytes, entryMax, query, "BC")) return ncclSuccess;
-  // Gate on the fabric handler, as the other DDA fabric tiers do, not on the arch.
-  const bool fabric = comm->ddaFabricMemHandler != nullptr;
-  if (!fabric && !(rcclParamDdaBcAllowIpc() && comm->ddaIpcMemHandler != nullptr)) return ncclSuccess;
+  // Gate on the DDA handler, not on the arch: fabric runs LL and LL128, single-node IPC the Simple one-shot.
+  if (comm->ddaFabricMemHandler == nullptr) {
+    if (comm->ddaIpcMemHandler != nullptr &&
+        bytes <= rcclDdaVmmThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks) &&
+        ncclBroadcastDdaIpcEligible(comm, count, datatype)) {
+      decision->algo = RCCL_DDA_IPC;
+      decision->nMaxChannels = ncclBroadcastDdaIpcBlocks(comm, count, datatype);
+      return rcclSelectDone("BC", query, decision);
+    }
+    return ncclSuccess;
+  }
 
   const size_t llMax = rcclDdaLLThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   const size_t ll128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
@@ -2702,7 +2911,7 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
     decision->nMaxChannels = ncclBroadcastDdaFabricLLBlocks(comm, count, datatype);
     return rcclSelectDone("BC", query, decision);
   }
-  if (fabric && ll128Max > 0 && bytes <= ll128Max && ncclBroadcastDdaFabricLL128Eligible(comm, count, datatype)) {
+  if (ll128Max > 0 && bytes <= ll128Max && ncclBroadcastDdaFabricLL128Eligible(comm, count, datatype)) {
     decision->algo = RCCL_DDA_FABRIC_LL128;
     decision->protocol = NCCL_PROTO_LL128;
     decision->nMaxChannels = ncclBroadcastDdaFabricLL128Blocks(comm, count, datatype);
@@ -2710,6 +2919,15 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   }
   return ncclSuccess;
 }
+
+// fp8 Sum/Avg ReduceScatter that would run on the fp8 ring is reduced in float at or above this many ranks (0, the
+// default, disables). Opt-in because the exact result moves 2-4x the network bytes of the fp8 ring (AICOMRCCL-4020;
+// see rcclFp8WidenedReduceScatter in collectives.cc). Read once at init and agreed across ranks
+// (rcclAgreeFp8RsWiden); the selector uses comm->fp8RsWidenMinRanks.
+RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 0);
+// Upper bound on the persistent float scratch of the widened ReduceScatter, in MiB; larger messages run in column
+// chunks. Agreed across ranks at init like the threshold above (comm->fp8RsWidenScratchMax).
+RCCL_PARAM(Fp8RsWidenScratchMb, "FP8_RS_WIDEN_SCRATCH_MB", 64);
 
 // See the header comment. Consolidates the backend picking formerly inlined in
 // ncclReduceScatter_impl(); the outcome for any given operands is identical.
@@ -2723,6 +2941,15 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
 
   const size_t typeSize = ncclTypeSize(datatype);
   const size_t totalBytes = (size_t)comm->nRanks * recvcount * typeSize;
+
+  // fp8 widening (rcclFp8WidenedReduceScatter) replaces only the ring fallback below. Outside a group only, since
+  // the widen/narrow kernels must bracket the float collective, and only when every rank is blocking, since a
+  // non-blocking comm can defer the float collective. The threshold and allRanksBlocking are agreed at init, so all
+  // ranks decide alike; ncclGroupDepth is the caller's, so ranks must also agree on grouping, as for the
+  // hierarchical and Direct paths.
+  const bool fp8Widen = (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) &&
+                        (op == ncclSum || op == ncclAvg) && ncclGroupDepth == 0 && comm->allRanksBlocking &&
+                        recvcount != 0 && comm->fp8RsWidenMinRanks > 0 && comm->nRanks >= comm->fp8RsWidenMinRanks;
 
   if (!rcclNcclAlgoEnvIsSet()) {
     // (1) Symmetric eligibility (sum/avg). Reported last but gates DDA / hierarchical / Direct here.
@@ -2880,6 +3107,13 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
       }
       // symk query failed — fall through to next candidate
     }
+  }
+
+  // Every other backend declined, so this would run the fp8 ring (or PAT). Opted in, it is summed in float instead;
+  // NCCL_ALGO then only picks the algorithm of the flat path's float ReduceScatter (see collectives.cc).
+  if (fp8Widen) {
+    decision->algo = RCCL_FP8_WIDEN_REDUCESCATTER;
+    return rcclSelectDone("RS", query, decision);
   }
 
   // (6) Standard ring/pat kernel. Only the query needs algo/proto/channels filled;
@@ -3114,9 +3348,7 @@ ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, voi
   // Direct, so it is named that way rather than Ring. The ring/tree tuning model
   // has no AllToAll entry, so querying it would only invent an algorithm this
   // collective never runs.
-  decision->algo = RCCL_DIRECT_ALLTOALL;
-  decision->protocol = NCCL_PROTO_SIMPLE;
-  decision->nMaxChannels = comm->p2pnChannels;
+  rcclAlltoAllFallback(comm, decision);
   return rcclSelectDone("A2A", query, decision);
 }
 
@@ -3142,15 +3374,17 @@ bool rcclUseReduceScatterDirect(struct ncclComm* comm, size_t& msgSize) {
     return false;
   }
 
-  size_t threshold = rcclParamDirectReduceScatterThreshold();
-  if (threshold != (size_t)-1) {
-    // Set threshold to 8MiB hard limit
-    // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
-    // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
-    threshold = std::min(threshold, (size_t)8388608);
-  } else {
-    threshold = 8388608;
+  int64_t thresholdParam = rcclParamDirectReduceScatterThreshold();
+  // enqueue.cc gives the device a direct limit of 0 for a negative threshold, so the kernel would run its
+  // ring body on a plan built without proxy ops. Never select Direct then.
+  if (thresholdParam < 0) {
+    INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER disabled: negative threshold %ld", (long)thresholdParam);
+    return false;
   }
+  // Set threshold to 8MiB hard limit
+  // NOTE: If the DirectReduceScatterThreshold / hard-limit is increased, ensure TEMP_BUFF_SIZE (init.cc)
+  // is increased accordingly -> TEMP_BUFF_SIZE >= 2 * (max enabled msgSize) for headroom.
+  size_t threshold = std::min((size_t)thresholdParam, (size_t)8388608);
   INFO(NCCL_INIT, "RCCL DIRECT REDUCE-SCATTER threshold set to: %zu", threshold);
 
   if (msgSize > threshold) return false;
@@ -3611,7 +3845,14 @@ ncclResult_t rcclCommSetP2pShiftSize(struct ncclComm* comm) {
   int shiftSize = rcclParamP2pChannelShiftSize();
 
   // Use bit-reversal for default/invalid shiftSize (device uses shiftSize==-1 for that path).
-  if (shiftSize >= nChannelsLog2) {
+  // A shift is only valid if it leaves a distinct channel for every part of a peer: the device
+  // recovers the part from the channel id, masked with (nP2pChannels >> shiftSize) - 1.
+  if (shiftSize < 0 || shiftSize >= nChannelsLog2 || (nP2pChannels >> shiftSize) < comm->p2pnChannelsPerPeer) {
+    // The device reads the shift only past 2 nodes (ncclP2pChannelForPart).
+    if (shiftSize >= 0 && shiftSize < nChannelsLog2 && comm->nNodes > 2) {
+      INFO(NCCL_INIT, "RCCL_P2P_SHIFT_SIZE=%d leaves %d channels for %d parts per peer; using bit reversal",
+           shiftSize, nP2pChannels >> shiftSize, comm->p2pnChannelsPerPeer);
+    }
     comm->p2pChannelShiftSize = -1;
   } else {
     comm->p2pChannelShiftSize = shiftSize;

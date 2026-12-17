@@ -1,0 +1,1 @@
+* Every process now raises its open-file soft limit to the hard limit when the library initializes, not only the process that hosts the bootstrap root thread. With `NCCL_CUMEM_ENABLE=1` and a low soft limit, ranks other than that one can fail in `ncclGroupEnd` with `UDS: Socket creation error : Too many open files`.

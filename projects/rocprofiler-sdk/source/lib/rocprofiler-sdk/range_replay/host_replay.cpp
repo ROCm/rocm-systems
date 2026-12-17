@@ -33,7 +33,6 @@
 #include "lib/rocprofiler-sdk/kernel_replay/local_context.hpp"
 #include "lib/rocprofiler-sdk/kernel_replay/memory_snapshot.hpp"
 #include "lib/rocprofiler-sdk/range_replay/digest.hpp"
-#include "lib/rocprofiler-sdk/range_replay/executor.hpp"
 #include "lib/rocprofiler-sdk/range_replay/replay_callbacks.hpp"
 
 #include <rocprofiler-sdk/agent.h>
@@ -561,7 +560,7 @@ finish_pass(range_context_t& ctx)
     if(pass == 0 && divergence_check_enabled()) store_exit_digests(host);
 
     // The application's own run always gets at least one re-execution once the tool asked for
-    // replay, matching packet replay, which never consults replay_continue_cb before pass 1.
+    // replay: replay_continue_cb is not consulted before pass 1.
     const bool is_final = !ctx.plan.indefinite && (pass + 1 >= ctx.plan.total_passes);
     if(pass > 0)
     {
@@ -621,7 +620,7 @@ finish_pass(range_context_t& ctx)
                               elapsed_ms(phase_clock::now() - restore_start));
 
     // Created on the first re-executed pass and kept for the rest of the range, so toggles are
-    // sticky across passes exactly as in packet replay. It is installed for the whole host pass,
+    // sticky across passes. It is installed for the whole host pass,
     // not just around the tool callback, because the dispatches that must honor it are the
     // application's.
     if(!host.local_context)

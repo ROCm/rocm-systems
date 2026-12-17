@@ -6,6 +6,7 @@
 
 #include "common/DdaFabricTestHelpers.hpp"
 #include "common/DdaFp8TestHelpers.hpp"
+#include "common/ProcessIsolatedTestRunner.hpp"
 
 #include "algorithms/dda/device/CollCommon_ll128.h"
 #include "param.h"
@@ -20,6 +21,10 @@
 #include "rccl_common.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <utility>
 
 namespace RcclUnitTesting
 {
@@ -288,6 +293,57 @@ TEST(DdaFabricScratchSizingTest, PayloadCapTakesMaxAcrossDdaAndCeScratchTables)
 
     table.ddaVmmMaxGraph[ncclFuncAllReduce] = 0;
     EXPECT_EQ(rcclDdaScratchPayloadCap(mock.get()), 32ULL * 1024 * 1024);
+}
+
+namespace {
+
+// RCCL_DDA_AG_HIER is cached on the first read, so each case runs in a child process whose environment sets it, or
+// clears it for nullptr, before that read. Names must be unique: the child finds its case by name.
+ProcessIsolatedTestRunner::TestConfig hierEnvCase(const std::string& name, const char* hier,
+                                                  std::function<void()> body)
+{
+    ProcessIsolatedTestRunner::TestConfig config(name, std::move(body));
+    if (hier != nullptr)
+        config.setVariable("RCCL_DDA_AG_HIER", hier);
+    else
+        config.clearVariable("RCCL_DDA_AG_HIER");
+    return config;
+}
+
+void expectHierScratchCap(size_t expected)
+{
+    rcclArchThresholds table{};
+    table.ddaLL128Max[ncclFuncAllReduce] = 32ULL * 1024 * 1024;
+    table.ddaAgHierScratchBytes = 64ULL * 1024 * 1024;
+
+    DdaFabricMockComm mock;
+    mock.comm.nRanks = 4;
+    mock.comm.archThresholds = &table;
+
+    EXPECT_EQ(rcclDdaScratchPayloadCap(mock.get()), expected);
+    // Only the scratch request counts, not the message ceiling: larger receives go through the scratch in rounds.
+    table.ddaAgHierMaxBytes = kThreshUnlimited;
+    EXPECT_EQ(rcclDdaScratchPayloadCap(mock.get()), expected);
+}
+
+} // namespace
+
+// Off by default: the scratch the hierarchical AllGather would ask for stays out of the payload cap.
+TEST(DdaFabricScratchSizingTest, PayloadCapHierScratchOmittedByDefault)
+{
+    RUN_ISOLATED_TESTS(
+        hierEnvCase("DdaFabricScratchSizing_HierScratchDefaultOff", nullptr,
+                    [] { expectHierScratchCap(32ULL * 1024 * 1024); }),
+        hierEnvCase("DdaFabricScratchSizing_HierScratchExplicitOff", "0",
+                    [] { expectHierScratchCap(32ULL * 1024 * 1024); }));
+}
+
+// The hierarchical AllGather stages every chunk in scratch, so with RCCL_DDA_AG_HIER=1 its scratch request counts.
+TEST(DdaFabricScratchSizingTest, PayloadCapHierScratchCountedWhenEnabled)
+{
+    RUN_ISOLATED_TESTS(
+        hierEnvCase("DdaFabricScratchSizing_HierScratchEnabled", "1",
+                    [] { expectHierScratchCap(64ULL * 1024 * 1024); }));
 }
 
 TEST(DdaFabricScratchSizingTest, PayloadCapUsesPreTableDefaultsWhenNoArchTable)
@@ -727,18 +783,19 @@ TEST_F(DdaFabricEligibilityTest, AllGatherLL128_UnalignedCount)
         mockComm_.get(), sendbuff_, recvbuff_, 3, ncclFloat32));
 }
 
-TEST_F(DdaFabricEligibilityTest, AllGatherLL128_UnalignedSendbuff)
+// Buffer alignment differs between ranks, and every rank has to pick the same tier, so it never changes eligibility.
+TEST_F(DdaFabricEligibilityTest, AllGatherLL128_UnalignedBuffersStayEligible)
 {
-    void* unaligned = reinterpret_cast<void*>(0x1008);
-    EXPECT_FALSE(ncclAllGatherDdaFabricLL128Eligible(
-        mockComm_.get(), unaligned, recvbuff_, 4, ncclFloat32));
-}
-
-TEST_F(DdaFabricEligibilityTest, AllGatherLL128_UnalignedRecvbuff)
-{
-    void* unaligned = reinterpret_cast<void*>(0x2008);
-    EXPECT_FALSE(ncclAllGatherDdaFabricLL128Eligible(
-        mockComm_.get(), sendbuff_, unaligned, 4, ncclFloat32));
+    ASSERT_TRUE(ncclAllGatherDdaFabricLL128Eligible(
+        mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32));
+    for (uintptr_t offset : {1, 4, 8}) {
+        void* sendMis = static_cast<char*>(sendbuff_) + offset;
+        void* recvMis = static_cast<char*>(recvbuff_) + offset;
+        EXPECT_TRUE(ncclAllGatherDdaFabricLL128Eligible(
+            mockComm_.get(), sendMis, recvbuff_, 4, ncclFloat32)) << "offset " << offset;
+        EXPECT_TRUE(ncclAllGatherDdaFabricLL128Eligible(
+            mockComm_.get(), sendbuff_, recvMis, 4, ncclFloat32)) << "offset " << offset;
+    }
 }
 
 // The cap is derived from the scratch rather than fixed, so shrinking the
@@ -771,6 +828,172 @@ TEST_F(DdaFabricEligibilityTest, AllGatherLL128_ScratchTooSmallForOneSlice)
     ASSERT_EQ(ddaLL128AGPerRankCapBytes(mockComm_.comm.nRanks, mockComm_.comm.ddaScratchBytes), 0u);
     EXPECT_FALSE(ncclAllGatherDdaFabricLL128Eligible(
         mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32));
+}
+
+// ---------------------------------------------------------------------------
+// AllGather hierarchical
+// ---------------------------------------------------------------------------
+
+// Eight ranks on four devices of two partitions each (DPX).
+class DdaFabricHierEligibilityTest : public DdaFabricEligibilityTest
+{
+protected:
+    void SetUp() override
+    {
+        DdaFabricEligibilityTest::SetUp();
+        mockComm_.comm.ddaHierScaleIn = 2;
+    }
+    bool eligible(size_t sendcount, ncclDataType_t datatype = ncclFloat32)
+    {
+        return ncclAllGatherDdaFabricHierEligible(mockComm_.get(), sendbuff_, recvbuff_, sendcount, datatype);
+    }
+
+    // RCCL_DDA_AG_HIER is off by default and cached on the first read, so a case runs in a child process whose
+    // environment sets it (hier) or clears it (nullptr). The child rebuilds this fixture and runs the case body.
+    void runWithHier(const char* hier, std::function<void()> body)
+    {
+        const std::string name = std::string("DdaFabricHierEligibility_") +
+                                 ::testing::UnitTest::GetInstance()->current_test_info()->name();
+        RUN_ISOLATED_TESTS(hierEnvCase(name, hier, std::move(body)));
+    }
+    void runEnabled(std::function<void()> body) { runWithHier("1", std::move(body)); }
+};
+
+// Without RCCL_DDA_AG_HIER=1 the tier is never taken, even for a call that is otherwise eligible.
+TEST_F(DdaFabricHierEligibilityTest, OffByDefault)
+{
+    runWithHier(nullptr, [this] {
+        EXPECT_FALSE(eligible(4));
+        EXPECT_FALSE(eligible(8, ncclFloat16));
+    });
+}
+
+TEST_F(DdaFabricHierEligibilityTest, OffWhenExplicitlyZero)
+{
+    runWithHier("0", [this] { EXPECT_FALSE(eligible(4)); });
+}
+
+TEST_F(DdaFabricHierEligibilityTest, EligibleDpx)
+{
+    runEnabled([this] {
+        EXPECT_TRUE(eligible(4));
+        EXPECT_TRUE(eligible(8, ncclFloat16));
+        EXPECT_TRUE(eligible(8, ncclBfloat16));
+    });
+}
+
+TEST_F(DdaFabricHierEligibilityTest, UnsupportedDatatype)
+{
+    runEnabled([this] { EXPECT_FALSE(eligible(4, ncclInt32)); });
+}
+
+TEST_F(DdaFabricHierEligibilityTest, NullComm)
+{
+    runEnabled([this] {
+        EXPECT_FALSE(ncclAllGatherDdaFabricHierEligible(nullptr, sendbuff_, recvbuff_, 4, ncclFloat32));
+    });
+}
+
+TEST_F(DdaFabricHierEligibilityTest, MissingBootstrap)
+{
+    runEnabled([this] {
+        mockComm_.comm.bootstrap = nullptr;
+        EXPECT_FALSE(eligible(4));
+    });
+}
+
+TEST_F(DdaFabricHierEligibilityTest, MissingFabricResources)
+{
+    runEnabled([this] {
+        mockComm_.setFabricResourcesPresent(false);
+        EXPECT_FALSE(eligible(4));
+    });
+}
+
+TEST_F(DdaFabricHierEligibilityTest, ZeroCount)
+{
+    runEnabled([this] { EXPECT_FALSE(eligible(0)); });
+}
+
+// The kernel moves 16-byte lines of both user buffers.
+TEST_F(DdaFabricHierEligibilityTest, UnalignedCountOrBuffers)
+{
+    runEnabled([this] {
+        EXPECT_FALSE(eligible(3));
+        EXPECT_FALSE(ncclAllGatherDdaFabricHierEligible(mockComm_.get(), reinterpret_cast<void*>(0x1008), recvbuff_,
+                                                        4, ncclFloat32));
+        EXPECT_FALSE(ncclAllGatherDdaFabricHierEligible(mockComm_.get(), sendbuff_, reinterpret_cast<void*>(0x2008),
+                                                        4, ncclFloat32));
+    });
+}
+
+// In place, sendbuff is this rank's slot of recvbuff.
+TEST_F(DdaFabricHierEligibilityTest, InPlace)
+{
+    runEnabled([this] {
+        mockComm_.comm.rank = 3;
+        char* recv = static_cast<char*>(recvbuff_);
+        EXPECT_TRUE(ncclAllGatherDdaFabricHierEligible(mockComm_.get(), recv + 3 * 16, recv, 4, ncclFloat32));
+    });
+}
+
+// The comm must split into two or more devices of 2 to 4 (kDdaAgHierMaxScaleIn) consecutive ranks.
+TEST_F(DdaFabricHierEligibilityTest, Topology)
+{
+    runEnabled([this] {
+        constexpr int kMaxScaleIn = 4;
+        mockComm_.comm.ddaHierScaleIn = 0;  // ranks not grouped by device (SPX)
+        EXPECT_FALSE(eligible(4));
+        mockComm_.comm.ddaHierScaleIn = 1;
+        EXPECT_FALSE(eligible(4));
+        mockComm_.comm.ddaHierScaleIn = kMaxScaleIn + 1;
+        mockComm_.comm.nRanks = 2 * (kMaxScaleIn + 1);
+        EXPECT_FALSE(eligible(4));
+        mockComm_.comm.ddaHierScaleIn = kMaxScaleIn;
+        mockComm_.comm.nRanks = 2 * kMaxScaleIn;
+        EXPECT_TRUE(eligible(4));
+        mockComm_.comm.nRanks = kMaxScaleIn;  // one device
+        EXPECT_FALSE(eligible(4));
+        mockComm_.comm.ddaHierScaleIn = 3;
+        mockComm_.comm.nRanks = 8;  // not a whole number of devices
+        EXPECT_FALSE(eligible(4));
+    });
+}
+
+// A receive that fits the scratch runs in one round, a larger one in rounds of half the scratch; only a scratch
+// without one 16-byte line per rank per half is too small.
+TEST_F(DdaFabricHierEligibilityTest, ScratchRounds)
+{
+    runEnabled([this] {
+        const size_t nRanks = (size_t)mockComm_.comm.nRanks;
+        mockComm_.comm.ddaScratchBytes = 2 * nRanks * 16;
+        EXPECT_TRUE(eligible(2 * 16 / sizeof(float)));     // one round: two lines per rank fill the scratch
+        EXPECT_TRUE(eligible(1024 * 16 / sizeof(float)));  // 1024 rounds of one line
+        mockComm_.comm.ddaScratchBytes = 2 * nRanks * 16 - 16;
+        EXPECT_TRUE(eligible(16 / sizeof(float)));       // one round of one line
+        EXPECT_FALSE(eligible(2 * 16 / sizeof(float)));  // two lines per rank do not fit, and half holds none
+    });
+}
+
+TEST(DdaFabricHierBlocksTest, Grid)
+{
+    DdaFabricMockComm mock;
+    mock.comm.nRanks = 8;
+    mock.comm.ddaFabricMaxBlocks = 256;
+    const size_t big = 64ULL * 1024 * 1024;
+    // 72 blocks while the total message (per-rank bytes times nRanks) is up to 32 MiB, 96 above.
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 96u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (4ULL << 20) / sizeof(float), ncclFloat32), 72u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (4ULL << 20) / sizeof(float) + 4, ncclFloat32), 96u);
+    mock.comm.nRanks = 32;
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 96u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), (1ULL << 20) / sizeof(float), ncclFloat32), 72u);
+    // No block without a full row of 256 16-byte lines.
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), 10 * 256 * 16 / sizeof(float), ncclFloat32), 10u);
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), 4, ncclFloat32), 1u);
+    // At most the init block cap.
+    mock.comm.ddaFabricMaxBlocks = 48;
+    EXPECT_EQ(ncclAllGatherDdaFabricHierBlocks(mock.get(), big / sizeof(float), ncclFloat32), 48u);
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,15 +1368,20 @@ TEST_F(DdaFabricEligibilityTest, AllReduceLL128OneShot_UnalignedBytes)
         mockComm_.get(), sendbuff_, recvbuff_, 1, ncclFloat32, ncclSum));
 }
 
-// The 16-byte wire accesses need both user buffers 16-byte aligned, which the LL
-// tiers do not require. 0x1008 is 8-byte aligned but not 16.
-TEST_F(DdaFabricEligibilityTest, AllReduceLL128OneShot_UnalignedBuffers)
+// Buffer alignment differs between ranks, and every rank has to pick the same tier, so it never changes eligibility:
+// a misaligned rank's launcher takes the kernels' unaligned user-buffer access instead.
+TEST_F(DdaFabricEligibilityTest, AllReduceLL128OneShot_UnalignedBuffersStayEligible)
 {
-    void* misaligned = reinterpret_cast<void*>(0x1008);
-    EXPECT_FALSE(ddaLL128ArOneShotEligible(
-        mockComm_.get(), misaligned, recvbuff_, 4, ncclFloat32, ncclSum));
-    EXPECT_FALSE(ddaLL128ArOneShotEligible(
-        mockComm_.get(), sendbuff_, misaligned, 4, ncclFloat32, ncclSum));
+    ASSERT_TRUE(ddaLL128ArOneShotEligible(
+        mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32, ncclSum));
+    for (uintptr_t offset : {1, 4, 8}) {
+        void* sendMis = static_cast<char*>(sendbuff_) + offset;
+        void* recvMis = static_cast<char*>(recvbuff_) + offset;
+        EXPECT_TRUE(ddaLL128ArOneShotEligible(
+            mockComm_.get(), sendMis, recvbuff_, 4, ncclFloat32, ncclSum)) << "offset " << offset;
+        EXPECT_TRUE(ddaLL128ArOneShotEligible(
+            mockComm_.get(), sendbuff_, recvMis, 4, ncclFloat32, ncclSum)) << "offset " << offset;
+    }
 }
 
 // A scratch too small to give each rank even one slice floors the slot stride to
@@ -1211,6 +1439,22 @@ TEST_F(DdaFabricEligibilityTest, AllReduceLL128TwoShot_ShardUnaligned)
         mockComm_.get(), sendbuff_, recvbuff_, 32, ncclFloat32, ncclSum));
     EXPECT_FALSE(ddaLL128ArTwoShotEligible(
         mockComm_.get(), sendbuff_, recvbuff_, 8, ncclFloat32, ncclSum));
+}
+
+// As in the one-shot, buffer alignment never changes eligibility.
+TEST_F(DdaFabricEligibilityTest, AllReduceLL128TwoShot_UnalignedBuffersStayEligible)
+{
+    mockComm_.comm.nRanks = 8;
+    ASSERT_TRUE(ddaLL128ArTwoShotEligible(
+        mockComm_.get(), sendbuff_, recvbuff_, 32, ncclFloat32, ncclSum));
+    for (uintptr_t offset : {1, 4, 8}) {
+        void* sendMis = static_cast<char*>(sendbuff_) + offset;
+        void* recvMis = static_cast<char*>(recvbuff_) + offset;
+        EXPECT_TRUE(ddaLL128ArTwoShotEligible(
+            mockComm_.get(), sendMis, recvbuff_, 32, ncclFloat32, ncclSum)) << "offset " << offset;
+        EXPECT_TRUE(ddaLL128ArTwoShotEligible(
+            mockComm_.get(), sendbuff_, recvMis, 32, ncclFloat32, ncclSum)) << "offset " << offset;
+    }
 }
 
 TEST_F(DdaFabricEligibilityTest, AllReduceLL128TwoShot_EligibleBfloat16)
@@ -1496,18 +1740,19 @@ TEST_F(DdaFabricLL128EligibilityTest, AllGatherLL128_UnalignedCount)
         mockComm_.get(), sendbuff_, recvbuff_, 3, ncclFloat32));
 }
 
-TEST_F(DdaFabricLL128EligibilityTest, AllGatherLL128_UnalignedSendbuff)
+// Buffer alignment differs between ranks, and every rank has to pick the same tier, so it never changes eligibility.
+TEST_F(DdaFabricLL128EligibilityTest, AllGatherLL128_UnalignedBuffersStayEligible)
 {
-    void* unaligned = reinterpret_cast<void*>(0x1008);
-    EXPECT_FALSE(ncclAllGatherDdaFabricLL128Eligible(
-        mockComm_.get(), unaligned, recvbuff_, 4, ncclFloat32));
-}
-
-TEST_F(DdaFabricLL128EligibilityTest, AllGatherLL128_UnalignedRecvbuff)
-{
-    void* unaligned = reinterpret_cast<void*>(0x2008);
-    EXPECT_FALSE(ncclAllGatherDdaFabricLL128Eligible(
-        mockComm_.get(), sendbuff_, unaligned, 4, ncclFloat32));
+    ASSERT_TRUE(ncclAllGatherDdaFabricLL128Eligible(
+        mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32));
+    for (uintptr_t offset : {1, 4, 8}) {
+        void* sendMis = static_cast<char*>(sendbuff_) + offset;
+        void* recvMis = static_cast<char*>(recvbuff_) + offset;
+        EXPECT_TRUE(ncclAllGatherDdaFabricLL128Eligible(
+            mockComm_.get(), sendMis, recvbuff_, 4, ncclFloat32)) << "offset " << offset;
+        EXPECT_TRUE(ncclAllGatherDdaFabricLL128Eligible(
+            mockComm_.get(), sendbuff_, recvMis, 4, ncclFloat32)) << "offset " << offset;
+    }
 }
 
 // The cap is derived from the scratch rather than fixed, so shrinking the
@@ -1612,13 +1857,19 @@ TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_UnalignedBytes)
         mockComm_.get(), sendbuff_, recvbuff_, 2, ncclFloat32, ncclSum));
 }
 
-TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_UnalignedBuffers)
+// Buffer alignment differs between ranks, and every rank has to pick the same tier, so it never changes eligibility.
+TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_UnalignedBuffersStayEligible)
 {
-    void* misaligned = reinterpret_cast<void*>(0x1008);
-    EXPECT_FALSE(ncclReduceScatterDdaFabricLL128Eligible(
-        mockComm_.get(), misaligned, recvbuff_, 4, ncclFloat32, ncclSum));
-    EXPECT_FALSE(ncclReduceScatterDdaFabricLL128Eligible(
-        mockComm_.get(), sendbuff_, misaligned, 4, ncclFloat32, ncclSum));
+    ASSERT_TRUE(ncclReduceScatterDdaFabricLL128Eligible(
+        mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32, ncclSum));
+    for (uintptr_t offset : {1, 4, 8}) {
+        void* sendMis = static_cast<char*>(sendbuff_) + offset;
+        void* recvMis = static_cast<char*>(recvbuff_) + offset;
+        EXPECT_TRUE(ncclReduceScatterDdaFabricLL128Eligible(
+            mockComm_.get(), sendMis, recvbuff_, 4, ncclFloat32, ncclSum)) << "offset " << offset;
+        EXPECT_TRUE(ncclReduceScatterDdaFabricLL128Eligible(
+            mockComm_.get(), sendbuff_, recvMis, 4, ncclFloat32, ncclSum)) << "offset " << offset;
+    }
 }
 
 TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_MissingEpochCells)
@@ -1747,7 +1998,7 @@ TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_MaxRanksEligible)
         mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32, ncclSum));
 }
 
-// 16 MiB total is the first power-of-two step above the 8 MiB LL cap and inside the 60 MiB LL128 cap.
+// 16 MiB total is above the 1 MiB LL cap and inside the 256 MiB LL128 cap.
 TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_AboveLlCapWithinLl128Cap)
 {
     constexpr size_t totalBytes = 16ULL * 1024 * 1024;

@@ -35,6 +35,37 @@ TEST_F(EnqueueMicrotest, AddWorkBatch_FirstItem_OpensABatchAndCountsIt) {
   EXPECT_EQ(1ull, b->offsetBitset) << "slot 0 must be marked";
 }
 
+TEST_F(EnqueueMicrotest, AddWorkBatch_StampsTheProgressSlotWithoutDisturbingTheOtherBatchFields) {
+  // The progress-counter slot rides in the 5-bit ncclDevWorkBatch::func next to the 15-bit funcId and the 2-bit
+  // workType; the kernel reads it back to know which counter a finished batch belongs to. Every slot the
+  // counters use must round-trip, the highest (the P2P slot) included, and none may leak into a neighbour.
+  // 0x7ffe is the largest funcId with a bit pattern that differs from the slot's.
+  constexpr int kFuncId = 0x7ffe;
+  const int slots[] = {0, 1, ncclFuncAllReduce, ncclFuncAllGatherV, NCCL_PROGRESS_P2P_COUNTER_INDEX};
+  for (int slot : slots) {
+    SCOPED_TRACE("slot " + std::to_string(slot));
+    BatchPlanComm bp;
+    addWorkBatchToPlan(bp.c(), bp.p(), /*channelId=*/0, ncclDevWorkTypeColl, kFuncId, slot, /*workOffset=*/0);
+    ASSERT_EQ(1, bp.queueLength());
+    auto* b = bp.tailBatch();
+    ASSERT_NE(nullptr, b);
+    EXPECT_EQ(uint32_t(slot), uint32_t(b->func));
+    EXPECT_EQ(kFuncId, int(b->funcId));
+    EXPECT_EQ(uint32_t(ncclDevWorkTypeColl), uint32_t(b->workType));
+    EXPECT_EQ(0u, uint32_t(b->nextJump));
+    EXPECT_EQ(0u, uint32_t(b->nextExtends));
+  }
+}
+
+TEST_F(EnqueueMicrotest, AddWorkBatch_P2pWorkIsStampedWithTheSlotItWasGiven) {
+  BatchPlanComm bp;
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/NCCL_PROGRESS_P2P_COUNTER_INDEX, 0,
+                     /*p2pRound=*/0, true);
+  ASSERT_EQ(1, bp.queueLength());
+  EXPECT_EQ(uint32_t(NCCL_PROGRESS_P2P_COUNTER_INDEX), uint32_t(bp.tailBatch()->func));
+  EXPECT_EQ(uint32_t(ncclDevWorkTypeP2p), uint32_t(bp.tailBatch()->workType));
+}
+
 // MEASURED CAPACITY (this build): NCCL_MAX_DEV_WORK_BATCH_BYTES is 192 and
 // sizeof(ncclDevWorkColl) is 160, so exactly ONE coll item fits per batch --
 // a second coll always opens a new batch regardless of offset. P2p work is 64

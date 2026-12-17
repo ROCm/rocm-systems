@@ -91,28 +91,25 @@ rocDecStatus HevcVideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
             SendSeiMsgPayload();
         }
 
-        // Error handling: if there is no slice data, return gracefully.
-        if (num_slices_ == 0) {
-            FunctionExitLog(g_rocdec_logger);
-            return ROCDEC_SUCCESS;
-        }
-
-        // Decode the picture
-        if (SendPicForDecode() != PARSER_OK) {
-            ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
-            FunctionExitLog(g_rocdec_logger);
-            return ROCDEC_RUNTIME_ERROR;
-        }
-
-        // Output decoded pictures from DPB if any are ready
-        if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
-            if (OutputDecodedPictures(false) != PARSER_OK) {
+        // Error handling: if there is no slice data, skip decoding but still honor end of stream below.
+        if (num_slices_ > 0) {
+            // Decode the picture
+            if (SendPicForDecode() != PARSER_OK) {
+                ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_RUNTIME_ERROR;
             }
-        }
 
-        pic_count_++;
+            // Output decoded pictures from DPB if any are ready
+            if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
+                if (OutputDecodedPictures(false) != PARSER_OK) {
+                    FunctionExitLog(g_rocdec_logger);
+                    return ROCDEC_RUNTIME_ERROR;
+                }
+            }
+
+            pic_count_++;
+        }
     } else if (!(p_data->flags & ROCDEC_PKT_ENDOFSTREAM)) {
         // If no payload and EOS is not set, treated as invalid.
         FunctionExitLog(g_rocdec_logger);
@@ -276,7 +273,7 @@ int HevcVideoParser::SendPicForDecode() {
     dec_pic_params_.pic_width = sps_ptr->pic_width_in_luma_samples;
     dec_pic_params_.pic_height = sps_ptr->pic_height_in_luma_samples;
     dec_pic_params_.curr_pic_idx = curr_pic_info_.dec_buf_idx;
-    dec_pic_params_.field_pic_flag = sps_ptr->profile_tier_level.general_interlaced_source_flag;
+    dec_pic_params_.field_pic_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.bottom_field_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.second_field = 0; // For now. Need to parse VUI/SEI pic_timing()
 
@@ -1540,16 +1537,12 @@ ParserResult HevcVideoParser::ParseSps(uint8_t *nalu, size_t size) {
         CHECK_ALLOWED_MAX("SubWidthC * (conf_win_left_offset + conf_win_right_offset)", static_cast<uint64_t>(sub_width_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_left_offset) + sps_ptr->conf_win_right_offset), static_cast<uint64_t>(sps_ptr->pic_width_in_luma_samples) - 1);
         CHECK_ALLOWED_MAX("SubHeightC * (conf_win_top_offset + conf_win_bottom_offset)", static_cast<uint64_t>(sub_height_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_top_offset) + sps_ptr->conf_win_bottom_offset), static_cast<uint64_t>(sps_ptr->pic_height_in_luma_samples) - 1);
     }
+    // Only the syntax range is checked here. Whether the bit depth is supported is decided by the
+    // decoder caps, so the sequence callback has to see it and be able to reject the stream.
     sps_ptr->bit_depth_luma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_luma_minus8 != 0 && sps_ptr->bit_depth_luma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_luma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_luma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_luma_minus8", sps_ptr->bit_depth_luma_minus8, 0, 8);
     sps_ptr->bit_depth_chroma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_chroma_minus8 != 0 && sps_ptr->bit_depth_chroma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_chroma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_chroma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_chroma_minus8", sps_ptr->bit_depth_chroma_minus8, 0, 8);
     sps_ptr->log2_max_pic_order_cnt_lsb_minus4 = Parser::ExpGolomb::ReadUe(nalu, offset);
     CHECK_ALLOWED_RANGE("log2_max_pic_order_cnt_lsb_minus4", sps_ptr->log2_max_pic_order_cnt_lsb_minus4, 0, 12);
     sps_ptr->sps_sub_layer_ordering_info_present_flag = Parser::GetBit(nalu, offset);

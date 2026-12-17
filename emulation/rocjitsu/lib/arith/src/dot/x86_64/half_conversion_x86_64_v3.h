@@ -14,9 +14,9 @@ template <bool Bf16> __m256 dot_half_input(__m256i words, int shift, uint32_t in
   if constexpr (Bf16) {
     auto halves = _mm256_and_si256(
         _mm256_srl_epi32(words, _mm_cvtsi32_si128(shift)),
-        _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+        _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
     halves = _mm256_xor_si256(
-        halves, _mm256_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_A ? 0x8000 : 0));
+        halves, _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x8000 : 0));
 
     auto zero_exp = _mm256_cmpeq_epi32(_mm256_and_si256(halves, _mm256_set1_epi32(0x7f80)),
                                        _mm256_setzero_si256());

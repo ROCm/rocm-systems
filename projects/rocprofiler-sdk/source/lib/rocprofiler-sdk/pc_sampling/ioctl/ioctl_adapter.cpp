@@ -460,6 +460,14 @@ is_pc_sampling_method_supported(rocprofiler_pc_sampling_method_t method,
             else
                 return ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_KERNEL;
         }
+        else if(agent_name == "gfx1251")
+        {
+            // 1.10 version enables stochastic PC sampling on gfx1251.
+            if(pcs_ioctl_version >= PC_SAMPLING_IOCTL_COMPUTE_VERSION(1, 10))
+                return ROCPROFILER_STATUS_SUCCESS;
+            else
+                return ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_KERNEL;
+        }
     }
     else
     {

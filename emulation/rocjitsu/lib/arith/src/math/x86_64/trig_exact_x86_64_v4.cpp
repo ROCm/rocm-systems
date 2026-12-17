@@ -8,6 +8,9 @@
 
 namespace rocjitsu::arith {
 void sin_exact_x86_64_v4(uint32_t *d, const uint32_t *a, unsigned denorm, bool quiet_snan) {
-  trig::evaluate_wave(d, a, denorm, quiet_snan);
+  trig::evaluate_wave<false>(d, a, denorm, quiet_snan);
+}
+void cos_exact_x86_64_v4(uint32_t *d, const uint32_t *a, unsigned denorm, bool quiet_snan) {
+  trig::evaluate_wave<true>(d, a, denorm, quiet_snan);
 }
 } // namespace rocjitsu::arith

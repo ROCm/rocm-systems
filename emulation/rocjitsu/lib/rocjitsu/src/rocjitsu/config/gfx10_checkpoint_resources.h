@@ -5,7 +5,7 @@
 
 #include "checkpoint_generated.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "util/diagnostic.h"
 
 namespace rocjitsu::config {
@@ -50,7 +50,8 @@ public:
             util::DiagnosticEmitter emit_error) {
     if (!wave.wait_counters().empty() ||
         (wave.memory_wait_scoreboard() && !wave.memory_wait_scoreboard()->empty()) ||
-        (wave.state() != amdgpu::WfState::RUNNING && wave.state() != amdgpu::WfState::BARRIER)) {
+        (wave.state() != amdgpu::WfState::RUNNING && wave.state() != amdgpu::WfState::BARRIER &&
+         wave.state() != amdgpu::WfState::PRE_LAUNCH)) {
       return emit_error.emit() << "Cannot checkpoint pending GFX10 memory or wait state on "
                                << cu.name() << " wf" << wave.wf_id();
     }

@@ -30,8 +30,8 @@
  *   RR_HOST_TOOL_MODE  host (default): set host_replay at CONFIG and expect REPLAYED.
  *                      host-unarmed: set host_replay and expect HOST_JMP_NOT_SET (the application
  *                      opens the range without the jump buffer).
- *                      packet: leave host_replay unset and expect a decline -- the same range is
- *                      not something packet replay can re-execute.
+ *                      packet: leave host_replay unset; the range runs once and closes
+ *                      PACKET_REPLAY_UNSUPPORTED.
  *   RR_HOST_PASSES     total passes including the application's own (default 4)
  *   RR_HOST_CONTINUE   1: open-ended pass count, stopped by replay_continue_cb at RR_HOST_PASSES
  *   RR_HOST_STOP_PASS  replayed pass at whose PASS PHASE_ENTER the counter context is locally
@@ -362,7 +362,7 @@ tool_fini(void*)
                status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET))
             {
                 fprintf(stderr,
-                        "[rr-host] FAIL: packet replay should decline this range (status %d)\n",
+                        "[rr-host] FAIL: a range without host_replay should decline (status %d)\n",
                         status);
                 ok = false;
             }

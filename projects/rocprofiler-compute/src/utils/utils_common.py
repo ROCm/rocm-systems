@@ -40,6 +40,7 @@ from utils.logger import (
 from vendored import yaml
 
 # Global constants
+NS_TO_MS = 1.0 / 1_000_000.0
 METRIC_ID_RE = re.compile(pattern=r"^\d{1,2}(?:\.\d{1,2}){0,2}$")
 PC_SAMPLING_BLOCK_IDS = ("21", "pc_sampling")
 # Block 4 and its alias; ids such as 4.1 are roofline metrics
@@ -53,7 +54,9 @@ NATIVE_KERNEL_SYMBOLS_PREFIX = "kernel_symbols"
 NATIVE_AGENTS_PREFIX = "agents"
 # Panel id of block 30, Memory Bandwidth Analysis
 MEMBW_ANALYSIS_PANEL_ID: int = 3000
-# Panel id of block 4, Roofline
+# Panel id of block 3, Memory Chart, drawn as the memory chart in the CLI
+MEMORY_CHART_PANEL_ID: int = 300
+# Panel id of block 4, Roofline, drawn as the per-kernel roofline layout in the CLI
 ROOFLINE_PANEL_ID: int = 400
 # --list-metrics value that lists every metric
 LIST_ALL_METRICS = "all"
@@ -66,11 +69,6 @@ INVALID_BLOCK_HINT = (
 )
 
 
-def is_gfx9(gpu_arch: Optional[str]) -> bool:
-    """Return True if gpu_arch is a gfx9xx (CDNA) architecture."""
-    return bool(gpu_arch and gpu_arch.startswith("gfx9"))
-
-
 def is_gfx115x(gpu_arch: Optional[str]) -> bool:
     """Return True if gpu_arch is a gfx115x (RDNA 3.5 APU) architecture."""
     return bool(gpu_arch and gpu_arch.startswith("gfx115"))
@@ -79,11 +77,6 @@ def is_gfx115x(gpu_arch: Optional[str]) -> bool:
 def is_gfx120x(gpu_arch: Optional[str]) -> bool:
     """Return True if gpu_arch is a gfx120x (RDNA 4) architecture."""
     return bool(gpu_arch and gpu_arch.startswith("gfx120"))
-
-
-def is_gfx1250(gpu_arch: Optional[str]) -> bool:
-    """Return True if gpu_arch is a gfx1250 architecture."""
-    return gpu_arch == "gfx1250"
 
 
 def canonical_config_arch(gpu_arch: Optional[str]) -> Optional[str]:
