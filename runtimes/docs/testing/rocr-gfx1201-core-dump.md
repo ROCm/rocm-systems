@@ -39,12 +39,12 @@ preflights the full ELF against the smaller sampled soft `RLIMIT_CORE` and
 new output and preserves fatal termination. Pipe output has a bounded
 write/exit deadline and requires Linux pidfd process-group signaling. The
 child sends its own pidfd before exec and waits for acknowledgement from a
-concurrent receiver. The receiver retains cleanup ownership before approving
-exec, so cleanup remains tied to the original handler group even if an
-application child reaper removes its leader. A failed handoff never permits
-handler execution. The bootstrap self-exits on rejection or its independent
-monotonic timeout; without a received pidfd, it may remain a zombie until
-application reaping or fatal parent exit. Pipe spawn runs outside HSA locks
+concurrent receiver. The receiver retains cleanup ownership and checks group
+signaling before approving exec, so cleanup remains tied to the original
+handler group even if an application child reaper removes its leader. A failed
+handoff never permits handler execution. The bootstrap self-exits on rejection
+or its independent monotonic timeout. Without a received pidfd, it may remain a
+zombie until application reaping or fatal parent exit. Pipe spawn runs outside HSA locks
 so application `pthread_atfork` handlers may query HSA. Unsupported kernel
 functionality or a missing descriptor handoff fails capture without falling
 back to a reused numeric PID. Neither fatal
