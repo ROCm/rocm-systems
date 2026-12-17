@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <type_traits>
@@ -728,6 +729,66 @@ struct amdsmiFabricDeviceInfo {
 };
 
 constexpr float kAmdSmiFabricMBpsPerGBps = 1000.0f;
+
+inline const char* amdSmiFabricStateName(amdsmi_fabric_accelerator_vpod_state_t state) {
+  switch (state) {
+  case AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNCONFIGURED:
+    return "UNCONFIGURED";
+  case AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_CONFIGURED:
+    return "CONFIGURED";
+  case AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_READY:
+    return "READY";
+  case AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ACTIVE:
+    return "ACTIVE";
+  case AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ERROR:
+    return "ERROR";
+  default:
+    return "UNKNOWN";
+  }
+}
+
+/**
+ * @brief Describe a GPU's fabric state for appending to a HIP failure message
+ *
+ * Compares the state cached at init with a read taken after the failure, so a
+ * vPoD that dropped out of ACTIVE, lost bandwidth (a drained or down port), or
+ * was reassigned shows up next to the HIP error rather than only in AFM logs.
+ *
+ * @param[in] atInit State cached by amd_smi_ensureFabricInitialized()
+ * @param[in] now State read after the failure, or nullptr if that read failed
+ * @param[in] busId PCI bus ID of the failing GPU, for the message
+ * @param[out] note Receives the text, starting with a space, or "" when the GPU
+ *             was not on the fabric at init and is not on it now
+ * @param[in] len Size of note
+ */
+inline void amdSmiFabricFormatErrorNote(const amdsmiFabricDeviceInfo& atInit, const amdsmiFabricDeviceInfo* now,
+                                        const char* busId, char* note, size_t len) {
+  if (len == 0) return;
+  note[0] = '\0';
+  if (now == nullptr) {
+    if (atInit.fabricSupported) {
+      snprintf(note, len, " [fabric %s: state read failed after the error, was %s at init; check AFM/IFoE and dmesg]",
+               busId, amdSmiFabricStateName(atInit.state));
+    }
+    return;
+  }
+  if (!atInit.fabricSupported && !now->fabricSupported && atInit.state == now->state) return;
+  const bool changed = atInit.fabricSupported != now->fabricSupported || atInit.state != now->state ||
+                       atInit.bandwidth != now->bandwidth || atInit.cliqueId != now->cliqueId ||
+                       atInit.vpodSize != now->vpodSize;
+  if (changed) {
+    snprintf(note, len,
+             " [fabric %s changed since init: state %s->%s, bw %.1f->%.1f GB/s, vPoD %u size %u->%u size %u; "
+             "check AFM/IFoE and dmesg]",
+             busId, amdSmiFabricStateName(atInit.state), amdSmiFabricStateName(now->state),
+             atInit.bandwidth / kAmdSmiFabricMBpsPerGBps, now->bandwidth / kAmdSmiFabricMBpsPerGBps, atInit.cliqueId,
+             atInit.vpodSize, now->cliqueId, now->vpodSize);
+  } else {
+    snprintf(note, len, " [fabric %s: state %s, bw %.1f GB/s, vPoD %u size %u, unchanged since init]", busId,
+             amdSmiFabricStateName(now->state), now->bandwidth / kAmdSmiFabricMBpsPerGBps, now->cliqueId,
+             now->vpodSize);
+  }
+}
 
 // Sized to match NCCL_MAX_LOCAL_RANKS so every local GPU can cache fabric info.
 constexpr int amdsmiFabricMaxDevices = NCCL_MAX_LOCAL_RANKS;

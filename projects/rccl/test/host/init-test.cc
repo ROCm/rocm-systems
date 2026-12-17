@@ -3238,7 +3238,7 @@ TEST_F(InitMicrotest, CommCleanup_SetDeviceFails_ReturnsCudaErrorAndRunsNothingE
   const std::string log = RcclUnitTesting::CaptureLog([&] { res = commCleanup(c.comm); });
 
   EXPECT_EQ(ncclUnhandledCudaError, res);
-  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "HIP failure:"));  // positive anchor for the empty-order check
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "from hipSetDevice(comm->cudaDev)"));  // anchor for the empty-order check
   EXPECT_TRUE(g_cleanupCallOrder.empty());
   EXPECT_EQ(0, g_tunerFinalizeCalls);
   EXPECT_EQ(3, g_currentDevice);
@@ -3320,7 +3320,7 @@ TEST_F(InitMicrotest, CommCleanup_TelemetryAcquired_ReleasesEvenWhenTeardownFail
   }
 
   EXPECT_EQ(ncclUnhandledCudaError, res);
-  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "HIP failure:"));  // the step really did fail
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "from hipSetDevice(comm->cudaDev)"));  // the step really did fail
   EXPECT_EQ(1, release.calls) << "a failing teardown stranded the device in the sampler's device list";
   EXPECT_FALSE(c.comm->fabricTelemetryAcquired) << "a retried teardown would double-release";
 
