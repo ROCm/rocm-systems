@@ -34,6 +34,7 @@ set(RJ_PCI_SOURCES
     smu_block_model.cpp
     gfx1250/smu.cpp
     gfx9/nbif_partition_registers.cpp
+    hqd_block_model.cpp
 )
 
 # The GPU model shares its video memory with a guest through a file descriptor,

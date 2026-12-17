@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/target_profile.h"
+#include "rocjitsu/vm/amdgpu/gfx12/mes_protocol.h"
 #include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 #include "rocjitsu/vm/amdgpu/gfx9/page_table.h"
 
@@ -14,7 +15,7 @@ GpuTargetProfile gpu_target_profile(IsaFamily arch) {
   case IsaFamily::Cdna4: // gfx950
     return {SdmaPacketDialect::LegacyExtendedCount, kGc9PageTable, nullptr};
   case IsaFamily::Cdna5: // gfx1250
-    return {SdmaPacketDialect::Gfx1250, kGc121PageTable, nullptr};
+    return {SdmaPacketDialect::Gfx1250, kGc121PageTable, &kMesV12};
   case IsaFamily::Rdna4:
     return {SdmaPacketDialect::Rdna4, kGc120PageTable, nullptr};
   case IsaFamily::Rdna3:

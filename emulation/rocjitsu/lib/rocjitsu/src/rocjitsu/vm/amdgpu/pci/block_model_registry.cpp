@@ -73,11 +73,11 @@ const BlockModelBinding kBlockModels[] = {
      },
      true},
     {IpHardwareId::Gc,
-     [](const PciBlockProfile &target, const IpBlock &block, const GpuPciDeviceSpec &,
+     [](const PciBlockProfile &target, const IpBlock &, const GpuPciDeviceSpec &,
         IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-       return target.gc.make_queue ? target.gc.make_queue(block, std::move(registers)) : nullptr;
+       return target.gc.make_queue(std::move(registers));
      },
-     false},
+     true},
     {IpHardwareId::MmHub,
      [](const PciBlockProfile &target, const IpBlock &block, const GpuPciDeviceSpec &,
         IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {

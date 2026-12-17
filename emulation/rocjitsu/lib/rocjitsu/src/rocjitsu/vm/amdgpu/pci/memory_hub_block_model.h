@@ -48,6 +48,9 @@ public:
 
   [[nodiscard]] std::vector<RegisterClaim> claims() const override;
   bool reset() override;
+  /// @brief Only the invalidation handshake is accessible to the KIQ.
+  [[nodiscard]] bool is_invalidation_request(uint64_t byte_offset) const;
+  [[nodiscard]] bool is_invalidation_acknowledgement(uint64_t byte_offset) const;
   void attach_soc(SoC *soc, uint32_t vram_megabytes) {
     soc_ = soc;
     vram_megabytes_ = vram_megabytes;

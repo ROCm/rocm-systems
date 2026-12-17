@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/amdgpu/pci/block_model_registry.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx9/nbif_partition_registers.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx9/register_layouts.h"
+#include "rocjitsu/vm/amdgpu/pci/hqd_block_model.h"
 
 namespace rocjitsu {
 
@@ -14,7 +15,7 @@ gfx9_block_profile(IsaFamily isa, IpBlockVersion gc, IpBlockVersion at_hub, IpBl
                    uint8_t oss_revision, const PciBootFirmware &firmware,
                    std::span<const ManagementBlockProfile> management = {}) {
   return {
-      .gc = {gc, isa, gc9_layout(), nullptr, &firmware},
+      .gc = {gc, isa, gc9_layout(), make_queue_block<HqdBlockModel, kGc9Hqd>, &firmware},
       .at_hub = {at_hub},
       .sdma = {sdma, kSdma44},
       .gc_hub = gc9_hub_layout(gc),

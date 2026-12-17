@@ -4,10 +4,10 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/pci/block_model_registry.h"
+#include "rocjitsu/vm/amdgpu/pci/gfx1250/mes_registers.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx1250/profile.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx1250/register_layouts.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx1250/smu.h"
-#include "rocjitsu/vm/amdgpu/pci/mes_block_model.h"
 
 namespace rocjitsu {
 
@@ -21,10 +21,7 @@ inline constexpr PciBlockProfile kGfx1250Blocks = {
             .version = kGc1210Ip,
             .isa = IsaFamily::Cdna5,
             .graphics = kGc121,
-            .make_queue = [](const IpBlock &block,
-                             IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
-              return MesBlockModel::create(block, std::move(registers));
-            },
+            .make_queue = make_queue_block<MesBlockModel, kGc121Mes>,
             .firmware = nullptr,
         },
     .at_hub =
