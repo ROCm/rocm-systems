@@ -17,6 +17,7 @@
 
 #include <hip_test_kernels.hh>
 #include <hip_test_common.hh>
+#include <iterator>
 
 #include "hip_vmm_common.hh"
 
@@ -537,6 +538,65 @@ HIP_TEST_CASE(Unit_hipMemCreate_Capture) {
   CTX_DESTROY();
 }
 
+#if HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
+/**
+ * Test Description
+ * ------------------------
+ *  - When `hipDeviceAttributeHostVirtualMemoryManagementSupported` is `1`,
+ *    `hipMemCreate` must return `hipSuccess` for `hipMemLocationTypeHost`.
+ *  - After `hipDeviceSynchronize`, the host must read the byte written by
+ *    `hipMemset` at both ends of the mapped range.
+ * Test source
+ * ------------------------
+ *  - unit/virtualMemoryManagement/hipMemCreate.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipMemCreate_HostBackedVA) {
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  HIP_CHECK(hipSetDevice(device));
+  checkVMMSupported(device);
+  checkHostVMMSupported(device);
+
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeHost;
+
+  size_t granularity = 0;
+  HIP_CHECK(
+      hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(granularity > 0);
+
+  hipMemGenericAllocationHandle_t handle{};
+  HIP_CHECK(hipMemCreate(&handle, granularity, &prop, 0));
+
+  void* ptr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&ptr, granularity, 0, nullptr, 0));
+  HIP_CHECK(hipMemMap(ptr, granularity, 0, handle, 0));
+
+  hipMemAccessDesc access_descs[2]{};
+  access_descs[0].location = prop.location;
+  access_descs[0].flags = hipMemAccessFlagsProtReadWrite;
+  access_descs[1].location.type = hipMemLocationTypeDevice;
+  access_descs[1].location.id = device;
+  access_descs[1].flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(ptr, granularity, access_descs, std::size(access_descs)));
+
+  constexpr unsigned char kPattern = 0x5A;
+  HIP_CHECK(hipMemset(ptr, kPattern, granularity));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  const auto* host_bytes = static_cast<const unsigned char*>(ptr);
+  REQUIRE(host_bytes[0] == kPattern);
+  REQUIRE(host_bytes[granularity - 1] == kPattern);
+
+  HIP_CHECK(hipMemUnmap(ptr, granularity));
+  HIP_CHECK(hipMemAddressFree(ptr, granularity));
+  HIP_CHECK(hipMemRelease(handle));
+}
+#endif  // HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
 
 /**
  * End doxygen group VirtualMemoryManagementTest.

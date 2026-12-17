@@ -122,6 +122,8 @@ virtualMemoryManagement:
   Unit_hipMemCreate_Negative:
     <<: *level_default
   Unit_hipMemCreate_Capture: *level_default
+  Unit_hipMemCreate_HostBackedVA:
+    <<: *level_default
   Unit_hipMemCreate_HostNuma_Granularity:
     <<: *level_default
     unsupported:
