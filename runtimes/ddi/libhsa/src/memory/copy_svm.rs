@@ -5,6 +5,152 @@
 
 use super::*;
 
+/// For bulk host operations the time holding the registry can exceed the
+/// cost of acquiring a generation lease and retaining both operands.
+pub(crate) const BULK_HOST_BYTES: usize = 64 * 1024;
+
+/// Protects ordinary pool mappings through host access and posted readback.
+/// Drop only after unlocking the registry. Other mapping kinds still require
+/// the lock because a copy borrow alone need not stabilize their permissions.
+pub(crate) struct HostBorrows {
+    /// Canonical agent bases, one per runtime-owned operand.
+    bases: [Option<usize>; 2],
+    /// Keep the generation alive until both borrows have been released.
+    _lease: crate::admission::InFlightToken,
+}
+
+impl HostBorrows {
+    /// Returns no guard on failure so the caller can retain the registry lock.
+    pub(crate) fn acquire(runtime: &mut HsaSession, bases: [Option<usize>; 2]) -> Option<Self> {
+        let lease = runtime.control.inflight.enter()?;
+        for (index, base) in bases.iter().enumerate() {
+            if let Some(base) = base {
+                if runtime.memory_state.retain_copy_borrow(*base).is_err() {
+                    for previous in bases[..index].iter().flatten() {
+                        runtime.memory_state.release_copy_borrow(*previous);
+                    }
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            bases,
+            _lease: lease,
+        })
+    }
+}
+
+impl Drop for HostBorrows {
+    fn drop(&mut self) {
+        if self.bases.iter().any(Option::is_some) {
+            release_async_resources(&[], &self.bases, false);
+        }
+    }
+}
+
+/// Caller-owned ordinary host ranges need no registry borrow. Keep the
+/// registry locked for loader mappings, virtual mappings and imports.
+fn bulk_host_borrows(
+    runtime: &mut HsaSession,
+    dst: usize,
+    src: usize,
+    size: usize,
+) -> Option<HostBorrows> {
+    let mut bases = [None; 2];
+    for (base, address) in bases.iter_mut().zip([dst, src]) {
+        match pointer_description_for_range(runtime, address, size) {
+            Some(memory) if memory.pointer_type == POINTER_TYPE_HSA => {
+                *base = Some(memory.agent_base)
+            }
+            None if crate::loader::loaded_host_range(&runtime.loader, address, size)
+                .ok()?
+                .is_none() => {}
+            _ => return None,
+        }
+    }
+    HostBorrows::acquire(runtime, bases)
+}
+
+/// Preserve peer routing policy and the synchronous host path during tool
+/// cleanup, when worker submission may already be stopped.
+fn allow_mapped_readback(source: usize, target: Option<usize>, stop: &AtomicBool) -> bool {
+    target.is_none_or(|index| index == source) && !stop.load(Ordering::Acquire)
+}
+
+/// Reading a discrete GPU aperture with CPU loads can serialize `PCIe` reads.
+/// Prefer the qualified SDMA path for larger local pool reads. Preserve the
+/// host memmove path for aliases, imports, loader mappings and other targets.
+fn mapped_readback(
+    runtime: &HsaSession,
+    destination: HostWrite,
+    dst: usize,
+    description: Option<&PointerDescription>,
+    src: usize,
+    size: usize,
+) -> Option<ResolvedSyncGpuCopy> {
+    if size < 1024 || !runtime.config.sdma_enabled {
+        return None;
+    }
+    let memory = owned_memory(runtime, src)?;
+    let source = &memory.description;
+    let index = runtime.agents.gpu_index(source.owner)?;
+    let gpu = &runtime.agents.gpus[index];
+    if source.pointer_type != POINTER_TYPE_HSA
+        || gpu.info().target_profile != rocddi::topology::GpuTargetProfile::Gfx1201
+        || !gpu.device.gpu().ok()?.supports_linear_copy()
+        || destination.address.abs_diff(source.host_range(src, size)?) < size
+    {
+        return None;
+    }
+    let (source_address, base) = gpu_copy_address(
+        runtime,
+        Some(source),
+        src,
+        size,
+        source.owner,
+        ACCESS_PERMISSION_RO,
+    )
+    .ok()?;
+    let peer = description.and_then(|target| runtime.agents.gpu_index(target.owner));
+    if !allow_mapped_readback(index, peer, &runtime.control.operation_stop()) {
+        return None;
+    }
+    let device_destination = match description {
+        Some(target) if target.pointer_type == POINTER_TYPE_HSA && target.agent_base != base => {
+            Some(
+                gpu_copy_address(
+                    runtime,
+                    description,
+                    dst,
+                    size,
+                    source.owner,
+                    ACCESS_PERMISSION_WO,
+                )
+                .ok()?
+                .0,
+            )
+        }
+        None if crate::loader::loaded_host_range(&runtime.loader, dst, size)
+            .ok()?
+            .is_none() =>
+        {
+            None
+        }
+        _ => return None,
+    };
+    Some(ResolvedSyncGpuCopy {
+        route: SyncGpuCopyRoute::Readback {
+            device: Box::new(gpu.device.clone()),
+            source: source_address,
+            host_source: source.host_range(src, size)?,
+            destination,
+            device_destination,
+            size,
+        },
+        borrowed_memory: [description.map(|target| target.agent_base), Some(base)],
+    })
+}
+
 /// Copies a complete range using the HSA memory owner's selected host/GPU route.
 ///
 /// The caller is already admitted to the HSA generation. This operation retains
@@ -26,23 +172,41 @@ pub(crate) unsafe fn copy(dst: *mut c_void, src: *const c_void, size: usize) -> 
     let host_destination = host_write(runtime, description.as_ref(), dst as usize, size)
         .map(|host| host.unwrap_or(HostWrite::ordinary(dst as usize)));
     let host_source = host_copy_address(runtime, src as usize, size, ACCESS_PERMISSION_RO);
-    if let (Ok(destination), Ok(source)) = (host_destination, host_source) {
-        // SAFETY: The caller retains both ranges. The registry lock retains
-        // owned backing and permissions through publication.
-        unsafe {
-            std::ptr::copy(source as *const u8, destination.address as *mut u8, size);
-            destination.publish(size);
+    let resolved = if let (Ok(destination), Ok(source)) = (host_destination, host_source) {
+        if let Some(readback) = mapped_readback(
+            runtime,
+            destination,
+            dst as usize,
+            description.as_ref(),
+            src as usize,
+            size,
+        ) {
+            readback
+        } else {
+            let retained = (size >= BULK_HOST_BYTES)
+                .then(|| bulk_host_borrows(runtime, dst as usize, src as usize, size))
+                .flatten();
+            if retained.is_some() {
+                drop(guard);
+            }
+            // SAFETY: The caller retains ordinary ranges. Pool borrows or the
+            // registry lock retain mapped backing through publication.
+            unsafe {
+                std::ptr::copy(source as *const u8, destination.address as *mut u8, size);
+                destination.publish(size);
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
-    let resolved = resolve_sync_gpu_copy(
-        runtime,
-        dst as usize,
-        src as usize,
-        size,
-        host_destination.map(|host| host.address),
-        host_source,
-    )?;
+    } else {
+        resolve_sync_gpu_copy(
+            runtime,
+            dst as usize,
+            src as usize,
+            size,
+            host_destination.map(|host| host.address),
+            host_source,
+        )?
+    };
     let _inflight = runtime.control.inflight.enter().ok_or(OUT_OF_RESOURCES)?;
     let mut retained = [None; 2];
     for (slot, base) in retained.iter_mut().zip(resolved.borrowed_memory) {
@@ -486,6 +650,21 @@ pub(crate) struct BatchCopyControls {
 
 /// Native route selected for one synchronous HSA copy.
 pub(crate) enum SyncGpuCopyRoute {
+    /// Optional acceleration of an already validated host copy.
+    Readback {
+        /// GPU owning the source pool.
+        device: Box<Device>,
+        /// GPU-readable source address.
+        source: u64,
+        /// Validated CPU alias for fallback before publication.
+        host_source: usize,
+        /// Writable host range and its posting policy.
+        destination: HostWrite,
+        /// GPU destination when directly accessible, otherwise use staging.
+        device_destination: Option<u64>,
+        /// Number of disjoint bytes to transfer.
+        size: usize,
+    },
     /// Two GPU address spaces connected through bounded host staging.
     Staged {
         /// Device that can read the source mapping.
@@ -1455,12 +1634,74 @@ fn copy_to_host_route(
     })
 }
 
+/// A resource miss before publication can still use the validated CPU
+/// aliases. Never replay a partially submitted transfer or mask device loss.
+fn can_read_on_host(submitted: bool, failure: &rocddi::device::gpu::CopyFailure) -> bool {
+    !submitted
+        && !failure.operands_may_be_live
+        && matches!(
+            failure.error.kind(),
+            rocddi::ErrorKind::ResourceExhausted | rocddi::ErrorKind::Unsupported
+        )
+}
+
 /// Executes a synchronous copy on the selected native route.
 pub(crate) fn execute_sync_gpu_copy(
     route: SyncGpuCopyRoute,
     stop: &AtomicBool,
 ) -> Result<SyncGpuCopyOutcome, CopyRouteFailure> {
     match route {
+        SyncGpuCopyRoute::Readback {
+            device,
+            source,
+            host_source,
+            destination,
+            device_destination,
+            size,
+        } => {
+            let gpu = copy_gpu(&device)?;
+            match GpuCopySequence::begin(gpu, stop) {
+                Ok(mut sequence) => {
+                    // SAFETY: Both ranges are disjoint and retained through
+                    // retirement. Caller storage may be uninitialized. Bound
+                    // staging to the same size as the reusable download slot.
+                    let result = unsafe {
+                        if let Some(address) = device_destination {
+                            sequence.copy_linear(address, source, size as u64)
+                        } else {
+                            let bytes = std::slice::from_raw_parts_mut(
+                                destination.address as *mut std::mem::MaybeUninit<u8>,
+                                size,
+                            );
+                            let mut next = source;
+                            bytes.chunks_mut(1024 * 1024).try_for_each(|chunk| {
+                                sequence.copy_to_host_uninit(chunk, next)?;
+                                next += chunk.len() as u64;
+                                Ok(())
+                            })
+                        }
+                    };
+                    match result {
+                        Ok(()) => return Ok(SyncGpuCopyOutcome::Done),
+                        Err(failure) if can_read_on_host(sequence.has_submitted(), &failure) => (),
+                        Err(failure) => return Err(failure.into()),
+                    }
+                }
+                Err(failure) if can_read_on_host(false, &failure) => (),
+                Err(failure) => return Err(failure.into()),
+            }
+            // SAFETY: The same retained pool borrows protect the validated
+            // aliases. No native packet was published on either fallback.
+            unsafe {
+                std::ptr::copy(
+                    host_source as *const u8,
+                    destination.address as *mut u8,
+                    size,
+                );
+                destination.publish(size);
+            }
+            Ok(SyncGpuCopyOutcome::Done)
+        }
         SyncGpuCopyRoute::Staged {
             source_device,
             destination_device,
@@ -2088,6 +2329,33 @@ mod tests {
             );
             assert_eq!(info.assume_init().size_in_bytes, 384);
         }
+    }
+
+    #[test]
+    fn optional_readback_preserves_peer_cleanup_and_retirement_policy() {
+        let stop = AtomicBool::new(false);
+        assert!(allow_mapped_readback(0, None, &stop));
+        assert!(allow_mapped_readback(0, Some(0), &stop));
+        assert!(!allow_mapped_readback(0, Some(1), &stop));
+        stop.store(true, Ordering::Release);
+        assert!(!allow_mapped_readback(0, None, &stop));
+        let mut failure = rocddi::device::gpu::CopyFailure {
+            error: rocddi::Error::Operation {
+                kind: rocddi::ErrorKind::ResourceExhausted,
+                detail: "no staging",
+            },
+            operands_may_be_live: false,
+        };
+        assert!(can_read_on_host(false, &failure));
+        assert!(!can_read_on_host(true, &failure));
+        failure.operands_may_be_live = true;
+        assert!(!can_read_on_host(false, &failure));
+        failure.operands_may_be_live = false;
+        failure.error = rocddi::Error::Operation {
+            kind: rocddi::ErrorKind::DeviceLost,
+            detail: "lost",
+        };
+        assert!(!can_read_on_host(false, &failure));
     }
 
     #[test]

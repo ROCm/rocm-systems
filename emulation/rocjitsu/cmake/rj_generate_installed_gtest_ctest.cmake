@@ -19,6 +19,7 @@
 #                        and collides with its own manual registration.
 #   TEST_PREFIX/SUFFIX   Name decoration for separately registered variants.
 #   TEST_ENVIRONMENT     Additional environment entries applied to every case.
+#   TEST_TIMEOUT         Per-case CTest timeout in seconds.
 function(rj_generate_installed_gtest_ctest)
     set(oneValueArgs
         TEST_EXECUTABLE
@@ -27,8 +28,13 @@ function(rj_generate_installed_gtest_ctest)
         TEST_FILTER
         TEST_PREFIX
         TEST_SUFFIX
+        TEST_TIMEOUT
     )
     cmake_parse_arguments(ARG "" "${oneValueArgs}" "ENVIRONMENT" ${ARGN})
+    set(_timeout_property "")
+    if(DEFINED ARG_TEST_TIMEOUT AND NOT ARG_TEST_TIMEOUT STREQUAL "")
+        set(_timeout_property "  TIMEOUT \"${ARG_TEST_TIMEOUT}\"\n")
+    endif()
 
     if(NOT ARG_TEST_EXECUTABLE)
         message(FATAL_ERROR "TEST_EXECUTABLE is required")
@@ -106,6 +112,7 @@ function(rj_generate_installed_gtest_ctest)
                 APPEND "${ARG_OUTPUT_FILE}"
                 "add_test(\"${_escaped_name}\" \"${ARG_INSTALLED_EXECUTABLE}\" \"--gtest_filter=${_escaped_filter}\")\n"
                 "set_tests_properties(\"${_escaped_name}\" PROPERTIES\n"
+                "${_timeout_property}"
                 "  SKIP_REGULAR_EXPRESSION [=[\\[  SKIPPED \\]]=]\n"
                 "  ENVIRONMENT \"${_escaped_environment}\")\n\n"
             )
@@ -127,5 +134,6 @@ rj_generate_installed_gtest_ctest(
     TEST_FILTER "${TEST_FILTER}"
     TEST_PREFIX "${TEST_PREFIX}"
     TEST_SUFFIX "${TEST_SUFFIX}"
+    TEST_TIMEOUT "${TEST_TIMEOUT}"
     ENVIRONMENT ${TEST_ENVIRONMENT}
 )

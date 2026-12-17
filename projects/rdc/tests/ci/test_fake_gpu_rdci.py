@@ -37,7 +37,10 @@ from test_fake_gpu import (  # noqa: E402, F401 (rdcd and tools are fixtures)
 CLIENT_NAME = "librdc_fake_client.so"
 # rdc.h's rdc_status_t, which rdci also exits with.
 RDC_ST_OK = 0
+RDC_ST_NOT_SUPPORTED = 1
 RDC_ST_BAD_PARAMETER = 5
+RDC_ST_NOT_FOUND = 6
+RDC_ST_PERM_ERROR = 14
 
 
 @pytest.fixture(scope="module")
@@ -272,6 +275,17 @@ lib.rdc_group_field_create.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
                                        ctypes.POINTER(ctypes.c_uint32)]
 lib.rdc_policy_set.argtypes = [ctypes.c_void_p, ctypes.c_uint32, Policy]
 lib.rdc_policy_delete.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int]
+lib.rdc_group_field_add_field.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+lib.rdc_field_get_latest_value.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                           ctypes.c_void_p]
+lib.rdc_field_get_value_since.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                          ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64),
+                                          ctypes.c_void_p]
+lib.rdc_job_start_stats.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p,
+                                    ctypes.c_uint64]
+lib.rdc_job_get_stats.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+lib.rdc_job_stop_stats.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+lib.rdc_job_remove.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 handle = ctypes.c_void_p()
 lib.rdc_init(0)
 if target == "embedded":
@@ -292,14 +306,41 @@ if check == "policy":
     # Last: on a tree without the check, the policy thread reads this far below its table.
     got["most negative type"] = lib.rdc_policy_set(handle, group.value,
                                                    Policy(-2**31, 1, 0))
+elif check == "diag level":
+    response = ctypes.create_string_buffer(1 << 24)  # larger than rdc_diag_response_t
+    for level in (0, 4, 2**32 - 1):
+        # A missing group makes a call reaching the embedded handler distinguishable.
+        got[str(level)] = lib.rdc_diagnostic_run(handle, 4242, ctypes.c_uint32(level), None,
+                                                 ctypes.c_size_t(0), response, None)
+elif check == "fields":
+    # Field IDs that rdc_field_t does not define, as any C caller can pass them.
+    out = ctypes.c_uint32()
+    known = (ctypes.c_uint32 * 1)(100)
+    assert lib.rdc_group_field_create(handle, 1, known, b"known", ctypes.byref(out)) == 0
+    value = ctypes.create_string_buffer(4096)  # an rdc_field_value, with room to spare
+    since = ctypes.c_uint64()
+    for fid in (99999, 2**31, 2**32 - 1):
+        ids = (ctypes.c_uint32 * 2)(100, fid)
+        got[f"create {fid}"] = lib.rdc_group_field_create(handle, 2, ids, b"unknown",
+                                                         ctypes.byref(ctypes.c_uint32()))
+        got[f"add {fid}"] = lib.rdc_group_field_add_field(handle, out.value, fid)
+        got[f"latest {fid}"] = lib.rdc_field_get_latest_value(handle, 0, fid, value)
+        got[f"since {fid}"] = lib.rdc_field_get_value_since(handle, 0, fid, 0,
+                                                           ctypes.byref(since), value)
 else:
     fields = (ctypes.c_uint32 * 1)(100)
+    info = ctypes.create_string_buffer(1 << 22)  # larger than rdc_job_info_t
     for name in json.loads(sys.argv[5]):
         raw = bytes.fromhex(name)
         out = ctypes.c_uint32()
         got["group " + name] = lib.rdc_group_gpu_create(handle, 0, raw, ctypes.byref(out))
         got["field group " + name] = lib.rdc_group_field_create(handle, 1, fields, raw,
                                                                 ctypes.byref(out))
+        # The name as a job ID: started, read, stopped and removed
+        got["job start " + name] = lib.rdc_job_start_stats(handle, group.value, raw, 1000000)
+        got["job get " + name] = lib.rdc_job_get_stats(handle, raw, info)
+        got["job stop " + name] = lib.rdc_job_stop_stats(handle, raw)
+        got["job remove " + name] = lib.rdc_job_remove(handle, raw)
 time.sleep(settle)  # rdc's policy thread checks every policy meanwhile
 print(json.dumps(got), flush=True)
 if target == "embedded":
@@ -335,6 +376,50 @@ def test_embedded_rdc_refuses_undefined_policy_values(tools):
     env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="4")
     got = _api_child("embedded", "policy", env)
     assert set(got.values()) == {RDC_ST_BAD_PARAMETER}, got
+
+
+def test_embedded_rdc_refuses_undefined_diagnostic_levels(tools):
+    env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="4")
+    got = _api_child("embedded", "diag level", env)
+    assert set(got.values()) == {RDC_ST_BAD_PARAMETER}, got
+
+
+# ---------------------------------------------------------------------------
+# rdci, rdcd and librdc check a field ID as a number before it becomes an rdc_field_t
+# ---------------------------------------------------------------------------
+def test_dmon_refuses_a_field_id_that_rdc_does_not_know(rdcd):
+    r = _rdci(rdcd, "dmon", "-e", "99999", "-i", "0", "-c", "1", "-d", "100")
+    assert r.returncode == RDC_ST_BAD_PARAMETER, _text(r)
+    assert "Field 99999 is not supported" in _text(r), _text(r)
+
+
+def test_fieldgroup_refuses_a_field_id_past_int_max(rdcd):
+    # std::stoi() threw out of rdci's handlers for these.
+    for fid in ("4294967296", "99999999999999999999999"):
+        r = _rdci(rdcd, "fieldgroup", "-c", "too_big", "-f", fid)
+        assert r.returncode == RDC_ST_BAD_PARAMETER, _text(r)
+        assert f"Field {fid} is not supported" in _text(r), _text(r)
+
+
+def test_fieldgroup_refuses_unknown_field_ids_when_it_creates_or_adds(rdcd):
+    # Both paths that read -f check an ID before they use it: -c creates a group, -g adds to one.
+    for fid in ("2147483648", "4294967295", "4294967296"):
+        for args in (("-c", "unknown", "-f", fid), ("-g", "1", "-f", fid)):
+            r = _rdci(rdcd, "fieldgroup", *args)
+            assert r.returncode == RDC_ST_BAD_PARAMETER, (args, _text(r))
+            assert f"Field {fid} is not supported" in _text(r), (args, _text(r))
+
+
+def test_rdcd_refuses_unknown_field_ids(rdcd):
+    got = _api_child(f"127.0.0.1:{rdcd.port}", "fields", dict(os.environ))
+    rdcd.check_alive("unknown field IDs")
+    assert set(got.values()) == {RDC_ST_NOT_SUPPORTED}, got
+
+
+def test_embedded_rdc_refuses_unknown_field_ids(tools):
+    env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="4")
+    got = _api_child("embedded", "fields", env)
+    assert set(got.values()) == {RDC_ST_NOT_SUPPORTED}, got
 
 
 # ---------------------------------------------------------------------------
@@ -540,7 +625,7 @@ def test_discovery_version_fails_with_its_query(tools, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Names: rdcd and librdc refuse names that are not clean text
+# Names: RDC refuses names and job IDs that are not clean text
 # ---------------------------------------------------------------------------
 # Names that are not clean text: a control character, or not valid UTF-8 (RFC 3629).
 UNCLEAN_NAMES = [
@@ -555,27 +640,55 @@ UNCLEAN_NAMES = [
     b"past\xf4\x90\x80\x80",
     b"cut\xe2\x82",
 ]
-# rdcd gets only valid UTF-8 from rdci: the client's protocol buffers refuse to send the rest.
-CONTROL_NAMES = [b"esc\x1b[31m", b"tab\tname", b"del\x7f", b"csi\xc2\x9b31m"]
+# Clean text with characters of two, three and four bytes
+CLEAN_NAME = "calf\u00e9 \u20ac\U0001d11e".encode()
 
 
+def _pop_clean_name(got):
+    """Takes the clean name's calls out of `got`: its groups are made, and the name as a job ID is
+    started, read, stopped and removed. A start without root fails for the process events
+    (RDC_ST_PERM_ERROR); then there is no job to read or stop."""
+    key = CLEAN_NAME.hex()
+    assert got.pop("group " + key) == RDC_ST_OK, got
+    assert got.pop("field group " + key) == RDC_ST_OK, got
+    job = {call: got.pop(f"job {call} {key}") for call in ("start", "get", "stop", "remove")}
+    if job["start"] == RDC_ST_PERM_ERROR:
+        expected = {"get": RDC_ST_NOT_FOUND, "stop": RDC_ST_NOT_FOUND, "remove": RDC_ST_OK}
+        assert job == {"start": RDC_ST_PERM_ERROR, **expected}, job
+    else:
+        assert job == dict.fromkeys(job, RDC_ST_OK), job
+
+
+# The C API refuses them in both modes. Through rdcd, a name or job ID that is not valid UTF-8
+# failed with RDC_ST_CLIENT_ERROR: the client's protocol buffers did not send it.
 def test_embedded_rdc_refuses_unclean_names(tools):
     env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="4")
-    got = _api_child("embedded", "names", env, UNCLEAN_NAMES + ["calf\u00e9".encode()])
-    assert got.pop("group " + "calf\u00e9".encode().hex()) == RDC_ST_OK, got
-    assert got.pop("field group " + "calf\u00e9".encode().hex()) == RDC_ST_OK, got
+    got = _api_child("embedded", "names", env, UNCLEAN_NAMES + [CLEAN_NAME])
+    _pop_clean_name(got)
     assert set(got.values()) == {RDC_ST_BAD_PARAMETER}, got
 
 
-def test_rdcd_refuses_names_with_control_characters(rdcd):
-    for name in CONTROL_NAMES:
+def test_rdcd_refuses_unclean_names(rdcd):
+    got = _api_child(
+        f"127.0.0.1:{rdcd.port}", "names", dict(os.environ), UNCLEAN_NAMES + [CLEAN_NAME]
+    )
+    rdcd.check_alive("unclean names and job IDs")
+    _pop_clean_name(got)
+    assert set(got.values()) == {RDC_ST_BAD_PARAMETER}, got
+
+
+def test_rdci_refuses_unclean_names(rdcd):
+    def listed():
+        return rdcd.ok("group", "-l"), rdcd.ok("fieldgroup", "-l")
+
+    before = listed()
+    for name in UNCLEAN_NAMES:
         r = _rdci(rdcd, "group", "-c", name)
         assert r.returncode == RDC_ST_BAD_PARAMETER, (name, _text(r))
         r = _rdci(rdcd, "fieldgroup", "-c", name, "-f", "100")
         assert r.returncode == RDC_ST_BAD_PARAMETER, (name, _text(r))
-    listed = _rdci(rdcd, "group", "-l").stdout + _rdci(rdcd, "fieldgroup", "-l").stdout
-    assert not [name for name in CONTROL_NAMES if name in listed], listed
-    r = _rdci(rdcd, "group", "-c", "calf\u00e9".encode())
+    assert listed() == before  # no group or field group was made
+    r = _rdci(rdcd, "group", "-c", CLEAN_NAME)
     assert r.returncode == RDC_ST_OK, _text(r)
 
 
@@ -674,6 +787,9 @@ def test_rdci_shows_control_characters_in_values_and_results_escaped(rdcd, clien
             assert r.returncode == RDC_ST_OK, (command, _text(r))
             assert b"\x1b" not in r.stdout and b"\xc2\x9b" not in r.stdout, (command, r.stdout)
             assert NAME_IN_TEXT in r.stdout, (command, r.stdout)
+            if command[0] == "diag":
+                # Also the progress line, which rdci's callback prints.
+                assert b"LOG: " + NAME_IN_TEXT + b"\n" in r.stdout, r.stdout
             if not json_too:
                 continue
             r = _rdci(rdcd, *command, "--json", client=client, RDC_FAKE_CLIENT_TEXT=NAME)
@@ -708,6 +824,14 @@ def test_diag_config_option_prints_no_debug_lines(rdcd):
     gid = _all_gpus_group(rdcd, "diag")
     r = rdcd.rdci("diag", "-g", gid, "-r", "1", "-c", "custom", timeout=120)
     assert "config_test_" not in r.stdout + r.stderr, r.stdout + r.stderr
+    assert r.returncode == 1 and "--config-test" in r.stdout + r.stderr
+
+
+def test_diag_rejects_levels_outside_the_supported_range(rdcd):
+    for value in ("0", "4", "999999999999999999999999", "abc"):
+        r = rdcd.rdci("diag", "-g", "4242", "-r", value)
+        assert r.returncode == RDC_ST_BAD_PARAMETER, (value, r.stdout, r.stderr)
+        assert "--run-level must be 1, 2, or 3" in r.stdout + r.stderr
 
 
 def _run_calls(d):

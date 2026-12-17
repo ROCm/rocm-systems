@@ -209,8 +209,27 @@ static void overlapping_locks(void) {
   free(page);
 }
 
+// Two requests fit the same native mapping. Only the new extent and metadata
+// may be visible after the first registration ends, even if the VA is reused.
+static void replace_small_allocation(void) {
+  void *ptr;
+  CHECK(hsa_amd_memory_pool_allocate(device.pool, device.granule, 0, &ptr));
+  CHECK(hsa_amd_pointer_info_set_userdata(ptr, &device));
+  CHECK(hsa_amd_memory_pool_free(ptr));
+  REQUIRE(describe(ptr).type == HSA_EXT_POINTER_TYPE_UNKNOWN);
+  EXPECT(hsa_amd_memory_pool_free(ptr), HSA_STATUS_ERROR_INVALID_ALLOCATION);
+
+  CHECK(hsa_amd_memory_pool_allocate(device.pool, 17, 0, &ptr));
+  hsa_amd_pointer_info_t info = describe((char *)ptr + 16);
+  REQUIRE(info.type == HSA_EXT_POINTER_TYPE_HSA && !info.userData);
+  REQUIRE(info.sizeInBytes == 17 && info.agentOwner.handle == device.agent.handle);
+  REQUIRE(describe((char *)ptr + 17).type == HSA_EXT_POINTER_TYPE_UNKNOWN);
+  CHECK(hsa_amd_memory_pool_free(ptr));
+}
+
 int main(void) {
   start();
+  replace_small_allocation();
   CHECK(hsa_iterate_agents(check_agent, NULL));
   overlapping_locks();
   struct regions seen = {0};

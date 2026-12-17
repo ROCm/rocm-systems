@@ -38,9 +38,9 @@ inline void execute_cdna_selection(Inst &inst, Wavefront &wave, FloatBinary32Fun
   uint32_t *d = result;
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   flags = Bits == 16 ? float16_flags(wave, flags, rdna3) : float32_flags(wave, flags, rdna3);
-  modifiers |= RJ_ARITH_ALU_SDWA | sdwa_float_modifiers(inst);
+  modifiers |= RJ_INTERNAL_ARITH_ALU_SDWA | sdwa_float_modifiers(inst);
   const int status = wave64(flags, exec_mask, modifiers, &d, &a.data, &b.data, &causes);
-  if (status != RJ_ARITH_SUCCESS) {
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }

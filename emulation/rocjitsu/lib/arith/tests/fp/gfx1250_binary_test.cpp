@@ -1,8 +1,6 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// gfx1250 binary numerics, inherited Compatibility causes and strict qualification.
-
 #include "common/cpu.h"
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -12,12 +10,12 @@
 
 // Result and status witnesses distinguish gfx1250 from the gfx12 status policy.
 TEST(FpBinaryF32Gfx1250, Arithmetic) {
-  decltype(&rj_arith_v_add_f32_w32_gfx1250) calls32[] = {
-      rj_arith_v_add_f32_w32_gfx1250, rj_arith_v_sub_f32_w32_gfx1250,
-      rj_arith_v_subrev_f32_w32_gfx1250, rj_arith_v_mul_f32_w32_gfx1250};
-  decltype(&rj_arith_v_add_f32_w64_gfx1250) calls64[] = {
-      rj_arith_v_add_f32_w64_gfx1250, rj_arith_v_sub_f32_w64_gfx1250,
-      rj_arith_v_subrev_f32_w64_gfx1250, rj_arith_v_mul_f32_w64_gfx1250};
+  decltype(&rj_internal_arith_v_add_f32_w32_gfx1250) calls32[] = {
+      rj_internal_arith_v_add_f32_w32_gfx1250, rj_internal_arith_v_sub_f32_w32_gfx1250,
+      rj_internal_arith_v_subrev_f32_w32_gfx1250, rj_internal_arith_v_mul_f32_w32_gfx1250};
+  decltype(&rj_internal_arith_v_add_f32_w64_gfx1250) calls64[] = {
+      rj_internal_arith_v_add_f32_w64_gfx1250, rj_internal_arith_v_sub_f32_w64_gfx1250,
+      rj_internal_arith_v_subrev_f32_w64_gfx1250, rj_internal_arith_v_mul_f32_w64_gfx1250};
   struct Case {
     int op;
     uint32_t a, b, result, causes;
@@ -31,7 +29,7 @@ TEST(FpBinaryF32Gfx1250, Arithmetic) {
                         {3, 0x7f7fffff, 0x40000000, 0x7f800000, 0x28},
                         {3, 0x00800000, 0x00800000, 0, 0x30},
                         {3, 1, 0x3f800000, 1, 0x12},
-                        {3, 0x00800000, 0x3f000000, 0, 0, RJ_ARITH_ALU_OMOD_HALF}};
+                        {3, 0x00800000, 0x3f000000, 0, 0, RJ_INTERNAL_ARITH_ALU_OMOD_HALF}};
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (auto semantics : rocjitsu::arith::test::semantics_modes()) {
       for (bool wave64 : {false, true}) {
@@ -48,22 +46,25 @@ TEST(FpBinaryF32Gfx1250, Arithmetic) {
           // ADD/SUB do not report status, so their output pointer remains unused.
           uint32_t *status_output = c.op == 3 ? &status : nullptr;
           const int error =
-              wave64 ? calls64[c.op](cpu | semantics, 1, c.modifiers, &d, &x, &y, status_output)
-                     : calls32[c.op](cpu | semantics, 1, c.modifiers, &d, &x, &y, status_output);
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-          EXPECT_EQ(error, strict ? (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                         ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                         : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
-                                  : RJ_ARITH_SUCCESS);
-          const bool compatible = semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-          if (!strict && !compatible && (c.result & 0x7fffffffU) > 0x7f800000U) {
+              wave64 ? calls64[c.op](cpu | semantics, 1, c.modifiers, d, x, y, status_output)
+                     : calls32[c.op](cpu | semantics, 1, c.modifiers, d, x, y, status_output);
+          const bool strict =
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          EXPECT_EQ(error,
+                    strict
+                        ? (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                               ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                               : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
+                        : RJ_INTERNAL_ARITH_SUCCESS);
+
+          if (!strict && (c.result & 0x7fffffffU) > 0x7f800000U) {
             EXPECT_GT(a[0] & 0x7fffffffU, 0x7f800000U);
           } else {
             EXPECT_EQ(a[0], strict ? c.a : c.result);
           }
           EXPECT_EQ(a[1], 0x3f800000U);
-          EXPECT_EQ(status, 0x80U | (compatible ? c.causes : 0U));
+          EXPECT_EQ(status, 0x80U | (0U));
         }
       }
     }

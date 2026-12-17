@@ -542,6 +542,8 @@ static ncclResult_t ncclRmaIbProxyCommitWrs(struct ncclRmaIbProxyCtx* ctx, int n
   return ncclSuccess;
 }
 
+ncclResult_t ncclRmaIbProxyDestroyContext(void* rmaCtx);
+
 ncclResult_t ncclRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* config, void** rmaCtx) {
   ncclResult_t ret = ncclSuccess;
   struct ncclGinIbCollComm* cComm = (struct ncclGinIbCollComm*)collComm;
@@ -622,12 +624,18 @@ ncclResult_t ncclRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* config
 end:
   free(handles);
   if (lComm) ncclNetIb.closeListen(lComm);
-  if (ret != ncclSuccess) free(rmaProxyCtx);
-  else *rmaCtx = rmaProxyCtx;
+  if (ret != ncclSuccess) {
+    // Close the connections already made; the caller never sees this context.
+    ncclRmaIbProxyDestroyContext(rmaProxyCtx);
+    free(rmaProxyCtx);
+  } else {
+    *rmaCtx = rmaProxyCtx;
+  }
   return ret;
 }
 
 ncclResult_t ncclRmaIbProxyDestroyContext(void* rmaCtx) {
+  if (rmaCtx == NULL) return ncclSuccess;
   struct ncclRmaIbProxyCtx* gc = (struct ncclRmaIbProxyCtx*)rmaCtx;
   int nContexts = gc[0].nContexts;
   int nranks = gc[0].nranks;

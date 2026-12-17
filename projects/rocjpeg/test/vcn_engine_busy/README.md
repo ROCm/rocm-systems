@@ -38,7 +38,7 @@ python3 sample-vcn-engine-busy.py --rocm-path <path_to_rocm_installation> --gpu 
 | `--duration SECONDS` | *(none)* | Stop sampling after this many seconds. Needed when no workload is given; with a workload, sampling stops at whichever comes first. |
 | `--out PATH` | *(stdout)* | CSV file. Missing directories are created. The summary is written next to it as `PATH.summary.txt`. Without `--out`, the CSV goes to stdout and the workload's own output goes to stderr. |
 | `--json` | off | Read the `amd-smi --json` output instead of its text output. |
-| `--warmup FRACTION` | `0.15` | Fraction of the run discarded at each end before averaging. |
+| `--warmup FRACTION` | `0.15` | Fraction of the run discarded at each end before averaging, at least 0 and less than 0.5. If no sample falls inside the remaining window, all samples are used and the summary says so. |
 | `--engaged-threshold PERCENT` | `1.0` | An engine counts as engaged if its mean over the steady window exceeds this. |
 | `--cores-per-vcn N` | *(auto)* | JPEG cores per VCN, used to split each JPEG row into per-VCN slices. By default it is worked out for each XCP from its JPEG and VCN engine counts (8 on MI300/MI325/MI308, 10 on MI350/MI400), when both rows have readings from slot 0 with no gaps; `0` turns the breakdown off. |
 | `--pidfile PATH` | *(none)* | Write this process's PID here, so a launcher can stop sampling with `SIGTERM`. |

@@ -4,7 +4,7 @@
 #include "rocjitsu/vm/virtual_machine.h"
 
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
 #include "util/log.h"
 

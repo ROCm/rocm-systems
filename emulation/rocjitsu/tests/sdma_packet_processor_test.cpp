@@ -114,14 +114,18 @@ public:
       unavailable_compare_exchange_returned_ = true;
       return {.outcome = VmAccessOutcome::Unavailable};
     }
-    if (width != 8) {
+    if (width != 4 && width != 8) {
       return {.outcome = VmAccessOutcome::Malformed};
     }
-    const uint64_t observed = load<uint64_t>(address);
+    const uint64_t observed = width == 4 ? load<uint32_t>(address) : load<uint64_t>(address);
     if (observed != expected) {
       return {.outcome = VmAccessOutcome::Complete, .observed = observed, .exchanged = false};
     }
-    store(address, desired);
+    if (width == 4) {
+      store(address, static_cast<uint32_t>(desired));
+    } else {
+      store(address, desired);
+    }
     ++successful_compare_exchanges_;
     return {.outcome = VmAccessOutcome::Complete, .observed = observed, .exchanged = true};
   }
@@ -686,6 +690,64 @@ TEST(SdmaPacketProcessorTest, DwordFillCompletesEveryEncodedElement) {
   }
 }
 
+TEST(SdmaPacketProcessorTest, Gfx1250GeneratesPageEntriesAcrossChunksAndRetries) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250);
+  constexpr uint32_t destination = 0x1000;
+  // PTEPDE_GEN with the UC/snoop header used by the guest kernel. Use high
+  // bits in the mask, base and increment, and cross a carry on the second entry.
+  constexpr std::array<uint32_t, 10> packet{0x0043000c, destination, 0,      0x63, 0x80000000,
+                                            0xfffff000, 4,           0x1000, 1,    514};
+  constexpr uint32_t last = destination + 514 * sizeof(uint64_t);
+  fixture.memory->set_unavailable_write(last);
+  auto result = processor.process({.available_dwords = packet,
+                                   .access = *fixture.access,
+                                   .continuation = fixture.continuation});
+  ASSERT_EQ(result.packet.status, PacketProcessStatus::Blocked);
+  EXPECT_TRUE(result.operation_committed);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(destination), 0x80000004fffff063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(destination + 8), 0x8000000600000063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last - 16), 0x80000205001ff063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last), 0u);
+
+  result = processor.process(
+      {.available_dwords = {}, .access = *fixture.access, .continuation = fixture.continuation});
+  ASSERT_EQ(result.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(result.packet.retirement_bytes, sizeof(packet));
+  EXPECT_EQ(fixture.memory->write_calls(destination), 1u);
+  EXPECT_EQ(fixture.memory->write_calls(last - 16), 1u);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last), 0x8000020700201063ull);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(last + 8), 0u);
+}
+
+TEST(SdmaPacketProcessorTest, Gfx1250PageGenerationChecksPacketLayoutAndDestinationRange) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250);
+  const auto process = [&](std::span<const uint32_t> words) {
+    return processor.process({.available_dwords = words,
+                              .access = *fixture.access,
+                              .continuation = fixture.continuation});
+  };
+  std::array<uint32_t, 10> packet{0x0043000c, 0xfffffff8, 0xffffffff, 0x63, 0, 0, 0, 4096, 0, 1};
+  const auto partial = process(std::span(packet).first(9));
+  EXPECT_EQ(partial.packet.status, PacketProcessStatus::NeedInput);
+  EXPECT_EQ(partial.packet.required_bytes, sizeof(packet));
+  EXPECT_FALSE(fixture.continuation.pending());
+
+  // Writing two adjacent entries would wrap the destination of the second.
+  const auto wrapped = process(packet);
+  EXPECT_EQ(wrapped.packet.status, PacketProcessStatus::Malformed);
+  EXPECT_FALSE(wrapped.operation_committed);
+
+  // Other PTEPDE sub-opcodes have different layouts.
+  packet[0] |= 1u << 8;
+  const auto other = process(std::span(packet).first(1));
+  EXPECT_EQ(other.packet.status, PacketProcessStatus::Malformed);
+  EXPECT_FALSE(fixture.continuation.pending());
+}
+
 TEST(SdmaPacketProcessorTest, ExtendedCountCopiesBeyondFourMiB) {
   constexpr uint64_t kSource = 0x1000;
   constexpr uint64_t kDestination = 0x500000;
@@ -757,6 +819,57 @@ TEST(SdmaPacketProcessorTest, CopyResumesAtFirstUncommittedPhysicalSpan) {
   }
 }
 
+TEST(SdmaPacketProcessorTest, AtomicAdd32RetriesOnOneDwordWithoutPublishingAnHsaSignal) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  constexpr uint32_t kCounter = 0x1404;
+  fixture.memory->store<uint32_t>(kCounter - 4, 17);
+  fixture.memory->store<uint32_t>(kCounter, 1);
+  fixture.memory->store<uint32_t>(kCounter + 4, 19);
+  fixture.memory->set_unavailable_compare_exchange(kCounter);
+
+  SdmaPacketCallbacks callbacks;
+  callbacks.deliver_interrupt = [](uint32_t) {
+    ADD_FAILURE() << "32-bit add must not publish an HSA signal";
+    return VmAccessOutcome::Faulted;
+  };
+  callbacks.admit_memory_ingress = [&](const GpuVmAccess &,
+                                       std::span<const MemoryIngressSpan> spans) {
+    EXPECT_EQ(spans.size(), 1u);
+    for (const auto &span : spans) {
+      EXPECT_EQ(span.address, kCounter);
+      EXPECT_EQ(span.size, sizeof(uint32_t));
+      EXPECT_EQ(span.access, VmAccessKind::Atomic);
+    }
+    return MemoryIngressAdmission{};
+  };
+  SdmaPacketProcessor processor(SdmaPacketDialect::LegacyExtendedCount, std::move(callbacks));
+  const std::array<uint32_t, 8> packet{10u | (15u << 25), kCounter, 0, UINT32_MAX,
+                                       UINT32_MAX,        0,        0, 0};
+  const std::array loop_header{packet.front() | (1u << 16)};
+  const auto unsupported = processor.process({.available_dwords = loop_header,
+                                              .access = *fixture.access,
+                                              .continuation = fixture.continuation});
+  ASSERT_EQ(unsupported.packet.status, PacketProcessStatus::Malformed);
+
+  const auto first = processor.process({.available_dwords = packet,
+                                        .access = *fixture.access,
+                                        .continuation = fixture.continuation});
+  ASSERT_EQ(first.packet.status, PacketProcessStatus::Blocked);
+  EXPECT_FALSE(first.operation_committed);
+  // Another writer changed the counter after the first load. Retry must add
+  // to the new value and discard the carry out of the low dword.
+  fixture.memory->store<uint32_t>(kCounter, 4);
+  const auto resumed = processor.process(
+      {.available_dwords = {}, .access = *fixture.access, .continuation = fixture.continuation});
+  ASSERT_EQ(resumed.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(resumed.packet.retirement_bytes, sizeof(packet));
+  EXPECT_EQ(fixture.memory->successful_compare_exchanges(), 1u);
+  EXPECT_EQ(fixture.memory->load<uint32_t>(kCounter - 4), 17u);
+  EXPECT_EQ(fixture.memory->load<uint32_t>(kCounter), 3u);
+  EXPECT_EQ(fixture.memory->load<uint32_t>(kCounter + 4), 19u);
+}
+
 TEST(SdmaPacketProcessorTest, SignalPublicationRetryDoesNotReplayCommittedAtomic) {
   PacketProcessorFixture fixture;
   ASSERT_TRUE(fixture.access);
@@ -767,19 +880,19 @@ TEST(SdmaPacketProcessorTest, SignalPublicationRetryDoesNotReplayCommittedAtomic
   fixture.memory->store<uint32_t>(kSignalValue + 16, 37);
   fixture.memory->set_unavailable_atomic_store(kMailbox);
   uint32_t interrupts = 0;
-  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250,
-                                {.read_register = {},
-                                 .write_register = {},
-                                 .deliver_interrupt =
-                                     [&](uint32_t event) {
-                                       EXPECT_EQ(event, 37u);
-                                       ++interrupts;
-                                       return VmAccessOutcome::Complete;
-                                     },
-                                 .acquire_cache_maintenance = {},
-                                 .timestamp = {},
-                                 .admit_memory_ingress = {},
-                                 .admit_private_uc_gtt_copy_source = {}});
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250, {.read_register = {},
+                                                             .write_register = {},
+                                                             .deliver_interrupt =
+                                                                 [&](uint32_t event) {
+                                                                   EXPECT_EQ(event, 37u);
+                                                                   ++interrupts;
+                                                                   return VmAccessOutcome::Complete;
+                                                                 },
+                                                             .acquire_cache_maintenance = {},
+                                                             .timestamp = {},
+                                                             .admit_memory_ingress = {},
+                                                             .admit_private_uc_gtt_copy_source = {},
+                                                             .signal_completed = {}});
   const std::array<uint32_t, 8> packet = {
       10u | (47u << 25), static_cast<uint32_t>(kSignalValue), 0, UINT32_MAX, UINT32_MAX, 0, 0, 0};
 
@@ -800,6 +913,100 @@ TEST(SdmaPacketProcessorTest, SignalPublicationRetryDoesNotReplayCommittedAtomic
   EXPECT_EQ(fixture.memory->load<uint64_t>(kMailbox), 37u);
   EXPECT_EQ(fixture.memory->successful_compare_exchanges(), 1u);
   EXPECT_EQ(interrupts, 1u);
+}
+
+TEST(SdmaPacketProcessorTest, AtomicSignalDecrementReportsCompletionWithOrWithoutEvent) {
+  struct Case {
+    const char *name;
+    uint32_t event_id;
+    uint64_t mailbox;
+  };
+  for (const Case &test_case : {Case{"GpuOnlySignal", 0, 0}, Case{"EventSignal", 37, 0x1500}}) {
+    SCOPED_TRACE(test_case.name);
+    PacketProcessorFixture fixture;
+    ASSERT_TRUE(fixture.access);
+    constexpr uint64_t kSignalValue = 0x1408;
+    fixture.memory->store<uint64_t>(kSignalValue, 8);
+    fixture.memory->store<uint64_t>(kSignalValue + 8, test_case.mailbox);
+    fixture.memory->store<uint32_t>(kSignalValue + 16, test_case.event_id);
+    std::vector<std::string> events;
+    SdmaPacketCallbacks callbacks;
+    callbacks.deliver_interrupt = [&](uint32_t event) {
+      EXPECT_EQ(event, test_case.event_id);
+      events.emplace_back("interrupt");
+      return VmAccessOutcome::Complete;
+    };
+    callbacks.signal_completed = [&] {
+      EXPECT_EQ(fixture.memory->load<uint64_t>(kSignalValue), 7u);
+      events.emplace_back("signal_completed");
+    };
+    SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250, std::move(callbacks));
+    const std::array<uint32_t, 8> packet = {
+        10u | (47u << 25), static_cast<uint32_t>(kSignalValue), 0, UINT32_MAX, UINT32_MAX, 0, 0, 0};
+
+    const SdmaPacketProcessResult result =
+        processor.process({.available_dwords = packet,
+                           .access = *fixture.access,
+                           .continuation = fixture.continuation});
+
+    EXPECT_EQ(result.packet.status, PacketProcessStatus::Complete);
+    EXPECT_EQ(fixture.memory->load<uint64_t>(kSignalValue), 7u);
+    const std::vector<std::string> expected =
+        test_case.event_id == 0 ? std::vector<std::string>{"signal_completed"}
+                                : std::vector<std::string>{"interrupt", "signal_completed"};
+    EXPECT_EQ(events, expected);
+  }
+}
+
+TEST(SdmaPacketProcessorTest, AtomicIncrementDoesNotReportSignalCompletion) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  constexpr uint64_t kCounter = 0x1408;
+  fixture.memory->store<uint64_t>(kCounter, 8);
+  uint32_t completions = 0;
+  SdmaPacketCallbacks callbacks;
+  callbacks.deliver_interrupt = [](uint32_t) { return VmAccessOutcome::Complete; };
+  callbacks.signal_completed = [&] { ++completions; };
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250, std::move(callbacks));
+  const std::array<uint32_t, 8> packet = {
+      10u | (47u << 25), static_cast<uint32_t>(kCounter), 0, 1, 0, 0, 0, 0};
+
+  const SdmaPacketProcessResult result = processor.process({.available_dwords = packet,
+                                                            .access = *fixture.access,
+                                                            .continuation = fixture.continuation});
+
+  EXPECT_EQ(result.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(kCounter), 9u);
+  EXPECT_EQ(completions, 0u);
+}
+
+TEST(SdmaPacketProcessorTest, SwapSignalDecrementReportsCompletion) {
+  for (const bool signal : {false, true}) {
+    SCOPED_TRACE(signal);
+    PacketProcessorFixture fixture;
+    ASSERT_TRUE(fixture.access);
+    fixture.memory->store<uint64_t>(0x1000, 0x1122334455667788);
+    fixture.memory->store<uint64_t>(0x2000, 0xaabbccddeeff0011);
+    fixture.memory->store<uint64_t>(0x3100, 1);
+    uint32_t completions = 0;
+    SdmaPacketCallbacks callbacks;
+    callbacks.signal_completed = [&] {
+      EXPECT_EQ(fixture.memory->load<uint64_t>(0x3100), 0u);
+      ++completions;
+    };
+    SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250, std::move(callbacks));
+    const std::vector<uint32_t> packet =
+        swap_packet(SdmaPacketDialect::Gfx1250, 0x1000, 0x2000, 64, false, signal);
+
+    const SdmaPacketProcessResult result =
+        processor.process({.available_dwords = packet,
+                           .access = *fixture.access,
+                           .continuation = fixture.continuation});
+
+    ASSERT_EQ(result.packet.status, PacketProcessStatus::Complete);
+    EXPECT_EQ(fixture.memory->load<uint64_t>(0x3100), signal ? 0u : 1u);
+    EXPECT_EQ(completions, signal ? 1u : 0u);
+  }
 }
 
 TEST(SdmaPacketProcessorTest, FailedCacheMaintenanceStopsEffectsAndRetirement) {
@@ -1587,6 +1794,82 @@ TEST(SdmaPacketProcessorTest, LinearRectResumesWithinTheSecondChunk) {
           << "row " << row << " column " << column;
     }
   }
+}
+
+TEST(SdmaPacketProcessorTest, LargeSubWindowResumesWithIndependentRowAndSliceStrides) {
+  PacketProcessorFixture fixture(0xb0000);
+  ASSERT_TRUE(fixture.access);
+  constexpr uint32_t kSource = 0x1000;
+  constexpr uint32_t kDestination = 0xa0000;
+  // Copy three rows in each of two slices. XIO's 69,633-byte source
+  // pitch needs bit 16 even after encoding the pitch minus one.
+  constexpr uint32_t kSrcPitch = 69'633;
+  constexpr uint32_t kSrcSlice = 0x50000;
+  const std::array<uint32_t, 20> packet{
+      0x2401, kSource, 0, 0x4000, 1, 0, kSrcPitch - 1, kSrcSlice - 1, 0, kDestination, 0, 4, 0, 1,
+      15,     63,      0, 3,      2, 1};
+  const std::array<uint32_t, 6> reads{0x16001, 0x27002, 0x38003, 0x66001, 0x77002, 0x88003};
+  const std::array<uint32_t, 6> writes{0xa0044, 0xa0054, 0xa0064, 0xa0084, 0xa0094, 0xa00a4};
+  for (auto address : reads) {
+    fixture.memory->store<uint32_t>(address, address);
+  }
+  fixture.memory->set_unavailable_write(writes[1]);
+  SdmaPacketProcessor processor(SdmaPacketDialect::LegacyExtendedCount);
+  const auto partial = processor.process({.available_dwords = std::span(packet).first(19),
+                                          .access = *fixture.access,
+                                          .continuation = fixture.continuation});
+  ASSERT_EQ(partial.packet.status, PacketProcessStatus::NeedInput);
+  EXPECT_EQ(partial.packet.required_bytes, sizeof(packet));
+  EXPECT_FALSE(fixture.continuation.pending());
+  const auto blocked = processor.process({.available_dwords = packet,
+                                          .access = *fixture.access,
+                                          .continuation = fixture.continuation});
+  ASSERT_EQ(blocked.packet.status, PacketProcessStatus::Blocked);
+  EXPECT_TRUE(blocked.operation_committed);
+  const auto result = processor.process(
+      {.available_dwords = {}, .access = *fixture.access, .continuation = fixture.continuation});
+  ASSERT_EQ(result.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(result.packet.retirement_bytes, sizeof(packet));
+  EXPECT_EQ(fixture.memory->write_calls(writes[0]), 1u);
+  for (std::size_t i = 0; i < writes.size(); ++i) {
+    EXPECT_EQ(fixture.memory->load<uint32_t>(writes[i]), reads[i]);
+    EXPECT_EQ(fixture.memory->load<uint32_t>(writes[i] + 4), 0u);
+  }
+}
+
+TEST(SdmaPacketProcessorTest, LargeSubWindowRejectsOverflowAndUnsupportedLayoutsBeforeWriting) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  std::array<uint32_t, 20> packet{0x2401, 0x1000};
+  packet[9] = 0x2000;
+  const auto reject = [&](SdmaPacketDialect dialect) {
+    SdmaPacketProcessor processor(dialect);
+    const auto result = processor.process({.available_dwords = packet,
+                                           .access = *fixture.access,
+                                           .continuation = fixture.continuation});
+    EXPECT_EQ(result.packet.status, PacketProcessStatus::Malformed);
+    EXPECT_EQ(result.packet.retirement, PacketRetirement::Hold);
+    EXPECT_FALSE(result.operation_committed);
+  };
+  for (auto dialect : {SdmaPacketDialect::Legacy, SdmaPacketDialect::Gfx11Plus,
+                       SdmaPacketDialect::Rdna4, SdmaPacketDialect::Gfx1250}) {
+    reject(dialect);
+  }
+  for (unsigned index : {0u, 8u, 16u}) {
+    packet[index] |= 1u << 16;
+    reject(SdmaPacketDialect::LegacyExtendedCount);
+    packet[index] &= ~(1u << 16);
+  }
+  // Two 2^32 dimensions overflow the transfer count.
+  packet[17] = packet[18] = UINT32_MAX;
+  reject(SdmaPacketDialect::LegacyExtendedCount);
+  packet[17] = packet[18] = 0;
+  // The final slice starts 2^16 * 2^48 bytes past the destination.
+  packet[19] = 1u << 16;
+  packet[15] = UINT32_MAX;
+  packet[16] = 0xffff;
+  reject(SdmaPacketDialect::LegacyExtendedCount);
+  EXPECT_EQ(fixture.memory->write_calls(0x2000), 0u);
 }
 
 TEST(SdmaPacketProcessorTest, LinearRectRejectsEndianSwap) {

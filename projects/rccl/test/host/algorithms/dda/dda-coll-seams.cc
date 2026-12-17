@@ -9,6 +9,7 @@
 #include "algorithms/dda/DdaCollSeams.h"
 
 #include "fakes/param_redirect.h"
+#include "fakes/signature-drift.h"
 #include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
 
@@ -20,6 +21,7 @@ RCCL_PARAM(DdaLL128OneShotThreshold, "DDA_LL128_ONESHOT_THRESHOLD", (size_t)(4) 
 RCCL_PARAM(DdaLL128AsyncWire, "DDA_LL128_ASYNC_WIRE", 0);
 RCCL_PARAM(DdaLL128ArPeerParallel, "DDA_LL128_AR_PEER_PARALLEL", 1);
 RCCL_PARAM(DdaLLArPeerParallel, "DDA_LL_AR_PEER_PARALLEL", 1);
+RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 0);  // rccl_wrap.cc; read by the hierarchical AllGather eligibility check
 
 static size_t DefaultDdaLLThreshold(const ncclComm*, ncclFunc_t) { return kDdaLLBaseDefault; }
 static size_t DefaultDdaLL128Threshold(const ncclComm*, ncclFunc_t) { return 0; }  // DDA_LL128 unset, no table: off
@@ -41,10 +43,20 @@ static int DefaultDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t) {
 static int DefaultDdaFabricBcLL128Threads(const ncclComm*) { return 0; }  // no table: 512 threads
 static int DefaultDdaFabricRsLL128Threads(const ncclComm*) { return 0; }  // no table: 512 threads
 static size_t DefaultDdaFabricRsLL128PeerMaxBytes(const ncclComm*) { return 0; }  // no table: batched at every size
+// The comm's own table from rankScaledMinRanks ranks, as rccl_wrap.cc resolves it when the arch table is in use.
+static const rcclArchThresholds* DefaultDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
+  const rcclArchThresholds* t = comm != nullptr ? comm->archThresholds : nullptr;
+  if (t == nullptr || t->rankScaledMinRanks <= 0 || comm->nRanks < t->rankScaledMinRanks) {
+    return nullptr;
+  }
+  return t;
+}
 // The attached table's cap, as rccl_wrap.cc reads it; no table: the host copy at every size.
 static size_t DefaultDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
   return comm != nullptr && comm->archThresholds != nullptr ? comm->archThresholds->ddaArTreeKernelCopyMaxBytes : 0;
 }
+// No table: every IPC Simple kernel keeps its default grid.
+static const rcclArchThresholds* DefaultDdaIpcGeomTable(const ncclComm*) { return nullptr; }
 static bool DefaultDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
   switch (datatype) {
   case ncclFloat32:
@@ -74,7 +86,10 @@ std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricA2aLL128Blocks = Defa
 std::function<int(const ncclComm*)> g_rcclDdaFabricBcLL128Threads = DefaultDdaFabricBcLL128Threads;
 std::function<int(const ncclComm*)> g_rcclDdaFabricRsLL128Threads = DefaultDdaFabricRsLL128Threads;
 std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
+std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable =
+  DefaultDdaFabricRsLL128ShapeTable;
 std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
+std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaIpcGeomTable = DefaultDdaIpcGeomTable;
 std::function<bool(const ncclComm*, ncclDataType_t)> g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLLThreshold(comm, func); }
@@ -100,7 +115,12 @@ int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes) {
 int rcclDdaFabricBcLL128Threads(const ncclComm* comm) { return g_rcclDdaFabricBcLL128Threads(comm); }
 int rcclDdaFabricRsLL128Threads(const ncclComm* comm) { return g_rcclDdaFabricRsLL128Threads(comm); }
 size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) { return g_rcclDdaFabricRsLL128PeerMaxBytes(comm); }
+const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
+  return g_rcclDdaFabricRsLL128ShapeTable(comm);
+}
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) { return g_rcclDdaIpcArTreeKernelCopyMaxBytes(comm); }
+const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) { return g_rcclDdaIpcGeomTable(comm); }
+ASSERT_HOOK_MATCHES_PROD(g_rcclDdaIpcGeomTable, rcclDdaIpcGeomTable);
 bool rcclDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
   return g_rcclDdaDatatypeSupported(comm, datatype);
 }
@@ -122,7 +142,9 @@ void ResetDdaCollSeams() {
   g_rcclDdaFabricBcLL128Threads = DefaultDdaFabricBcLL128Threads;
   g_rcclDdaFabricRsLL128Threads = DefaultDdaFabricRsLL128Threads;
   g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
+  g_rcclDdaFabricRsLL128ShapeTable = DefaultDdaFabricRsLL128ShapeTable;
   g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
+  g_rcclDdaIpcGeomTable = DefaultDdaIpcGeomTable;
   g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 }
 

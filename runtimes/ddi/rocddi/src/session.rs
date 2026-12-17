@@ -664,13 +664,32 @@ impl Session {
     /// incompatible existing ownership, allocation failure, or driver I/O.
     /// Partial driver setup remains owned for safe cleanup or a later retry.
     pub fn activate(&self, endpoint: &Endpoint) -> Result<Device, Error> {
+        self.activate_device(endpoint, false)
+    }
+
+    /// Activates an endpoint and fills optional metadata using the activated
+    /// driver state. This avoids a second discovery pass and temporary render
+    /// connection when the caller needs both a device and its display facts.
+    ///
+    /// # Errors
+    /// Propagates activation and metadata errors. Rejects a driver that
+    /// changes discovered facts during population.
+    pub fn activate_populated(&self, endpoint: &Endpoint) -> Result<Device, Error> {
+        self.activate_device(endpoint, true)
+    }
+
+    fn activate_device(&self, endpoint: &Endpoint, populate: bool) -> Result<Device, Error> {
         let _operation = self.admit()?;
         let driver = self.driver_for_endpoint(endpoint).ok_or(Error::Operation {
             kind: ErrorKind::InvalidArgument,
             detail: "endpoint belongs to another driver instance",
         })?;
         let driver_state = driver.activate(endpoint)?;
-        let endpoint = endpoint.clone();
+        let endpoint = if populate {
+            driver_state.populated_endpoint(endpoint)?
+        } else {
+            endpoint.clone()
+        };
         // Construct family-owned services before publishing the device so a
         // metadata allocation failure cannot leave a partial public handle.
         let resources = DeviceResources::for_activated(&endpoint, &driver_state)?;
@@ -1574,7 +1593,10 @@ mod tests {
         .unwrap();
         let mut endpoint = session.open_endpoint(id).unwrap();
         assert_eq!(endpoint.product_name, None);
+        let populated = session.activate_populated(&endpoint).unwrap();
         session.populate_endpoint(&mut endpoint).unwrap();
+        assert_eq!(populated.endpoint(), &endpoint);
+        drop(populated);
         assert_eq!(endpoint.product_name.as_deref(), Some("Test endpoint"));
         assert_eq!(endpoint.gpu().unwrap().asic_family_id, 11);
         assert_eq!(
@@ -2095,6 +2117,20 @@ mod portable_tests {
                 false,
             ),
             (
+                GpuTargetProfile::Gfx1201,
+                Some(GpuCopyTransport::PreferUser),
+                true,
+                true,
+                cfg!(target_arch = "x86_64"),
+            ),
+            (
+                GpuTargetProfile::Gfx1201,
+                Some(GpuCopyTransport::PreferUser),
+                true,
+                false,
+                false,
+            ),
+            (
                 GpuTargetProfile::Other,
                 Some(GpuCopyTransport::Kernel),
                 false,
@@ -2113,6 +2149,7 @@ mod portable_tests {
                             sdma: direct
                                 .then_some(crate::topology::GpuUserQueueCapabilities::default()),
                             kernel_sdma: kernel,
+                            sdma_system_cache_control: direct,
                             ..GpuQueueCapabilities::default()
                         },
                         ..GpuInfo::default()

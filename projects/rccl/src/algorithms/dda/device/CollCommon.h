@@ -139,13 +139,83 @@ static inline __device__ uint4 vecElementAdd(const uint4& a, const uint4& b) {
   return res;
 }
 
-template <typename T>
+// One 16 B line of a user buffer: a vector access when this rank's buffers are 16 B aligned (ddaPickAligned), else a
+// copy at the element's alignment, which is correct at any address. The lines a thread moves are the same either way.
+// The Simple kernels below keep their own vector access for kAligned and call these only for the unaligned instance.
+template <bool kAligned, typename T>
+static inline __device__ uint4 ddaUserLoadLine(const T* src) {
+  if constexpr (kAligned) {
+    return reinterpret_cast<const uint4*>(src)[0];
+  } else {
+    uint4 v;
+    __builtin_memcpy(&v, src, sizeof(v));
+    return v;
+  }
+}
+
+template <bool kAligned, typename T>
+static inline __device__ void ddaUserStoreLine(T* dst, const uint4& v) {
+  if constexpr (kAligned) {
+    *reinterpret_cast<uint4*>(dst) = v;
+  } else {
+    __builtin_memcpy(dst, &v, sizeof(v));
+  }
+}
+
+// One 16 B-aligned line through a global (address_space(1)) pointer, so the compiler emits a global access, not a flat
+// one. Only for scratch and aligned user buffers.
+static inline __device__ uint4 ddaGlobalLoadLine(const void* src) {
+  const v4u v = *(v4u_gptr)(src);
+  return uint4{v[0], v[1], v[2], v[3]};
+}
+
+static inline __device__ void ddaGlobalStoreLine(void* dst, const uint4& v) {
+  *(v4u_gptr)(dst) = v4u{v.x, v.y, v.z, v.w};
+}
+
+// kAligned: srcbuff is 16 B aligned (ddaUserLoadLine); destbuff always is.
+template <typename T, bool kAligned = true>
 static inline __device__ void copyFromSrcToDest(const T* __restrict__ srcbuff, T* __restrict__ destbuff,
                                                 const size_t idxStart, const size_t idxEnd, const size_t idxStride) {
   static_assert(is_supported_type_v<T>, "dda: unsupported element type");
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-    *reinterpret_cast<uint4*>(&destbuff[idx]) = reinterpret_cast<const uint4*>(&srcbuff[idx])[0];
+    if constexpr (kAligned) {
+      *reinterpret_cast<uint4*>(&destbuff[idx]) = reinterpret_cast<const uint4*>(&srcbuff[idx])[0];
+    } else {
+      *reinterpret_cast<uint4*>(&destbuff[idx]) = ddaUserLoadLine<false>(&srcbuff[idx]);
+    }
   }
+}
+
+// Rounds an fp32 sum to bf16, to nearest even; NaN stays a quiet NaN.
+static inline __device__ uint32_t ddaFloatToBf16Rne(float v) {
+  const uint32_t x = __float_as_uint(v);
+  if ((x & 0x7fffffffu) > 0x7f800000u) {
+    return (x >> 16) | 0x40u;
+  }
+  return (x + 0x7fffu + ((x >> 16) & 1u)) >> 16;
+}
+
+// Sum of NRANKS lines of bf16 pairs in rank order, accumulated in fp32 and rounded once, so every rank gets the
+// same bits.
+template <int NRANKS>
+static inline __device__ uint4 ddaSumBf16LinesFp32(const uint4 (&vals)[NRANKS]) {
+  float f[8] = {};
+#pragma unroll
+  for (int r = 0; r < NRANKS; ++r) {
+    const uint32_t w[4] = {vals[r].x, vals[r].y, vals[r].z, vals[r].w};
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+      f[2 * k] += __uint_as_float(w[k] << 16);
+      f[2 * k + 1] += __uint_as_float(w[k] & 0xffff0000u);
+    }
+  }
+  uint32_t o[4];
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    o[k] = ddaFloatToBf16Rne(f[2 * k]) | (ddaFloatToBf16Rne(f[2 * k + 1]) << 16);
+  }
+  return uint4{o[0], o[1], o[2], o[3]};
 }
 
 // Unified reduce-scatter helper for both the IPC and fabric paths.
@@ -155,12 +225,15 @@ static inline __device__ void copyFromSrcToDest(const T* __restrict__ srcbuff, T
 //   - NRANKS_CT == 0 : runtime fallback; nRanks comes from nRanksRuntime and the
 //                      peer loop is partially unrolled 8-wide, covering any clique up to
 //                      kDdaMaxNranks.
-template <typename T, int NRANKS_CT, bool hasAcc>
+// kBatchPeers (NRANKS_CT > 0): every peer load issues before the first add, so the remote reads overlap; bf16 without
+// acc then sums in fp32 and rounds once. kAligned: destbuff is 16 B aligned (ddaUserStoreLine).
+template <typename T, int NRANKS_CT, bool hasAcc, bool kBatchPeers = false, bool kAligned = true>
 static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff,
                                             const T* __restrict__ acc, int selfRank, int nRanksRuntime,
                                             const size_t idxStart, const size_t idxEnd, const size_t idxStride,
                                             int pattern) {
   static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  static_assert(!kBatchPeers || NRANKS_CT > 0, "dda: batched peer loads need a compile-time rank count");
   const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
   constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
@@ -174,6 +247,28 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
       sum = reinterpret_cast<const uint4*>(&acc[srcIdx])[0];
     }
 
+    if constexpr (kBatchPeers) {
+      uint4 vals[kUnroll];
+#pragma unroll
+      for (int r = 0; r < kUnroll; ++r) {
+        vals[r] = reinterpret_cast<const uint4*>(&ipcbuffs[r][srcIdx])[0];
+      }
+      if constexpr (std::is_same<T, bf16>::value && !hasAcc) {
+        sum = ddaSumBf16LinesFp32<kUnroll>(vals);
+      } else {
+#pragma unroll
+        for (int r = 0; r < kUnroll; ++r) {
+          sum = vecElementAdd<T>(sum, vals[r]);
+        }
+      }
+      if constexpr (kAligned) {
+        *reinterpret_cast<uint4*>(&destbuff[destIdx]) = sum;
+      } else {
+        ddaUserStoreLine<false>(&destbuff[destIdx], sum);
+      }
+      continue;
+    }
+
     uint4 srcVals[2];
     *reinterpret_cast<uint4*>(&srcVals[0]) = reinterpret_cast<const uint4*>(&ipcbuffs[0][srcIdx])[0];
 #pragma unroll kUnroll
@@ -183,20 +278,45 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
     }
     sum = vecElementAdd<T>(sum, srcVals[(nRanks - 1) & 1]);
 
-    *reinterpret_cast<uint4*>(&destbuff[destIdx]) = *reinterpret_cast<const uint4*>(&sum);
+    if constexpr (kAligned) {
+      *reinterpret_cast<uint4*>(&destbuff[destIdx]) = *reinterpret_cast<const uint4*>(&sum);
+    } else {
+      ddaUserStoreLine<false>(&destbuff[destIdx], sum);
+    }
   }
 }
 
 // Unified all-gather helper for both the IPC and fabric paths. See reduceScatter
-// above for the NRANKS_CT / nRanksRuntime / unroll semantics.
-template <typename T, int NRANKS_CT>
+// above for the NRANKS_CT / nRanksRuntime / unroll and kBatchPeers semantics; batched,
+// every peer load issues before the first store (gfx9 vmcnt also counts stores). kAligned as in reduceScatter.
+template <typename T, int NRANKS_CT, bool kBatchPeers = false, bool kAligned = true>
 static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff, int selfRank,
                                         int nRanksRuntime, const size_t idxStart, const size_t idxEnd,
                                         const size_t idxStride, bool enable_offset) {
   static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  static_assert(!kBatchPeers || NRANKS_CT > 0, "dda: batched peer loads need a compile-time rank count");
   const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
   constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+    if constexpr (kBatchPeers) {
+      uint4 vals[kUnroll];
+#pragma unroll
+      for (int r = 0; r < kUnroll; ++r) {
+        const int srcRank = (selfRank + r) % kUnroll;
+        const size_t srcIdx = enable_offset ? idx + static_cast<size_t>(srcRank) * idxEnd : idx;
+        vals[r] = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
+      }
+#pragma unroll
+      for (int r = 0; r < kUnroll; ++r) {
+        const int srcRank = (selfRank + r) % kUnroll;
+        if constexpr (kAligned) {
+          *reinterpret_cast<uint4*>(&destbuff[idx + static_cast<size_t>(srcRank) * idxEnd]) = vals[r];
+        } else {
+          ddaUserStoreLine<false>(&destbuff[idx + static_cast<size_t>(srcRank) * idxEnd], vals[r]);
+        }
+      }
+      continue;
+    }
 #pragma unroll kUnroll
     for (int r = 0; r < nRanks; ++r) {
       int srcRank = (selfRank + r) % nRanks;
@@ -207,7 +327,34 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
       } else {
         srcIdx = idx;
       }
-      *reinterpret_cast<uint4*>(&destbuff[destIdx]) = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
+      if constexpr (kAligned) {
+        *reinterpret_cast<uint4*>(&destbuff[destIdx]) = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
+      } else {
+        ddaUserStoreLine<false>(&destbuff[destIdx], reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0]);
+      }
+    }
+  }
+}
+
+// Copies NRANKS shards of count elements from src into stage at this thread's indices, every load issued before the
+// stores: one round trip, not NRANKS (gfx9 vmcnt also counts stores). kAligned: src is 16 B aligned (ddaUserLoadLine).
+// Accesses to stage, and to src when aligned, are global ones (ddaGlobalLoadLine).
+template <typename T, int NRANKS, bool kAligned = true>
+static inline __device__ void stageShards(const T* src, T* stage, size_t count, const size_t idxStart,
+                                          const size_t idxStride) {
+  for (size_t idx = idxStart; idx < count; idx += idxStride) {
+    uint4 v[NRANKS];
+#pragma unroll
+    for (int s = 0; s < NRANKS; ++s) {
+      if constexpr (kAligned) {
+        v[s] = ddaGlobalLoadLine(&src[idx + static_cast<size_t>(s) * count]);
+      } else {
+        v[s] = ddaUserLoadLine<false>(&src[idx + static_cast<size_t>(s) * count]);
+      }
+    }
+#pragma unroll
+    for (int s = 0; s < NRANKS; ++s) {
+      ddaGlobalStoreLine(&stage[idx + static_cast<size_t>(s) * count], v[s]);
     }
   }
 }
@@ -221,18 +368,18 @@ inline size_t divRoundUp(size_t a, size_t b) {
   return y;
 }
 
+// Block width of the DDA Simple kernels (getGridAndBlockDims).
+constexpr uint32_t kDdaSimpleThreads = 512;
+
 // True if per-rank data fits in one CUDA block (512 threads, 16-byte loads per thread).
-// Same threshold as getGridAndBlockDims(). DDA AlltoAll uses it to choose in-kernel
-// staging copy for small messages vs pre-kernel cudaMemcpyAsync for larger ones.
+// getGridAndBlockDims() uses it to size a single-block launch.
 inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
-  constexpr uint32_t kThreadsPerBlock = 512;
   const uint32_t elementsPerThread = 16 / typeSize;
-  return count < elementsPerThread * kThreadsPerBlock;
+  return count < elementsPerThread * kDdaSimpleThreads;
 }
 
-// copyFromSrcToDest loads user buffers as uint4, so both pointers have to be
-// 16-byte aligned. Shared by the IPC eligibility checks, and by the fabric LL128
-// launchers to pick their kernels' user-buffer access (never their eligibility).
+// True when both user buffers are 16-byte aligned. The IPC Simple and fabric LL128 launchers use it to pick each rank's
+// user-buffer access (ddaPickAligned), never their eligibility, so every rank still decides alike.
 inline bool ddaUserBuffers16ByteAligned(const void* sendbuff, const void* recvbuff) {
   return (reinterpret_cast<uintptr_t>(sendbuff) % 16) == 0 &&
          (reinterpret_cast<uintptr_t>(recvbuff) % 16) == 0;
@@ -242,6 +389,20 @@ inline bool ddaUserBuffers16ByteAligned(const void* sendbuff, const void* recvbu
 template <typename Pick>
 inline auto ddaPickAligned(bool aligned, Pick pick) {
   return aligned ? pick(std::true_type{}) : pick(std::false_type{});
+}
+
+// Calls pick(std::integral_constant<int, N>{}) for a kernel's NRANKS_CT: 4 and 8 unroll the peer loops, 0 is the
+// runtime fallback.
+template <typename Pick>
+inline auto ddaPickRanksCt(int nRanks, Pick pick) {
+  switch (nRanks) {
+  case 4:
+    return pick(std::integral_constant<int, 4>{});
+  case 8:
+    return pick(std::integral_constant<int, 8>{});
+  default:
+    return pick(std::integral_constant<int, 0>{});
+  }
 }
 
 // Reduce-scatter IPC copies each shard inside the kernel at or below this size.
@@ -260,6 +421,21 @@ inline DdaRsIpcStaging ddaReduceScatterIpcStaging(size_t recvcount, int typeSize
     return DdaRsIpcStaging::InKernel;
   }
   return DdaRsIpcStaging::HostPreCopy;
+}
+
+// Per-peer bytes at or below which the AlltoAll IPC kernel stages sendbuff itself; above it the host pre-copies.
+constexpr size_t kDdaA2aIpcKernelCopyMaxBytes = 512ULL * 1024;
+
+enum class DdaA2aIpcStaging {
+  InKernel,    // kernel copies sendbuff block by block
+  HostPreCopy, // host cudaMemcpyAsync before launch
+};
+
+inline DdaA2aIpcStaging ddaAlltoAllIpcStaging(size_t count, int typeSize) {
+  if (count * static_cast<size_t>(typeSize) <= kDdaA2aIpcKernelCopyMaxBytes) {
+    return DdaA2aIpcStaging::InKernel;
+  }
+  return DdaA2aIpcStaging::HostPreCopy;
 }
 
 // True when the DDA IPC AllReduce tree kernel copies sendbuff itself.
@@ -297,8 +473,6 @@ inline uint32_t ddaCapThreads(uint32_t threads, uint32_t capThreads) {
 }
 
 inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, size_t maxBlocks) {
-  constexpr uint32_t kThreadsPerBlock = 512;
-
   const uint32_t elementsPerThread = 16 / typeSize; // we do 16 Byte load in kernel
 
   const uint32_t elementsPerWarp = elementsPerThread * kDdaThreadGranule;
@@ -310,20 +484,13 @@ inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, siz
     blocks.x = 1;
   } else {
     auto warpsRequired = divRoundUp(count, elementsPerWarp);
-    blocks.x = calcBlockCount(divRoundUp(count, elementsPerThread), kThreadsPerBlock, maxBlocks);
+    blocks.x = calcBlockCount(divRoundUp(count, elementsPerThread), kDdaSimpleThreads, maxBlocks);
     auto warpsPerBlock = divRoundUp(warpsRequired, blocks.x);
-    threads.x = static_cast<uint32_t>(std::min<size_t>(kThreadsPerBlock, warpsPerBlock * kDdaThreadGranule));
+    threads.x = static_cast<uint32_t>(std::min<size_t>(kDdaSimpleThreads, warpsPerBlock * kDdaThreadGranule));
   }
 
   return std::make_pair(blocks, threads);
 }
-
-// Per-rank staging slot size in scratch bytes, fixed at compile time so the
-// double-buffered layout is identical on every rank and call. The eligibility
-// checks derive their per-message caps from it.
-// Footprint = 2 banks * nRanks * (kDdaLLMaxBytes)
-// example: 128 MiB at 16 MiB for 4 ranks
-constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 
 // Scratch is double buffered under a single epoch counter, so a bank is half of
 // it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128
@@ -432,22 +599,14 @@ __device__ __forceinline__ void ddaLLAddPayload(uint32_t& acc0, uint32_t& acc1, 
   }
 }
 
+// One 16B line moves as a single 128-bit op so a reader never sees a flag word next to stale data. Without the b128
+// builtins this is one vector store / nontemporal vector load, as Ring LL does (storeLLLine/loadLLLine).
 __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  union {
-    v4u v;
-    uint32_t w[4];
-  } u;
-  u.w[0] = a0;
-  u.w[1] = a1;
-  u.w[2] = a2;
-  u.w[3] = a3;
-  __builtin_amdgcn_global_store_b128((v4u_gptr)dst, u.v, RCCL_SYSTEM_SYNCSCOPE);
+  const v4u v = {a0, a1, a2, a3};
+#if RCCL_HAVE_SYS_B128
+  RCCL_STORE_B128_SYS(dst, v);
 #else
-  __builtin_nontemporal_store(a0, (u32_gptr)dst + 0);
-  __builtin_nontemporal_store(a1, (u32_gptr)dst + 1);
-  __builtin_nontemporal_store(a2, (u32_gptr)dst + 2);
-  __builtin_nontemporal_store(a3, (u32_gptr)dst + 3);
+  *(v4u_gptr)dst = v;
 #endif
   asm volatile("" ::: "memory");
 }
@@ -455,22 +614,15 @@ __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, u
 __device__ __forceinline__ void ddaLLLoadLineB128(const uint32_t* src, uint32_t& o0, uint32_t& o1, uint32_t& o2,
                                                   uint32_t& o3) {
   asm volatile("" ::: "memory");
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  union {
-    v4u v;
-    uint32_t w[4];
-  } u;
-  u.v = __builtin_amdgcn_global_load_b128((v4u_gptr)src, RCCL_SYSTEM_SYNCSCOPE);
-  o0 = u.w[0];
-  o1 = u.w[1];
-  o2 = u.w[2];
-  o3 = u.w[3];
+#if RCCL_HAVE_SYS_B128
+  const v4u v = RCCL_LOAD_B128_SYS(src);
 #else
-  o0 = __builtin_nontemporal_load((u32_gptr)src + 0);
-  o1 = __builtin_nontemporal_load((u32_gptr)src + 1);
-  o2 = __builtin_nontemporal_load((u32_gptr)src + 2);
-  o3 = __builtin_nontemporal_load((u32_gptr)src + 3);
+  const v4u v = __builtin_nontemporal_load((v4u_gptr)src);
 #endif
+  o0 = v[0];
+  o1 = v[1];
+  o2 = v[2];
+  o3 = v[3];
 }
 
 // Poll one 16B LL line until both flags match, or the comm abort flag is set.

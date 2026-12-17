@@ -115,6 +115,8 @@ struct QueueEventSignal {
     _allocation: Allocation,
     /// Native event and mailbox shared by process queues.
     shared_event: Arc<QueueEventOwner>,
+    /// Only an idle private copy queue can relax the event polling interval.
+    cached: AtomicBool,
     /// CPU address of the queue inactive signal.
     inactive_address: usize,
     /// CPU address of the queue error signal.
@@ -189,6 +191,7 @@ impl QueueEventSignal {
         Ok(Self {
             _allocation: allocation,
             shared_event: event,
+            cached: AtomicBool::new(false),
             inactive_address: address,
             error_address,
         })
@@ -280,7 +283,7 @@ pub(crate) struct Queue {
     /// Inactivation has been requested, excluding further acquisitions.
     pub(crate) inactivated: bool,
     /// A terminal event forbids new borrowers. Native retirement is still required.
-    terminal_error: bool,
+    terminal_error: Option<Status>,
     /// Current compute-unit mask for scratch sizing and updates.
     pub(crate) cu_mask: Vec<u32>,
     /// Caller callback for queue errors.
@@ -304,11 +307,17 @@ pub(crate) struct Queue {
 impl Queue {
     /// Whether a counted or cooperative acquisition may borrow this queue.
     pub(crate) fn shareable(&self) -> bool {
-        !self.terminal_error
+        self.terminal_error.is_none()
             && !self.inactivated
             && !self.teardown_started
             && self.event_alive.load(Ordering::Acquire)
             && self.native.execution_status().is_ok()
+    }
+
+    /// Borrows the signal while its registry entry retains the native backing.
+    fn event_signal(&self) -> &QueueEventSignal {
+        // SAFETY: This shared borrow leaves every dependency in its owner.
+        &unsafe { self.native.dependencies() }.inactive_signal
     }
 
     /// Borrows fatal queue state and scratch while the registry excludes teardown.

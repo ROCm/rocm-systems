@@ -310,6 +310,26 @@ TEST_F(TopoMicrotest, GetSystemFromXml_CpuNicGinRmaAndDisabledNets) {
   EXPECT_NE(system->nodes[NET].nodes[0].net.pciId, system->nodes[NET].nodes[1].net.pciId);
 }
 
+// NIC local ids carry the NUMA id in bits 55:48; busid-less <nic>s under a <cpu> are indexed 0, 1, ...
+TEST_F(TopoMicrotest, GetSystemFromXml_NicIdsKeepTheirNumaNode) {
+  std::string cpuNics = "<nic>" + Net("a", 0) + "</nic><nic>" + Net("b", 1) + "</nic>";
+  SystemPtr system = BuildSystem(System(Cpu(0, cpuNics) + Cpu(1, "<nic>" + Net("c", 2) + "</nic>") +
+                                        Cpu(2, NicPci(NicBus(0), Net("d", 3)))));
+
+  ASSERT_NE(nullptr, system);
+  ASSERT_EQ(4, system->nodes[NIC].count);
+  ASSERT_EQ(4, system->nodes[NET].count);
+  std::vector<int64_t> ids;
+  for (int index = 0; index < system->nodes[NIC].count; index++) {
+    int64_t id = system->nodes[NIC].nodes[index].id;
+    EXPECT_EQ(0, NCCL_TOPO_ID_SYSTEM_ID(id));
+    ids.push_back(NCCL_TOPO_ID_LOCAL_ID(id));
+  }
+  std::sort(ids.begin(), ids.end());
+  const int64_t numa1 = int64_t(1) << 48, numa2 = int64_t(2) << 48;
+  EXPECT_EQ((std::vector<int64_t>{0, 1, numa1, numa2 + BusId(NicBus(0))}), ids);
+}
+
 TEST_F(TopoMicrotest, GetSystemFromXml_GinAndRmaUnderAPciNicReadItsIds) {
   std::string nets = "<gin name=\"g\" dev=\"0\" speed=\"400000\" rail=\"1\" plane=\"2\"/>"
                      "<rma name=\"r\" dev=\"1\" speed=\"400000\" guid=\"0x55\" rail=\"1\" plane=\"2\"/>";
@@ -2705,8 +2725,11 @@ const TopoModelCpu kTopoModelCpus[] = {
   {"topo_8p_90a.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN34, true},
   {"topo_4p_942.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN34, true},
   {"topo_16p_gio-1s-1rp-cascade.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN34, true},
+  {"topo_8p_1201_pcie.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN34, true},
   {"topo_8p_950.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN5, false},
   {"topo_8p_950_pcie.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN5, false},
+  {"topo_1p_1151_ainic.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN5, false},
+  {"topo_1p_1151_mlx.xml", NCCL_TOPO_CPU_VENDOR_AMD, NCCL_TOPO_CPU_MODEL_AMD_ZEN5, false},
   {"topo_8p_942.xml", NCCL_TOPO_CPU_VENDOR_INTEL, NCCL_TOPO_UNDEF, false},
   {"topo_4p1h.xml", NCCL_TOPO_CPU_VENDOR_INTEL, NCCL_TOPO_UNDEF, false},
 };
@@ -2775,6 +2798,29 @@ TEST_F(TopoMicrotest, TopoExplModels_KnownModelsKeepTheirCpuClass) {
     EXPECT_EQ(c.vendor, cpu->cpu.vendor) << c.model;
     if (c.vendor == NCCL_TOPO_CPU_VENDOR_AMD) EXPECT_EQ(c.zen, cpu->cpu.model) << c.model;
     EXPECT_EQ(c.rome, rcclTopoCpuIsRome(system.get())) << c.model;
+  }
+}
+
+// The one-GPU APU models put the NIC behind a root port, PHB away from the integrated GPU on the root complex.
+TEST_F(TopoMicrotest, TopoExplModels_ApuModelsPutTheNicPhbFromTheIntegratedGpu) {
+  if (TopoExplModels().empty()) GTEST_SKIP() << "no topo_expl models under " << TOPO_EXPL_MODELS_DIR;
+  const std::pair<const char*, const char*> kApuModels[] = {
+    {"topo_1p_1151_ainic.xml", "gfx1151"},
+    {"topo_1p_1151_mlx.xml", "gfx1151"},
+    {"topo_1p_1170_ainic.xml", "gfx1170"},
+  };
+  for (const auto& [model, arch] : kApuModels) {
+    SystemPtr system = LoadTopoExplModel(model);
+    ASSERT_NE(nullptr, system) << model;
+    ASSERT_EQ(1, system->nodes[GPU].count) << model;
+    ASSERT_EQ(1, system->nodes[NET].count) << model;
+    const ncclTopoNode& gpu = system->nodes[GPU].nodes[0];
+    EXPECT_STREQ(arch, gpu.gpu.gcn) << model;
+    EXPECT_EQ(1, gpu.gpu.integrated) << model;
+    system->nRanks = 1;
+    system->netGdrLevel = -2;
+    ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system.get(), nullptr)) << model;
+    EXPECT_EQ(PATH_PHB, gpu.paths[NET][0].type) << model;
   }
 }
 

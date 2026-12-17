@@ -16317,6 +16317,37 @@ hipError_t probe_HipDispatchTable_hipArrayGetMemoryRequirements(hipArrayMemoryRe
     return rocm_trace_result;
 }
 
+void exit_HipDispatchTable_hipGraphNodeGetParams(bool rocm_trace_exception, hipError_t rocm_trace_result, hipGraphNodeParams * nodeParams) {
+    TraceLoggingWrite(rocm_hip, "hipGraphNodeGetParams_exit",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_STOP),
+            TraceLoggingUInt32(static_cast<uint32_t>(rocm_trace_result), "result"),
+            TraceLoggingUInt32((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_FULL && !rocm_trace_exception && rocm_trace_result == hipSuccess && nodeParams != nullptr ? static_cast<uint32_t>((*nodeParams).type) : uint32_t{}), "nodeParams_type"),
+            TraceLoggingInt32FixedArray((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_FULL && !rocm_trace_exception && rocm_trace_result == hipSuccess && nodeParams != nullptr ? reinterpret_cast<const int32_t*>((*nodeParams).reserved0) : zeros<int32_t, 3>()), 3, "nodeParams_reserved0"),
+            TraceLoggingUInt8FixedArray((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_FULL && !rocm_trace_exception && rocm_trace_result == hipSuccess && nodeParams != nullptr ? reinterpret_cast<const uint8_t*>(&((*nodeParams).reserved1)) : zeros<uint8_t, 232>()), 232, "nodeParams_union"),
+            TraceLoggingInt64((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_FULL && !rocm_trace_exception && rocm_trace_result == hipSuccess && nodeParams != nullptr ? static_cast<int64_t>((*nodeParams).reserved2) : int64_t{}), "nodeParams_reserved2"),
+            TraceLoggingBoolean(static_cast<uint8_t>(rocm_trace_exception), "exception"));
+}
+
+hipError_t probe_HipDispatchTable_hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams * nodeParams) {
+    TraceLoggingWrite(rocm_hip, "hipGraphNodeGetParams_enter",
+            TraceLoggingLevel(ROCM_TRACE_LEVEL_INFORMATION),
+            TraceLoggingKeyword(ROCM_TRACE_KW_API),
+            TraceLoggingOpcode(WINEVENT_OPCODE_START),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(node) : static_cast<const void*>(nullptr)), "node"),
+            TraceLoggingPointer((rocm_hip_trace_capture >= ROCM_TRACE_CAPTURE_SCALARS ? reinterpret_cast<const void*>(nodeParams) : static_cast<const void*>(nullptr)), "nodeParams"));
+    hipError_t rocm_trace_result{};
+    try {
+        rocm_trace_result = saved_HipDispatchTable.hipGraphNodeGetParams_fn(node, nodeParams);
+    } catch (...) {
+        exit_HipDispatchTable_hipGraphNodeGetParams(true, rocm_trace_result, nodeParams);
+        throw;
+    }
+    exit_HipDispatchTable_hipGraphNodeGetParams(false, rocm_trace_result, nodeParams);
+    return rocm_trace_result;
+}
+
 HipCompilerDispatchTable saved_HipCompilerDispatchTable{};
 
 void exit_HipCompilerDispatchTable___hipPopCallConfiguration(bool rocm_trace_exception, hipError_t rocm_trace_result, dim3 * gridDim, dim3 * blockDim, size_t * sharedMem, hipStream_t * stream) {
@@ -19389,6 +19420,11 @@ void rocm_trace_install_HipDispatchTable(HipDispatchTable* table) {
         table->hipArrayGetMemoryRequirements_fn != probe_HipDispatchTable_hipArrayGetMemoryRequirements) {
         saved_HipDispatchTable.hipArrayGetMemoryRequirements_fn = table->hipArrayGetMemoryRequirements_fn;
         table->hipArrayGetMemoryRequirements_fn = probe_HipDispatchTable_hipArrayGetMemoryRequirements;
+    }
+    if (has_slot(limit, offsetof(HipDispatchTable, hipGraphNodeGetParams_fn)) && table->hipGraphNodeGetParams_fn != nullptr &&
+        table->hipGraphNodeGetParams_fn != probe_HipDispatchTable_hipGraphNodeGetParams) {
+        saved_HipDispatchTable.hipGraphNodeGetParams_fn = table->hipGraphNodeGetParams_fn;
+        table->hipGraphNodeGetParams_fn = probe_HipDispatchTable_hipGraphNodeGetParams;
     }
 }
 

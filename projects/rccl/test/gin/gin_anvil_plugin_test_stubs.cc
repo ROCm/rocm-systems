@@ -11,6 +11,7 @@
 
 #include "gin/gin_anvil_sdma_factory.h"
 #include "gin/gin_anvil_reach.h"
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 
 #include "alloc.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -69,6 +70,7 @@ struct State {
   bool fabricMemCapable = false;
   bool fabricAddSelfFail = false;
   bool fabricExchangeFail = false;
+  int fabricExchangeCalls = 0;
   void* fabricPeerBase = reinterpret_cast<void*>(0x80000000ULL);
   size_t fabricPeerStride = 0x1000;
   bool fabricVmmQueryOk = true;
@@ -81,6 +83,7 @@ struct State {
   uintptr_t lsaInputBase = 0;
   bool lsaInputBaseSet = false;
   std::set<const void*> liveHipAllocs;
+  int hipAllocationCalls = 0;
   bool failNextExtMalloc = false;
 };
 
@@ -118,6 +121,7 @@ void SetUseFabricMem(bool use) { g.useFabricMem = use; }
 void SetFabricMemCapable(bool capable) { g.fabricMemCapable = capable; }
 void SetFabricAddSelfFail(bool fail) { g.fabricAddSelfFail = fail; }
 void SetFabricExchangeFail(bool fail) { g.fabricExchangeFail = fail; }
+int GetFabricExchangeCalls() { return g.fabricExchangeCalls; }
 void SetFabricPeerBase(void* ptr) { g.fabricPeerBase = ptr; }
 void SetFabricPeerStride(size_t stride) { g.fabricPeerStride = stride; }
 void SetFabricVmmQueryOk(bool ok) { g.fabricVmmQueryOk = ok; }
@@ -153,6 +157,7 @@ int GetLastIntraNodeBarrierRank() { return g.lastIntraNodeBarrier.rank; }
 int GetLastIntraNodeBarrierTag() { return g.lastIntraNodeBarrier.tag; }
 bool IsLiveHipAllocation(const void* ptr) { return g.liveHipAllocs.count(ptr) == 1; }
 int GetLiveHipAllocationCount() { return static_cast<int>(g.liveHipAllocs.size()); }
+int GetHipAllocationCalls() { return g.hipAllocationCalls; }
 void SetFailNextExtMalloc(bool fail) { g.failNextExtMalloc = fail; }
 
 }  // namespace GinAnvilPluginStubs
@@ -184,7 +189,10 @@ extern "C" hipError_t hipMalloc(void** ptr, size_t size) {
   using Fn = hipError_t (*)(void**, size_t);
   static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipMalloc"));
   const hipError_t err = real(ptr, size);
-  if (err == hipSuccess) GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+  if (err == hipSuccess) {
+    GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+    ++GinAnvilPluginStubs::g.hipAllocationCalls;
+  }
   return err;
 }
 
@@ -197,7 +205,10 @@ extern "C" hipError_t hipExtMallocWithFlags(void** ptr, size_t sizeBytes, unsign
   using Fn = hipError_t (*)(void**, size_t, unsigned int);
   static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipExtMallocWithFlags"));
   const hipError_t err = real(ptr, sizeBytes, flags);
-  if (err == hipSuccess) GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+  if (err == hipSuccess) {
+    GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+    ++GinAnvilPluginStubs::g.hipAllocationCalls;
+  }
   return err;
 }
 
@@ -397,13 +408,13 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     delete impl;
     return -1;
   }
-  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), sizeof(uint64_t),
-                            hipDeviceMallocFinegrained) != hipSuccess) {
+  constexpr size_t maskBytes = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS * sizeof(uint64_t);
+  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), maskBytes, hipDeviceMallocFinegrained) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     delete impl;
     return -1;
   }
-  if (hipMemset(dirty, 0, sizeof(uint64_t)) != hipSuccess) {
+  if (hipMemset(dirty, 0, maskBytes) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     if (hipFree(dirty) != hipSuccess) fprintf(stderr, "hipFree(dirty) failed in stub cleanup\n");
     delete impl;
@@ -488,6 +499,7 @@ ncclResult_t ncclFabricMemHandler::addSelfDeviceMem(void* deviceMemPtr, hipMemGe
 }
 
 ncclResult_t ncclFabricMemHandler::exchangeMemPtrs() {
+  ++GinAnvilPluginStubs::g.fabricExchangeCalls;
   if (GinAnvilPluginStubs::g.fabricExchangeFail) return ncclSystemError;
   exchanged_ = true;
   return ncclSuccess;

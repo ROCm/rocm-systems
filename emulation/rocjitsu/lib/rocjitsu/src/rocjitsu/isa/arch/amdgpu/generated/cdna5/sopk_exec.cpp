@@ -8,11 +8,11 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/sopk.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/hwreg.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -31,8 +31,8 @@ void SMovkI32Sopk::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_movk_i32(wf.cu().arithmetic_flags(), 0, &result, input);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_movk_i32(wf.cu().arithmetic_flags(), 0, &result, input);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -55,8 +55,9 @@ void SCmovkI32Sopk::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmovk_i32(wf.cu().arithmetic_flags(), 0, &result, input, input_scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_cmovk_i32(wf.cu().arithmetic_flags(), 0, &result, input, input_scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -73,8 +74,8 @@ void SAddkCoI32Sopk::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const int status =
-      rj_arith_s_addk_co_i32(wf.cu().arithmetic_flags(), 0, &result, immediate, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+      rj_internal_arith_s_addk_co_i32(wf.cu().arithmetic_flags(), 0, &result, immediate, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -90,8 +91,9 @@ void SMulkI32Sopk::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_mulk_i32(wf.cu().arithmetic_flags(), 0, &result, immediate);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_mulk_i32(wf.cu().arithmetic_flags(), 0, &result, immediate);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;

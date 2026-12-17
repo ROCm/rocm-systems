@@ -287,6 +287,26 @@ TEST(CacheStatisticsTest, CurrentLegacyGrantFastPathsCountVectorAndScalarChunks)
   EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_requests"), 4u);
   EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bytes"), 16u);
   EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bypass_chunks"), 4u);
+
+  // The first UC read flushes the resident line. The second reads backing
+  // directly under the grant. A normal read must then miss and refill.
+  const uint32_t replacement = 0xabcdef01;
+  std::memcpy(page.data(), &replacement, sizeof(replacement));
+  const auto reads = l2.backing_read_transactions();
+  uint32_t observed = 0;
+  for (auto page_policy : {Mtype::UC, Mtype::UC, Mtype::RW}) {
+    process.set_page_mtype(kAddress, page.size(), page_policy);
+    ASSERT_EQ(vector.load(&kAddress, 1, sizeof(observed), 1, reinterpret_cast<uint8_t *>(&observed),
+                          Mtype::RW, false, false, 1, kVmid),
+              VmAccessOutcome::Complete);
+    EXPECT_EQ(observed, replacement);
+  }
+  EXPECT_EQ(read_statistic(scope->value, "cache.read_bypass_chunks"), 2u);
+  EXPECT_EQ(read_statistic(scope->value, "cache.read_miss_chunks"), 2u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_requests"), 7u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bytes"), 24u + L2Cache::LINE_SIZE);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bypass_chunks"), 6u);
+  EXPECT_EQ(l2.backing_read_transactions() - reads, 3u);
 }
 
 class StatisticsLocalTranslator final : public AddressSpaceTranslator {

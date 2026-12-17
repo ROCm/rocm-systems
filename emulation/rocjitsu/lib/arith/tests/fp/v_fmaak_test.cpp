@@ -19,9 +19,10 @@ using rocjitsu::arith::test::StatusCase;
 
 const StatusCase status_cases_f16[] = {
     {0x0U, 0x3c00U, 0x0U, 0},
-    {0x0U, 0x7c00U, 0x0U, RJ_ARITH_EXCEPTION_INVALID},
-    {0x7bffU, 0x4000U, 0x0U, RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
-    {0x3c01U, 0x3c01U, 0x0U, RJ_ARITH_EXCEPTION_INEXACT},
+    {0x0U, 0x7c00U, 0x0U, RJ_INTERNAL_ARITH_EXCEPTION_INVALID},
+    {0x7bffU, 0x4000U, 0x0U,
+     RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT},
+    {0x3c01U, 0x3c01U, 0x0U, RJ_INTERNAL_ARITH_EXCEPTION_INEXACT},
 };
 
 } // namespace
@@ -29,51 +30,51 @@ const StatusCase status_cases_f16[] = {
 // Check FMA with a literal addend.
 TEST(FpFmaakF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f16<32, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f16_w32_gfx12,
+      rj_internal_arith_v_fmaak_f16_w32_gfx12,
       /*gfx12=*/true, status_cases_f16);
 }
 
 // Check FMA with a literal addend.
 TEST(FpFmaakF16W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f16<32, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f16_w32,
+      rj_internal_arith_v_fmaak_f16_w32,
       /*gfx12=*/false, status_cases_f16);
 }
 
 // Check FMA with a literal addend.
 TEST(FpFmaakF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f16<64, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f16_w64_gfx12,
+      rj_internal_arith_v_fmaak_f16_w64_gfx12,
       /*gfx12=*/true, status_cases_f16);
 }
 
 // Check FMA with a literal addend.
 TEST(FpFmaakF16W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f16<64, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f16_w64,
+      rj_internal_arith_v_fmaak_f16_w64,
       /*gfx12=*/false, status_cases_f16);
 }
 
 // Check FMA with a literal addend.
 TEST(FpFmaakF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f32<32, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f32_w32_gfx12, /*gfx12=*/true);
+      rj_internal_arith_v_fmaak_f32_w32_gfx12, /*gfx12=*/true);
 }
 
 // Check FMA with a literal addend.
 TEST(FpFmaakF32W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f32<32, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f32_w32, /*gfx12=*/false);
+      rj_internal_arith_v_fmaak_f32_w32, /*gfx12=*/false);
 }
 
 // Check FMA with a literal addend.
 TEST(FpFmaakF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f32<64, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f32_w64_gfx12, /*gfx12=*/true);
+      rj_internal_arith_v_fmaak_f32_w64_gfx12, /*gfx12=*/true);
 }
 
 // Check FMA with a literal addend.
 TEST(FpFmaakF32W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_immediate_fma_f32<64, /*MultiplyConstant=*/false>(
-      rj_arith_v_fmaak_f32_w64, /*gfx12=*/false);
+      rj_internal_arith_v_fmaak_f32_w64, /*gfx12=*/false);
 }
