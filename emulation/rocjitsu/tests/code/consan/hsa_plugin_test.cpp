@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,7 @@
 #include <semaphore>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <utility>
 
 namespace rocjitsu::consan {
 namespace {
@@ -75,7 +77,8 @@ protected:
     preserve_ = root != nullptr;
     for (const char *name :
          {"RJ_CONSAN_ARTIFACT_DIR", "RJ_CONSAN_CAPTURE_PATH", "RJ_CONSAN_SELECTION_PROFILE",
-          "RJ_CONSAN_APPLICATION_PROFILE", "RJ_CONSAN_APPLICATION_CATALOG"}) {
+          "RJ_CONSAN_APPLICATION_PROFILE", "RJ_CONSAN_APPLICATION_CATALOG",
+          "RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS"}) {
       const char *value = std::getenv(name);
       environment_[name] = value ? std::optional<std::string>(value) : std::nullopt;
     }
@@ -90,10 +93,13 @@ protected:
       profile.push_back(kDigits[value & 15]);
     }
     ASSERT_EQ(::setenv("RJ_CONSAN_SELECTION_PROFILE", profile.c_str(), 1), 0);
-    if (application_profile())
+    if (application_profile()) {
       ASSERT_EQ(::setenv("RJ_CONSAN_APPLICATION_PROFILE", "1", 1), 0);
-    else
+      ASSERT_EQ(::setenv("RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS", "1", 1), 0);
+    } else {
       ASSERT_EQ(::unsetenv("RJ_CONSAN_APPLICATION_PROFILE"), 0);
+      ASSERT_EQ(::unsetenv("RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS"), 0);
+    }
     const char *native_images = std::getenv("RJ_CONSAN_NATIVE_IMAGES");
     environment_["RJ_CONSAN_NATIVE_IMAGES"] =
         native_images ? std::optional<std::string>(native_images) : std::nullopt;
@@ -243,6 +249,13 @@ protected:
     core_.hsa_executable_symbol_get_info_fn = symbol_info;
     core_.hsa_queue_destroy_fn = [](hsa_queue_t *) {
       ++current_->queue_destroy_calls_;
+      if (current_->queue_destroy_status_ != HSA_STATUS_SUCCESS)
+        return current_->queue_destroy_status_;
+      const std::shared_future<void> resume = std::move(current_->resume_queue_destroy_);
+      if (resume.valid()) {
+        current_->queue_released_.set_value();
+        resume.wait();
+      }
       return HSA_STATUS_SUCCESS;
     };
     core_.hsa_signal_create_fn = create_signal;
@@ -252,6 +265,13 @@ protected:
     core_.hsa_signal_subtract_screlease_fn = subtract_signal;
     core_.hsa_signal_wait_scacquire_fn = wait_signal;
     amd_.hsa_amd_signal_create_fn = create_amd_signal;
+    amd_.hsa_amd_signal_get_event_id_fn = [](hsa_signal_t signal, uint32_t *event_id) {
+      std::lock_guard lock(current_->fake_mutex_);
+      if (!current_->signal_values_.contains(signal.handle))
+        return HSA_STATUS_ERROR_INVALID_SIGNAL;
+      *event_id = amd_signal_from_handle(signal.handle)->event_id;
+      return HSA_STATUS_SUCCESS;
+    };
     core_.hsa_iterate_agents_fn = [](hsa_status_t (*callback)(hsa_agent_t, void *), void *data) {
       return callback(hsa_agent_t{2}, data);
     };
@@ -626,8 +646,8 @@ protected:
     }
     return HSA_STATUS_SUCCESS;
   }
-  static hsa_status_t create_signal(hsa_signal_value_t value, uint32_t, const hsa_agent_t *,
-                                    hsa_signal_t *signal) {
+  static hsa_status_t create_signal(hsa_signal_value_t value, uint32_t consumers,
+                                    const hsa_agent_t *agents, hsa_signal_t *signal) {
     std::lock_guard lock(current_->fake_mutex_);
     if (current_->fail_proxy_ && current_->signal_.handle != 0) {
       return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
@@ -640,6 +660,8 @@ protected:
       current_->signal_storage_.push_back(std::make_unique<amd_signal_t>());
       signal->handle = reinterpret_cast<uintptr_t>(current_->signal_storage_.back().get());
     }
+    current_->last_signal_consumer_count_ = consumers;
+    current_->last_signal_consumer_ = consumers == 1 ? agents[0] : hsa_agent_t{};
     current_->signal_values_[signal->handle] = value;
     return HSA_STATUS_SUCCESS;
   }
@@ -812,7 +834,10 @@ protected:
   std::shared_future<void> resume_shutdown_;
   uint32_t native_queue_calls_ = 0, queue_destroy_calls_ = 0;
   hsa_status_t queue_create_status_ = HSA_STATUS_SUCCESS;
+  hsa_status_t queue_destroy_status_ = HSA_STATUS_SUCCESS;
   hsa_status_t queue_register_status_ = HSA_STATUS_SUCCESS;
+  std::promise<void> queue_released_;
+  std::shared_future<void> resume_queue_destroy_;
   bool block_queue_registration_ = false;
   std::promise<void> queue_registration_entered_;
   std::shared_future<void> resume_queue_registration_;
@@ -835,6 +860,8 @@ protected:
   uint64_t delayed_signal_destroy_ = 0, recycled_signal_handle_ = 0;
   std::promise<void> signal_recycled_;
   std::shared_future<void> resume_signal_destroy_;
+  uint32_t last_signal_consumer_count_ = 0;
+  hsa_agent_t last_signal_consumer_ = {};
   std::vector<std::unique_ptr<amd_signal_t>> signal_storage_;
   std::map<uint64_t, hsa_signal_value_t> signal_values_;
   std::map<uint64_t, std::span<const uint8_t>> readers_;
@@ -939,7 +966,12 @@ protected:
     return packet;
   }
   static void application_writer(const void *packets, uint64_t count) {
-    ASSERT_EQ(count, 1u);
+    const uint8_t *bytes = static_cast<const uint8_t *>(packets);
+    for (uint64_t index = 0; index < count; ++index)
+      record_application_packet(bytes + index * sizeof(hsa_kernel_dispatch_packet_t));
+  }
+
+  static void record_application_packet(const void *packets) {
     ConSanApplicationHsaPlugin &state = *static_cast<ConSanApplicationHsaPlugin *>(current_);
     std::array<uint8_t, 64> bytes = {};
     std::memcpy(bytes.data(), packets, bytes.size());
@@ -968,14 +1000,17 @@ protected:
     handler_(&packet, 1, 0, handler_context_, application_writer);
   }
   static void application_batch_writer(const void *packets, uint64_t count) {
-    ASSERT_EQ(count, 1u);
-    hsa_kernel_dispatch_packet_t packet = {};
-    std::memcpy(&packet, packets, sizeof(packet));
-    const uint16_t type = packet.header & 0xff;
-    if (type == HSA_PACKET_TYPE_BARRIER_AND || type == HSA_PACKET_TYPE_BARRIER_OR)
-      completing_barrier_writer(packets, count);
-    else
-      application_writer(packets, count);
+    const uint8_t *bytes = static_cast<const uint8_t *>(packets);
+    for (uint64_t index = 0; index < count; ++index) {
+      const uint8_t *source = bytes + index * sizeof(hsa_kernel_dispatch_packet_t);
+      hsa_kernel_dispatch_packet_t packet = {};
+      std::memcpy(&packet, source, sizeof(packet));
+      const uint16_t type = packet.header & 0xff;
+      if (type == HSA_PACKET_TYPE_BARRIER_AND || type == HSA_PACKET_TYPE_BARRIER_OR)
+        completing_barrier_writer(source, 1);
+      else
+        record_application_packet(source);
+    }
   }
   hsa_status_t create_application_queue(bool native, hsa_queue_t **queue) {
     if (!native)
@@ -2377,6 +2412,100 @@ TEST_F(ConSanApplicationHsaPlugin, IndependentQueueDestroyDoesNotWaitForAnotherQ
   EXPECT_EQ(finish_(), 0);
 }
 
+TEST_F(ConSanApplicationHsaPlugin, QueueDestroyRetainsGatesOnConcurrentRecycledQueue) {
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  const auto submit_with_gate = [&](hsa_signal_t &gate) {
+    const size_t packet_count = application_packets_.size();
+    store_signal(signal_, 1);
+    hsa_amd_ext_kernel_dispatch_packet_t dispatch = extended_packet();
+    dispatch.completion_signal = signal_;
+    submit_application(dispatch);
+    ASSERT_EQ(application_packets_.size(), packet_count + 1);
+    const hsa_signal_t proxy = application_completions_.back();
+
+    hsa_barrier_and_packet_t barrier = {};
+    barrier.header = HSA_PACKET_TYPE_BARRIER_AND | (1u << HSA_PACKET_HEADER_BARRIER);
+    handler_(&barrier, 1, 0, handler_context_, [](const void *packets, uint64_t count) {
+      const uint8_t *bytes = static_cast<const uint8_t *>(packets);
+      for (uint64_t index = 0; index < count; ++index)
+        application_writer(bytes + index * sizeof(hsa_barrier_and_packet_t), 1);
+    });
+    ASSERT_EQ(application_packets_.size(), packet_count + 3);
+    hsa_barrier_and_packet_t gate_packet = {};
+    std::memcpy(&gate_packet, application_packets_[packet_count + 1].data(), sizeof(gate_packet));
+    gate = gate_packet.dep_signal[0];
+    ASSERT_NE(gate.handle, 0u);
+    EXPECT_EQ(load_signal(gate), 1);
+    store_signal(proxy, 0);
+    ASSERT_EQ(drain_(), 0);
+    EXPECT_EQ(load_signal(gate), 0);
+  };
+
+  hsa_signal_t old_gate = {}, new_gate = {};
+  ASSERT_NO_FATAL_FAILURE(submit_with_gate(old_gate));
+  std::future<void> released = queue_released_.get_future();
+  std::promise<void> resume;
+  resume_queue_destroy_ = resume.get_future().share();
+  std::future<hsa_status_t> destroyed =
+      std::async(std::launch::async, [&] { return core_.hsa_queue_destroy_fn(&queue_); });
+
+  const std::future_status arrived = released.wait_for(std::chrono::seconds(5));
+  hsa_queue_t *replacement = nullptr;
+  if (arrived == std::future_status::ready) {
+    EXPECT_EQ(create_application_queue(false, &replacement), HSA_STATUS_SUCCESS);
+    if (replacement == &queue_)
+      submit_with_gate(new_gate);
+  }
+  resume.set_value();
+  ASSERT_EQ(destroyed.get(), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(arrived, std::future_status::ready);
+  ASSERT_EQ(replacement, &queue_);
+  ASSERT_NE(new_gate.handle, 0u);
+  EXPECT_NE(old_gate.handle, new_gate.handle);
+  EXPECT_FALSE(signal_values_.contains(old_gate.handle));
+  EXPECT_TRUE(signal_values_.contains(new_gate.handle));
+  EXPECT_EQ(amd_.hsa_amd_profiling_set_profiler_enabled_fn(replacement, 1), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(core_.hsa_queue_destroy_fn(replacement), HSA_STATUS_SUCCESS);
+  EXPECT_FALSE(signal_values_.contains(new_gate.handle));
+  EXPECT_EQ(finish_(), 0);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, FailedQueueDestroyLeavesItsBindingAvailable) {
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  queue_destroy_status_ = HSA_STATUS_ERROR_INVALID_QUEUE;
+  EXPECT_EQ(core_.hsa_queue_destroy_fn(&queue_), HSA_STATUS_ERROR_INVALID_QUEUE);
+  queue_destroy_status_ = HSA_STATUS_SUCCESS;
+  submit_application(extended_packet());
+  ASSERT_EQ(application_completions_.size(), 1u);
+  EXPECT_EQ(core_.hsa_queue_destroy_fn(&queue_), HSA_STATUS_SUCCESS);
+  EXPECT_EQ(statistics_().native_completed, 1u);
+  EXPECT_EQ(finish_(), 0);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, TrackedCompletionRequiresRuntimeOptIn) {
+  ASSERT_EQ(::unsetenv("RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS"), 0);
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+
+  hsa_amd_ext_kernel_dispatch_packet_t packet = extended_packet();
+  submit_application(packet);
+  ASSERT_EQ(drain_(), 0);
+  ASSERT_EQ(application_completions_.size(), 1u);
+  EXPECT_EQ(statistics_().native_completed, 1u);
+
+  packet.completion_signal = signal_;
+  submit_application(packet);
+  EXPECT_EQ(application_completions_.size(), 1u);
+  EXPECT_EQ(load_signal(signal_), -1);
+  EXPECT_NE(finish_(), 0);
+}
+
 TEST_F(ConSanApplicationHsaPlugin, TrackedCompletionDecrementsItsCounterAndSupportsPooledReuse) {
   configure_native_image();
   ASSERT_TRUE(bind());
@@ -2448,6 +2577,8 @@ TEST_F(ConSanApplicationHsaPlugin, OrderedBarrierWaitsForTrackedCompletionForwar
   EXPECT_EQ(gate.completion_signal.handle, 0u);
   ASSERT_NE(gate.dep_signal[0].handle, 0u);
   EXPECT_NE(gate.dep_signal[0].handle, signal_.handle);
+  EXPECT_EQ(last_signal_consumer_count_, 1u);
+  EXPECT_EQ(last_signal_consumer_.handle, 1u);
   std::array<uint8_t, 64> expected = {};
   std::memcpy(expected.data(), &barrier, sizeof(barrier));
   EXPECT_EQ(application_packets_[2], expected);
@@ -2467,6 +2598,221 @@ TEST_F(ConSanApplicationHsaPlugin, OrderedBarrierWaitsForTrackedCompletionForwar
   EXPECT_EQ(core_.hsa_queue_destroy_fn(&queue_), HSA_STATUS_SUCCESS);
   EXPECT_FALSE(signal_values_.contains(gate.dep_signal[0].handle));
   EXPECT_EQ(finish_(), 0);
+}
+
+class ConSanApplicationQueuePressure : public ConSanApplicationHsaPlugin {
+protected:
+  static constexpr size_t kRingCapacity = 128;
+
+  static hsa_kernel_dispatch_packet_t packet_bytes(const void *source) {
+    hsa_kernel_dispatch_packet_t packet = {};
+    std::memcpy(&packet, source, sizeof(packet));
+    return packet;
+  }
+
+  static hsa_barrier_and_packet_t and_barrier(hsa_signal_t completion = {},
+                                              hsa_signal_t dependency = {}, bool ordered = false) {
+    hsa_barrier_and_packet_t packet = {};
+    packet.header = HSA_PACKET_TYPE_BARRIER_AND;
+    if (ordered)
+      packet.header |= 1u << HSA_PACKET_HEADER_BARRIER;
+    packet.completion_signal = completion;
+    packet.dep_signal[0] = dependency;
+    return packet;
+  }
+
+  static void pressure_writer(const void *packets, uint64_t count) {
+    ConSanApplicationQueuePressure &state =
+        *static_cast<ConSanApplicationQueuePressure *>(current_);
+    state.write_counts_.push_back(count);
+    const size_t free_slots = kRingCapacity - state.ring_.size();
+    const size_t reserve = !state.retry_pending_ && free_slots != 0 ? 1 : 0;
+    const uint64_t usable = free_slots - reserve;
+    // Match PlanSubmit's fresh writer behavior for the cases under test. Later
+    // calls may write straight to the ring while a preceding suffix is buffered.
+    const size_t published =
+        count <= usable || count >= kRingCapacity ? std::min(count, usable) : 0;
+    if (published < count && !state.retry_pending_ && free_slots != 0) {
+      hsa_kernel_dispatch_packet_t retry = {};
+      retry.header = HSA_PACKET_TYPE_INVALID;
+      state.ring_.push_back(retry);
+      state.retry_pending_ = true;
+    }
+    const uint8_t *bytes = static_cast<const uint8_t *>(packets);
+    for (size_t index = 0; index < published; ++index)
+      state.ring_.push_back(packet_bytes(bytes + index * sizeof(hsa_kernel_dispatch_packet_t)));
+    EXPECT_TRUE(published == count || state.overflow_.empty());
+    for (size_t index = published; index < count; ++index)
+      state.overflow_.push_back(packet_bytes(bytes + index * sizeof(hsa_kernel_dispatch_packet_t)));
+
+    if (state.complete_between_writes_.handle != 0) {
+      const hsa_signal_t proxy = state.complete_between_writes_;
+      state.complete_between_writes_ = {};
+      // Four already-queued work items retire while the callback is live.
+      for (size_t index = 0; index < 4; ++index)
+        state.ring_.pop_front();
+      store_signal(proxy, 0);
+      EXPECT_EQ(state.drain_(), 0);
+    }
+  }
+
+  void run_ready_packets() {
+    while (!ring_.empty()) {
+      const hsa_kernel_dispatch_packet_t &packet = ring_.front();
+      const uint16_t type = packet.header & 0xff;
+      if (type == HSA_PACKET_TYPE_BARRIER_AND) {
+        hsa_barrier_and_packet_t barrier = {};
+        std::memcpy(&barrier, &packet, sizeof(barrier));
+        if (std::ranges::any_of(barrier.dep_signal, [](hsa_signal_t signal) {
+              return signal.handle != 0 && load_signal(signal) != 0;
+            }))
+          return;
+      }
+      if (type == HSA_PACKET_TYPE_VENDOR_SPECIFIC || type == HSA_PACKET_TYPE_KERNEL_DISPATCH)
+        ++dispatches_retired_;
+      if (packet.completion_signal.handle != 0)
+        store_signal(packet.completion_signal, 0);
+      ring_.pop_front();
+      if (type == HSA_PACKET_TYPE_INVALID) {
+        retry_pending_ = false;
+        ++retries_retired_;
+      }
+      // A qualified runtime guarantees progress after retry retirement, even
+      // if an earlier notification arrived before space became visible.
+      while (!retry_pending_ && ring_.size() < kRingCapacity && !overflow_.empty()) {
+        ring_.push_back(overflow_.front());
+        overflow_.pop_front();
+      }
+    }
+  }
+
+  void check_full_callback(bool split) {
+    configure_native_image();
+    ASSERT_TRUE(bind());
+    ASSERT_TRUE(create_queue_and_signal());
+    hsa_signal_t start = {}, producer_done = {}, consumer_done = {};
+    ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &start), HSA_STATUS_SUCCESS);
+    ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &producer_done), HSA_STATUS_SUCCESS);
+    ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &consumer_done), HSA_STATUS_SUCCESS);
+
+    const hsa_barrier_and_packet_t first = and_barrier({}, start);
+    const hsa_barrier_and_packet_t filler = and_barrier();
+    hsa_amd_ext_kernel_dispatch_packet_t dispatch = extended_packet();
+    dispatch.completion_signal = signal_;
+    const hsa_barrier_and_packet_t producer = and_barrier(producer_done, {}, true);
+    const hsa_barrier_and_packet_t consumer = and_barrier(consumer_done, producer_done);
+    std::array<hsa_kernel_dispatch_packet_t, kRingCapacity> input = {};
+    input.fill(packet_bytes(&filler));
+    input.front() = packet_bytes(&first);
+    input[kRingCapacity - 3] = packet_bytes(&dispatch);
+    input[kRingCapacity - 2] = packet_bytes(&producer);
+    input.back() = packet_bytes(&consumer);
+    if (split) {
+      handler_(input.data(), 126, 0, handler_context_, pressure_writer);
+      handler_(&input[126], 2, 126, handler_context_, pressure_writer);
+      EXPECT_EQ(write_counts_, (std::vector<uint64_t>{126, 3}));
+    } else {
+      handler_(input.data(), input.size(), 0, handler_context_, pressure_writer);
+      EXPECT_EQ(write_counts_, (std::vector<uint64_t>{129}));
+    }
+    EXPECT_FALSE(overflow_.empty());
+    run_ready_packets();
+    EXPECT_EQ(dispatches_retired_, 0u);
+    EXPECT_EQ(load_signal(producer_done), 1);
+    EXPECT_EQ(load_signal(consumer_done), 1);
+
+    store_signal(start, 0);
+    run_ready_packets();
+    ASSERT_EQ(dispatches_retired_, 1u);
+    ASSERT_EQ(drain_(), 0);
+    run_ready_packets();
+    EXPECT_EQ(retries_retired_, 1u);
+    EXPECT_TRUE(ring_.empty());
+    EXPECT_TRUE(overflow_.empty());
+    EXPECT_EQ(load_signal(signal_), 0);
+    EXPECT_EQ(load_signal(producer_done), 0);
+    EXPECT_EQ(load_signal(consumer_done), 0);
+    EXPECT_EQ(finish_(), 0);
+  }
+
+  std::deque<hsa_kernel_dispatch_packet_t> ring_;
+  std::deque<hsa_kernel_dispatch_packet_t> overflow_;
+  std::vector<uint64_t> write_counts_;
+  hsa_signal_t complete_between_writes_ = {};
+  bool retry_pending_ = false;
+  size_t retries_retired_ = 0;
+  size_t dispatches_retired_ = 0;
+};
+
+TEST_F(ConSanApplicationQueuePressure, BufferedOrderedBarrierCannotBeOvertaken) {
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  hsa_amd_ext_kernel_dispatch_packet_t dispatch = extended_packet();
+  dispatch.completion_signal = signal_;
+  submit_application(dispatch);
+  ASSERT_EQ(application_completions_.size(), 1u);
+  complete_between_writes_ = application_completions_.front();
+  const hsa_barrier_and_packet_t filler = and_barrier();
+  ring_.assign(kRingCapacity - 2, packet_bytes(&filler));
+
+  hsa_signal_t dependency = {}, first_done = {}, second_done = {};
+  ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &dependency), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &first_done), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &second_done), HSA_STATUS_SUCCESS);
+  const std::array<hsa_barrier_and_packet_t, 2> barriers = {
+      and_barrier(first_done, dependency, true), and_barrier(second_done, {}, true)};
+  handler_(barriers.data(), barriers.size(), 0, handler_context_, pressure_writer);
+  EXPECT_EQ(write_counts_.size(), 1u);
+  EXPECT_FALSE(overflow_.empty());
+  // The first barrier's dependency is still unfulfilled. A second writer
+  // would now have room to put the second barrier ahead of the first.
+  run_ready_packets();
+  EXPECT_EQ(load_signal(first_done), 1);
+  EXPECT_EQ(load_signal(second_done), 1);
+  store_signal(dependency, 0);
+  run_ready_packets();
+  EXPECT_EQ(load_signal(first_done), 0);
+  EXPECT_EQ(load_signal(second_done), 0);
+  EXPECT_TRUE(ring_.empty());
+  EXPECT_TRUE(overflow_.empty());
+  EXPECT_EQ(finish_(), 0);
+}
+
+TEST_F(ConSanApplicationQueuePressure, PublishesAcceptedPrefixOnAdmissionFailure) {
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+  hsa_signal_t rejected = {}, trailing = {};
+  ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &rejected), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(core_.hsa_signal_create_fn(1, 0, nullptr, &trailing), HSA_STATUS_SUCCESS);
+  hsa_amd_ext_kernel_dispatch_packet_t accepted = extended_packet();
+  accepted.completion_signal = signal_;
+  hsa_amd_ext_kernel_dispatch_packet_t invalid = extended_packet();
+  invalid.completion_signal = rejected;
+  invalid.cluster_count_x = 0;
+  const hsa_barrier_and_packet_t barrier = and_barrier(trailing);
+  const std::array<hsa_kernel_dispatch_packet_t, 3> input = {
+      packet_bytes(&accepted), packet_bytes(&invalid), packet_bytes(&barrier)};
+  handler_(input.data(), input.size(), 0, handler_context_, pressure_writer);
+  EXPECT_EQ(write_counts_, (std::vector<uint64_t>{1}));
+  EXPECT_EQ(load_signal(rejected), -1);
+  EXPECT_EQ(load_signal(trailing), -1);
+  EXPECT_EQ(load_signal(signal_), 1);
+  run_ready_packets();
+  EXPECT_EQ(dispatches_retired_, 1u);
+  EXPECT_NE(finish_(), 0);
+  EXPECT_EQ(load_signal(signal_), 0);
+  EXPECT_EQ(statistics_().native_completed, 1u);
+}
+
+TEST_F(ConSanApplicationQueuePressure, SplitCallbacksDrainFullInputRing) {
+  check_full_callback(true);
+}
+
+TEST_F(ConSanApplicationQueuePressure, ExpandedCallbackDrainsFullInputRing) {
+  check_full_callback(false);
 }
 
 TEST_F(ConSanApplicationHsaPlugin, StandardNativeDispatchRetainsTrackedCompletionOwnership) {
@@ -2508,6 +2854,46 @@ TEST_F(ConSanApplicationHsaPlugin, HintedFormatThreeCompletionUsesPlainSignalFor
   EXPECT_EQ(load_signal(signal_), 0);
   EXPECT_EQ(forwarding_calls_, 1u);
   EXPECT_EQ(core_.hsa_signal_destroy_fn(signal_), HSA_STATUS_SUCCESS);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, BinaryHintStoresZeroInsteadOfDecrementingCounter) {
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  signal_hints_ = true;
+  ASSERT_TRUE(create_queue_and_signal());
+  auto_complete_ = false;
+  hsa_amd_ext_kernel_dispatch_packet_t packet = extended_packet();
+  const std::array<uint64_t, 2> interrupt_modes = {AMD_SIGNAL_HINT_INTR_DEFAULT,
+                                                   AMD_SIGNAL_HINT_INTR_NONE};
+  for (size_t index = 0; index < interrupt_modes.size(); ++index) {
+    amd_signal_from_handle(signal_.handle)->event_id = index == 0 ? 42 : 0;
+    store_signal(signal_, 3);
+    packet.completion_signal =
+        hsa_amd_signal_set_hints(signal_, AMD_SIGNAL_HINT_VALUE_BINARY | interrupt_modes[index]);
+    submit_application(packet);
+    ASSERT_EQ(application_completions_.size(), index + 1);
+    EXPECT_EQ(load_signal(signal_), 3);
+    store_signal(application_completions_.back(), 0);
+    ASSERT_EQ(drain_(), 0);
+    EXPECT_EQ(load_signal(signal_), 0);
+  }
+  EXPECT_EQ(statistics_().native_completed, 2u);
+}
+
+TEST_F(ConSanApplicationHsaPlugin, InterruptSuppressionRejectsAnEventBackedCompletion) {
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  signal_hints_ = true;
+  ASSERT_TRUE(create_queue_and_signal());
+  amd_signal_from_handle(signal_.handle)->event_id = 42;
+  store_signal(signal_, 2);
+  hsa_amd_ext_kernel_dispatch_packet_t packet = extended_packet();
+  packet.completion_signal = hsa_amd_signal_set_hints(signal_, AMD_SIGNAL_HINT_INTR_ON_ZERO);
+  submit_application(packet);
+  EXPECT_TRUE(application_packets_.empty());
+  EXPECT_EQ(load_signal(signal_), -1);
+  EXPECT_EQ(core_.hsa_signal_destroy_fn(signal_), HSA_STATUS_SUCCESS);
+  EXPECT_NE(finish_(), 0);
 }
 
 TEST_F(ConSanApplicationHsaPlugin, RejectedHintedDispatchAndBarrierNotifyPlainSignals) {
@@ -2723,8 +3109,8 @@ TEST_F(ConSanApplicationHsaPlugin, ProfiledDispatchPublishesItsOwnTimestampsBefo
   for (size_t index = 0; index < times.size(); ++index) {
     store_signal(signal_, 1);
     const uint64_t time_hint = index == 0 ? AMD_SIGNAL_HINT_TS_ON : AMD_SIGNAL_HINT_TS_INHERIT;
-    packet.completion_signal = hsa_amd_signal_set_hints(
-        signal_, time_hint | AMD_SIGNAL_HINT_INTR_ON_ZERO | AMD_SIGNAL_HINT_VALUE_BINARY);
+    packet.completion_signal =
+        hsa_amd_signal_set_hints(signal_, time_hint | AMD_SIGNAL_HINT_INTR_ON_ZERO);
     submit_application(packet);
     ASSERT_EQ(application_completions_.size(), index + 1);
 
