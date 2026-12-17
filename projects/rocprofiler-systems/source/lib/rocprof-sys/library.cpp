@@ -1009,9 +1009,8 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
             "rocprofsys_init(...) called multiple times with different arguments for "
             "mode and/or is_binary_rewrite:"
             "\n    Invocation #1: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)"
-            "\n    Invocation #%i: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)",
-            _args.first.data(), std::to_string(_args.second).c_str(), _count + 1, _mode,
-            std::to_string(_is_binary_rewrite)));
+            "\n    Invocation #{}: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)",
+            _args.first, _args.second, _count + 1, _mode, _is_binary_rewrite));
     }
 
     // always the first

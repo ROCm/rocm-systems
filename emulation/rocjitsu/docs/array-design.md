@@ -6,7 +6,7 @@ structures and define their operations. Only the performance-critical array
 work is factored into rj-array. Its API has no one-to-one correspondence with
 the classes or their methods. For example,
 [`RegisterSet::size()` and `RegisterSet::ordinary_size()`](../lib/rocjitsu/src/rocjitsu/isa/register_set.h)
-both call `rj_array_count_bits_u64`. The class chooses which words represent
+both call `rj_internal_array_count_bits_u64`. The class chooses which words represent
 the requested registers. The routine counts the set bits in those words.
 
 Each call is stateless and reentrant. It runs synchronously on the calling CPU

@@ -1004,8 +1004,11 @@ VFmaMixF32Vop3p::VFmaMixF32Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
-  src0.set_register_byte_mask(
-      src0.decoded_vgpr() && (inst_.op_sel_hi & 1) ? ((inst_.op_sel & 1) ? 0xc : 0x3) : 0xf);
+  src0.set_register_byte_mask(inst_.src0 != amdgpu::SRC_DPP &&
+                                      !amdgpu::dpp::is_src_dpp8(inst_.src0) &&
+                                      src0.decoded_vgpr() && (inst_.op_sel_hi & 1)
+                                  ? ((inst_.op_sel & 1) ? 0xc : 0x3)
+                                  : 0xf);
   src1.set_register_byte_mask(
       src1.decoded_vgpr() && (inst_.op_sel_hi & 2) ? ((inst_.op_sel & 2) ? 0xc : 0x3) : 0xf);
   src2.set_register_byte_mask(
@@ -1086,8 +1089,11 @@ VFmaMixloF16Vop3p::VFmaMixloF16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
-  src0.set_register_byte_mask(
-      src0.decoded_vgpr() && (inst_.op_sel_hi & 1) ? ((inst_.op_sel & 1) ? 0xc : 0x3) : 0xf);
+  src0.set_register_byte_mask(inst_.src0 != amdgpu::SRC_DPP &&
+                                      !amdgpu::dpp::is_src_dpp8(inst_.src0) &&
+                                      src0.decoded_vgpr() && (inst_.op_sel_hi & 1)
+                                  ? ((inst_.op_sel & 1) ? 0xc : 0x3)
+                                  : 0xf);
   src1.set_register_byte_mask(
       src1.decoded_vgpr() && (inst_.op_sel_hi & 2) ? ((inst_.op_sel & 2) ? 0xc : 0x3) : 0xf);
   src2.set_register_byte_mask(
@@ -1176,8 +1182,11 @@ VFmaMixhiF16Vop3p::VFmaMixhiF16Vop3p(const MachineInst *inst)
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
-  src0.set_register_byte_mask(
-      src0.decoded_vgpr() && (inst_.op_sel_hi & 1) ? ((inst_.op_sel & 1) ? 0xc : 0x3) : 0xf);
+  src0.set_register_byte_mask(inst_.src0 != amdgpu::SRC_DPP &&
+                                      !amdgpu::dpp::is_src_dpp8(inst_.src0) &&
+                                      src0.decoded_vgpr() && (inst_.op_sel_hi & 1)
+                                  ? ((inst_.op_sel & 1) ? 0xc : 0x3)
+                                  : 0xf);
   src1.set_register_byte_mask(
       src1.decoded_vgpr() && (inst_.op_sel_hi & 2) ? ((inst_.op_sel & 2) ? 0xc : 0x3) : 0xf);
   src2.set_register_byte_mask(

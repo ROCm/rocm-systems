@@ -36,6 +36,18 @@ std::string_view access_name(AccessKind access) {
   return "unknown";
 }
 
+std::string_view publication_order(PublicationRelease release) {
+  switch (release) {
+  case PublicationRelease::Device:
+    return "acq_rel";
+  case PublicationRelease::Absent:
+    return "acquire";
+  case PublicationRelease::Unknown:
+    return "unknown";
+  }
+  return "unknown";
+}
+
 void write_flat_confidence(std::ostream &out, FlatAssumption assumption) {
   if (assumption == FlatAssumption::None)
     out << ",\"confidence\":\"exact\"";
@@ -160,6 +172,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       << (result.has_dual_ranges ? "multi_range_" : "single_range_")
       << (result.has_transpose ? "transpose_" : "")
       << (!result.scope                                            ? "mixed_scopes"
+          : *result.scope == ScopeKind::DevicePublication          ? "device_publication"
           : *result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
                                                                    : "no_sync_bounded_1d")
       << "\",\"lds_analysis\":\"" << (result.executions.empty() ? "not_performed" : "performed")
@@ -310,6 +323,33 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     }
     out << "],\"cross_wave_examples\":";
     write_examples(out, execution.cross_wave_examples);
+    if (result.scope == ScopeKind::DevicePublication) {
+      out << ",\"publication_isolated\":" << (execution.publication_isolated ? "true" : "false")
+          << ",\"publication_modifiers_closed\":"
+          << (execution.publication_modifiers_closed ? "true" : "false")
+          << ",\"publication_addend_proven\":"
+          << (execution.publication_addend_proven ? "true" : "false")
+          << ",\"publication_outcomes_usable\":"
+          << (execution.publication_outcomes_usable ? "true" : "false")
+          << ",\"possible_token_stores\":[";
+      for (size_t i = 0; i < execution.possible_token_stores.size(); ++i)
+        out << (i ? "," : "") << execution.possible_token_stores[i];
+      out << "],\"publication_outcomes\":[";
+      for (size_t i = 0; i < execution.publication_outcomes.size(); ++i) {
+        const auto &event = execution.publication_outcomes[i];
+        out << (i ? "," : "") << "{\"wave\":" << event.wave
+            << ",\"lane\":0,\"occurrence\":1,\"site\":" << event.site
+            << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
+            << ",\"new\":";
+        if (execution.publication_outcomes_usable && execution.publication_addend_proven)
+          out << event.new_value;
+        else
+          out << "null";
+        out << ",\"preceding_sequence\":" << event.preceding_sequence << ",\"order\":\""
+            << publication_order(execution.publication_release) << "\",\"scope\":\"device\"}";
+      }
+      out << ']';
+    }
     out << ",\"unresolved_examples\":";
     write_examples(out, execution.unresolved_examples);
     out << ",\"ordered_examples\":";

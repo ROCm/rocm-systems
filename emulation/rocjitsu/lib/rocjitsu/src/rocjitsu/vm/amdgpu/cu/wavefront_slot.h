@@ -41,6 +41,14 @@ struct WavefrontKey {
 /// needs: the instruction buffer, the register scoreboard, and the wave's view
 /// of its memory counters.
 ///
+/// The slot tracks residency, not execution. On a CU whose holds_placed_waves()
+/// is true, the reservation leaves the wave in WfState::PRE_LAUNCH until its
+/// holder calls ComputeUnitCore::launch_wave(). The slot is active() all that
+/// time, so a driver checks Wavefront::state() and fetches nothing for a wave
+/// still in PRE_LAUNCH. The holder can launch waves in any order, and age
+/// records the order of the reservations, so a driver that arbitrates by launch
+/// order records that order itself.
+///
 /// @code
 ///   CU reservation launch() ----> +----------------+
 ///   fetch -------- fetched -----> | WavefrontSlot  | -- next instruction --> dependence check
@@ -66,12 +74,13 @@ public:
   /// @details Discards whatever the previous occupant left, and points fetch
   /// at the wave's entry PC, which the CU sets before the reservation.
   /// @param wave The CU's wavefront for this slot.
-  /// @param arrival Launch order, for oldest-first arbitration.
+  /// @param arrival Reservation order, for oldest-first arbitration.
   void launch(Wavefront &wave, uint64_t arrival);
   /// @brief Return the slot to idle once its wave has halted.
   void halt();
 
-  /// @brief Whether a launched wave occupies the slot and has not halted.
+  /// @brief Whether a wave occupies the slot and has not halted.
+  /// @details Reports residency: a wave held in PRE_LAUNCH is active.
   bool active() const;
 
   /// @brief Discard the wave's reserved, unissued instructions.
@@ -138,7 +147,7 @@ public:
 
   Wavefront *wf = nullptr; ///< The CU's wavefront for this slot, once one has launched.
   uint64_t generation = 0; ///< Dispatch generation of the launched wave.
-  uint64_t age = 0;        ///< Launch order, for oldest-first arbitration.
+  uint64_t age = 0;        ///< Reservation order, for oldest-first arbitration.
   uint64_t epoch = 0;      ///< Bumped by a squash; older unissued work is discarded.
   /// Fetched instructions, oldest first. A vector: it holds a few entries, and
   /// keeps its capacity across launches, so retiring an entry frees only its
@@ -170,7 +179,8 @@ private:
 /// the CU reserves for a dispatch, and releases the handler on destruction.
 /// Construct it before the CU dispatches, and only one per CU. A reservation
 /// is not a launch: a dispatch that fails after reserving frees the wave
-/// without notice, so check WavefrontSlot::active() after dispatch.
+/// without notice, so check WavefrontSlot::active() after dispatch, and a CU
+/// that holds placed waves starts each one later (see WavefrontSlot).
 class WavefrontSlots {
 public:
   /// @param cu The CU whose slots to track; not owned, must outlive this.

@@ -55,14 +55,16 @@ void fp8_narrow_x86_64_v4(uint32_t exec_mask, uint32_t mode, bool saturate, uint
                           const uint32_t *a, const uint32_t *b, Fp8NarrowPolicy policy,
                           bool flush_out, bool flush_in) {
   static_assert(!Gfx12PackedFp8 || (!Bf8 && !Stochastic && !Half));
-  unsigned shift = Stochastic ? ((mode >> 16) & 3) * 8 : mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  unsigned shift = Stochastic                            ? ((mode >> 16) & 3) * 8
+                   : mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16
+                                                         : 0;
   auto count = _mm_cvtsi32_si128(int(shift));
   uint32_t selected_bits = (Stochastic ? 255U : 65535U) << shift;
   auto selected = _mm512_set1_epi32(int(selected_bits));
-  auto keep_a = _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  auto flip_a = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
-  auto keep_b = _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_B ? INT32_MAX : -1);
-  auto flip_b = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_B ? INT32_MIN : 0);
+  auto keep_a = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  auto flip_a = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  auto keep_b = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? INT32_MAX : -1);
+  auto flip_b = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? INT32_MIN : 0);
   const auto narrow = [&](__m512i raw, __m512i seed, auto gfx1250) {
     if constexpr (Gfx12PackedFp8) {
       // gfx1250 saturates infinities like finite overflow.
@@ -105,7 +107,7 @@ void fp8_narrow_x86_64_v4(uint32_t exec_mask, uint32_t mode, bool saturate, uint
         if constexpr (!Stochastic) {
           bv = widen(_mm512_srli_epi32(av, 16));
         }
-        if (Stochastic && (mode & RJ_ARITH_ALU_HIGH_A)) {
+        if (Stochastic && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A)) {
           av = _mm512_srli_epi32(av, 16);
         }
         av = widen(av);

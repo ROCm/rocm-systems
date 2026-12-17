@@ -94,8 +94,9 @@ inline I logarithm(I value, I exponent, int zero_lod) {
                          _mm_cmpeq_epi32(value, zero()));
 }
 // Evaluate normalized gradient precision stages, then SIMD integer norms/logarithms.
-inline void footprints(int count, const rj_arith_image_gradients *input, const uint32_t *extents,
-                       int dimensions, ImageLodAxes *output) {
+inline void footprints(int count, const rj_internal_arith_image_gradients *input,
+                       const uint32_t *extents, int dimensions, int min_exponent,
+                       ImageLodAxes *output) {
   int extent_exponents[3]{};
   double extent_mantissas[3]{};
   for (int axis = 0; axis < dimensions; ++axis) {
@@ -107,7 +108,7 @@ inline void footprints(int count, const rj_arith_image_gradients *input, const u
     unsigned repair = 0;
     D scaled[6]{};
     I coordinate_exponents[3]{};
-    auto common = _mm_set1_epi32(-2048);
+    auto common = _mm_set1_epi32(min_exponent);
     for (int axis = 0; axis < dimensions; ++axis) {
       D gradients[2];
       for (int half = 0; half < 2; ++half) {
@@ -204,7 +205,8 @@ inline void footprints(int count, const rj_arith_image_gradients *input, const u
     }
     for (; repair; repair &= repair - 1) {
       const int lane = __builtin_ctz(repair);
-      const auto scalar = image_lod::footprint(input[start + lane], extents, dimensions);
+      const auto scalar =
+          image_lod::footprint(input[start + lane], extents, dimensions, min_exponent);
       for (int i = 0; i < 2; ++i) {
         output[start + lane].norms[i] = scalar.norms[i];
         output[start + lane].lods[i] = scalar.lods[i];

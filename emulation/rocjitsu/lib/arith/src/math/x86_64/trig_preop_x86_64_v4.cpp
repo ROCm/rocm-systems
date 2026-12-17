@@ -46,7 +46,7 @@ void trig_preop_x86_64_v4(uint32_t exec_mask, uint32_t mode, bool flush_output, 
       value = _mm512_maskz_mov_epi64(
           _mm512_cmpgt_epi64_mask(value, _mm512_set1_epi64(0xfffffffffffff)), value);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       value = _mm512_min_epi64(value, _mm512_set1_epi64(0x3ff0000000000000));
     }
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(result[0] + lane),

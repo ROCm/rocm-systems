@@ -324,29 +324,26 @@ void rcclSetCeAllReduceFastPath(struct ncclComm* comm) { g_rcclSetCeAllReduceFas
 
 int64_t g_rcclParamDdaEnable = 1;  // rccl_wrap.cc:98 RCCL_PARAM default
 int64_t rcclParamDdaEnable() { return g_rcclParamDdaEnable; }
+// rccl_wrap.cc RCCL_PARAM defaults; init.cc reads both to agree them across ranks.
+int64_t g_rcclParamFp8RsWidenMinRanks = 0;
+int64_t rcclParamFp8RsWidenMinRanks() { return g_rcclParamFp8RsWidenMinRanks; }
+int64_t g_rcclParamFp8RsWidenScratchMb = 64;
+int64_t rcclParamFp8RsWidenScratchMb() { return g_rcclParamFp8RsWidenScratchMb; }
 int64_t g_rcclParamDdaLL = 1;                     // RCCL_PARAM(DdaLL) default
 int64_t rcclParamDdaLL() { return g_rcclParamDdaLL; }
 int64_t g_rcclParamDdaLL128 = kDdaThresholdUnset;  // RCCL_PARAM(DdaLL128) default
 int64_t rcclParamDdaLL128() { return g_rcclParamDdaLL128; }
 
 static size_t DefaultDdaLLThreshold(const struct ncclComm*, ncclFunc_t) { return kDdaLLBaseDefault; }
-static bool DefaultDdaIpcLLWanted(const struct ncclComm*) { return true; }
 // DDA_LL128 unset with no arch table: off.
 static size_t DefaultDdaLL128Threshold(const struct ncclComm*, ncclFunc_t) { return 0; }
 static size_t DefaultDdaVmmThreshold(const struct ncclComm*, ncclFunc_t) { return kDdaVmmBaseDefault; }
-static size_t DefaultDdaScratchPayloadCap(const struct ncclComm*) {
-  return std::max({kDdaLLBaseDefault, kDdaLL128BaseDefault, kDdaVmmBaseDefault});
-}
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLLThreshold = DefaultDdaLLThreshold;
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold = DefaultDdaLL128Threshold;
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaVmmThreshold = DefaultDdaVmmThreshold;
-std::function<size_t(const struct ncclComm*)> g_rcclDdaScratchPayloadCap = DefaultDdaScratchPayloadCap;
-std::function<bool(const struct ncclComm*)> g_rcclDdaIpcLLWanted = DefaultDdaIpcLLWanted;
-bool rcclDdaIpcLLWanted(const ncclComm* comm) { return g_rcclDdaIpcLLWanted(comm); }
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLLThreshold(comm, func); }
 size_t rcclDdaLL128Threshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLL128Threshold(comm, func); }
 size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaVmmThreshold(comm, func); }
-size_t rcclDdaScratchPayloadCap(const ncclComm* comm) { return g_rcclDdaScratchPayloadCap(comm); }
 
 static ncclResult_t DefaultNetRegSegmentCount(struct ncclComm*, struct ncclReg*, int*) { return ncclSuccess; }
 std::function<ncclResult_t(struct ncclComm*, struct ncclReg*, int*)> g_rcclNetRegSegmentCount =
@@ -372,8 +369,6 @@ void ResetRcclWrapFakes() {
   g_rcclDdaLLThreshold = DefaultDdaLLThreshold;
   g_rcclDdaLL128Threshold = DefaultDdaLL128Threshold;
   g_rcclDdaVmmThreshold = DefaultDdaVmmThreshold;
-  g_rcclDdaScratchPayloadCap = DefaultDdaScratchPayloadCap;
-  g_rcclDdaIpcLLWanted = DefaultDdaIpcLLWanted;
   g_rcclUpdateCollectiveProtocol = DefaultNoOpTune;
   g_rcclSetPipelining = DefaultNoOpTune;
   g_rcclOverrideChannels = DefaultOverrideChannels;
@@ -436,6 +431,8 @@ void ResetRcclWrapFakes() {
   g_rcclUseReduceScatterDirect = DefaultUseReduceScatterDirect;
   g_rcclSetCeAllReduceFastPath = DefaultSetCeAllReduceFastPath;
   g_rcclParamDdaEnable = 1;
+  g_rcclParamFp8RsWidenMinRanks = 0;
+  g_rcclParamFp8RsWidenScratchMb = 64;
   g_rcclNetRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetGraphRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetRegCommitCalls = 0;

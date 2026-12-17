@@ -199,6 +199,18 @@ inline uint leastBitSet64(uint64_t value) {
 #endif
 }
 
+//! Index of the most significant set bit (floor of log2), or -1 for zero.
+inline uint mostBitSet64(uint64_t value) {
+#if defined(_WIN64)
+  unsigned long idx;
+  return _BitScanReverse64(&idx, (unsigned __int64)value) ? idx : (uint)-1;
+#elif defined(__GNUC__)
+  return value ? 63 - __builtin_clzll(value) : (uint)-1;
+#else
+  return value ? log2(value) : (uint)-1;
+#endif
+}
+
 template <typename T> inline uint countBitsSet(T value) {
   return (sizeof(T) == 8) ? countBitsSet64((uint64_t)value) : countBitsSet32((uint32_t)value);
 }

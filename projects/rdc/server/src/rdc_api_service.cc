@@ -650,6 +650,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   target->set_max_gpu_memory_used(src.max_gpu_memory_used);
   target->set_ecc_correct(src.ecc_correct);
   target->set_ecc_uncorrect(src.ecc_uncorrect);
+  target->set_pcie_lc_perf_other_end_recovery_count(src.pcie_lc_perf_other_end_recovery_count);
+  target->set_pcie_nak_sent_count_acc(src.pcie_nak_sent_count_acc);
+  target->set_pcie_nak_rcvd_count_acc(src.pcie_nak_rcvd_count_acc);
 
   ::rdc::JobStatsSummary* stats = target->mutable_power_usage();
   stats->set_max_value(src.power_usage.max_value);

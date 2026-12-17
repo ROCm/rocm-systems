@@ -749,48 +749,6 @@ void AqlQueue::FreeQueueMemory() {
   ring_buf_metadata_alloc_bytes_ = 0;
 }
 
-void AqlQueue::CloseRingBufferFD(const char* ring_buf_shm_path, int fd) const {
-#ifdef __linux__
-#if !defined(HAVE_MEMFD_CREATE)
-  shm_unlink(ring_buf_shm_path);
-#endif
-  close(fd);
-#else
-  assert(false && "Function only needed on Linux.");
-#endif
-}
-
-int AqlQueue::CreateRingBufferFD(const char* ring_buf_shm_path,
-                                 uint32_t ring_buf_phys_size_bytes) const {
-#if defined(__linux__) || defined(__FreeBSD__)
-  int fd;
-
-  fd = memfd_create(ring_buf_shm_path, 0);
-
-  if (fd != -1) {
-    if (ftruncate(fd, ring_buf_phys_size_bytes) == 0) {
-      return fd;
-    }
-    close(fd);
-    return -1;
-  }
-
-  fd = shm_open(ring_buf_shm_path, O_CREAT | O_RDWR | O_EXCL, S_IRUSR | S_IWUSR);
-
-  if (fd == -1) return -1;
-
-  if (posix_fallocate(fd, 0, ring_buf_phys_size_bytes) != 0) {
-    CloseRingBufferFD(ring_buf_shm_path, fd);
-    return -1;
-  }
-
-  return fd;
-#else
-  assert(false && "Function only needed on Linux and FreeBSD.");
-  return -1;
-#endif
-}
-
 void AqlQueue::Suspend() {
   suspended_ = true;
   auto err =
@@ -1630,6 +1588,12 @@ bool AqlQueue::ExceptionHandler(hsa_signal_value_t error_code, void* arg) {
     queue->MarkVMFaulted();
     core::Runtime::runtime_singleton_->SignalVMFault();
     log_warning_n(1,"Queue error - HSA_STATUS_ERROR_MEMORY_FAULT\n");
+    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
+      // DXG delivers no HSA_EVENTTYPE_MEMORY, so VMFaultHandler never runs.
+      if (queue->errors_callback_ != nullptr) {
+        queue->errors_callback_(errorCode, queue->public_handle(), queue->errors_data_);
+      }
+    }
     return exceptionHandlerDone();
   }
 
@@ -1786,6 +1750,18 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   // pm4_ib_buf_ is a shared resource, so mutually exclude here.
   std::lock_guard<std::mutex> lock(pm4_ib_mutex_);
 
+  // Create the completion signal before reserving a slot, so a failure here
+  // cannot leave a reserved slot that is never published.
+  hsa_signal_t local_signal = {0};
+  hsa_status_t err = HSA_STATUS_SUCCESS;
+  if (!in_signal) {
+    err = hsa_signal_create(1, 0, NULL, &local_signal);
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "hsa_signal_create failed in ExecutePM4");
+      throw AMD::hsa_exception(err, "Failed to create signal for PM4 execution.");
+    }
+  }
+
   // Obtain reference to any container queue.
   core::Queue* queue = core::Queue::Convert(public_handle());
 
@@ -1818,8 +1794,6 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   // To respect multi-producer semantics, first buffer commands for the queue slot.
   constexpr uint32_t slot_size_dw = uint32_t(slot_size_b / sizeof(uint32_t));
   uint32_t slot_data[slot_size_dw];
-  hsa_signal_t local_signal = {0};
-  hsa_status_t err = HSA_STATUS_SUCCESS;
 
   // Construct an AQL packet to jump to the PM4 IB.
   struct amd_aql_pm4_ib {
@@ -1830,11 +1804,6 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
     uint32_t reserved[8];
     hsa_signal_t completion_signal;
   };
-
-  if (!in_signal) {
-    err = hsa_signal_create(1, 0, NULL, &local_signal);
-    assert(err == HSA_STATUS_SUCCESS);
-  }
 
   constexpr uint32_t AMD_AQL_FORMAT_PM4_IB = 0x1;
 
@@ -1869,12 +1838,18 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
 
   // Wait for the packet to be consumed.
   if (!in_signal) {
-    hsa_signal_value_t ret;
-    ret = hsa_signal_wait_scacquire(local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1,
-                                    HSA_WAIT_STATE_ACTIVE);
+    // hsa_signal_wait_scacquire may return spuriously, so loop until the value
+    // actually satisfies the wait condition: LT with compare value 1.
+    do {
+      hsa_signal_value_t ret = hsa_signal_wait_scacquire(
+          local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1, HSA_WAIT_STATE_ACTIVE);
+      if (ret < 1) break;
+    } while (true);
     err = hsa_signal_destroy(local_signal);
-    assert(ret == 0 && err == HSA_STATUS_SUCCESS);
-    (void)ret;
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "hsa_signal_destroy failed");
+      log_warning_n(1, "AqlQueue::ExecutePM4: hsa_signal_destroy failed, status %d.\n", err);
+    }
   }
   (void)err;
 }

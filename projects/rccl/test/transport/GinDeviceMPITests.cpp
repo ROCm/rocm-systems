@@ -532,7 +532,7 @@ enum class DeviceTimeoutCase : int {
   WaitCounter,
   Flush,
   FlushAsyncWait,
-  CApi,
+  AllOps,
 };
 
 }  // namespace
@@ -2968,11 +2968,10 @@ TEST_F(GinMPIDeviceTests, Barrier_TwoRanks) {
   constexpr int kIters = 16;
 
   // railGinBarrierCount=1 covers our 1-CTA launch (barrierIndex=0). The
-  // barrier session uses the rail-team GIN barrier pool that the runtime
-  // allocates via ncclGinBarrierCreateRequirement, which reserves
-  // nBarriers*railTeam.nRanks cells -- one per source rank per barrier -- so
-  // a cell lives at
-  // (handle.signal0 + barrierIndex*railTeam.nRanks + srcRank). That pool is
+  // barrier session uses the rail-team GIN barrier pool, which reserves
+  // ncclGinBarrierSlots() cells per barrier (one per source rank, at least 2),
+  // so a cell lives at (handle.signal0 + barrierIndex*slots + srcRank) and a
+  // 1-rank rail team strides by 2. That pool is
   // appended after the user-facing ginSignalCount range, so it never shifts
   // user signal indices.
   //
@@ -9517,14 +9516,11 @@ __global__ void timeoutFlushAsyncWaitKernel(ncclWindow_t srcWin, ncclWindow_t ds
   if (t == 0) results[3 * n] = peerDone;
 }
 
-// The ncclGin_C C entry points these kernels covered left nccl_device in NCCL 2.32.6 (upstream 0c0b366be6d). Their
-// successor, the ncclIr* ABI (bindings/ir/nccl_device_ir.h), is declaration-only and resolved from the optional
-// libnccl_device.bc / LTO-IR (NCCL_EMIT_LLVM_IR), exercised by bindings/ir/tests, so these in-tree kernels drive the
-// same operations through the ALL-mask C++ ncclGin, which the old C entry points forwarded to. Each call keeps the old
-// arguments: no signal/counter unless named, CTA/thread coops, no descriptor, and the same timeouts and orders.
-__global__ void timeoutCApiBeforeKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclWindow_t sigWin, int peer,
-                                        uint64_t shortCycles, uint64_t longCycles, int* results,
-                                        struct ncclDevComm devComm) {
+// Each of the five timed operations, waitSignal (indexed and VA), waitCounter, flush and flushAsync + wait, times out
+// while unmet. All but the VA waitSignal then succeed once met, the indexed waitSignal in timeoutAllOpsAfterKernel.
+__global__ void timeoutAllOpsBeforeKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclWindow_t sigWin, int peer,
+                                          uint64_t shortCycles, uint64_t longCycles, int* results,
+                                          struct ncclDevComm devComm) {
   ncclGin net{devComm, /*contextIndex=*/0};
   ncclTeam team = ncclTeamWorld(devComm);
   const auto ord = cuda::memory_order_acquire;
@@ -9565,7 +9561,7 @@ __global__ void timeoutCApiBeforeKernel(ncclWindow_t srcWin, ncclWindow_t dstWin
   }
 }
 
-__global__ void timeoutCApiAfterKernel(int peer, uint64_t longCycles, int* results, struct ncclDevComm devComm) {
+__global__ void timeoutAllOpsAfterKernel(int peer, uint64_t longCycles, int* results, struct ncclDevComm devComm) {
   ncclGin net{devComm, /*contextIndex=*/0};
   const auto ord = cuda::memory_order_acquire;
   if (threadIdx.x == 0) {
@@ -9589,7 +9585,7 @@ __global__ void timeoutPayloadMismatchKernel(const uint8_t* buf, size_t bytes, u
 // Both ranks run the same kernels against each other, so every result is checked on both.
 void GinMPIDeviceTests::runDeviceTimeout(DeviceTimeoutCase timeoutCase) {
   const bool bulk = timeoutCase == DeviceTimeoutCase::Flush || timeoutCase == DeviceTimeoutCase::FlushAsyncWait ||
-                    timeoutCase == DeviceTimeoutCase::CApi;
+                    timeoutCase == DeviceTimeoutCase::AllOps;
   if (auto reason = ginProxyTestSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = clock64WrapReason(); !reason.empty())
@@ -9698,15 +9694,15 @@ void GinMPIDeviceTests::runDeviceTimeout(DeviceTimeoutCase timeoutCase) {
     timeoutFlushAsyncWaitKernel<<<kGinKernelBlocks, n, 0, stream>>>(srcWin, dstWin, peer, budgets.longCycles, dResults,
                                                                    devComm);
     break;
-  case DeviceTimeoutCase::CApi:
+  case DeviceTimeoutCase::AllOps:
     // waitSignal, waitSignal VA, waitCounter, flush and wait unmet, then wait, flush, waitCounter, waitSignal met.
     expected = {ncclTimeout, ncclTimeout, ncclTimeout, ncclTimeout, ncclTimeout,
                 ncclSuccess, ncclSuccess, ncclSuccess, ncclSuccess};
-    timeoutCApiBeforeKernel<<<kGinKernelBlocks, n, 0, stream>>>(srcWin, dstWin, sigWin, peer, budgets.shortCycles,
-                                                               budgets.longCycles, dResults, devComm);
+    timeoutAllOpsBeforeKernel<<<kGinKernelBlocks, n, 0, stream>>>(srcWin, dstWin, sigWin, peer, budgets.shortCycles,
+                                                                  budgets.longCycles, dResults, devComm);
     ASSERT_MPI_EQ(hipSuccess, drainTimeoutStream(stream));
     MPI_Barrier(MPI_COMM_WORLD);
-    timeoutCApiAfterKernel<<<kGinKernelBlocks, n, 0, stream>>>(peer, budgets.longCycles, dResults, devComm);
+    timeoutAllOpsAfterKernel<<<kGinKernelBlocks, n, 0, stream>>>(peer, budgets.longCycles, dResults, devComm);
     break;
   }
   ASSERT_MPI_EQ(hipSuccess, drainTimeoutStream(stream));
@@ -9751,8 +9747,8 @@ TEST_F(GinMPIDeviceTests, Timeout_FlushAsyncWait) {
   runDeviceTimeout(DeviceTimeoutCase::FlushAsyncWait);
 }
 
-TEST_F(GinMPIDeviceTests, Timeout_CApi) {
-  runDeviceTimeout(DeviceTimeoutCase::CApi);
+TEST_F(GinMPIDeviceTests, Timeout_AllOps) {
+  runDeviceTimeout(DeviceTimeoutCase::AllOps);
 }
 
 #endif  // MPI_TESTS_ENABLED

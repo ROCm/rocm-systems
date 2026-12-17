@@ -218,7 +218,9 @@
         {"name": "Diagnostics.P2pDisabledReportsNoEdges", "description": "NCCL_RUN_DIAGNOSTICS with NCCL_P2P_DISABLE=1", "test_filter": "Diagnostics.P2pDisabledReportsNoEdges", "timeout": 240},
         {"name": "Diagnostics.ReportOnStdoutOnly", "description": "NCCL_RUN_DIAGNOSTICS report goes to stdout only", "test_filter": "Diagnostics.ReportOnStdoutOnly", "timeout": 240},
         {"name": "Diagnostics.SingleProcessPeerAccessNotice", "description": "NCCL_RUN_DIAGNOSTICS peer-access notice in one process", "test_filter": "Diagnostics.SingleProcessPeerAccessNotice", "timeout": 240},
-        {"name": "Diagnostics.ReportParserOnFixedCapture", "description": "Diagnostics report parser on a fixed capture (no multi-GPU requirement)", "test_filter": "Diagnostics.ReportParserOnFixedCapture", "timeout": 60}
+        {"name": "Diagnostics.ReportParserOnFixedCapture", "description": "Diagnostics report parser on a fixed capture (no multi-GPU requirement)", "test_filter": "Diagnostics.ReportParserOnFixedCapture", "timeout": 60},
+        {"name": "Nccl4pyVersion.BindingsMatchLibrary", "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl", "test_filter": "Nccl4pyVersion.BindingsMatchLibrary", "timeout": 60},
+        {"name": "Nccl4pyVersion.RecordsAtLeast_2_32_6", "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later", "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6", "timeout": 60}
       ]
     },
     "unit_tests_fixtures": {
@@ -241,6 +243,7 @@
         {"name": "VersionInfoTests", "description": "HIP/ROCm version string formatting tests", "test_filter": "VersionInfoTests.*"},
         {"name": "GinDeviceTest", "description": "GIN proxy backend device-leaf tests", "test_filter": "GinDeviceTest.*:GinProxyFlushWaitTest.*:GinProxyPutTest.*"},
         {"name": "GinBackendMaskDispatchTest", "description": "GIN backend-mask put dispatch tests", "test_filter": "GinBackendMaskDispatchTest.*"},
+        {"name": "GinBarrierFlushOrderTest", "description": "GIN barrier fence paths: every (context, peer) flush completes before any signal, Get-fence flushes after signals", "test_filter": "GinBarrierFlushOrderTest.*"},
         {"name": "DdaVecElementAdd", "description": "DDA vecElementAdd float/half/bf16 lane arithmetic on device", "test_filter": "DdaVecElementAdd.*"},
         {"name": "DdaLL128PollWire", "description": "DDA LL128 wire round trip and flag/payload visibility under a same-GPU and a peer-GPU writer", "test_filter": "DdaLL128PollWire.*", "timeout": 180},
         {"name": "DdaLL128ArchGeometry", "description": "DDA LL128 wire helpers at the per-arch line and wave size (64B/wave64 on gfx9, 128B/wave32 on gfx1250): flag placement, payload per slice, aligned and misaligned round trips, ClearWire", "test_filter": "DdaLL128ArchGeometry.*", "timeout": 180},

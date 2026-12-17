@@ -54,7 +54,7 @@ void integer_mul_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const
     } else {
       value = _mm512_mullo_epi32(x, y);
       if constexpr (Bits == 24) {
-        if (mode & RJ_ARITH_ALU_CLAMP) {
+        if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
           auto high = high_product<Signed>(x, y);
           if constexpr (Signed) {
             // A signed product fits iff its high word equals the sign extension
