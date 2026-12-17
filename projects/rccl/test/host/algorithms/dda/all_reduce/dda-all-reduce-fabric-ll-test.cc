@@ -1269,7 +1269,9 @@ class DdaAllReduceFabricLLGfx1250Microtest : public DdaAllReduceFabricLLMicrotes
     // The SPX table's narrow LL one-shot blocks, for 16 ranks or fewer only (ddaNarrowMaxRanks).
     g_rcclDdaFabricNarrowThreads = [](const ncclComm* c) { return c->nRanks <= 16 ? 256 : 0; };
     comm().WarpSize = 32;
-    comm().ddaScratchBytes = 1u << 30;
+    // Unequal regions, so a kernel's bank argument shows which region it stages through.
+    comm().ddaRegionLL.bytes = size_t{1} << 30;
+    comm().ddaRegionLL128.bytes = size_t{1} << 31;
     comm().ddaReadMarksDev = kReadMarks;
     // The gfx1250 tables' AllReduce LL128 tier: on at every rank count.
     g_rcclDdaLL128Threshold = [](const ncclComm*, ncclFunc_t func) {
@@ -1347,7 +1349,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParUpTo2KiBFrom32KiBOfBlockWi
     EXPECT_EQ(launch.sharedMemBytes, 0u) << "static LDS only";
     EXPECT_EQ(Reported(c.nRanks, c.bytes), c.blocks) << c.nRanks << " " << c.bytes;
     ASSERT_EQ(launch.args.size(), 10u);
-    EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaPeerPtrsDev);
+    EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaRegionLL.peersDev);
     EXPECT_EQ(launch.Arg<bf16*>(1), kRecvbuff);
     EXPECT_EQ(launch.Arg<const bf16*>(2), kSendbuff);
     EXPECT_EQ(launch.Arg<size_t>(3), c.bytes / sizeof(bf16));
@@ -1490,9 +1492,10 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParOneShotGridAndSplit) {
     EXPECT_EQ(launch.sharedMemBytes, c.threads / 32 * kSliceWire) << "a wire slice of LDS a warp";
     // The split-send kernel takes the team blocks after the one-shot's arguments; without a split they are the grid.
     ASSERT_EQ(launch.args.size(), c.split ? 13u : 11u);
+    EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaRegionLL128.peersDev);
     EXPECT_EQ(launch.Arg<size_t>(3), c.bytes);
     EXPECT_EQ(launch.Arg<size_t>(8), (c.bytes + kSliceData - 1) / kSliceData);
-    EXPECT_EQ(launch.Arg<size_t>(9), size_t{1} << 29);
+    EXPECT_EQ(launch.Arg<size_t>(9), size_t{1} << 30);
     if (c.split) {
       EXPECT_EQ(launch.Arg<int>(11), c.teamBlocks) << c.nRanks << " " << c.bytes;
     }
@@ -1763,8 +1766,10 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParTwoShotFrom128KiBShards
   EXPECT_EQ(launch.sharedMemBytes, 256 / 32 * kSliceWire) << "a wire slice of LDS a warp";
   ASSERT_EQ(launch.args.size(), 11u);
   const size_t shard = (1 << 20) / 8;
+  EXPECT_EQ(launch.Arg<bf16**>(0), comm().ddaRegionLL128.peersDev);
   EXPECT_EQ(launch.Arg<size_t>(3), shard);
   EXPECT_EQ(launch.Arg<size_t>(8), (shard + kSliceData - 1) / kSliceData);
+  EXPECT_EQ(launch.Arg<size_t>(9), size_t{1} << 30);
   // 16 B under 128 KiB shards, and 64 KiB shards, keep the rule's spread.
   EXPECT_EQ(RunBytes(8, (1 << 20) - 8 * 16).kernel, LLTypeTier(true, ncclBfloat16, 8));
   const DdaLaunch& small = RunBytes(16, 1 << 20);
@@ -1811,6 +1816,20 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParGridsKeepTheEpochCells)
   comm().ddaLLEpochLen = 40;
   EXPECT_EQ(RunBytes(4, 1 << 20).grid.x, 40u);  // 547 slices on 40 blocks of four groups
   EXPECT_EQ(RunBytes(4, 1 << 20).block.x, 512u);
+}
+
+// LL128 picks need the LL128 region's slot: 3 slices at 16 ranks and 4 KiB, 69 for the 8-rank 1 MiB two-shot. A bank
+// 128 B short keeps the rule.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParPicksFitTheLL128RegionsSlots) {
+  comm().ddaRegionLL128.bytes = 2 * 3 * 16 * kSliceWire;
+  EXPECT_EQ(RunBytes(16, 4 << 10).kernel, (LL128SplitSendPP<bf16, 0>()));
+  comm().ddaRegionLL128.bytes -= 256;
+  EXPECT_EQ(RunBytes(16, 4 << 10).kernel, LLTypeTier(false, ncclBfloat16, 16));
+  EXPECT_EQ(Reported(16, 4 << 10), 2u);
+  comm().ddaRegionLL128.bytes = 2 * 2 * 69 * 8 * kSliceWire;
+  EXPECT_EQ(RunBytes(8, 1 << 20).kernel, (LL128TwoShotPP<bf16, 8>()));
+  comm().ddaRegionLL128.bytes -= 256;
+  EXPECT_EQ(RunBytes(8, 1 << 20).kernel, LLTypeTier(true, ncclBfloat16, 8));
 }
 
 // With the AllReduce LL128 tier off (RCCL_DDA_LL128=0 or RCCL_DDA_LL128_THRESHOLD=0) no LL128 kernel runs: the LL128
