@@ -983,6 +983,11 @@ GpuPciDevice::make_sdma_callbacks(const amdgpu::SdmaQueueContext &context) {
     state->ring_generation_ = sdma_->ring_generations()[context.engine_id];
     callbacks.ring_stop = state->ring_stop_.get_token();
     driver_sdma_states_[context.engine_id] = state;
+    const auto *nbif = blocks_.find(IpHardwareId::Nbif, 0);
+    if (nbif && block_profile_->nbif.supports(*nbif) && block_profile_->nbif.sdma_hdp) {
+      callbacks.hdp_registers = block_profile_->nbif.sdma_hdp(
+          IpRegisterWindow(registers_, nbif->register_bases, "SDMA HDP"));
+    }
   }
   callbacks.read_register = [state](uint32_t address) {
     const SdmaPciEffectResult result =

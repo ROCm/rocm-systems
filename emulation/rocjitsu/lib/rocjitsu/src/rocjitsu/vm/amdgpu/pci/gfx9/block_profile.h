@@ -21,7 +21,8 @@ gfx9_block_profile(IsaFamily isa, IpBlockVersion gc, IpBlockVersion at_hub, IpBl
       .gc_hub = gc9_hub_layout(gc),
       .mm_hub = kMmHub18,
       .interrupts = oss4_ring_layout(oss_revision),
-      .nbif = {has_nbif79_registers, kGfx9HdpFlushDword, make_nbio79_partition_registers},
+      .nbif = {has_nbif79_registers, kGfx9HdpFlushDword, make_nbio79_partition_registers,
+               sdma44_hdp_registers},
       .management = management,
   };
 }
