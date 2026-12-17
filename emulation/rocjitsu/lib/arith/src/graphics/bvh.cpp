@@ -10,12 +10,14 @@
 namespace {
 using namespace rocjitsu::arith;
 // Validate before accessing operands and compute every result before committing D.
-template <int Lanes>
+template <int Lanes, bool Gfx115x = false>
 int execute(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
             const void *nodes, uint32_t node_stride, ExecMask<Lanes> fetch_mask,
             const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls) {
-  if (int error = loose_only(flags, false)) {
-    return error;
+  if constexpr (!Gfx115x) {
+    if (int error = loose_only(flags, false)) {
+      return error;
+    }
   }
   if (int error = validate(flags, mode)) {
     return error;
@@ -39,7 +41,8 @@ int execute(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
     kernel = bvh_x86_64_v3;
   }
 #endif
-  kernel(Lanes, exec_mask, fetch_mask, nodes, node_stride, rays, *controls, result);
+  kernel(Lanes, exec_mask, fetch_mask, nodes, node_stride, rays, *controls, result,
+         Gfx115x && is_exact(flags));
   if (exec_mask == ~ExecMask<Lanes>(0)) {
     for (int i = 0; i < 4; ++i) {
       __builtin_memcpy(d[i], result + i * Lanes, Lanes * sizeof(uint32_t));
@@ -75,4 +78,20 @@ int rj_internal_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_
                                                   const rj_internal_arith_bvh_controls *controls) {
   return execute<64>(flags, exec_mask, instruction_flags, d, nodes, node_stride, fetch_mask, rays,
                      controls);
+}
+
+// Use the gfx1151 intersection rules for bit-exact RDNA 3.5 requests.
+int rj_internal_arith_image_bvh_intersect_ray_w32_gfx1150(
+    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const void *nodes, uint32_t node_stride, uint32_t fetch_mask,
+    const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls) {
+  return execute<32, true>(flags, exec_mask, instruction_flags, d, nodes, node_stride, fetch_mask,
+                           rays, controls);
+}
+int rj_internal_arith_image_bvh_intersect_ray_w64_gfx1150(
+    uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const void *nodes, uint32_t node_stride, uint64_t fetch_mask,
+    const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls) {
+  return execute<64, true>(flags, exec_mask, instruction_flags, d, nodes, node_stride, fetch_mask,
+                           rays, controls);
 }

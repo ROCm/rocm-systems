@@ -471,8 +471,8 @@ public:
   bool setup_topology(const config::KfdDeviceConfig &dev, uint32_t num_xcc,
                       const config::PciDeviceConfig &pci = {});
   bool setup_topology(const std::vector<config::KfdDeviceConfig> &devs, uint32_t num_xcc,
-                      bool publish_peer_links = true, bool strict_render_minor = false,
-                      const config::PciDeviceConfig &pci = {});
+                      Sysfs::PeerLinks peers = Sysfs::PeerLinks::LegacyXgmi,
+                      bool strict_render_minor = false, const config::PciDeviceConfig &pci = {});
   /// @brief Whether render-node opens must match a configured minor exactly.
   /// @details False preserves the legacy single-GPU fallback that claims other
   /// render minors; manifests and multi-GPU sessions use exact matching.
@@ -1083,7 +1083,7 @@ private:
   int wait_events_ioctl(KfdProcess &proc, void *arg);
   int import_dmabuf_ioctl(KfdProcess &proc, void *arg);
   int export_dmabuf_ioctl(KfdProcess &proc, void *arg);
-  int get_dmabuf_info_ioctl(KfdProcess &proc, void *arg);
+  int get_dmabuf_info_ioctl(void *arg);
   int ipc_export_handle_ioctl(KfdProcess &proc, void *arg, std::unique_lock<std::mutex> &op_lock);
   int promote_local_alias_for_ipc(KfdProcess &proc, uint64_t handle,
                                   const KfdProcess::GpuAliasRecord &alias,
@@ -1439,6 +1439,8 @@ private:
   /// @brief Per-GPU topology info captured at setup_topology, indexed to match
   /// gpus_. Feeds the AMDKFD_IOC_DBG_TRAP device snapshot.
   std::vector<Sysfs::GpuInfo> gpu_infos_;
+  /// Ordinary peer discovery makes libhsakmt include peers in its default MAP.
+  bool map_uncached_peers_ = false;
   /// Exact configured-minor matching; false permits legacy single-GPU fallback.
   bool strict_render_minor_ = false;
 

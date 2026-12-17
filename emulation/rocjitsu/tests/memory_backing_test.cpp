@@ -166,7 +166,9 @@ TEST_F(MemoryBackingDeathTest, ExportPolicySurvivesDescriptorAliases) {
           const int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
           ASSERT_GE(alias, 0);
           ASSERT_EQ(close(backing), 0);
-          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed), 1);
+          uint32_t owner = UINT32_MAX;
+          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed, &owner), 1);
+          EXPECT_EQ(owner, 0u);
           EXPECT_EQ(observed, kFlags);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags), 0);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags ^ 1), -1);
@@ -229,6 +231,7 @@ void check_export_policy_without_memfd_xattrs() {
     }
   }
   constexpr uint32_t kFlags = 0x12345678;
+  constexpr uint32_t kGpuId = 38145;
   auto *written = static_cast<unsigned char *>(
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
   ASSERT_NE(written, MAP_FAILED);
@@ -236,11 +239,13 @@ void check_export_policy_without_memfd_xattrs() {
   ASSERT_EQ(munmap(written, 4096), 0);
   int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(alias, 0);
-  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags), 0);
+  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags, kGpuId), 0);
   ASSERT_TRUE(rocjitsu::is_memory_backing_token(alias));
   int conflicting = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(conflicting, 0);
   EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags ^ 1), -1);
+  EXPECT_EQ(errno, EEXIST);
+  EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags, kGpuId + 1), -1);
   EXPECT_EQ(errno, EEXIST);
   EXPECT_EQ(close(conflicting), 0);
   struct stat native_info {
@@ -272,6 +277,9 @@ void check_export_policy_without_memfd_xattrs() {
   const int upgraded = rocjitsu::reopen_memory_backing(alias, O_RDWR);
   ASSERT_GE(upgraded, 0);
   EXPECT_EQ(rocjitsu::fcntl_memory_backing(upgraded, F_GETFL) & O_ACCMODE, O_RDWR);
+  uint32_t owner = 0;
+  ASSERT_EQ(rocjitsu::get_memory_backing_alloc_flags(upgraded, &observed, &owner), 1);
+  EXPECT_EQ(owner, kGpuId);
   auto *writable =
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, upgraded, 0);
   ASSERT_NE(writable, MAP_FAILED);

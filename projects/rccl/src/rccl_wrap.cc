@@ -119,6 +119,9 @@ RCCL_PARAM(DdaLL128AsyncWire, "DDA_LL128_ASYNC_WIRE", 0);
 RCCL_PARAM(DdaLL128ArPeerParallel, "DDA_LL128_AR_PEER_PARALLEL", 1);
 RCCL_PARAM(DdaLL128, "DDA_LL128", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL128Threshold, "DDA_LL128_THRESHOLD", kDdaThresholdUnset);
+// 0 (default) leaves the hierarchical fabric AllGather off, and the scratch it needs unrequested. 1 lets the
+// selector take it inside the arch table's ddaAgHier window.
+RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 0);
 // Broadcast DDA: unset follows the arch table (any Broadcast DDA tier), 0 off, >0 on.
 RCCL_PARAM(DdaBc, "DDA_BC", kDdaThresholdUnset);
 // When set, bypass the per-arch tuning table entirely and use base-commit
@@ -1128,6 +1131,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_DDA_IPC:
       *algoName = "DDA-IPC";
       break;
+    case rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER:
+      *algoName = "DDA-Hier";
+      break;
     case rcclAddonAlgos_t::RCCL_GIN_SDMA:
       *algoName = "GIN-SDMA";
       break;
@@ -1659,6 +1665,25 @@ int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes) {
   return std::min(cap, table->ddaA2aLL128MaxBlocks);
 }
 
+// The hierarchical AllGather window comes from the table only. Env thresholds turn it off so RCCL_DDA_*_THRESHOLD
+// keep their meaning.
+static bool rcclDdaAgHierTableOn(const rcclArchThresholds* table) {
+  size_t unused;
+  return table != nullptr && !ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused);
+}
+
+static bool rcclDdaFabricAgHierInWindow(const ncclComm* comm, size_t totalBytes) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  if (!rcclDdaAgHierTableOn(table)) return false;
+  const bool manyNodes = table->ddaAgHierManyNodes > 0 && comm->nNodes >= table->ddaAgHierManyNodes;
+  const size_t maxBytes = manyNodes ? table->ddaAgHierManyNodesMaxBytes : table->ddaAgHierMaxBytes;
+  const bool largeComm = table->ddaAgHierSmallCommMaxRanks > 0 && comm->nRanks > table->ddaAgHierSmallCommMaxRanks;
+  const size_t minBytes = largeComm ? table->ddaAgHierLargeCommMinBytes : table->ddaAgHierMinBytes;
+  return rcclWindowFits(totalBytes, minBytes, maxBytes);
+}
+
 int rcclDdaFabricBcLL128Threads(const ncclComm* comm) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
   if (table == nullptr) return 0;
@@ -1706,12 +1731,17 @@ const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) {
 // branch, which checks rcclDdaVmmThreshold() there.
 // ddaVmmMaxGraph is also folded in: it is 0 for all collectives except AR
 // (256 MiB on gfx1250), so it only widens the gate for graph-mode AR calls
-// and is a no-op for all other collectives.
+// and is a no-op for all other collectives. The AllGather hierarchical window
+// is folded in the same way.
 inline size_t rcclDdaEntryThresholdTab(const rcclArchThresholds* table, ncclFunc_t func, int nRanks) {
   size_t cap = rcclDdaVmmThresholdTab(table, func, nRanks);
   cap = std::max(cap, rcclDdaLLThresholdTab(table, func, nRanks));
   cap = std::max(cap, rcclDdaLL128ThresholdTab(table, func, nRanks));
   if (table != nullptr)    cap = std::max(cap, funcThresholdFromTable(table->ddaVmmMaxGraph, func));
+  if (func == ncclFuncAllGather && rcclDdaAgHierTableOn(table)) {
+    cap = std::max(cap, table->ddaAgHierMaxBytes);
+    cap = std::max(cap, table->ddaAgHierManyNodesMaxBytes);
+  }
   return cap;
 }
 size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func) {
@@ -1756,6 +1786,9 @@ size_t rcclDdaScratchPayloadCap(const ncclComm* comm) {
     // ddaScratch, so that window must fit. AR 2-shot uses ceARTmpBuf.
     if (i != (int)ncclFuncAllReduce) bump(table->ceNonRegMax[i]);
   }
+  // The hierarchical AllGather stages every chunk in scratch, in rounds once a receive outgrows it. Only when
+  // RCCL_DDA_AG_HIER enables it: the switch that turns the algorithm off also stops it asking for scratch.
+  if (rcclParamDdaAgHier() && rcclDdaAgHierTableOn(table)) bump(table->ddaAgHierScratchBytes);
   return cap;
 }
 
@@ -2652,6 +2685,15 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       if (agFabricArch) {
         const size_t agDdaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
         const size_t agDdaLL128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+        // Hierarchical tier (only the DPX table opens its window). Unregistered buffers only: every chunk goes
+        // through the peers' scratch.
+        if (winRegType == ncclSymSendNonregRecvNonreg && rcclDdaFabricAgHierInWindow(comm, totalBytes) &&
+            ncclAllGatherDdaFabricHierEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+          decision->algo = RCCL_DDA_FABRIC_HIER;
+          decision->protocol = NCCL_PROTO_SIMPLE;
+          decision->nMaxChannels = ncclAllGatherDdaFabricHierBlocks(comm, sendcount, datatype);
+          return rcclSelectDone("AG", query, decision);
+        }
         if (agDdaLLMax > 0 && msgSize <= agDdaLLMax &&
             ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
           decision->algo = RCCL_DDA_FABRIC_LL;

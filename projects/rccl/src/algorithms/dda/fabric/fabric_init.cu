@@ -11,6 +11,7 @@
 #include "checks.h"
 #include "comm.h"
 #include "debug.h"
+#include "hier_scale_in.h"
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -37,6 +38,12 @@ RCCL_PARAM(DdaFabricBufferSizeForScratch, "DDA_FABRIC_BUFFER_SIZE", -1);
 // one-token CAS flags (see FabricGpuBarrier::signalWaitPeer / postPeer / waitPeer). Must be the same on every rank.
 // With 0 the pushes run without drain blocks (RCCL_DDA_A2A_PUSH_PEER_DRAIN is ignored).
 RCCL_PARAM(DdaA2APushPeerEpoch, "DDA_A2A_PUSH_PEER_EPOCH", 1);
+
+// Ranks per physical device when the ranks form two or more equal groups of consecutive ranks per device (the
+// partitions of a GPU in DPX), else 0. The rule is shared with the symmetric kernels (hier_scale_in.h).
+static int ddaFabricHierScaleIn(const ncclComm* comm) {
+  return rcclHierScaleInSize(comm->peerInfo, comm->nRanks);
+}
 
 bool ncclDdaUseFabricPath(ncclComm* comm) {
   if (comm == nullptr) {
@@ -248,6 +255,7 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   comm->ddaPeerPtrsHost = peerHost;
   comm->ddaFabricBarrierState = barrierState;
   comm->ddaFabricMaxBlocks = nBlocksMax;
+  comm->ddaHierScaleIn = ddaFabricHierScaleIn(comm);
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = (int)epochLen;
   INFO(NCCL_INIT,
@@ -257,8 +265,8 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
        nRanks, bytes, (long long)fabricScratchOverride, (long long)llEnabled, (long long)llThresh,
        (long long)ll128Enabled, (long long)ll128Thresh, (long long)simpleThresh, nBlocksMax);
   INFO(NCCL_INIT,
-       "ncclDdaFabricCommInit: CU count=%d, local max blocks=%d, communicator max blocks=%d",
-       comm->cuCount, localBlocksMax, nBlocksMax);
+       "ncclDdaFabricCommInit: CU count=%d, local max blocks=%d, communicator max blocks=%d, ranks per device=%d",
+       comm->cuCount, localBlocksMax, nBlocksMax, comm->ddaHierScaleIn);
   return ncclSuccess;
 
 fail:
@@ -296,6 +304,7 @@ ncclResult_t ncclDdaFabricCommFini(ncclComm* comm) {
   CUDACHECKIGNORE(cudaFree(comm->ddaLLEpochDev));
   comm->ddaLLEpochDev = nullptr;
   comm->ddaLLEpochLen = 0;
+  comm->ddaHierScaleIn = 0;
   free(comm->ddaPeerPtrsHost);
   comm->ddaPeerPtrsHost = nullptr;
   // Destroying the fabric handler unmaps/frees the imported peer scratch buffers.

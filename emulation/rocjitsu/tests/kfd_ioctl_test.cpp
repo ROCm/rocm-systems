@@ -513,6 +513,45 @@ TEST(KfdProcessGrantIndexTest, ScopesLiveSvmDenialsByGpuAndClearsClaimedBytes) {
   EXPECT_TRUE(process.gpu_access_grant(43, kBase + 0x1000, 1).allowed);
 }
 
+TEST(KfdProcessGrantIndexTest, RestoredSvmAccessRenewsOnlyTheBypassedSpan) {
+  using Mode = rocjitsu::KfdProcess::SvmAccessMode;
+  constexpr uint64_t kBase = 0x30000;
+  constexpr uint64_t kPage = 4096;
+  constexpr uint32_t kGpu = 42;
+  rocjitsu::KfdProcess process(123);
+  process.set_svm_gpu_access_locked(kBase, 3 * kPage, kGpu, Mode::AccessInPlace);
+  process.set_svm_gpu_access_locked(kBase, 3 * kPage, kGpu, Mode::Access);
+  process.publish_gpu_grants_locked();
+  const auto original = process.gpu_access_grant(kGpu, kBase, 3 * kPage);
+  ASSERT_TRUE(original.allowed && original.cacheable);
+  ASSERT_NE(original.generation, 0u);
+
+  // Restore the whole buffer after bypassing just the middle page. The
+  // outer pages can still have dirty lines under the original generation.
+  process.set_svm_gpu_access_locked(kBase + kPage, kPage, kGpu, Mode::AccessInPlace);
+  process.set_svm_gpu_access_locked(kBase, 3 * kPage, kGpu, Mode::Access);
+  process.publish_gpu_grants_locked();
+  for (uint64_t page = 0; page < 3; ++page) {
+    const uint64_t start = kBase + page * kPage;
+    std::pair<uint64_t, uint64_t> bounds{};
+    const auto grant = process.gpu_access_grant_bounds(kGpu, start + 1, 1, bounds);
+    ASSERT_TRUE(grant.allowed && grant.cacheable);
+    EXPECT_EQ(bounds, std::make_pair(start, start + kPage));
+    if (page == 1) {
+      EXPECT_NE(grant.generation, 0u);
+      EXPECT_NE(grant.generation, original.generation);
+    } else {
+      EXPECT_EQ(grant.generation, original.generation);
+    }
+  }
+  const auto crossing = process.gpu_access_grant(kGpu, kBase + kPage - 1, 2);
+  EXPECT_TRUE(crossing.allowed);
+  EXPECT_FALSE(crossing.cacheable);
+  const auto other = process.gpu_access_grant(kGpu + 1, kBase, 3 * kPage);
+  EXPECT_TRUE(other.allowed && other.cacheable);
+  EXPECT_EQ(other.generation, 0u);
+}
+
 TEST(KfdProcessGrantIndexTest, CopiesVramOwnershipWithoutRetainingBackingForLocalAccess) {
   constexpr uint32_t kRequester = 101;
   constexpr uint32_t kOwner = 202;

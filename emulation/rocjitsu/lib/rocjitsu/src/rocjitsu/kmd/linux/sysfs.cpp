@@ -311,7 +311,7 @@ void Sysfs::write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links)
 }
 
 void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, const GpuInfo &gpu,
-                           uint32_t total_gpus, bool publish_peer_links) {
+                           uint32_t total_gpus, PeerLinks peers) {
   std::string node_dir = nodes_dir + "/" + std::to_string(node_idx);
   make_dir(node_dir);
   make_dir(node_dir + "/mem_banks/0");
@@ -321,7 +321,8 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
   make_dir(node_dir + "/caches/1");
 
   // IO link 0 reaches the CPU. Peer links require an executable route.
-  uint32_t num_io_links = publish_peer_links ? total_gpus : 1;
+  const bool xgmi = peers == PeerLinks::LegacyXgmi;
+  const uint32_t num_io_links = xgmi ? total_gpus : 1;
   for (uint32_t i = 0; i < num_io_links; ++i) {
     make_dir(node_dir + "/io_links/" + std::to_string(i));
   }
@@ -335,7 +336,7 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
       kmd::effective_topology_for(gpu.gfx_target_version, gpu.capability, gpu.capability2,
                                   gpu.debug_prop, gpu.revision_id, gpu.backend_debugging);
 
-  uint32_t p2p_links = publish_peer_links ? total_gpus - 1 : 0;
+  const uint32_t p2p_links = peers == PeerLinks::None ? 0 : total_gpus - 1;
 
   // array_count is the one geometry property KFD reports per node rather than
   // per XCC: node_show() emits node_props.array_count * NUM_XCC, while
@@ -457,53 +458,39 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
     queue_file(node_dir + "/io_links/0/properties", link.str());
   }
 
-  // IO links 1..N-1: XGMI to peer GPUs (type 11)
-  if (publish_peer_links && total_gpus > 1) {
-    uint32_t link_idx = 1;
-    for (uint32_t peer = 1; peer <= total_gpus; ++peer) {
-      if (peer == node_idx) {
-        continue;
-      }
-      std::ostringstream link;
-      link << "type 11\n"
-           << "version_major 0\n"
-           << "version_minor 0\n"
-           << "node_from " << node_idx << "\n"
-           << "node_to " << peer << "\n"
-           << "weight 15\n"
-           << "min_latency 0\n"
-           << "max_latency 0\n"
-           << "min_bandwidth 50000\n"
-           << "max_bandwidth 50000\n"
-           << "recommended_transfer_size 0\n"
-           << "num_hops 1\n"
-           << "flags 1\n";
-      queue_file(node_dir + "/io_links/" + std::to_string(link_idx++) + "/properties", link.str());
+  // libhsakmt appends p2p_links to the CPU IO link. Only legacy XGMI
+  // discovery also lists GPU peers under io_links.
+  for (uint32_t index = 0; index < p2p_links; ++index) {
+    const uint32_t peer = index + 1 < node_idx ? index + 1 : index + 2;
+    // libhsakmt exposes the recommendation to explicit queue users. ROCr
+    // must skip this link when deciding whether arbitrary BOs support P2P.
+    constexpr uint32_t pcie_flags = HSA_IOLINK_FLAGS_ENABLED | HSA_IOLINK_FLAGS_NON_COHERENT |
+                                    HSA_IOLINK_FLAGS_NO_PEER_TO_PEER_DMA |
+                                    HSA_IOLINK_FLAGS_NO_ATOMICS_32_BIT |
+                                    HSA_IOLINK_FLAGS_NO_ATOMICS_64_BIT;
+    std::ostringstream link;
+    link << "type " << (xgmi ? HSA_IOLINK_TYPE_XGMI : HSA_IOLINK_TYPE_PCIEXPRESS) << "\n"
+         << "version_major 0\n"
+         << "version_minor 0\n"
+         << "node_from " << node_idx << "\n"
+         << "node_to " << peer << "\n"
+         << "weight " << (xgmi ? 15 : 20) << "\n"
+         << "min_latency 0\n"
+         << "max_latency 0\n"
+         << "min_bandwidth " << (xgmi ? 50000 : 0) << "\n"
+         << "max_bandwidth " << (xgmi ? 50000 : 0) << "\n"
+         << "recommended_transfer_size 0\n"
+         << "num_hops 1\n"
+         << "flags " << (xgmi ? HSA_IOLINK_FLAGS_ENABLED : pcie_flags) << "\n";
+    if (xgmi) {
+      queue_file(node_dir + "/io_links/" + std::to_string(index + 1) + "/properties", link.str());
+    } else {
+      // Prefer engine 1 for peers so that self-copies on engine 0 stay independent.
+      link << "recommended_sdma_engine_id_mask " << (gpu.num_sdma_engines > 1 ? 2 : 1) << "\n";
     }
-
-    uint32_t p2p_idx = 0;
-    for (uint32_t peer = 1; peer <= total_gpus; ++peer) {
-      if (peer == node_idx) {
-        continue;
-      }
-      make_dir(node_dir + "/p2p_links/" + std::to_string(p2p_idx));
-      std::ostringstream plink;
-      plink << "type 11\n"
-            << "version_major 0\n"
-            << "version_minor 0\n"
-            << "node_from " << node_idx << "\n"
-            << "node_to " << peer << "\n"
-            << "weight 15\n"
-            << "min_latency 0\n"
-            << "max_latency 0\n"
-            << "min_bandwidth 50000\n"
-            << "max_bandwidth 50000\n"
-            << "recommended_transfer_size 0\n"
-            << "num_hops 1\n"
-            << "flags 1\n";
-      queue_file(node_dir + "/p2p_links/" + std::to_string(p2p_idx) + "/properties", plink.str());
-      ++p2p_idx;
-    }
+    const std::string path = node_dir + "/p2p_links/" + std::to_string(index);
+    make_dir(path);
+    queue_file(path + "/properties", link.str());
   }
 }
 
@@ -592,7 +579,7 @@ void Sysfs::write_drm_tree(const std::vector<GpuInfo> &gpus) {
 
 std::string Sysfs::generate(const GpuInfo &gpu) { return generate(std::vector<GpuInfo>{gpu}); }
 
-std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, bool publish_peer_links) {
+std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, PeerLinks peers) {
   cleanup();
   generation_failed_ = false;
 
@@ -618,7 +605,7 @@ std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, bool publish_peer_
 
   write_cpu_node(nodes_dir, num_gpus);
   for (uint32_t i = 0; i < num_gpus; ++i) {
-    write_gpu_node(nodes_dir, i + 1, gpus[i], num_gpus, publish_peer_links);
+    write_gpu_node(nodes_dir, i + 1, gpus[i], num_gpus, peers);
   }
 
   write_drm_tree(gpus);
