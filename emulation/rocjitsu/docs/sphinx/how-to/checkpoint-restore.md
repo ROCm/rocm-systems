@@ -91,6 +91,25 @@ CU, and per-wave apertures. Complete externally backed scratch allocations and
 shared WGP reservations before saving. Older active RDNA2 records need enough
 information to identify the owning process and its register allocations.
 
+A topology that declares a `wgp` component cannot be saved, even when idle. To
+use checkpoints, place compute units directly in their shader engine. On RDNA,
+a save also fails if restoring it would pair those compute units differently
+for WGP-mode kernels, since that would change where their workgroups can run.
+The checkpoint keeps the shader-array width only when each shader engine has
+`num_shader_arrays_per_engine * num_cu_per_sh` compute units. Without it,
+restore pairs compute units in order across the shader engine instead of within
+each array. The pairs differ when `num_cu_per_sh` is odd and a shader engine
+holds more than `num_cu_per_sh` compute units but not the advertised number,
+for example four or five compute units under two arrays of three.
+
+Checkpoints saved by earlier versions, which paired compute units in order
+across each shader engine, restore with the pairing described above. Such a
+checkpoint already records the shader-array width, so six compute units in two
+arrays of three, which earlier versions formed into three pairs, now restore as
+two pairs, one in each array. WGP-mode workgroups dispatched after the restore
+can then run on different compute units than before the save, and the last
+compute unit of each array runs only CU-mode workgroups.
+
 On all AMDGPU profiles, allow each admitted AQL dispatch to launch every
 assigned workgroup and publish its requested completion signal before saving.
 If either is pending, step the VM and retry the save. If the runtime paused the

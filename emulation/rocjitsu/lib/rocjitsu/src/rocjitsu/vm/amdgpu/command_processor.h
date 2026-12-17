@@ -209,11 +209,20 @@ public:
   /// @brief Number of shader engines per XCC (array_count / simd_arrays_per_engine).
   /// Used as the divisor when publishing COMPUTE_TMPRING_SIZE.WAVES so that
   /// rocm-dbgapi's scratch_memory_region does not disable private access.
+  /// A nonzero count is the one the driver advertises, which sizes the
+  /// scratch ring of a runtime-backed queue: such a queue's dispatches that
+  /// need scratch are rejected while any XCD of the device models more
+  /// shader engines than this.
   void set_scratch_wave_divisor(uint32_t se_per_xcc) {
     scratch_wave_divisor_ = se_per_xcc == 0 ? 1 : se_per_xcc;
+    scratch_engines_advertised_ = se_per_xcc != 0;
   }
 
   /// @brief Configure scratch-backed wave slots independently of CU execution slots.
+  /// @details Each CU owns @p slots scratch scoreboard IDs of its shader
+  /// engine and hosts at most min(@p slots, its wave slots) scratch-backed
+  /// wavefronts. Without this call each CU owns as many IDs as the CP's
+  /// largest CU has wave slots.
   void set_scratch_slots_per_cu(uint32_t slots);
 
   /// @brief Tell this CP where its XCD sits among the SoC's XCDs.
@@ -358,13 +367,9 @@ public:
                                                 simdojo::PortProtocol::DISPATCH);
     dispatch_ports_.push_back(add_port(std::move(port)));
     cus_.push_back(cu);
-    if (configured_scratch_slots_per_cu_ != 0) {
-      cu->set_scratch_slots_per_cu(configured_scratch_slots_per_cu_);
-    }
     scratch_shader_engine_count_ =
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
-    scratch_waves_per_se_ =
-        std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
+    layout_scratch_ids();
     cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
@@ -589,6 +594,16 @@ public:
   /// extent of the CUs' fixed ID ranges (set_scratch_slots_per_cu()).
   uint32_t scratch_waves_per_se() const { return scratch_waves_per_se_; }
 
+  /// @brief The largest scratch_waves_per_se() of any XCD, this one if it has
+  /// no peers. CDNA5 scratch addresses use it as the shader-engine stride, so
+  /// the XCDs of a device lay out disjoint slot ranges in one pool.
+  uint32_t device_scratch_waves_per_se() const;
+
+  /// @brief The largest shader-engine count of any XCD, this one's if it has
+  /// no peers. Scratch addresses use it as the XCC stride in engines, so the
+  /// XCDs of a device lay out disjoint slot ranges in one pool.
+  uint32_t device_scratch_shader_engine_count() const;
+
   /// @brief Return LDS targets selected by a cluster multicast mask.
   /// @details Resolve targets only after all cluster peers have been admitted.
   /// Dispatch plugin callbacks may run before cluster admission is complete.
@@ -707,6 +722,11 @@ private:
   private:
     CommandProcessor *owner_ = nullptr;
   };
+
+  /// Give every CU the same scratch ID stride, the configured one or the
+  /// largest CU's wave slots, so each shader engine's CUs own disjoint ID
+  /// ranges, and recompute scratch_waves_per_se_ from them.
+  void layout_scratch_ids();
 
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
@@ -1220,8 +1240,11 @@ private:
   /// Fixed while the CP's queues run; see set_profiling_clock().
   ProfilingClock profiling_clock_;
   uint32_t scratch_wave_divisor_ = 1;
+  /// Whether scratch_wave_divisor_ is a count the driver advertises.
+  bool scratch_engines_advertised_ = false;
   uint32_t scratch_shader_engine_count_ = 1;
   uint32_t scratch_waves_per_se_ = 1;
+  /// Scratch IDs per CU from set_scratch_slots_per_cu(); zero until called.
   uint32_t configured_scratch_slots_per_cu_ = 0;
   uint32_t scratch_xcc_id_ = 0;
   uint32_t scratch_xcc_count_ = 1;

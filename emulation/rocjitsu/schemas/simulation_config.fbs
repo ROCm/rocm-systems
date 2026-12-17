@@ -20,8 +20,9 @@ table ComputeUnitConfig {
   lds_size_kb: uint32;    // Local Data Share size in kilobytes.
   // Maximum CU step() iterations per functional dispatch quantum (0 = unbounded).
   functional_quantum: uint32;
-  // Scratch-addressable wave slots per CU. Omitted in legacy checkpoints,
-  // which retain the execution-slot count as their scratch capacity.
+  // Scratch scoreboard IDs each CU of a shader engine owns. A CU hosts at most
+  // this many or its wave slots of scratch-backed waves, whichever is fewer.
+  // Omitted in legacy checkpoints, which keep each CU's wave slot count.
   scratch_slots_per_cu: uint32;
   // Unpaused CU steps without process instruction progress; zero disables this inactivity budget.
   gws_wait_limit: uint32 = 1000000;

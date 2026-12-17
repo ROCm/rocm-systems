@@ -37,6 +37,8 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+class WorkgroupProcessor;
+
 /// @brief Shader Processor Input — queues workgroups and dispatches to CUs.
 class ShaderProcessorInput {
 public:
@@ -64,14 +66,53 @@ public:
     uint32_t lds_base = 0;
   };
 
-  explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus) : cus_(std::move(cus)) {
+  /// @param cus The shader engine's compute units, in order.
+  /// @param declared_wgps For each of @p cus, the WGP the topology declares it
+  /// in, or null. Empty when none is declared.
+  /// @param cus_per_shader_array The advertised number of compute units in
+  /// each shader array of @p cus, or zero when unknown.
+  /// @details WGP-mode workgroups run on the pairs wgp_pair_starts() forms.
+  explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus,
+                                std::vector<const WorkgroupProcessor *> declared_wgps = {},
+                                uint32_t cus_per_shader_array = 0)
+      : cus_(std::move(cus)) {
     cu_to_wgp_.assign(cus_.size(), std::numeric_limits<size_t>::max());
-    for (size_t i = 0; i + 1 < cus_.size(); i += 2) {
-      auto wgp = std::make_unique<WgpResource>(cus_[i], cus_[i + 1]);
-      cu_to_wgp_[i] = wgps_.size();
-      cu_to_wgp_[i + 1] = wgps_.size();
-      wgps_.push_back(std::move(wgp));
+    for (const size_t first : wgp_pair_starts(cus_.size(), declared_wgps, cus_per_shader_array)) {
+      cu_to_wgp_[first] = wgps_.size();
+      cu_to_wgp_[first + 1] = wgps_.size();
+      wgps_.push_back(std::make_unique<WgpResource>(cus_[first], cus_[first + 1]));
     }
+  }
+
+  /// @brief The pairs of compute units that share their LDS for WGP-mode
+  /// workgroups, among @p num_cus compute units in shader-engine order.
+  /// @param declared_wgps For each compute unit, the WGP the topology declares
+  /// it in, or null. Compute units past its end are declared in none.
+  /// @param cus_per_shader_array The advertised number of compute units in
+  /// each shader array, or zero when unknown.
+  /// @details Two adjacent compute units pair when the topology declares them
+  /// in the same WGP, or, for compute units it places directly in the shader
+  /// engine, as consecutive pairs that restart at each shader array, so an
+  /// inferred pair never spans two arrays. A pair never spans a declared WGP
+  /// boundary, and a WGP of one compute unit has no pair.
+  /// @returns The index of the first compute unit of each pair, in order.
+  static std::vector<size_t>
+  wgp_pair_starts(size_t num_cus, std::span<const WorkgroupProcessor *const> declared_wgps,
+                  uint32_t cus_per_shader_array) {
+    const auto declared = [&](size_t i) -> const WorkgroupProcessor * {
+      return i < declared_wgps.size() ? declared_wgps[i] : nullptr;
+    };
+    std::vector<size_t> starts;
+    for (size_t i = 0; i + 1 < num_cus;) {
+      const bool array_end = cus_per_shader_array != 0 && (i + 1) % cus_per_shader_array == 0;
+      if (declared(i) != declared(i + 1) || (!declared(i) && array_end)) {
+        ++i;
+        continue;
+      }
+      starts.push_back(i);
+      i += 2;
+    }
+    return starts;
   }
 
   void set_apertures(uint64_t shared_base, uint64_t shared_limit, uint64_t private_base,
@@ -317,6 +358,8 @@ public:
       size_t wgp_index = (next_wgp_ + attempt) % wgps_.size();
       auto &wgp = *wgps_[wgp_index];
 
+      // The queue's CU mask must enable both halves of the WGP. Register width is
+      // checked per half below, because the workgroup's waves run on one of them.
       if (!entry.allows_cu(wgp.cu0) || !entry.allows_cu(wgp.cu1)) {
         continue;
       }
@@ -338,7 +381,8 @@ public:
       ComputeUnitCore *selected = nullptr;
       for (uint32_t half = 0; half < 2; ++half) {
         auto *candidate = ((next_wgp_half_ + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
-        if (candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
+        if (candidate->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+            candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
                                             entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           selected = candidate;
           next_wgp_half_ = (next_wgp_half_ + half + 1) & 1u;
@@ -385,16 +429,81 @@ public:
     });
   }
 
-  uint32_t max_wgp_lds_bytes() const {
-    uint64_t max_bytes = 0;
+  /// @brief The largest paired-WGP LDS among the pairs whose compute units the
+  /// queue of @p entry allows.
+  /// @returns std::nullopt without such a pair. A pair without LDS gives zero.
+  std::optional<uint32_t> max_wgp_lds_bytes(const DispatchEntry &entry) const {
+    std::optional<uint64_t> max_bytes;
     for (const auto &wgp : wgps_) {
-      max_bytes = std::max(max_bytes, static_cast<uint64_t>(wgp->lds.size_bytes()));
+      if (entry.allows_cu(wgp->cu0) && entry.allows_cu(wgp->cu1)) {
+        max_bytes = std::max(max_bytes.value_or(0), static_cast<uint64_t>(wgp->lds.size_bytes()));
+      }
+    }
+    if (!max_bytes) {
+      return std::nullopt;
     }
     return static_cast<uint32_t>(
-        std::min<uint64_t>(max_bytes, std::numeric_limits<uint32_t>::max()));
+        std::min<uint64_t>(*max_bytes, std::numeric_limits<uint32_t>::max()));
+  }
+
+  /// @brief Whether a WGP whose compute units the queue of @p entry allows has
+  /// one compute unit with register blocks wide enough for the waves of
+  /// @p entry, which allocate_workgroup() runs on one of the WGP's halves.
+  /// @details Unlike can_place_wgp_workgroups(), ignores LDS and wave slots.
+  bool has_wgp_half_for_registers(const DispatchEntry &entry) const {
+    return std::ranges::any_of(wgps_, [&](const auto &wgp) {
+      return entry.allows_cu(wgp->cu0) && entry.allows_cu(wgp->cu1) &&
+             (wgp->cu0->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) ||
+              wgp->cu1->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf));
+    });
+  }
+
+  /// @brief Whether a WGP of this SPI could hold one WGP-mode workgroup of
+  /// @p entry once idle, as allocate_workgroup() places it.
+  /// @details The queue's mask must allow both halves of the WGP and the
+  /// paired LDS must hold the workgroup. allocate_workgroup() runs all of a
+  /// workgroup's waves on one half, so one half of the same WGP must also have
+  /// register blocks wide enough for them and room for all of them.
+  bool can_place_wgp_workgroups(const DispatchEntry &entry) const {
+    return std::ranges::any_of(wgps_, [&](const auto &wgp) {
+      if (!entry.allows_cu(wgp->cu0) || !entry.allows_cu(wgp->cu1)) {
+        return false;
+      }
+      const rocjitsu::IsaFamily arch = wgp->cu0->arch();
+      const uint64_t aligned = lds_allocation_bytes(arch, entry.group_segment_fixed_size);
+      if (aligned > wgp->lds.size_bytes() ||
+          (arch_is_rdna(arch) && aligned > arch_lds_bytes(arch))) {
+        return false;
+      }
+      if (entry.wfs_per_workgroup == 0) {
+        return true;
+      }
+      const auto holds_waves = [&](const ComputeUnitCore *half) {
+        return half->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+               half->idle_workgroup_capacity(entry.wfs_per_workgroup, 0,
+                                             entry.scratch_wave_limit_per_se,
+                                             entry.vgprs_per_wf) != 0;
+      };
+      return holds_waves(wgp->cu0) || holds_waves(wgp->cu1);
+    });
   }
 
   const std::vector<ComputeUnitCore *> &compute_units() const { return cus_; }
+
+  /// @brief The compute unit that runs WGP-mode workgroups with @p cu.
+  /// @returns Null when @p cu has no pair or is not one of this SPI's units.
+  const ComputeUnitCore *wgp_partner(const ComputeUnitCore *cu) const {
+    const auto it = std::ranges::find(cus_, cu);
+    if (it == cus_.end()) {
+      return nullptr;
+    }
+    const size_t wgp_index = cu_to_wgp_[static_cast<size_t>(it - cus_.begin())];
+    if (wgp_index >= wgps_.size()) {
+      return nullptr;
+    }
+    const WgpResource &wgp = *wgps_[wgp_index];
+    return wgp.cu0 == cu ? wgp.cu1 : wgp.cu0;
+  }
 
 private:
   struct WgpResource {

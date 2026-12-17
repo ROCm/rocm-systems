@@ -600,6 +600,29 @@ public:
                             uint32_t vgprs_per_wf = 0,
                             uint32_t pending_shader_engine_scratch_waves = 0) const;
 
+  /// @brief Count the workgroups this CU could hold at once if it were idle.
+  ///
+  /// @details Uses the same slot, scratch-slot, LDS, and per-SIMD VGPR limits
+  /// as can_accept_workgroup(), but ignores current occupancy. Every wave slot
+  /// has its own register blocks, so those never bind before slots do.
+  /// @param num_wfs Number of wavefronts in each workgroup; must be nonzero.
+  /// @param lds_bytes LDS bytes required by each workgroup.
+  /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
+  ///                                  scoreboard IDs eligible for this dispatch.
+  ///                                  With shader-engine scratch IDs
+  ///                                  (takes_shader_engine_scratch_ids()) it
+  ///                                  bounds the engine's IDs, which all of the
+  ///                                  engine's CUs share, rather than each
+  ///                                  slot's fixed ID.
+  /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
+  ///                     file (simd_vgpr_capacity()) each SIMD holds only as
+  ///                     many wavefronts as its file fits; 0 skips that limit.
+  /// @returns The number of such workgroups that fit side by side, counting
+  ///          every one of the engine's shared scratch IDs as this CU's.
+  uint32_t idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds_bytes = 0,
+                                   uint32_t scratch_wave_limit_per_se = UINT32_MAX,
+                                   uint32_t vgprs_per_wf = 0) const;
+
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
 
@@ -1194,16 +1217,25 @@ public:
   /// @returns Total hardware wavefront slot count.
   uint32_t num_wf_slots() const { return config_.num_wf_slots; }
 
-  /// @brief Limit scratch-backed residency without reducing general wave slots.
-  /// @details Scratch scoreboard IDs are compact within each shader engine even
-  /// when a CU has more execution contexts than scratch slots.
+  /// @brief Set the scratch scoreboard IDs each CU of the shader engine owns.
+  /// @details Every CU of a shader engine owns @p slots consecutive IDs
+  /// starting at its CU index times @p slots, so the ranges are disjoint even
+  /// when the CUs have different wave slot counts. A CU with fewer wave slots
+  /// than @p slots hosts only num_wf_slots() scratch-backed wavefronts and
+  /// leaves the rest of its range unused; one with more keeps its other slots
+  /// for wavefronts without scratch.
   void set_scratch_slots_per_cu(uint32_t slots) {
-    scratch_slots_per_cu_ = std::clamp(slots, 1u, config_.num_wf_slots);
-    scratch_scoreboard_base_ = shader_engine_cu_index_ * scratch_slots_per_cu_;
+    scratch_ids_per_cu_ = std::max(slots, 1u);
+    scratch_slots_per_cu_ = std::min(scratch_ids_per_cu_, config_.num_wf_slots);
+    scratch_scoreboard_base_ = shader_engine_cu_index_ * scratch_ids_per_cu_;
   }
 
   /// @returns Scratch-backed wavefront slots available on this CU.
   uint32_t scratch_slots_per_cu() const { return scratch_slots_per_cu_; }
+
+  /// @returns Scratch scoreboard IDs owned by each CU of the shader engine,
+  /// the stride between consecutive CUs' scratch_scoreboard_base().
+  uint32_t scratch_ids_per_cu() const { return scratch_ids_per_cu_; }
 
   /// @brief Record this CU's physical location within its XCC.
   /// @param shader_engine_id Zero-based shader-engine index within the XCC.
@@ -1215,7 +1247,7 @@ public:
                                   uint32_t shader_engine_cu_count = 0) {
     shader_engine_id_ = shader_engine_id;
     shader_engine_cu_index_ = cu_index;
-    scratch_scoreboard_base_ = shader_engine_cu_index_ * scratch_slots_per_cu_;
+    scratch_scoreboard_base_ = shader_engine_cu_index_ * scratch_ids_per_cu_;
     cus_per_shader_array_ = cus_per_shader_array;
     shader_engine_cu_count_ = shader_engine_cu_count;
     shader_array_cu_id_ = cus_per_shader_array ? cu_index % cus_per_shader_array : 0;
@@ -2014,6 +2046,14 @@ public:
   /// @brief Number of physical VGPR registers in one allocation block.
   uint32_t vgpr_allocation_block_size() const { return vgpr_allocation_block_size_; }
 
+  /// @brief Test whether this CU's register blocks are wide enough for a wave.
+  /// @param sgprs SGPRs each wave of the dispatch may address.
+  /// @param vgprs VGPRs each wave of the dispatch may address.
+  /// @returns true if both counts fit in one SGPR and one VGPR allocation block.
+  bool fits_wave_registers(uint32_t sgprs, uint32_t vgprs) const {
+    return sgprs <= sgpr_allocation_block_size() && vgprs <= vgpr_allocation_block_size();
+  }
+
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
   ConstVgprStorage readable_vgpr_storage(uint32_t reg) const {
@@ -2257,7 +2297,7 @@ protected:
   /// scratch_slots_per_cu() of the dispatch's wavefronts at once.
   ///
   /// @code
-  ///   limit 64, 32 scratch slots per CU    fixed (false)   shared (true)
+  ///   limit 64, 32 scratch IDs per CU      fixed (false)   shared (true)
   ///   CU 0  IDs  0..31                     hosts waves     hosts waves
   ///   CU 1  IDs 32..63                     hosts waves     hosts waves
   ///   CU 2  IDs 64..95                     none            hosts waves
@@ -2431,6 +2471,7 @@ protected:
   uint32_t shader_engine_id_ = 0;
   uint32_t shader_engine_cu_index_ = 0;
   uint32_t scratch_slots_per_cu_ = 1;
+  uint32_t scratch_ids_per_cu_ = 1;
   uint32_t cus_per_shader_array_ = 0;
   uint32_t shader_engine_cu_count_ = 0;
   uint32_t shader_array_cu_id_ = 0;

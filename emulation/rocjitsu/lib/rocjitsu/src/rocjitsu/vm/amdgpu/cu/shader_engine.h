@@ -23,6 +23,8 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+class WorkgroupProcessor;
+
 /// @brief A shader engine containing compute units.
 ///
 /// @details Mirrors the AMDGPU hardware hierarchy where each shader engine is an
@@ -57,7 +59,24 @@ public:
     set_weight(0);
   }
 
-  void add_compute_unit(ComputeUnitCore *cu) { cus_.push_back(cu); }
+  /// @brief Append @p cu, which the topology declares in @p wgp, or directly in
+  /// this shader engine when null.
+  void add_compute_unit(ComputeUnitCore *cu, const WorkgroupProcessor *wgp = nullptr) {
+    cus_.push_back(cu);
+    declared_wgps_.push_back(wgp);
+  }
+
+  /// @brief Set the advertised number of compute units in each shader array,
+  /// or zero when unknown. The SPI starts its inferred WGP pairs again at each
+  /// array. Call before spi().
+  void set_cus_per_shader_array(uint32_t cus_per_shader_array) {
+    assert(!spi_ && "The SPI has already paired its compute units");
+    cus_per_shader_array_ = cus_per_shader_array;
+  }
+
+  /// @brief The advertised shader-array width the SPI pairs compute units
+  /// within, or zero when unknown.
+  uint32_t cus_per_shader_array() const { return cus_per_shader_array_; }
 
   /// @brief Set the execution plugin group on all CUs (shared ownership).
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
@@ -90,7 +109,7 @@ public:
   /// @brief Get or create the SPI for this shader engine.
   ShaderProcessorInput &spi() {
     if (!spi_) {
-      spi_ = std::make_unique<ShaderProcessorInput>(cus_);
+      spi_ = std::make_unique<ShaderProcessorInput>(cus_, declared_wgps_, cus_per_shader_array_);
     }
     return *spi_;
   }
@@ -101,6 +120,12 @@ private:
                          util::DiagnosticEmitter emit_error);
 
   std::vector<ComputeUnitCore *> cus_;
+  /// For each of cus_, the WGP the topology declares it in, or null. The SPI
+  /// pairs compute units within these boundaries.
+  std::vector<const WorkgroupProcessor *> declared_wgps_;
+  /// The advertised shader-array width, which bounds the SPI's inferred pairs
+  /// even where the CUs' own geometry is unknown.
+  uint32_t cus_per_shader_array_ = 0;
   std::unique_ptr<ShaderProcessorInput> spi_;
 };
 

@@ -388,7 +388,9 @@ component ports using pattern expressions with loop variables.
 gfx1250 `WAVE_HW_ID1.WGP_ID` reads require a shader-array width
 (`vm.gpu.device.num_cu_per_sh`) of 1–16. Every shader engine, including groups
 with direct CU children, must have `num_shader_arrays_per_engine * num_cu_per_sh`
-compute units. If this geometry disagrees with the component hierarchy, the
+compute units. Each gfx1250 `compute_unit` models both physical CUs of a WGP,
+so a `wgp` component there holds one `compute_unit`. If this geometry disagrees
+with the component hierarchy, including a `wgp` of two compute units, the
 loader warns once per GPU and leaves the shader-array width unknown. Reads
 with unknown or unrepresentable geometry issue an `s_getreg_b32` warning and
 write zero.
@@ -424,11 +426,48 @@ default size to support WGP-ID reads.
 
 The topology has no shader-array level. Within each shader engine, the first
 `num_cu_per_sh` CU children form array 0, the next form array 1, and so on.
-The WGP ID is the CU's shader-engine-local index modulo `num_cu_per_sh`.
+On gfx1250, where each `compute_unit` is a WGP, the WGP ID is the CU's
+shader-engine-local index modulo `num_cu_per_sh`. On RDNA3 and RDNA4, CUs `2k`
+and `2k + 1` of an array form WGP `k`, so CU `c` of an array reads
+`HW_ID1.WGP_ID = c / 2`: the CUs of a four-CU array read `0, 0, 1, 1`. A `wgp`
+component must hold exactly such a pair. Any other `wgp`, such as one holding
+CUs 1 and 2 of a four-CU array, still gives the SPI a WGP-mode pair, but leaves
+the shader-array width unknown for the whole GPU, so SIMD_ID, WGP_ID and SA_ID
+reads are unsupported on every CU of the GPU.
 For gfx1250 shader engines, KFD CU-mask bit order varies XCD fastest, followed
 by shader engine, array, and WGP. Within an engine, array `a` and WGP `w` select
 CU child `a * num_cu_per_sh + w`, which reports `WGP_ID = w`. The KFD mask loop
 does not select direct-CU groups; their WGP IDs still follow CU child order.
+
+On RDNA, WGP-mode kernels run on pairs of compute units. A `wgp` component
+with two `compute_unit` children is a pair. Compute units directly in a shader
+engine pair in order, starting again at each shader array of `num_cu_per_sh`
+compute units, so such a pair never spans two arrays. A `wgp` with one
+`compute_unit` cannot pair with its neighbor. A WGP-mode kernel needs at least
+one pair that the queue's CU mask enables and that can hold one of its
+workgroups, even when it requests no LDS. Otherwise admission rejects it with
+`WgpTopologyUnavailable`, so a topology of only one-CU `wgp` components cannot
+run WGP-mode kernels.
+
+The RDNA KFD CU mask enables compute units two at a time, walking each shader
+array in pairs. `AMDKFD_IOC_SET_CU_MASK` fails with `EINVAL` and keeps the
+queue's previous mask if any pair of mask bits, `2k` and `2k + 1`, has one bit
+set and the other clear. It checks every bit of the mask, including bits at or
+beyond the active CU count. It also fails if the mask sets a bit past the pair
+walk but within the advertised active CU count, such as one for the last compute
+unit of an odd-sized shader array. Only once these checks pass are bits at or
+beyond the active CU count ignored. With six active compute units, `0x40` fails
+and keeps the previous mask, while `0xc0` succeeds with an empty selection. As
+with an all-zero mask, the queue's next AQL kernel dispatch then waits until a
+mask that selects compute units is installed. AQL barrier packets ahead of it
+and SDMA transfers still complete.
+
+Even whole, in-range pairs of mask bits fail with `EINVAL` and keep the previous
+mask if the compute units they select split an SPI pair, or if they select
+compute units but no complete pair on a device that has one. This applies
+whatever mode the queue's kernels use, CU mode included. With the `wgp` of CUs 1
+and 2 of a four-CU array above, the bits that select CUs 0 and 1 of that array
+split its pair, so the previous mask stays in effect.
 
 ### CPU arithmetic policy
 
@@ -616,6 +655,19 @@ component hierarchy defined in `topology`.
 
 In either device section, a device with one or more regular SDMA engines must
 explicitly set a nonzero `num_sdma_queues_per_engine` value.
+
+A device section's `num_shader_engines` is the number of shader engines KFD
+advertises for each XCC, and the runtime sizes the scratch ring of an AQL queue
+from it. The topology may give an XCD more `shader_engine` children than that,
+but the ring then has no room for the waves of the extra engines. On a queue
+created through the simulated KFD, a kernel dispatch that requests private
+segment memory, in its kernel descriptor or its packet, is then rejected before
+any of its waves run, whichever XCD owns the queue. The queue faults with the
+`RuntimeScratchShaderEnginesUnadvertised` diagnostic. The simulator cannot tell
+whether a kernel uses the memory it requests, so a kernel that requests some but
+never touches it is rejected too. Dispatches that request none still run.
+Queues whose scratch the simulator allocates, rather than the runtime, are not
+affected; they place scratch by the largest shader engine count of any XCD.
 
 ## FlatBuffers schema
 

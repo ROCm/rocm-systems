@@ -17,6 +17,7 @@
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
+#include "rocjitsu/vm/amdgpu/workgroup_processor.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/virtual_machine.h"
 #include <gtest/gtest-spi.h>
@@ -384,6 +385,36 @@ TEST(ComputeUnitConfigTest, ShaderEngineRejectsInvalidConfiguration) {
   EXPECT_EQ(diagnostic.message(), "num_wf_slots exceeds the ISA maximum of 32");
 }
 
+TEST(ComputeUnitConfigTest, ShaderEnginePairsAppendedWgpAfterItsOwnComputeUnits) {
+  const amdgpu::ComputeUnitCore::Config cu_config{
+      .arch = rocjitsu::IsaFamily::Rdna4,
+      .num_wf_slots = 32,
+      .sgprs_per_wf = 128,
+      .vgprs_per_wf = 256,
+      .lds_size_kb = 64,
+  };
+  auto shader_engine =
+      amdgpu::ShaderEngine::create("se", {.num_compute_units = 1, .compute_unit = cu_config},
+                                   rocjitsu::IsaFamily::Rdna4, nullptr, nullptr);
+  ASSERT_NE(shader_engine, nullptr);
+  amdgpu::ComputeUnitCore *direct = shader_engine->compute_unit(0);
+  const amdgpu::WorkgroupProcessor wgp("wgp0");
+  std::array<std::unique_ptr<amdgpu::ComputeUnitCore>, 2> appended{
+      amdgpu::ComputeUnitCore::create("wgp0.cu0", cu_config, nullptr, nullptr),
+      amdgpu::ComputeUnitCore::create("wgp0.cu1", cu_config, nullptr, nullptr)};
+  for (auto &cu : appended) {
+    ASSERT_NE(cu, nullptr);
+    shader_engine->add_compute_unit(cu.get(), &wgp);
+  }
+
+  // The engine's own compute unit sits directly in it, so only the appended
+  // compute units of one WGP form a pair.
+  const amdgpu::ShaderProcessorInput &spi = shader_engine->spi();
+  EXPECT_EQ(spi.wgp_partner(direct), nullptr);
+  EXPECT_EQ(spi.wgp_partner(appended[0].get()), appended[1].get());
+  EXPECT_EQ(spi.wgp_partner(appended[1].get()), appended[0].get());
+}
+
 TEST(ComputeUnitConfigTest, ConfiguredTopologyRejectsInvalidChildren) {
   VirtualMachine::Config config{};
   config.soc.arch = rocjitsu::IsaFamily::Cdna3;
@@ -428,6 +459,32 @@ TEST(ComputeUnitConfigTest, DirectFactoryAcceptsExecutionEnabledConcreteTarget) 
   auto compute_unit = amdgpu::ComputeUnitCore::create("cu", config, &memory, &l2);
   ASSERT_NE(compute_unit, nullptr);
   EXPECT_EQ(compute_unit->arch(), rocjitsu::IsaFamily::Cdna5);
+}
+
+TEST(ComputeUnitConfigTest, WorkgroupProcessorBuildsComputeUnitsOnTheL2ItIsGiven) {
+  // A compute unit built with an L2 joins that L2's coherence domain at once;
+  // one built before its L2 exists keeps a private domain until it is wired.
+  rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
+  amdgpu::L2Cache l2("l2");
+  const amdgpu::ComputeUnitCore::Config config{
+      .arch = rocjitsu::IsaFamily::Rdna4,
+      .num_wf_slots = 16,
+      .sgprs_per_wf = 128,
+      .vgprs_per_wf = 256,
+      .lds_size_kb = 64,
+  };
+  amdgpu::WorkgroupProcessor wgp("wgp0");
+  util::StringDiagnostic diagnostic;
+  auto bound = wgp.make_compute_unit("cu0", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL,
+                                     diagnostic.emitter());
+  ASSERT_NE(bound, nullptr) << diagnostic.message();
+  EXPECT_EQ(bound->l2(), &l2);
+  EXPECT_EQ(bound->instruction_cache().coherence_domain(), l2.coherence_domain());
+  auto unbound = wgp.make_compute_unit("cu1", config, &memory, nullptr,
+                                       simdojo::ExecMode::FUNCTIONAL, diagnostic.emitter());
+  ASSERT_NE(unbound, nullptr) << diagnostic.message();
+  EXPECT_EQ(unbound->l2(), nullptr);
+  EXPECT_NE(unbound->instruction_cache().coherence_domain(), l2.coherence_domain());
 }
 
 TEST(ComputeUnitConfigTest, VectorCacheInheritsBackingTransactionPolicy) {
