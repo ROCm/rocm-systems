@@ -62,7 +62,7 @@ inline uint32_t fma_narrow_f32(uint64_t bits, bool flush_output, unsigned roundi
 // using the existing integer intermediate instead of host FP-control changes.
 // Inputs have already been decoded, modified and flushed by their source type.
 inline uint32_t fma_value_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags, bool rdna3) {
-  const bool quiet_nan = !rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
+  const bool quiet_nan = !rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
   uint32_t ma = a & 0x7fffffff, mb = b & 0x7fffffff, mc = c & 0x7fffffff;
 
   uint32_t result;
@@ -79,7 +79,7 @@ inline uint32_t fma_value_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags
     result = c;
   } else {
     uint64_t value = fma_finite_round_odd(a, b, c);
-    const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+    const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
 
     // Exact cancellation yields -0 only for downward rounding. Matching
     // signed-zero terms retain their sign, as in rocjitsu's directed FMA model.
@@ -87,14 +87,14 @@ inline uint32_t fma_value_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags
     if (!(value & 0x7fffffffffffffffULL) && !matching_zeros) {
       value = uint64_t(rounding == 2) << 63;
     }
-    result = fma_narrow_f32(value, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
+    result = fma_narrow_f32(value, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
   }
   return result;
 }
 
 // Clamp an FP32 result to [0,1], retaining NaNs only when DX10 clamping is disabled.
 inline uint32_t fma_clamp_f32(uint32_t value, uint64_t flags) {
-  return clamp_f32_bits(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+  return clamp_f32_bits(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
 }
 
 // Apply source modifiers, guest rounding, OMOD and CLAMP for ordinary FP32 FMA.
@@ -116,11 +116,12 @@ inline uint32_t fma_clamp_f32(uint32_t value, uint64_t flags) {
   }
   // OMOD flushes a tiny intermediate before scaling, independently of MODE.
   uint32_t value = rocjitsu::arith::fma_value_f32(
-      input[0], input[1], input[2], flags | (omod ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0), rdna3);
-  value = rocjitsu::arith::scale_omod_f32_bits(value, omod,
-                                               unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24));
+      input[0], input[1], input[2],
+      flags | (omod ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0), rdna3);
+  value = rocjitsu::arith::scale_omod_f32_bits(
+      value, omod, unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24));
 
-  if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     value = fma_clamp_f32(value, flags);
   }
   return value;

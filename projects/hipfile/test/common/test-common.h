@@ -6,14 +6,17 @@
 #pragma once
 
 #include "hipfile.h"
+#include "hipfile-span.h"
 #include "magic-word.h"
 
 #include <bit>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <iostream>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -38,7 +41,7 @@ operator==(const hipFileError_t &lhs, const hipFileError_t &rhs)
     return lhs.err == rhs.err && lhs.hip_drv_err == rhs.hip_drv_err;
 }
 
-static std::ostream &
+inline std::ostream &
 operator<<(std::ostream &os, const hipFileError_t &hfe)
 {
     return os << "hipFileError_t{ err: " << hfe.err << ", hip_drv_err: " << hfe.hip_drv_err << " }";
@@ -53,8 +56,8 @@ rfill(void *buffer, uint64_t len, uint32_t seed = 97)
     std::mt19937                            gen(seed);
     std::uniform_int_distribution<uint16_t> dist(0, 255);
 
-    for (uint64_t i = 0; i < len; i++) {
-        static_cast<uint8_t *>(buffer)[i] = static_cast<uint8_t>(dist(gen));
+    for (uint8_t &byte : hipFile::spanFromPointer(static_cast<uint8_t *>(buffer), len)) {
+        byte = static_cast<uint8_t>(dist(gen));
     }
 }
 
@@ -80,11 +83,12 @@ struct Tmpfile {
         mode_t old_umask = umask(S_IRWXG | S_IRWXO);
 
         path += "/hipFile.XXXXXX";
-        if ((fd = mkstemp(path.data())) == -1) {
+        fd = mkstemp(path.data());
+        if (fd == -1) {
             int mkstemp_err{errno};
             umask(old_umask);
-            throw std::runtime_error("Could not create temporary file " + path + ": " +
-                                     std::string(std::strerror(mkstemp_err)));
+            throw std::runtime_error(
+                std::format("Could not create temporary file {}: {}", path, std::strerror(mkstemp_err)));
         }
 
         umask(old_umask);

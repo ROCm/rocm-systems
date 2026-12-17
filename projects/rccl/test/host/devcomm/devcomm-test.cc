@@ -32,7 +32,8 @@
 // copied verbatim, so its hipified line numbers match src/ exactly.
 #include DEVCOMM_V22902_CC_PATH
 #include DEVCOMM_V22907_CC_PATH
-// v23204 (NCCL 2.32.6) has no file-static callbacks; it is compiled here so the compat table is the real one.
+// v23100 and v23204 have no file-static callbacks; they are compiled here so their compat tables are the real ones.
+#include DEVCOMM_V23100_CC_PATH
 #include DEVCOMM_V23204_CC_PATH
 
 // Real definitions live in dev_runtime.cc, not linked into this binary; the compat tables reference them by address.
@@ -775,6 +776,24 @@ TEST_F(DevcommCopyOldToNewV22902Microtest, CompatTables_V23204CoversFrom2324ToTh
   EXPECT_EQ(nullptr, ncclDevCommCompat_v23204.devCommCopyNewToOld);
   EXPECT_EQ(nullptr, ncclDevCommCompat_v23204.devCommCopyOldToNew);
   EXPECT_EQ(&ncclDevCommGinSignalsPerBarrier_v23204, ncclDevCommCompat_v23204.ginSignalsPerBarrier);
+}
+
+// Device code before 2.32.4 strides GIN barriers by the team size, so every older record counts signals that way.
+TEST_F(DevcommCopyOldToNewV22902Microtest, CompatTables_PreV23204RecordsCountBarrierSignalsByTeamSize) {
+  EXPECT_EQ(&ncclDevCommGinSignalsPerBarrier_v22902, ncclDevCommCompat_v22902.ginSignalsPerBarrier);
+  EXPECT_EQ(&ncclDevCommGinSignalsPerBarrier_v22902, ncclDevCommCompat_v22907.ginSignalsPerBarrier);
+  EXPECT_EQ(&ncclDevCommGinSignalsPerBarrier_v22902, ncclDevCommCompat_v23100.ginSignalsPerBarrier);
+}
+
+// v23100 ends at 2.32.3 and v23204 takes over at 2.32.4; first-match-wins would hand an overlap to v23100.
+TEST_F(DevcommCopyOldToNewV22902Microtest, CompatTables_V23100CoversFrom2310To2323WithOnlyGinSignalsCallback) {
+  EXPECT_EQ(NCCL_VERSION(2, 31, 0), ncclDevCommCompat_v23100.minVersion);
+  EXPECT_EQ(NCCL_VERSION(2, 32, 3), ncclDevCommCompat_v23100.maxVersion);
+  EXPECT_EQ(ncclDevCommCompat_v23100.maxVersion + 1, ncclDevCommCompat_v23204.minVersion);
+  EXPECT_EQ(nullptr, ncclDevCommCompat_v23100.commPropertiesFilter);
+  EXPECT_EQ(nullptr, ncclDevCommCompat_v23100.devCommRequirementsFilter);
+  EXPECT_EQ(nullptr, ncclDevCommCompat_v23100.devCommCopyNewToOld);
+  EXPECT_EQ(nullptr, ncclDevCommCompat_v23100.devCommCopyOldToNew);
 }
 
 }  // namespace

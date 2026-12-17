@@ -31,7 +31,13 @@ if(HIPFILE_USE_IWYU)
         "${CMAKE_CURRENT_LIST_DIR}/iwyu-hip.imp"
         "${CMAKE_CURRENT_LIST_DIR}/iwyu-libc.imp")
 
-    set(IWYU_COMMAND "${HIPFILE_IWYU_EXE}")
+    # IWYU gets the same flags as the compiler, including the warning and
+    # hardening flags, so that it sees the same preprocessor configuration
+    # (_FORTIFY_SOURCE changes what glibc's headers declare). It parses
+    # with its own clang, which doesn't know every warning flag the build
+    # uses (GCC's, and those from Clang versions newer than its own), so
+    # don't warn about those.
+    set(IWYU_COMMAND "${HIPFILE_IWYU_EXE}" "-Wno-unknown-warning-option")
     foreach(mapping IN LISTS IWYU_MAPPINGS)
         if(NOT EXISTS "${mapping}")
             message(FATAL_ERROR "IWYU mapping file not found: ${mapping}")

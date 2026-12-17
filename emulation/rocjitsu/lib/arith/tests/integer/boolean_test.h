@@ -21,10 +21,11 @@ template <int Lanes, int Operands, typename Call> void check_boolean(Call call, 
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode,
           [[maybe_unused]] int lane) { return boolean_reference(operation, a, b, d, mode); },
-      RJ_ARITH_ALU_CLAMP | (operation >= Boolean::And16 && operation <= Boolean::Not16
-                                ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D |
-                                      (operation == Boolean::Not16 ? 0 : RJ_ARITH_ALU_HIGH_B)
-                                : 0),
+      RJ_INTERNAL_ARITH_ALU_CLAMP |
+          (operation >= Boolean::And16 && operation <= Boolean::Not16
+               ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D |
+                     (operation == Boolean::Not16 ? 0 : RJ_INTERNAL_ARITH_ALU_HIGH_B)
+               : 0),
       false);
 }
 

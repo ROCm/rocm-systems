@@ -25,7 +25,7 @@ inline uint16_t conversion16_narrow(uint32_t value, bool saturate) {
 // half.
 inline uint32_t conversion16_reference(int op, uint32_t raw, uint32_t original, uint32_t mode,
                                        bool saturate) {
-  uint16_t half = uint16_t(raw >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
+  uint16_t half = uint16_t(raw >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
   uint32_t value;
   if (op < 2) {
     bool negative = op == 0 && (half >> 15);
@@ -33,10 +33,10 @@ inline uint32_t conversion16_reference(int op, uint32_t raw, uint32_t original, 
     value = uint32_t(conversion_encode(negative, magnitude, 0, 23, 127));
   } else {
     value = op == 4 ? raw : uint32_t(conversion_reencode(half, 10, 15, 23, 127));
-    if (mode & RJ_ARITH_ALU_ABS_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       value &= 0x7fffffff;
     }
-    if (mode & RJ_ARITH_ALU_NEG_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       value ^= 0x80000000;
     }
   }
@@ -64,7 +64,7 @@ inline uint32_t conversion16_reference(int op, uint32_t raw, uint32_t original, 
       if (omod && (result & 0x7fffffff) == 0) {
         result = 0;
       }
-      if (mode & RJ_ARITH_ALU_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         result = (result & 0x80000000) || result > 0x7f800000 ? 0
                  : result > 0x3f800000                        ? 0x3f800000
                                                               : result;
@@ -82,7 +82,7 @@ inline uint32_t conversion16_reference(int op, uint32_t raw, uint32_t original, 
           result = conversion16_narrow(scaled, saturate);
         }
       }
-      if (mode & RJ_ARITH_ALU_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         result = (result & 0x8000) || result > 0x7c00 ? 0 : result > 0x3c00 ? 0x3c00 : result;
       }
     }
@@ -90,7 +90,7 @@ inline uint32_t conversion16_reference(int op, uint32_t raw, uint32_t original, 
   if (op == 5) {
     return result;
   }
-  int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   return (original & ~(uint32_t(65535) << shift)) | (result << shift);
 }
 

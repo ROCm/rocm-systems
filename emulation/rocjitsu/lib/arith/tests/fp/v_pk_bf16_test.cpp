@@ -16,8 +16,8 @@ namespace {
 // Check exact representable results, masked lanes and finite-overflow saturation.
 void check(int op) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics :
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       uint32_t values[32];
       for (auto &value : values) {
         value = 0x40003f80U;
@@ -26,22 +26,21 @@ void check(int op) {
       const uint32_t *a = values;
       uint32_t status = 123;
       const uint64_t flags = cpu | semantics;
-      int error = op == 0   ? rj_arith_v_pk_add_bf16_w32(flags, 1, 0, &d, &a, &a, &status)
-                  : op == 1 ? rj_arith_v_pk_mul_bf16_w32(flags, 1, 0, &d, &a, &a, &status)
-                            : rj_arith_v_pk_fma_bf16_w32(flags, 1, 0, &d, &a, &a, &a, &status);
-      ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+      int error = op == 0   ? rj_internal_arith_v_pk_add_bf16_w32(flags, 1, 0, d, a, a, &status)
+                  : op == 1 ? rj_internal_arith_v_pk_mul_bf16_w32(flags, 1, 0, d, a, a, &status)
+                            : rj_internal_arith_v_pk_fma_bf16_w32(flags, 1, 0, d, a, a, a, &status);
+      ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(values[0], op == 0 ? 0x40804000U : op == 1 ? 0x40803f80U : 0x40c04000U);
       EXPECT_EQ(values[1], 0x40003f80U);
       EXPECT_EQ(status, 123U);
       values[0] = 0x7f7f7f7fU;
-      error =
-          op == 0
-              ? rj_arith_v_pk_add_bf16_w32(flags | RJ_ARITH_FP16_OVFL, 1, 0, &d, &a, &a, nullptr)
-          : op == 1
-              ? rj_arith_v_pk_mul_bf16_w32(flags | RJ_ARITH_FP16_OVFL, 1, 0, &d, &a, &a, nullptr)
-              : rj_arith_v_pk_fma_bf16_w32(flags | RJ_ARITH_FP16_OVFL, 1, 0, &d, &a, &a, &a,
-                                           nullptr);
-      ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+      error = op == 0 ? rj_internal_arith_v_pk_add_bf16_w32(flags | RJ_INTERNAL_ARITH_FP16_OVFL, 1,
+                                                            0, d, a, a, nullptr)
+              : op == 1 ? rj_internal_arith_v_pk_mul_bf16_w32(flags | RJ_INTERNAL_ARITH_FP16_OVFL,
+                                                              1, 0, d, a, a, nullptr)
+                        : rj_internal_arith_v_pk_fma_bf16_w32(flags | RJ_INTERNAL_ARITH_FP16_OVFL,
+                                                              1, 0, d, a, a, a, nullptr);
+      ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(values[0], 0x7f7f7f7fU);
     }
   }
@@ -62,14 +61,17 @@ TEST(PackedBf16, NumericSelection) {
                         {0x7f813f80U, 0x3f80ff82U, 0x3f803f80U, 0x3f803f80U},
                         {0x7fc17f81U, 0xff827fc2U, 0x7fc17fc1U, 0x7fc17fc1U}};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-      for (auto function : {rj_arith_v_pk_min_num_bf16_w32, rj_arith_v_pk_max_num_bf16_w32}) {
+    {
+      for (auto function :
+           {rj_internal_arith_v_pk_min_num_bf16_w32, rj_internal_arith_v_pk_max_num_bf16_w32}) {
         for (const auto &test : cases) {
           uint32_t a[32] = {test.a, 123}, b[32] = {test.b};
           uint32_t *d = a;
           const uint32_t *pa = a, *pb = b;
-          ASSERT_EQ(function(cpu | semantics, 1, 0, &d, &pa, &pb, nullptr), RJ_ARITH_SUCCESS);
-          EXPECT_EQ(a[0], function == rj_arith_v_pk_min_num_bf16_w32 ? test.minimum : test.maximum);
+          ASSERT_EQ(function(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1, 0, d, pa, pb, nullptr),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(a[0], function == rj_internal_arith_v_pk_min_num_bf16_w32 ? test.minimum
+                                                                              : test.maximum);
           EXPECT_EQ(a[1], 123U);
         }
       }
@@ -90,38 +92,40 @@ TEST(PackedBf16, LooseModifiersAndAliasing) {
     }
     input.v[reg][reg] = 0x7f807fc1U;
   }
-  constexpr uint32_t modes[] = {
-      0, RJ_ARITH_PK_CLAMP,
-      RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_HI_A_LOW,
-      RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C | RJ_ARITH_PK_LO_C_HIGH | RJ_ARITH_PK_HI_C_LOW |
-          RJ_ARITH_PK_CLAMP};
+  constexpr uint32_t modes[] = {0, RJ_INTERNAL_ARITH_PK_CLAMP,
+                                RJ_INTERNAL_ARITH_PK_NEG_LO_A | RJ_INTERNAL_ARITH_PK_NEG_HI_B |
+                                    RJ_INTERNAL_ARITH_PK_LO_B_HIGH | RJ_INTERNAL_ARITH_PK_HI_A_LOW,
+                                RJ_INTERNAL_ARITH_PK_NEG_LO_C | RJ_INTERNAL_ARITH_PK_NEG_HI_C |
+                                    RJ_INTERNAL_ARITH_PK_LO_C_HIGH | RJ_INTERNAL_ARITH_PK_HI_C_LOW |
+                                    RJ_INTERNAL_ARITH_PK_CLAMP};
   const auto call = [](int op, uint64_t flags, uint32_t mode, Registers<4, 32> &v, int dest) {
     uint32_t status = 123;
     constexpr uint32_t exec_mask = 0xa5a55a5aU;
     const int result =
-        op == 0
-            ? rj_arith_v_pk_add_bf16_w32(flags, exec_mask, mode, v.v + dest, v.v, v.v + 1, &status)
-        : op == 1
-            ? rj_arith_v_pk_mul_bf16_w32(flags, exec_mask, mode, v.v + dest, v.v, v.v + 1, &status)
-            : rj_arith_v_pk_fma_bf16_w32(flags, exec_mask, mode, v.v + dest, v.v, v.v + 1, v.v + 2,
-                                         &status);
-    EXPECT_EQ(result, RJ_ARITH_SUCCESS);
+        op == 0   ? rj_internal_arith_v_pk_add_bf16_w32(flags, exec_mask, mode, v.v[dest], v.v[0],
+                                                        v.v[1], &status)
+        : op == 1 ? rj_internal_arith_v_pk_mul_bf16_w32(flags, exec_mask, mode, v.v[dest], v.v[0],
+                                                        v.v[1], &status)
+                  : rj_internal_arith_v_pk_fma_bf16_w32(flags, exec_mask, mode, v.v[dest], v.v[0],
+                                                        v.v[1], v.v[2], &status);
+    EXPECT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 123U);
   };
   for (int op = 0; op < 3; ++op) {
     for (uint32_t mode : modes) {
-      if (op != 2 && (mode & (RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C))) {
+      if (op != 2 && (mode & (RJ_INTERNAL_ARITH_PK_NEG_LO_C | RJ_INTERNAL_ARITH_PK_NEG_HI_C))) {
         continue;
       }
-      for (uint64_t controls : {uint64_t(0), RJ_ARITH_FP16_OVFL | RJ_ARITH_FP_ROUND_MASK |
-                                                 RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+      for (uint64_t controls :
+           {uint64_t(0), RJ_INTERNAL_ARITH_FP16_OVFL | RJ_INTERNAL_ARITH_FP_ROUND_MASK |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
         auto expected = input;
-        call(op, controls | RJ_ARITH_SEMANTICS_LOOSE, mode, expected, 3);
+        call(op, controls | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, mode, expected, 3);
         for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
           for (int dest : {0, 1, 2, 3}) {
             auto actual = input;
-            call(op, cpu | controls | RJ_ARITH_SEMANTICS_LOOSE, mode, actual, dest);
+            call(op, cpu | controls | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, mode, actual, dest);
             for (int lane = 0; lane < 32; ++lane) {
               if (!((0xa5a55a5aU >> lane) & 1)) {
                 EXPECT_EQ(actual.v[dest][lane], input.v[dest][lane]);
@@ -131,7 +135,7 @@ TEST(PackedBf16, LooseModifiersAndAliasing) {
                 const auto value = (actual.v[dest][lane] >> shift) << 16;
                 const auto reference = (expected.v[3][lane] >> shift) << 16;
                 rocjitsu::arith::test::expect_f32(value, std::bit_cast<float>(reference),
-                                                  RJ_ARITH_SEMANTICS_LOOSE,
+                                                  RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                                                   /*atol=*/1e-40, /*rtol=*/1e-2);
               }
             }

@@ -35,7 +35,7 @@ jobs:
     permissions:
       id-token: write
     container:
-      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:cf4f6d9909056906e4a1c0bc4c245658a0af4c6a6174082a86adfa2d518b7aeb # 2026-08-18
+      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     strategy:
       fail-fast: true
     env:
@@ -46,13 +46,16 @@ jobs:
     steps:
       - name: "Checking out repository for rocm-systems"
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
 
       - name: Checkout TheRock repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+          ref: 1a6e9b33a7569badc72e189a9bd32f68a1a974d5 # 2026-12-17
+          persist-credentials: false
 
       - name: Install python deps
         run: |
@@ -129,6 +132,6 @@ jobs:
         run: |
           python TheRock/build_tools/github_actions/post_build_upload.py \
             --run-id ${{ github.run_id }} \
-            --artifact-group ${{ env.AMDGPU_FAMILIES }} \
+            --artifact-group "${AMDGPU_FAMILIES}" \
             --build-dir TheRock/build \
             --upload

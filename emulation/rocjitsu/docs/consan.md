@@ -273,6 +273,14 @@ native siblings.
 For a bound symbol, the kernarg alignment query reports the maximum of the
 original metadata alignment and ROCr's alignment, matching packet admission.
 
+For V4–V6 LDS entries on the supported target/wave modes, the descriptor may
+enable all three workgroup IDs with either workitem X or packed workitem XYZ.
+Workgroup info must be disabled. On complete 1D dispatches, the Y/Z fields of
+packed `v0` are zero, so its lane-zero snapshot gives the wave's first local X.
+The original descriptor supplies workgroup X in TTMP9 and Y/Z in TTMP7 on
+gfx1201 and gfx1250. On gfx942, gfx950 and gfx1100 it supplies consecutive
+system SGPRs for workgroup X, Y and Z.
+
 Dispatches must also match an entry's nonzero `.reqd_workgroup_size`
 exactly in all three dimensions. For example, when `mk_a` requires
 `64x1x1`, a complete `32x1x1` workgroup is rejected even though it fits the
@@ -446,8 +454,8 @@ Keep the selected original image out of `RJ_CONSAN_NATIVE_IMAGES`: exact native
 matches deliberately remain native. The new profile has a distinct options and
 selection digest. Existing artifacts/captures must be regenerated after a producer
 contract change; runtime and offline decoding reject mismatched contracts.
-The LDS-only `--flat-policy` option cannot be combined with
-`--profile execution-trace`; tracing does not classify or exclude FLAT accesses.
+Execution tracing rejects LDS-only options, including `--flat-policy`,
+`--address-groups-per-site`, and the sampling controls.
 
 This profile admits the explicitly qualified target/wave combinations below.
 Selected entries require zero private segment, a closed direct CFG, recognizable
@@ -572,7 +580,8 @@ LDS absence certificate in its image facts. Selected LDS entries may use
 different no-synchronization, barrier, and barrier-loop scopes in one image.
 Mixing selected LDS and execution trace scopes is rejected before publication.
 The shared contract retains LDS scopes 1 (no synchronization), 2 (workgroup
-barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4.
+barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4
+and device publication assigned scope 5.
 Readers interpret each scope's row fields independently. Trace counters do not
 record barrier completions.
 
@@ -609,6 +618,110 @@ This observation contributes no ordering edge. Other atomic and barrier forms
 require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
+
+The device-publication profile supports gfx942 and gfx950 wave64, gfx1100 and
+gfx1201 wave32 and wave64, and gfx1250 wave32. It admits one returning global U32 add
+of one at device scope in the entry block, within the original release,
+return-ready wait and acquire invalidate sequence. The gfx1250 release uses
+device writeback and an LDS drain. The gfx1201 release uses a store wait and
+a combined load/LDS drain. The gfx942 and gfx950 release uses device writeback
+and a combined VM/LDS drain. A single workgroup of two full waves runs in one
+dispatch. Preparation
+requires the metadata's maximum workgroup size to permit that group, with the
+required shape either absent or `[64, 1, 1]` on wave32 and `[128, 1, 1]` on
+wave64. This profile records native LDS accesses. Each wave must execute the
+atomic with only lane 0 active (`EXEC_LO == 1` and, on wave64, `EXEC_HI == 0`).
+Preparation can admit other masks. Replay uses the mask recorded by the probe
+to reject outcomes with other active lanes.
+
+Each wave has one outcome slot independent of LDS sampling. Replay reports
+the lane-zero address and old value copied by the probe, the wave-local
+sequence, and possible global store sites. Preparation rejects a gfx1201
+entry if an earlier memory result can still write either address word or the
+return VGPR when the atomic issues. An original wait before issue can
+establish readiness, including a wait after the addend move. On gfx1250,
+the report marks the saved values unusable for ordering when that check
+fails. Replay reports `new: null` when the saved values are unusable or the
+addend is unproven. It also checks that
+retained pre-atomic accesses have sequence numbers at or below the saved
+boundary and that post-atomic accesses have higher sequence numbers. A
+contradiction invalidates that wave's outcome. Use `--sampling-preset=max`
+to record the LDS accesses.
+The default preset skips workgroup 0 on dispatch serial 1, so a default
+capture of this profile can show both counter transitions and no LDS pair.
+
+For a lane-zero write and peer lane-zero read, replay checks their
+original program order and observed sequences against the two returning
+operations. An aligned four-byte token with unique transitions 0→1 and 1→2
+can order the pair when every possible modifier is accounted for and the
+original addend move is safe from outstanding memory results and overlapping
+gfx1250 WMMA operands. An earlier load that could overwrite the addend needs
+a completion wait in the original code before the move. Preparation rejects a
+gfx1201 entry if it cannot prove the addend. For the admitted gfx1250 F16 WMMA,
+preparation credits four adjacent canonical `v_nop` instructions after the
+WMMA as proof of spacing for an overlapping move. On gfx1250, preparation
+allows capture with an unproven addend and replay leaves the dependent pair
+unresolved.
+
+On gfx942 and gfx950, preparation rejects any earlier load or atomic that can
+write the scalar base, vector offset or addend, even if a guest wait drained
+its result. The fixture loads the token pointer into `s[4:5]`, waits with
+`s_waitcnt lgkmcnt(0)`, then uses `s_mov_b64` to copy the pointer into the fresh
+atomic base `s[30:31]`. Using either pair directly as both the load destination
+and the atomic base fails this check.
+
+An acquire-only gfx1250 control replaces the three-dword device writeback
+and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
+in place. On gfx1201 the acquire-only control replaces the combined load/LDS
+drain with a NOP.
+On gfx1100 an original `s_waitcnt` with a zero LGKM limit completes the
+kernarg pointer loads used to bound the output stores. The same wait can
+also drain other counters. The returning `global_atomic_add_u32 ... glc`
+overwrites a literal zero vector offset and leaves the scalar address intact.
+Two e32 moves establish
+the zero offset and addend one. The original release waits for VS and LGKM. The
+acquire-only control replaces the LGKM drain with a NOP and keeps the VS wait,
+the VM return-ready wait and both cache invalidations (`buffer_gl1_inv` then
+`buffer_gl0_inv`). An earlier load or returning atomic into the address pair or
+either vector operand prevents qualification. The acquire-only form also requires
+that no earlier guest LGKM wait could have completed a preceding LDS writer.
+On gfx942 and gfx950 the returning `global_atomic_add ... sc0` overwrites its zero vector offset.
+The probe takes the token address from the unchanged scalar base after `s_waitcnt vmcnt(0)`.
+The acquire-only control removes both `buffer_wbl2 sc1` and the combined VM/LDS
+wait. It retains the return-ready wait and `buffer_inv sc1`.
+With complete evidence the overlapping pair remains a confirmed conflict
+when no earlier guest wait could have drained the LDS write. An earlier
+standalone or combined DS wait can participate in a workgroup release with
+the retained waits. In that case, replay leaves a dependent same-token pair
+unresolved. Replay applies the same rule to older captures whose weakened
+profile did not check for earlier waits.
+A second control uses two distinct four-byte tokens initialized to 0 and 1.
+It reaches the same consumer branch and retains the peer conflict.
+
+For this profile, preparation can bound B32 global stores whose scalar base
+is an ordinary SGPR pair from a completed B64 load of a naturally aligned kernarg
+pointer slot. On gfx1201, any wait with a decoded KM threshold of zero proves
+completion of these loads, including the compatibility `s_waitcnt 0`.
+The vector byte offset is either zero or the initial workitem X shifted right
+by three (wave32) or four (wave64) under lane-zero EXEC. Both halves of wave64
+EXEC must identify lane zero alone.
+Replay checks the aggregate byte range against both observed token addresses
+using the saved pointer argument. An unknown or overlapping range leaves
+the affected cross-phase pair unresolved. Checked nonzero bounds cover at
+least the four-byte store width. Older captures and dispatches using an older
+prepared artifact still report the saved values and possible stores, with no
+cross-phase ordering proof when the newer operand checks are absent.
+
+The controlled caller can set
+`RJ_CONSAN_PUBLICATION_ISOLATION=exclusive-unaliased-dispatch` before
+dispatch only when it owns the storage and guarantees that the original
+pointer arguments and their address bindings stay immutable, allocations
+have no alias mappings, and no CPU, other kernel, DMA or foreign agent
+modifies guest memory during execution. The runtime saves this assertion
+with the dispatch. Its default is unknown. Older captures, missing outcomes,
+uncovered lanes and absent isolation leave dependent pairs unresolved.
+Independent same-side conflicts and instruction collisions retain their
+usual verdicts.
 
 Entries in one image must have disjoint, closed scopes and the same target/wave
 mode. Shared code, cross-entry control flow, calls and unknown ownership reject
@@ -692,12 +805,13 @@ analyzer reports the original offset and the reason in `flat_exclusions`.
 Two-address native LDS loads and stores support 32- and 64-bit elements,
 including stride-64 variants (`ds_read2`/`ds_write2` on gfx942/gfx950 and
 `ds_load_2addr`/`ds_store_2addr` on gfx1100/gfx1201/gfx1250).
-One guest instruction produces one occurrence and shares the four sampled
-address groups across both elements. Each group records the pre-instruction
-base and lane mask. Saved site facts retain both encoded offsets in operand
-order. Replay adds each offset times the element size to the recorded base,
-with an additional factor of 64 for stride-64 forms. For example, a b32
-operation with offsets 3 and 5 covers bytes [base + 12, base + 16) and
+One guest instruction produces one occurrence and shares the configured
+base-address group quota across both elements. The default is four groups.
+Each group records the pre-instruction base and lane mask. Saved site facts
+retain both encoded offsets in operand order. Replay adds each offset times
+the element size to the recorded base, with an additional factor of 64 for
+stride-64 forms. For example, a b32 operation with offsets 3 and 5 covers
+bytes [base + 12, base + 16) and
 [base + 20, base + 24). With equal offsets, gfx942/gfx950 coalesce the access;
 a store uses DATA0. Two read destinations do not imply two physical requests.
 
@@ -725,15 +839,20 @@ EXEC and in a short final wave. Each transpose record preserves the guest
 EXEC separately from the source lanes which actually requested the recorded
 range. Finding examples expose `mask_role` as `transpose_source_lanes` and
 `anchor_exec` as the original mask. Physical source lanes may exceed the
-number of logical workitems in the last wave. These reads share the four
-address-group retention limit with ordinary operations. [CDNA5 ISA, section 11.2.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
+number of logical workitems in the last wave. Transpose reads use the same
+configured address-group quota as ordinary operations, with a default of four.
+On gfx1250, the `cell_transpose_loss` test selects 16 distinct address groups
+per site. `--address-groups-per-site=16` retains all of them without quota
+exhaustion. [CDNA5 ISA, section 11.2.4](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf)
 
-Access widths are measured in bytes. `NativeLdsAccess::width` and
-`SiteFacts::width` default to zero, meaning unspecified and invalid. Producers
-must explicitly supply 1, 2, 4, 8, 12, or 16; zero never implies b32 or a zero-length
-access. Manifest admission rejects zero, and a committed observation must match
-its site's width. An all-zero uncommitted report slot still represents vacant
-storage, not an access.
+Access widths are measured in bytes. For a fixed-width site, the producer sets
+`NativeLdsAccess::width` and `SiteFacts::width` to the decoded width of 1, 2,
+4, 8, 12, or 16 bytes. A committed record must match that site width.
+Both tensor DMA directions use zero in both static fields to indicate that the descriptor
+supplies the width at issue. Each committed tensor record carries the sampled
+element's width of 1, 2, 4, or 8 bytes. A committed record with width zero is
+invalid for every site. An all-zero uncommitted report slot represents vacant
+storage.
 
 A dual-address instruction still owns one physical site and one dynamic access
 sequence. Its probe captures the original base and active lane mask once before
@@ -747,16 +866,16 @@ bounds-checked with wide arithmetic, independently of the other range.
 Different lane bases can make opposite ordinals of the same store collide.
 Those findings retain both lane masks and range ordinals. Coincident element
 indices follow the concrete target's request semantics: targets that ignore the
-second coincident request retain only ordinal 0. Both ordinals share the existing
-four-base-group reservation and loss evidence, rather than synthesizing a second
-probe call or barrier phase. Single-range static facts retain their zero recipe
-word and wire representation; older readers reject nonzero dual recipes.
+second coincident request retain only ordinal 0. Both ordinals share the same
+base-group reservation and loss evidence under the configured quota. Single-range
+static facts retain their zero recipe word and wire representation. Older readers
+reject nonzero dual recipes.
 
 Range admission checks bounds by subtraction before calculating ends. Diagnosis
 sweeps checked ranges, retaining grouped counts for identical ranges, excluding
 Read/Read and same-wave pairs, and treating adjacent ranges as disjoint. Natural
 alignment and the admitted widths bound active range shapes. Widths share the
-same four-address-group quota, loss rules, exact collision masks, and qualified
+same per-site address-group quota, loss rules, exact collision masks, and qualified
 barrier certificates. The compatibility token/options reject older b32-only
 producer interpretations and target-specific width restrictions.
 
@@ -785,11 +904,103 @@ the additional load/store threshold may be nonzero. Intervening instructions
 are allowed before the signal if they introduce no later LDS. Signal and wait
 still share one block without intervening memory or barrier operations. Probe
 envelope drains never participate in this proof.
+
 In acyclic flow, every path to an exit must pass through each barrier group.
 A barrier loop may instead use one basic block with a conditional self-backedge
 and a forward exit, with all barrier groups inside that block. A preheader may
 bypass the loop for zero iterations. These restrictions give every completed
 iteration the same static barrier order without assuming uniform trip counts.
+
+On gfx942 and gfx950 wave64, `buffer_load_dword` with `offen lds` records a
+4-byte Write for each retained active physical lane. Gfx950 also admits
+`buffer_load_dwordx4` for a 16-byte Write. [MI300 ISA, §9.1.9](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=80)
+
+Both forms require `offen lds` with `idxen` clear, a zero instruction offset,
+and inline `0` for `soffset`. The vector offset register and all four resource
+descriptor registers must be within the kernel's VGPR and SGPR allocations,
+respectively. The `sc0`, `sc1`, and `nt` modifiers must be clear. In particular,
+preparation rejects `buffer_load_dword` with `offen sc0 sc1 lds` on gfx942.
+
+Preparation requires a same-block `s_mov_b32 m0, constant`
+followed only by one or more `s_nop` instructions before the transfer. The
+NOPs provide the M0-to-LDS-DMA wait state. The LDS base uses M0 bits 15:0
+on gfx942 and bits 17:0 on gfx950. The base must be width-aligned, and the
+fixed group allocation must cover all 64 lanes at that base, even when the
+runtime EXEC is sparse. The recorder computes `base + lane * width` before
+cell selection. A zero EXEC produces no range. The original issuing block
+must drain VM to zero before other memory, synchronization or control flow.
+Disjoint transfers may share a drain. The saved site facts identify the original
+VM drain PC. Cross-wave ordering still requires a qualified workgroup barrier
+and the peer completion records.
+
+On gfx1250 wave32, the B8, B32, B64 and B128 async global transfers
+with a zero encoded offset record one LDS range per active lane.
+`global_load_async_to_lds_*` records a Write at the LDS destination.
+`global_store_async_from_lds_*` records a Read at the LDS source.
+An original `s_wait_asynccnt 0` must follow each transfer in the issuing block
+before another memory operation, synchronization or control flow. The guest
+wait completes the transfer, and the saved site facts identify its original PC.
+Cross-wave ordering requires a qualified workgroup barrier and the peer
+completion records. Two overlapping Read observations produce no conflict.
+Replay requires the full range to fit in the dispatch's LDS allocation and
+marks coverage incomplete if it does not.
+
+On gfx1250/w32, `tensor_load_to_lds` records sampled LDS Writes and
+`tensor_store_from_lds` records sampled LDS Reads for ordinary dense, gather/scatter and
+iterated transfers. D0 and D1 name SGPR groups. D2 and D3 must both be
+NULL or both name SGPR groups. A D3 selector equal to D2 denotes an unused
+D3 in dense mode and repeats the index group in gather mode. A same-block scalar move
+or AND with a constant must prove D1's atomic-barrier enable clear before
+site selection. Loads also require a clear multicast mask. Stores ignore
+that mask. The original kernel must drain `s_wait_tensorcnt 0` in the issuing
+block before its next memory operation, synchronization or block exit.
+That wait completes the DMA. A kernel that prepares store input with a DS
+producer must separately ensure the input is ready at issue, for example
+with a guest DS drain after a same-wave write.
+
+For a three-wave pipeline, wave 0 can load a dword into LDS at byte 32 and
+wait for TENSORcnt. After all three waves complete a workgroup barrier,
+wave 1 can read that dword, add to it and write the result at byte 64.
+A second workgroup barrier, with its original zero DS drain before the
+signal, publishes that write to wave 2's tensor store. The store's own
+TENSORcnt wait completes its transfer to global memory. Removing either
+barrier leaves the corresponding sampled pair unordered when the remaining
+journal is complete. A missing completion on any required wave leaves a
+pair unresolved when that barrier is its only ordering witness. Both the
+DMA and the barrier completion callback operate with empty guest EXEC.
+
+The callback runs at issue even with empty guest EXEC. It reads the element
+width (1, 2, 4 or 8 bytes), tile dimensions and LDS base from the guest descriptor.
+A load writes zero for elements outside the global tensor. A store skips
+those elements, so only coordinates within every global dimension can
+contribute LDS Reads. Gather and scatter use explicit 16- or 32-bit global
+row indices and place rows contiguously in LDS, including repeated indices.
+ConSan checks each index independently, as the simulator does. For a scatter
+with row bound two and indices `[3, 1]`, only the second LDS slot is eligible
+for a sampled read. On physical gfx1250, out-of-bounds handling is guaranteed
+only for nondecreasing indices. [CDNA5 ISA, section 10.11.3.2](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=152)
+
+Load padding inserts holes in the LDS stream. For iterated loads, ConSan
+restarts the padding counter for each tile, following
+[rocjitsu's simulator convention](https://github.com/ROCm/rocm-systems/issues/14661).
+The ISA describes padding within a tile and the increment between tile starts
+and leaves the padding counter state between iterations unspecified.
+[CDNA5 ISA, sections 10.11.2 and 10.11.3.1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=150)
+
+Dense 2D and 3D iteration advances the LDS base by the descriptor increment
+in elements, which may be zero. Null tensors, empty supported tiles and
+fully masked stores record no accesses.
+
+Each of the wave's 32 sampling lanes selects a tile element and an
+iteration deterministically from the dispatch, wave, site and phase.
+The cell policy filters their starting addresses before the address-group
+quota is applied. The report labels the participant mask `tensor_samples`.
+Several sample bits at one address represent one wave operation. A supported
+tile with at least one LDS access sets `tensor_element_sampling` and leaves overall coverage
+incomplete. Recorder loss is reported separately. An unsupported layout or
+transfer whose accessed bytes exceed the dispatch's LDS allocation also leaves coverage incomplete.
+These cases produce no tensor records. The layout budget is 2^20 elements
+including all iterations, matching simulator materialization.
 
 The gfx1250 application subset also admits the specific dense F16 WMMA,
 integer VOP3/VOPD address arithmetic, and ordinary buffer load/store forms used
@@ -844,10 +1055,11 @@ For a conflicting cross-wave pair, the result is:
 access instructions. Selecting fewer sites reduces the number of access probes and
 the access recording space allocated per wave. Preparation first qualifies
 the complete original entry, including FLAT classification and barrier
-checks. It then numbers eligible native LDS and Group-FLAT instructions
-together by original `.text` byte offset, starting at zero in each selected
-entry. FLAT exclusions consume no ordinal. Each selected entry needs at
-least one eligible access before sampling.
+checks. All eligible accesses share one ordinal sequence in original `.text`
+byte-offset order, starting at zero in each selected entry. This includes
+native LDS and Group-FLAT instructions, direct-to-LDS loads, async transfers,
+and tensor transfers. FLAT exclusions consume no ordinal. Each selected entry
+needs at least one eligible access before sampling.
 
 The prepare CLI controls site selection with `--site-stride=N` and
 `--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
@@ -864,6 +1076,17 @@ program and execute without access probes. The decision applies to every
 execution of each instruction. Changing the offset to 3 selects zero access
 sites. Prepare still inserts entry, exit and qualified barrier completion
 probes.
+
+In the gfx950 [`direct_lds_correct` fixture](../tests/patch/consan/fixtures/direct_lds.s),
+the eligible sites in order are `buffer_load_dword offen lds`,
+`buffer_load_dwordx4 offen lds`, `ds_read_b32`, and `ds_read_b128`.
+`--site-stride=4 --site-offset=1` selects only the second load, at original
+`.text` byte offset 104. Both peer reads execute without access probes.
+
+In the gfx1250 [`tensor_load_b32_overlap` fixture](../tests/patch/consan/fixtures/tensor.s),
+ordinals 0, 1, and 2 are the tensor load, the issuing wave's payload read,
+and the peer wave's byte read. With `--site-stride=3`, `--site-offset=1` selects
+the payload read and `--site-offset=2` selects the peer read.
 
 The analyzer's `entries[].site_selection` object describes the saved static
 selection for each selected entry.
@@ -996,13 +1219,22 @@ controls and does not apply these presets.
 
 ### Bounded recording and coverage
 
-Recording retains representatives within fixed storage. In repeated profiles,
-each wave and site has four immutable access banks. An address group selects
-`ctz(mask) % 4`, using its lowest active lane; the first record claims that bank.
-Later attempts count as loss even if another bank is empty. Thus four banks do
-not guarantee four iterations: repeated lane-0 accesses all select bank zero.
-Other sites retain their own capacity. A probe also examines at most four
-distinct addresses per instruction.
+For LDS analysis, prepare selects the number of address groups retained per
+wave and access site. The default is four. `--address-groups-per-site=G` accepts
+a power of two from one through the selected entry's wave size. For example,
+try eight when an earlier capture reports address-group exhaustion and the
+additional storage is appropriate. The artifact and capture save the resolved
+quota, and replay reports it as `address_groups_per_site` on each selected entry.
+
+For an acyclic instruction, the probe records the first G distinct addresses.
+For a repeated instruction, the lowest active lane of each address group
+selects an immutable bank with `ctz(mask) % G`. The first record claims that
+bank. A later group mapped to the same bank counts as loss even if other
+banks are empty. Increasing G leaves repeated lane-0 accesses in bank zero.
+
+Moving from four to eight slots adds 256 bytes per site per wave row. For
+example, two sites and two waves with no barriers use 1,216 bytes at four
+and 2,240 bytes at eight. A report that exceeds the size limit is rejected.
 
 Each wave separately retains its first sixteen barrier completions. Later
 barriers continue executing and contribute synchronization loss without
@@ -1081,8 +1313,17 @@ not establish that unobserved accesses were safe.
 
 This example runs a **gfx1250 wave32** assembly fixture with 64 threads in one
 workgroup through the rocjitsu simulator; no physical gfx1250 GPU is required.
-The AMDHSA code-object-v5 image, entry, target, and wave mode must match the
+The AMDHSA code-object image, entry, target, and wave mode must match the
 simulator configuration. A runner option does not change an image's wave mode.
+
+ConSan preserves code-object V3 through V6 images with their corresponding
+metadata versions (1.0 for V3, 1.1 for V4, 1.2 for V5/V6), matching shared BI's
+modern kernel-descriptor family. V3 resolves its target from the ELF machine;
+an explicit metadata target must still agree. These use the same concrete target
+profiles and entry/resource checks. V6 selected entries support no cluster
+requirement or unit clusters; nonunit cluster requirements remain native-only.
+Generic processor targets require target resolution that is not provided by
+the concrete profiles. Legacy V2 and unknown versions remain unsupported.
 
 The [controlled HSA runner](../tests/patch/consan/consan_hsa_runner.cpp) supplies this
 fixture's argument bindings, controlled queue, nonoverlapping bounded 1D
@@ -1182,9 +1423,9 @@ name or copy its expected profile from the artifact it is checking. The old
 single-entry positional CLI remains an explicit convenience that emits the same
 new image-facts format.
 
-The saved producer contract changed with image entry routing. Regenerate prepared
-artifacts and captures together; historical facts/captures are not accepted as
-compatible merely because guest records still use local entry ID zero.
+The producer contract now stores the resolved address-group quota explicitly.
+Use matching versions of prepare, runtime, and analyzer. Regenerate prepared
+artifacts and captures when moving to this contract.
 
 ### 2. Execution and capture
 

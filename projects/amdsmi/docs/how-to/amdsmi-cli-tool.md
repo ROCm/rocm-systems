@@ -926,7 +926,9 @@ Requires 'sudo' privileges.
 
 Reset Arguments:
   -h, --help               show this help message and exit
-  -G, --gpureset           Reset the specified GPU
+  -G, --gpureset           Reset the specified GPU. If it is in an XGMI hive with other GPUs,
+                           the whole hive is reset, so you are asked to confirm before any
+                           GPU is reset.
   -c, --clocks             Reset clocks and overdrive to default
   -f, --fans               Reset fans to automatic (driver) control
   -p, --profile            Reset power profile back to default
@@ -1224,6 +1226,13 @@ Command Modifiers:
   --loglevel LEVEL              Set the logging level from the possible choices:
                                    DEBUG, INFO, WARNING, ERROR, CRITICAL
 ```
+
+Board and baseboard temperatures that use the newer sensor layout, and `GPUBOARD_VDDIO_HBM_B`/`D`
+on tables of the older layout, report as not supported when
+`RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` is set in the environment. The same applies to the board
+temperatures in `amd-smi metric` and `amd-smi monitor`. The newer layout renumbers sensor IDs, so
+falling back to the older map would mislabel readings; `VDDIO_HBM_B`/`D` are exposed only via the
+revisioned support.
 
 This example shows `amd-smi node --tray` output on a system with a UALoE
 session active:

@@ -81,6 +81,39 @@ def _assert_baseline_output(
     test.assert_regex(result, pass_regex=pass_regex)
 
 
+def _assert_preset_rejected(
+    test: RocprofsysTest,
+    *,
+    target: str,
+    preset_arg: str,
+    pass_regex: list[str],
+) -> None:
+    """Assert ``--preset=<preset_arg>`` fails (non-zero exit) before the app runs.
+
+    A preset that cannot be loaded must not fall back to defaults: the profile would
+    silently differ from what was asked for. The sentinel app proves nothing launched.
+    """
+    result = test.run_test(
+        "baseline",
+        target=target,
+        run_args=[
+            f"--preset={preset_arg}",
+            "-v",
+            "2",
+            "--",
+            "/usr/bin/echo",
+            "ROCPROFSYS_APP_DID_RUN",
+        ],
+        fail_on_not_found=True,
+        fail_on_pass=True,
+    )
+    test.assert_regex(
+        result,
+        pass_regex=pass_regex,
+        fail_regex=[r"ROCPROFSYS_APP_DID_RUN"],
+    )
+
+
 # ============================================================================
 # Preset Tests (rocprof-sys-run + rocprof-sys-sample)
 # ============================================================================
@@ -677,42 +710,42 @@ class TestPresetFile(RocprofsysTest):
             fail_regex=[r"Could not load preset", r"Failed to parse preset"],
         )
 
-    def test_malformed_json_warns(self, target, tmp_path):
-        """A malformed preset file warns and degrades gracefully (still runs)."""
+    def test_malformed_json_rejected(self, target, tmp_path):
+        """A malformed preset file is an error: exit non-zero, app does not run."""
         preset_file = tmp_path / "malformed.json"
         preset_file.write_text("{ this is not valid json ")
-        _assert_baseline_output(
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=[f"--preset={preset_file}", "-v", "2", "--", "ls"],
+            preset_arg=str(preset_file),
             pass_regex=[
                 r"Failed to parse preset",
                 r"Could not load preset",
             ],
         )
 
-    def test_missing_json_warns(self, target, tmp_path):
-        """A non-existent preset file warns and degrades gracefully (still runs)."""
+    def test_missing_json_rejected(self, target, tmp_path):
+        """A non-existent preset file is an error: exit non-zero, app does not run."""
         preset_file = tmp_path / "does_not_exist.json"
-        _assert_baseline_output(
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=[f"--preset={preset_file}", "-v", "2", "--", "ls"],
+            preset_arg=str(preset_file),
             pass_regex=[
                 r"Could not load preset",
                 r"Check preset name or file path",
             ],
         )
 
-    def test_unknown_name_warns(self, target):
-        """An unknown built-in preset name warns and degrades gracefully (still runs)."""
-        _assert_baseline_output(
+    def test_unknown_name_rejected(self, target):
+        """An unknown preset name is an error, like --explain: exit non-zero, no run."""
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=["--preset=unknown-name", "-v", "2", "--", "ls"],
+            preset_arg="unknown-name",
             pass_regex=[
                 r"Could not load preset 'unknown-name'",
-                r"Check preset name or file path",
+                r"Use --list-presets to see available presets",
             ],
         )
 
@@ -731,11 +764,11 @@ class TestPresetFile(RocprofsysTest):
         )
 
     def test_path_traversal_rejected(self, target):
-        """A preset path containing '..' is rejected (path-traversal guard); app still runs."""
-        _assert_baseline_output(
+        """A preset path containing '..' is rejected (path-traversal guard); no run."""
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=["--preset=../etc/passwd.json", "-v", "2", "--", "ls"],
+            preset_arg="../etc/passwd.json",
             pass_regex=[
                 r"contains '\.\.'\. Ignoring",
                 r"Could not load preset",
@@ -772,12 +805,12 @@ class TestPresetArgEdgeCases(RocprofsysTest):
             fail_regex=[r"Could not load preset", r"Failed to parse preset"],
         )
 
-    def test_whitespace_warns(self, target):
-        """A whitespace-only value is treated as a bad name and degrades gracefully."""
-        _assert_baseline_output(
+    def test_whitespace_rejected(self, target):
+        """A whitespace-only value is treated as a bad name and rejected."""
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=["--preset= ", "-v", "1", "--", "ls"],
+            preset_arg=" ",
             pass_regex=[
                 r"Could not load preset",
                 r"Check preset name or file path",

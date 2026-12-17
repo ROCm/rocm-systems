@@ -36,6 +36,18 @@ std::string_view access_name(AccessKind access) {
   return "unknown";
 }
 
+std::string_view publication_order(PublicationRelease release) {
+  switch (release) {
+  case PublicationRelease::Device:
+    return "acq_rel";
+  case PublicationRelease::Absent:
+    return "acquire";
+  case PublicationRelease::Unknown:
+    return "unknown";
+  }
+  return "unknown";
+}
+
 void write_flat_confidence(std::ostream &out, FlatAssumption assumption) {
   if (assumption == FlatAssumption::None)
     out << ",\"confidence\":\"exact\"";
@@ -55,7 +67,17 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
   if (value.origin == AccessOrigin::GroupFlat) {
     out << ",\"origin\":\"group_flat\"";
     write_flat_confidence(out, value.assumption);
+  } else if (value.origin == AccessOrigin::DirectToLds) {
+    out << ",\"origin\":\"direct_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncToLds) {
+    out << ",\"origin\":\"async_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncFromLds) {
+    out << ",\"origin\":\"async_from_lds\"";
   }
+  if (value.origin == AccessOrigin::TensorToLds)
+    out << ",\"origin\":\"tensor_to_lds\",\"mask_role\":\"tensor_samples\"";
+  if (value.origin == AccessOrigin::TensorFromLds)
+    out << ",\"origin\":\"tensor_from_lds\",\"mask_role\":\"tensor_samples\"";
   if (value.transpose_exec)
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;
   out << '}';
@@ -150,6 +172,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       << (result.has_dual_ranges ? "multi_range_" : "single_range_")
       << (result.has_transpose ? "transpose_" : "")
       << (!result.scope                                            ? "mixed_scopes"
+          : *result.scope == ScopeKind::DevicePublication          ? "device_publication"
           : *result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
                                                                    : "no_sync_bounded_1d")
       << "\",\"lds_analysis\":\"" << (result.executions.empty() ? "not_performed" : "performed")
@@ -179,6 +202,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     if (entry.disposition == EntryDisposition::Selected) {
       out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
           << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"address_groups_per_site\":" << entry.address_groups_per_site;
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();
@@ -241,6 +265,8 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << ",\"observed_x\":";
     write_numbers(out, execution.observed_workgroups);
     out << '}';
+    if (execution.tensor_element_sampling)
+      out << ",\"tensor_element_sampling\":true";
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
         << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes
@@ -297,6 +323,33 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     }
     out << "],\"cross_wave_examples\":";
     write_examples(out, execution.cross_wave_examples);
+    if (result.scope == ScopeKind::DevicePublication) {
+      out << ",\"publication_isolated\":" << (execution.publication_isolated ? "true" : "false")
+          << ",\"publication_modifiers_closed\":"
+          << (execution.publication_modifiers_closed ? "true" : "false")
+          << ",\"publication_addend_proven\":"
+          << (execution.publication_addend_proven ? "true" : "false")
+          << ",\"publication_outcomes_usable\":"
+          << (execution.publication_outcomes_usable ? "true" : "false")
+          << ",\"possible_token_stores\":[";
+      for (size_t i = 0; i < execution.possible_token_stores.size(); ++i)
+        out << (i ? "," : "") << execution.possible_token_stores[i];
+      out << "],\"publication_outcomes\":[";
+      for (size_t i = 0; i < execution.publication_outcomes.size(); ++i) {
+        const auto &event = execution.publication_outcomes[i];
+        out << (i ? "," : "") << "{\"wave\":" << event.wave
+            << ",\"lane\":0,\"occurrence\":1,\"site\":" << event.site
+            << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
+            << ",\"new\":";
+        if (execution.publication_outcomes_usable && execution.publication_addend_proven)
+          out << event.new_value;
+        else
+          out << "null";
+        out << ",\"preceding_sequence\":" << event.preceding_sequence << ",\"order\":\""
+            << publication_order(execution.publication_release) << "\",\"scope\":\"device\"}";
+      }
+      out << ']';
+    }
     out << ",\"unresolved_examples\":";
     write_examples(out, execution.unresolved_examples);
     out << ",\"ordered_examples\":";
