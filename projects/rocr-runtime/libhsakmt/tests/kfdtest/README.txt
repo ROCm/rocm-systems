@@ -38,6 +38,7 @@ Prerequisites:
 - the HWS or MES scheduler: amdgpu.sched_policy=2 (no HWS) cannot reset
   queues, and every test FAILS on it as misconfigured;
 - amdgpu.gpu_recovery=-1 (default) or 1, amdgpu.halt_if_hws_hang=0;
+  KFDResetTest.KnobRecoveryDefault needs gpu_recovery=-1 exactly;
 - firmware with per-queue reset support for the per-queue reset tests
   (which also need GPU recovery enabled);
 - amdgpu.cwsr_enable=0 on the kernel command line for the *_NoCwsr tests
