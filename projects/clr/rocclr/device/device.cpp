@@ -1741,6 +1741,9 @@ Settings::Settings() : value_(0) {
     }
   }
 
+  // Host copies at or below this size run on a shader. The graph code reads it on every backend.
+  sdmaCopyThreshold_ = GPU_FORCE_BLIT_COPY_SIZE * Ki;
+
   gwsInitSupported_ = true;
   groupMemCarveout_ = false;
 }

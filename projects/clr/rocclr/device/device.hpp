@@ -800,6 +800,16 @@ class Settings {
   size_t stagedXferSize_ = 0;     //!< Staged buffer size
   size_t sdma_swap_alignment_ = 0;  //!< SDMA swap address alignment
   size_t sdma_indirect_max_size_ = 0;  //!< Max SDMA indirect copy size
+  size_t sdmaCopyThreshold_ = 0;   //!< Use SDMA to copy above this size
+  size_t sdma_p2p_threshold_ = 0;  //!< Use SDMA in P2P above this size
+
+  //! Host-to-device or device-to-host copy: shader at or below the SDMA copy cutoff.
+  bool useShaderHostCopy(size_t size) const { return size <= sdmaCopyThreshold_; }
+
+  //! Copy between device memories: shader unless it is P2P/IPC above the P2P cutoff.
+  bool useShaderCopy(size_t size, bool p2pOrIpc) const {
+    return size <= sdmaCopyThreshold_ || !p2pOrIpc || size <= sdma_p2p_threshold_;
+  }
 
  private:
   //! Disable copy constructor
