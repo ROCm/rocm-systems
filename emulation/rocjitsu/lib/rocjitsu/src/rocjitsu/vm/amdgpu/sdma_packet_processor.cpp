@@ -1559,6 +1559,11 @@ bool SdmaPacketContinuation::has_partial_effects() const noexcept {
   return pending() && impl_->operation_committed;
 }
 
+bool SdmaPacketContinuation::waiting_on_root_poll() const noexcept {
+  return pending() && impl_->frames.size() == 1 && impl_->operation &&
+         impl_->operation->kind == Impl::Kind::Poll && !impl_->has_committed_effects();
+}
+
 SdmaPacketProcessor::SdmaPacketProcessor(SdmaPacketDialect dialect, SdmaPacketCallbacks callbacks)
     : impl_(std::make_unique<Impl>(dialect, std::move(callbacks))) {}
 
