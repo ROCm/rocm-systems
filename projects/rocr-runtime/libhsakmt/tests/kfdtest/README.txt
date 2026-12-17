@@ -119,3 +119,73 @@ a state later tests must not run on, but that the kernel log does not show,
 calls MarkRunUntrustworthy("<reason>") from the parent (a child reports the
 condition to the parent over its ResetPeer). The GPU-free ResetLaneLogicTest.*
 tests check this logic and run in the default per-ASIC filters.
+
+Full reset across compute partition modes
+
+KFDResetPartitionTest.GpuRecoverFullReset (amdgpu_gpu_recover) and
+KFDResetPartitionTest.HangHwsFullReset_HwsOnly (kfd/hang_hws, HWS only) check
+that a full reset leaves every compute partition of the device intact, in
+whatever compute partition mode the device is in:
+- before the reset, the device's KFD nodes match the mode (SPX 1, DPX 2,
+  TPX 3, QPX 4, CPX one per XCC), with equal XCC counts and SDMA engines on
+  each; one victim process per partition keeps a dispatch and a copy loop
+  busy into the reset;
+- every process (the victims and kfdtest itself) gets at least 1 and at most
+  one reset event per partition (plus one per GPU node of the same XGMI hive)
+  (exactly 1 with one partition and no hive peers; peers are counted from
+  amdgpu's xgmi_hive_info, as KFD's hive_id matches it only with
+  amdgpu.use_xgmi_p2p=1), each saying
+  GPU_HANG, whole-GPU reset and memory lost;
+- the kernel log shows the expected reset method and no other;
+- the compute and memory partition modes, the topology generation_id and every
+  GPU node's ids, XCC count and render minor are unchanged;
+- a new process on each partition creates a PM4 and an SDMA queue, completes
+  a dispatch and a copy within 10 s of being forked, gets no reset event and
+  destroys its queues cleanly.
+
+--node must be the device's first partition node: the lowest-numbered of its
+nodes, whose location_id ends in 0 in DPX/TPX/QPX/CPX. The test fails as
+misconfigured otherwise; with a later partition node it fails earlier, in SetUp,
+with "PCI device ... of node N does not exist". Use the first partition node
+(run_reset_partitions.sh resolves it). Mode switches renumber the
+nodes, so look the node up again after one (run_kfdtest.sh -l lists them).
+
+The expected reset method comes from KFDTEST_RESET_METHOD=mode1|mode2, or else
+from amdgpu.reset_method when it is 2 (MODE1) or 3 (MODE2). With neither (the
+default reset_method=-1) the test fails as misconfigured, as it has nothing to
+check the log against. Direct runs, each in its own kfdtest invocation:
+
+  sudo env KFDTEST_RESET_LANE=1 KFDTEST_RESET_METHOD=mode1 timeout 30m ./kfdtest --node=<first node> --gtest_filter=KFDResetPartitionTest.GpuRecoverFullReset
+  sudo env KFDTEST_RESET_LANE=1 KFDTEST_RESET_METHOD=mode1 timeout 30m ./kfdtest --node=<first node> --gtest_filter=KFDResetPartitionTest.HangHwsFullReset_HwsOnly   (HWS only)
+
+run_reset_partitions.sh runs both tests -k times each (default 3, one kfdtest
+process per run) in each requested mode, switches the mode between runs, and
+supplies KFDTEST_RESET_METHOD (-x; by default MODE2 with -r mode2 or
+reset_method=3 or gpu_recovery=4/5, else MODE2 on an APU or CPU-attached
+GPU, MODE1 on a dGPU; an APU running with a VRAM carveout does not report the
+capability bit used to detect an APU, so pass -x mode2 there). It stops at the first failure
+and restores the original mode only after a clean run; otherwise it prints the
+command that restores it. --dry-run prints its checks and plan and changes
+nothing. Examples (-n takes any node of the GPU):
+
+  sudo ./run_reset_partitions.sh -n <node> --dry-run
+  sudo timeout 30m ./run_reset_partitions.sh -n <node>                        current mode, default method
+  sudo timeout 120m ./run_reset_partitions.sh -n <node> -m all                every available mode
+  sudo timeout 120m ./run_reset_partitions.sh -n <node> -m SPX,CPX -r mode2   forced MODE2
+
+Allow about 30 minutes for the current mode and 120 for all modes; more with
+a larger -k.
+
+These runs need a maintenance window on a dedicated box:
+- a compute partition mode can be switched only while no KFD process exists
+  (the script checks), and the switch renumbers the KFD nodes;
+- only NPS1 is supported (the script checks the memory partition mode);
+- -r mode2 writes amdgpu.reset_method=3 at runtime: the parameter is marked
+  unsafe, so this taints the kernel, and it applies to every GPU in the box
+  until the script restores it on exit. The alternative is booting or
+  reloading amdgpu with gpu_recovery=4 or 5 (MODE2 on GPUs that support it),
+  which needs a module reload;
+- some GPUs name MODE2 in the kernel log only in the dynamic-debug message
+  "Getting reset handler for method 3". The script enables it for the run
+  (format "Getting reset handler" in /sys/kernel/debug/dynamic_debug/control)
+  and disables it again on exit; a direct mode2 run needs it enabled by hand.
