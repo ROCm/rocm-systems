@@ -64,8 +64,35 @@ or directly:
 
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<node> --gtest_filter='KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*:*_Reload*'
 
-Today reset_hws selects the same tests as reset: its only extra test, the
-_HwsOnly one, is a full-reset test, and those are left out of every profile.
+reset_hws adds KFDResetTest.KnobHaltOnQueueReset_HwsOnly to the tests of
+reset; the other _HwsOnly tests do a full reset or need a module reload
+(*_Reload), and those are left out of every profile.
+
+KFDResetTest.KnobHaltOnQueueReset_HwsOnly sets amdgpu.halt_if_hws_hang=0x4 at
+runtime to check that the driver halts before resetting a hung queue, then sets
+it back to 0 and checks that the queue reset follows:
+- halt_if_hws_hang is an unsafe module parameter: writing it taints the kernel
+  ('U' in /proc/sys/kernel/tainted), which persists until the next reboot;
+- the test restores 0 when it ends, passes or fails, on exit(), after a watchdog
+  (60 s, or half of kernel.hung_task_timeout_secs if that is shorter), and on
+  SIGTERM (as sent by timeout), SIGINT, SIGHUP, SIGQUIT and the crash signals
+  (SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE) delivered to kfdtest. timeout runs
+  kfdtest in its own process group, so a terminal Ctrl-C may not reach it: send
+  signals to the kfdtest process directly.
+  A restore on a signal or at exit prints "kfdtest: restored amdgpu.halt_if_hws_hang=0"
+  to stderr.
+  SIGKILL cannot be caught, so use timeout without a short -k (the default
+  SIGTERM is handled), and after a kfdtest killed with SIGKILL restore it by hand:
+    echo 0 | sudo tee /sys/module/amdgpu/parameters/halt_if_hws_hang
+  Every reset-lane test FAILS as misconfigured while it is not 0;
+- the test checks that a non-zero 0x4 halts before the per-queue reset. It fails
+  with "HIQ unmap timed out (fence timeout)" if the HIQ unmap itself times out
+  ("qcm fence wait loop timeout expired"), because the halt point under test was
+  never reached; that does not identify the driver type (a driver that treats
+  halt_if_hws_hang as on/off halts at the same point and passes). Proving that the
+  bitmask is selective needs a separate full-reset test (left as a follow-up);
+- loading amdgpu with gpu_recovery, debug_mask or reset_method set (all unsafe
+  module parameters) taints the kernel too.
 
 Full-reset tests (named *FullReset*) are not part of any profile. Run each in
 its own kfdtest invocation, on an otherwise idle box:
