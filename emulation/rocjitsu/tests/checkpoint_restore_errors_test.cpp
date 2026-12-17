@@ -237,7 +237,8 @@ TEST(CheckpointRestoreErrorsTest, RejectsAShaderEnginePlacementOutsideTheTopolog
   }
   {
     test::ScopedTempFile file;
-    ASSERT_TRUE(write_checkpoint(file, {.num_shader_engines = 2, .placements = {{1, {1, 0}}}}));
+    ASSERT_TRUE(write_checkpoint(
+        file, {.num_shader_engines = 2, .num_compute_units = 2, .placements = {{1, {1, 0}}}}));
     util::StringDiagnostic diagnostic;
     auto restored = config::restore_checkpoint(file.path(), diagnostic.emitter());
     ASSERT_TRUE(restored.succeeded()) << diagnostic.message();
@@ -319,6 +320,15 @@ TEST(CheckpointRestoreErrorsTest, RejectsAShaderEnginePlacementOutsideTheTopolog
                                         .num_compute_units = 2,
                                         .placements = {{0, {0, 0}}},
                                         .cu_cursors = {cu_cursors}}));
+    expect_restore_failure(file.path(), "Invalid checkpoint shader-engine placement for XCD 0");
+  }
+  // A cluster cursor past the engine's CP-visible CUs: one CU, then two.
+  for (const uint32_t num_compute_units : {1u, 2u}) {
+    SCOPED_TRACE(testing::Message() << num_compute_units << " CUs per shader engine");
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_checkpoint(file, {.num_shader_engines = 2,
+                                        .num_compute_units = num_compute_units,
+                                        .placements = {{0, {0, num_compute_units}}}}));
     expect_restore_failure(file.path(), "Invalid checkpoint shader-engine placement for XCD 0");
   }
   // The XCD has shader engines 0 and 1, each with its own cluster cursor.

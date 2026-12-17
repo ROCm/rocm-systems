@@ -440,7 +440,7 @@ public:
   struct ShaderEnginePlacement {
     size_t next_spi = 0; ///< SPI that receives the next workgroup or cluster.
     /// Per SPI, where its next cluster starts: an index into spi_visible_cus()
-    /// of that SPI, taken modulo its size.
+    /// of that SPI, or 0 if it has none.
     std::vector<size_t> cluster_cursors;
     /// Per SPI, the CU in its own order where its search for a CU for the next
     /// ordinary workgroup starts (ShaderProcessorInput::cu_cursor()).
@@ -473,9 +473,10 @@ public:
   /// @brief Restore a placement that shader_engine_placement() returned on
   /// the same topology, before any workgroup is placed.
   /// @returns false, changing nothing, if @p placement does not name an
-  ///          existing SPI as the next one, and per SPI one cluster cursor, one
-  ///          CU cursor that names one of its CUs, one WGP cursor that names one
-  ///          of its WGPs, and one WGP half cursor of 0 or 1.
+  ///          existing SPI as the next one, and per SPI one cluster cursor that
+  ///          names one of its CP-visible CUs, one CU cursor that names one of
+  ///          its CUs, one WGP cursor that names one of its WGPs, and one WGP
+  ///          half cursor of 0 or 1.
   bool restore_shader_engine_placement(const ShaderEnginePlacement &placement) {
     if (placement.cluster_cursors.size() != spis_.size() ||
         placement.cu_cursors.size() != spis_.size() ||
@@ -489,7 +490,8 @@ public:
       return count == 0 ? cursor == 0 : cursor < count;
     };
     for (size_t i = 0; i < spis_.size(); ++i) {
-      if (!names_one_of(placement.cu_cursors[i], spis_[i]->compute_units().size()) ||
+      if (!names_one_of(placement.cluster_cursors[i], spi_visible_cus(i).size()) ||
+          !names_one_of(placement.cu_cursors[i], spis_[i]->compute_units().size()) ||
           !names_one_of(placement.wgp_cursors[i], spis_[i]->wgp_count()) ||
           placement.wgp_half_cursors[i] > 1) {
         return false;
@@ -1167,7 +1169,7 @@ private:
   /// SPI that receives the next workgroup; advances past each SPI that accepts one.
   size_t next_spi_ = 0;
   /// Per SPI, where the next cluster planned on it starts: an index into
-  /// spi_visible_cus() of that SPI, taken modulo its size.
+  /// spi_visible_cus() of that SPI, or 0 if it has none.
   std::vector<size_t> spi_cluster_cursors_;
   size_t next_queue_idx_ = 0;
   // Almost always accessed under hw_queue_mutex_, but the teardown path in
