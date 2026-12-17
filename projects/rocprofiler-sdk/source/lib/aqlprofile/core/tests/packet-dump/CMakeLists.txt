@@ -3,7 +3,21 @@ set(AQLPROFILE_PACKET_GOLDEN_TEST_SOURCES
     packet_golden_main.cpp packet_golden_utils.cpp packet_golden_json.cpp
     packet_golden_spm_json.cpp packet_golden_att_json.cpp)
 
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} -c "import yaml"
+        RESULT_VARIABLE AQLPROFILE_PACKET_YAML_RESULT
+        OUTPUT_QUIET ERROR_QUIET)
+endif()
+if(NOT Python3_Interpreter_FOUND OR NOT AQLPROFILE_PACKET_YAML_RESULT EQUAL 0)
+    message(
+        WARNING
+            "[aqlprofile-packet-golden-tests] skipped: packet_args.py needs Python 3 with PyYAML"
+        )
+    return()
+endif()
+
 set(AQLPROFILE_PACKET_ARGS_OUTPUT)
 foreach(AQLPROFILE_PACKET_KIND pmc spm)
     foreach(AQLPROFILE_PACKET_GFX gfx1201 gfx942)
@@ -57,6 +71,8 @@ target_link_libraries(
 # Disabled until the golden dumps are committed.
 set(AQLPROFILE_PACKET_GOLDEN_DISABLED ON)
 
+set(AQLPROFILE_PACKET_DUMP_DIR ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/packet-dumps)
+
 rocprofiler_add_unit_test(
     TARGET aqlprofile-packet-golden-tests
     SOURCES ${AQLPROFILE_PACKET_GOLDEN_TEST_SOURCES}
@@ -66,7 +82,12 @@ rocprofiler_add_unit_test(
     TIMEOUT 30
     LABELS "unittests;aqlprofile"
     DATA "fixtures"
-    ENVIRONMENT
-        "AQLPROFILE_PACKET_FIXTURE_PATH=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fixtures"
-        "AQLPROFILE_PACKET_DUMP_PATH=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/packet-dumps"
     FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+# rocprofiler_add_unit_test bakes ENVIRONMENT into the installed tests, which run without
+# the build tree, so only the build-tree tests get a dump path.
+set_property(
+    TEST ${aqlprofile_packet_golden_TESTS}
+    APPEND
+    PROPERTY ENVIRONMENT_MODIFICATION
+             "AQLPROFILE_PACKET_DUMP_PATH=set:${AQLPROFILE_PACKET_DUMP_DIR}")

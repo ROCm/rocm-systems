@@ -1360,8 +1360,7 @@ packet_agent_info(const std::string& gfx)
 namespace
 {
 // aqlprofile reads these for SQ counters on gfx11 and later, ignoring empty values and treating a
-// leading '0' as off. gfx12 turns both off by default to work around a hardware issue; gfx11
-// leaves them on.
+// leading '0' as off. gfx12 turns both off by default; gfx11 leaves them on.
 void
 warn_on_spm_sq_overrides(const std::string& gfx)
 {

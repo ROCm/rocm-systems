@@ -152,10 +152,6 @@ TEST_F(aqlprofile_packet_golden_test, dump_topology)
         const fs::path output_directory = packet_dump_path_ / gfx;
         ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
 
-        std::error_code error{};
-        fs::remove(output_directory / "topology.json", error);
-        ASSERT_FALSE(error);
-
         write_topology_document(packet_dump_path_, gfx);
     }
 }

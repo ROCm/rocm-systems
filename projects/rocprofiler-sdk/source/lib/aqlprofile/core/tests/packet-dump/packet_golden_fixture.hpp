@@ -18,14 +18,19 @@ class aqlprofile_packet_golden_test : public ::testing::Test
 protected:
     void SetUp() override
     {
+        // Installed tests run without the build tree: the fixtures are installed next to the
+        // test binary, and the dumps go to a temporary directory.
         const char* fixture_root_path = std::getenv(fixture_root_path_env);
-        ASSERT_NE(fixture_root_path, nullptr) << fixture_root_path_env << " is not set";
-        fixture_root_path_ = fixture_root_path;
+        fixture_root_path_ =
+            fixture_root_path != nullptr
+                ? std::filesystem::path{fixture_root_path}
+                : std::filesystem::read_symlink("/proc/self/exe").parent_path() / "fixtures";
         ASSERT_TRUE(std::filesystem::is_directory(fixture_root_path_)) << fixture_root_path_;
 
         const char* packet_dump_path = std::getenv(packet_dump_path_env);
-        ASSERT_NE(packet_dump_path, nullptr) << packet_dump_path_env << " is not set";
-        packet_dump_path_ = packet_dump_path;
+        packet_dump_path_ = packet_dump_path != nullptr ? std::filesystem::path{packet_dump_path}
+                                                        : std::filesystem::temp_directory_path() /
+                                                              "aqlprofile-packet-dumps";
     }
 
     void select_fixture(const std::string& gfx)

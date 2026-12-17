@@ -15,6 +15,11 @@
 #include <utility>
 #include <vector>
 
+// GoogleTest before 1.12 has no GTEST_FLAG_GET.
+#ifndef GTEST_FLAG_GET
+#    define GTEST_FLAG_GET(name) ::testing::GTEST_FLAG(name)
+#endif
+
 namespace
 {
 uint32_t
