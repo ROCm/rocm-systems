@@ -111,7 +111,7 @@
         },
         "__implementation_aqlprofile:block_id": {
           "type": "integer",
-          "description": "Legacy AQLProfile block enum value. This is diagnostic implementation metadata and need not match a Rust implementation.",
+          "description": "AQLProfile's internal block enum value, recorded for diagnostics only.",
           "minimum": 0
         },
         "instance_count": {
@@ -330,7 +330,7 @@
         },
         "observed_call_index": {
           "type": "integer",
-          "description": "Zero-based observed allocation-callback order. This is legacy behavior, not necessarily a required ordering.",
+          "description": "Zero-based allocation-callback order. The order is part of the oracle: the harness places allocations by it, so it determines the addresses inside the PM4.",
           "minimum": 0
         },
         "base": {
@@ -473,7 +473,7 @@
         },
         "uint32_t": {
           "type": "array",
-          "description": "Raw little-endian PM4 dwords in legacy emission order.",
+          "description": "Raw little-endian PM4 dwords in emission order.",
           "minItems": 1,
           "items": {
             "$ref": "#/$defs/uint32_hex"
@@ -887,7 +887,7 @@
           }
         }
       },
-      "$comment": "Event references, allocation roles, offsets, reference targets, and cross-field size relationships require semantic validation beyond JSON Schema."
+      "$comment": "JSON Schema does not check event references, allocation roles, offsets, reference targets, or cross-field size relationships; the harness writes them consistently from the captured calls."
     },
     "sample_mode": {
       "type": "object",

@@ -292,7 +292,7 @@
         },
         "uint32_t": {
           "type": "array",
-          "description": "Raw little-endian PM4 dwords in legacy emission order.",
+          "description": "Raw little-endian PM4 dwords in emission order.",
           "minItems": 1,
           "items": {
             "$ref": "#/$defs/uint32_hex"
