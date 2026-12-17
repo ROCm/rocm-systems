@@ -303,6 +303,21 @@ add_test(
 set_test_env(rocDecode_Device_Context_Test)
 set_property(TEST rocDecode_Device_Context_Test PROPERTY SKIP_REGULAR_EXPRESSION "device context test skipped!")
 
+# rocDecodeParserRecoveryTest: a parser whose sequence callback rejected a stream must call it again
+# for the next stream and parse it in full, for each codec. Uses only the parser, so no GPU is needed.
+add_test(
+  NAME
+  rocDecode_Parser_Recovery_Test
+  COMMAND
+    "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/test/rocDecodeParserRecoveryTest"
+                              "${CMAKE_CURRENT_BINARY_DIR}/rocdecodeparserrecoverytest"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "rocdecodeparserrecoverytest"
+            -d ${ROCM_PATH}/share/rocdecode/video
+)
+set_test_env(rocDecode_Parser_Recovery_Test)
+
 # videoDecodeRaw invalid memory type: RocVideoDecoder must reject an output surface memory type
 # that isn't an OutputSurfaceMemoryType value (-m 9) instead of decoding with it.
 add_test(
