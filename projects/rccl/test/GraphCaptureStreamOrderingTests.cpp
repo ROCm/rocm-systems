@@ -598,8 +598,13 @@ TEST_F(GraphCaptureStreamOrdering, InterleavedUserWorkNetTransport)
 }
 
 // RCCL_GRAPH_PROXY_BATCH=1: one host node per graph uploads the proxy ops of every captured collective at the start
-// of each replay, so later collectives run with no host node of their own. Checked with and without
-// GRAPH_STREAM_ORDERING, which changes how the later collectives are ordered after the first.
+// of each replay, so later collectives run with no host node of their own. The GRAPH_STREAM_ORDERING=0 variant,
+// where the later collectives are ordered after the first through the graph origin rather than deviceStream, is
+// registered but skipped: that path waits on serialEvent with hipStreamWaitEvent(hipEventWaitExternal) while the
+// user stream is capturing, and ROCm mishandles that call once the stream's capture frontier is not empty. This
+// capture starts with a memset, so the first collective segfaults inside hipStreamWaitEvent. The defect is in the
+// runtime, not in RCCL -- a capture built from plain HIP calls reproduces it -- so re-enable the case once it is
+// fixed.
 TEST_F(GraphCaptureStreamOrdering, ProxyBatchNetTransport)
 {
     auto body = [] {
@@ -632,8 +637,12 @@ TEST_F(GraphCaptureStreamOrdering, ProxyBatchNetTransport)
                         {"RCCL_GRAPH_PROXY_BATCH", "1"}};
     EnvMap ordering0 = net;
     ordering0["NCCL_GRAPH_STREAM_ORDERING"] = "0";
+    auto skipUntilTheRuntimeCaptureFix = [] {
+        GTEST_SKIP() << "NCCL_GRAPH_STREAM_ORDERING=0 segfaults in hipStreamWaitEvent(hipEventWaitExternal) when the "
+                        "capture already holds work";
+    };
     RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("Socket", body, net),
-                                    isolated("Socket_StreamOrdering0", body, ordering0));
+                                    isolated("Socket_StreamOrdering0", skipUntilTheRuntimeCaptureFix, ordering0));
 }
 
 // Comms split with splitShare use the same connections, so a graph that interleaves their collectives must have
