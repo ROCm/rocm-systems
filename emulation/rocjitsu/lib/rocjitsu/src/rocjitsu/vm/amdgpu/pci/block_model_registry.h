@@ -33,6 +33,7 @@ struct AtHubProfile {
 struct SdmaProfile {
   IpBlockVersion version;
   const SdmaRegisterLayout &driver_rings;
+  const SdmaUserQueueRegisterLayout *direct_user_queues;
 };
 
 struct NbifProfile {

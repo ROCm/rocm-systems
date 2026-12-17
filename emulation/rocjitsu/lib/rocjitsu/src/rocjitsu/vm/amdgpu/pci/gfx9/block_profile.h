@@ -17,7 +17,7 @@ gfx9_block_profile(IsaFamily isa, IpBlockVersion gc, IpBlockVersion at_hub, IpBl
   return {
       .gc = {gc, isa, gc9_layout(), make_queue_block<HqdBlockModel, kGc9Hqd>, &firmware},
       .at_hub = {at_hub, &kGfx9AtHub},
-      .sdma = {sdma, kSdma44},
+      .sdma = {sdma, kSdma44, &kSdma44UserQueues},
       .gc_hub = gc9_hub_layout(gc),
       .mm_hub = kMmHub18,
       .interrupts = oss4_ring_layout(oss_revision),

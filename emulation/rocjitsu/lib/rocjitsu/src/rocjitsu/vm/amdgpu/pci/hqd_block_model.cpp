@@ -341,18 +341,6 @@ HqdBlockModel::doorbell_queue(uint64_t byte_offset) const {
   return {};
 }
 
-DoorbellDisposition HqdBlockModel::submit(amdgpu::QueueHandle queue, uint64_t value,
-                                          std::size_t width) {
-  if (!queue || !soc_ || (width != 4 && width != 8)) {
-    return DoorbellDisposition::Ignored;
-  }
-  const auto result = soc_->queue_registry().submit_producer(queue, value);
-  if (!result.found) {
-    return DoorbellDisposition::Ignored;
-  }
-  return amdgpu::doorbell_disposition(result.status);
-}
-
 bool HqdBlockModel::retry_dequeues() {
   bool pending = false;
   for (uint32_t index = 0; index < slots_.size(); ++index) {

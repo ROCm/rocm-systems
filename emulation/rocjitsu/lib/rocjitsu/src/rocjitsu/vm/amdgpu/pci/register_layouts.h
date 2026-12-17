@@ -42,6 +42,25 @@ struct HqdRegisterLayout {
   std::optional<uint32_t> (*select_slot)(uint32_t selector);
 };
 
+class SdmaUserQueueRegisterLayout {
+public:
+  uint32_t first;
+  uint32_t stride;
+  uint32_t engine_stride;
+  uint32_t status;
+  uint32_t idle;
+  uint32_t engines;
+  uint32_t queues_per_engine;
+  uint32_t vmid_shift;
+  uint32_t vmid_mask;
+  uint8_t first_ring_id;
+  amdgpu::SdmaRingLayout ring;
+
+  [[nodiscard]] constexpr uint32_t bank(uint32_t index) const {
+    return first + index / queues_per_engine * engine_stride + index % queues_per_engine * stride;
+  }
+};
+
 struct GraphicsCacheRegisters {
   uint32_t data_operation;
   uint32_t instruction_operation;

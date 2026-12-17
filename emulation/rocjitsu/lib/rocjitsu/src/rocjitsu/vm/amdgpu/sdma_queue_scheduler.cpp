@@ -308,7 +308,11 @@ SdmaQueueScheduler::prepare_detach(Handle handle, QueueCloseMode mode,
 
     const bool cancel = mode == QueueCloseMode::ForceCancel ||
                         (mode == QueueCloseMode::Destroy && queue->ring_consumer_.can_destroy());
-    const bool preempt = mode == QueueCloseMode::Preempt && queue->can_preempt();
+    // A permanently failed direct RPTR writeback cannot be retried. KFD
+    // saves the authoritative device cursor from the RLC registers.
+    const bool preempt =
+        mode == QueueCloseMode::Preempt &&
+        (queue->can_preempt() || (queue->restart_waits_on_preempt_ && queue->terminal_));
     if (!cancel && !preempt && queue->ring_consumer_.in_flight()) {
       const QueuePrepareCloseStatus status =
           queue->terminal_ ? QueuePrepareCloseStatus::Faulted : QueuePrepareCloseStatus::Busy;
