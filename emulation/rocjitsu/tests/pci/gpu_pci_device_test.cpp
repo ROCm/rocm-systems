@@ -1728,6 +1728,16 @@ protected:
 
   static constexpr uint64_t gc(uint32_t reg) { return (0x2000u + reg) * 4; }
 
+  static constexpr uint64_t atc(uint32_t reg) { return (0xc20u + reg) * 4; }
+
+  void map_process(uint32_t vmid, uint16_t pasid, uint64_t root) {
+    write_register_at(atc(0x3f + vmid), 0x80000000u | pasid);
+    ASSERT_EQ(read_register_at(atc(0x3e)) & (1u << vmid), 1u << vmid);
+    write_register_at(atc(0x3e), 1u << vmid);
+    write_register_at(gc(0x8cb + 2 * vmid), static_cast<uint32_t>(root));
+    write_register_at(gc(0x8cc + 2 * vmid), static_cast<uint32_t>(root >> 32));
+  }
+
   void program_kiq(uint32_t selector = 9) {
     write_register_at(gc(0x22), selector);
     write_register_at(gc(0x124d), static_cast<uint32_t>(kRingGpu >> 8));
@@ -1783,6 +1793,191 @@ TEST(GpuDeviceTopology, RejectsGfx9ShaderDimensionsOutsideTheDriverBitmap) {
   ASSERT_TRUE(usable());
   device.num_cu_per_sh = 32;
   EXPECT_FALSE(usable());
+}
+
+TEST_F(GpuDeviceGfx950, AddressTranslationHubAcknowledgesMappingsWithWriteOneToClear) {
+  write_register_at(atc(0x42), 0x8000002a);
+  write_register_at(atc(0x44), 0x80000040);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0x28u);
+  EXPECT_EQ(read_register_at(atc(0x42)), 0x8000002au);
+  write_register_at(atc(0x3e), 8);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0x20u);
+  write_register_at(atc(0x44), 0);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0x20u);
+  write_register_at(atc(0x3e), 0x20);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0u);
+}
+
+TEST_F(GpuDeviceGfx950, DefersVmidPublicationAndIgnoresStaleCompletions) {
+  const auto baseline = soc_.gpu_vm().active_address_spaces();
+  auto raw = std::bit_cast<std::array<std::byte, 4>>(uint32_t{0x8000002a});
+  std::function<void()> map;
+  ASSERT_EQ(
+      device_.begin_bar_access(rocjitsu::GpuPciDevice::kRegisterBar, raw, atc(0x42), true, map), 4);
+  ASSERT_TRUE(map);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0u);
+  map_process(3, 43, kDefaultProcessPageTable | 1);
+  map();
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0u);
+  EXPECT_EQ(read_register_at(atc(0x42)), 0x8000002bu);
+  auto flush = defer_register_write(0x894, 0x7c0008);
+  ASSERT_TRUE(flush);
+  EXPECT_EQ(read_register_at(gc(0x8a6)), 0u);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline);
+  flush();
+  EXPECT_EQ(read_register_at(gc(0x8a6)), 8u);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline + 1);
+  auto late = defer_register_write(0x894, 0x7c0008);
+  ASSERT_TRUE(late);
+  EXPECT_EQ(read_register_at(gc(0x8a6)), 0u);
+  ASSERT_TRUE(device_.reset(simdojo::ResetKind::FunctionLevel).succeeded());
+  late();
+  EXPECT_EQ(read_register_at(gc(0x8a6)), 0u);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline);
+}
+
+TEST_F(GpuDeviceGfx950, KernelFlushPublishesOnlyMatchingRootsAndReleasesThemOnUnmapAndReset) {
+  enable_gart();
+  program_kiq();
+  const auto baseline = soc_.gpu_vm().active_address_spaces();
+  map_process(3, 42, kDefaultProcessPageTable | 1);
+  map_process(5, 43, (kDefaultProcessPageTable + 4096) | 1);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline);
+  store_dword(kRingPhysical, 0xc0009800);
+  store_dword(kRingPhysical + 4, 0x40000011 | (42u << 5));
+  ring_doorbell(0x60, 2);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline + 1);
+  write_register_at(gc(0x894), 0x7c0020);
+  EXPECT_EQ(read_register_at(gc(0x8a6)), 0x20u);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline + 2);
+  write_register_at(atc(0x42), 0);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline + 1);
+  EXPECT_TRUE(device_.reset(simdojo::ResetKind::FunctionLevel).succeeded());
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline);
+  EXPECT_EQ(read_register_at(atc(0x44)), 0u);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0u);
+}
+
+TEST_F(GpuDeviceGfx950, FlushCapturesTheProgrammedRootAndPasidAtAdmission) {
+  enable_gart();
+  program_kiq();
+  constexpr uint64_t root_a = 0x100030000ull;
+  constexpr uint64_t root_b = root_a + 0x10000;
+  const auto install = [&](uint64_t root, uint64_t page, uint32_t value) {
+    store_qword(root, (root + 0x1000) | 3);
+    store_qword(root + 0x1000, (root + 0x2000) | 3);
+    store_qword(root + 0x2000, (root + 0x3000) | (uint64_t{1} << 56) | 3);
+    store_qword(root + 0x3000 + 0x10 * 8, page | 0x63);
+    store_dword(page, value);
+  };
+  install(root_a, kDefaultComputeRingPhysical, 0xaaaa);
+  install(root_b, kSecondComputeRingPhysical, 0xbbbb);
+  const auto stage = [&](uint64_t root) {
+    write_register_at(gc(0x8d1), static_cast<uint32_t>(root));
+    write_register_at(gc(0x8d2), static_cast<uint32_t>(root >> 32));
+  };
+  stage(root_a | 3);
+  write_register_at(atc(0x42), 0x8000002a);
+  auto first = defer_register_write(0x894, 8);
+  ASSERT_TRUE(first);
+  stage(root_b | 3);
+  first();
+  const auto handle = device_.hqd_address_space_for_test(3);
+  ASSERT_TRUE(handle);
+  const auto expect_page = [&](uint32_t value) {
+    std::array<std::byte, 4> data{};
+    ASSERT_EQ(soc_.gpu_vm().read(handle, 0x10000, data),
+              rocjitsu::amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(std::bit_cast<uint32_t>(data), value);
+  };
+  expect_page(0xaaaa);
+  const auto flush_pasid = [&](uint32_t offset, uint16_t pasid) {
+    store_dword(kRingPhysical + 4 * offset, 0xc0009800);
+    store_dword(kRingPhysical + 4 * (offset + 1), 0x40000011 | (uint32_t{pasid} << 5));
+    ring_doorbell(0x60, offset + 2);
+  };
+  flush_pasid(0, 43);
+  expect_page(0xaaaa);
+  flush_pasid(2, 42);
+  expect_page(0xbbbb);
+
+  stage(root_a | 3);
+  auto older = defer_register_write(0x894, 8);
+  ASSERT_TRUE(older);
+  stage(0);
+  auto invalid = defer_register_write(0x894, 8);
+  ASSERT_TRUE(invalid);
+  invalid();
+  older();
+  EXPECT_EQ(read_register_at(gc(0x8a6)) & 8, 0u);
+  expect_page(0xbbbb);
+}
+
+TEST_F(GpuDeviceGfx950, IndependentEnginesAcknowledgeAnEquivalentLaterFlush) {
+  enable_gart();
+  map_process(3, 42, kDefaultProcessPageTable | 1);
+  constexpr uint32_t mask = 1u | (1u << 3);
+  auto earlier = defer_register_write(0x893, mask);
+  auto later = defer_register_write(0x894, mask);
+  ASSERT_TRUE(earlier);
+  ASSERT_TRUE(later);
+  later();
+  ASSERT_EQ(read_register_at(gc(0x8a6)) & mask, mask);
+  const auto gart = soc_.gpu_vm().gart_address_space();
+  const auto process = device_.hqd_address_space_for_test(3);
+  ASSERT_TRUE(process);
+  const auto gart_epoch = soc_.gpu_vm().lookup(gart)->translation_epoch;
+  const auto process_epoch = soc_.gpu_vm().lookup(process)->translation_epoch;
+  earlier();
+  EXPECT_EQ(read_register_at(gc(0x8a5)) & mask, mask);
+  EXPECT_EQ(soc_.gpu_vm().lookup(gart)->translation_epoch, gart_epoch);
+  EXPECT_EQ(soc_.gpu_vm().lookup(process)->translation_epoch, process_epoch);
+
+  earlier = defer_register_write(0x893, mask);
+  write_register_at(gc(0x90b), static_cast<uint32_t>((kGartStart + 0x2fff) >> 12));
+  write_register_at(gc(0x8d1), (kDefaultProcessPageTable + 4096) | 1);
+  later = defer_register_write(0x894, mask);
+  ASSERT_TRUE(earlier);
+  ASSERT_TRUE(later);
+  later();
+  earlier();
+  EXPECT_EQ(read_register_at(gc(0x8a6)) & mask, mask);
+  EXPECT_EQ(read_register_at(gc(0x8a5)) & mask, 0u);
+}
+
+TEST_F(GpuDeviceGfx950, FlushCompletesPendingGartDisableBeforeAcknowledging) {
+  enable_gart();
+  const auto gart = soc_.gpu_vm().gart_address_space();
+  const auto snapshot = soc_.gpu_vm().snapshot(gart);
+  ASSERT_TRUE(snapshot);
+  ASSERT_TRUE(snapshot->info().ready);
+  auto disable = defer_register_write(0x860, 0);
+  auto flush = defer_register_write(0x894, 1);
+  ASSERT_TRUE(disable);
+  ASSERT_TRUE(flush);
+  flush();
+  EXPECT_EQ(read_register_at(gc(0x8a6)) & 1, 1u);
+  EXPECT_FALSE(soc_.gpu_vm().lookup(gart)->ready);
+  EXPECT_TRUE(snapshot->revoked());
+  const auto epoch = soc_.gpu_vm().lookup(gart)->translation_epoch;
+  disable();
+  EXPECT_EQ(soc_.gpu_vm().lookup(gart)->translation_epoch, epoch);
+}
+
+TEST_F(GpuDeviceGfx950, OldGartOperationsCannotRepublishAfterDisable) {
+  enable_gart();
+  const auto handle = soc_.gpu_vm().gart_address_space();
+  auto enable = defer_register_write(0x860, 1);
+  auto flush = defer_register_write(0x894, 1);
+  ASSERT_TRUE(enable);
+  ASSERT_TRUE(flush);
+  write_register_at(gc(0x860), 0);
+  enable();
+  flush();
+  const auto info = soc_.gpu_vm().lookup(handle);
+  ASSERT_TRUE(info);
+  EXPECT_FALSE(info->ready);
+  EXPECT_EQ(read_register_at(gc(0x8a6)) & 1, 0u);
 }
 
 TEST_F(GpuDeviceGfx950, KernelQueueRetiresSetResourcesAndUconfigOnTheSelectedPipe) {

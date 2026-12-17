@@ -32,6 +32,7 @@ public:
   const Pm4KernelPacketFormat &packets;
 
   virtual ~Pm4KernelInterface() = default;
+  [[nodiscard]] virtual bool invalidate_tlbs(uint16_t pasid) = 0;
   [[nodiscard]] virtual bool write_register(uint32_t dword, uint32_t value) = 0;
   [[nodiscard]] virtual bool read_register(uint32_t dword, uint32_t &value) = 0;
 };

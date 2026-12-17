@@ -16,6 +16,13 @@
 
 namespace rocjitsu {
 
+struct AtHubRegisterLayout {
+  uint32_t vmid_status_mask; ///< One update-status bit per VMID, starting at bit zero.
+  uint32_t status;
+  uint32_t mapping;
+  uint32_t valid;
+};
+
 struct HqdRegisterLayout {
   uint32_t selector;
   uint32_t first;

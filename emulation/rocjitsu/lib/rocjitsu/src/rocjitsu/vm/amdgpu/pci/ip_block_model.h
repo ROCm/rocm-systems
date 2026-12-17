@@ -39,6 +39,7 @@
 #include "rocjitsu/vm/amdgpu/queue_doorbell.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -216,6 +217,16 @@ public:
     (void)width;
     (void)memory;
     return DoorbellDisposition::Ignored;
+  }
+
+  /// @brief Capture an effect after a register write has reached storage.
+  /// @details A queue or VM transition may need to wait for guest DMA. Its
+  /// completion runs after dropping the command and transport locks, in the
+  /// admitting frontend epoch. Only the register owner may return work.
+  [[nodiscard]] virtual std::function<void()> begin_register_write(uint64_t byte_offset, uint32_t,
+                                                                   PciMemoryAccess &memory) {
+    observe_register_write(byte_offset, memory);
+    return {};
   }
 
   /// @brief Observe a modelled register write after it has reached storage.

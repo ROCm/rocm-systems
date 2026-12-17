@@ -26,6 +26,7 @@ struct GraphicsCoreProfile {
 /// A published AT hub may have no register-programmed VMID mapping interface.
 struct AtHubProfile {
   IpBlockVersion version;
+  const AtHubRegisterLayout *vmid_mapping;
 };
 
 /// Driver rings and direct KFD user queues have separate register banks.

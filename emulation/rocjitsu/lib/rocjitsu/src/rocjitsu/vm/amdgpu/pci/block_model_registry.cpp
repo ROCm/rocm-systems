@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/pci/block_model_registry.h"
 
+#include "rocjitsu/vm/amdgpu/pci/at_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx1250/block_profile.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx950/block_profile.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
@@ -78,6 +79,16 @@ const BlockModelBinding kBlockModels[] = {
        return target.gc.make_queue(std::move(registers));
      },
      true},
+    {IpHardwareId::AtHub,
+     [](const PciBlockProfile &target, const IpBlock &, const GpuPciDeviceSpec &,
+        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
+       if (target.at_hub.vmid_mapping) {
+         return std::make_unique<AtHubBlockModel>(std::move(registers),
+                                                  *target.at_hub.vmid_mapping);
+       }
+       return nullptr;
+     },
+     false},
     {IpHardwareId::MmHub,
      [](const PciBlockProfile &target, const IpBlock &block, const GpuPciDeviceSpec &,
         IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {

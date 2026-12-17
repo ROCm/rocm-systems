@@ -15,6 +15,10 @@ constexpr bool has_nbif79_registers(const IpBlock &block) {
 
 inline constexpr uint32_t kGfx9GrbmGfxCntl = 0x0022;
 
+// ATHUB VMID mapping registers, shared by the single-AID gfx942 and gfx950 profiles.
+inline constexpr AtHubRegisterLayout kGfx9AtHub = {
+    .vmid_status_mask = 0xffff, .status = 0x3e, .mapping = 0x3f, .valid = 1u << 31};
+
 // GC 9.4.3 GRBM_GFX_CNTL and the CP_MQD_BASE_ADDR..CP_HQD_AQL_DISPATCH_ID_HI bank.
 constexpr std::optional<uint32_t> hqd_slot(uint32_t selector) {
   const uint32_t mec = (selector >> 2) & 3;
