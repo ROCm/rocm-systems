@@ -342,7 +342,8 @@ public:
   /// tables that the text offset map can update safely.
   [[nodiscard]] bool has_unsupported_relocation_to_text() const;
 
-  /// @brief Raw .text offsets referenced by symbol-less RELATIVE64 addends.
+  /// @brief Raw .text offsets referenced by RELATIVE64 addends, including records that name a
+  /// symbol, which ROCr ignores for this type.
   /// @details Collects references across ELF types when the shared relocation-place policy
   /// classifies their storage as allocated. Unlike function-entry discovery, retains interior
   /// and unaligned destinations for byte-edit preflight.

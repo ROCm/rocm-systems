@@ -266,7 +266,8 @@ std::vector<uint8_t> without_helper_section(std::vector<uint8_t> image) {
 std::vector<uint8_t> with_relative64_reference(std::vector<uint8_t> image,
                                                std::optional<uint64_t> text_offset,
                                                bool nonallocated_metadata = false,
-                                               bool trailing_partial_record = false) {
+                                               bool trailing_partial_record = false,
+                                               uint32_t relocation_symbol = 0) {
   const AmdGpuCodeObject original(image.data(), image.size());
   const Section &text = *original.text_sections().front();
   std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
@@ -304,7 +305,7 @@ std::vector<uint8_t> with_relative64_reference(std::vector<uint8_t> image,
   std::memcpy(image.data() + data_offset, &slot, sizeof(slot));
   const Elf64_Rela relocation = {
       .r_offset = data_vaddr,
-      .r_info = R_AMDGPU_RELATIVE64,
+      .r_info = (static_cast<uint64_t>(relocation_symbol) << 32) | R_AMDGPU_RELATIVE64,
       .r_addend = static_cast<int64_t>(text_offset ? text.vaddr() + *text_offset : data_vaddr)};
   std::memcpy(image.data() + rela_offset, &relocation, sizeof(relocation));
   sections.push_back({.sh_name = 0,
@@ -1168,11 +1169,15 @@ TEST(CheckedTextEdits, RejectsRelocationWritesAndInteriorSymbolEndpoints) {
   }
 }
 
+// ROCr writes load bias plus addend for RELATIVE64 whatever symbol the record names, so a record
+// with a symbol is the same code pointer.
 TEST(CheckedTextEdits, RejectsRelativeReferencesInsideInstructionsAtomically) {
-  for (const uint64_t target_offset : {12u, 13u, 24u, 28u}) {
+  for (const auto &[target_offset, symbol] :
+       {std::pair<uint64_t, uint32_t>{12, 0}, {13, 0}, {24, 0}, {28, 0}, {12, 1}, {28, 1}}) {
     SCOPED_TRACE(target_offset);
-    const std::vector<uint8_t> image =
-        with_relative64_reference(make_mixed_width_kernel_elf(), target_offset);
+    SCOPED_TRACE(symbol);
+    const std::vector<uint8_t> image = with_relative64_reference(
+        make_mixed_width_kernel_elf(), target_offset, false, false, symbol);
     const AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
     const CodeObjectPatcher patcher(object);
