@@ -106,6 +106,7 @@ Generic mechanics and recipe semantics have separate responsibilities:
 
 | Feature | Status and main boundary | References |
 | --- | --- | --- |
+| BarrierIdScope | Retargets one exact builtin signal/wait pair as a single logical mutation on RDNA4 or CDNA5. | [Planning and emission](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/barrier_id_scope.cpp), [regressions](../tests/patch/fault_injection/barrier_id_scope_test.cpp) |
 | Complete barrier Drop | Implemented for the target/wave forms below. Removes one complete barrier or an explicitly selected group of two. Each barrier is a signal/wait pair or one full-barrier instruction. A half-pair is never a singleton. | [`StaticBarrier` / family policy](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.h), [qualification](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.cpp), [analysis regressions](../tests/analysis/static_barriers_test.cpp), [Drop regressions](../tests/patch/fault_injection/drop_barrier_test.cpp) |
 | LDS wrong address | Implements the exact scalar, two-address, subword, D16 and transpose matrices below on seven concrete targets and ten target/wave profiles. Replaces only the address VGPR with an explicitly supplied, distinct, allocated VGPR. Direct and shared execution owners must all satisfy allocation and bank requirements. | [LDS API](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.h), [library tests](../tests/patch/fault_injection/lds_wrong_address_test.cpp), [CLI tests](../tests/patch/fault_injection/lds_cli_test.cpp) |
 | Atomic wrong address (`AtomicWrongAddress`) | Lists all owned atomic sites before recipe admission. Mutates the signed24 byte offset of twelve-byte FLAT/GLOBAL/BUFFER atomics on gfx1200/gfx1201 wave32/wave64 and gfx1250/gfx1251 wave32, preserving the operation's alignment. Unsupported forms retain their ordinals and fail on apply. | [Atomic API](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/atomic_wrong_address.h), [library tests](../tests/patch/fault_injection/atomic_wrong_address_test.cpp), [Buffer tests](../tests/patch/fault_injection/atomic_buffer_test.cpp), [CLI tests](../tests/patch/fault_injection/atomic_cli_test.cpp) |
@@ -225,7 +226,20 @@ targets and ten target/wave combinations:
 | CDNA3 | gfx942 | 64 | Full `s_barrier` singleton, workgroup |
 | CDNA4 | gfx950 | 64 | Full `s_barrier` singleton, workgroup |
 
-The table above describes Drop only. `lds_wrong_address_capabilities()` separately
+`BarrierIdScope` uses only the six split-pair rows of the Drop table. It
+requires a user kernel with canonical inline pairs in single basic blocks.
+Ordinary instructions between the signal and wait are preserved. Dynamic,
+literal, named, partial and mismatched pairs fail discovery. RDNA4 accepts
+only the transition from -1 to -2. CDNA5 accepts -1 or -3 as a source and a
+different ID from -1 through -4 as the destination. IDs -1 and -2 encode
+workgroup scope, while -3 and -4 encode cluster scope. Selecting a trap-only
+destination (-2 or -4) deliberately injects a fault and may cause a hang.
+`BarrierIdPlan::warnings()` exposes trap-only and cluster dispatch warnings
+for both the preview and the plan retained by `BarrierIdResult`.
+The scope describes the encoded ID. It gives no new memory-model guarantee
+and does not predict whether a race will occur.
+
+`lds_wrong_address_capabilities()` separately
 reports the exact seven-target, ten-target/wave LDS matrices below. LDS admits
 independent direct CFGs and shared sites with complete affected-owner facts.
 Every affected owner must satisfy allocation and, on CDNA5, agree on the proven
@@ -243,7 +257,7 @@ wave modes; the shared singleton representation does not imply CDNA encodings
 or wave64-only admission. CDNA1/CDNA2 and unregistered targets are not admitted.
 A different provider composition may expose fewer bindings.
 
-Trap-handler IDs -2 (RDNA4/CDNA5) and -4 (CDNA5) are rejected, including when
+Trap-handler IDs -2 (RDNA4/CDNA5) and -4 (CDNA5) are rejected as sources, including when
 they appear before an otherwise admitted user barrier. Their operations are
 inert outside privileged mode and must not consume a user barrier's logical
 ordinal. See the [RDNA4 ISA, section 5.6 and Table 24](https://docs.amd.com/api/khub/documents/uQpkEvk3pv~kfAb2x~j4uw/content)
@@ -493,6 +507,26 @@ emulation/rocjitsu/build/tools/rj_code_mutate \
   --input original.hsaco --kernel my_kernel --kind DropBarrier \
   --ordinal 0 --output mutant.hsaco
 ```
+
+Use the signal offset from `--list` for `BarrierIdScope`. For example, if
+the pair starts at byte offset 4 with ID -1, preview its new ID and scope
+before writing a separate output file.
+
+```bash
+emulation/rocjitsu/build/tools/rj_code_mutate \
+  --input original.hsaco --kernel my_kernel --kind BarrierIdScope --list
+emulation/rocjitsu/build/tools/rj_code_mutate \
+  --input original.hsaco --kernel my_kernel --kind BarrierIdScope \
+  --exact 4 --barrier-id -2 --dry-run
+```
+
+Replace `--dry-run` with `--output id-mutant.hsaco` to apply. Both forms
+require an exact signal offset and a signed decimal destination ID.
+`plan_barrier_id_scope` projects the two guest words. For this example,
+SOP1 changes from `0xbe804ec1` to `0xbe804ec2`, and SOPP changes from
+`0xbf94ffff` to `0xbf94fffe`. Both IDs still encode workgroup scope.
+`apply_barrier_id_scope` emits both guests through one checked trampoline
+batch. The preview cannot guarantee branch reachability during emission.
 
 The `--address-vgpr` argument is the encoded 8-bit selector, not a physical VGPR
 number. Listing reports `address_bank`; for gfx1250/gfx1251, allocation is checked for
