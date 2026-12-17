@@ -45,6 +45,13 @@ namespace impl {
                  __hip_internal::void_t<decltype(__reduce_max_sync<unsigned long long>(0ull, T {}))>
     > : __hip_internal::true_type {};
 
+  // Bitwise operations preserve each bit through an unsigned overload when
+  // the integer fits. Do not discard high bits or convert user-defined values.
+  template <typename T, typename Result>
+  using compatible_bitwise_result = __hip_internal::bool_constant<
+      __hip_internal::is_same<T, Result>::value ||
+      (__is_integral(T) && sizeof(T) <= sizeof(Result))>;
+
   template <typename T, typename = void>
   struct has_and : __hip_internal::false_type {
   };
@@ -52,7 +59,7 @@ namespace impl {
   template <typename T>
   struct has_and<T,
                  __hip_internal::void_t<decltype(__reduce_and_sync<unsigned long long>(0ull, T {}))>
-    > : __hip_internal::true_type {};
+    > : compatible_bitwise_result<T, decltype(__reduce_and_sync<unsigned long long>(0ull, T {}))> {};
 
   template <typename T, typename = void>
   struct has_or : __hip_internal::false_type {
@@ -61,7 +68,7 @@ namespace impl {
   template <typename T>
   struct has_or<T,
                  __hip_internal::void_t<decltype(__reduce_or_sync<unsigned long long>(0ull, T {}))>
-    > : __hip_internal::true_type {};
+    > : compatible_bitwise_result<T, decltype(__reduce_or_sync<unsigned long long>(0ull, T {}))> {};
 
   template <typename T, typename = void>
   struct has_xor : __hip_internal::false_type {
@@ -70,7 +77,7 @@ namespace impl {
   template <typename T>
   struct has_xor<T,
                  __hip_internal::void_t<decltype(__reduce_xor_sync<unsigned long long>(0ull, T {}))>
-    > : __hip_internal::true_type {};
+    > : compatible_bitwise_result<T, decltype(__reduce_xor_sync<unsigned long long>(0ull, T {}))> {};
 
 }
 
