@@ -5,8 +5,10 @@
 /// @brief Supply a host DRM descriptor identity without requiring a physical GPU.
 /// @details Loaded after rocjitsu so its RTLD_NEXT stat calls see this identity.
 
+#include <csignal>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -18,6 +20,15 @@ thread_local dev_t host_device = 0;
 thread_local int swap_original = -1;
 thread_local int swap_replacement = -1;
 thread_local bool swapped = false;
+thread_local void (*on_poll)(void *, int) = nullptr;
+thread_local void *on_poll_arg = nullptr;
+
+void before_poll(pollfd *fds, nfds_t count) {
+  if (auto run = on_poll) {
+    on_poll = nullptr;
+    run(on_poll_arg, count ? fds[0].fd : -1);
+  }
+}
 
 void *finish_mmap(void *mapped) {
   if (mapped != MAP_FAILED && swap_original >= 0) {
@@ -83,3 +94,29 @@ extern "C" __attribute__((visibility("default"))) void *mmap64(void *address, si
   static auto next = reinterpret_cast<decltype(&mmap64)>(dlsym(RTLD_NEXT, "mmap64"));
   return finish_mmap(next(address, size, prot, flags, fd, offset));
 }
+
+// Run the producer after fence registration and before the waiter can recheck.
+extern "C" __attribute__((visibility("default"))) void rj_test_before_poll(void (*run)(void *, int),
+                                                                           void *arg) {
+  on_poll = run;
+  on_poll_arg = arg;
+}
+extern "C" __attribute__((visibility("default"))) int
+ppoll(pollfd *fds, nfds_t count, const timespec *timeout, const sigset_t *mask) {
+  static const auto next = reinterpret_cast<decltype(&ppoll)>(dlsym(RTLD_NEXT, "ppoll"));
+  before_poll(fds, count);
+  return next(fds, count, timeout, mask);
+}
+
+#if defined(__GLIBC__)
+// Exercise the same parked wait when glibc fortifies the ppoll call.
+extern "C" __attribute__((visibility("default"))) int __ppoll_chk(pollfd *fds, nfds_t count,
+                                                                  const timespec *timeout,
+                                                                  const sigset_t *mask,
+                                                                  size_t fds_size) {
+  static const auto next =
+      reinterpret_cast<decltype(&__ppoll_chk)>(dlsym(RTLD_NEXT, "__ppoll_chk"));
+  before_poll(fds, count);
+  return next(fds, count, timeout, mask, fds_size);
+}
+#endif

@@ -6,12 +6,11 @@
 #include <gtest/gtest.h>
 
 #if defined(__linux__)
-#include "rocjitsu/kmd/linux/host_futex.h"
+#include "rocjitsu/kmd/linux/host_word_wait.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 
 #include <cerrno>
 #include <csignal>
-#include <cstdarg>
 #include <pthread.h>
 #endif
 
@@ -31,7 +30,7 @@ namespace {
 using namespace std::chrono_literals;
 
 #if defined(__linux__)
-using NativeLock = util::ConditionalWakeSpinlock<rocjitsu::HostFutexParking<>>;
+using NativeLock = util::ConditionalWakeSpinlock<rocjitsu::HostWordWait>;
 #else
 using NativeLock = util::ConditionalWakeSpinlock<void>;
 #endif
@@ -250,17 +249,16 @@ TEST_F(ConditionalWakeSpinlockTest, MutualExclusionAcrossParkingAndFailedTryLock
 }
 
 #if defined(__linux__)
-// The provider is deliberately distinct from the process's syscall symbol.
-// Bypassing either policy call loses the corresponding recorded operation.
-struct RecordingSyscalls {
+// Let the first eight parks return early. Hold the ninth registration
+// across unlock so the wake count and backoff are deterministic.
+struct RecordingParking {
   struct Trace {
     std::atomic<unsigned> waits{0};
     std::atomic<unsigned> wakes{0};
-    std::atomic<unsigned> errors{0};
     std::atomic<bool> invalid{false};
     std::atomic<bool> blocked{false};
     std::atomic<bool> resume{false};
-    std::atomic<uint32_t *> word{nullptr};
+    std::atomic<const std::atomic<uint32_t> *> word{nullptr};
     std::array<long, 9> timeouts{};
   };
 
@@ -269,84 +267,44 @@ struct RecordingSyscalls {
     return value;
   }
 
-  static long invoke(long number, ...) {
+  static void wait(const std::atomic<uint32_t> &word, uint32_t expected, long timeout_ns) {
     auto &record = trace();
-    if (number != SYS_futex) {
+    const unsigned index = record.waits.fetch_add(1);
+    if (index == 0) {
+      record.word = &word;
+    }
+    if (&word != record.word.load() || expected != 1 || index >= record.timeouts.size()) {
       record.invalid = true;
-      errno = ENOSYS;
-      return -1;
+      return;
     }
-    va_list args;
-    va_start(args, number);
-    auto *word = va_arg(args, uint32_t *);
-    const int operation = va_arg(args, int);
-    if (operation == FUTEX_WAIT_PRIVATE) {
-      const uint32_t expected = va_arg(args, uint32_t);
-      const auto *timeout = va_arg(args, const timespec *);
-      const auto *second_word = va_arg(args, void *);
-      const int bitset = va_arg(args, int);
-      va_end(args);
-      const auto index = record.waits.fetch_add(1);
-      auto *unset = static_cast<uint32_t *>(nullptr);
-      record.word.compare_exchange_strong(unset, word);
-      if (word != record.word.load() || expected != 1 || timeout == nullptr ||
-          second_word != nullptr || bitset != 0) {
-        record.invalid = true;
+    record.timeouts[index] = timeout_ns;
+    if (index + 1 == record.timeouts.size()) {
+      record.blocked.store(true, std::memory_order_release);
+      while (!record.resume.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
       }
-      if (timeout != nullptr) {
-        if (timeout->tv_sec != 0 || timeout->tv_nsec <= 0 || timeout->tv_nsec > 2'000'000) {
-          record.invalid = true;
-        }
-        if (index < record.timeouts.size()) {
-          record.timeouts[index] = timeout->tv_nsec;
-        }
-      }
-      // Keep the waiter registered while its owner releases. This makes the
-      // wake check deterministic without relying on scheduling delays.
-      if (index + 1 == record.timeouts.size()) {
-        record.blocked.store(true, std::memory_order_release);
-        while (!record.resume.load(std::memory_order_acquire)) {
-          std::this_thread::yield();
-        }
-      }
-      constexpr std::array errors{EINTR, EAGAIN, ETIMEDOUT};
-      record.errors.fetch_or(1u << (index % errors.size()));
-      errno = errors[index % errors.size()];
-      return -1;
     }
-    if (operation == FUTEX_WAKE_PRIVATE) {
-      const int count = va_arg(args, int);
-      const auto *timeout = va_arg(args, void *);
-      const auto *second_word = va_arg(args, void *);
-      const int bitset = va_arg(args, int);
-      va_end(args);
-      if (word != record.word.load() || count != 1 || timeout != nullptr ||
-          second_word != nullptr || bitset != 0) {
-        record.invalid = true;
-      }
-      record.wakes.fetch_add(1);
-      return 0;
-    }
-    va_end(args);
-    record.invalid = true;
-    errno = ENOSYS;
-    return -1;
   }
 
-  static auto get() { return &invoke; }
+  static void wake(const std::atomic<uint32_t> &word) {
+    auto &record = trace();
+    if (&word != record.word.load()) {
+      record.invalid = true;
+    }
+    record.wakes.fetch_add(1);
+  }
 };
 
 TEST_F(ConditionalWakeSpinlockTest, ParkingUsesProvidedHostWaitAndWake) {
-  using Lock = util::ConditionalWakeSpinlock<rocjitsu::HostFutexParking<RecordingSyscalls>>;
+  using Lock = util::ConditionalWakeSpinlock<RecordingParking>;
   // Static state also survives a failure that detaches a waiter.
   static Lock lock;
   static std::atomic<bool> completed{false};
   static uint64_t published = 0;
   static uint64_t observed = 0;
-  auto &record = RecordingSyscalls::trace();
+  auto &record = RecordingParking::trace();
   record.waits = 0;
   record.wakes = 0;
-  record.errors = 0;
   record.invalid = false;
   record.blocked = false;
   record.resume = false;
@@ -383,50 +341,10 @@ TEST_F(ConditionalWakeSpinlockTest, ParkingUsesProvidedHostWaitAndWake) {
   EXPECT_EQ(observed, published);
   EXPECT_EQ(record.waits.load(), 9u);
   EXPECT_EQ(record.wakes.load(), 1u);
-  EXPECT_EQ(record.errors.load(), 7u);
   EXPECT_FALSE(record.invalid.load());
   constexpr std::array<long, 9> expected_timeouts{
       50'000, 100'000, 200'000, 400'000, 800'000, 1'600'000, 2'000'000, 2'000'000, 2'000'000};
   EXPECT_EQ(record.timeouts, expected_timeouts);
-}
-
-struct NullSyscalls {
-  inline static std::atomic<unsigned> lookups{0};
-
-  static auto get() -> long (*)(long, ...) {
-    lookups.fetch_add(1);
-    return nullptr;
-  }
-};
-
-TEST_F(ConditionalWakeSpinlockTest, UnresolvedHostProviderKeepsProgressAndPublication) {
-  using Lock = util::ConditionalWakeSpinlock<rocjitsu::HostFutexParking<NullSyscalls>>;
-  static Lock lock;
-  static std::atomic<bool> completed{false};
-  static uint64_t published = 0;
-  static uint64_t observed = 0;
-  NullSyscalls::lookups = 0;
-  completed = false;
-  published = 0;
-  observed = 0;
-  lock.lock();
-  std::vector<std::thread> threads;
-  threads.emplace_back([] {
-    lock.lock();
-    observed = published;
-    lock.unlock();
-    completed.store(true, std::memory_order_release);
-  });
-  EXPECT_TRUE(eventually([] { return NullSyscalls::lookups.load() != 0; }));
-  EXPECT_FALSE(completed.load());
-  published = 0xfedcba9876543210;
-  lock.unlock();
-  const bool done = eventually([] { return completed.load(std::memory_order_acquire); });
-  EXPECT_TRUE(done);
-  join_or_detach(threads, done);
-  if (done) {
-    EXPECT_EQ(observed, published);
-  }
 }
 
 TEST_F(ConditionalWakeSpinlockTest, SignalInterruptedParksKeepExclusionAndProgress) {

@@ -24,6 +24,7 @@
 #include "rocjitsu/kmd/linux/host_access_guard.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/host_signal_wait.h"
+#include "rocjitsu/kmd/linux/host_word_wait.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
@@ -76,7 +77,6 @@ RJ_DIAGNOSTIC_POP
 #include <fcntl.h>
 #include <format>
 #include <limits>
-#include <linux/futex.h>
 #include <linux/memfd.h>
 #include <linux/sync_file.h>
 #include <map>
@@ -185,29 +185,11 @@ constexpr int kLocalVmClosePending = INT_MAX;
 static_assert(std::atomic<bool>::is_always_lock_free,
               "fork child initialization requires a lock-free backend flag");
 
-static_assert(std::atomic<uint32_t>::is_always_lock_free,
-              "futex-backed state requires a lock-free uint32_t atomic");
-
 /// @brief Classify real GPU device identities without locks or context access.
 [[nodiscard]] bool is_real_gpu_device(const struct stat &info, dev_t host_kfd) {
   constexpr unsigned kDrmMajor = 226;
   return S_ISCHR(info.st_mode) &&
          (major(info.st_rdev) == kDrmMajor || (host_kfd != 0 && info.st_rdev == host_kfd));
-}
-
-/// @brief Sleep while @p word still equals @p expected, until @p deadline or a signal.
-long futex_wait_until(std::atomic<uint32_t> &word, uint32_t expected, const timespec *deadline) {
-  // Wine may call pthread_exit from a signal handler during this wait. Use the
-  // resolved pointer to avoid libc's noexcept declaration of syscall, which
-  // would terminate forced unwinding instead of releasing the waiter's state.
-  return rocjitsu::libc_passthrough().syscall(SYS_futex, &word, FUTEX_WAIT_BITSET_PRIVATE, expected,
-                                              deadline, nullptr, FUTEX_BITSET_MATCH_ANY);
-}
-
-/// @brief Wake every waiter sleeping on @p word.
-void futex_wake_all(std::atomic<uint32_t> &word) {
-  (void)syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr,
-                nullptr, 0);
 }
 
 /// @brief Connect to the invocation's AF_UNIX socket or the legacy default.
@@ -1397,6 +1379,20 @@ public:
     }
   };
 
+  struct PendingSyncobjFence {
+    uint64_t point;
+    std::shared_ptr<SyncobjFence> fence;
+  };
+
+  struct SyncobjFenceWait {
+    std::shared_ptr<SyncobjFence> submitted;
+    std::shared_ptr<PendingSyncobjFence> pending;
+
+    const std::shared_ptr<SyncobjFence> &fence() const {
+      return pending ? pending->fence : submitted;
+    }
+  };
+
   struct SyncobjEntry {
     bool has_fence = false;
     bool signaled = false;
@@ -1404,6 +1400,8 @@ public:
     uint64_t signaled_point = 0;
     std::shared_ptr<SyncobjFence> binary_fence;
     std::map<uint64_t, std::shared_ptr<SyncobjFence>> timeline_fences;
+    // Waiters own their registrations; timeouts and native exits drop them.
+    std::vector<std::weak_ptr<PendingSyncobjFence>> pending;
   };
 
   /// Private backing descriptors move when application dup2/dup3 replaces their
@@ -1660,10 +1658,9 @@ public:
     uint32_t next_syncobj_handle = 1;
     std::unordered_map<uint32_t, std::shared_ptr<SyncobjEntry>> syncobj_entries;
     // Timeline activity on one DRM file must not wake waiters belonging to every
-    // other open DRM file in the process. Waiters sleep on this generation with
-    // futex(2), which preserves EINTR instead of transparently restarting after a
-    // signal as std::condition_variable does.
-    std::atomic<uint32_t> syncobj_generation{0};
+    // other open DRM file in the process. Waiters monitor this generation
+    // with an interruptible host wait.
+    rocjitsu::HostWaitGeneration syncobj_generation;
     bool imported_sync_fence = false; // Wait on the cross-file notification generation.
     uint32_t next_context_id = 1;
     std::unordered_set<uint32_t> contexts;
@@ -2946,7 +2943,10 @@ public:
       for (size_t i = 0; i < handles.size(); ++i) {
         auto entry = lookup_syncobj_locked(file, handles[i]);
         if (reset) {
-          *entry = {};
+          entry->binary_fence.reset();
+          entry->timeline_fences.clear();
+          entry->has_fence = entry->signaled = false;
+          entry->submitted_point = entry->signaled_point = 0;
         } else {
           signal_syncobj_locked(entry, points[i]);
         }
@@ -2999,6 +2999,42 @@ public:
     return it == entry.timeline_fences.end() ? nullptr : it->second;
   }
 
+  static SyncobjFenceWait
+  retain_syncobj_fence_locked(SyncobjEntry &entry, uint64_t point, bool wait_for_submit,
+                              std::unordered_set<const SyncobjEntry *> *pruned = nullptr) {
+    if (auto fence = syncobj_fence_locked(entry, point); fence || !wait_for_submit) {
+      return {std::move(fence), nullptr};
+    }
+    // The batch owns every registration it just added. Rechecking them for
+    // each subsequent point on the same timeline would be quadratic.
+    if (!entry.pending.empty() && (!pruned || pruned->insert(&entry).second)) {
+      std::erase_if(entry.pending, [](const auto &waiter) { return waiter.expired(); });
+    }
+    auto waiter = std::make_shared<PendingSyncobjFence>(point, nullptr);
+    entry.pending.push_back(waiter);
+    return {nullptr, std::move(waiter)};
+  }
+
+  // Capture the first matching payload during publication, before another
+  // ioctl can reset the handle or replace it with a different binary fence.
+  static void publish_syncobj_fence_locked(SyncobjEntry &entry) {
+    std::erase_if(entry.pending, [&](const auto &registration) {
+      if (auto waiter = registration.lock()) {
+        waiter->fence = syncobj_fence_locked(entry, waiter->point);
+        return waiter->fence != nullptr;
+      }
+      return true;
+    });
+  }
+
+  static void replace_binary_fence_locked(SyncobjEntry &entry,
+                                          std::shared_ptr<SyncobjFence> fence) {
+    entry.timeline_fences.clear();
+    entry.submitted_point = entry.signaled_point = 0;
+    entry.binary_fence = std::move(fence);
+    publish_syncobj_fence_locked(entry);
+  }
+
   static void refresh_syncobj_locked(SyncobjEntry &entry) {
     entry.signaled = entry.binary_fence && entry.binary_fence->is_signaled();
     for (auto it = entry.timeline_fences.rbegin(); it != entry.timeline_fences.rend(); ++it) {
@@ -3024,21 +3060,44 @@ public:
     }
     entry.timeline_fences[point] = fence;
     entry.binary_fence = std::move(fence);
+    publish_syncobj_fence_locked(entry);
     entry.submitted_point = std::max(entry.submitted_point, point);
     entry.has_fence = true;
   }
 
-  int transfer_syncobj(const DrmFileToken &file, const drm_syncobj_transfer request) {
+  int transfer_syncobj(DrmFileReservation &reservation, const drm_syncobj_transfer request) {
+    const DrmFileToken &file = reservation.file();
     if (!file) {
       return -EBADF;
     }
     if ((request.flags & ~DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) || request.pad) {
       return -EINVAL;
     }
-    {
-      std::unique_lock lock(fd_mutex_);
-      auto source = lookup_syncobj_locked(file, request.src_handle);
-      auto target = lookup_syncobj_locked(file, request.dst_handle);
+    rocjitsu::HostWaitGeneration::Waiter waiter;
+    std::unique_lock lock(fd_mutex_, std::defer_lock);
+    std::shared_ptr<SyncobjEntry> source;
+    std::shared_ptr<SyncobjEntry> target;
+    SyncobjFenceWait payload;
+    // A signal handler can terminate the thread in ppoll. With -fno-exceptions
+    // pthread cleanup must release the waiter and its owners before they can
+    // retain a fence published after the thread exits.
+    auto release = [&] {
+      const int saved_errno = errno;
+      if (lock.owns_lock()) {
+        lock.unlock();
+      }
+      payload = {};
+      source.reset();
+      target.reset();
+      reservation.reset();
+      errno = saved_errno;
+    };
+    int result;
+    pthread_cleanup_push(+[](void *arg) { (*static_cast<decltype(release) *>(arg))(); }, &release);
+    result = [&]() -> int {
+      lock.lock();
+      source = lookup_syncobj_locked(file, request.src_handle);
+      target = lookup_syncobj_locked(file, request.dst_handle);
       if (!source || !target) {
         return -ENOENT;
       }
@@ -3050,10 +3109,11 @@ public:
         return -errno;
       }
       deadline.tv_sec += 5;
-      std::shared_ptr<SyncobjFence> fence;
+      payload = retain_syncobj_fence_locked(*source, request.src_point,
+                                            request.flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT);
+      const auto &fence = payload.fence();
       while (true) {
-        const uint32_t generation = file->syncobj_generation.load(std::memory_order_acquire);
-        fence = syncobj_fence_locked(*source, request.src_point);
+        const uint32_t generation = file->syncobj_generation.load();
         if (fence) {
           break;
         }
@@ -3061,26 +3121,27 @@ public:
           return -EINVAL;
         }
         lock.unlock();
-        const long rc = futex_wait_until(file->syncobj_generation, generation, &deadline);
-        const int wait_errno = errno;
+        const int wait_errno = waiter.wait_until(file->syncobj_generation, generation, &deadline);
         lock.lock();
-        if (rc == 0 || wait_errno == EAGAIN) {
+        if (wait_errno == 0) {
           continue;
         }
         return wait_errno == ETIMEDOUT ? -ETIME : -wait_errno;
       }
       if (request.dst_point) {
-        append_timeline_fence_locked(*target, request.dst_point, std::move(fence));
+        append_timeline_fence_locked(*target, request.dst_point, fence);
       } else {
-        target->timeline_fences.clear();
-        target->submitted_point = target->signaled_point = 0;
-        target->binary_fence = std::move(fence);
+        replace_binary_fence_locked(*target, fence);
       }
       target->has_fence = true;
       refresh_syncobj_locked(*target);
-    }
-    notify_syncobj_waiters(file);
-    return 0;
+      lock.unlock();
+      notify_syncobj_waiters(file);
+      return 0;
+    }();
+    release();
+    pthread_cleanup_pop(0);
+    return result;
   }
 
   // The fd table and fence state are process-local, like the simulated DRM file.
@@ -3150,9 +3211,7 @@ public:
       if (!entry) {
         return -ENOENT;
       }
-      entry->timeline_fences.clear();
-      entry->submitted_point = entry->signaled_point = 0;
-      entry->binary_fence = object->fence;
+      replace_binary_fence_locked(*entry, object->fence);
       entry->has_fence = true;
       refresh_syncobj_locked(*entry);
       file->imported_sync_fence = true;
@@ -3235,7 +3294,7 @@ public:
   }
 
   /// @brief Wait for one or all requested points in a DRM-file namespace.
-  /// @details Waiters use a per-file generation futex. Producers update the
+  /// @details Waiters use a per-file generation. Producers update the
   /// points under fd_mutex_, increment the generation with release ordering, and
   /// wake all sleepers; waiters recheck state under the same mutex after waking.
   int wait_syncobj_timeline(DrmFileReservation &reservation, drm_syncobj_timeline_wait *wait,
@@ -3254,6 +3313,7 @@ public:
     if (request.count_handles == 0) {
       return 0;
     }
+    rocjitsu::HostWaitGeneration::Waiter waiter;
     std::vector<uint32_t> handles;
     std::vector<uint64_t> points;
     if (int rc = snapshot_user_array(request.handles, request.count_handles, handles); rc != 0) {
@@ -3268,7 +3328,7 @@ public:
       return -EBADF;
     }
     std::vector<std::shared_ptr<SyncobjEntry>> entries;
-    std::vector<std::shared_ptr<SyncobjFence>> fences;
+    std::vector<SyncobjFenceWait> fences;
     if (binary) {
       points.resize(request.count_handles, 0);
     }
@@ -3282,7 +3342,7 @@ public:
       std::vector<uint32_t> *handles;
       std::vector<uint64_t> *points;
       std::vector<std::shared_ptr<SyncobjEntry>> *entries;
-      std::vector<std::shared_ptr<SyncobjFence>> *fences;
+      std::vector<SyncobjFenceWait> *fences;
       DrmFileReservation *reservation;
     } cleanup{&lock, &handles, &points, &entries, &fences, &reservation};
     const auto release_wait = +[](void *argument) {
@@ -3294,7 +3354,7 @@ public:
       std::vector<uint32_t>{}.swap(*state.handles);
       std::vector<uint64_t>{}.swap(*state.points);
       std::vector<std::shared_ptr<SyncobjEntry>>{}.swap(*state.entries);
-      std::vector<std::shared_ptr<SyncobjFence>>{}.swap(*state.fences);
+      std::vector<SyncobjFenceWait>{}.swap(*state.fences);
       state.reservation->reset();
       errno = saved_errno;
     };
@@ -3314,11 +3374,12 @@ public:
       const bool wait_available = (request.flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE) != 0;
       // The kernel validates fence availability once when the wait begins. A later
       // unrelated wakeup must not turn a valid pending wait into EINVAL.
-      if (!wait_for_submit && !wait_available) {
+      {
+        std::unordered_set<const SyncobjEntry *> pruned;
         for (uint32_t i = 0; i < request.count_handles; ++i) {
-          fences[i] = syncobj_fence_locked(*entries[i], points[i]);
-          const bool submitted = fences[i] != nullptr;
-          if (!submitted) {
+          fences[i] = retain_syncobj_fence_locked(*entries[i], points[i],
+                                                  wait_for_submit || wait_available, &pruned);
+          if (!fences[i].pending && !fences[i].fence()) {
             return -EINVAL;
           }
         }
@@ -3328,14 +3389,11 @@ public:
         bool any_ready = false;
         uint32_t first_ready = 0;
         for (uint32_t i = 0; i < request.count_handles; ++i) {
-          if (!fences[i]) {
-            fences[i] = syncobj_fence_locked(*entries[i], points[i]);
-          }
-          const bool submitted = fences[i] != nullptr;
-          if (submitted && !wait_available && fences[i]->is_failed()) {
+          const auto &fence = fences[i].fence();
+          if (fence && !wait_available && fence->is_failed()) {
             return {-EIO, 0};
           }
-          const bool ready = submitted && (wait_available || fences[i]->is_signaled());
+          const bool ready = fence && (wait_available || fence->is_signaled());
           all_ready = all_ready && ready;
           if (!wait_all && ready && !any_ready) {
             first_ready = i;
@@ -3348,7 +3406,7 @@ public:
       while (true) {
         auto &generation_word =
             file->imported_sync_fence ? imported_syncobj_generation_ : file->syncobj_generation;
-        const uint32_t generation = generation_word.load(std::memory_order_acquire);
+        const uint32_t generation = generation_word.load();
         auto [state, first_ready] = evaluate();
         if (state < 0) {
           return state;
@@ -3369,23 +3427,16 @@ public:
         lock.unlock();
         const timespec deadline{static_cast<time_t>(request.timeout_nsec / 1'000'000'000LL),
                                 static_cast<long>(request.timeout_nsec % 1'000'000'000LL)};
-        // This user-space model cannot recover which signal interrupted futex(2),
+        // This user-space model cannot recover which signal interrupted the wait,
         // so it cannot apply the kernel ioctl layer's SA_RESTART decision. Surface
         // EINTR consistently and let callers retry; the focused regression pins
         // that documented difference from the in-kernel DRM implementation.
-        const long rc = futex_wait_until(generation_word, generation, &deadline);
-        const int wait_errno = errno;
+        const int wait_errno = waiter.wait_until(generation_word, generation, &deadline);
         lock.lock();
-        if (rc == 0 || wait_errno == EAGAIN) {
+        if (wait_errno == 0) {
           continue;
         }
-        if (wait_errno == ETIMEDOUT) {
-          return -ETIME;
-        }
-        if (wait_errno == EINTR) {
-          return -EINTR;
-        }
-        return -wait_errno;
+        return wait_errno == ETIMEDOUT ? -ETIME : -wait_errno;
       }
     }();
     release_wait(&cleanup);
@@ -3400,19 +3451,14 @@ public:
     }
     entry->has_fence = true;
     entry->signaled = true;
-    if (point == 0) {
-      entry->submitted_point = 0;
-      entry->signaled_point = 0;
-      entry->timeline_fences.clear();
-      entry->binary_fence = std::make_shared<SyncobjFence>();
-      entry->binary_fence->signaled.store(true, std::memory_order_release);
-      return;
-    }
-    // A host signal appends a completed payload; preceding GPU work still
-    // belongs to the timeline and must not be completed through another handle.
     auto fence = std::make_shared<SyncobjFence>();
     fence->signaled.store(true, std::memory_order_release);
-    append_timeline_fence_locked(*entry, point, std::move(fence));
+    if (point == 0) {
+      replace_binary_fence_locked(*entry, std::move(fence));
+    } else {
+      // Preceding GPU work remains part of the timeline.
+      append_timeline_fence_locked(*entry, point, std::move(fence));
+    }
   }
 
   /// @brief Resolve one handle while fd_mutex_ is held.
@@ -3425,15 +3471,13 @@ public:
     return entry != file->syncobj_entries.end() ? entry->second : nullptr;
   }
 
-  /// @brief Advance the per-file generation and wake every futex waiter.
+  /// @brief Advance the per-file generation and wake its waiters.
   void notify_syncobj_waiters(const DrmFileToken &file) {
     if (!file) {
       return;
     }
-    file->syncobj_generation.fetch_add(1, std::memory_order_release);
-    futex_wake_all(file->syncobj_generation);
-    imported_syncobj_generation_.fetch_add(1, std::memory_order_release);
-    futex_wake_all(imported_syncobj_generation_);
+    file->syncobj_generation.notify();
+    imported_syncobj_generation_.notify();
     std::lock_guard lock(fd_mutex_);
     for (const auto &[fd, object] : sync_file_fds_) {
       object->refresh();
@@ -3895,8 +3939,7 @@ public:
     }
     struct Dependency {
       std::shared_ptr<SyncobjEntry> entry;
-      std::shared_ptr<SyncobjFence> fence;
-      uint64_t point;
+      SyncobjFenceWait payload;
     };
     std::vector<Dependency> dependencies;
     finished = std::make_shared<SyncobjFence>();
@@ -3925,16 +3968,18 @@ public:
           return -ENOENT;
         }
       }
+      std::unordered_set<const SyncobjEntry *> pruned;
       for (const auto &input : inputs) {
         auto entry = lookup_syncobj_locked(file, input.handle);
         if (!entry) {
           return -ENOENT;
         }
-        auto fence = syncobj_fence_locked(*entry, input.point);
-        if (!fence && !(input.flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT)) {
+        auto payload = retain_syncobj_fence_locked(
+            *entry, input.point, input.flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, &pruned);
+        if (!payload.pending && !payload.fence()) {
           return -EINVAL;
         }
-        dependencies.push_back({entry, fence, input.point});
+        dependencies.push_back({std::move(entry), std::move(payload)});
       }
       for (const auto &output : outputs) {
         if (!lookup_syncobj_locked(file, output.handle)) {
@@ -3978,9 +4023,7 @@ public:
         if (output.point) {
           append_timeline_fence_locked(*entry, output.point, finished);
         } else {
-          entry->timeline_fences.clear();
-          entry->submitted_point = entry->signaled_point = 0;
-          entry->binary_fence = finished;
+          replace_binary_fence_locked(*entry, finished);
         }
         entry->has_fence = true;
         entry->signaled = false;
@@ -4002,14 +4045,12 @@ public:
     submission.ready = [this, dependencies = std::move(dependencies)](
                            util::DiagnosticEmitter emit_error) mutable -> util::FailureOr<bool> {
       std::lock_guard lock(fd_mutex_);
-      for (auto &dependency : dependencies) {
-        if (!dependency.fence) {
-          dependency.fence = syncobj_fence_locked(*dependency.entry, dependency.point);
-        }
-        if (dependency.fence && dependency.fence->is_failed()) {
+      for (const auto &dependency : dependencies) {
+        const auto &fence = dependency.payload.fence();
+        if (fence && fence->is_failed()) {
           return emit_error.emit() << "PM4 submission dependency failed";
         }
-        if (!dependency.fence || !dependency.fence->is_signaled()) {
+        if (!fence || !fence->is_signaled()) {
           return false;
         }
       }
@@ -4065,7 +4106,11 @@ public:
   }
 
   /// @brief Query a context/engine/ring submission fence using an absolute deadline.
-  int wait_drm_cs(const DrmFileToken &file, drm_amdgpu_wait_cs *argument) {
+  int wait_drm_cs(DrmFileReservation &reservation, drm_amdgpu_wait_cs *argument) {
+    rocjitsu::HostWaitGeneration::Waiter waiter;
+    // Drop the lease before allowing pending signals on return.
+    auto file_owner = std::move(reservation);
+    const auto &file = file_owner.file();
     if (!file || !argument) {
       return -EINVAL;
     }
@@ -4098,7 +4143,7 @@ public:
       return 0;
     };
     while (true) {
-      const uint32_t generation = file->syncobj_generation.load(std::memory_order_acquire);
+      const uint32_t generation = file->syncobj_generation.load();
       if (fence && fence->is_failed()) {
         return -EIO;
       }
@@ -4116,11 +4161,20 @@ public:
       const timespec deadline{static_cast<time_t>(request.timeout / 1'000'000'000),
                               static_cast<long>(request.timeout % 1'000'000'000)};
       lock.unlock();
-      const long rc = futex_wait_until(file->syncobj_generation, generation,
-                                       request.timeout == UINT64_MAX ? nullptr : &deadline);
-      const int wait_errno = errno;
+      // A signal handler may leave ppoll through pthread_exit even when
+      // C++ exception unwinding is disabled.
+      auto release = [&] {
+        fence.reset();
+        file_owner.reset();
+      };
+      int wait_errno;
+      pthread_cleanup_push(
+          +[](void *arg) { (*static_cast<decltype(release) *>(arg))(); }, &release);
+      wait_errno = waiter.wait_until(file->syncobj_generation, generation,
+                                     request.timeout == UINT64_MAX ? nullptr : &deadline);
+      pthread_cleanup_pop(0);
       lock.lock();
-      if (rc == 0 || wait_errno == EAGAIN || wait_errno == ETIMEDOUT) {
+      if (wait_errno == 0 || wait_errno == ETIMEDOUT) {
         continue;
       }
       return -wait_errno;
@@ -5236,7 +5290,7 @@ private:
 
   std::mutex init_mutex_;
   std::mutex fd_mutex_;
-  std::atomic<uint32_t> imported_syncobj_generation_{0};
+  rocjitsu::HostWaitGeneration imported_syncobj_generation_;
   /// See lock_fd_lifecycle() for the required lock order.
   std::mutex fd_lifecycle_mutex_;
   // Leaf lock. RemoteDriver can call fopen while holding its RPC lock,
@@ -6507,8 +6561,8 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
           InterposerContext::ctx.submit_drm_cs(drm_file, static_cast<drm_amdgpu_cs *>(arg)));
     }
     if (type == kDrmIoctlType && nr == DRM_COMMAND_BASE + DRM_AMDGPU_WAIT_CS && arg) {
-      return kfd_ioctl_ret(
-          InterposerContext::ctx.wait_drm_cs(drm_file, static_cast<drm_amdgpu_wait_cs *>(arg)));
+      return kfd_ioctl_ret(InterposerContext::ctx.wait_drm_cs(
+          drm_file_reservation, static_cast<drm_amdgpu_wait_cs *>(arg)));
     }
     if (type == kDrmIoctlType && nr == _IOC_NR(DRM_IOCTL_GET_CAP) && arg) {
       auto *cap = static_cast<drm_get_cap *>(arg);
@@ -6581,7 +6635,7 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
     }
     if (type == kDrmIoctlType && nr == _IOC_NR(DRM_IOCTL_SYNCOBJ_TRANSFER) && arg) {
       return kfd_ioctl_ret(InterposerContext::ctx.transfer_syncobj(
-          drm_file, *static_cast<drm_syncobj_transfer *>(arg)));
+          drm_file_reservation, *static_cast<drm_syncobj_transfer *>(arg)));
     }
     if (type == kDrmIoctlType && nr == kDrmIoctlNrVersion && arg) {
       // Simulated GEM provides the zero-filled VRAM guaranteed by DRM 3.59.

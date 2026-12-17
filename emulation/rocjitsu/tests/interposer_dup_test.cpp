@@ -10915,6 +10915,128 @@ TEST(InterposerDrmTest, RenderNodePathMetadataMatchesDescriptor) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+TEST(InterposerDrmTest, ParkedBinaryWaitRetainsSignalAcrossReset) {
+  auto before_poll = reinterpret_cast<void (*)(void (*)(void *, int), void *)>(
+      dlsym(RTLD_DEFAULT, "rj_test_before_poll"));
+  ASSERT_NE(before_poll, nullptr);
+  int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  ASSERT_TRUE(kfd_version_ok(kfd));
+  int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_syncobj_create create{};
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_CREATE, &create), 0);
+  const int replacement = make_sized_memfd(4096);
+  ASSERT_GE(replacement, 0);
+  struct Producer {
+    int drm;
+    drm_syncobj_array objects;
+    int replacement;
+    int alias = -1;
+    bool ran = false;
+  };
+  for (const int substitute : {-1, replacement}) {
+    SCOPED_TRACE(substitute);
+    Producer producer{drm, {reinterpret_cast<uintptr_t>(&create.handle), 1, 0}, substitute};
+    before_poll(
+        +[](void *arg, int event) {
+          auto &state = *static_cast<Producer *>(arg);
+          state.ran = true;
+          ASSERT_GE(event, 0);
+          pollfd ready{event, POLLIN, 0};
+          EXPECT_EQ(poll(&ready, 1, 0), 0);
+          if (state.replacement >= 0) {
+            // Replace the poll snapshot while the wait is parked. Notification
+            // and cleanup must keep using the original event's open file.
+            state.alias = dup2(state.replacement, event);
+            ASSERT_EQ(state.alias, event);
+          }
+          ASSERT_EQ(ioctl(state.drm, DRM_IOCTL_SYNCOBJ_SIGNAL, &state.objects), 0);
+          if (state.replacement < 0) {
+            EXPECT_EQ(poll(&ready, 1, 0), 1);
+            EXPECT_EQ(ready.revents, POLLIN);
+          }
+          EXPECT_EQ(ioctl(state.drm, DRM_IOCTL_SYNCOBJ_RESET, &state.objects), 0);
+        },
+        &producer);
+    drm_syncobj_wait wait{};
+    wait.handles = producer.objects.handles;
+    wait.count_handles = 1;
+    wait.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
+    wait.timeout_nsec = monotonic_deadline_after(std::chrono::milliseconds(100));
+    EXPECT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_WAIT, &wait), 0);
+    EXPECT_TRUE(producer.ran);
+    before_poll(nullptr, nullptr);
+    if (substitute >= 0) {
+      ASSERT_GE(producer.alias, 0);
+      EXPECT_EQ(lseek(replacement, 0, SEEK_CUR), 0);
+      EXPECT_EQ(close(producer.alias), 0);
+    }
+  }
+  EXPECT_EQ(close(replacement), 0);
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDrmTest, UnrelatedFenceWakePreservesWaitInterruption) {
+  auto before_poll = reinterpret_cast<void (*)(void (*)(void *, int), void *)>(
+      dlsym(RTLD_DEFAULT, "rj_test_before_poll"));
+  ASSERT_NE(before_poll, nullptr);
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_syncobj_create requested{}, other{};
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_CREATE, &requested), 0);
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_CREATE, &other), 0);
+
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = noop_signal_handler;
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGUSR1, &action, &previous), 0);
+  sigset_t signal, saved;
+  sigemptyset(&signal);
+  sigaddset(&signal, SIGUSR1);
+  ASSERT_EQ(pthread_sigmask(SIG_UNBLOCK, &signal, &saved), 0);
+
+  struct Producer {
+    int drm;
+    drm_syncobj_array unrelated;
+    bool ran;
+  } producer{drm, {reinterpret_cast<uintptr_t>(&other.handle), 1, 0}, false};
+  before_poll(
+      +[](void *arg, int) {
+        auto &state = *static_cast<Producer *>(arg);
+        // Queue one signal under the waiter's mask and wake its eventfd
+        // without satisfying the requested fence.
+        EXPECT_EQ(pthread_kill(pthread_self(), SIGUSR1), 0);
+        sigset_t pending;
+        EXPECT_EQ(sigpending(&pending), 0);
+        EXPECT_EQ(sigismember(&pending, SIGUSR1), 1);
+        EXPECT_EQ(ioctl(state.drm, DRM_IOCTL_SYNCOBJ_SIGNAL, &state.unrelated), 0);
+        state.ran = true;
+      },
+      &producer);
+  drm_syncobj_wait wait{};
+  wait.handles = reinterpret_cast<uintptr_t>(&requested.handle);
+  wait.count_handles = 1;
+  wait.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
+  wait.timeout_nsec = monotonic_deadline_after(std::chrono::milliseconds(250));
+  const int rc = ioctl(drm, DRM_IOCTL_SYNCOBJ_WAIT, &wait);
+  const int error = errno;
+  before_poll(nullptr, nullptr);
+  EXPECT_TRUE(producer.ran);
+  EXPECT_EQ(rc, -1);
+  EXPECT_EQ(error, EINTR);
+  sigset_t current;
+  EXPECT_EQ(pthread_sigmask(SIG_SETMASK, &saved, &current), 0);
+  EXPECT_EQ(sigismember(&current, SIGUSR1), 0);
+  EXPECT_EQ(sigaction(SIGUSR1, &previous, nullptr), 0);
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDrmTest, BorrowedDisplayDescriptorUsesSimulatedIdentity) {
   auto report_host =
       reinterpret_cast<void (*)(int, dev_t)>(dlsym(RTLD_DEFAULT, "rj_test_host_drm"));
@@ -11666,7 +11788,9 @@ TEST(InterposerSyncobjTest, TimelineWaitReturnsEintrForSignal) {
   EXPECT_EQ(close(kfd), 0);
 }
 
-TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
+namespace {
+
+void check_syncobj_thread_exit(unsigned long request) {
   auto ref_count =
       reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_local_ref_count"));
   ASSERT_NE(ref_count, nullptr);
@@ -11684,6 +11808,18 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
   wait.count_handles = 1;
   wait.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
   wait.timeout_nsec = monotonic_deadline_after(std::chrono::seconds(5));
+  drm_syncobj_create destination{};
+  drm_syncobj_transfer transfer{};
+  void *argument = &wait;
+  if (request == DRM_IOCTL_SYNCOBJ_TRANSFER) {
+    ASSERT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_CREATE, &destination), 0);
+    transfer.src_handle = create.handle;
+    transfer.src_point = point;
+    transfer.dst_handle = destination.handle;
+    transfer.dst_point = 2;
+    transfer.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT;
+    argument = &transfer;
+  }
 
   // Model Wine terminating a thread while a C driver is blocked in ioctl. Avoid
   // inheriting the C++ libc header's noexcept declaration in the caller, too.
@@ -11704,21 +11840,19 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
     pthread_cleanup_push(
         +[](void *argument) { *static_cast<bool *>(argument) = true; }, &cleaned_up);
     tid.store(syscall(SYS_gettid), std::memory_order_release);
-    (void)call(drm, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &wait);
+    (void)call(drm, request, argument);
     returned = true;
     pthread_cleanup_pop(0);
   });
-  // Wait for the actual futex sleep so a signal during setup cannot make this
-  // pass without exercising native thread exit through the interposer.
+  // Wait for the interruptible poll. A signal during setup cannot
+  // establish that native thread exit traversed the interposer.
   bool blocked = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
   while (std::chrono::steady_clock::now() < deadline) {
     if (pid_t id = tid.load(std::memory_order_acquire)) {
       std::ifstream state("/proc/self/task/" + std::to_string(id) + "/syscall");
       long number;
-      unsigned long address, operation;
-      if (state >> number >> std::hex >> address >> operation && number == SYS_futex &&
-          operation == FUTEX_WAIT_BITSET_PRIVATE) {
+      if (state >> std::dec >> number && number == SYS_ppoll) {
         blocked = true;
         break;
       }
@@ -11734,12 +11868,37 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
   EXPECT_FALSE(returned);
   EXPECT_EQ(sigaction(kExitSignal, &old_action, nullptr), 0);
   drm_syncobj_destroy destroy{};
+  if (request == DRM_IOCTL_SYNCOBJ_TRANSFER) {
+    // A late submission must release its fence after the abandoned registration,
+    // timeline and handles are dropped (also exercised under LeakSanitizer).
+    drm_syncobj_timeline_array submitted{};
+    submitted.handles = wait.handles;
+    submitted.points = wait.points;
+    submitted.count_handles = 1;
+    EXPECT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &submitted), 0);
+    drm_syncobj_array reset{};
+    reset.handles = wait.handles;
+    reset.count_handles = 1;
+    EXPECT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_RESET, &reset), 0);
+    destroy.handle = destination.handle;
+    EXPECT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy), 0);
+  }
   destroy.handle = create.handle;
   EXPECT_EQ(ioctl(drm, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy), 0);
   // Check before final KFD close so backend teardown cannot hide a leaked lease.
   EXPECT_EQ(close(drm), 0);
   EXPECT_EQ(ref_count(), refs_before_drm);
   EXPECT_EQ(close(kfd), 0);
+}
+
+} // namespace
+
+TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
+  check_syncobj_thread_exit(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT);
+}
+
+TEST(InterposerSyncobjTest, TransferAllowsThreadExitFromSignal) {
+  check_syncobj_thread_exit(DRM_IOCTL_SYNCOBJ_TRANSFER);
 }
 
 namespace {

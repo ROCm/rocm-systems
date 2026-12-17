@@ -187,6 +187,13 @@ public:
     return current.revents;
   }
 
+  /// Signal the current eventfd while a fixed dup is excluded from relocating it.
+  void notify_eventfd() const {
+    std::lock_guard lock(mutex_);
+    const uint64_t one = 1;
+    (void)host_call(libc_passthrough().write, ::write, get(), &one, sizeof(one));
+  }
+
   void shutdown_socket() {
     std::lock_guard lock(mutex_);
     if (get() >= 0)
