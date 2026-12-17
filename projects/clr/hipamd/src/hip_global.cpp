@@ -20,30 +20,10 @@ HIP_PUBLIC_API const char* amd_dbgapi_get_git_hash() { return HIP_VERSION_GITHAS
 
 HIP_PUBLIC_API size_t amd_dbgapi_get_build_id() { return HIP_VERSION_BUILD_ID; }
 
-#ifdef __HIP_ENABLE_PCH
-extern const char __hip_pch_wave32[];
-extern const char __hip_pch_wave64[];
-extern unsigned __hip_pch_wave32_size;
-extern unsigned __hip_pch_wave64_size;
-#endif
-
+// The embedded PCH has been removed. The symbol is kept for binary compatibility.
 void __hipGetPCH(const char** pch, unsigned int* size) {
-#ifdef __HIP_ENABLE_PCH
-  hipDeviceProp_t deviceProp;
-  int deviceId;
-  (void)hipGetDevice(&deviceId);
-  (void)hipGetDeviceProperties(&deviceProp, deviceId);
-  if (deviceProp.warpSize == 32) {
-    *pch = __hip_pch_wave32;
-    *size = __hip_pch_wave32_size;
-  } else {
-    *pch = __hip_pch_wave64;
-    *size = __hip_pch_wave64_size;
-  }
-#else
   *pch = nullptr;
   *size = 0;
-#endif
 }
 namespace hip {
 
