@@ -1,8 +1,8 @@
-# CDNA1 SRC2, RDNA2 ATC and RDNA4 barrier additions
+# ISA addition sources
 
-The field templates for these three overlays use schema 1.1.1. In the paths
+These overlays use schema 1.1.1. In the paths
 below, an instruction name selects the XML `Instruction` with that
-`InstructionName`. The base XML files are pinned in
+`InstructionName`. Unless noted, the base XML files are pinned in
 [ROCm/rocm-systems at b661f7d9](https://github.com/ROCm/rocm-systems/tree/b661f7d935fe37ca1b93af38b2a5c04ecc429e95/shared/machine-readable-isa/isa).
 
 ## CDNA1 `amdgpu_isa_cdna1_ds_src2.xml`
@@ -25,6 +25,30 @@ The memory inputs and outputs have no explicit field and are marked implicit.
 The description names the operation between `DS_` and `_SRC2` and records
 the destination. Write the identifier as 64 binary digits for
 `0xd8000000 | (opcode << 17)`, with the operand and offset fields zero.
+
+## RDNA1 `amdgpu_isa_rdna1_dot_product.xml`
+
+Use the nine matching dot-product definitions from the
+[RDNA2 XML at 08ae38600aa9](https://github.com/ROCm/rocm-systems/blob/08ae38600aa96bc29fde7701ef2d17240d4f1945/shared/machine-readable-isa/isa/amdgpu_isa_rdna2.xml).
+Copy the instruction flags, descriptions, functional groups, operands,
+encoding conditions, modifiers, and literal forms.
+
+LLVM's [GFX10 compact opcodes](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Target/AMDGPU/VOP2Instructions.td)
+and [packed opcodes](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Target/AMDGPU/VOP3PInstructions.td)
+assign `V_DOT2C_F32_F16` and `V_DOT4C_I32_I8` opcodes 2 and 13,
+and the seven packed instructions `V_DOT2_F32_F16` through `V_DOT8_U32_U4`
+opcodes 19 through 25, respectively. LLVM's
+[gfx1011 MC vectors](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/test/MC/AMDGPU/gfx1011_dlops.s)
+provide literal encodings. For compact encodings and their literal, DPP8 and
+DPP16 forms, identifiers are `opcode << 25`, rendered to the RDNA2 encoding's
+`BitCount`. For packed encodings and their literal forms, identifiers are
+`0xcc000000 | (opcode << 16)`. These identifiers are already present in the
+RDNA2 encoding tables with all operand bits set to zero. The additions
+parser validates them against the RDNA1 layouts before generation.
+
+The variant file `amdgpu_isa_rdna1_variants.json` requires `dot_product` for
+every added mnemonic and enables it only for `gfx1011` and `gfx1012`.
+The instruction sets for `gfx1010` and `gfx1013` stay unchanged.
 
 ## RDNA2 `amdgpu_isa_rdna2_atc_probe.xml`
 
