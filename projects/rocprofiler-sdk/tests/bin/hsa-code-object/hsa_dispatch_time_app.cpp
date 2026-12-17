@@ -28,6 +28,7 @@
 
 #include "hsa_code_object_app.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +44,7 @@ namespace
 // the interface version decides which query a header set provides; older headers provide neither
 // and the test then runs without hinted handles.
 #if !defined(HSA_AMD_INTERFACE_VERSION_MAJOR) || !defined(HSA_AMD_INTERFACE_VERSION_MINOR) ||      \
-    !defined(AMD_SIGNAL_HINT_TS_ON)
+    !defined(AMD_SIGNAL_HINT_MASK)
 #    define AMD_SIGNAL_HINTS_QUERY_AVAILABLE 0
 #elif HSA_AMD_INTERFACE_VERSION_MAJOR > 1 ||                                                       \
     (HSA_AMD_INTERFACE_VERSION_MAJOR == 1 && HSA_AMD_INTERFACE_VERSION_MINOR >= 39)
@@ -294,6 +295,76 @@ main(int argc, char** argv)
         status = hsa_signal_destroy(signal);
         RET_IF_HSA_ERR(status)
     }
+
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x17
+    // Batch-created members use the same lifetime registration as individually created signals.
+    constexpr uint32_t       batch_count    = 2;
+    const hsa_signal_value_t batch_values[] = {1, 1};
+    auto                     batch          = hsa_amd_signal_batch_t{};
+    auto                     batch_signals  = std::array<hsa_signal_t, batch_count>{};
+    status                                  = hsa_amd_signal_batch_create(batch_count,
+                                         batch_values,
+                                         0,
+                                         nullptr,
+                                         0,
+                                         obj.cpu[0].pools[obj.cpu[0].fine].pool,
+                                         &batch,
+                                         batch_signals.data());
+    RET_IF_HSA_ERR(status)
+    status = hsa_amd_signal_batch_destroy(batch);
+    RET_IF_HSA_ERR(status)
+    for(auto signal : batch_signals)
+    {
+        status = hsa_signal_destroy(signal);
+        RET_IF_HSA_ERR(status)
+    }
+#endif
+
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x09
+    // A counted queue bypasses rocprofiler-sdk's packet interceptor. Reusing a signal there must
+    // query ROCr rather than return the cached interval from the preceding intercepted dispatch.
+    auto reused_signal = hsa_signal_t{};
+    status             = hsa_signal_create(1, 0, nullptr, &reused_signal);
+    RET_IF_HSA_ERR(status)
+    packet.dispatch.completion_signal = reused_signal;
+    obj.submit_packet(queue, packet);
+
+    auto intercepted_time = hsa_amd_profiling_dispatch_time_t{};
+    status                = wait_and_get_time(reused_signal, intercepted_time);
+    RET_IF_HSA_ERR(status)
+
+    auto* counted_queue = static_cast<hsa_queue_t*>(nullptr);
+    status              = hsa_amd_counted_queue_acquire(agent,
+                                           HSA_QUEUE_TYPE_MULTI,
+                                           HSA_AMD_QUEUE_PRIORITY_NORMAL,
+                                           nullptr,
+                                           nullptr,
+                                           0,
+                                           &counted_queue);
+    RET_IF_HSA_ERR(status)
+
+    hsa_signal_store_screlease(reused_signal, 1);
+    obj.submit_packet(counted_queue, packet);
+    auto counted_time = hsa_amd_profiling_dispatch_time_t{};
+    status            = wait_and_get_time(reused_signal, counted_time);
+    RET_IF_HSA_ERR(status)
+    if(counted_time.end < counted_time.start + min_duration_ticks ||
+       (counted_time.start == intercepted_time.start && counted_time.end == intercepted_time.end))
+    {
+        fprintf(stderr,
+                "counted queue reused stale dispatch time (intercepted=%lu-%lu counted=%lu-%lu)\n",
+                static_cast<unsigned long>(intercepted_time.start),
+                static_cast<unsigned long>(intercepted_time.end),
+                static_cast<unsigned long>(counted_time.start),
+                static_cast<unsigned long>(counted_time.end));
+        ++failures;
+    }
+
+    status = hsa_amd_counted_queue_release(counted_queue);
+    RET_IF_HSA_ERR(status)
+    status = hsa_signal_destroy(reused_signal);
+    RET_IF_HSA_ERR(status)
+#endif
 
     status = hsa_queue_destroy(queue);
     RET_IF_HSA_ERR(status)
