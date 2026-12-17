@@ -17,7 +17,7 @@
  * The comm must group two or more consecutive ranks per device (DPX). The hierarchical tier is off unless
  * RCCL_DDA_AG_HIER=1. That param is cached for the process, so set it before launch. A receive of 1.5x the default
  * 512 MiB scratch is past the 512 MiB window on 4 or more nodes; there, launch with a smaller
- * RCCL_DDA_FABRIC_BUFFER_SIZE.
+ * RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE.
  */
 
 #ifdef MPI_TESTS_ENABLED
@@ -106,7 +106,7 @@ protected:
                                                 std::to_string(perRank) + " B per rank (scratch " +
                                                 std::to_string(getActiveCommunicator()->ddaScratchBytes) +
                                                 " B); launch with RCCL_DDA_AG_HIER=1, a smaller "
-                                                "RCCL_DDA_FABRIC_BUFFER_SIZE and no RCCL_DDA_*_THRESHOLD")
+                                                "RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE and no RCCL_DDA_*_THRESHOLD")
                                                    .c_str());
     }
 

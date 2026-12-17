@@ -74,7 +74,6 @@
 // src/rccl_wrap.cc, e.g. ${PROJECT_BINARY_DIR}/hipify/src/rccl_wrap.cc.
 #include WRAP_CC_PATH
 
-#include "algorithms/dda/dda_init_detail.h"  // ddaFabricScratchSizing
 #include "dev_runtime_internal.h"
 
 namespace {
@@ -10601,9 +10600,9 @@ TEST(WrapMicrotestIsolated, DdaLargeComm_FromSpxTable) {
           int nRanks;
           size_t arLL, arTwoShot, arOneShot, arLL128, rsLL;
         };
-        const Case cases[] = {{16, kMiB, 2 * kMiB, kMiB, 256 * kMiB, kMiB},
+        const Case cases[] = {{16, kMiB, 2 * kMiB, kMiB, 128 * kMiB, kMiB},
                               {32, 2 * kMiB, 2 * kMiB, 2 * kMiB, 64 * kMiB, 2 * kMiB},
-                              {64, kMiB, 2 * kMiB, kMiB, 256 * kMiB, 2 * kMiB}};
+                              {64, kMiB, 2 * kMiB, kMiB, 128 * kMiB, 2 * kMiB}};
         for (const Case& c : cases) {
           comm->nRanks = c.nRanks;
           EXPECT_EQ(c.arLL, rcclDdaLLThreshold(comm, ncclFuncAllReduce)) << c.nRanks << " ranks";
@@ -10877,12 +10876,14 @@ TEST(WrapMicrotestIsolated, DdaFabricA2aLL128Shape_FromTable) {
       });
 }
 
-// Fabric init sizes scratch from the arch table; on the SPX table each AllToAll LL128 slot must carry a 64 MiB total.
-// The slot math is ddaLL128A2AMaxPerChunkBytes: one staging area per rank in one bank.
+// On the SPX table each AllToAll LL128 slot of the default LL128 region (RCCL_DDA_FABRIC_LL128_BUFFER_SIZE) must carry
+// a 64 MiB total at every rank count. The slot math is ddaLL128A2AMaxPerChunkBytes: one staging area per rank in one
+// bank.
 TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaFabricScratch_SpxCarriesA2aLL128Ceiling",
       []() {
+        constexpr size_t kLL128RegionDefault = 576 * kMiB;  // RCCL_DDA_FABRIC_LL128_BUFFER_SIZE default
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
         ASSERT_NE(nullptr, comm->archThresholds);
@@ -10890,13 +10891,9 @@ TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
           comm->nRanks = n;
           const size_t ceiling = rcclDdaLL128Threshold(comm, ncclFuncAlltoAll);
           ASSERT_EQ(64 * kMiB, ceiling) << n;
-          // These args mirror ddaFabricScratchSizing's call in fabric_init.cu; keep the two in step.
-          const size_t scratch = nccl_dda_detail::ddaFabricScratchSizing(
-              n, /*overrideBytes=*/-1, rcclParamDdaEnable(), rcclDdaScratchPayloadCap(comm), rcclParamDdaLL(),
-              rcclParamDdaLL128(), rcclDdaLL128Threshold(comm, ncclFuncAllReduce));
-          const size_t slotWords = dda::common::ddaLL128SlotWords(dda::common::ddaBankSize(scratch), n, 1);
+          const size_t slotWords = dda::common::ddaLL128SlotWords(dda::common::ddaBankSize(kLL128RegionDefault), n, 1);
           const size_t perPeer = (ceiling + (size_t)n - 1) / (size_t)n;
-          EXPECT_GE(dda::common::ddaLL128SlotPayloadBytes(slotWords), perPeer) << n << " ranks, scratch " << scratch;
+          EXPECT_GE(dda::common::ddaLL128SlotPayloadBytes(slotWords), perPeer) << n << " ranks";
         }
         DeleteCommWithArch(comm);
       });

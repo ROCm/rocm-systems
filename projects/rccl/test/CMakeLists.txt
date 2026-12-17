@@ -528,6 +528,7 @@ if(BUILD_TESTS)
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
       device/DdaAllGatherFabricLL128Tests.cpp
       device/DdaAllGatherAllToAllFabricLLTests.cpp
+      device/DdaBroadcastFabricLL128Tests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp
@@ -1296,6 +1297,7 @@ if(BUILD_TESTS)
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp
       HostHierAllReduceMPITests.cpp
+      DdaScratchRegionsMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
       Fp8WidenedReduceScatterMPITests.cpp
     )
