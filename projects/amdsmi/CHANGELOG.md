@@ -85,8 +85,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Changed
 
-- **GPU firmware timestamps now consistently use raw 10-ns counts**.
-  - For GPU metrics table v1.2–v1.7, `firmware_timestamp` and, where supported, bare-metal Linux `violation_timestamp` now return 10-ns counts instead of nanoseconds; existing consumers must multiply by 10 to obtain nanoseconds. v1.8/v1.9 values and host `violation_timestamp` milliseconds are unchanged.
+- **GPU firmware timestamps now consistently use raw counts, where each count represents 10 nanoseconds**.
+  - For GPU metrics table v1.2–v1.7, `firmware_timestamp` and, where supported, bare-metal Linux `violation_timestamp` now return raw counts instead of nanoseconds. Each count represents 10 nanoseconds; existing consumers must multiply by 10 to obtain nanoseconds. v1.8/v1.9 values and host `violation_timestamp` milliseconds are unchanged.
 
 - **Node power management and baseboard temperatures now follow the driver's `pm_dev_attr` capability flags**.  
   - On ASICs that expose `/sys/class/drm/card*/device/pm_dev_attr`, `amd-smi node` reads node power management and baseboard data from the devices the driver marks as their managers (older ASICs still use the OAM 0 device), and `amd-smi metric -b` / `amd-smi monitor -b` skip baseboard sensor reads on GPUs the driver does not mark as the baseboard manager (shown as `N/A`); behavior on older ASICs is unchanged.
