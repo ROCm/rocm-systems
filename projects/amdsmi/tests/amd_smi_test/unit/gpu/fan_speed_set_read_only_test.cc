@@ -60,9 +60,8 @@ class FakeHwmonFanDevice {
 
 }  // namespace
 
-// A read-only pwm1 is reported as not supported, and the fan stays in automatic mode.
 TEST(GpuUnit, FanSpeedSetReadOnlyPwmIsNotSupported) {
-  FakeHwmonFanDevice fake(S_IRUSR | S_IRGRP | S_IROTH);
+  FakeHwmonFanDevice fake(0444);
 
   EXPECT_EQ(amdsmi_set_gpu_fan_speed(fake.handle(), 0, kNewSpeed), AMDSMI_STATUS_NOT_SUPPORTED);
   EXPECT_EQ(fake.Read("pwm1_enable"), "2") << "the fan was switched to manual mode";
@@ -70,7 +69,7 @@ TEST(GpuUnit, FanSpeedSetReadOnlyPwmIsNotSupported) {
 }
 
 TEST(GpuUnit, FanSpeedSetWritablePwmSetsManualModeAndSpeed) {
-  FakeHwmonFanDevice fake(S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+  FakeHwmonFanDevice fake(0644);
 
   ASSERT_EQ(amdsmi_set_gpu_fan_speed(fake.handle(), 0, kNewSpeed), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(fake.Read("pwm1_enable"), "1");
