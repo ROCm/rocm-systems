@@ -2020,6 +2020,7 @@ add_executable(
     ds_gws_test.cpp
     buffer_lds_transfer_test.cpp
     flat_lds_transfer_test.cpp
+    rdna35_arithmetic/replay_test.cpp
     rdna35_memory_test.cpp
     scalar_buffer_store_test.cpp
     lds_test.cpp
@@ -2370,8 +2371,11 @@ target_link_libraries(
         GTest::gmock
         GTest::gtest_main
 )
-# Allow the VM config tests to fail creation of the synthetic DRM directory.
-target_link_options(rocjitsu_tests PRIVATE "LINKER:--wrap=mkdtemp")
+# Inject a synthetic DRM directory failure and an interrupted daemon header receive.
+target_link_options(
+    rocjitsu_tests
+    PRIVATE "LINKER:--wrap=mkdtemp" "LINKER:--wrap=recvmsg"
+)
 # Observe the CPU level used by generated and staged VGPR reads in the config test.
 target_link_options(
     rocjitsu_tests
@@ -4841,6 +4845,11 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
 endif()
 rj_add_interposer_test_suite(InterposerDupTest ${_rj_interposer_dup_tests})
 rj_add_interposer_test_suite(InterposerDrmTest ${_rj_interposer_drm_tests})
+rj_add_interposer_test_suite(
+    InterposerDrmTest
+    PrimeReexportPreservesVramOwner
+    CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx950_mi350x_kmd_2gpu.json"
+)
 foreach(_config IN ITEMS gfx1010_rx5700xt gfx1030_rx6800xt)
     rj_add_interposer_test_suite(
         InterposerDrmTest
@@ -7513,9 +7522,15 @@ else()
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    string(
+        CONCAT _rocjitsu_token_filter
+        "KfdIoctlTest.*"
+        ":DaemonApi.DmabufImportRetainsBackingAtDistinctGpuVa"
+        ":DaemonApi.ReadOnlyPrimeImportPreservesPublicModeAtDistinctGpuVa"
+    )
     gtest_discover_tests(
         rocjitsu_tests
-        TEST_FILTER "KfdIoctlTest.*"
+        TEST_FILTER "${_rocjitsu_token_filter}"
         TEST_SUFFIX .token
         TEST_LIST rocjitsu_token_tests
         PROPERTIES ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1"
@@ -7523,7 +7538,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(RJ_INSTALL_TESTS)
         rj_install_gtest_cases(
             rocjitsu_tests
-            TEST_FILTER "KfdIoctlTest.*"
+            TEST_FILTER "${_rocjitsu_token_filter}"
             TEST_SUFFIX .token
             ENVIRONMENT "RJ_TEST_FORCE_TOKEN_BACKING=1"
         )

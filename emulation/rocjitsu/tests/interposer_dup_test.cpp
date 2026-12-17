@@ -106,9 +106,9 @@ bool kfd_version_ok(int fd) {
 
 int open_kfd() { return open("/dev/kfd", O_RDWR | O_CLOEXEC); }
 
-// The simulated topology exposes its only GPU as node 1.
-bool read_gpu_id(uint32_t &gpu_id) {
-  std::ifstream gpu_id_file("/sys/class/kfd/kfd/topology/nodes/1/gpu_id");
+bool read_gpu_id(uint32_t &gpu_id, uint32_t node = 1) {
+  std::ifstream gpu_id_file("/sys/class/kfd/kfd/topology/nodes/" + std::to_string(node) +
+                            "/gpu_id");
   return static_cast<bool>(gpu_id_file >> gpu_id);
 }
 
@@ -117,7 +117,7 @@ void noop_signal_handler(int) {}
 } // namespace
 
 namespace {
-int open_drm_render();
+int open_drm_render(uint32_t node = 1);
 int make_sized_memfd(size_t size);
 int gem_close(int drm_fd, uint32_t handle);
 unsigned long DRM_AMDGPU_GEM_VA_request();
@@ -1757,11 +1757,12 @@ TEST(InterposerDupTest, DrmCloseReuseRaceNeverMisclassifiesDuplicate) {
 namespace {
 
 // Read the configured render minor from the synthetic KFD node.
-uint32_t configured_drm_render_minor() {
+uint32_t configured_drm_render_minor(uint32_t node = 1) {
   std::string key;
   uint32_t minor = 0;
   {
-    std::ifstream properties("/sys/class/kfd/kfd/topology/nodes/1/properties");
+    std::ifstream properties("/sys/class/kfd/kfd/topology/nodes/" + std::to_string(node) +
+                             "/properties");
     while (properties >> key) {
       if (key == "drm_render_minor") {
         properties >> minor;
@@ -1775,15 +1776,15 @@ uint32_t configured_drm_render_minor() {
 }
 
 // Require the synthetic descriptor so test ioctls cannot reach a physical GPU.
-int open_drm_render() {
-  const uint32_t minor = configured_drm_render_minor();
+int open_drm_render(uint32_t node) {
+  const uint32_t minor = configured_drm_render_minor(node);
   if (minor < 128 || minor >= 192) {
     errno = ENODEV;
     return -1;
   }
 
-  const std::string node = "/dev/dri/renderD" + std::to_string(minor);
-  const int fd = open(node.c_str(), O_RDWR | O_CLOEXEC);
+  const std::string path = "/dev/dri/renderD" + std::to_string(minor);
+  const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
   if (fd < 0) {
     errno = ENODEV;
     return -1;
@@ -3574,6 +3575,48 @@ TEST(InterposerDrmTest, PrimeHandleToFdReturnsTheBuffer) {
   EXPECT_EQ(errno, ENOENT);
 
   EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDrmTest, PrimeReexportPreservesVramOwner) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int exporter = open_drm_render(2);
+  ASSERT_GE(exporter, 0);
+  const int importer = open_drm_render(1);
+  ASSERT_GE(importer, 0);
+  uint32_t exporter_id = 0;
+  uint32_t importer_id = 0;
+  ASSERT_TRUE(read_gpu_id(exporter_id, 2));
+  ASSERT_TRUE(read_gpu_id(importer_id, 1));
+  ASSERT_NE(exporter_id, importer_id);
+
+  drm_amdgpu_gem_create create{};
+  create.in.bo_size = 4096;
+  create.in.alignment = 4096;
+  create.in.domains = AMDGPU_GEM_DOMAIN_VRAM;
+  ASSERT_EQ(ioctl(exporter, DRM_IOCTL_AMDGPU_GEM_CREATE, &create), 0);
+  drm_prime_handle prime{};
+  prime.handle = create.out.handle;
+  prime.flags = DRM_CLOEXEC;
+  ASSERT_EQ(ioctl(exporter, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime), 0);
+  ASSERT_EQ(gem_close(exporter, create.out.handle), 0);
+  ASSERT_EQ(close(exporter), 0);
+
+  drm_prime_handle reexport{};
+  ASSERT_TRUE(prime_import(importer, prime.fd, &reexport.handle));
+  ASSERT_EQ(close(prime.fd), 0);
+  reexport.flags = DRM_CLOEXEC;
+  ASSERT_EQ(ioctl(importer, DRM_IOCTL_PRIME_HANDLE_TO_FD, &reexport), 0);
+  ASSERT_EQ(gem_close(importer, reexport.handle), 0);
+  ASSERT_EQ(close(importer), 0);
+
+  kfd_ioctl_get_dmabuf_info_args info{};
+  info.dmabuf_fd = reexport.fd;
+  ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_GET_DMABUF_INFO, &info), 0);
+  EXPECT_EQ(info.gpu_id, exporter_id);
+  EXPECT_EQ(info.flags, KFD_IOC_ALLOC_MEM_FLAGS_VRAM);
+  EXPECT_EQ(close(reexport.fd), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 
