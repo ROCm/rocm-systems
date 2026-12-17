@@ -1775,7 +1775,7 @@ Queue::Queue(
     // to appear after signal construction.
     // Connect the attachment helper's queue interceptor to the SDK callback.
     // For queues using inline interception, this setter does nothing.
-    set_write_interceptor(WriteInterceptor, this);
+    if(set_write_interceptor) set_write_interceptor(WriteInterceptor, this);
 }
 
 void
