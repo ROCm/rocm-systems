@@ -240,6 +240,12 @@ contract:
   Contract_PeerCopy_HipMemcpyPeerAsync_SelfDevice1DAsync_CopiesBytesAfterSync:
     <<: *level_0
     tags: [peer_copy, P0]
+  Contract_PeerCopy_HipMemcpyPeerAsync_StreamCapture_IsRecordedNotExecuted:
+    <<: *level_0
+    tags: [peer_copy, graph, P0]
+  Contract_PeerCopy_HipMemcpyPeerAsync_StreamCaptureCrossDevice_IsRecordedNotExecuted:
+    <<: *level_0
+    tags: [peer_copy, graph, multigpu, P0]
   Contract_PeerCopy_HipMemcpy3DPeer_SelfDevice3D_CopiesExtent:
     <<: *level_0
     tags: [peer_copy, P0]
