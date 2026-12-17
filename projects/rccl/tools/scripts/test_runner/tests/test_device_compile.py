@@ -298,36 +298,37 @@ class TargetIdTest(unittest.TestCase):
     def test_main_hands_the_target_id_to_ir_codegen(self):
         args = self._main_with(["--ir-codegen", "--arch=gfx942",
                                 "--target-id=gfx942:xnack+",
-                                "-o", "k.o", "k.bc"],
+                                "-o", "k.o", "k.ll"],
                                mode="ir_codegen")
 
         self.assertEqual(args.target_id, "gfx942:xnack+")
-        self.assertEqual(args.bitcode, "k.bc")
+        self.assertEqual(args.ir, "k.ll")
 
     def test_ir_codegen_hands_the_target_id_to_codegen(self):
         calls = []
 
         def run(cmd, description=""):
-            calls.append(cmd)
-            if cmd[0] == "llvm-dis":
-                Path(cmd[2]).write_text("")
+            calls.append((cmd, Path(cmd[-1]).read_text()))
 
         with tempfile.TemporaryDirectory() as d:
+            ir = Path(d, "k.ll")
+            ir.write_text("@lds = linkonce_odr hidden addrspace(3) global"
+                          " i32 undef, comdat, align 4\n")
             args = argparse.Namespace(clang="clang", arch="gfx942",
                                       target_id="gfx942:xnack+",
-                                      output=f"{d}/k.o", bitcode="k.bc",
+                                      output=f"{d}/k.o", ir=str(ir),
                                       keep_temps=False)
             with unittest.mock.patch.object(
                     driver, "discover_tools", lambda _: ("clang", "ld.lld")), \
-                 unittest.mock.patch.object(
-                    driver, "find_tool", lambda name, hints: name), \
                  unittest.mock.patch.object(driver, "run", run):
                 driver.do_ir_codegen(args, ["-O3"])
 
-        dis, cmd = calls
-        self.assertEqual(dis[-1], "k.bc")
+        (cmd, codegen_input), = calls
         self.assertIn("-mcpu=gfx942:xnack+", cmd)
-        self.assertTrue(cmd[-1].endswith(".ll"))
+        self.assertNotEqual(cmd[-1], str(ir))
+        self.assertEqual(codegen_input,
+                         "@lds = internal addrspace(3) global i32 undef,"
+                         " align 4\n")
 
     def test_a_suffixed_arch_is_stripped(self):
         """A target ID on args.arch reaches lld and the register model, both
@@ -367,7 +368,7 @@ class IrCodegenTest(unittest.TestCase):
 
     def test_codegen_keeps_only_opt_level_and_mllvm(self):
         cmd = driver.ir_codegen_cmd("clang", "gfx942:xnack+", self.FORWARDED,
-                                    "k.o", "k.bc")
+                                    "k.o", "k.ll")
 
         self.assertEqual(cmd[:3], ["clang", "--target=amdgcn-amd-amdhsa",
                                    "-mcpu=gfx942:xnack+"])
@@ -380,14 +381,14 @@ class IrCodegenTest(unittest.TestCase):
             self.assertNotIn(dropped, cmd)
 
     def test_codegen_is_a_relocatable_lto_link(self):
-        """The LTO passes run once, at the link: the bitcode is optimized."""
-        cmd = driver.ir_codegen_cmd("clang", "gfx942", ["-O3"], "k.o", "k.bc")
+        """The LTO passes run once, at the link: the IR is optimized."""
+        cmd = driver.ir_codegen_cmd("clang", "gfx942", ["-O3"], "k.o", "k.ll")
 
         for flag in ("-flto=full", "-r", "-nostdlib"):
             self.assertIn(flag, cmd)
         i = cmd.index("-disable-llvm-passes")
         self.assertEqual(cmd[i - 1], "-Xclang")
-        self.assertEqual(cmd[-3:], ["-o", "k.o", "k.bc"])
+        self.assertEqual(cmd[-3:], ["-o", "k.o", "k.ll"])
 
     def test_odr_lds_is_internalized(self):
         lines = [
@@ -416,11 +417,11 @@ class IrCodegenTest(unittest.TestCase):
 
     def test_ir_codegen_is_our_arg(self):
         our, forwarded, sources = driver.parse_compiler_flags(
-            ["--ir-codegen", "-O3", "k.bc"])
+            ["--ir-codegen", "-O3", "k.ll"])
 
         self.assertEqual(our, ["--ir-codegen"])
         self.assertEqual(forwarded, ["-O3"])
-        self.assertEqual(sources, ["k.bc"])
+        self.assertEqual(sources, ["k.ll"])
 
 
 class PatchDispatcherNoDeadStripTest(unittest.TestCase):
