@@ -1,0 +1,1 @@
+* Fixed the `rccl.h` documentation of `ncclAlltoAllv` and the deprecated `ncclAllToAllv`, which said that in-place operation happens when `sendbuff == recvbuff`. In-place operation is not supported for `ncclAlltoAll`, `ncclAlltoAllv` or `ncclAllToAllv`, and their documentation now says so.
