@@ -3,6 +3,13 @@
 
 //! Direct native queues with cached mappings and explicit producer borrows.
 
+mod scratch;
+mod selection;
+use scratch::scratch_descriptor;
+pub(crate) use scratch::{query_scratch, resume_scratch, scratch_feature, trim_scratch};
+pub(crate) use selection::{aql_capabilities, execution_resources};
+
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -18,11 +25,15 @@ use crate::session::{self, Device};
 use crate::support::*;
 use rocddi::memory::storage::RetainOnDrop;
 
-// Native errors originate in API/errno domains, so the high bit is available
+// Native status domains fit below bit 31, so the high status bit is available
 // internally to publish the first terminal status and its loss classification
 // together. It is always removed before returning a public AMDF status.
 const LOST_BIT: u64 = 1 << 63;
 const DEFAULT_RING_BYTES: u64 = 64 * 1024;
+
+/// Only caller-serialized scratch operations touch this cell. The native
+/// owner retains its contents even after an uncertain teardown.
+type ProviderQueue = queue::RetainedQueue<Cell<Option<memory::QueueScratchBorrow>>>;
 
 /// Native queue implementation or deterministic unit-test fixture.
 #[allow(
@@ -31,7 +42,7 @@ const DEFAULT_RING_BYTES: u64 = 64 * 1024;
 )]
 enum NativeQueue {
     /// rocddi direct queue and its native transport.
-    Provider(queue::RetainedQueue<Option<memory::QueueScratchBorrow>>),
+    Provider(ProviderQueue),
     /// Scripted queue used by internal ownership tests.
     #[cfg(test)]
     Fixture(std::sync::Arc<tests::Fixture>),
@@ -43,6 +54,48 @@ impl NativeQueue {
             Self::Provider(queue) => queue.progress(),
             #[cfg(test)]
             Self::Fixture(queue) => queue.progress(),
+        }
+    }
+
+    fn publication_consumed(&self) -> bool {
+        match self {
+            Self::Provider(queue) => queue.publication_consumed(),
+            #[cfg(test)]
+            Self::Fixture(queue) => queue.publication_consumed(),
+        }
+    }
+
+    fn execution_status(&self) -> Result<(), rocddi::Error> {
+        match self {
+            Self::Provider(queue) => queue.execution_status(),
+            #[cfg(test)]
+            Self::Fixture(queue) => queue.execution_status(),
+        }
+    }
+
+    fn query_vm_fault(&self) -> Result<bool, rocddi::Error> {
+        match self {
+            Self::Provider(queue) => queue.query_vm_fault(),
+            #[cfg(test)]
+            Self::Fixture(queue) => queue.query_vm_fault(),
+        }
+    }
+
+    /// The caller has stopped all producers and joined every host operation.
+    unsafe fn retire_execution(&mut self) -> Result<(), rocddi::Error> {
+        match self {
+            Self::Provider(queue) => unsafe { queue.retire_execution() },
+            #[cfg(test)]
+            Self::Fixture(queue) => queue.retire_execution(),
+        }
+    }
+
+    /// The caller has joined work and excludes publication and reconfiguration.
+    unsafe fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), rocddi::Error> {
+        match self {
+            Self::Provider(queue) => unsafe { queue.set_dispatch_timestamps(enabled) },
+            #[cfg(test)]
+            Self::Fixture(queue) => queue.set_dispatch_timestamps(enabled),
         }
     }
 
@@ -78,6 +131,8 @@ impl NativeQueue {
 struct Queue {
     /// Native transport whose teardown follows public producer retirement.
     native: NativeQueue,
+    /// Queue-owned coherent CP word and immutable service geometry, if enabled.
+    scratch_service: Option<scratch::Service>,
     /// Policy retained for frontend mapping records.
     host_allocator: Allocator,
     /// Borrowed activated device kept alive by registration.
@@ -97,6 +152,8 @@ struct Queue {
     mappings: AtomicU64,
     /// Rejects new work after destruction begins.
     destroying: AtomicBool,
+    /// Exclusive native removal is never replayed, even when it failed.
+    inactivation: Option<Result<(), u64>>,
     /// First terminal status, including the internal loss bit.
     terminal: AtomicU64,
     /// Last native read position observed by this adapter.
@@ -152,6 +209,7 @@ impl Queue {
         let status = native(error);
         let lost = error.kind() == rocddi::ErrorKind::DeviceLost;
         let terminal = lost
+            || status >> 32 == u64::from(AMDF_STATUS_DOMAIN_FIRMWARE)
             || matches!(
                 error.kind(),
                 rocddi::ErrorKind::DriverContract
@@ -159,10 +217,7 @@ impl Queue {
                     | rocddi::ErrorKind::Internal
             );
         if terminal {
-            let encoded = status | if lost { LOST_BIT } else { 0 };
-            let _ = self
-                .terminal
-                .compare_exchange(0, encoded, Ordering::AcqRel, Ordering::Acquire);
+            self.fail(status | if lost { LOST_BIT } else { 0 });
             if lost {
                 self.observe_loss();
             }
@@ -170,17 +225,72 @@ impl Queue {
         status
     }
 
+    fn fail(&self, encoded: u64) {
+        let _ = self
+            .terminal
+            .compare_exchange(0, encoded, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn check_epoch(&self) {
+        // SAFETY: The queue registration keeps its device and epoch live.
+        #[cfg(test)]
+        let epoch = unsafe { &*self.device_reset_epoch }.load(Ordering::Acquire);
+        #[cfg(not(test))]
+        let epoch = unsafe { &*self.device }.current_reset_epoch();
+        if epoch != self.info.reset_epoch {
+            self.fail(LOST_BIT | LOST);
+        }
+    }
+
+    fn require_active(&self) -> Result<(), u64> {
+        self.require_current_process()?;
+        self.require_usable()?;
+        self.check_epoch();
+        match self.terminal.load(Ordering::Acquire) & !LOST_BIT {
+            0 => Ok(()),
+            status => Err(status),
+        }
+    }
+
+    fn sample_controls(&self, vm_fault: bool) -> Result<(), u64> {
+        match self.native.progress() {
+            Ok((consumed, producer)) if consumed <= producer => {
+                // Publish producer first so even racing snapshots cannot
+                // report consumption beyond the observed producer frontier.
+                self.producer.fetch_max(producer, Ordering::Relaxed);
+                self.consumed.fetch_max(consumed, Ordering::Release);
+            }
+            _ if vm_fault => (),
+            Ok(_) => self.fail(INTERNAL),
+            Err(error) => return Err(self.observe_error(&error)),
+        }
+        if vm_fault {
+            // A VM fault takes precedence over queue errors in this sample.
+            // It does not establish a physical reset or packet retirement.
+            self.fail(LOST_BIT | LOST);
+        } else if let Err(error) = self.native.execution_status() {
+            let status = self.observe_error(&error);
+            if self.terminal.load(Ordering::Acquire) == 0 {
+                return Err(status);
+            }
+        }
+        Ok(())
+    }
+
     fn sample(&self) -> Result<amdf_user_queue_status_t, u64> {
         self.require_usable()?;
+        self.check_epoch();
         if self.terminal.load(Ordering::Acquire) == 0 {
-            let (consumed, producer) = self
-                .native
-                .progress()
-                .map_err(|error| self.observe_error(&error))?;
-            // Concurrent readers must not regress the cached frontiers when an
-            // older native sample finishes after a newer sample.
-            self.consumed.fetch_max(consumed, Ordering::Relaxed);
-            self.producer.fetch_max(producer, Ordering::Relaxed);
+            // Memory faults need not appear in the queue's exception words.
+            // Observation errors leave both progress and terminal state intact.
+            let vm_fault = self.native.query_vm_fault().map_err(|error| {
+                if error.kind() == rocddi::ErrorKind::DeviceLost {
+                    self.observe_error(&error)
+                } else {
+                    native(&error)
+                }
+            })?;
+            self.sample_controls(vm_fault)?;
         }
         let terminal = self.terminal.load(Ordering::Acquire);
         Ok(amdf_user_queue_status_t {
@@ -192,12 +302,63 @@ impl Queue {
                 AMDF_QUEUE_STATE_FAILED
             },
             reset_epoch: self.info.reset_epoch,
+            consumed_index: self.consumed.load(Ordering::Acquire),
             producer_index: self.producer.load(Ordering::Relaxed),
-            consumed_index: self.consumed.load(Ordering::Relaxed),
             terminal_status: terminal & !LOST_BIT,
             ..Default::default()
         })
     }
+}
+
+fn placements(
+    family: &amdf_queue_family_info_t,
+    device: &Device,
+) -> amdf_queue_family_placement_info_t {
+    let mut result = amdf_queue_family_placement_info_t {
+        ordinal: family.ordinal,
+        ..Default::default()
+    };
+    if family.publication_modes & AMDF_QUEUE_PUBLICATION_MODE_USER == 0 {
+        return result;
+    }
+    result.placement_capabilities = AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL;
+    let known = AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN;
+    result.host_publication = [known, known, AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN];
+    let endpoint = device.native.endpoint();
+    let Some(publisher) = device.host_publisher.as_ref() else {
+        return result;
+    };
+    if endpoint.local_memory_bytes != 0
+        && endpoint.host_visible_local_memory_bytes >= endpoint.local_memory_bytes
+        && endpoint.host_local_cacheability.is_some()
+    {
+        // AQL commits a header on the same aperture. PM4 and SDMA commit
+        // through a separate system-memory index and need a posting read.
+        let mut publication = known;
+        if family.command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL {
+            publication |= AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ;
+            if publisher.requires_kernel_call() {
+                publication |= AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL;
+            }
+        }
+        result.placement_capabilities |= AMDF_QUEUE_PLACEMENT_CAPABILITY_DEVICE_LOCAL;
+        result.host_publication[AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL as usize] = publication;
+    }
+    result
+}
+
+pub(crate) unsafe extern "C" fn placement_info(
+    pointer: *mut amdf_device_t,
+    ordinal: u32,
+    out: *mut amdf_queue_family_placement_info_t,
+) -> u64 {
+    boundary(|| unsafe {
+        let device = object(pointer.cast::<Device>())?;
+        let out = output(out, AMDF_STRUCTURE_TYPE_QUEUE_FAMILY_PLACEMENT_INFO)?;
+        let endpoint = device.native.endpoint();
+        out.publish(placements(&session::family(endpoint, ordinal)?, device));
+        Ok(())
+    })
 }
 
 fn descriptor(
@@ -205,10 +366,15 @@ fn descriptor(
     family: &amdf_queue_family_info_t,
     scratch: Option<QueueScratch>,
 ) -> Result<QueueRequest, u64> {
-    if info.flags & !AMDF_GPU_USER_QUEUE_FLAG_DISPATCH_TIMESTAMPS != 0 {
+    if info.flags & !AMDF_GPU_USER_QUEUE_FLAG_DISPATCH_TIMESTAMPS != 0
+        || info.placement >= AMDF_QUEUE_PLACEMENT_COUNT
+    {
         return Err(INVALID);
     }
-    if info.flags != 0 {
+    if info.flags != 0
+        && (family.command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
+            || family.format_features & AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS == 0)
+    {
         return Err(UNSUPPORTED);
     }
     if info.required_capabilities & !family.user_queue_capabilities != 0 {
@@ -253,15 +419,27 @@ fn descriptor(
         return Err(RANGE);
     }
     let parameters = match family.command_type {
+        AMDF_QUEUE_COMMAND_TYPE_GPU_PM4 if info.placement == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL => {
+            QueueParameters::Pm4Local
+        }
         AMDF_QUEUE_COMMAND_TYPE_GPU_PM4 => QueueParameters::Pm4,
         AMDF_QUEUE_COMMAND_TYPE_GPU_AQL => QueueParameters::Aql {
             producer_mode: producer,
-            ring_memory: QueueRingMemory::System,
-            global_work_sync: false,
+            ring_memory: if info.placement == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL {
+                QueueRingMemory::HostVisibleLocal
+            } else {
+                QueueRingMemory::System
+            },
+            global_work_sync: info.required_capabilities
+                & AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH
+                != 0,
             inactive_signal: None,
             error_event: None,
             scratch,
         },
+        AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA if info.placement == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL => {
+            QueueParameters::SdmaLocal
+        }
         AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA => QueueParameters::Sdma,
         _ => return Err(UNSUPPORTED),
     };
@@ -273,65 +451,6 @@ fn descriptor(
         device_producer: info.required_capabilities & AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER
             != 0,
     })
-}
-
-unsafe fn scratch_descriptor(
-    info: &amdf_gpu_user_queue_create_info_t,
-    family: &amdf_queue_family_info_t,
-    device: *mut Device,
-) -> Result<(Option<QueueScratch>, *mut memory::Memory), u64> {
-    let scratch = &info.scratch;
-    let disabled = scratch.memory.is_null()
-        && scratch.access_ordinal == 0
-        && scratch.reserved == 0
-        && scratch.byte_offset == 0
-        && scratch.byte_length == 0
-        && scratch.maximum_private_segment_byte_length == 0
-        && scratch.maximum_wave_count == 0;
-    if disabled {
-        return Ok((None, std::ptr::null_mut()));
-    }
-    if scratch.memory.is_null()
-        || scratch.reserved != 0
-        || scratch.byte_length == 0
-        || scratch.maximum_private_segment_byte_length == 0
-        || scratch.maximum_wave_count == 0
-    {
-        return Err(INVALID);
-    }
-    if family.command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
-        || family.roles & AMDF_QUEUE_ROLE_COMPUTE == 0
-    {
-        return Err(UNSUPPORTED);
-    }
-    let reset_epoch = unsafe { (*device).current_reset_epoch() };
-    let resolved = unsafe {
-        memory::queue_scratch(
-            scratch.memory,
-            scratch.access_ordinal,
-            device,
-            reset_epoch,
-            scratch.byte_offset,
-            scratch.byte_length,
-        )?
-    };
-    Ok((
-        Some(QueueScratch {
-            device_address: resolved.device_address,
-            byte_length: scratch.byte_length,
-            maximum_private_segment_byte_length: scratch.maximum_private_segment_byte_length,
-            lanes_per_wave: unsafe {
-                (*device)
-                    .native
-                    .endpoint()
-                    .gpu()
-                    .ok_or(UNSUPPORTED)?
-                    .wavefront_size
-            },
-            maximum_wave_count: scratch.maximum_wave_count,
-        }),
-        resolved.memory,
-    ))
 }
 
 fn transport(
@@ -412,11 +531,7 @@ fn creation_transports(
     Ok((host, device))
 }
 
-fn rollback_creation(
-    queue: queue::RetainedQueue<Option<memory::QueueScratchBorrow>>,
-    device: &Device,
-    status: u64,
-) -> u64 {
+fn rollback_creation(queue: ProviderQueue, device: &Device, status: u64) -> u64 {
     // SAFETY: No public queue was issued. The native owner retains its scratch
     // child borrow even if the driver cannot prove cleanup.
     let result = unsafe { queue.abandon_unpublished() };
@@ -452,7 +567,7 @@ fn wait_consumed(
             return Err(sample.terminal_status);
         }
         if target > sample.producer_index {
-            return Err(INVALID);
+            return Err(RANGE);
         }
         if sample.consumed_index >= target {
             return Ok(());
@@ -484,12 +599,47 @@ pub(crate) unsafe extern "C" fn create(
 ) -> u64 {
     crate::support::boundary(|| unsafe {
         output_pointer(out)?;
-        let create_info = input(create_info, AMDF_STRUCTURE_TYPE_GPU_USER_QUEUE_CREATE_INFO)?;
+        validate_prefix(
+            create_info,
+            AMDF_STRUCTURE_TYPE_GPU_USER_QUEUE_CREATE_INFO,
+            size_of::<amdf_gpu_user_queue_create_info_t>(),
+            true,
+        )?;
+        let create_info = create_info.read();
+        let extensions = selection::extensions(create_info.next)?;
         let device = object(pointer.cast::<Device>())?;
         device.require_current_process()?;
-        let family = session::family(device.native.endpoint(), create_info.queue_family_ordinal)?;
+        let epoch = device.current_reset_epoch();
+        let endpoint = device.native.endpoint();
+        let family = session::family(endpoint, create_info.queue_family_ordinal)?;
+        let service = if let Some(input) = extensions.scratch_service {
+            if family.command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
+                || family.format_features & AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE == 0
+            {
+                return Err(UNSUPPORTED);
+            }
+            let geometry = scratch::Geometry::for_gpu(endpoint.gpu().ok_or(UNSUPPORTED)?)?;
+            let event = crate::gpu_event::queue_mailbox(input.event, pointer.cast(), epoch)?;
+            Some((geometry, event))
+        } else {
+            None
+        };
         let (scratch, scratch_memory) = scratch_descriptor(&create_info, &family, pointer.cast())?;
         let desc = descriptor(&create_info, &family, scratch)?;
+        let placement = if create_info.placement == AMDF_QUEUE_PLACEMENT_DEFAULT {
+            AMDF_QUEUE_PLACEMENT_HOST_LOCAL
+        } else {
+            create_info.placement
+        };
+        if placements(&family, device).placement_capabilities & (1 << placement) == 0 {
+            return Err(UNSUPPORTED);
+        }
+        let mask = selection::cu_mask(
+            extensions.selection.as_ref(),
+            family.user_queue_capabilities,
+            create_info.required_capabilities,
+            endpoint.gpu().ok_or(UNSUPPORTED)?,
+        )?;
         let instance = session::device_instance(device);
         let slot = instance.owner_slot::<Queue>()?;
         let id = next_id(&instance.ids)?;
@@ -512,15 +662,55 @@ pub(crate) unsafe extern "C" fn create(
         // SAFETY: The optional scratch address was resolved from an accessible
         // public memory owner, and scratch_borrow retains it through teardown.
         // The frontend enforces the selected producer protocol at its ABI.
-        let native_queue = match gpu.create_queue_with_dependencies(desc, scratch_borrow) {
-            Ok(created) => created,
-            Err(error) => {
-                unregister(&device.queues);
-                return Err(device.native_error_status(&error));
+        let mut native_queue =
+            match gpu.create_queue_with_dependencies(desc, Cell::new(scratch_borrow)) {
+                Ok(created) => created,
+                Err(error) => {
+                    unregister(&device.queues);
+                    return Err(device.native_error_status(&error));
+                }
+            };
+        let scratch_service = if let Some((geometry, event)) = service {
+            match native_queue.enable_scratch_service(event) {
+                Ok(notification) => Some(scratch::Service {
+                    geometry,
+                    notification,
+                }),
+                Err(error) => {
+                    return Err(rollback_creation(
+                        native_queue,
+                        device,
+                        device.native_error_status(&error),
+                    ));
+                }
             }
+        } else {
+            None
         };
+        if let Some(mask) = mask {
+            if let Err(error) = native_queue.set_cu_mask(mask.as_slice()) {
+                return Err(rollback_creation(
+                    native_queue,
+                    device,
+                    device.native_error_status(&error),
+                ));
+            }
+        }
+        if create_info.flags & AMDF_GPU_USER_QUEUE_FLAG_DISPATCH_TIMESTAMPS != 0 {
+            // No producer has access to this queue yet.
+            if let Err(error) = native_queue.set_dispatch_timestamps(true) {
+                return Err(rollback_creation(
+                    native_queue,
+                    device,
+                    device.native_error_status(&error),
+                ));
+            }
+        }
         let native_info = native_queue.info();
         let capabilities = AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER
+            | (family.user_queue_capabilities
+                & AMDF_USER_QUEUE_CAPABILITY_EXECUTION_RESOURCE_SELECTION)
+            | (create_info.required_capabilities & AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH)
             | if native_info.doorbell_device_address.is_some() {
                 AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER
             } else {
@@ -536,12 +726,24 @@ pub(crate) unsafe extern "C" fn create(
         if create_info.required_capabilities & !capabilities != 0 {
             return Err(rollback_creation(native_queue, device, UNSUPPORTED));
         }
-        let epoch = device.current_reset_epoch();
+        if epoch != device.current_reset_epoch() {
+            return Err(rollback_creation(native_queue, device, LOST));
+        }
         let id = amdf_queue_id_t {
             words: [device.id.words[0], id],
         };
         host_mapping.queue_id = id;
         host_mapping.queue_reset_epoch = epoch;
+        if placement == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL {
+            // The producer orders write-combined body stores before making
+            // the AQL header valid. Device mappings use the device protocol.
+            if family.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL {
+                host_mapping.host_publish_executor = AMDF_CACHE_TRANSITION_EXECUTOR_HOST_DIRECT;
+                host_mapping.host_publish_fence = AMDF_HOST_CACHE_FENCE_X86_SFENCE;
+            } else {
+                host_mapping.host_publish_executor = AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API;
+            }
+        }
         if let Some(mapping) = &mut device_mapping {
             mapping.producer_device_id = device.id;
             mapping.queue_id = id;
@@ -558,6 +760,7 @@ pub(crate) unsafe extern "C" fn create(
             format_features: family.format_features,
             producer_mode: create_info.producer_mode,
             priority: create_info.priority,
+            placement,
             capabilities,
             roles: family.roles,
             ring_byte_length: host_mapping.ring_byte_length,
@@ -565,6 +768,7 @@ pub(crate) unsafe extern "C" fn create(
         };
         let owner = slot.write(Queue {
             native: NativeQueue::Provider(native_queue),
+            scratch_service,
             host_allocator: instance.host_allocator,
             device: pointer.cast(),
             device_queues: &raw const device.queues,
@@ -575,6 +779,7 @@ pub(crate) unsafe extern "C" fn create(
             device_mapping,
             mappings: AtomicU64::new(0),
             destroying: AtomicBool::new(false),
+            inactivation: None,
             terminal: AtomicU64::new(0),
             consumed: AtomicU64::new(0),
             producer: AtomicU64::new(0),
@@ -605,8 +810,7 @@ pub(crate) unsafe extern "C" fn map(
     crate::support::boundary(|| unsafe {
         output_pointer(out)?;
         let queue = object(pointer.cast::<Queue>())?;
-        queue.require_current_process()?;
-        queue.require_usable()?;
+        queue.require_active()?;
         let host = producer.is_null();
         let peer = if host || producer.cast::<Device>() == queue.device {
             None
@@ -689,6 +893,26 @@ pub(crate) unsafe extern "C" fn mapping_info(
     })
 }
 
+pub(crate) unsafe extern "C" fn flush(pointer: *mut amdf_user_queue_mapping_t) -> u64 {
+    boundary(|| unsafe {
+        let mapping = object(pointer.cast::<Mapping>())?;
+        let queue = &*mapping.queue;
+        queue.require_current_process()?;
+        if mapping.info.host_publish_executor != AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API {
+            return Err(UNSUPPORTED);
+        }
+        queue.require_active()?;
+        let publisher = (*queue.device).host_publisher.as_ref().ok_or(INTERNAL)?;
+        std::sync::atomic::fence(Ordering::SeqCst);
+        publisher.publish().map_err(|error| {
+            // Any failed native release forbids further publication. Retain
+            // the first failure even if another producer failed concurrently.
+            queue.fail(queue.observe_error(&error));
+            queue.terminal.load(Ordering::Acquire) & !LOST_BIT
+        })
+    })
+}
+
 pub(crate) unsafe extern "C" fn unmap(pointer: *mut amdf_user_queue_mapping_t) -> u64 {
     crate::support::boundary(|| unsafe {
         let mapping = object(pointer.cast::<Mapping>())?;
@@ -729,6 +953,58 @@ pub(crate) unsafe extern "C" fn wait(
     })
 }
 
+pub(crate) unsafe extern "C" fn set_dispatch_timestamps(
+    pointer: *mut amdf_user_queue_t,
+    enabled: u32,
+) -> u64 {
+    boundary(|| unsafe {
+        if enabled > 1 {
+            return Err(INVALID);
+        }
+        let queue = object(pointer.cast::<Queue>())?;
+        queue.require_active()?;
+        if queue.info.command_type != AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
+            || queue.info.format_features & AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS == 0
+        {
+            return Err(UNSUPPORTED);
+        }
+        // The caller joined every dispatch and excludes publication,
+        // configuration and teardown. Cached metadata may still be read.
+        queue
+            .native
+            .set_dispatch_timestamps(enabled != 0)
+            .map_err(|error| {
+                let status = queue.observe_error(&error);
+                queue.fail(status);
+                status
+            })
+    })
+}
+
+pub(crate) unsafe extern "C" fn inactivate(pointer: *mut amdf_user_queue_t) -> u64 {
+    boundary(|| unsafe {
+        object(pointer.cast::<Queue>())?.require_current_process()?;
+        // Inactivation excludes all concurrent calls and producers. Live
+        // mappings store raw addresses and continue to own their borrows.
+        let queue = exclusive(pointer.cast::<Queue>())?;
+        if let Some(result) = queue.inactivation {
+            return result;
+        }
+        // Preserve independently observed progress without turning a failed
+        // observation into a reason to skip native access retirement.
+        if queue.require_active().is_ok() {
+            let _ = queue.sample_controls(false);
+        }
+        let result = queue
+            .native
+            .retire_execution()
+            .map_err(|error| queue.observe_error(&error));
+        queue.fail(result.err().unwrap_or(PRECONDITION));
+        queue.inactivation = Some(result);
+        result
+    })
+}
+
 pub(crate) unsafe extern "C" fn destroy(pointer: *mut amdf_user_queue_t) -> u64 {
     crate::support::boundary(|| {
         unsafe {
@@ -740,18 +1016,35 @@ pub(crate) unsafe extern "C" fn destroy(pointer: *mut amdf_user_queue_t) -> u64 
             // Mapping children cannot borrow this queue after the preflight.
             // The caller serializes direct queue calls with destruction.
             let queue = exclusive(pointer.cast::<Queue>())?;
-            let mut observation_error = None;
-            if !queue.destroying.load(Ordering::Acquire) {
+            let mut observation_error = queue.inactivation.and_then(Result::err);
+            let mut lost = false;
+            // Failed removal freezes public status and may invalidate the
+            // native ID. Sample only the retained control allocation. A later
+            // destroy can observe consumption without replaying removal.
+            // API-domain BUSY always promises a live handle.
+            if observation_error
+                .is_some_and(|status| status == BUSY || !queue.native.publication_consumed())
+            {
+                return Err(BUSY);
+            }
+            if queue.inactivation.is_none() && !queue.destroying.load(Ordering::Acquire) {
                 // A work-only BUSY rejection also leaves all public queue uses
                 // available. No producer remains after mapping preflight, so the
                 // published frontier cannot advance before native destruction.
                 match queue.native.progress() {
                     Ok((consumed, published)) if consumed != published => return Err(BUSY),
                     Ok(_) => (),
-                    Err(error) if error.kind() == rocddi::ErrorKind::DeviceLost => {
-                        queue.observe_error(&error);
+                    Err(error) => {
+                        if native(&error) == BUSY || !queue.native.publication_consumed() {
+                            return Err(BUSY);
+                        }
+                        if error.kind() == rocddi::ErrorKind::DeviceLost {
+                            // Only record loss after the native BUSY preflight.
+                            lost = true;
+                        } else {
+                            observation_error = Some(queue.observe_error(&error));
+                        }
                     }
-                    Err(error) => observation_error = Some(queue.observe_error(&error)),
                 }
             }
             // After the BUSY preflight, every outcome consumes the public
@@ -775,10 +1068,17 @@ pub(crate) unsafe extern "C" fn destroy(pointer: *mut amdf_user_queue_t) -> u64 
             if result == Err(BUSY) && !queue.destroying.load(Ordering::Acquire) {
                 return result;
             }
+            if lost {
+                queue.observe_loss();
+            }
             unregister(&*queue.device_queues);
-            let owner = RetainOnDrop::new(Owned::from_raw(pointer.cast::<Queue>()));
+            // Free the caller-allocated handle even when native resources
+            // and their scratch dependencies must remain live indefinitely.
+            let owner = Owned::from_raw(pointer.cast::<Queue>());
             if result.is_ok() {
-                drop(owner.into_inner());
+                drop(owner);
+            } else {
+                let _retained = RetainOnDrop::new(owner.into_inner().native);
             }
             result
         }

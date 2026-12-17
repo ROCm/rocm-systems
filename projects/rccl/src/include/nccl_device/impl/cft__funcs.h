@@ -26,6 +26,9 @@ namespace nccl {
 namespace cft {
 namespace internal {
 
+// [RCCL] elected() is only called from NCCL_CFT_ENABLE paths, and the warp
+// specialization is NVIDIA PTX (elect.sync). Keep it out of HIP builds.
+#if NCCL_CFT_ENABLE
 template <typename Coop>
 NCCL_DEVICE_INLINE bool elected(Coop coop) {
   return coop.thread_rank() == 0;
@@ -48,6 +51,7 @@ NCCL_DEVICE_INLINE bool elected(ncclCoopWarp coop) {
                : "r"(0xFFFFFFFFu));
   return chosen;
 }
+#endif
 
 NCCL_DEVICE_INLINE void unsupported() {
   assert(false && "CFT device helpers require CUDA Toolkit support for fabric PTX instructions.");

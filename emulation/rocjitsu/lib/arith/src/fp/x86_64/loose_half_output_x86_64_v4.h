@@ -17,10 +17,10 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Requires nearest guest rounding. Scaling consumes a rounded half result.
 // Host controls are unchanged.
 inline __m512i loose_half_output(__m512 value, uint64_t flags, uint32_t mode) {
-  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
+  const bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
   const unsigned omod = (mode >> 6) & 3;
   auto result = half_narrow(value, saturate);
-  if (omod || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+  if (omod || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     const auto magnitude = _mm512_and_si512(result, _mm512_set1_epi32(0x7fff));
     auto tiny = _mm512_cmplt_epi32_mask(magnitude, _mm512_set1_epi32(0x400));
     // Reaching minimum normal only on the subnormal rounding grid is still tiny.
@@ -42,14 +42,15 @@ inline __m512i loose_half_output(__m512 value, uint64_t flags, uint32_t mode) {
       result = _mm512_mask_and_epi32(result, tiny, result, _mm512_set1_epi32(0x8000));
     }
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     const auto nan = _mm512_cmpgt_epi32_mask(_mm512_and_si512(result, _mm512_set1_epi32(0x7fff)),
                                              _mm512_set1_epi32(0x7c00));
     const auto negative = _mm512_test_epi32_mask(result, _mm512_set1_epi32(0x8000));
     auto clamped = _mm512_mask_mov_epi32(result, negative | nan, _mm512_setzero_si512());
     clamped = _mm512_min_epu32(clamped, _mm512_set1_epi32(0x3c00));
-    result =
-        flags & RJ_ARITH_FP_DX10_CLAMP_OFF ? _mm512_mask_mov_epi32(clamped, nan, result) : clamped;
+    result = flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
+                 ? _mm512_mask_mov_epi32(clamped, nan, result)
+                 : clamped;
   }
   return result;
 }

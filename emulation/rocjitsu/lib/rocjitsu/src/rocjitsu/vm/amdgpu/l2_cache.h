@@ -19,6 +19,7 @@
 #include "simdojo/sim/message.h"
 
 #include "util/diagnostic.h"
+#include "util/hash.h"
 
 #include <algorithm>
 #include <array>
@@ -27,13 +28,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -83,6 +84,7 @@ class RequestMtypeResolver;
 /// several separate backing transactions under one shared set lock.
 ///
 /// Whole-cache maintenance takes admission exclusively and drains all sets.
+/// Overlapping GLOBAL_INV requests can share one successful exclusive flush.
 /// Device atomics and domain-wide maintenance exclude every L2 in the coherence
 /// domain. Multi-line requests can observe changes between transactions.
 ///
@@ -93,13 +95,15 @@ class RequestMtypeResolver;
 /// always precedes the per-set mutex. Direct maintenance never acquires the
 /// reconciliation mutex. See L2MaintenanceMutex for admission and publication.
 class L2Cache : public simdojo::Component {
+  struct SetMutex;
+
 public:
   static constexpr uint32_t LINE_SIZE_BITS = kDeviceCacheLineBits;
   static constexpr uint32_t NUM_SETS = 2048;
   static constexpr uint32_t ASSOCIATIVITY = 16;
 
-  using CacheStore =
-      simdojo::Cache<LINE_SIZE_BITS, NUM_SETS, ASSOCIATIVITY, simdojo::IndexedLRU16<NUM_SETS>>;
+  using CacheStore = simdojo::Cache<LINE_SIZE_BITS, NUM_SETS, ASSOCIATIVITY,
+                                    simdojo::IndexedLRU16<NUM_SETS, SetMutex>>;
   static constexpr uint32_t LINE_SIZE = CacheStore::LINE_SIZE;
 
   /// @brief Construct an L2Cache component.
@@ -520,6 +524,8 @@ private:
                       RequestMtypeResolver &mtypes, uint64_t generation);
 
   // A borrowed snapshot must be routed by this cache's VM and own the local grant.
+  VmAccessOutcome read_impl(uint64_t addr, uint8_t *dst, uint32_t size, Mtype mtype, uint32_t vmid,
+                            const VmLocalGrantView *local, const GpuVmAccess *borrowed);
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
                              const VmLocalGrantView *local, const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
@@ -609,7 +615,7 @@ private:
   // exclusively. Only the first reader after an exclusive access needs the
   // admission mutex. A writer leaves the shared gate closed, so subsequent
   // writers can skip draining the reader counters.
-  struct alignas(64) SetMutex {
+  struct SetMutex {
     void lock_shared();
     void unlock_shared();
 
@@ -642,14 +648,13 @@ private:
     void release_reader(std::atomic<unsigned> &count);
   };
   struct SetReaders;
-  using SetMutexes = std::array<SetMutex, NUM_SETS>;
 
-  SetMutex &set_mutex(uint64_t addr) const { return set_mutexes_[CacheStore::set_index(addr)]; }
+  SetMutex &set_mutex(uint64_t addr) const { return cache_.set_mutex(CacheStore::set_index(addr)); }
 
   class SetRangeLocks {
   public:
-    SetRangeLocks(SetMutexes &mutexes, uint64_t line_start, uint64_t line_count)
-        : mutexes_(mutexes) {
+    SetRangeLocks(const CacheStore &cache, uint64_t line_start, uint64_t line_count)
+        : cache_(cache) {
       std::array<bool, NUM_SETS> seen{};
       for (uint64_t i = 0; i < line_count; ++i) {
         const uint64_t line_addr = line_start + i * LINE_SIZE;
@@ -662,7 +667,7 @@ private:
 
       std::ranges::sort(sets_.begin(), sets_.begin() + count_);
       for (size_t i = 0; i < count_; ++i) {
-        mutexes_[sets_[i]].lock();
+        cache_.set_mutex(sets_[i]).lock();
         ++locked_;
       }
     }
@@ -676,24 +681,26 @@ private:
     void unlock_all() {
       while (locked_ > 0) {
         --locked_;
-        mutexes_[sets_[locked_]].unlock();
+        cache_.set_mutex(sets_[locked_]).unlock();
       }
     }
 
-    SetMutexes &mutexes_;
+    const CacheStore &cache_;
     std::array<uint32_t, NUM_SETS> sets_{};
     size_t count_ = 0;
     size_t locked_ = 0;
   };
 
   SetRangeLocks lock_sets_for_range(uint64_t line_start, uint64_t line_count) const {
-    return SetRangeLocks(set_mutexes_, line_start, line_count);
+    return SetRangeLocks(cache_, line_start, line_count);
   }
 
   using MaintenanceMutex = L2MaintenanceMutex;
   std::shared_lock<MaintenanceMutex> acquire_cache_access();
   std::shared_lock<MaintenanceMutex> try_acquire_peer_cache_access();
   std::unique_lock<MaintenanceMutex> acquire_cache_maintenance();
+  static constexpr uint32_t kScopePending = 1;
+  VmAccessOutcome finish_scope_invalidation(uint32_t state);
   void synchronize_epoch_locked();
   /// Discard every line and its dirty bytes; no line is SHARED afterwards.
   /// @pre The caller holds cache maintenance.
@@ -714,11 +721,13 @@ private:
                                    CacheStore::Allocation &line,
                                    const GpuVmAccess *borrowed = nullptr);
   [[nodiscard]] uint64_t current_cache_identity(uint32_t vmid) const;
+  void set_tag_identity(simdojo::CacheTag &tag, uint64_t identity);
   [[nodiscard]] bool direct_controlled_writeback(uint64_t address, uint32_t size,
                                                  uint32_t vmid) const noexcept;
   [[nodiscard]] bool retain_admitted_dirty_bytes(uint64_t line_addr, const simdojo::CacheTag &tag);
   VmAccessOutcome flush_line_locked(uint64_t addr, uint32_t vmid = 0);
   VmAccessOutcome flush_line_locked(uint64_t addr, uint32_t vmid, CacheStore::Allocation line);
+  VmAccessOutcome flush_all_locked();
   VmAccessOutcome flush_dirty_locked(std::optional<uint32_t> vmid = std::nullopt);
   [[nodiscard]] VmAccessOutcome flush_dirty_to_legacy_backing_locked();
   using DirtyMask = std::array<uint64_t, LINE_SIZE / 64>;
@@ -761,7 +770,6 @@ private:
   mutable MaintenanceMutex maintenance_mutex_;
   std::mutex epoch_reconcile_mutex_;
   std::unique_ptr<SetReaders> set_readers_;
-  mutable SetMutexes set_mutexes_;
   simdojo::Port *req_port_ = nullptr;
   GpuMemory *backing_memory_ = nullptr; ///< Direct writeback path (functional mode).
   GpuMemory *legacy_maintenance_memory_ = nullptr;
@@ -770,11 +778,16 @@ private:
   std::shared_ptr<DeviceCacheCoherence> coherence_;
   uint64_t coherence_epoch_ = 0;
   std::mutex dirty_bytes_mutex_;
-  std::map<std::pair<uint32_t, uint64_t>, DirtyMask> dirty_bytes_;
+  std::unordered_map<std::pair<uint32_t, uint64_t>, DirtyMask, util::PairHash> dirty_bytes_;
   std::atomic<bool> has_dirty_lines_{false};
   // Scoped invalidation must preserve SHARED lines. If none can remain
   // after writeback, it can use whole-cache invalidation.
   std::atomic<bool> may_have_shared_lines_{false};
+  // A completion that empties the cache establishes a possible sole owner.
+  // Fills from another owner or dirty writes clear the identity. Only
+  // exclusive maintenance can set a nonzero identity or change the VMID.
+  std::atomic<uint64_t> clean_owner_identity_{0};
+  uint32_t clean_owner_vmid_ = 0;
   std::vector<simdojo::Port *> cpl_ports_;
   struct alignas(64) DiagnosticCounters {
     std::atomic<uint64_t> writes{0};
@@ -805,6 +818,10 @@ private:
   // Accounting has no cache/coherence role and never shares a dirty-state line.
   std::array<DiagnosticCounters, kDiagnosticShards> diagnostics_{};
   CacheStatistics statistics_;
+
+  // GLOBAL_INV counts successful flushes in the upper bits. The low bit
+  // reserves the next flush. Other maintenance always takes its own admission.
+  std::atomic<uint32_t> scope_invalidation_{0};
 };
 
 } // namespace amdgpu

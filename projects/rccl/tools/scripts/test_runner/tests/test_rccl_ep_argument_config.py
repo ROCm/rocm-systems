@@ -89,6 +89,24 @@ class RcclEpArgumentConfigTest(unittest.TestCase):
             self.assertEqual(len(enabled), 1, config)
         self.assertEqual(sorted(filters), sorted(f"RcclEpDispatchCombineTest.{name}" for name in defined))
 
+    def test_rccl_ep_internode_round_trip_also_runs_on_two_nodes(self):
+        # Two nodes of four ranks, the nodes the test's ep_create_nodes(..., kNodeSize) makes, so its send/recv
+        # crosses the network; EnvReady(2) lets such a run through.
+        processor = TestConfigProcessor(str(_CONFIG_DIR / "mi355x_thor2_roce_func.json"))
+        suite = processor.combine_configs("rccl_ep_mpi_two_nodes")
+        self.assertEqual(suite["binary"], "rccl-UnitTestsMPI")
+        self.assertEqual((suite["num_ranks"], suite["num_nodes"], suite["num_gpus"]), (8, 2, 4))
+        self.assertEqual(suite["env_variables"]["NCCL_CUMEM_ENABLE"], "1")
+        self.assertEqual([test["test_filter"] for test in suite["tests"]],
+                         ["RcclEpDispatchCombineTest.InternodeDirectRoundTrip"])
+        enabled = [entry for entry in processor.config["test_suites"]
+                   if entry["config"] == "rccl_ep_mpi_two_nodes" and entry.get("enabled", True)]
+        self.assertEqual(len(enabled), 1)
+        source = (_RCCL / "test/RcclEpDispatchCombineMPITests.cpp").read_text(encoding="utf-8")
+        self.assertIn("constexpr int kNodeSize = 4;", source)
+        self.assertRegex(source, r"TEST_F\(RcclEpDispatchCombineTest, InternodeDirectRoundTrip\)\n\{\n"
+                                 r"    if \(!EnvReady\(2\)\)")
+
 
 if __name__ == "__main__":
     unittest.main()

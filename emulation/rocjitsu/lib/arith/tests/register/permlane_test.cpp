@@ -14,10 +14,10 @@ void check_permlane16(Call call, bool cross_row) {
   rocjitsu::arith::test::check_register<Lanes>(
       [=](auto flags, auto exec_mask, auto mode, auto &registers, int destination, int) {
         if constexpr (Variable) {
-          return call(flags, exec_mask, mode, registers.v + destination, registers.v,
-                      registers.v + 1);
+          return call(flags, exec_mask, mode, registers.v[destination], registers.v[0],
+                      registers.v[1]);
         } else {
-          return call(flags, exec_mask, mode, registers.v + destination, registers.v, 0x75310246U,
+          return call(flags, exec_mask, mode, registers.v[destination], registers.v[0], 0x75310246U,
                       0xfedcba98U);
         }
       },
@@ -31,38 +31,38 @@ void check_permlane16(Call call, bool cross_row) {
                   ? int(input.v[1][lane] & 15)
                   : int(((lane % 16 < 8 ? 0x75310246U : 0xfedcba98U) >> (4 * (lane % 8))) & 15);
           int source = ((lane / 16) ^ int(cross_row)) * 16 + index;
-          if (((exec_mask >> source) & 1) || (mode & RJ_ARITH_PERMLANE_FI)) {
+          if (((exec_mask >> source) & 1) || (mode & RJ_INTERNAL_ARITH_PERMLANE_FI)) {
             expected.v[destination][lane] = input.v[0][source];
-          } else if (mode & RJ_ARITH_PERMLANE_BOUND_CTRL) {
+          } else if (mode & RJ_INTERNAL_ARITH_PERMLANE_BOUND_CTRL) {
             expected.v[destination][lane] = 0;
           }
         }
       },
-      RJ_ARITH_PERMLANE_FI | RJ_ARITH_PERMLANE_BOUND_CTRL);
+      RJ_INTERNAL_ARITH_PERMLANE_FI | RJ_INTERNAL_ARITH_PERMLANE_BOUND_CTRL);
 }
 
 } // namespace
 
 TEST(RegisterVPermlane16B32W32, Arithmetic) {
-  check_permlane16<32, false>(rj_arith_v_permlane16_b32_w32, /*cross_row=*/false);
+  check_permlane16<32, false>(rj_internal_arith_v_permlane16_b32_w32, /*cross_row=*/false);
 }
 
 TEST(RegisterVPermlane16VarB32W32, Arithmetic) {
-  check_permlane16<32, true>(rj_arith_v_permlane16_var_b32_w32, /*cross_row=*/false);
+  check_permlane16<32, true>(rj_internal_arith_v_permlane16_var_b32_w32, /*cross_row=*/false);
 }
 
 TEST(RegisterVPermlanex16B32W32, Arithmetic) {
-  check_permlane16<32, false>(rj_arith_v_permlanex16_b32_w32, /*cross_row=*/true);
+  check_permlane16<32, false>(rj_internal_arith_v_permlanex16_b32_w32, /*cross_row=*/true);
 }
 
 TEST(RegisterVPermlanex16VarB32W32, Arithmetic) {
-  check_permlane16<32, true>(rj_arith_v_permlanex16_var_b32_w32, /*cross_row=*/true);
+  check_permlane16<32, true>(rj_internal_arith_v_permlanex16_var_b32_w32, /*cross_row=*/true);
 }
 
 TEST(RegisterVPermlane64B32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto, auto m, auto &r, int d, int) {
-        return rj_arith_v_permlane64_b32_w32(f, m, r.v + d, r.v);
+        return rj_internal_arith_v_permlane64_b32_w32(f, m, r.v[d], r.v[0]);
       },
       [](auto &, const auto &, auto, auto, int, int) {
         // Wave32 is an unconditional no-op.
@@ -70,25 +70,25 @@ TEST(RegisterVPermlane64B32W32, Arithmetic) {
 }
 
 TEST(RegisterVPermlane16B32W64, Arithmetic) {
-  check_permlane16<64, false>(rj_arith_v_permlane16_b32_w64, /*cross_row=*/false);
+  check_permlane16<64, false>(rj_internal_arith_v_permlane16_b32_w64, /*cross_row=*/false);
 }
 
 TEST(RegisterVPermlane16VarB32W64, Arithmetic) {
-  check_permlane16<64, true>(rj_arith_v_permlane16_var_b32_w64, /*cross_row=*/false);
+  check_permlane16<64, true>(rj_internal_arith_v_permlane16_var_b32_w64, /*cross_row=*/false);
 }
 
 TEST(RegisterVPermlanex16B32W64, Arithmetic) {
-  check_permlane16<64, false>(rj_arith_v_permlanex16_b32_w64, /*cross_row=*/true);
+  check_permlane16<64, false>(rj_internal_arith_v_permlanex16_b32_w64, /*cross_row=*/true);
 }
 
 TEST(RegisterVPermlanex16VarB32W64, Arithmetic) {
-  check_permlane16<64, true>(rj_arith_v_permlanex16_var_b32_w64, /*cross_row=*/true);
+  check_permlane16<64, true>(rj_internal_arith_v_permlanex16_var_b32_w64, /*cross_row=*/true);
 }
 
 TEST(RegisterVPermlane64B32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_arith_v_permlane64_b32_w64(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_permlane64_b32_w64(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto, int d, int) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -110,7 +110,7 @@ template <int Lanes, GroupOp Op, typename Call> void check_group_permutation(Cal
   rocjitsu::arith::test::check_register<Lanes>(
       [&](auto f, auto e, auto m, auto &r, int d, int scenario) {
         const uint32_t *a = r.v[0];
-        return call(f, e, m, r.v + d, &a, selectors[scenario % 8], widths[scenario % 10]);
+        return call(f, e, m, r.v[d], a, selectors[scenario % 8], widths[scenario % 10]);
       },
       [&](auto &out, const auto &in, auto e, auto, int d, int scenario) {
         uint32_t width = widths[scenario % 10], selector = selectors[scenario % 8];
@@ -144,35 +144,35 @@ template <int Lanes, GroupOp Op, typename Call> void check_group_permutation(Cal
 } // namespace
 
 TEST(RegisterGroupBcastW32, Arithmetic) {
-  check_group_permutation<32, GroupOp::Bcast>(rj_arith_v_permlane_bcast_b32_w32);
+  check_group_permutation<32, GroupOp::Bcast>(rj_internal_arith_v_permlane_bcast_b32_w32);
 }
 
 TEST(RegisterGroupBcastW64, Arithmetic) {
-  check_group_permutation<64, GroupOp::Bcast>(rj_arith_v_permlane_bcast_b32_w64);
+  check_group_permutation<64, GroupOp::Bcast>(rj_internal_arith_v_permlane_bcast_b32_w64);
 }
 
 TEST(RegisterGroupUpW32, Arithmetic) {
-  check_group_permutation<32, GroupOp::Up>(rj_arith_v_permlane_up_b32_w32);
+  check_group_permutation<32, GroupOp::Up>(rj_internal_arith_v_permlane_up_b32_w32);
 }
 
 TEST(RegisterGroupUpW64, Arithmetic) {
-  check_group_permutation<64, GroupOp::Up>(rj_arith_v_permlane_up_b32_w64);
+  check_group_permutation<64, GroupOp::Up>(rj_internal_arith_v_permlane_up_b32_w64);
 }
 
 TEST(RegisterGroupDownW32, Arithmetic) {
-  check_group_permutation<32, GroupOp::Down>(rj_arith_v_permlane_down_b32_w32);
+  check_group_permutation<32, GroupOp::Down>(rj_internal_arith_v_permlane_down_b32_w32);
 }
 
 TEST(RegisterGroupDownW64, Arithmetic) {
-  check_group_permutation<64, GroupOp::Down>(rj_arith_v_permlane_down_b32_w64);
+  check_group_permutation<64, GroupOp::Down>(rj_internal_arith_v_permlane_down_b32_w64);
 }
 
 TEST(RegisterGroupXorW32, Arithmetic) {
-  check_group_permutation<32, GroupOp::Xor>(rj_arith_v_permlane_xor_b32_w32);
+  check_group_permutation<32, GroupOp::Xor>(rj_internal_arith_v_permlane_xor_b32_w32);
 }
 
 TEST(RegisterGroupXorW64, Arithmetic) {
-  check_group_permutation<64, GroupOp::Xor>(rj_arith_v_permlane_xor_b32_w64);
+  check_group_permutation<64, GroupOp::Xor>(rj_internal_arith_v_permlane_xor_b32_w64);
 }
 
 namespace {
@@ -181,7 +181,7 @@ template <int Lanes, typename Call> void check_index_generation(Call call) {
   constexpr uint32_t widths[] = {1, 2, 8, 16, 32, 64, 128};
   rocjitsu::arith::test::check_register<Lanes>(
       [&](auto flags, auto exec_mask, auto mode, auto &registers, int destination, int scenario) {
-        return call(flags, exec_mask, mode, registers.v + destination, registers.v,
+        return call(flags, exec_mask, mode, registers.v[destination], registers.v[0],
                     widths[scenario % 7]);
       },
       [&](auto &expected, const auto &input, auto exec_mask, auto, int destination, int scenario) {
@@ -196,8 +196,8 @@ template <int Lanes, typename Call> void check_index_generation(Call call) {
 }
 } // namespace
 TEST(RegisterPermlaneIndexGeneration, Wave32) {
-  check_index_generation<32>(rj_arith_v_permlane_idx_gen_b32_w32);
+  check_index_generation<32>(rj_internal_arith_v_permlane_idx_gen_b32_w32);
 }
 TEST(RegisterPermlaneIndexGeneration, Wave64) {
-  check_index_generation<64>(rj_arith_v_permlane_idx_gen_b32_w64);
+  check_index_generation<64>(rj_internal_arith_v_permlane_idx_gen_b32_w64);
 }

@@ -7,6 +7,8 @@ Two commit-vs-commit comparison tools for AMDGPU compiler-codegen regressions, p
 
 Both scripts build each commit under test in its own isolated `git worktree` (under `/tmp`), so your working tree — including uncommitted changes — is never touched, and drive the same pipeline: build → extract remarks → CSV → diff → a self-contained interactive HTML dashboard (plus PNG charts for quick viewing). The Python helpers (`resource_usage_to_csv.py`/`_diff.py`/`_dashboard.py`, `lto_inline_remarks_to_csv.py`/`_diff.py`/`_dashboard.py`/`_report.py`) are plain CSV/YAML parsers and chart/dashboard generators with no project-specific logic — they only need whatever CSV/YAML the shell drivers hand them.
 
+- **`resource_call_tree.py`** — per-*function* resource usage for kernels linked against a device bitcode (`librocshmem_device_<arch>.bc`). Answers "which device function sets this kernel's VGPR/scratch count, and why is `uses_dynamic_stack` true?". Needs no GPU and no rebuild of the library. See [Per-function resource usage](#per-function-resource-usage-resource_call_treepy).
+
 ## Prerequisites
 
 - The target project must be a **git repository** (both scripts isolate builds via `git worktree add`/`remove` and resolve commits via `git rev-parse`/`merge-base`).
@@ -119,6 +121,57 @@ Output DIR default value is: `<parent-of-project>/lto-inline-remarks/<gpu>-<conf
 ./lto_inline_remarks_compare.sh --commit1 HEAD~1 --commit2 HEAD --config-path ./scripts/my_build.sh
 ./lto_inline_remarks_compare.sh --commit1 923767a9 --commit2 41b678fa --commit2-extra-args "-DUSE_TDM=1"
 ```
+
+### `resource_usage_compare.sh --call-tree`
+
+| Option                   | Default                       | Description                                                                                                                                                 |
+| ------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--call-tree`            | off                           | Also run `resource_call_tree.py` on each commit's device bitcode; adds a **Call tree** section to `resource_dashboard.html` and writes `call_tree_diff.txt` |
+| `--call-tree-probe FILE` | `probes/device_api_probe.hip` | Probe kernels to link (implies `--call-tree`)                                                                                                               |
+
+The dashboard's **Call tree** section has a per-probe-kernel before/after table (allocated VGPRs = arch VGPRs aligned to 4 + AGPRs, VGPR, AGPR, SGPR, scratch, dynamic stack, and the function that sets the VGPR peak). Clicking a kernel shows the two commits' call trees side by side, with the peak path expanded and functions called on only one side marked `new`/`gone`, plus the functions that force a dynamic stack. A table of the callees that block `norecurse` inference sits below. The call tree is cached per commit and always covers every probe kernel; `--match` does not filter it. A cached call tree is reused only if it was made from the same probe file and `--gpu-target`; otherwise the run says so and `--force-rebuild` redoes it.
+
+## Per-function resource usage (`resource_call_tree.py`)
+
+A kernel's VGPR/SGPR/AGPR count is the **maximum** over every function it can reach, and its scratch size is its own frame plus the deepest callee chain. `-Rpass-analysis=kernel-resource-usage` only reports the result. Since LLVM 19 the AMDGPU backend also records every non-inlined function's own usage and its callees as assembler symbols:
+
+```
+.set foo.num_vgpr, max(32, bar.num_vgpr, baz.num_vgpr)   # foo itself uses 32
+.set foo.private_seg_size, 16+max(bar.private_seg_size)  # 16 B frame + deepest callee
+.set foo.has_recursion, or(1, bar.has_recursion)         # 1 -> kernel gets a dynamic stack
+```
+
+`resource_call_tree.py` evaluates that graph. Inlined code is folded into its caller, so it also has two ways to split inlined layers: wrapper kernels (`link --layers`) and source-line attribution (`hotspots`).
+
+| Subcommand                       | Question it answers                                                                                                                                                                                                                                                                                                          |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `json ASM [--ir postlto.bc]`     | Kernels, their reachable call graph (own/total per function, flags) and the dynstack causes as JSON: the input of the dashboard's Call tree section (`resource_usage_dashboard.py --call-tree-baseline/--call-tree-branch`).                                                                                                 |
+| `link`                           | Build the inputs: LTO-link probe kernels (and/or generated per-layer wrappers) against a device bitcode, keep `probe.s`, `probe.hsaco` (with line tables for the probes) and, with `--save-ir`, `postlto.bc`.                                                                                                                |
+| `tree ASM`                       | Per kernel: total VGPR/AGPR/SGPR/scratch/dynamic-stack, the call chain that sets the VGPR peak (`*`), and own/total numbers for every non-inlined function with `REC`/`INDIRECT`/`ALLOCA`/`EXTERNAL` flags.                                                                                                                  |
+| `dynstack ASM [--ir postlto.bc]` | Which call edges set `has_recursion`/`has_indirect_call` (the inputs of `uses_dynamic_stack`) and, with `--ir`, why LLVM could not prove each callee `norecurse`: inline asm, `llvm.trap`, interposable (`weak`) or exported definitions, callers that are themselves not `norecurse`.                                       |
+| `link --layers REGEX`            | One generated wrapper kernel per exported bitcode function matching REGEX (demangled or mangled), called with arguments of its exact IR types, so LTO inlines the whole subtree into it: the fully-inlined cost of each layer, without editing source. Results are named in `layers.tsv`.                                    |
+| `hotspots HSACO --function RE`   | For one function, the source lines and inline chains of the instructions that touch its highest-numbered VGPRs (`--top-regs`, default 8). The allocator hands out low registers first, so the top ones appear where pressure peaks. Needs line tables (`-DROCSHMEM_BITCODE_EXTRA_FLAGS=-gline-tables-only` for the bitcode). |
+| `csv ASM` / `diff A B`           | Every function's own/total numbers as CSV; per-kernel before/after including the function that sets the peak, sorted by the change in allocated VGPRs.                                                                                                                                                                       |
+
+```bash
+T=scripts/analysis/resource_call_tree.py
+python3 $T link --build-dir build --arch gfx950 \
+  --probe scripts/analysis/probes/device_api_probe.hip --save-ir --out /tmp/ct
+python3 $T tree /tmp/ct/probe.s --kernel 'k_putmem\b' --min-vgpr 40
+python3 $T dynstack /tmp/ct/probe.s --ir /tmp/ct/postlto.bc --kernel k_quiet
+python3 $T link --build-dir build --arch gfx950 --export kernels --mode lto \
+  --layers 'rocshmem::(IPC|GDA|RO)Context::(putmem|putmem_signal|quiet)\(' --out /tmp/layers
+python3 $T hotspots /tmp/ct/probe.hsaco --function 'GDAContext6putmem'
+python3 $T diff /tmp/before/probe.s /tmp/after/probe.s --changed-only
+```
+
+Notes:
+
+- `--build-dir` picks the bitcode, the project headers, the build's generated `rocshmem_config.h` and the MPI include dir from `CMakeCache.txt`; probes compiled against another rocSHMEM's headers (e.g. `/opt/rocm/include`) may not match the bitcode.
+- `--mode prelink` (default) links the bitcode into each probe with `-mlink-bitcode-file` before optimization, like the ROCM-35690 reproducer; `--mode lto` passes it straight to `ld.lld`.
+- `--export all` (default) keeps the bitcode's symbol visibility, i.e. what a consumer gets today. `--export kernels` adds a version script that hides everything but kernels, i.e. what full internalization would give.
+- Layer wrappers call from lane 0 only unless `--no-guard`. Functions taking by-value aggregates are skipped.
+- Assembly is not deterministic build-to-build (see `--force-rebuild` below); compare matched fresh builds.
 
 ## Output layout
 

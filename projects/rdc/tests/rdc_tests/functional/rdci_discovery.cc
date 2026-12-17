@@ -93,7 +93,7 @@ void TestRdciDiscovery::Run(void) {
   ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
 
   result = rdc_device_get_all(rdc_handle, gpu_index_list, 0);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_device_get_all(rdc_handle, gpu_index_list, &count);
   ASSERT_EQ(result, RDC_ST_OK);
@@ -108,7 +108,7 @@ void TestRdciDiscovery::Run(void) {
     ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
 
     result = rdc_device_get_attributes(rdc_handle, gpu_index_list[i], 0);
-    ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+    ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
     result = rdc_device_get_attributes(rdc_handle, gpu_index_list[i], &attribute);
     ASSERT_EQ(result, RDC_ST_OK);

@@ -392,6 +392,29 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
       return emit_error.emit() << "cannot apply wait_checking to the simulation config";
     }
   }
+  if (overrides.arithmetic_semantics) {
+    const auto mode = static_cast<uint8_t>(*overrides.arithmetic_semantics);
+    if (mode > static_cast<uint8_t>(amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus)) {
+      return emit_error.emit() << "invalid arithmetic semantics override";
+    }
+    auto original = json_top_level_field(rewritten, "arithmetic", emit_error);
+    if (original.failed()) {
+      return Result::failure();
+    }
+    // Preserve unknown fields so the normal loader still diagnoses misspellings.
+    auto arithmetic = set_top_level_field(
+        original.value().empty() ? "{}" : original.value(), "semantics",
+        json_string(amdgpu::arithmetic_semantics_name(*overrides.arithmetic_semantics)),
+        emit_error);
+    if (arithmetic.failed()) {
+      return Result::failure();
+    }
+    auto result = set_top_level_field(rewritten, "arithmetic", arithmetic.value(), emit_error);
+    if (result.failed()) {
+      return Result::failure();
+    }
+    rewritten = std::move(result.value());
+  }
   if (!overrides.local_node.empty()) {
     auto result = json_with_local_node(rewritten, overrides.local_node, emit_error);
     if (result.failed()) {

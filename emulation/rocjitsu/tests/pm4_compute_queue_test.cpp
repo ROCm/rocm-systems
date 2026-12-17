@@ -7,8 +7,9 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/soc.h"
@@ -104,9 +105,19 @@ public:
     return VmAccessOutcome::Complete;
   }
 
-  AtomicCompareExchangeResult compare_exchange(VmMemoryDomain, uint64_t, uint32_t, uint64_t,
-                                               uint64_t) override {
-    return {.outcome = VmAccessOutcome::Malformed};
+  AtomicCompareExchangeResult compare_exchange(VmMemoryDomain, uint64_t address, uint32_t width,
+                                               uint64_t expected, uint64_t desired) override {
+    if ((width != 4 && width != 8) || address % width != 0 || address > bytes_.size() ||
+        width > bytes_.size() - address) {
+      return {.outcome = VmAccessOutcome::Malformed};
+    }
+    uint64_t observed = 0;
+    std::memcpy(&observed, bytes_.data() + address, width);
+    const bool exchanged = observed == expected;
+    if (exchanged) {
+      std::memcpy(bytes_.data() + address, &desired, width);
+    }
+    return {.outcome = VmAccessOutcome::Complete, .observed = observed, .exchanged = exchanged};
   }
 
   template <typename T> void store(uint64_t address, T value) {
@@ -149,14 +160,15 @@ protected:
     ASSERT_TRUE(address_space);
     memory->store<uint32_t>(kReadPointer, 0);
     config::LoadedConfig loaded;
-    ASSERT_TRUE(test::load_valid_config_from_string(R"({"max_ticks":100000,"num_threads":1,
+    ASSERT_TRUE(test::load_valid_config_from_string(
+        R"({"config_version":1,"max_ticks":100000,"num_threads":1,
       "vm":{"arch":"cdna3"},"topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
       {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},
       {"name":"se0","type":"shader_engine","children":[{"name":"cu0","type":"compute_unit"}]}]}]},
       "links":[{"src":"xcd0.cp.req_0","dst":"xcd0.se0.cu0.cpl","latency":1,"weight":2},
       {"src":"xcd0.se0.cu0.req","dst":"xcd0.l2.cpl_0","latency":1,"weight":10}]}})",
-                                                    loaded));
+        loaded));
     cp = loaded.soc()->xcd(0)->command_processor();
     l2 = loaded.soc()->xcd(0)->l2_cache();
     gpu_memory = loaded.soc()->memory();
@@ -613,6 +625,110 @@ TEST_F(Pm4DispatchFlushTest, RetirementPublishesDirtyLineUnderWaveProcessId) {
   EXPECT_EQ(plugin->ends, plugin->begins);
   EXPECT_EQ(plugin->wave_process_ids, std::vector<uint32_t>{kProcessId});
   EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0xababababu);
+}
+
+TEST_F(Pm4ComputeQueueTest, ProfilingTimestampReadsTheHostClockWithoutAProfilingClock) {
+  const uint64_t before = gpu_timestamp(rocjitsu::IsaFamily::Cdna3);
+  const uint64_t stamp = cp->profiling_timestamp();
+  EXPECT_LE(before, stamp);
+  EXPECT_LE(stamp, gpu_timestamp(rocjitsu::IsaFamily::Cdna3));
+}
+
+// An attached profiling clock supplies every dispatch profiling timestamp: the
+// start and end stamps of a kernel dispatch's and a PM4 IB's completion signals,
+// and the timestamps PM4 RELEASE_MEM and COPY_DATA write. The clock starts above
+// 32 bits, so a truncated stamp falls below it, and jumps to a known tick when the
+// kernel's workgroup completes, which the kernel signal's stamps must bracket.
+TEST_F(Pm4DispatchFlushTest, ProfilingClockSuppliesSignalAndPm4Timestamps) {
+  constexpr uint64_t kClockStart = uint64_t{UINT32_MAX} + 1000;
+  constexpr uint64_t kKernelCompletedTick = kClockStart + 1000000;
+  uint64_t clock = kClockStart;
+  cp->set_profiling_clock([&] { return clock++; });
+  plugin->on_completed = [&] {
+    ASSERT_LT(clock, kKernelCompletedTick);
+    clock = kKernelCompletedTick;
+  };
+
+  constexpr uint64_t kWritePointer = 0x210;
+  constexpr uint64_t kDoorbell = 0x218;
+  constexpr uint64_t kKernelSignal = 0x800;
+  constexpr uint64_t kIbSignal = 0x840;
+  constexpr uint32_t kIb = 0x900;
+  constexpr uint32_t kReleaseOutput = 0xb00;
+  constexpr uint32_t kCopyOutput = 0xb08;
+  constexpr uint64_t kKernelDescriptor = 0x3000;
+  constexpr uint64_t kKernelCode = 0x3100;
+  constexpr uint32_t kSignalValueOffset = 8;
+  constexpr uint32_t kSignalStartOffset = 32;
+  constexpr uint32_t kSignalEndOffset = 40;
+
+  // RELEASE_MEM with DATA_SEL 3 and COPY_DATA from source 9 both write the GPU
+  // clock, 64 bits wide.
+  const std::array words{0xc0064900u, 0x528u,
+                         3u << 29,    kReleaseOutput,
+                         0u,          0u,
+                         0u,          0u,
+                         0xc0044000u, 9u | (5u << 8) | (1u << 16),
+                         0u,          0u,
+                         kCopyOutput, 0u};
+  for (size_t index = 0; index < words.size(); ++index) {
+    memory->store<uint32_t>(kIb + index * 4, words[index]);
+  }
+  // An all-default kernel descriptor whose entry is a lone s_endpgm.
+  memory->store<int64_t>(kKernelDescriptor + 16, int64_t{kKernelCode - kKernelDescriptor});
+  memory->store<uint32_t>(kKernelCode, 0xbf810000u);
+  hsa_kernel_dispatch_packet_t kernel{};
+  kernel.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  kernel.setup = 1;
+  kernel.workgroup_size_x = kernel.workgroup_size_y = kernel.workgroup_size_z = 1;
+  kernel.grid_size_x = kernel.grid_size_y = kernel.grid_size_z = 1;
+  kernel.kernel_object = kKernelDescriptor;
+  kernel.completion_signal.handle = kKernelSignal;
+  memory->store(kRing, kernel);
+  memory->store(kRing + kAqlPacketBytes, test::make_pm4_ib_packet(kIb, words.size(), kIbSignal));
+  memory->store<uint64_t>(kKernelSignal + kSignalValueOffset, 1);
+  memory->store<uint64_t>(kIbSignal + kSignalValueOffset, 1);
+  memory->store<uint64_t>(kWritePointer, 2);
+  memory->store<uint64_t>(kDoorbell, 2);
+  ASSERT_NE(cp->register_queue({.address_space = address_space,
+                                .process_id = kProcessId,
+                                .queue_id = 1,
+                                .ring_base_va = kRing,
+                                .ring_size = 2 * kAqlPacketBytes,
+                                .read_ptr_va = kReadPointer,
+                                .write_ptr_va = kWritePointer,
+                                .doorbell_va = kDoorbell,
+                                .doorbell_mode = QueueDoorbellMode::VmPolled}),
+            0u);
+  engine->schedule_event_now(cp->doorbell_event());
+  const auto signalled = [&](uint64_t signal) {
+    return memory->load<uint64_t>(signal + kSignalValueOffset) == 0;
+  };
+  for (unsigned step = 0; step < 1000 && !(signalled(kKernelSignal) && signalled(kIbSignal));
+       ++step) {
+    service();
+  }
+  ASSERT_TRUE(signalled(kKernelSignal));
+  ASSERT_TRUE(signalled(kIbSignal));
+  EXPECT_FALSE(cp->queue_faulted_for_test(1, kProcessId));
+
+  const auto expect_from_clock = [&](uint64_t address) {
+    SCOPED_TRACE(address);
+    const uint64_t stamp = memory->load<uint64_t>(address);
+    EXPECT_GE(stamp, kClockStart);
+    EXPECT_LT(stamp, clock);
+    return stamp;
+  };
+  for (const uint64_t signal : {kKernelSignal, kIbSignal}) {
+    const uint64_t start = expect_from_clock(signal + kSignalStartOffset);
+    const uint64_t end = expect_from_clock(signal + kSignalEndOffset);
+    EXPECT_LT(start, end);
+  }
+  // The start stamp is taken at admission and the end stamp after the kernel ran.
+  EXPECT_LT(memory->load<uint64_t>(kKernelSignal + kSignalStartOffset), kKernelCompletedTick);
+  EXPECT_GE(memory->load<uint64_t>(kKernelSignal + kSignalEndOffset), kKernelCompletedTick);
+  expect_from_clock(kReleaseOutput);
+  expect_from_clock(kCopyOutput);
 }
 
 TEST_F(Pm4DispatchFlushTest, MismatchedProcessIdFaultsBeforeDispatch) {

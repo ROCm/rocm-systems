@@ -12,10 +12,12 @@
 /// passed through SCM_RIGHTS. The client maps them locally through the backing
 /// adapter at the addresses ROCR's FMM expects.
 
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
 #include "rocjitsu/vm/driver.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -32,6 +34,8 @@
 namespace rocjitsu {
 
 class LinuxKfd;
+enum RpcOpcode : uint16_t;
+struct RpcHeader;
 
 /// @brief What Yama's ptrace_scope implies for the daemon's cross-process reads.
 /// @details Only one of these states makes the grant both necessary and
@@ -45,7 +49,7 @@ enum class PtraceScopePolicy {
   Relational, ///< scope 1: descendants only, so the grant is required and works.
   AdminOnly,  ///< scope 2: CAP_SYS_PTRACE only; naming a ptracer changes nothing.
   NoAttach,   ///< scope 3: attaching is off entirely and cannot be re-enabled.
-  Unknown,    ///< Present but unparsable; treated as if a grant were needed.
+  Unknown,    ///< Unreadable or unparsable. A grant may be needed.
 };
 
 /// @brief Classify the contents of /proc/sys/kernel/yama/ptrace_scope.
@@ -98,6 +102,7 @@ public:
   /// thread if the peer disconnects after a successful open(). It must not throw,
   /// reenter this driver, or destroy it. Graceful close() does not call it.
   explicit RemoteDriver(int sock_fd, std::function<void()> on_disconnect = {});
+  RemoteDriver(PrivateKfdFd &&socket, std::function<void()> on_disconnect);
 
   ~RemoteDriver() override;
 
@@ -126,30 +131,12 @@ public:
     return ptracer_verdict_;
   }
 
-  /// @brief Outcome of find_backing_for_addr(): distinguishes "no matching range"
-  /// from "range matched but the backing descriptor dup failed".
-  /// @details The caller must treat these differently: kNotFound means fall back
-  /// to the normal (anonymous) mapping; kDupFailed means a daemon-shared range
-  /// DID cover the address but we could not hand out a descriptor for it (e.g.
-  /// EMFILE/ENFILE), so falling back to an anonymous mapping would silently break
-  /// the shared-memory invariant — the caller should fail the mmap instead.
-  enum class BackingLookup { kNotFound, kFound, kDupFailed };
-
-  /// @brief Find a stored backing descriptor that covers the given GPUVM address.
-  /// @details Used by the interposer to intercept anonymous MAP_FIXED at
-  /// addresses that already map daemon-shared memory.
-  /// @param addr The target address to look up.
-  /// @param length The mapping length.
-  /// @param[out] backing_out On kFound, a NEWLY DUP'd backing descriptor covering this address.
-  ///             The caller OWNS this descriptor and MUST close() it after use;
-  ///             it is a dup (taken under the RPC lock) so its lifetime is
-  ///             independent of this RemoteDriver and a concurrent close() cannot
-  ///             invalidate it mid-use.
-  /// @param[out] backing_offset On kFound, the offset within the backing.
-  /// @returns kFound if a range matched and the dup succeeded; kDupFailed if a
-  ///          range matched but the dup failed; kNotFound if no range matched.
-  [[nodiscard]] BackingLookup find_backing_for_addr(void *addr, size_t length, int *backing_out,
-                                                    off_t *backing_offset);
+  /// Map an anonymous fixed FMM view of a shared allocation. Return
+  /// nullopt only for an unmatched address. A failure on a matched range
+  /// must not fall through to an ordinary, unshared anonymous mapping.
+  std::optional<void *>
+  map_anonymous_backing(void *addr, size_t length, int prot, int flags,
+                        const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver);
 
   /// @brief Perform the RPC handshake with the daemon.
   /// @details Sends RPC_HANDSHAKE, receives the topology path and gpu_id,
@@ -158,13 +145,15 @@ public:
   /// @retval -1 Handshake failed (socket error or daemon rejected).
   int open() override;
 
-  /// @brief Mint a fresh synthetic KFD fd WITHOUT reconnecting or re-handshaking.
-  /// @details Used when the interposer's cached primary fd number was lost (e.g.
-  /// dup2 overwrote it) but the RPC connection is still live and must keep a
-  /// valid primary fd number to hand back to open("/dev/kfd"). Unlike open(),
-  /// this performs no RPC and does not disturb the connection/metadata.
-  /// @retval >=0 A new synthetic KFD fd. @retval -1 eventfd creation failed.
+  /// @brief Complete the handshake before taking the descriptor lock.
+  [[nodiscard]] int open_connection();
+
+  /// @brief Allocate a pollable descriptor after the handshake. The
+  /// interposer serializes this with replacement and close.
   [[nodiscard]] int reissue_synthetic_kfd_fd();
+
+  /// @brief Arm the callback once the first application fd is secured.
+  [[nodiscard]] int start_disconnect_monitor();
 
   /// @brief Send RPC_CLOSE, receive its result, and release local RPC resources.
   /// @retval 0 Daemon close completed, or this driver was already closed.
@@ -180,10 +169,15 @@ public:
   /// failed to frame a request or reply, so the connection is terminal.
   /// @retval negative Negative errno from the daemon's ioctl dispatch, or from
   /// the transport when the request never reached the wire.
+  struct ExportedBuffer {
+    PrivateKfdFd fd;
+    uint32_t mapping_flags = 0;
+  };
+
   int ioctl(unsigned long request, void *arg) override;
   int ioctl(unsigned long request, void *arg,
             const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver,
-            uint32_t *export_mapping_flags = nullptr);
+            ExportedBuffer *exported_buffer = nullptr);
 
   /// @brief Install a GEM backing in this connection's daemon GPU page table.
   /// @details The backing fd is transferred through SCM_RIGHTS and retained by
@@ -225,20 +219,33 @@ public:
   int munmap(void *addr, size_t length,
              const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver);
 
+  struct HostRemap {
+    uint64_t source, target, old_size, new_size;
+  };
+
   /// @brief Order a bare client VMA change and its SVM cleanup with KFD ioctls.
   /// @details The callback holds host_mapping_lock only during the syscall.
   /// Report a successful replacement when it overlaps a range that could
   /// still carry daemon SVM policy; the range index is conservative.
   void run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,
-                                const std::function<bool()> &bare_mapping_change);
+                                const std::function<bool()> &bare_mapping_change,
+                                const HostRemap *remap = nullptr);
 
 private:
-  void watch_disconnect(int socket);
+  int handshake_locked(int socket);
+  void disconnect_locked();
+  void stop_disconnect_monitor();
+  void watch_disconnect();
   void request_close();
   int send_ioctl(unsigned long request, void *arg,
                  const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver = {},
-                 uint32_t *export_mapping_flags = nullptr);
-  int send_mmap(void *addr, size_t length, int prot, int flags, off_t offset, int *memfd_out);
+                 ExportedBuffer *exported_buffer = nullptr);
+  int send_ioctl_locked(unsigned long request, void *arg, ExportedBuffer *exported_buffer,
+                        bool *promoted = nullptr);
+  int query_locked(RpcOpcode opcode, uint64_t key);
+  int send_mmap(void *addr, size_t length, int prot, int flags, off_t offset,
+                PrivateKfdFd &backing_out, int &allocation_error, uint64_t &first_new_page,
+                bool growth = false);
   int send_gem_va(uint32_t operation, const WithBackingFd *with_backing_fd, uint64_t drm_file_id,
                   uint64_t va_address, uint64_t offset_in_bo, uint64_t map_size,
                   uint32_t alloc_flags);
@@ -266,11 +273,12 @@ private:
   /// @returns -EPROTO, so callers can `return poison_stream();`.
   /// @note Must be called with rpc_mutex_ held.
   int poison_stream();
+  bool confirm_delivery(uint32_t id, RpcOpcode decision, RpcHeader &reply);
 
-  int sock_ = -1;                         ///< Unix socket connection to the daemon.
-  uint32_t next_id_ = 0;                  ///< Monotonic request ID counter (for debugging).
-  std::string topology_path_;             ///< Daemon's sysfs topology directory path.
-  std::string drm_path_;                  ///< Daemon's DRM sysfs directory path.
+  PrivateKfdFd sock_;         ///< Unix socket, registered across connection and handshake.
+  uint32_t next_id_ = 0;      ///< Monotonic request ID counter (for debugging).
+  std::string topology_path_; ///< Daemon's sysfs topology directory path.
+  std::string drm_path_;      ///< Daemon's DRM sysfs directory path.
   std::vector<Sysfs::GpuInfo> gpu_infos_; ///< Node-local metadata from the daemon handshake.
   bool strict_render_minor_ = false;      ///< Manifest minors must match exactly.
   std::optional<PtracerGrantVerdict> ptracer_verdict_; ///< Last open()'s trust decision.
@@ -283,9 +291,10 @@ private:
   /// is set the connection is terminal and further ioctl/mmap/munmap calls fail
   /// with -EPROTO rather than returning bogus results from a poisoned stream.
   std::atomic<bool> protocol_failed_{false};
-  int shutdown_efd_ = -1; ///< eventfd written by close() to wake WAIT_EVENTS pollers.
+  std::mutex wait_mutex_;
+  std::condition_variable wait_closed_; ///< Wake WAIT_EVENTS pollers on close.
   const std::function<void()> on_disconnect_;
-  /// Joined before closing sock_ or shutdown_efd_; never consumes RPC bytes.
+  /// Joined before closing the connection. Never consumes RPC bytes.
   pthread_t disconnect_monitor_{};
   bool disconnect_monitor_started_ = false;
   void *kfd_marker_ = nullptr; ///< Non-readable mapping identifying /dev/kfd in proc maps.
@@ -301,7 +310,29 @@ private:
   bool unbounded_host_svm_policy_ = false;
 
   /// @brief Backing descriptors received during ALLOC_MEMORY, keyed by handle.
-  std::unordered_map<uint64_t, int> handle_backings_;
+  struct Backing {
+    PrivateKfdFd file;
+    size_t pages = 0;
+    uint64_t reservation = 0;
+    // Half-open backing page intervals that have ever been CPU-visible.
+    std::vector<std::pair<size_t, size_t>> exposed_pages;
+    // Subset mapped at the corresponding original CPU address.
+    std::vector<std::pair<size_t, size_t>> replaced_pages;
+  };
+  std::unordered_map<uint64_t, Backing> handle_backings_;
+
+  // Keep live aliases until the full reservation has been replaced.
+  // All coordinates are in host pages. Protected by rpc_mutex_.
+  struct LiveView {
+    size_t first, end, offset;
+    uint64_t handle;
+  };
+  std::vector<LiveView> live_views_;
+  void forget_allocation(uint64_t handle);
+  int check_growth(const HostRemap &remap);
+  void expose_view(LiveView view);
+  void forget_view(uint64_t address, uint64_t length);
+  void update_views(std::span<const std::pair<uint64_t, uint64_t>> ranges, const HostRemap *remap);
 
   /// @brief Maps GPUVM addresses to allocation backings for anonymous MAP_FIXED
   /// interception. When ROCR's FMM does anonymous MAP_FIXED at a GPUVM address
@@ -310,7 +341,7 @@ private:
   struct AllocRange {
     uint64_t va;
     uint64_t size;
-    int backing_fd;
+    uint64_t handle;
   };
   std::vector<AllocRange> alloc_ranges_;
 };

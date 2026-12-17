@@ -8,7 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx10_memory_exec.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <array>
 #include <type_traits>

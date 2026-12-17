@@ -27,14 +27,17 @@ public:
   }
 
   QueuePrepareCloseStatus prepare_close() noexcept override {
-    if (!handle_) {
-      return QueuePrepareCloseStatus::Ready;
-    }
-    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_);
-    if (status == QueuePrepareCloseStatus::Ready) {
-      handle_ = {};
-    }
-    return status;
+    return prepare_detach(QueueCloseMode::Graceful);
+  }
+
+  QueuePrepareCloseStatus
+  prepare_preempt_close(QueuePreemptionState &preemption) noexcept override {
+    // MES saves the cursor and terminal state before it restores the queue.
+    return prepare_detach(QueueCloseMode::Preempt, &preemption);
+  }
+
+  QueuePrepareCloseStatus prepare_destroy_close() noexcept override {
+    return prepare_detach(QueueCloseMode::Destroy);
   }
 
   QueueReconfigureStatus reconfigure(const QueueReconfigureRequest &request) override {
@@ -43,11 +46,28 @@ public:
                    : QueueReconfigureStatus::Stale;
   }
 
+  // KFD validates the logical mask. An SDMA MQD has no CU enables to program.
+  QueueCuSelectionStatus set_cu_mask(const QueueCuMask &) override {
+    return QueueCuSelectionStatus::Applied;
+  }
+
   QueueSubmissionStatus submit_producer(uint64_t producer_cursor) override {
     return handle_ ? scheduler_.notify(handle_, producer_cursor) : QueueSubmissionStatus::Faulted;
   }
 
 private:
+  QueuePrepareCloseStatus prepare_detach(QueueCloseMode mode,
+                                         QueuePreemptionState *preemption = nullptr) noexcept {
+    if (!handle_) {
+      return QueuePrepareCloseStatus::Ready;
+    }
+    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_, mode, preemption);
+    if (status == QueuePrepareCloseStatus::Ready) {
+      handle_ = {};
+    }
+    return status;
+  }
+
   SdmaQueueScheduler &scheduler_;
   SdmaQueueScheduler::Handle handle_;
 };
@@ -120,15 +140,16 @@ SdmaQueueBindingFactory::create_binding(const QueueRegistrationRequest &request)
   SdmaQueueProgressObserver progress_observer = progress_observer_factory_
                                                     ? progress_observer_factory_(context)
                                                     : SdmaQueueProgressObserver{};
-  const SdmaQueueScheduler::Handle handle = scheduler_->attach(
-      {.ring = std::move(ring),
-       .context = context,
-       .producer_pointer_address = request.ring.producer_pointer_address,
-       .doorbell_offset = request.doorbell.offset,
-       .doorbell_base = request.doorbell.host_base,
-       .last_doorbell = request.doorbell.last_value,
-       .host_accessible = request.doorbell.mode == QueueDoorbellMode::HostPolled},
-      std::move(callbacks), std::move(progress_observer));
+  const SdmaQueueScheduler::Handle handle =
+      scheduler_->attach({.ring = std::move(ring),
+                          .context = context,
+                          .producer_pointer_address = request.ring.producer_pointer_address,
+                          .doorbell_offset = request.doorbell.offset,
+                          .doorbell_base = request.doorbell.host_base,
+                          .last_doorbell = request.doorbell.last_value,
+                          .host_accessible = request.doorbell.mode == QueueDoorbellMode::HostPolled,
+                          .initially_terminal = request.initially_terminal},
+                         std::move(callbacks), std::move(progress_observer));
   if (!handle) {
     return {};
   }

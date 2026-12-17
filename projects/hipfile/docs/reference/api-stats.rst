@@ -11,9 +11,10 @@ driver. Statistics are organized into three cumulative levels: Level 1 provides
 basic I/O and operation counters, Level 2 adds I/O size histograms, and Level 3
 adds per-GPU statistics.
 
-Fields that hipFile does not track are zero-filled, and calculated fields such as
-bandwidth and average latency are derived from the counters that are tracked. See
-the Doxygen descriptions for the tracking status of individual fields.
+Fields that hipFile does not track are zero-filled, and calculated fields such
+as bandwidth and average latency are derived from the counters that are
+tracked. See the Doxygen descriptions for the tracking status of individual
+fields.
 
 Statistics types and functions
 ==============================
