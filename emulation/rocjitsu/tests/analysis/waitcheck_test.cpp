@@ -8731,6 +8731,43 @@ TEST(WaitcheckTest, Gfx942MarksDiagnosticsWhosePathSearchReachesItsLimit) {
   }
 }
 
+TEST(WaitcheckTest, Gfx1250ScalarDrainPathDoesNotCompleteAnInconclusiveLaneSearch) {
+  // Only an empty EXEC skips the drain, and then the read uses no lane, so v4
+  // is never read while the load is pending. Each independent VCC diamond
+  // before the load adds lane states that the search carries to the read: 12
+  // diamonds fit within the search limit and 14 do not. The scalar-only retry
+  // ignores lanes and finds the skipped drain, which does not make the lane
+  // search complete.
+  for (const uint32_t diamonds : {12u, 14u}) {
+    SCOPED_TRACE(diamonds);
+    std::vector<uint32_t> words;
+    for (uint32_t reg = 4; reg < 4 + diamonds; ++reg) {
+      words.push_back(0xbeea0028);               // s_mov_b32 vcc_lo, s40
+      words.push_back(0xbfa30001);               // s_cbranch_vccz +1
+      words.push_back(0xbe800080 | (reg << 16)); // s_mov_b32 sN, 0
+      words.push_back(0x8b6a007e | (reg << 8));  // s_and_b32 vcc_lo, exec_lo, sN
+    }
+    words.push_back(0xbefe0029); // s_mov_b32 exec_lo, s41
+    append_inst(words, global_load_b32(4));
+    append_inst(words, sopp(37, 1)); // s_cbranch_execz over the drain
+    append_inst(words, sopp(64, 0)); // s_wait_loadcnt 0
+    append_inst(words, v_mov_b32(2, 4));
+    append_inst(words, s_endpgm());
+    const auto image =
+        waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1250, true);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna5);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool limited = diamonds == 14;
+    ASSERT_EQ(report.diagnostics.size(), limited ? 1u : 0u) << diagnostic_summary(report);
+    if (limited) {
+      EXPECT_EQ(report.diagnostics.front().reg.index, 4u);
+      EXPECT_TRUE(report.diagnostics.front().path_search_incomplete);
+      EXPECT_EQ(report.diagnostics_path_search_incomplete, 1u);
+    }
+  }
+}
+
 TEST(WaitcheckTest, ObjectAnalysisIgnoresBranchInfeasibleSkippedWaitPath) {
   std::vector<uint32_t> program;
   append_inst(program, s_cmp_eq_u32(0, 129)); // s0 == 1

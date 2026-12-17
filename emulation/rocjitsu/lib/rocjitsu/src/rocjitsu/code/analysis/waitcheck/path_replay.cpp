@@ -3696,9 +3696,13 @@ Analyzer::cfg_diagnostic_decision(const PendingEvent &event, const Instruction &
   }
   // A lane search may exceed its bound even if scalar branches force every
   // producer-to-consumer path through a full drain. Ignore lane facts and
-  // partial waits in this independent, conservative disproof.
-  return decide(has_cfg_path_with_event_pending(event, consumer_offset, arch, false, false, 0, {},
-                                                {}, /*scalar_full_drains_only=*/true));
+  // partial waits in this independent, conservative disproof. A path it finds
+  // may cross a partial wait that drains the load, or reach the consumer with
+  // no active lane, so it leaves the lane search inconclusive.
+  return has_cfg_path_with_event_pending(event, consumer_offset, arch, false, false, 0, {}, {},
+                                         /*scalar_full_drains_only=*/true) == false
+             ? CfgDiagnosticDecision::Suppress
+             : CfgDiagnosticDecision::ReportIncompleteSearch;
 }
 
 bool Analyzer::event_can_reach_wait(const PendingEvent &event, uint64_t wait_offset,
