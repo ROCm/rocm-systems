@@ -166,7 +166,9 @@ TEST_F(MemoryBackingDeathTest, ExportPolicySurvivesDescriptorAliases) {
           const int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
           ASSERT_GE(alias, 0);
           ASSERT_EQ(close(backing), 0);
-          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed), 1);
+          uint32_t owner = UINT32_MAX;
+          EXPECT_EQ(rocjitsu::get_memory_backing_alloc_flags(alias, &observed, &owner), 1);
+          EXPECT_EQ(owner, 0u);
           EXPECT_EQ(observed, kFlags);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags), 0);
           EXPECT_EQ(rocjitsu::set_memory_backing_alloc_flags(alias, kFlags ^ 1), -1);
@@ -229,6 +231,7 @@ void check_export_policy_without_memfd_xattrs() {
     }
   }
   constexpr uint32_t kFlags = 0x12345678;
+  constexpr uint32_t kGpuId = 38145;
   auto *written = static_cast<unsigned char *>(
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
   ASSERT_NE(written, MAP_FAILED);
@@ -236,11 +239,13 @@ void check_export_policy_without_memfd_xattrs() {
   ASSERT_EQ(munmap(written, 4096), 0);
   int alias = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(alias, 0);
-  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags), 0);
+  ASSERT_EQ(rocjitsu::retain_memory_backing_export_policy(alias, kFlags, kGpuId), 0);
   ASSERT_TRUE(rocjitsu::is_memory_backing_token(alias));
   int conflicting = rocjitsu::reopen_memory_backing(backing, O_RDONLY);
   ASSERT_GE(conflicting, 0);
   EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags ^ 1), -1);
+  EXPECT_EQ(errno, EEXIST);
+  EXPECT_EQ(rocjitsu::retain_memory_backing_export_policy(conflicting, kFlags, kGpuId + 1), -1);
   EXPECT_EQ(errno, EEXIST);
   EXPECT_EQ(close(conflicting), 0);
   struct stat native_info {
@@ -272,6 +277,9 @@ void check_export_policy_without_memfd_xattrs() {
   const int upgraded = rocjitsu::reopen_memory_backing(alias, O_RDWR);
   ASSERT_GE(upgraded, 0);
   EXPECT_EQ(rocjitsu::fcntl_memory_backing(upgraded, F_GETFL) & O_ACCMODE, O_RDWR);
+  uint32_t owner = 0;
+  ASSERT_EQ(rocjitsu::get_memory_backing_alloc_flags(upgraded, &observed, &owner), 1);
+  EXPECT_EQ(owner, kGpuId);
   auto *writable =
       rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, upgraded, 0);
   ASSERT_NE(writable, MAP_FAILED);
@@ -2017,7 +2025,8 @@ std::promise<void> allocation_send_entered;
 std::atomic<bool> release_allocation_send{false};
 
 ssize_t send_after_release(int socket, const msghdr *message, int flags) {
-  if (delay_allocation_send) {
+  // Older kernels authenticate the connection before sending the allocation.
+  if (delay_allocation_send && !is_identify_request(message)) {
     delay_allocation_send = false;
     allocation_send_entered.set_value();
     release_allocation_send.wait(false);
@@ -2046,7 +2055,7 @@ void check_delayed_allocation() {
     close(retained);
     return;
   }
-  // The allocation has connected but deliberately sent nothing. The helper
+  // The allocation has connected but has not sent its request. The helper
   // must keep serving existing tokens instead of blocking on that connection.
   auto reopened = std::async(std::launch::async,
                              [&] { return rocjitsu::reopen_memory_backing(retained, O_RDONLY); });
@@ -2065,12 +2074,16 @@ void check_delayed_allocation() {
 }
 
 TEST_F(MemoryBackingDeathTest, DelayedAllocationDoesNotBlockTokenReopens) {
-  ASSERT_EXIT(
-      {
-        check_delayed_allocation();
-        _exit(::testing::Test::HasFailure() ? 1 : 0);
-      },
-      ::testing::ExitedWithCode(0), "");
+  for (bool legacy : {false, true}) {
+    ASSERT_EXIT(
+        {
+          if (legacy)
+            set_syscall_error(SYS_pidfd_open, ENOSYS);
+          check_delayed_allocation();
+          _exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
 }
 
 bool truncated_reply = false;
@@ -2562,6 +2575,7 @@ void check_read_only_offset_alias(bool force_text) {
     if (ioctl(maps, PROCMAP_QUERY, &query) == 0) {
       // Only a complete ioctl walk can produce the file keys below.
       set_syscall_error(SYS_read, EIO);
+      set_syscall_error(SYS_pread64, EIO);
     } else {
       ASSERT_TRUE(errno == ENOTTY || errno == ENOSYS || errno == EPERM || errno == EACCES)
           << strerror(errno);
@@ -2593,6 +2607,43 @@ TEST_F(MemoryBackingDeathTest, ReadOnlyOffsetAliasUsesFileKeyWithAndWithoutProcm
         },
         ::testing::ExitedWithCode(0), "");
   }
+}
+
+TEST(MemoryBackingTest, ConcurrentTextScansPreserveStablePagePermissions) {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  constexpr size_t count = 384;
+  auto *region = static_cast<uint8_t *>(
+      mmap(nullptr, page * count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(region, MAP_FAILED);
+  // Split the text across many reads. A native mapping change ahead
+  // of the stable pages shifts their byte offsets in /proc/self/maps.
+  for (size_t i = 32; i < count; i += 2)
+    ASSERT_EQ(mprotect(region + i * page, page, PROT_READ), 0);
+  std::atomic<unsigned> errors{0};
+  std::jthread changes([&](std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      for (size_t i = 0; i < 32; i += 2)
+        if (syscall(SYS_mprotect, region + i * page, page, PROT_READ))
+          ++errors;
+      if (syscall(SYS_mprotect, region, page * 32, PROT_READ | PROT_WRITE))
+        ++errors;
+    }
+  });
+  {
+    std::array<std::jthread, 4> readers;
+    for (auto &reader : readers)
+      reader = std::jthread([&] {
+        set_syscall_error(SYS_ioctl, ENOTTY);
+        for (int scan = 0; scan != 64; ++scan)
+          if (rocjitsu::amdgpu::LegacyAddressSpaceTestAccess::page_writability(
+                  region + (count - 1) * page) != rocjitsu::amdgpu::PageWritability::Writable)
+            ++errors;
+      });
+  }
+  changes.request_stop();
+  changes.join();
+  EXPECT_EQ(errors.load(), 0u);
+  EXPECT_EQ(munmap(region, page * count), 0);
 }
 
 void check_file_export_across_ipc_namespaces() {

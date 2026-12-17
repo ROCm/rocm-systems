@@ -67,9 +67,10 @@ struct ImageFields {
 };
 
 /// RDNA1 through RDNA3.5 document the clamped and raw GET_LOD channels.
-/// W7900 and R9700 captures also return zero for the selected Z and W channels.
+/// W7900, Radeon 8060S and R9700 captures also return zero for the selected Z and W channels.
 inline bool image_lod_mask_supported(rocjitsu::IsaFamily arch, uint32_t mask) {
-  return !(mask & 0xcu) || arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna4;
+  return !(mask & 0xcu) || arch == rocjitsu::IsaFamily::Rdna3 ||
+         arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4;
 }
 
 /// GET_LOD packs selected channels into consecutive registers. A dropped query returns zero.

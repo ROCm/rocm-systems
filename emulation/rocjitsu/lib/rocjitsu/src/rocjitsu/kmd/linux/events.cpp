@@ -34,11 +34,7 @@ void write_event_slot(void *page, size_t page_size, uint32_t event_id, uint64_t 
 
 } // namespace
 
-EventState::~EventState() {
-  if (backing_fd_ >= 0) {
-    libc_passthrough().close(backing_fd_);
-  }
-}
+EventState::~EventState() = default;
 
 void EventState::adopt_page(void *ptr, size_t size) {
   assert(ptr && "adopt_page called with null pointer");
@@ -196,18 +192,17 @@ void EventState::reset() {
 
 bool EventState::is_closing() const { return closing_.load(std::memory_order_acquire); }
 
-int EventState::ensure_backing(size_t length, const std::function<int(size_t)> &create_backing) {
+int EventState::ensure_backing(size_t length,
+                               const std::function<PrivateKfdFd(size_t)> &create_backing) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (backing_fd_ >= 0) {
-    return backing_fd_;
-  }
-  backing_fd_ = create_backing(length);
-  return backing_fd_;
+  if (!backing_fd_)
+    backing_fd_ = create_backing(length);
+  return backing_fd_.get();
 }
 
 int EventState::backing_fd() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return backing_fd_;
+  return backing_fd_.get();
 }
 
 size_t EventState::waiter_count(uint32_t event_id) const {
@@ -307,6 +302,7 @@ int EventState::reset_event(void *arg) {
 
 /// @brief Block until waited events satisfy the predicate, or timeout/close.
 int EventState::wait_events(void *arg, uint32_t process_id) {
+  DeferCancellation guard;
   assert(arg && "wait_events called with null arg");
   auto *args = static_cast<kfd_ioctl_wait_events_args *>(arg);
   auto *ev_data = reinterpret_cast<kfd_event_data *>(args->events_ptr);
@@ -403,12 +399,23 @@ int EventState::wait_events(void *arg, uint32_t process_id) {
   };
 
   bool is_poll = (args->timeout == 0);
-  if (is_poll) {
-    // Poll mode.
-  } else if (args->timeout == kWaitEventsInfiniteMs) {
-    my_cv.wait(lock, is_ready);
-  } else {
-    my_cv.wait_for(lock, std::chrono::milliseconds(args->timeout), is_ready);
+  if (!is_poll) {
+    // A native condition wait reacquires the mutex before thread cleanup.
+    // Remove every pointer to stack state before unlocking, even when
+    // pthread_exit bypasses C++ destruction.
+    guard.allow(
+        [&] {
+          if (args->timeout == kWaitEventsInfiniteMs)
+            my_cv.wait(lock, is_ready);
+          else
+            my_cv.wait_for(lock, std::chrono::milliseconds(args->timeout), is_ready);
+          return 0;
+        },
+        [&] {
+          unregister_waiters();
+          lock.unlock();
+          std::vector<EventWaiter>().swap(waiters);
+        });
   }
 
   unregister_waiters();
@@ -515,6 +522,10 @@ int SimulatedKfd::create_event_ioctl(KfdProcess &proc, void *arg) {
     if (it == proc.allocations_.end() || !it->second.host_ptr) {
       it = proc.allocations_.find(raw);
     }
+    // EventState borrows the page beyond this operation. Staged or
+    // retiring allocations can lose their mapping without another ioctl.
+    if (it != proc.allocations_.end() && it->second.unavailable())
+      return -EAGAIN;
     if (it != proc.allocations_.end() && it->second.host_ptr) {
       util::Logger::vm("CREATE_EVENT: adopted event page handle=", it->first, " ptr=0x", std::hex,
                        reinterpret_cast<uintptr_t>(it->second.host_ptr), " size=", std::dec,

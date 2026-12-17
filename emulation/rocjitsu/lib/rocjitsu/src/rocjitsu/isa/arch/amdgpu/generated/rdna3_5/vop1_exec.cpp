@@ -36,7 +36,10 @@ void VMovB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 RJ_NOINLINE void VMovB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_move<false>(*this, wf, vdst, src0, 0);
+  amdgpu::arith::execute_dpp_move<false>(
+      *this, wf, vdst, src0,
+      ((dpp_modifiers_.absolute & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
+          ((dpp_modifiers_.negate & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u));
 }
 
 void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -618,7 +621,10 @@ void VMovB16Vop1::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 RJ_NOINLINE void VMovB16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_move<true>(*this, wf, vdst, src0, 0);
+  amdgpu::arith::execute_dpp_move<true>(
+      *this, wf, vdst, src0,
+      ((dpp_modifiers_.absolute & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
+          ((dpp_modifiers_.negate & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u));
 }
 
 void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1099,6 +1105,7 @@ void VMovreldB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, rel_dst, rel_src);
@@ -1140,6 +1147,7 @@ RJ_NOINLINE void VMovreldB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, rel_dst, rel_src);
@@ -1171,6 +1179,7 @@ void VMovrelsB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, vdst, rel_src);
@@ -1209,6 +1218,7 @@ RJ_NOINLINE void VMovrelsB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, vdst, rel_src);
@@ -1253,6 +1263,7 @@ void VMovrelsdB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, rel_dst, rel_src);
@@ -1304,6 +1315,7 @@ RJ_NOINLINE void VMovrelsdB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) 
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, rel_dst, rel_src);
@@ -1348,6 +1360,7 @@ void VMovrelsd2B32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, rel_dst, rel_src);
@@ -1399,6 +1412,7 @@ RJ_NOINLINE void VMovrelsd2B32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf)
   if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
     amdgpu::dpp::apply_dpp8(rel_src, dpp8_lane_sel_, dpp_fi_, rel_staged_src, wf);
   }
+  amdgpu::dpp::apply_source_modifiers(rel_src, rel_staged_src, wf, 1ULL << 31, dpp_modifiers_, 0);
   ScopedOperandDelegate rel_staged_src_binding(rel_src,
                                                rel_staged_src ? &*rel_staged_src : nullptr);
   amdgpu::arith::execute_move32(*this, wf, rel_dst, rel_src);

@@ -31,6 +31,8 @@ test_categories:
       - "DdaIpcEligibilityTest.*"
       - "DdaFabricEligibilityTest.*"
       - "DdaFabricLL128EligibilityTest.*"
+      - "DdaFabricHierEligibilityTest.*"
+      - "DdaFabricHierBlocksTest.*"
       - "DdaFabricMaxBlocksTest.*"
       - "DdaFabricScratchSizingTest.*"
       - "RcclDdaTierThresholds.*"

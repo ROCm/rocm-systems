@@ -69,7 +69,8 @@ workload's own exit code (128 + N if signal N killed it), after writing the CSV 
 
 "engaged" means the engine's mean over the steady window exceeds --engaged-threshold.
 The steady window discards --warmup fraction at each end, so process start-up and teardown
-do not drag the mean down.
+do not drag the mean down. --warmup must be at least 0 and less than 0.5. If no sample falls
+inside the window, all samples are used and the summary says so.
 """
 
 import argparse
@@ -377,8 +378,8 @@ def main():
     ap.add_argument("--json", dest="use_json", action="store_true",
                     help="ask amd-smi for JSON (more robust if your build supports it)")
     ap.add_argument("--warmup", type=float, default=0.15,
-                    help="fraction of the run discarded at each end before averaging "
-                         "(default 0.15)")
+                    help="fraction of the run discarded at each end before averaging, at "
+                         "least 0 and less than 0.5 (default 0.15)")
     ap.add_argument("--engaged-threshold", type=float, default=1.0,
                     help="an engine counts as engaged if its window mean exceeds this "
                          "percentage (default 1.0)")
@@ -411,6 +412,13 @@ def main():
     # --- one GPU only: with "all", amd-smi prints every GPU and their values would merge.
     if str(a.gpu).strip().lower() == "all":
         print("--gpu takes a single GPU; 'all' would merge every GPU's values", file=sys.stderr)
+        return 2
+
+    # --- --warmup is discarded at each end of the run, so 0.5 or more would leave no
+    # steady window at all, and a negative value would widen it past the run.
+    if not 0.0 <= a.warmup < 0.5:
+        print("--warmup must be at least 0 and less than 0.5, since that fraction of the run "
+              "is discarded at each end (got %s)" % a.warmup, file=sys.stderr)
         return 2
 
     # --- --probe: take one sample, print what was parsed, and exit. Use it to check the
@@ -618,9 +626,17 @@ def main():
     achieved = "%.1f Hz" % ((len(ticks) - 1) / gap) if gap > 0 else "n/a"
 
     # --- steady-state window: drop --warmup of the run at each end so start-up and
-    # teardown don't drag the means down. A run too short to keep anything uses all rows.
+    # teardown don't drag the means down. If no sample falls inside the window, all samples
+    # are used, and the summary says so rather than show the empty window.
     lo, hi = span * a.warmup, span * (1.0 - a.warmup)
-    steady = [r for r in rows if lo <= r[0] <= hi] or rows
+    steady = [r for r in rows if lo <= r[0] <= hi]
+    if steady:
+        window = ("steady window %.1f-%.1f s, discarding %.0f%% at each end"
+                  % (lo, hi, a.warmup * 100))
+    else:
+        steady = rows
+        window = ("steady window empty after discarding %.0f%% at each end: using all samples"
+                  % (a.warmup * 100))
 
     # Group the steady-window values by (xcp, block), then by engine slot.
     per = {}
@@ -631,8 +647,7 @@ def main():
     out = []
     out.append("samples %d over %.1f s  (%s achieved, %.1f Hz requested)"
                % (len(ticks), span, achieved, 1.0 / a.interval if a.interval else 0))
-    out.append("steady window %.1f-%.1f s, discarding %.0f%% at each end"
-               % (lo, hi, a.warmup * 100))
+    out.append(window)
     out.append("engaged threshold: mean busy > %.1f%%" % a.engaged_threshold)
     out.append("")
     # Per group: each engine's mean over the steady window. An engine is engaged when its
