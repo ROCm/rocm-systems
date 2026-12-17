@@ -298,8 +298,7 @@ note_submission(const hsa::Queue&              queue,
     ctx->record.count_dispatches(dispatches);
 }
 
-void
-note_foreign_dispatch(uint64_t)
+void note_foreign_dispatch(uint64_t)
 {
     if(!any_range_open()) return;
 
@@ -315,8 +314,7 @@ note_foreign_dispatch(uint64_t)
     });
 }
 
-void
-note_device_write(uint64_t)
+void note_device_write(uint64_t)
 {
     if(!any_range_open()) return;
 

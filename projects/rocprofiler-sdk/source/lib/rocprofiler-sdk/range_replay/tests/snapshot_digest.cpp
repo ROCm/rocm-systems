@@ -60,7 +60,7 @@ struct pool_free_disabled
         rocprofiler::hsa::get_amd_ext_table()->hsa_amd_memory_pool_free_fn = m_saved;
     }
 
-    pool_free_disabled(const pool_free_disabled&)            = delete;
+    pool_free_disabled(const pool_free_disabled&) = delete;
     pool_free_disabled& operator=(const pool_free_disabled&) = delete;
 
 private:
@@ -253,6 +253,6 @@ TEST(range_replay_snapshot_digest, another_agents_allocations_are_not_compared)
 {
     const auto entry = mt::tracked_map_t{{ADDR_LOW, allocation(4096, 1)}};
     const auto now   = mt::tracked_map_t{{ADDR_LOW, allocation(4096, 1)},
-                                         {ADDR_HIGH, allocation(4096, 9, kOtherAgent)}};
+                                       {ADDR_HIGH, allocation(4096, 9, kOtherAgent)}};
     EXPECT_TRUE(mt::allocations_match(kAgent, entry, now));
 }

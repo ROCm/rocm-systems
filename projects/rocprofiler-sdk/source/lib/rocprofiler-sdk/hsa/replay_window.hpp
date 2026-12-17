@@ -26,9 +26,9 @@
 // helpers a replay window needs before it snapshots device memory.
 //
 // Kernel replay (single dispatch, driven from inside WriteInterceptor) and range replay (a range of
-// the application's code, driven from rocprofiler_range_replay_end) must agree on all of these: they share one
-// lock per agent, and both must exclude the same concurrent GPU work from their snapshot->restore
-// windows.
+// the application's code, driven from rocprofiler_range_replay_end) must agree on all of these:
+// they share one lock per agent, and both must exclude the same concurrent GPU work from their
+// snapshot->restore windows.
 
 #include "lib/common/logging.hpp"
 
