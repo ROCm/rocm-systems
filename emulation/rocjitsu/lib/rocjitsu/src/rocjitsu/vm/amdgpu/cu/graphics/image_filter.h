@@ -18,7 +18,7 @@ inline constexpr std::array<uint32_t, 8> kImagePerfScales{0, 2, 5, 7, 9, 11, 14,
 /// Remap a fixed8 mip fraction, snapping the outer transition intervals to
 /// one mip. Unlike LOD conversion, the remapped fraction is truncated.
 inline uint32_t image_mip_fraction(uint32_t fraction, uint32_t perf_mip, uint32_t perf_mod) {
-  return rj_arith_detail_image_mip_fraction(fraction, perf_mip, perf_mod);
+  return rj_internal_arith_detail_image_mip_fraction(fraction, perf_mip, perf_mod);
 }
 
 /// GFX11/12 reciprocal mantissas for a ten-fraction-bit norm input in [1, 2).
@@ -180,14 +180,14 @@ public:
 inline ImageFootprint image_footprint(double xu, double xv, double yu, double yv, uint32_t width,
                                       uint32_t height, std::array<int, 4> rounding_directions = {},
                                       uint64_t cpu_flags = 0) {
-  const rj_arith_image_gradients input{{xu, xv, 0},
-                                       {yu, yv, 0},
-                                       {rounding_directions[0], rounding_directions[1],
-                                        rounding_directions[2], rounding_directions[3]},
-                                       0};
+  const rj_internal_arith_image_gradients input{{xu, xv, 0},
+                                                {yu, yv, 0},
+                                                {rounding_directions[0], rounding_directions[1],
+                                                 rounding_directions[2], rounding_directions[3]},
+                                                0};
   const uint32_t extents[] = {width, height, 1};
-  rj_arith_image_footprint result{};
-  rj_arith_detail_image_footprint(cpu_flags, &input, extents, 2, &result);
+  rj_internal_arith_image_footprint result{};
+  rj_internal_arith_detail_image_footprint(cpu_flags, &input, extents, 2, &result);
   return {{result.fixed[0], result.fixed[1], result.fixed[3], result.fixed[4]},
           {result.norms[0], result.norms[1]},
           {result.lods[0], result.lods[1]}};

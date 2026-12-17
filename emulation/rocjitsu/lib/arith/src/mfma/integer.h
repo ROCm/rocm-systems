@@ -124,8 +124,10 @@ void matrix_i8_kernel(uint64_t controls, bool clamp, bool clamp_per_pass, uint32
                       const uint32_t *const *c) {
   constexpr int lanes = Wmma ? 32 : 64;
   alignas(64) uint32_t left[M * K * Batch], right[M * K * Batch];
-  matrix_i8_decode<M * K * Batch, lanes>(a, left, !Wmma || (controls & RJ_ARITH_WMMA_SIGNED_A));
-  matrix_i8_decode<M * K * Batch, lanes>(b, right, !Wmma || (controls & RJ_ARITH_WMMA_SIGNED_B));
+  matrix_i8_decode<M * K * Batch, lanes>(a, left,
+                                         !Wmma || (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_A));
+  matrix_i8_decode<M * K * Batch, lanes>(b, right,
+                                         !Wmma || (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_B));
   alignas(64) uint32_t result[Batch][M][M];
   for (int batch = 0; batch < Batch; ++batch) {
     alignas(64) uint32_t rows[M][K], columns[K][M];

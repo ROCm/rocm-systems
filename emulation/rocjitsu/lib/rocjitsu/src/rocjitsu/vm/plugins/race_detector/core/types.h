@@ -94,6 +94,13 @@ enum class EventStatus {
   RETIRED        // Fully retired; no longer referenced.
 };
 
+/// Kind of LDS hazard, named by the earlier access and then the current one.
+enum class LdsHazard : uint8_t {
+  ReadAfterWrite,  ///< The current access reads bytes of an unordered write.
+  WriteAfterRead,  ///< The current access writes bytes of an unordered read.
+  WriteAfterWrite, ///< The current access writes bytes of an unordered write.
+};
+
 /// Describes a detected race condition. Used by the race detection layer
 /// to report violations without depending on any exception type.
 struct RaceViolation {
@@ -101,6 +108,7 @@ struct RaceViolation {
   int wave;     ///< Wave that triggered the violation.
   int lane;     ///< Lane within the wave, or -1 for no lane (scalar or tensor DMA).
   bool isWrite; ///< True if the violating access was a write.
+  LdsHazard hazard;
   Dim3d workgroupId;
   EventId conflictingEvent; ///< Exact pending memory event that caused the violation.
 
@@ -108,10 +116,10 @@ struct RaceViolation {
   /// The conflicting bytes are the barrier cell a tensor transfer arrives at.
   bool conflictsWithBarrierArrive = false;
 
-  RaceViolation(int index, int wave, int lane, bool isWrite, Dim3d workgroupId,
+  RaceViolation(int index, int wave, int lane, bool isWrite, LdsHazard hazard, Dim3d workgroupId,
                 EventId conflictingEvent)
-      : index(index), wave(wave), lane(lane), isWrite(isWrite), workgroupId(workgroupId),
-        conflictingEvent(conflictingEvent) {}
+      : index(index), wave(wave), lane(lane), isWrite(isWrite), hazard(hazard),
+        workgroupId(workgroupId), conflictingEvent(conflictingEvent) {}
 };
 
 struct WaitCounterUpdate {

@@ -345,12 +345,15 @@ struct BoundaryFacts {
 [[nodiscard]] bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape,
                                                uint32_t maximum);
 
-inline constexpr std::array<uint32_t, 3> kPublicationWorkgroupShape = {64, 1, 1};
+[[nodiscard]] constexpr std::array<uint32_t, 3> publication_workgroup_shape(uint32_t wave_size) {
+  return {2 * wave_size, 1, 1};
+}
 
 [[nodiscard]] constexpr bool admits_publication_workgroup(uint32_t maximum,
-                                                          const std::array<uint32_t, 3> &required) {
-  return maximum >= kPublicationWorkgroupShape[0] &&
-         (required == std::array<uint32_t, 3>{} || required == kPublicationWorkgroupShape);
+                                                          const std::array<uint32_t, 3> &required,
+                                                          uint32_t wave_size) {
+  const std::array<uint32_t, 3> shape = publication_workgroup_shape(wave_size);
+  return maximum >= shape[0] && (required == std::array<uint32_t, 3>{} || required == shape);
 }
 
 enum class BarrierDrainProof : uint32_t {

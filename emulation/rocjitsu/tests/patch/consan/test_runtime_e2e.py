@@ -13,11 +13,28 @@ from consan_runtime_e2e import Driver, HardwareUnavailable, parse_target_argumen
 
 
 class RuntimeIntegration(unittest.TestCase):
-    def test_atomic_and_group_flat_geometry_uses_two_full_waves(self):
+    def test_atomic_flat_and_publication_geometry_uses_two_full_waves(self):
         for wave in (32, 64):
-            for case in ('atomic_u32_count', 'atomic_u32_read', 'flat_load_overlap'):
-                with self.subTest(wave=wave, case=case):
+            cases = (
+                ('atomic_u32_count', None),
+                ('atomic_u32_read', None),
+                ('flat_load_overlap', None),
+                ('publication', 'gfx1100'),
+                ('publication_no_release', 'gfx1100'),
+                ('publication_wrong_token', 'gfx1100'),
+                ('publication', 'gfx1201'),
+            )
+            if wave == 64:
+                cases += (
+                    ('publication_upper_exec', 'gfx1201'),
+                    ('publication', 'gfx942'),
+                    ('publication', 'gfx950'),
+                )
+            for case, target in cases:
+                with self.subTest(wave=wave, case=case, target=target):
                     argv = ['--case', case, '--wave-size', str(wave)]
+                    if target:
+                        argv += ['--target', target]
                     for extra in ([], ['--threads', str(2 * wave)]):
                         args = parse_target_arguments(
                             argparse.ArgumentParser(), argv + extra
@@ -39,6 +56,27 @@ class RuntimeIntegration(unittest.TestCase):
                             f'--workgroups 1 --threads {2 * wave}',
                             error.call_args.args[0],
                         )
+
+    def test_upper_exec_requires_gfx1201_wave64(self):
+        for target, wave in (('gfx1100', 64), ('gfx1201', 32)):
+            with self.subTest(target=target, wave=wave):
+                argv = [
+                    '--case',
+                    'publication_upper_exec',
+                    '--target',
+                    target,
+                    '--wave-size',
+                    str(wave),
+                ]
+                parser = argparse.ArgumentParser()
+                with mock.patch.object(
+                    parser, 'error', side_effect=ValueError
+                ) as error:
+                    with self.assertRaises(ValueError):
+                        parse_target_arguments(parser, argv)
+                self.assertIn(
+                    '--target gfx1201 --wave-size 64', error.call_args.args[0]
+                )
 
     def test_ordinary_geometry_keeps_its_default_and_explicit_overrides(self):
         argv = ['--case', 'grouped_disjoint', '--wave-size', '64']
