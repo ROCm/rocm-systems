@@ -100,10 +100,15 @@ TEST(HipFileThreadSafety, SharedLockExcludesScopedLock)
 TEST(HipFileThreadSafety, SharedLocksDontExcludeEachOther)
 {
     SharedMutex mutex;
-    SharedLock  lock{mutex};
 
-    const auto reader = std::async(std::launch::async, [&mutex] { SharedLock shared{mutex}; });
-    ASSERT_EQ(reader.wait_for(10s), std::future_status::ready);
+    // Declared before the lock, so that if the reader is blocked and the assertion returns, the lock is
+    // released before the future's destructor waits for the reader
+    std::future<void> reader;
+    {
+        SharedLock lock{mutex};
+        reader = std::async(std::launch::async, [&mutex] { SharedLock shared{mutex}; });
+        ASSERT_EQ(reader.wait_for(10s), std::future_status::ready);
+    }
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON
