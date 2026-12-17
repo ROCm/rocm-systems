@@ -5,11 +5,19 @@ if(NOT DEFINED ROCJITSU_SOURCE_DIR)
     message(FATAL_ERROR "ROCJITSU_SOURCE_DIR is required")
 endif()
 
-set(MES_ENGINE_SOURCES
-    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes_engine.h
-    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes_engine.cpp
+set(QUEUE_ENGINE_SOURCES
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/compute_queue_binding_factory.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/compute_queue_binding_factory.cpp
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/queue_registers.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/gfx12/mqd_v12.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_command.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/gfx12/mes_v12.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/gfx12/mes_protocol.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_protocol.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_engine.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/mes/mes_engine.cpp
 )
-foreach(SOURCE_FILE IN LISTS MES_ENGINE_SOURCES)
+foreach(SOURCE_FILE IN LISTS QUEUE_ENGINE_SOURCES)
     file(READ "${ROCJITSU_SOURCE_DIR}/${SOURCE_FILE}" SOURCE_CONTENT)
     foreach(
         FORBIDDEN_TOKEN
@@ -26,11 +34,14 @@ foreach(SOURCE_FILE IN LISTS MES_ENGINE_SOURCES)
     endforeach()
 endforeach()
 
-set(MES_FRONTEND_SOURCES
+set(QUEUE_FRONTEND_SOURCES
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/hqd_block_model.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/hqd_block_model.cpp
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/gfx1250/mes_registers.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.cpp
 )
-foreach(SOURCE_FILE IN LISTS MES_FRONTEND_SOURCES)
+foreach(SOURCE_FILE IN LISTS QUEUE_FRONTEND_SOURCES)
     file(READ "${ROCJITSU_SOURCE_DIR}/${SOURCE_FILE}" SOURCE_CONTENT)
     foreach(
         FORBIDDEN_TOKEN
@@ -49,6 +60,8 @@ foreach(SOURCE_FILE IN LISTS MES_FRONTEND_SOURCES)
             "SdmaQueueRunner"
             "SdmaQueueBackend"
             "CommandProcessorQueueBackend"
+            "assign_queue_owner_cp"
+            "make_compute_queue_binding_factory"
             "register_gfx_address_space"
             "register_unrouted_gfx_address_space"
             "replace_gfx_address_space_root"
@@ -59,7 +72,7 @@ foreach(SOURCE_FILE IN LISTS MES_FRONTEND_SOURCES)
         if(NOT TOKEN_POSITION EQUAL -1)
             message(
                 FATAL_ERROR
-                "${SOURCE_FILE} contains core MES semantic ${FORBIDDEN_TOKEN}"
+                "${SOURCE_FILE} contains core queue operation ${FORBIDDEN_TOKEN}"
             )
         endif()
     endforeach()

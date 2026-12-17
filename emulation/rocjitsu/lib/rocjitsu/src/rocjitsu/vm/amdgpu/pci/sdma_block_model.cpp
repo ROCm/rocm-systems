@@ -277,14 +277,7 @@ DoorbellDisposition SdmaBlockModel::submit_doorbell(uint64_t byte_offset, uint64
       runtime->ring.active = configured.ring.active;
     }
 
-    switch (process_queue(*runtime, write_pointer)) {
-    case amdgpu::QueueSubmissionStatus::Accepted:
-      return DoorbellDisposition::Complete;
-    case amdgpu::QueueSubmissionStatus::Retry:
-      return DoorbellDisposition::Retry;
-    case amdgpu::QueueSubmissionStatus::Faulted:
-      return DoorbellDisposition::Faulted;
-    }
+    return amdgpu::doorbell_disposition(process_queue(*runtime, write_pointer));
   }
   return DoorbellDisposition::Ignored;
 }

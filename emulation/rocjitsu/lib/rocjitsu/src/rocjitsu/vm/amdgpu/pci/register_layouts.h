@@ -6,6 +6,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_ring.h"
 #include "rocjitsu/vm/amdgpu/pci/ip_discovery.h"
+#include "rocjitsu/vm/amdgpu/pm4/pm4_packet_types.h"
 #include "rocjitsu/vm/amdgpu/queue_registers.h"
 
 #include <array>
@@ -14,6 +15,24 @@
 #include <optional>
 
 namespace rocjitsu {
+
+struct HqdRegisterLayout {
+  uint32_t selector;
+  uint32_t first;
+  uint32_t last;
+  uint32_t active;
+  uint32_t dequeue;
+  uint32_t dequeue_mask;
+  uint32_t drain_request;
+  uint32_t reset_request;
+  uint32_t save_request;
+  const amdgpu::Pm4KernelPacketFormat &kernel_packets;
+  uint32_t kernel_queue_mask;
+  uint32_t privileged_queue_bit;
+  uint32_t slots;
+  uint8_t interrupt_node;
+  std::optional<uint32_t> (*select_slot)(uint32_t selector);
+};
 
 struct GraphicsCacheRegisters {
   uint32_t data_operation;

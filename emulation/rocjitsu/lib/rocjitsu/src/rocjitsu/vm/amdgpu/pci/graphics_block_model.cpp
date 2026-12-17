@@ -41,6 +41,13 @@ std::optional<uint32_t> gb_addr_config(const GraphicsDiscoveryInfo &graphics) {
 
 } // namespace
 
+bool write_gc_scratch_register(IpRegisterWindow &registers, uint64_t register_dword,
+                               uint32_t value) {
+  const std::optional<uint64_t> scratch = registers.resolve(kGcControlSegment, kScratchRegister0);
+  return scratch && register_dword == *scratch / sizeof(uint32_t) &&
+         registers.write(kGcControlSegment, kScratchRegister0, value);
+}
+
 GraphicsBlockModel::GraphicsBlockModel(IpRegisterWindow registers, uint32_t gb_addr_config,
                                        const GraphicsRegisterLayout &layout)
     : IpBlockModel("the graphics core", std::move(registers)), layout_(layout),

@@ -173,6 +173,16 @@ bool MemoryHubBlockModel::reset() {
   return defined;
 }
 
+bool MemoryHubBlockModel::is_invalidation_request(uint64_t byte_offset) const {
+  const auto first = registers_.resolve(kHubSegment, layout_->request);
+  return first && byte_offset >= *first && byte_offset - *first < kInvalidationEngines * 4;
+}
+
+bool MemoryHubBlockModel::is_invalidation_acknowledgement(uint64_t byte_offset) const {
+  const auto first = registers_.resolve(kHubSegment, layout_->acknowledge);
+  return first && byte_offset >= *first && byte_offset - *first < kInvalidationEngines * 4;
+}
+
 bool MemoryHubBlockModel::publish_gart(PciMemoryAccess &memory) {
   if (!soc_) {
     return false;

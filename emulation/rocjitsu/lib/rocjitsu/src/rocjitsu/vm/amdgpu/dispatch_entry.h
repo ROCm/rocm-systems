@@ -769,6 +769,17 @@ struct ComputeQueueRecord : ComputeQueueConfig {
                              packet_format == QueuePacketFormat::Pm4 ? sizeof(uint32_t)
                                                                      : sizeof(uint64_t)) {}
 
+  VmAccessOutcome publish_pm4_read_pointer() {
+    if (!read_pointer_journal.publication_pending()) {
+      return VmAccessOutcome::Complete;
+    }
+    const auto outcome = read_pointer_journal.publish();
+    if (outcome == VmAccessOutcome::Complete && packet_callbacks.publish_read_pointer) {
+      packet_callbacks.publish_read_pointer(read_pointer_journal.cursor() % (ring_size / 4));
+    }
+    return outcome;
+  }
+
   /// Registers survive IB return; command frames retain their own fetch positions.
   ComputeCommandState commands;
   Pm4DispatchState dispatches;

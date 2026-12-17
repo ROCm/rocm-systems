@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/gfx9/kiq_packets.h"
 #include "rocjitsu/vm/amdgpu/gfx9/sdma_ring.h"
 #include "rocjitsu/vm/amdgpu/pci/register_layouts.h"
 
@@ -13,6 +14,35 @@ constexpr bool has_nbif79_registers(const IpBlock &block) {
 }
 
 inline constexpr uint32_t kGfx9GrbmGfxCntl = 0x0022;
+
+// GC 9.4.3 GRBM_GFX_CNTL and the CP_MQD_BASE_ADDR..CP_HQD_AQL_DISPATCH_ID_HI bank.
+constexpr std::optional<uint32_t> hqd_slot(uint32_t selector) {
+  const uint32_t mec = (selector >> 2) & 3;
+  const uint32_t pipe = selector & 3;
+  const uint32_t queue = (selector >> 8) & 7;
+  if (mec != 1 && mec != 2) {
+    return std::nullopt;
+  }
+  return ((mec - 1) * 4 + pipe) * 8 + queue;
+}
+
+inline constexpr HqdRegisterLayout kGc9Hqd = {
+    .selector = kGfx9GrbmGfxCntl,
+    .first = 0x1245,
+    .last = 0x127f,
+    .active = 0x1247,
+    .dequeue = 0x125d,
+    .dequeue_mask = 7,
+    .drain_request = 1,
+    .reset_request = 2,
+    .save_request = 3,
+    .kernel_packets = amdgpu::kGfx9KiqPackets,
+    .kernel_queue_mask = (1u << 31) | (1u << 30),
+    .privileged_queue_bit = 1u << 31,
+    .slots = 2 * 4 * 8,
+    .interrupt_node = 1, // XCD0 in AID0
+    .select_slot = hqd_slot,
+};
 
 constexpr GraphicsRegisterLayout gc9_layout() {
   return {

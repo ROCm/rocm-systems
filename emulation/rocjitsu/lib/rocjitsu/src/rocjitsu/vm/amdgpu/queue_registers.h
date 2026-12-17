@@ -75,4 +75,45 @@ template <QueueRegisterReader Read>
                     (read(layout.doorbell) & (1u << 28)) != 0};
 }
 
+/// @brief Compute ring fields decoded from a hardware queue descriptor.
+struct ComputeHqd {
+  uint64_t ring_base = 0;
+  uint64_t read_pointer_address = 0;
+  uint64_t write_pointer_address = 0;
+  uint64_t ring_dwords = 0;
+  uint32_t doorbell_offset = 0;
+  bool active = false;
+};
+
+// Dword offsets from CP_HQD_ACTIVE in GC 9.5, GC 12.1 and the GC 12.1 MQD.
+inline constexpr uint32_t kHqdActive = 0;
+inline constexpr uint32_t kHqdVmid = 1;
+inline constexpr uint32_t kHqdBase = 6;
+inline constexpr uint32_t kHqdReadPointer = 8;
+inline constexpr uint32_t kHqdReadPointerAddress = 9;
+inline constexpr uint32_t kHqdPollAddress = 11;
+inline constexpr uint32_t kHqdDoorbell = 13;
+inline constexpr uint32_t kHqdControl = 15;
+inline constexpr uint32_t kHqdAqlControl = 51;
+
+/// @brief Read ring fields relative to CP_HQD_ACTIVE.
+/// @details An unrepresentable ring has zero capacity. The frontend decides
+/// whether activation comes from the registers or a firmware command.
+template <QueueRegisterReader Read>
+[[nodiscard]] constexpr ComputeHqd decode_compute_hqd(const Read &read) {
+  const uint64_t base = read_queue_pair(read, kHqdBase);
+  const uint32_t size = read(kHqdControl) & 0x3f;
+  const uint32_t doorbell = read(kHqdDoorbell);
+  const uint64_t dwords = size < 30 ? uint64_t{1} << (size + 1) : 0;
+  // Compare in 256-byte units before shifting the base. The inclusive
+  // last byte must fit even when the base and size fit individually.
+  const bool fits = dwords != 0 && base <= ((UINT64_MAX - (dwords * sizeof(uint32_t) - 1)) >> 8);
+  return {.ring_base = base << 8,
+          .read_pointer_address = read_queue_pair(read, kHqdReadPointerAddress),
+          .write_pointer_address = read_queue_pair(read, kHqdPollAddress),
+          .ring_dwords = fits ? dwords : 0,
+          .doorbell_offset = doorbell & kQueueDoorbellOffsetMask,
+          .active = (read(kHqdActive) & 1u) != 0 && (doorbell & (1u << 30)) != 0};
+}
+
 } // namespace rocjitsu::amdgpu

@@ -6,6 +6,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/pci/ip_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/register_layouts.h"
+#include "rocjitsu/vm/amdgpu/sdma/packet_dialect.h"
 
 namespace rocjitsu {
 
@@ -18,7 +19,7 @@ struct GraphicsCoreProfile {
   IpBlockVersion version;
   IsaFamily isa;
   GraphicsRegisterLayout graphics;
-  std::unique_ptr<IpBlockModel> (*make_queue)(const IpBlock &, IpRegisterWindow);
+  std::unique_ptr<IpBlockModel> (*make_queue)(IpRegisterWindow);
   const PciBootFirmware *firmware;
 };
 
@@ -37,6 +38,7 @@ struct NbifProfile {
   bool (*supports)(const IpBlock &);
   uint32_t hdp_flush;
   std::unique_ptr<IpBlockModel> (*make_registers)(const GpuPciDeviceSpec &, IpRegisterWindow);
+  std::optional<amdgpu::SdmaHdpRegisters> (*sdma_hdp)(const IpRegisterWindow &) = nullptr;
 };
 
 struct ManagementBlockProfile {
@@ -54,6 +56,11 @@ struct PciBlockProfile {
   NbifProfile nbif;
   std::span<const ManagementBlockProfile> management;
 };
+
+template <typename Model, const auto &Layout>
+std::unique_ptr<IpBlockModel> make_queue_block(IpRegisterWindow registers) {
+  return std::make_unique<Model>(std::move(registers), Layout);
+}
 
 /// @brief A block the device knows how to model, and what to do without it.
 ///

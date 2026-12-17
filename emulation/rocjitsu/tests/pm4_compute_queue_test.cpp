@@ -1442,6 +1442,28 @@ TEST_F(Pm4ComputeQueueTest, EngineNotificationRejectsDisabledInvalidAndFaultedQu
   EXPECT_EQ(memory->load<uint32_t>(kReadPointer), 0u);
 }
 
+TEST_F(Pm4ComputeQueueTest, NativeComputeQueuesRejectKernelInterfacePackets) {
+  const std::vector<std::vector<uint32_t>> packets{
+      {0xc006a000, 0, 0, 0, 0, 0, 0, 0},           // SET_RESOURCES
+      {0xc0033700, 1u << 16, 0x2894, 0, 0x7c0001}, // WRITE_DATA
+      {0xc0053c00, 3, 0x28a6, 0, 1, 1, 32},        // WAIT_REG_MEM
+      {0xc0009800, 0x40000071},                    // INVALIDATE_TLBS
+  };
+  for (const auto &packet : packets) {
+    SCOPED_TRACE(packet.front());
+    for (size_t index = 0; index < packet.size(); ++index) {
+      memory->store<uint32_t>(kRing + 4 * index, packet[index]);
+    }
+    const auto id = attach({});
+    ASSERT_NE(id, 0u);
+    ASSERT_EQ(cp->notify_pm4_queue_doorbell(id, packet.size()), QueueSubmissionStatus::Accepted);
+    service();
+    EXPECT_EQ(cp->notify_pm4_queue_doorbell(id, packet.size()), QueueSubmissionStatus::Faulted);
+    EXPECT_EQ(memory->load<uint32_t>(kReadPointer), 0u);
+    ASSERT_TRUE(cp->unregister_pm4_queue_registration(id));
+  }
+}
+
 TEST_F(Pm4ComputeQueueTest, NativeRegisterWritesRequireSupportedCallbacks) {
   for (const uint32_t opcode : {0x79u, 0xbeu}) {
     SCOPED_TRACE(opcode);

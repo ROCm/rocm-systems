@@ -24,7 +24,7 @@ rj_add_object_library(rocjitsu_vm_amdgpu
     gpu_queue_registry.cpp
     legacy_address_space.cpp
     iod.cpp
-    mes_engine.cpp
+    mes/mes_engine.cpp
     pm4/pm4_data_transfer.cpp
     pm4/pm4_packet_processor.cpp
     sdma_packet_processor.cpp

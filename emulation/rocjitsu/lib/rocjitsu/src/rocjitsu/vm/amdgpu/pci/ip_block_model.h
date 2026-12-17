@@ -36,6 +36,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_ring.h"
 #include "rocjitsu/vm/amdgpu/pci/register_aperture.h"
+#include "rocjitsu/vm/amdgpu/queue_doorbell.h"
 
 #include <cstdint>
 #include <memory>
@@ -98,13 +99,7 @@ struct RegisterClaim {
   uint32_t count = 1;         ///< Consecutive registers claimed.
 };
 
-/// @brief What a block did with a deferred doorbell notification.
-enum class DoorbellDisposition : uint8_t {
-  Ignored,  ///< The doorbell does not belong to this block.
-  Complete, ///< The block consumed the notification without deferred work.
-  Retry,    ///< A transient dependency prevented completion; retry this block only.
-  Faulted,  ///< The notification or its retained work failed terminally.
-};
+using amdgpu::DoorbellDisposition;
 
 /// @brief One published block instance's registers, addressed as its own
 ///        headers address them.
