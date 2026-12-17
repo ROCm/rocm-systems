@@ -565,6 +565,17 @@ TEST_F(MesEngineStateTest, PasidDoesNotClaimTheSameNumericVmidRoute) {
   EXPECT_TRUE(gpu_vm_.unregister_address_space(routed));
 }
 
+TEST_F(MesEngineStateTest, RejectsAnSdmaRingBaseThatWouldWrapToAValidAddress) {
+  write_sdma_add_frame(kRing, 1);
+  // The base is in 256-byte units. Bit 56 must not disappear on conversion.
+  const uint64_t base = kMqd + sizeof(uint32_t);
+  store<uint64_t>(base, load<uint64_t>(base) | (uint64_t{1} << 56));
+  EXPECT_EQ(notify(kFrameDwords), rocjitsu::amdgpu::MesDoorbellDisposition::Faulted);
+  EXPECT_EQ(engine_.active_queues(), 0u);
+  EXPECT_EQ(sdma_scheduler_.active_queues(), 0u);
+  EXPECT_EQ(load<uint64_t>(kCompletion), 0u);
+}
+
 TEST_F(MesEngineStateTest, MalformedSdmaMqdIsRejectedBeforeQueueCommit) {
   write_sdma_add_frame(kRing, 1);
   store<uint64_t>(kMqd + 7 * sizeof(uint32_t), 0);

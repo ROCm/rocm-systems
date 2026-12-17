@@ -47,6 +47,7 @@ class SoC;
 class MesBlockModel;
 class SdmaBlockModel;
 class SmuBlockModel;
+struct PciBlockProfile;
 class NbifHdpBlockModel;
 namespace amdgpu {
 class SdmaPacketCallbacks;
@@ -509,6 +510,7 @@ private:
   /// @details Points into @ref spec_, which is declared above it so it is built
   /// second and destroyed first, and which nothing mutates afterwards.
   IpBlockIndex blocks_;
+  const PciBlockProfile *const block_profile_;
 
   /// @brief Register storage, one entry per dword of the aperture.
   ///
