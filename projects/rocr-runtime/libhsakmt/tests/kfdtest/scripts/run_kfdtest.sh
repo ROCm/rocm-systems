@@ -209,6 +209,30 @@ printGpuNodelist() {
     done
 }
 
+# Kernel log lines that mean the GPU or the kernel broke, whichever test was
+# running. MES REMOVE_QUEUE/SUSPEND timeouts are excluded: the reset tests expect
+# them while a hung queue is removed.
+FULL_RESET_FATAL='device lost from bus|GPU reset\([0-9]+\) failed|failed to respond to msg=|WARNING: |BUG: |Oops|possible circular locking|hard LOCKUP|soft lockup|blocked for more than [0-9]+ seconds'
+FULL_RESET_FATAL_OK='failed to respond to msg=(REMOVE_QUEUE|SUSPEND)'
+
+# reset_full_cycle: print the kernel log lines since uptime $1 (seconds) that
+# match FULL_RESET_FATAL; fail if there are any or the log cannot be read. Each
+# test checks the log only from its own SetUp to its TearDown, so this catches
+# what happens in between: the GPU teardown that finishes after a kfdtest
+# process has exited, before the next one starts.
+fullResetLogCheck() {
+    local since=$1 log bad
+    if ! log=$(dmesg 2>/dev/null); then
+        echo "Error: cannot read the kernel log (dmesg); run reset_full_cycle as root"
+        return 1
+    fi
+    bad=$(awk -v t="$since" '{s=$0; sub(/^\[ */, "", s); split(s, a, "]"); if (a[1] + 0 >= t) print}' \
+              <<< "$log" | grep -E "$FULL_RESET_FATAL" | grep -vE "$FULL_RESET_FATAL_OK")
+    [ -z "$bad" ] && return 0
+    echo "$bad"
+    return 1
+}
+
 # Run KfdTest independently. Two global variables set by command-line
 # will influence the tests as indicated below
 #   PLATFORM - If set all tests will run with this platform filter
@@ -299,8 +323,24 @@ runKfdTest() {
                     echo "Note: -g given, running reset_full_cycle once instead of $runs times"
                     runs=1
                 fi
+                # Between runs and after the last one, the kernel log since the
+                # previous run started is checked (fullResetLogCheck). The runs stay
+                # back to back; only the last one is followed by a wait.
+                if ! dmesg > /dev/null 2>&1; then
+                    echo "Error: cannot read the kernel log (dmesg); run reset_full_cycle as root"
+                    ((aggregate_fail+=1))
+                    break
+                fi
                 for ((run = 1; run <= runs; run++)); do
+                    if [ "$run" -gt 1 ] && ! out=$(fullResetLogCheck "$runStart"); then
+                        echo "$out"
+                        echo "Kernel log since run $((run - 1))/$runs started on node $hsaNode shows" \
+                             "a GPU or kernel failure (above), stopping"
+                        ((aggregate_fail+=1))
+                        break 2
+                    fi
                     echo "++++ Node $hsaNode: run $run/$runs ++++"
+                    runStart=$(awk '{print $1}' /proc/uptime)
                     $GDB $KFDTEST "--node=$hsaNode" $gtestFilter $GTEST_ARGS
                     if [ "$?" != "0" ]; then
                         echo "Run $run/$runs failed on node $hsaNode, stopping"
@@ -309,6 +349,15 @@ runKfdTest() {
                         break 2
                     fi
                 done
+                echo "Waiting ${FULL_RESET_SETTLE}s for the GPU teardown of run $runs/$runs"
+                sleep "$FULL_RESET_SETTLE"
+                if ! out=$(fullResetLogCheck "$runStart"); then
+                    echo "$out"
+                    echo "Kernel log since run $runs/$runs started on node $hsaNode shows" \
+                         "a GPU or kernel failure (above), stopping"
+                    ((aggregate_fail+=1))
+                    break
+                fi
                 echo "---- Finished testing node $hsaNode ($nodeName) ----"
             else
                 echo ""
@@ -392,12 +441,19 @@ esac
 
 # reset_full_cycle repeats its single full-reset test KFDTEST_FULL_RESET_RUNS
 # times (default 10) per node, each in its own kfdtest process, and stops the
-# whole profile at the first failing run. Only the normal per-node path repeats;
-# -d, -c and -t run it once.
+# whole profile at the first failing run. Between runs, and
+# KFDTEST_FULL_RESET_SETTLE_S seconds (default 15) after the last one, it also
+# fails on GPU or kernel errors in the kernel log (fullResetLogCheck). Only the
+# normal per-node path repeats; -d, -c and -t run it once, without these checks.
 if [ "$PLATFORM" == "reset_full_cycle" ]; then
     FULL_RESET_RUNS=${KFDTEST_FULL_RESET_RUNS-10}
     if ! [[ "$FULL_RESET_RUNS" =~ ^[1-9][0-9]{0,5}$ ]]; then
         echo "Error: KFDTEST_FULL_RESET_RUNS must be a positive integer, got '$FULL_RESET_RUNS'"
+        exit 1
+    fi
+    FULL_RESET_SETTLE=${KFDTEST_FULL_RESET_SETTLE_S-15}
+    if ! [[ "$FULL_RESET_SETTLE" =~ ^[0-9]{1,4}$ ]]; then
+        echo "Error: KFDTEST_FULL_RESET_SETTLE_S must be a whole number of seconds, got '$FULL_RESET_SETTLE'"
         exit 1
     fi
 fi

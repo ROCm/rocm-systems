@@ -110,8 +110,14 @@ only on a box you can afford to lose until it reboots; gfx950 (HWS) passes it.
 
 Full-reset tests (named *FullReset*) are not part of the multi-test profiles.
 reset_full_cycle runs KFDResetTest.CycleNoLeakFullReset repeatedly, one
-kfdtest process per run (with -d, -c or -t it runs once). Run any other one
-in its own kfdtest invocation, on an otherwise idle box:
+kfdtest process per run (with -d, -c or -t it runs once). Each test checks the
+kernel log only while it runs, but part of the GPU teardown finishes after its
+kfdtest process exits. So before every run after the first, and
+KFDTEST_FULL_RESET_SETTLE_S seconds (default 15) after the last one, the profile
+also fails on GPU or kernel errors logged since the previous run started (bus
+loss, a failed reset, MES timeouts other than REMOVE_QUEUE/SUSPEND, kernel
+warnings, oopses, lockups), naming that run. It needs root to read the log. Run
+any other full-reset test in its own kfdtest invocation, on an otherwise idle box:
 
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.SmokeGpuRecoverFullReset
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.SmokeHangHwsFullReset_HwsOnly   (HWS only)
