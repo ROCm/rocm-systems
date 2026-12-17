@@ -871,7 +871,23 @@ public:
     return {0, 0};
   }
 
-  void report_fault(uint64_t address) const { address_space_->report_vm_fault(vmid_, address); }
+  /// @brief Report a VM-layer refusal of @p access at @p address.
+  /// @details A write or atomic the VM refused on a page it could have read was
+  /// refused on protection, as an issued store would report it. A mapped host
+  /// page that cannot be read, such as a USERPTR page changed to PROT_NONE, is
+  /// not present to the GPU, nor is a page the driver has not granted it.
+  void report_fault(uint64_t address, VmAccessKind access) const {
+    const bool modifies = access == VmAccessKind::Write || access == VmAccessKind::Atomic;
+    const bool granted =
+        !access_admission_ ||
+        access_admission_(address, 1, VmAccessKind::Read).outcome == VmAccessOutcome::Complete;
+    const bool readable = granted && address_space_->has_host_backing(address, vmid_, 1) &&
+                          (vmid_ == 0 || !address_space_->is_mapped(address, vmid_) ||
+                           address_space_->has_readable_host_backing(address, vmid_, 1));
+    const MemoryFaultCause cause =
+        modifies && readable ? MemoryFaultCause::ReadOnly : MemoryFaultCause::NotPresent;
+    address_space_->report_vm_fault(vmid_, address, cause);
+  }
   void set_client_pid(pid_t client_pid) {
     address_space_->set_process_client_pid(vmid_, client_pid);
   }
@@ -966,7 +982,8 @@ AddressSpaceHandle LegacyGpuVmAdapter::register_address_space(
   }
   const AddressSpaceHandle handle = gpu_vm_->register_address_space(
       vmid, binding, binding,
-      [binding](uint64_t address, VmAccessKind) { binding->report_fault(address); }, true);
+      [binding](uint64_t address, VmAccessKind access) { binding->report_fault(address, access); },
+      true);
   if (!handle) {
     return {};
   }
