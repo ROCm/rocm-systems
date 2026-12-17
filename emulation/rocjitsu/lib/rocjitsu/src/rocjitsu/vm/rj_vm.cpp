@@ -8,6 +8,7 @@
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
@@ -166,11 +167,20 @@ rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, 
                                               peer_discovery(loaded, *s->vm, daemon),
                                               loaded.system_graph.explicit_manifest, loaded.pci)
             : s->vm->driver()->setup_topology(loaded.device, num_xcds, loaded.pci);
-    if (!topology_ready) {
+    // An embedded host needs only the in-memory device table. An
+    // inherited hard file-size limit can prevent writing the topology,
+    // while keeper-backed shared memory still works.
+    if (!topology_ready && (rocjitsu::PrivateKfdFd::observes_replacements() ||
+                            !s->vm->driver()->topology().metadata_limited())) {
       emit_error.emit() << "failed to generate simulated KFD topology";
       return ROCJITSU_STATUS_ERROR;
     }
-    s->vm->driver()->open();
+    // Embedded hosts address processes by ID. They need no synthetic fd,
+    // and their native dup2/dup3 calls bypass our ownership tracking.
+    if (!s->vm->driver()->open_local_process()) {
+      emit_error.emit() << "failed to open simulated KFD process";
+      return ROCJITSU_STATUS_ERROR;
+    }
   }
 
   s->vm->log_arithmetic_policy();

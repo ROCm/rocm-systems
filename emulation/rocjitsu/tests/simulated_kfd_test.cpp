@@ -16,6 +16,7 @@
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/virtual_machine.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 #include "util/diagnostic.h"
 #include "util/unique_handle.h"
 
@@ -2694,7 +2695,7 @@ TEST_F(SimulatedKfdTest, ProcessAddressedDoorbellMmapPublishesCanonicalMemfd) {
 }
 
 void create_daemon_sdma_queue(rocjitsu::SimulatedKfd &daemon, uint32_t process_id,
-                              kfd_ioctl_create_queue_args &create) {
+                              kfd_ioctl_create_queue_args &create, bool reject_doorbell = false) {
   kfd_ioctl_alloc_memory_of_gpu_args allocation{};
   allocation.gpu_id = daemon.gpu_id();
   allocation.size = 4096;
@@ -2716,10 +2717,25 @@ void create_daemon_sdma_queue(rocjitsu::SimulatedKfd &daemon, uint32_t process_i
   create.read_pointer_address = allocation.va_addr + 2048;
   create.write_pointer_address = allocation.va_addr + 2056;
   create.queue_percentage = 100;
+  if (reject_doorbell) {
+    daemon.stage_daemon_allocations();
+    kfd_ioctl_alloc_memory_of_gpu_args first{};
+    first.gpu_id = gpu_id;
+    first.size = 4096;
+    first.flags = KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+    auto second = first;
+    second.size = 8192;
+    ASSERT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &first), 0);
+    EXPECT_FALSE(daemon.dup_mmap_memfd(process_id, first.mmap_offset));
+    EXPECT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &second), -EAGAIN);
+    EXPECT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_CREATE_QUEUE, &create), -EAGAIN);
+    EXPECT_EQ(daemon.find_process(process_id)->gpu(0).doorbell_monitor_page, nullptr);
+    ASSERT_EQ(daemon.finish_allocation_delivery(process_id, first.handle, true), 0);
+  }
   ASSERT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_CREATE_QUEUE, &create), 0);
 }
 
-void check_daemon_gpu_doorbell(bool queue_first) {
+void check_daemon_gpu_doorbell(bool queue_first, bool reject_doorbell = false) {
   util::StringDiagnostic diagnostic;
   auto result = create_test_vm(diagnostic.emitter());
   ASSERT_TRUE(result.succeeded()) << diagnostic.message();
@@ -2736,7 +2752,7 @@ void check_daemon_gpu_doorbell(bool queue_first) {
   if (queue_first) {
     // ROCr's first queue creates the polling page before it requests GPUVM
     // access to the same doorbell slice.
-    ASSERT_NO_FATAL_FAILURE(create_daemon_sdma_queue(daemon, process_id, queue));
+    ASSERT_NO_FATAL_FAILURE(create_daemon_sdma_queue(daemon, process_id, queue, reject_doorbell));
     queue_monitor = process->gpu(0).doorbell_monitor_page;
     ASSERT_NE(queue_monitor, nullptr);
   }
@@ -2748,6 +2764,9 @@ void check_daemon_gpu_doorbell(bool queue_first) {
   doorbell.flags = KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
                    KFD_IOC_ALLOC_MEM_FLAGS_COHERENT;
   ASSERT_EQ(daemon.ioctl(process_id, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &doorbell), 0);
+  if (reject_doorbell) {
+    ASSERT_EQ(daemon.finish_allocation_delivery(process_id, doorbell.handle, false), 0);
+  }
   void *view = daemon.mmap(process_id, reinterpret_cast<void *>(doorbell.va_addr), doorbell.size,
                            PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
                            static_cast<off_t>(doorbell.mmap_offset));
@@ -2807,6 +2826,10 @@ TEST_F(SimulatedKfdTest, DaemonGpuDoorbellUsesClientAllocationAddressUntilUnmapp
 
 TEST_F(SimulatedKfdTest, DaemonGpuDoorbellReusesFirstSdmaQueueMonitorAndSlot) {
   check_daemon_gpu_doorbell(/*queue_first=*/true);
+}
+
+TEST_F(SimulatedKfdTest, PendingDoorbellCannotBecomeQueueMonitor) {
+  check_daemon_gpu_doorbell(/*queue_first=*/true, /*reject_doorbell=*/true);
 }
 
 TEST_F(SimulatedKfdTest, FailedDaemonSdmaPointerInitializationRecyclesDoorbell) {
@@ -2975,6 +2998,18 @@ TEST_F(SimulatedKfdTest, GuestDiscoveryOpenIsReleasedOnLastClose) {
   for (int cycle = 0; cycle < 2; ++cycle) {
     ASSERT_TRUE(guest.prepare_for_discovery());
 
+    const auto path = guest.topology_path();
+    ASSERT_FALSE(path.empty());
+    std::thread exhausted([&] {
+      rocjitsu::test::set_syscall_error(SYS_fcntl, EMFILE);
+      EXPECT_EQ(guest.open(), -1);
+      EXPECT_EQ(errno, EMFILE);
+    });
+    exhausted.join();
+    EXPECT_EQ(guest.local_open_ref_count(), 0u);
+    EXPECT_EQ(guest.topology_path(), path);
+    EXPECT_EQ(execution_driver->local_open_ref_count(), 1u);
+
     const int app_fd = guest.open();
     ASSERT_GE(app_fd, 0);
     EXPECT_EQ(execution_driver->local_open_ref_count(), 1u)
@@ -2985,6 +3020,257 @@ TEST_F(SimulatedKfdTest, GuestDiscoveryOpenIsReleasedOnLastClose) {
     EXPECT_EQ(execution_driver->local_open_ref_count(), 0u)
         << "last guest close must release the simulated process";
   }
+}
+
+TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
+  rocjitsu::test::close_inherited_test_log();
+  constexpr size_t span = 160U << 20;
+  const auto page = static_cast<size_t>(getpagesize());
+  auto *range =
+      static_cast<char *>(mmap(nullptr, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(range, MAP_FAILED);
+  ASSERT_EQ(munmap(range + page, span - 2 * page), 0);
+  // A glibc malloc arena also fits in this hole. Keep allocations
+  // on the caller even when procfs itself needs a private file table.
+  const auto caller = syscall(SYS_gettid);
+  rlimit saved{};
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+  const rlimit limit{3, saved.rlim_max};
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
+  const int status = rocjitsu::read_proc_file("/proc/self/maps", [&](rocjitsu::ProcReader f) {
+    if (syscall(SYS_gettid) != caller)
+      return EINVAL;
+    std::string text(16384, ' ');
+    return f.invoke(SYS_read, text.data(), text.size()) > 0 ? 0 : EIO;
+  });
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
+  ASSERT_EQ(status, 0);
+  // Replace the hole after the observer returns. glibc can retain
+  // heap arenas beyond thread exit.
+  ASSERT_EQ(mmap(range, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0), range);
+  EXPECT_EQ(munmap(range, span), 0);
+  std::jthread([] {
+    std::string text(16384, 'x');
+    EXPECT_EQ(text[8192], 'x');
+  }).join();
+}
+
+TEST(PrivateKfdFdTest, AConcurrentObserverStaysOutsideSparseReservations) {
+  rocjitsu::test::close_inherited_test_log();
+  constexpr size_t span = 10U << 20;
+  const auto page = static_cast<size_t>(getpagesize());
+  auto *range =
+      static_cast<char *>(mmap(nullptr, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(range, MAP_FAILED);
+  ASSERT_EQ(munmap(range + page, span - 2 * page), 0);
+  // An unrelated diagnostic cannot know another thread's future destination.
+  rocjitsu::IsolatedFileTable observer;
+  ASSERT_EQ(observer.start(-1), 0);
+  ASSERT_FALSE(observer.overlaps(reinterpret_cast<uintptr_t>(range), span));
+  ASSERT_EQ(
+      mmap(range, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0),
+      range);
+  range[page] = 'x';
+  EXPECT_EQ(observer.call([&] { return static_cast<int>(range[page]); }), 'x');
+  EXPECT_EQ(munmap(range, span), 0);
+}
+
+// Linux may still be flushing a displaced file after installing
+// the new target. A FILE close can then free the source. No private
+// family of aliases may escape there, but VM queries must progress.
+TEST(PrivateKfdFdTest, QueryDuringInstalledSwapAfterSourceClose) {
+  rocjitsu::test::close_inherited_test_log();
+  using Files = rocjitsu::PrivateKfdFd;
+  const int source = open("/dev/null", O_RDONLY);
+  const int target = open("/dev/zero", O_RDONLY);
+  ASSERT_GE(source, 3);
+  ASSERT_GE(target, 3);
+  Files::Replacement swap;
+  ASSERT_TRUE(swap.reserve(source, target));
+  EXPECT_EQ(dup2(source, target), target);
+  EXPECT_EQ(close(source), 0);
+  EXPECT_EQ(rocjitsu::read_vm_maps([](rocjitsu::ProcReader fd) {
+              char first;
+              return fd.invoke(SYS_read, &first, 1) == 1 ? 0 : EIO;
+            }),
+            0);
+  Files owned;
+  EXPECT_GE(owned.ensure([] { return eventfd(0, EFD_CLOEXEC); }), 3);
+  swap.returned();
+  swap.finish(true);
+  EXPECT_EQ(close(target), 0);
+}
+
+TEST(PrivateKfdFdTest, SwapDuringAllocationCannotClaimTheApplicationFile) {
+  const int source = eventfd(9, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(source, 0);
+  const int target = dup(source);
+  ASSERT_GE(target, 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  ASSERT_TRUE(pending.reserve(source, target));
+  EXPECT_EQ(close(target), 0);
+  rocjitsu::PrivateKfdFd owner;
+  bool installed = false;
+  const int fd = owner.ensure([&] {
+    const int candidate = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (!installed) {
+      installed = true;
+      // Swap before the allocator returns, but delay the notification
+      // until after capture, as if dup3 were paused at syscall exit.
+      EXPECT_EQ(dup3(source, target, O_CLOEXEC), target);
+      EXPECT_EQ(close(source), 0);
+      EXPECT_EQ(open("/dev/null", O_RDONLY | O_CLOEXEC), source);
+    }
+    return candidate;
+  });
+  EXPECT_GE(fd, 0);
+  EXPECT_NE(fd, target);
+  EXPECT_FALSE(pending.complete());
+  EXPECT_TRUE(pending.finish());
+  eventfd_t count = 0;
+  EXPECT_EQ(eventfd_read(target, &count), 0);
+  EXPECT_EQ(count, 9u);
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(source), 0);
+}
+
+TEST(PrivateKfdFdTest, StreamCannotFreeTargetDuringAnUntaggedAllocation) {
+  const int source = open("/dev/null", O_RDONLY);
+  ASSERT_GE(source, 0);
+  const int target = dup(source);
+  ASSERT_GE(target, 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  ASSERT_TRUE(pending.reserve(source, target));
+  ASSERT_EQ(dup3(source, target, O_CLOEXEC), target);
+  std::atomic<bool> attempted{false};
+  std::jthread closer;
+  rocjitsu::PrivateKfdFd owner;
+  int created = owner.ensure([&] {
+    if (closer.joinable())
+      return -1;
+    closer = std::jthread([&] {
+      attempted.store(true);
+      attempted.notify_one();
+      EXPECT_EQ(rocjitsu::PrivateKfdFd::close_stream(target, [&] { return close(target); }), 0);
+    });
+    attempted.wait(false);
+    return eventfd(0, EFD_CLOEXEC);
+  });
+  ASSERT_TRUE(closer.joinable());
+  closer.join();
+  EXPECT_GE(created, 0);
+  EXPECT_NE(created, target);
+  pending.returned();
+  EXPECT_FALSE(pending.complete());
+  EXPECT_TRUE(pending.finish());
+  EXPECT_EQ(fcntl(target, F_GETFD), -1);
+  EXPECT_EQ(close(source), 0);
+}
+
+TEST(PrivateKfdFdTest, LateCollisionCannotRepeatAWriter) {
+  const int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(wake, 0);
+  const int target = dup(wake);
+  ASSERT_GE(target, 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  ASSERT_TRUE(pending.reserve(wake, target));
+  pending.returned();
+  rocjitsu::PrivateKfdFd owner;
+  int calls = 0;
+  EXPECT_EQ(owner.ensure_once([&] {
+    ++calls;
+    EXPECT_EQ(eventfd_write(wake, 1), 0);
+    EXPECT_EQ(close(target), 0);
+    return dup(wake);
+  }),
+            -1);
+  EXPECT_FALSE(owner);
+  EXPECT_EQ(calls, 1);
+  pending.complete();
+  EXPECT_TRUE(pending.finish());
+  eventfd_t count = 0;
+  EXPECT_EQ(eventfd_read(wake, &count), 0);
+  EXPECT_EQ(count, 1u);
+  EXPECT_EQ(dup(wake), target);
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(wake), 0);
+}
+
+TEST(PrivateKfdFdTest, CloseAfterVacancyCheckLeavesTheLastSlotFree) {
+  const int source = open("/dev/null", O_RDONLY);
+  ASSERT_GE(source, 0);
+  const int target = dup(source);
+  ASSERT_GE(target, 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  ASSERT_TRUE(pending.reserve(source, target));
+  ASSERT_EQ(dup3(source, target, O_CLOEXEC), target);
+  // Before userspace observes the swap, a full table must not reach
+  // a factory that could take a newly freed slot without identifying it.
+  rlimit saved{};
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+  auto limited = saved;
+  limited.rlim_cur = target + 1;
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limited), 0);
+  bool called = false;
+  const int unswapped = rocjitsu::PrivateKfdFd::allocate([&] {
+    called = true;
+    return -1;
+  });
+  const int error = errno;
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
+  EXPECT_FALSE(called);
+  EXPECT_EQ(unswapped, -1);
+  EXPECT_EQ(error, EMFILE);
+  pending.returned();
+  bool first = true;
+  rocjitsu::PrivateKfdFd owner;
+  EXPECT_EQ(owner.ensure([&] {
+    if (!first) {
+      errno = EMFILE;
+      return -1;
+    }
+    first = false;
+    EXPECT_EQ(close(target), 0);
+    const int fd = eventfd(0, EFD_CLOEXEC);
+    EXPECT_EQ(fd, target);
+    return fd;
+  }),
+            -1);
+  EXPECT_EQ(errno, EMFILE);
+  pending.complete();
+  EXPECT_TRUE(pending.finish());
+  EXPECT_EQ(dup(source), target);
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(source), 0);
+}
+
+// Exercise the hardware guest's deferred-close handoff without a device.
+TEST(PrivateKfdFdTest, ReplacementDisarmsDetachedOwnerOnlyOnSuccess) {
+  int ends[2];
+  ASSERT_EQ(pipe(ends), 0);
+  int target;
+  {
+    rocjitsu::PrivateKfdFd owner;
+    target = owner.ensure([&] { return dup(ends[0]); });
+    ASSERT_GE(target, 0);
+    rocjitsu::PrivateKfdFd detached = std::move(owner);
+    ASSERT_EQ(owner.get(), -1);
+    const int fresh = owner.ensure([&] { return dup(ends[0]); });
+    ASSERT_GE(fresh, 0);
+    ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(target, [&] { return dup2(-1, target); }), -1);
+    EXPECT_EQ(detached.get(), target);
+    ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(target, [&] { return dup2(ends[1], target); }),
+              target);
+    EXPECT_EQ(detached.get(), -1);
+    EXPECT_EQ(owner.get(), fresh);
+  }
+  ASSERT_EQ(write(target, "x", 1), 1);
+  char value;
+  ASSERT_EQ(read(ends[0], &value, 1), 1);
+  EXPECT_EQ(value, 'x');
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(ends[0]), 0);
+  EXPECT_EQ(close(ends[1]), 0);
 }
 
 TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
@@ -3018,19 +3304,62 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   ASSERT_GE(hidden_fd, 0);
   int pipefd[2];
   ASSERT_EQ(::pipe(pipefd), 0);
-  ASSERT_EQ(::dup2(pipefd[0], hidden_fd), hidden_fd);
+  ASSERT_EQ(
+      rocjitsu::PrivateKfdFd::replace(hidden_fd, [&] { return ::dup2(pipefd[0], hidden_fd); }),
+      hidden_fd);
   ASSERT_EQ(::close(pipefd[0]), 0);
 
-  EXPECT_EQ(guest.invalidate_primary_fd(hidden_fd),
-            rocjitsu::LinuxKfd::PrimaryInvalidation::kClearedKeepRefs);
+  EXPECT_EQ(guest.fd(), -1);
+  const auto guest_minor = rocjitsu::GuestKfdTestAccess::render_minor(guest);
+  EXPECT_FALSE(guest.handles_drm_render_minor(guest_minor));
+  EXPECT_EQ(guest.gpu_info_for_render_minor(guest_minor), nullptr);
+  EXPECT_TRUE(guest.redirect_sysfs_path("/sys/class/kfd/kfd/topology").empty());
+  EXPECT_TRUE(guest.topology_path().empty());
+  // A dup can arrive before any ioctl has restored guest readiness.
+  ASSERT_TRUE(guest.retain_local_open());
+  EXPECT_EQ(guest.local_open_ref_count(), 2u);
+  EXPECT_EQ(guest.close(), 0);
   EXPECT_EQ(execution_driver->fd(), -1);
   EXPECT_EQ(execution_driver->local_open_ref_count(), 1u)
       << "hidden-fd overwrite must not release GuestKfd's backend open";
   EXPECT_EQ(execution_driver->local_process_id(), process_id);
 
+  // Recovery can restore the host fd and still fail to rebuild the overlay.
+  // Neither a subsequent open nor discovery may accept that partial state.
+  {
+    rocjitsu::test::ScopedEnvironmentVariable invalid_root("ROCJITSU_RUNTIME_DIR", "/dev/null");
+    EXPECT_FALSE(guest.prepare_for_discovery());
+    EXPECT_GE(guest.fd(), 0);
+    EXPECT_EQ(guest.open(), -1);
+    EXPECT_EQ(guest.local_open_ref_count(), 1u);
+  }
+  // A pending cancellation must survive the native I/O during recovery
+  // without abandoning any private file or the guest mutex.
+  struct Recovery {
+    rocjitsu::GuestKfd &guest;
+    int result = -1;
+  } recovery{guest};
+  pthread_t thread{};
+  ASSERT_EQ(pthread_create(
+                &thread, nullptr,
+                [](void *arg) -> void * {
+                  auto &r = *static_cast<Recovery *>(arg);
+                  kfd_ioctl_get_version_args version{};
+                  pthread_cancel(pthread_self());
+                  r.result = r.guest.ioctl(AMDKFD_IOC_GET_VERSION, &version);
+                  pthread_testcancel();
+                  return nullptr;
+                },
+                &recovery),
+            0);
+  void *result = nullptr;
+  ASSERT_EQ(pthread_join(thread, &result), 0);
+  EXPECT_EQ(result, PTHREAD_CANCELED);
+  EXPECT_EQ(recovery.result, 0);
   kfd_ioctl_get_version_args version{};
   EXPECT_EQ(guest.ioctl(AMDKFD_IOC_GET_VERSION, &version), 0)
       << "the surviving app open must keep the simulated process usable";
+  EXPECT_FALSE(guest.topology_path().empty());
 
   const int reopened_fd = guest.open();
   ASSERT_GE(reopened_fd, 0);
@@ -3047,6 +3376,20 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   EXPECT_EQ(::close(app_fd), 0);
   EXPECT_EQ(guest.close(), 0);
   EXPECT_EQ(execution_driver->local_open_ref_count(), 0u);
+
+  // The simulator retains its private descriptor between guest opens.
+  const int idle_fd = execution_driver->fd();
+  ASSERT_GE(idle_fd, 0);
+  EXPECT_TRUE(guest.owns_fd(idle_fd));
+  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(idle_fd, [&] { return ::dup2(pipefd[1], idle_fd); }),
+            idle_fd);
+  EXPECT_FALSE(guest.owns_fd(idle_fd));
+  const int next = guest.open();
+  ASSERT_GE(next, 0);
+  EXPECT_NE(execution_driver->fd(), idle_fd);
+  EXPECT_EQ(::close(next), 0);
+  EXPECT_EQ(guest.close(), 0);
+  EXPECT_EQ(::close(idle_fd), 0);
 
   EXPECT_EQ(::close(hidden_fd), 0);
   EXPECT_EQ(::close(pipefd[1]), 0);

@@ -66,6 +66,7 @@ RJ_DIAGNOSTIC_POP
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -3417,6 +3418,30 @@ TEST_F(KfdIoctlTest, IpcPromotionRetriesBeforeAndAfterLocalWriteback) {
   kfd_ioctl_ipc_export_handle_args exported{};
   exported.handle = allocation.handle;
   exported.gpu_id = kGpuId;
+  // Prevent a safe pin above the busy target while leaving low capacity
+  // for the guarded fallback. Failure must precede any GPU writeback.
+  const int slot = fcntl(backing_fd, F_DUPFD_CLOEXEC, 63);
+  ASSERT_GE(slot, 0);
+  rlimit saved{};
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  const int source = dup(backing_fd);
+  ASSERT_GE(source, 0);
+  ASSERT_TRUE(pending.reserve(source, slot));
+  const rlimit limited{static_cast<rlim_t>(slot + 1), saved.rlim_max};
+  EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &limited), 0);
+  EXPECT_EQ(rocjitsu::PrivateKfdFd::close_stream(
+                slot, [&] { return driver_->ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported); }),
+            -EBUSY);
+  EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
+  pending.returned();
+  pending.complete();
+  EXPECT_TRUE(pending.finish());
+  EXPECT_EQ(close(slot), 0);
+  EXPECT_EQ(close(source), 0);
+  expect_local_publication();
+  EXPECT_EQ(l2->backing_write_transactions(), writes);
+
   driver_->fail_next_alias_export_writeback_for_testing();
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported), -ENOMEM);
   EXPECT_EQ(read_backing(), (std::array<uint8_t, 2>{0x12, 0x34}));
