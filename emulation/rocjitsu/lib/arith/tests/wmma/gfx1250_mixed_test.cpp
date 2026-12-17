@@ -5,6 +5,7 @@
 #include "common/cpu.h"
 #include "common/floating_point.h"
 #include "common/matrix_formats.h"
+#include "common/registers.h"
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
@@ -71,10 +72,10 @@ template <int M, int Block = 0, typename Entry> void arithmetic(Entry entry) {
       }
       uint64_t controls = M == 32 ? 0 : uint64_t(fa) | (uint64_t(fb) << 3);
       if (fa & 1) {
-        controls |= RJ_ARITH_WMMA_MIXED_ABS_C;
+        controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C;
       }
       if (fb & 1 || M == 32) {
-        controls |= RJ_ARITH_WMMA_MIXED_NEG_C;
+        controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
       }
       // Distinct packed bytes exercise block selection and both scale halfwaves.
       for (int lane = 0; lane < 32; ++lane) {
@@ -102,17 +103,17 @@ template <int M, int Block = 0, typename Entry> void arithmetic(Entry entry) {
       };
       if constexpr (Block != 0) {
         controls |= uint64_t(asf) << 8 | uint64_t(bsf) << 10;
-        controls |= RJ_ARITH_WMMA_SCALE_ROW_A | RJ_ARITH_WMMA_SCALE_ROW_B;
+        controls |= RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_A | RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_B;
       }
       float expected[D][32];
       for (int row = 0; row < M; ++row) {
         for (int col = 0; col < 16; ++col) {
           int reg = 8 * (row / 16) + row % 8, lane = 16 * (row % 16 / 8) + col;
           double sum = std::bit_cast<float>(input[32 + reg][lane]);
-          if (controls & RJ_ARITH_WMMA_MIXED_ABS_C) {
+          if (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C) {
             sum = std::abs(sum);
           }
-          if (controls & RJ_ARITH_WMMA_MIXED_NEG_C) {
+          if (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C) {
             sum = -sum;
           }
           if constexpr (Block != 0) {
@@ -158,20 +159,21 @@ template <int M, int Block = 0, typename Entry> void arithmetic(Entry entry) {
             if constexpr (Block != 0) {
               const uint32_t *sa[] = {storage[Scale].data(), storage[Scale + 1].data()};
               const uint32_t *sb[] = {storage[Scale + 2].data(), storage[Scale + 3].data()};
-              status = entry(cpu | semantics, controls, d, a, b, c, sa, sb);
+              status = entry(cpu | semantics, controls, d, a, b, c, RegisterOperand{sa},
+                             RegisterOperand{sb});
             } else {
               status = entry(cpu | semantics, controls, d, a, b, c);
             }
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               EXPECT_EQ(storage, input);
               continue;
             }
-            ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
             for (int reg = 0; reg < D; ++reg) {
               for (int lane = 0; lane < 32; ++lane) {
-                expect_f32(d[reg][lane], expected[reg][lane], RJ_ARITH_SEMANTICS_LOOSE,
+                expect_f32(d[reg][lane], expected[reg][lane], RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                            /*atol=*/1e-4f, /*rtol=*/1e-5f);
               }
             }
@@ -181,27 +183,31 @@ template <int M, int Block = 0, typename Entry> void arithmetic(Entry entry) {
     }
   }
   if constexpr (Block != 0) {
-    EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_LOOSE, 3ULL << 8, nullptr, nullptr, nullptr, nullptr,
-                    nullptr, nullptr),
-              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 3ULL << 8, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   } else {
-    EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_LOOSE, 5, nullptr, nullptr, nullptr, nullptr),
-              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 5, nullptr, nullptr, nullptr, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   }
 }
-TEST(WmmaMixedGfx1250, F32_16x16x128) { arithmetic<16>(rj_arith_v_wmma_f32_16x16x128_f8f6f4_w32); }
-TEST(WmmaMixedGfx1250, F32_32x16x128) { arithmetic<32>(rj_arith_v_wmma_f32_32x16x128_f4_w32); }
+TEST(WmmaMixedGfx1250, F32_16x16x128) {
+  arithmetic<16>(rj_internal_arith_v_wmma_f32_16x16x128_f8f6f4_w32);
+}
+TEST(WmmaMixedGfx1250, F32_32x16x128) {
+  arithmetic<32>(rj_internal_arith_v_wmma_f32_32x16x128_f4_w32);
+}
 TEST(WmmaMixedGfx1250, scale16_16x16x128) {
-  arithmetic<16, 16>(rj_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32);
+  arithmetic<16, 16>(rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32);
 }
 TEST(WmmaMixedGfx1250, scale_16x16x128) {
-  arithmetic<16, 32>(rj_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32);
+  arithmetic<16, 32>(rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32);
 }
 TEST(WmmaMixedGfx1250, scale16_32x16x128) {
-  arithmetic<32, 16>(rj_arith_v_wmma_scale16_f32_32x16x128_f4_w32);
+  arithmetic<32, 16>(rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32);
 }
 TEST(WmmaMixedGfx1250, scale_32x16x128) {
-  arithmetic<32, 32>(rj_arith_v_wmma_scale_f32_32x16x128_f4_w32);
+  arithmetic<32, 32>(rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32);
 }
 
 // Verify nonfinite inputs, extreme/NaN/subnormal scales, subnormal/Inf/NaN C, and scale
@@ -326,10 +332,10 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
       const int reg = 8 * (row / 16) + row % 8;
       const int lane = 16 * (row % 16 / 8) + col;
       uint32_t c_bits = c_buf[reg][lane];
-      if (controls & RJ_ARITH_WMMA_MIXED_ABS_C) {
+      if (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C) {
         c_bits &= 0x7fffffffU;
       }
-      if (controls & RJ_ARITH_WMMA_MIXED_NEG_C) {
+      if (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C) {
         c_bits ^= 0x80000000U;
       }
       float acc = std::bit_cast<float>(c_bits);
@@ -373,12 +379,13 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
     }
     int status;
     if constexpr (Block != 0) {
-      status = entry(cpu | RJ_ARITH_SEMANTICS_LOOSE, controls, d_ptrs, a_ptrs, b_ptrs, c_ptrs,
-                     sa_ptrs, sb_ptrs);
+      status = entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, controls, d_ptrs, a_ptrs, b_ptrs,
+                     c_ptrs, RegisterOperand{sa_ptrs}, RegisterOperand{sb_ptrs});
     } else {
-      status = entry(cpu | RJ_ARITH_SEMANTICS_LOOSE, controls, d_ptrs, a_ptrs, b_ptrs, c_ptrs);
+      status =
+          entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, controls, d_ptrs, a_ptrs, b_ptrs, c_ptrs);
     }
-    ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+    ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
     for (int r = 0; r < D; ++r) {
       for (int lane = 0; lane < 32; ++lane) {
         const float exp_val = expected[r][lane];
@@ -387,7 +394,7 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
           // Verify subnormal C is preserved bit-for-bit (never flushed by VDPBF16PS).
           EXPECT_EQ(got[r][lane], std::bit_cast<uint32_t>(exp_val));
         } else {
-          expect_f32(got[r][lane], exp_val, RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-4f,
+          expect_f32(got[r][lane], exp_val, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-4f,
                      /*rtol=*/1e-5f);
         }
       }
@@ -400,42 +407,44 @@ TEST(WmmaMixedGfx1250, FallbackAndEdgeCases) {
   for (int fa : {0, 1, 2, 3, 4}) {
     for (int fb : {0, 1, 2, 3, 4}) {
       const uint64_t base = uint64_t(fa) | (uint64_t(fb) << 3);
-      check_fallback_and_edges<16, 0>(rj_arith_v_wmma_f32_16x16x128_f8f6f4_w32, base,
+      check_fallback_and_edges<16, 0>(rj_internal_arith_v_wmma_f32_16x16x128_f8f6f4_w32, base,
                                       /*zero_ab=*/true, /*inject_ab_nonfin=*/false, false);
-      check_fallback_and_edges<16, 0>(rj_arith_v_wmma_f32_16x16x128_f8f6f4_w32,
-                                      base | RJ_ARITH_WMMA_MIXED_ABS_C | RJ_ARITH_WMMA_MIXED_NEG_C,
+      check_fallback_and_edges<16, 0>(rj_internal_arith_v_wmma_f32_16x16x128_f8f6f4_w32,
+                                      base | RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C |
+                                          RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C,
                                       /*zero_ab=*/false, /*inject_ab_nonfin=*/true, false);
     }
   }
   // Unscaled 32x16x128 FP4 with subnormal/Inf/NaN C.
-  check_fallback_and_edges<32, 0>(rj_arith_v_wmma_f32_32x16x128_f4_w32, 0, true, false, false);
-  check_fallback_and_edges<32, 0>(rj_arith_v_wmma_f32_32x16x128_f4_w32, RJ_ARITH_WMMA_MIXED_NEG_C,
-                                  false, false, false);
+  check_fallback_and_edges<32, 0>(rj_internal_arith_v_wmma_f32_32x16x128_f4_w32, 0, true, false,
+                                  false);
+  check_fallback_and_edges<32, 0>(rj_internal_arith_v_wmma_f32_32x16x128_f4_w32,
+                                  RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C, false, false, false);
   // Scaled (Block=32 and Block=16): all scale formats (E8M0/E5M3/E4M3), scale row selectors,
   // NaN/subnormal scales, nonfinite FP8/BF8 A/B, and subnormal/Inf/NaN C.
   for (int sf = 0; sf < 3; ++sf) {
     const uint64_t sc = (uint64_t(sf) << 8) | (uint64_t((sf + 1) % 3) << 10) |
-                        ((sf & 1) ? RJ_ARITH_WMMA_SCALE_ROW_A : 0) |
-                        ((sf & 2) ? RJ_ARITH_WMMA_SCALE_ROW_B : 0);
+                        ((sf & 1) ? RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_A : 0) |
+                        ((sf & 2) ? RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_B : 0);
     for (int fmt : {0, 1, 2, 3, 4}) {
       const uint64_t ctrl = uint64_t(fmt) | (uint64_t(fmt) << 3) | sc;
-      check_fallback_and_edges<16, 32>(rj_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32, ctrl, true,
-                                       false, true);
-      check_fallback_and_edges<16, 32>(rj_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32, ctrl, false,
-                                       true, true);
-      check_fallback_and_edges<16, 16>(rj_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32, ctrl, true,
-                                       false, true);
-      check_fallback_and_edges<16, 16>(rj_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32, ctrl,
-                                       false, true, true);
+      check_fallback_and_edges<16, 32>(rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32,
+                                       ctrl, true, false, true);
+      check_fallback_and_edges<16, 32>(rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32,
+                                       ctrl, false, true, true);
+      check_fallback_and_edges<16, 16>(rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32,
+                                       ctrl, true, false, true);
+      check_fallback_and_edges<16, 16>(rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32,
+                                       ctrl, false, true, true);
     }
-    check_fallback_and_edges<32, 32>(rj_arith_v_wmma_scale_f32_32x16x128_f4_w32, sc, true, false,
-                                     true);
-    check_fallback_and_edges<32, 32>(rj_arith_v_wmma_scale_f32_32x16x128_f4_w32, sc, false, false,
-                                     true);
-    check_fallback_and_edges<32, 16>(rj_arith_v_wmma_scale16_f32_32x16x128_f4_w32, sc, true, false,
-                                     true);
-    check_fallback_and_edges<32, 16>(rj_arith_v_wmma_scale16_f32_32x16x128_f4_w32, sc, false, false,
-                                     true);
+    check_fallback_and_edges<32, 32>(rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32, sc, true,
+                                     false, true);
+    check_fallback_and_edges<32, 32>(rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32, sc, false,
+                                     false, true);
+    check_fallback_and_edges<32, 16>(rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32, sc,
+                                     true, false, true);
+    check_fallback_and_edges<32, 16>(rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32, sc,
+                                     false, false, true);
   }
 
   // Exact -0.0f preservation on unscaled 16x16x128 across all 24 non-(FP4, FP4) pairs and all
@@ -489,17 +498,17 @@ TEST(WmmaMixedGfx1250, FallbackAndEdgeCases) {
         for (int i = 0; i < 8; ++i) {
           d_p[i] = got[i].data();
         }
-        ASSERT_EQ(rj_arith_v_wmma_f32_16x16x128_f8f6f4_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, ctrl,
-                                                           d_p, an_p, b_p, c_p),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x128_f8f6f4_w32(
+                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ctrl, d_p, an_p, b_p, c_p),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int r = 0; r < 8; ++r) {
           for (int lane = 0; lane < 32; ++lane) {
             EXPECT_EQ(got[r][lane], 0x80000000U) << "fa=" << fa << " fb=" << fb << " cpu=" << cpu;
           }
         }
-        ASSERT_EQ(rj_arith_v_wmma_f32_16x16x128_f8f6f4_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, ctrl,
-                                                           d_p, ap_p, b_p, c_p),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x128_f8f6f4_w32(
+                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ctrl, d_p, ap_p, b_p, c_p),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int r = 0; r < 8; ++r) {
           for (int lane = 0; lane < 32; ++lane) {
             EXPECT_EQ(got[r][lane], 0x00000000U) << "fa=" << fa << " fb=" << fb << " cpu=" << cpu;

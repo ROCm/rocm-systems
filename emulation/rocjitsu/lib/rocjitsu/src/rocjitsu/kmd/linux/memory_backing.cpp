@@ -25,6 +25,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <limits>
+#include <linux/magic.h>
+#include <linux/memfd.h>
 #include <mutex>
 #include <new>
 #include <poll.h>
@@ -34,10 +36,13 @@
 #include <sys/prctl.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <vector>
 
 #if defined(__SANITIZE_ADDRESS__)
 #define RJ_MEMORY_BACKING_WITH_ASAN 1
@@ -137,7 +142,7 @@ int request_reopen(int socket, int mode,
 }
 
 int request_allocation_flags(int socket, kmd::KeeperOperation operation, uint32_t *flags,
-                             bool *present) {
+                             bool *present, uint32_t *gpu_id) {
   int reply[2];
   if (host_call(libc_passthrough().socketpair, ::socketpair, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
                 0, reply) != 0) {
@@ -145,7 +150,10 @@ int request_allocation_flags(int socket, kmd::KeeperOperation operation, uint32_
   }
   kmd::KeeperRequest request{};
   request.operation = operation;
-  request.size = operation == kmd::KeeperOperation::SetAllocationFlags ? *flags : 0;
+  request.name[0] = gpu_id != nullptr;
+  if (operation == kmd::KeeperOperation::SetAllocationFlags) {
+    request.set_export_policy(*flags, gpu_id ? *gpu_id : 0);
+  }
   const int sent = kmd::send_keeper_descriptor(socket, &request, sizeof(request), reply[1]);
   const int send_error = errno;
   host_close_fd(reply[1]);
@@ -161,7 +169,11 @@ int request_allocation_flags(int socket, kmd::KeeperOperation operation, uint32_
   const int receive_error = errno;
   host_close_fd(unexpected_fd);
   host_close_fd(reply[0]);
-  if (received != sizeof(response) || unexpected_fd >= 0 || response.error != 0) {
+  // A token can outlive the build that created it. Older keepers return
+  // the flags-only prefix; the zero-initialized owner then stays unknown.
+  const bool valid_size =
+      received == offsetof(kmd::KeeperAllocationFlagsReply, gpu_id) || received == sizeof(response);
+  if (!valid_size || unexpected_fd >= 0 || response.error != 0) {
     errno = received < 0 ? receive_error : response.error ? response.error : EPROTO;
     return -1;
   }
@@ -169,8 +181,31 @@ int request_allocation_flags(int socket, kmd::KeeperOperation operation, uint32_
     errno = EPROTO;
     return -1;
   }
+  if (gpu_id) {
+    *gpu_id = response.gpu_id;
+  }
   *flags = response.flags;
   *present = response.present != 0;
+  return 0;
+}
+
+// Keep the original flags attribute readable by older builds. Publish the
+// optional owner first so every newly published VRAM policy has its owner.
+constexpr char kExportGpuIdXattr[] = "user.rocjitsu.kfd_export_gpu_id";
+
+int read_native_export_gpu_id(int fd, uint32_t &gpu_id) {
+  const ssize_t size = ::fgetxattr(fd, kExportGpuIdXattr, &gpu_id, sizeof(gpu_id));
+  if (size < 0 && (errno == ENODATA || errno == EOPNOTSUPP)) {
+    gpu_id = 0;
+    return 0;
+  }
+  if (size < 0) {
+    return -1;
+  }
+  if (size != sizeof(gpu_id) || !gpu_id) {
+    errno = EPROTO;
+    return -1;
+  }
   return 0;
 }
 
@@ -1138,6 +1173,60 @@ bool kmd::is_device_memory_backing(int fd) {
          name.substr(kMemfdPrefix.size()).starts_with(kDeviceBackingNamePrefix);
 }
 
+std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags, int fd) {
+  size_t page = static_cast<size_t>(::getpagesize());
+  bool huge = false;
+  bool temporary = false;
+  if (flags & MAP_ANONYMOUS) {
+    fd = -1;
+    if (flags & MAP_HUGETLB) {
+      // A zero size selector asks for the host's default huge page size.
+      // An empty memfd reports it without reserving any huge pages.
+      const unsigned selector = static_cast<unsigned>(flags) >> MAP_HUGE_SHIFT;
+      fd = static_cast<int>(syscall(SYS_memfd_create, "rocjitsu_hugetlb",
+                                    MFD_CLOEXEC | MFD_HUGETLB | (selector << MFD_HUGE_SHIFT)));
+      if (fd < 0) {
+        return std::nullopt;
+      }
+      temporary = true;
+    }
+  } else {
+    kmd::KeeperTokenIdentity identity;
+    if (identify(fd, identity)) {
+      if (identity.shmid >= 0) {
+        fd = -1; // The keeper's System V regions use base pages.
+      } else {
+        fd = request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile);
+        if (fd < 0) {
+          return std::nullopt;
+        }
+        temporary = true;
+      }
+    }
+  }
+  if (fd >= 0) {
+    struct statfs fs {};
+    const int rc = ::fstatfs(fd, &fs);
+    const int error = errno;
+    if (temporary) {
+      host_close_fd(fd);
+    }
+    if (rc != 0) {
+      errno = error;
+      return std::nullopt;
+    }
+    huge = fs.f_type == HUGETLBFS_MAGIC;
+    if (huge) {
+      page = static_cast<size_t>(fs.f_bsize);
+    }
+  }
+  if (!length || !page || length > SIZE_MAX - (page - 1)) {
+    errno = EINVAL;
+    return std::nullopt;
+  }
+  return FixedMappingExtent{((length + page - 1) / page) * page, huge};
+}
+
 int stat_memory_backing(int fd, struct stat *result) {
   if (host_call(libc_passthrough().fstat_fn, ::fstat, fd, result) != 0) {
     return -1;
@@ -1231,8 +1320,9 @@ int reopen_memory_backing(int fd, int access_mode) {
         return -1;
       }
       uint32_t policy = 0;
-      if (get_memory_backing_alloc_flags(fd, &policy) != 1 ||
-          retain_memory_backing_export_policy(reopened, policy) != 0) {
+      uint32_t gpu_id = 0;
+      if (get_memory_backing_alloc_flags(fd, &policy, &gpu_id) != 1 ||
+          retain_memory_backing_export_policy(reopened, policy, gpu_id) != 0) {
         const int error = errno;
         host_close_fd(reopened);
         errno = error ? error : EPROTO;
@@ -1258,7 +1348,7 @@ int reopen_memory_backing(int fd, int access_mode) {
   return host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, access_mode, 0);
 }
 
-int get_memory_backing_alloc_flags(int fd, uint32_t *flags) {
+int get_memory_backing_alloc_flags(int fd, uint32_t *flags, uint32_t *gpu_id) {
   if (!flags) {
     errno = EINVAL;
     return -1;
@@ -1269,8 +1359,8 @@ int get_memory_backing_alloc_flags(int fd, uint32_t *flags) {
       return -1;
     }
     bool present = false;
-    return request_allocation_flags(fd, kmd::KeeperOperation::GetAllocationFlags, flags,
-                                    &present) == 0
+    return request_allocation_flags(fd, kmd::KeeperOperation::GetAllocationFlags, flags, &present,
+                                    gpu_id) == 0
                ? static_cast<int>(present)
                : -1;
   }
@@ -1286,18 +1376,46 @@ int get_memory_backing_alloc_flags(int fd, uint32_t *flags) {
     errno = EPROTO;
     return -1;
   }
+  if (gpu_id && read_native_export_gpu_id(fd, *gpu_id) != 0) {
+    return -1;
+  }
   *flags = policy.flags;
   return 1;
 }
 
-int set_memory_backing_alloc_flags(int fd, uint32_t flags) {
+int set_memory_backing_alloc_flags(int fd, uint32_t flags, uint32_t gpu_id) {
   kmd::KeeperTokenIdentity identity;
   if (identify(fd, identity)) {
     if (check_token_liveness(fd) != 0) {
       return -1;
     }
     bool present = false;
-    return request_allocation_flags(fd, kmd::KeeperOperation::SetAllocationFlags, &flags, &present);
+    return request_allocation_flags(fd, kmd::KeeperOperation::SetAllocationFlags, &flags, &present,
+                                    gpu_id ? &gpu_id : nullptr);
+  }
+  if (gpu_id) {
+    uint32_t existing_flags = 0;
+    uint32_t existing_gpu_id = 0;
+    const int tagged = get_memory_backing_alloc_flags(fd, &existing_flags, &existing_gpu_id);
+    if (tagged < 0) {
+      return -1;
+    }
+    if (tagged) {
+      if (existing_flags == flags && existing_gpu_id == gpu_id) {
+        return 0;
+      }
+      errno = EEXIST;
+      return -1;
+    }
+    if (::fsetxattr(fd, kExportGpuIdXattr, &gpu_id, sizeof(gpu_id), XATTR_CREATE) != 0) {
+      if (errno != EEXIST || read_native_export_gpu_id(fd, existing_gpu_id) < 0) {
+        return -1;
+      }
+      if (existing_gpu_id != gpu_id) {
+        errno = EEXIST;
+        return -1;
+      }
+    }
   }
   const AllocationFlagsXattr policy{1, flags};
   if (::fsetxattr(fd, kmd::kAllocationFlagsXattr, &policy, sizeof(policy), XATTR_CREATE) == 0) {
@@ -1317,8 +1435,8 @@ int set_memory_backing_alloc_flags(int fd, uint32_t flags) {
   return -1;
 }
 
-int retain_memory_backing_export_policy(int &fd, uint32_t flags) {
-  if (set_memory_backing_alloc_flags(fd, flags) == 0) {
+int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id) {
+  if (set_memory_backing_alloc_flags(fd, flags, gpu_id) == 0) {
     return 0;
   }
   if (errno != EOPNOTSUPP || is_memory_backing_token(fd)) {
@@ -1334,7 +1452,8 @@ int retain_memory_backing_export_policy(int &fd, uint32_t flags) {
     errno = EINVAL;
     return -1;
   }
-  kmd::KeeperRequest request{flags, mode, kmd::KeeperOperation::WrapFile, {}};
+  kmd::KeeperRequest request{0, mode, kmd::KeeperOperation::WrapFile, {}};
+  request.set_export_policy(flags, gpu_id);
   request.name[0] = kmd::is_device_memory_backing(fd) ? 1 : 0;
   const int replacement = with_keeper_connection([&](int socket, bool &disconnected) {
     if (kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) != 0) {
@@ -1369,6 +1488,28 @@ int check_memory_backing_size(int fd, size_t size) {
   }
   errno = EINVAL;
   return -1;
+}
+
+int copy_resident_host_pages(void *destination, const void *source, size_t length) {
+  const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  std::vector<uint8_t> resident((length + page_size - 1) / page_size);
+  if (syscall(SYS_mincore, source, length, resident.data()) != 0) {
+    return -1;
+  }
+  copy_resident_pages(destination, source, length, page_size, resident);
+  return 0;
+}
+
+void copy_resident_pages(void *destination, const void *source, size_t length, size_t page_size,
+                         std::span<const uint8_t> resident) {
+  auto *dst = static_cast<uint8_t *>(destination);
+  const auto *src = static_cast<const uint8_t *>(source);
+  for (size_t i = 0; i < resident.size() && i * page_size < length; ++i) {
+    if (resident[i] & 1) {
+      size_t off = i * page_size;
+      std::memcpy(dst + off, src + off, std::min(page_size, length - off));
+    }
+  }
 }
 
 void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {

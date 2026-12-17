@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -34,6 +35,11 @@ constexpr size_t kScratchPerRank = 4u << 20;
 template <typename T, int N>
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaReduceScatterFabricLL<T, N>);
+}
+
+template <typename T, int N>
+const void* InPlaceKernel() {
+  return KernelPtr(&dda::common::ddaReduceScatterFabricLL<T, N, true>);
 }
 
 template <typename T>
@@ -67,6 +73,14 @@ class DdaReduceScatterFabricLLMicrotest : public ::testing::Test {
   const DdaLaunch& RunOne(size_t recvcount, ncclDataType_t datatype = ncclFloat32) {
     g_ddaLaunches.clear();
     EXPECT_EQ(Run(recvcount, datatype), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    return g_ddaLaunches.at(0);
+  }
+
+  const DdaLaunch& RunOneOn(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclReduceScatterDdaFabricLL(sendbuff, recvbuff, recvcount, datatype, ncclSum, mock_.get(), kStream),
+              ncclSuccess);
     EXPECT_EQ(g_ddaLaunches.size(), 1u);
     return g_ddaLaunches.at(0);
   }
@@ -170,6 +184,16 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_ScratchMustHoldBothBanksOfFix
   comm().nRanks = 4;
   comm().ddaScratchBytes = 4 * kScratchPerRank;
   EXPECT_TRUE(Eligible(4));
+}
+
+// The kernel's slot stride: the fixed one, or a smaller bank's per-rank share.
+TEST_F(DdaReduceScatterFabricLLMicrotest, SlotPkts_FixedStrideElseTheBankShare) {
+  using dda::common::ddaLLRsSlotPkts;
+  using dda::common::kDdaLLRsSlotStridePkts;
+  EXPECT_EQ(ddaLLRsSlotPkts(dda::common::ddaLLRsBankBytes(8), 8), kDdaLLRsSlotStridePkts);
+  EXPECT_EQ(ddaLLRsSlotPkts(dda::common::ddaBankSize(SIZE_MAX), 8), kDdaLLRsSlotStridePkts);
+  EXPECT_EQ(ddaLLRsSlotPkts(size_t{4} << 20, 8), 32768u);
+  EXPECT_EQ(ddaLLRsSlotPkts(dda::common::ddaLLRsBankBytes(8) - 16, 8), kDdaLLRsSlotStridePkts - 16);
 }
 
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_UnsupportedDatatypeReturnsInvalidArgument) {
@@ -286,6 +310,36 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Blocks_MatchTheLaunchedGrid) {
       }
     }
   }
+}
+
+// recvbuff at sendbuff's self chunk takes the kInPlace kernel, which reads that chunk through recvbuff; any other
+// recvbuff, another rank's chunk or sendbuff itself, takes the plain one.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
+  ASSERT_NE((Kernel<float, 8>()), (InPlaceKernel<float, 8>()));
+  constexpr size_t kCount = 64;
+  char* const send = static_cast<char*>(kSendbuff);
+  const size_t shard = kCount * sizeof(float);
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {8, {Kernel<float, 8>(), InPlaceKernel<float, 8>()}},
+      {4, {Kernel<float, 4>(), InPlaceKernel<float, 4>()}},
+      {12, {Kernel<float, 0>(), InPlaceKernel<float, 0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    comm().rank = nRanks == 4 ? 3 : 7;
+    void* self = send + comm().rank * shard;
+    const DdaLaunch& launch = RunOneOn(kSendbuff, self, kCount, ncclFloat32);
+    EXPECT_EQ(launch.kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.Arg<float*>(1), self);
+    EXPECT_EQ(launch.Arg<const float*>(2), kSendbuff);
+    EXPECT_EQ(RunOneOn(kSendbuff, send + (comm().rank - 1) * shard, kCount, ncclFloat32).kernel, kernels.first)
+      << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kSendbuff, kSendbuff, kCount, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  comm().nRanks = 8;
+  comm().rank = 7;
+  EXPECT_EQ(RunOneOn(kSendbuff, send + 7 * shard, kCount, ncclFloat32).kernel, (InPlaceKernel<float, 8>()));
+  EXPECT_EQ(RunOneOn(kSendbuff, send + 7 * shard, 2 * kCount, ncclBfloat16).kernel, (InPlaceKernel<bf16, 8>()));
+  EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 2 * kCount, ncclBfloat16).kernel, (Kernel<bf16, 8>()));
 }
 
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_LaunchErrorIsReported) {

@@ -50,9 +50,7 @@ pub(crate) fn enqueue_copy_job(
     let Some(handle_count) = dependency_slice.len().checked_add(tasks.len()) else {
         return OUT_OF_RESOURCES;
     };
-    if handles.try_reserve_exact(handle_count).is_err()
-        || runtime.memory_state.workers.try_reserve(1).is_err()
-    {
+    if handles.try_reserve_exact(handle_count).is_err() {
         return OUT_OF_RESOURCES;
     }
     handles.extend_from_slice(dependency_slice);
@@ -87,51 +85,51 @@ pub(crate) fn enqueue_copy_job(
     let worker_handles = pending.handles.clone();
     let health = pending.memory.health.clone();
     let dependency_len = dependency_slice.len();
-    let worker = match thread::Builder::new()
-        .name("rocddi-hsa-copy".into())
-        .spawn(move || {
-            with_copy_worker_lease(&inflight, cleanup, |admitted| {
-                let mut execute = admitted
-                    && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        wait_async_dependencies(&worker_handles[..dependency_len], &stop)
+    let job = Box::new(move || {
+        with_copy_worker_lease(&inflight, cleanup, |admitted| {
+            let mut execute = admitted
+                && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    wait_async_dependencies(&worker_handles[..dependency_len], &stop)
+                }))
+                .unwrap_or(false);
+            for task in tasks {
+                let result = if execute {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        execute_copy_route(task.route, task.sdma_engine, profile_enabled, &stop)
                     }))
-                    .unwrap_or(false);
-                for task in tasks {
-                    let result = if execute {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            execute_copy_route(task.route, task.sdma_engine, profile_enabled, &stop)
-                        }))
-                        .unwrap_or(Err(CopyRouteFailure {
-                            status: ERROR,
-                            operands_may_be_live: true,
-                        }))
-                    } else {
-                        Err(CopyRouteFailure::retired(ERROR))
-                    };
-                    let (success, may_be_live, profile) = match result {
-                        Ok(profile) => (true, false, profile),
-                        Err(failure) => (false, failure.operands_may_be_live, None),
-                    };
-                    if may_be_live {
-                        health.quarantine();
-                    }
-                    // Release only this operation's backing before publishing its
-                    // completion. Later operations keep their own borrows.
-                    release_async_resources(&[], &task.borrowed_memory, may_be_live);
-                    finish_async_copy_signal(task.completion, success, profile);
-                    execute = success;
+                    .unwrap_or(Err(CopyRouteFailure {
+                        status: ERROR,
+                        operands_may_be_live: true,
+                    }))
+                } else {
+                    Err(CopyRouteFailure::retired(ERROR))
+                };
+                let (success, may_be_live, profile) = match result {
+                    Ok(profile) => (true, false, profile),
+                    Err(failure) => (false, failure.operands_may_be_live, None),
+                };
+                if may_be_live {
+                    health.quarantine();
                 }
-                release_async_resources(&worker_handles, &[], false);
-            });
-        }) {
-        Ok(worker) => worker,
-        Err(_) => return OUT_OF_RESOURCES,
-    };
+                // Release only this operation's backing before publishing its
+                // completion. Later operations keep their own borrows.
+                release_async_resources(&[], &task.borrowed_memory, may_be_live);
+                finish_async_copy_signal(task.completion, success, profile);
+                execute = success;
+            }
+            release_async_resources(&worker_handles, &[], false);
+        });
+    });
+    if let Err(status) = pending
+        .memory
+        .submit_copy(job, &runtime.control.stop_workers)
+    {
+        return status;
+    }
     for completion in pending.handles.iter().skip(dependency_len) {
         pending.signals.set_copy_profile(*completion, None);
     }
     pending.transfer_to_worker();
-    pending.memory.workers.push(worker);
     SUCCESS
 }
 
@@ -204,19 +202,6 @@ pub(crate) unsafe fn submit_async_copy(
         {
             return INVALID_SIGNAL;
         }
-        if size == 0 {
-            if !runtime.agents.is_agent(dst_agent) || !runtime.agents.is_agent(src_agent) {
-                return INVALID_AGENT;
-            }
-            if let Some(mask) = engine {
-                match copy_engine_mask(runtime, dst_agent, src_agent) {
-                    Ok(available) if available & mask != 0 => {}
-                    Ok(_) => return INVALID_ARGUMENT,
-                    Err(status) => return status,
-                }
-            }
-            return SUCCESS;
-        }
         let resolved = match resolve_async_copy(
             runtime,
             dst as usize,
@@ -235,6 +220,18 @@ pub(crate) unsafe fn submit_async_copy(
             Err(status) => return status,
         };
         let sdma_engine = match (engine, &resolved.route) {
+            (None, AsyncCopyRoute::Noop) => return SUCCESS,
+            (Some(mask), AsyncCopyRoute::Noop) => {
+                return match empty_copy_engine_mask(
+                    runtime,
+                    (dst_agent, dst as usize),
+                    (src_agent, src as usize),
+                ) {
+                    Ok(available) if available & mask != 0 => SUCCESS,
+                    Ok(_) => INVALID_ARGUMENT,
+                    Err(status) => status,
+                };
+            }
             (Some(_), AsyncCopyRoute::Gpu { compute: true, .. }) => None,
             (Some(mask), AsyncCopyRoute::Gpu { index, .. }) => {
                 let available = match copy_engine_mask_for_gpu(runtime, *index) {
@@ -251,6 +248,23 @@ pub(crate) unsafe fn submit_async_copy(
         };
         enqueue_async_copy(runtime, resolved, dependency_slice, completion, sdma_engine)
     })
+}
+
+/// Discovers omitted agents only when an empty copy must validate an engine.
+fn empty_copy_engine_mask(
+    runtime: &HsaSession,
+    dst: (HsaAgent, usize),
+    src: (HsaAgent, usize),
+) -> Result<u32, Status> {
+    let agent = |(requested, address): (HsaAgent, usize)| {
+        // The no-op route has already validated explicit agent handles.
+        if requested.handle != 0 {
+            return Ok(requested);
+        }
+        let description = copy_pointer_description(runtime, address, 0)?;
+        copy_agent(runtime, requested, description.as_ref())
+    };
+    copy_engine_mask(runtime, agent(dst)?, agent(src)?)
 }
 
 /// One validated input operation in an HSA async copy batch.
@@ -809,6 +823,21 @@ unsafe fn resolve_rect_batch(
     ))
 }
 
+/// Linear broadcast fans out through SDMA. Its destination count is limited
+/// by the descriptor's 16-bit entry count whenever the source supports SDMA.
+pub(crate) fn broadcast_limit(runtime: &HsaSession, index: usize) -> u32 {
+    if runtime.config.sdma_enabled
+        && runtime.agents.gpus[index]
+            .device
+            .gpu()
+            .is_ok_and(|gpu| gpu.supports_linear_copy())
+    {
+        u32::from(u16::MAX)
+    } else {
+        0
+    }
+}
+
 #[allow(unsafe_code)]
 /// Prepares batch copy before publication or execution.
 pub(crate) unsafe fn prepare_batch_copy(
@@ -851,8 +880,14 @@ pub(crate) unsafe fn prepare_batch_copy(
         {
             return Err(INVALID_ARGUMENT);
         }
-        if op.operation == 1 && runtime.agents.gpu_index(op.source_agent).is_none() {
-            return Err(INVALID_AGENT);
+        if op.operation == 1 {
+            let index = runtime
+                .agents
+                .gpu_index(op.source_agent)
+                .ok_or(INVALID_AGENT)?;
+            if broadcast_limit(runtime, index) == 0 {
+                return Err(INVALID_ARGUMENT);
+            }
         }
         // SAFETY: Each operation selects the documented scalar or array union
         // members. All array values are copied before the caller returns.

@@ -9,11 +9,11 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/buffer_format.h"
-#include "rocjitsu/vm/amdgpu/image_addressing.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/buffer_format.h"
+#include "rocjitsu/vm/amdgpu/cu/image_addressing.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include "util/result.h"
 
@@ -67,9 +67,10 @@ struct ImageFields {
 };
 
 /// RDNA1 through RDNA3.5 document the clamped and raw GET_LOD channels.
-/// W7900 and R9700 captures also return zero for the selected Z and W channels.
+/// W7900, Radeon 8060S and R9700 captures also return zero for the selected Z and W channels.
 inline bool image_lod_mask_supported(rocjitsu::IsaFamily arch, uint32_t mask) {
-  return !(mask & 0xcu) || arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna4;
+  return !(mask & 0xcu) || arch == rocjitsu::IsaFamily::Rdna3 ||
+         arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4;
 }
 
 /// GET_LOD packs selected channels into consecutive registers. A dropped query returns zero.

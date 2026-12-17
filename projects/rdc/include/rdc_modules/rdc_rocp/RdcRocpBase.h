@@ -92,6 +92,8 @@ class RdcRocpBase {
    * Even the 100ms default window is too short for workloads with multi-second compute/idle
    * cycles and produces oscillating 0/0.2/0.4 readings. 500ms averages across those
    * cycles and matches the stable value reported by direct rocprofiler kernel tracing.
+   * rocp_lookup_bulk() uses it only on a GPU that can count SIMD_UTILIZATION
+   * (counts_simd_utilization).
    */
   static const uint32_t simd_utilization_duration_us_k = 500000;
 
@@ -103,18 +105,29 @@ class RdcRocpBase {
   /**
    * @description Create a map from entity_id to profiler agent_index.
    * This is required due to different structure and ordering.
-   * Populates entity_to_prof_map.
+   * Populates entity_to_prof_map. RDC_ST_FAIL_LOAD_MODULE when it maps no GPU.
    */
   rdc_status_t map_entity_to_profiler();
 
-  void init_rocp_if_not();
+  /**
+   * @brief Starts the profiler at the first read: hsa_init(), the agents and their
+   * samplers, and the entity map. Runs once, and every later call returns the first one's
+   * status, so a profiler that cannot start fails each read: RDC_ST_NOT_SUPPORTED when it
+   * finds no GPU agent, RDC_ST_FAIL_LOAD_MODULE when it fails, lacks a sampler for an agent,
+   * or maps no GPU to an agent.
+   */
+  rdc_status_t init_rocp_if_not();
 
   std::vector<rocprofiler_agent_v0_t> agents = {};
   std::vector<std::shared_ptr<CounterSampler>> samplers = {};
   std::map<rdc_field_t, const char*> field_to_metric = {};
   std::map<uint32_t, uint32_t> entity_to_prof_map = {};
+  // By profiler agent index: whether that GPU can count SIMD_UTILIZATION.
+  std::map<uint32_t, bool> counts_simd_utilization = {};
 
-  bool m_is_initialized = false;
+  bool m_is_initialized = false;           // init_rocp_if_not() ran
+  rdc_status_t m_init_status = RDC_ST_OK;  // and returned this
+  bool m_hsa_initialized = false;          // its hsa_init() succeeded
 
   // Rate fields: divided by the sample time (the fixed collection window, not wall clock).
   // Not the EVAL_FLOPS_*_PERCENT fields: their metrics are already per cycle.
@@ -135,16 +148,12 @@ class RdcRocpBase {
    * @param[out] type Output type
    *
    * @retval ::RDC_ST_OK Transformation successful
+   * @retval ::RDC_ST_NOT_SUPPORTED A FLOPS percent field of a GPU that reports no SIMD per CU
    */
   rdc_status_t apply_field_transformation(rdc_field_t field, uint32_t agent_index, double raw_value,
                                           double sample_time_ms,
                                           const std::map<std::string, double>& sampled_values,
                                           rdc_field_value_data* output, rdc_field_type_t* type);
-
-  /**
-   * @brief Convert from profiler status into RDC status
-   */
-  rdc_status_t Rocp2RdcError(rocprofiler_status_t status);
 };
 
 }  // namespace rdc

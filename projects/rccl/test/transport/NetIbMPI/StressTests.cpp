@@ -1988,7 +1988,7 @@ TEST_F(NetIbMPITest, GpuMemoryTransferStress) {
     // Check GDR support
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         GTEST_SKIP() << "No GPU Direct RDMA support";
     }
 
@@ -2031,7 +2031,7 @@ TEST_F(NetIbMPITest, GpuMemoryTransferStress) {
                     // buffer that already holds a prior transfer's bytes would verify
                     // clean without this transfer ever landing. Clear it first, as the
                     // other GPU receive tests do.
-                    if (rank == 0 && hipMemset(devBuf, 0, sz) != hipSuccess) {
+                    if (rank == 0 && fillBufferAndWait(devBuf, 0, sz) != hipSuccess) {
                         result.ok = false;
                         result.msg = "GPU buffer clear failed";
                         return result;
@@ -2087,9 +2087,15 @@ TEST_F(NetIbMPITest, GpuMemoryTransferStress) {
                                 return result;
                             }
                         }
-                        if (!verifyBufferData<uint8_t>(devBuf, sz, makeBytePattern(seed))) {
+                        size_t badIdx = 0;
+                        uint8_t expected = 0, actual = 0;
+                        if (!verifyBufferData<uint8_t>(devBuf, sz, makeBytePattern(seed), 0, 0,
+                                                       &badIdx, &expected, &actual)) {
                             result.ok = false;
-                            result.msg = "GPU data mismatch";
+                            result.msg = "GPU data mismatch at cycle " + std::to_string(cycle)
+                                         + ", index " + std::to_string(badIdx) + ": expected "
+                                         + std::to_string(expected) + ", got "
+                                         + std::to_string(actual);
                             return result;
                         }
                     }
