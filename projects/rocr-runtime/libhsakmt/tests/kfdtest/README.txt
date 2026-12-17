@@ -101,6 +101,13 @@ The outer timeout must grow with the count (more cycles or more full-reset runs)
 Without -n, run_kfdtest.sh repeats the reset_full_cycle runs on every GPU node in
 turn (each node gets its own full resets).
 
+Known issue: on gfx1200 with MES, reset_full_cycle has taken the GPU off the
+bus. After three full resets in a row (about 10 s apart), the fourth run logged
+"MES(1) failed to respond to msg=INVALIDATE_TLBS" and "device lost from bus!"
+before its own reset, and the host stopped responding until it was reset.
+Seen twice, including from a fresh boot. Run reset_full_cycle on such a GPU
+only on a box you can afford to lose until it reboots; gfx950 (HWS) passes it.
+
 Full-reset tests (named *FullReset*) are not part of the multi-test profiles.
 reset_full_cycle runs KFDResetTest.CycleNoLeakFullReset repeatedly, one
 kfdtest process per run (with -d, -c or -t it runs once). Run any other one
