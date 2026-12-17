@@ -55,6 +55,16 @@ start_kfd_reader();
 void
 stop_kfd_reader();
 
+// Finalization only, when queue work may still be live: every later stop_kfd_reader()
+// joins the threads but leaves each stream fd and mapping open until process exit, so
+// the stream is never closed under a running dispatch. Irreversible; non-constructing.
+void
+retain_kfd_reader_streams();
+
+// True once retain_kfd_reader_streams() has run. Non-constructing.
+bool
+kfd_reader_streams_retained();
+
 // Non-constructing: true iff the reader_state singleton has been constructed in
 // this process. Used to verify flag-off inertness. Never constructs it.
 bool
