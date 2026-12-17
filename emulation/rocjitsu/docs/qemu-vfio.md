@@ -231,12 +231,17 @@ invalidation to discard before its ACK. Any future translation cache must be
 a separate Simdojo hardware component reached by the versioned hub request.
 Its selected VMID state must retire before the hub exposes completion.
 
-On gfx950 a process TLB flush can land in the middle of a large HIP copy.
-If the root is unchanged, the hub waits for the current synchronous SDMA
-access. The packet keeps its byte offset and walks the updated page tables
-for the rest of the copy. A packet that has prepared a deferred peer
-transfer still loses its snapshot on a flush, as do compute dispatches
-and packets pinned to an older root.
+On gfx950, KFD can flush a process TLB while a HIP copy or an AQL kernel
+is running. If the page-table root is unchanged, the hub waits for the
+current synchronous memory access. SDMA keeps its byte offset. AQL waves
+keep their execution state, refetch instructions under the new translation
+epoch and use fresh page walks for data. Completion can flush the new cache
+view only if no cache write was admitted since the packet began. Signal
+publication and queue retirement keep their original progress. A flush
+still revokes packets pinned to an older root. A packet with a deferred
+peer transfer can resume only after all of its workers have consumed
+their replies. A pending request or a submitted request abandoned without
+a confirmed outcome requires revocation.
 
 The PCI function is a Simdojo component. Versioned IP block adapters own the
 register claims and control handshakes for the blocks the discovery table

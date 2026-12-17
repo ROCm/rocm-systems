@@ -5,6 +5,7 @@
 #include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 #include "rocjitsu/vm/amdgpu/gfx9/page_table.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
@@ -21,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -1386,6 +1388,65 @@ TEST(GpuVmTranslation, ProcessTlbFlushPreservesSdmaOnlyUntilRootChangeOrRevocati
   EXPECT_FALSE(current->revoked());
   ASSERT_TRUE(vm.invalidate(handle));
   EXPECT_TRUE(current->revoked());
+}
+
+TEST(GpuVmTranslation, Gfx950AqlWorkerRefetchesRemappedCodeAfterProcessTlbFlush) {
+  class RemappingMemory final : public TestPhysicalMemory {
+  public:
+    MemoryIngressAdmission admit_pt_rewalk() const override {
+      if (auto remap = std::exchange(before_walk, {})) {
+        remap();
+      }
+      return {};
+    }
+    mutable std::function<void()> before_walk;
+  };
+  constexpr uint64_t pc = 0x1000;
+  constexpr uint64_t flags = kValid | kReadable | kExecutable;
+  auto physical = std::make_shared<RemappingMemory>();
+  physical->store_qword(VmMemoryDomain::Local, 0x1000, 0x2000 | kValid);
+  physical->store_qword(VmMemoryDomain::Local, 0x2000, 0x3000 | kValid);
+  physical->store_qword(VmMemoryDomain::Local, 0x3000, 0x4000 | kValid | (uint64_t{1} << 56));
+  physical->store_qword(VmMemoryDomain::Local, 0x4008, 0x8000 | flags);
+  for (uint32_t offset = 0; offset < 2 * InstructionCache::kLineSize; ++offset) {
+    physical->local[0x8000 + offset] = std::byte{0x11};
+    physical->local[0x9000 + offset] = std::byte{0x22};
+  }
+  GpuVm vm(kGc9PageTable);
+  const auto space = vm.register_gfx_address_space(3, 0x1000, physical);
+  const auto pin = vm.snapshot_pinned(space, GpuVm::PinKind::AqlPacket);
+  ASSERT_TRUE(pin);
+  const auto worker = pin->share_for_worker();
+  const auto original = pin->cache_namespace();
+  InstructionCache cache;
+  std::array<uint8_t, InstructionCache::kFetchBytes> bytes{};
+  constexpr uint64_t straddling = pc + InstructionCache::kLineSize - 4;
+  ASSERT_EQ(cache.fetch(worker, pc, bytes.data()), VmAccessOutcome::Complete);
+  EXPECT_TRUE(std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0x11; }));
+
+  // Only the first line is resident. Remap between its hit and the next fill.
+  physical->before_walk = [&] {
+    physical->store_qword(VmMemoryDomain::Local, 0x4008, 0x9000 | flags);
+    EXPECT_TRUE(vm.invalidate(space, GpuVm::Invalidation::ProcessTlbFlush));
+  };
+  ASSERT_EQ(cache.fetch(worker, straddling, bytes.data()), VmAccessOutcome::Unavailable);
+  EXPECT_EQ(worker.cache_namespace(), original);
+  EXPECT_NE(worker.translation_namespace(), original);
+  EXPECT_EQ(worker.translation_namespace(), pin->translation_namespace());
+  uint32_t word;
+  EXPECT_FALSE(cache.peek_word(worker, pc, word));
+  ASSERT_EQ(cache.fetch(worker, pc, bytes.data()), VmAccessOutcome::Complete);
+  EXPECT_EQ(bytes.front(), 0x22);
+  ASSERT_EQ(cache.fetch(worker, straddling, bytes.data()), VmAccessOutcome::Complete);
+  EXPECT_TRUE(std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0x22; }));
+
+  physical->store_qword(VmMemoryDomain::Local, 0x4008, 0x9000 | kValid | kReadable);
+  ASSERT_TRUE(vm.invalidate(space, GpuVm::Invalidation::ProcessTlbFlush));
+  EXPECT_EQ(cache.fetch(worker, pc, bytes.data()), VmAccessOutcome::Faulted);
+  EXPECT_EQ(worker.read(pc, std::as_writable_bytes(std::span(bytes))), VmAccessOutcome::Complete);
+  ASSERT_TRUE(vm.replace_gfx_address_space_root(space, 0x1000, physical));
+  ASSERT_TRUE(vm.invalidate(space, GpuVm::Invalidation::ProcessTlbFlush));
+  EXPECT_TRUE(worker.revoked());
 }
 
 TEST(GpuVmTranslation, ConcurrentWritesAreCountedAcrossSnapshotsAndWorkerReuse) {
@@ -3189,31 +3250,68 @@ TEST(GpuVmTranslationTest, CommittedDeferredChunkAdvancesOnceAcrossInvalidation)
 }
 
 TEST(GpuVmTranslationTest, ProcessTlbFlushAfterDeferredWriteKeepsCompletedPrefix) {
-  ::rocjitsu::test::AsyncVmHarness sim;
-  auto memory = std::make_shared<::rocjitsu::test::AsyncVmMemory>(*sim.owner, 0x200, 0x100, 0x104);
-  GpuVm vm;
-  const auto handle = vm.register_translated(7, memory, memory);
-  const auto pin = vm.snapshot_pinned(handle, GpuVm::PinKind::SdmaPacket);
-  ASSERT_TRUE(pin);
-  const auto worker = pin->share_for_worker();
-  std::array<std::byte, 8> bytes;
-  bytes.fill(std::byte{0x35});
-  std::size_t progress = 0;
-  VmTransferToken token;
-  ASSERT_EQ(worker.write(0x100, bytes, progress, token), VmAccessOutcome::Unavailable);
-  ASSERT_TRUE(sim.engine.step());
-  VmTransferToken moved(std::move(token));
-  ASSERT_EQ(worker.write(0x100, bytes, progress, moved), VmAccessOutcome::Unavailable);
-  ASSERT_EQ(progress, 4u);
-  ASSERT_FALSE(moved.pending());
+  for (const auto kind : {GpuVm::PinKind::AqlPacket, GpuVm::PinKind::SdmaPacket}) {
+    ::rocjitsu::test::AsyncVmHarness sim;
+    auto memory =
+        std::make_shared<::rocjitsu::test::AsyncVmMemory>(*sim.owner, 0x200, 0x100, 0x104);
+    GpuVm vm;
+    const auto handle = vm.register_translated(7, memory, memory);
+    const auto pin = vm.snapshot_pinned(handle, kind);
+    ASSERT_TRUE(pin);
+    const auto worker = pin->share_for_worker();
+    std::array<std::byte, 8> bytes;
+    bytes.fill(std::byte{0x35});
+    std::size_t progress = 0;
+    VmTransferToken token;
+    ASSERT_EQ(worker.write(0x100, bytes, progress, token), VmAccessOutcome::Unavailable);
+    ASSERT_TRUE(sim.engine.step());
+    VmTransferToken moved(std::move(token));
+    ASSERT_EQ(worker.write(0x100, bytes, progress, moved), VmAccessOutcome::Unavailable);
+    ASSERT_EQ(progress, 4u);
+    ASSERT_FALSE(moved.pending());
 
-  ASSERT_TRUE(vm.invalidate(handle, GpuVm::Invalidation::ProcessTlbFlush));
-  ASSERT_TRUE(pin->is_current());
-  ASSERT_EQ(worker.write(0x100, bytes, progress, moved), VmAccessOutcome::Complete);
-  EXPECT_EQ(progress, bytes.size());
-  EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), memory->backing->bytes.begin() + 0x100));
-  EXPECT_EQ(memory->backing->posts, 1u);
-  EXPECT_EQ(memory->backing->write_effects, 1u);
+    ASSERT_TRUE(vm.invalidate(handle, GpuVm::Invalidation::ProcessTlbFlush));
+    ASSERT_TRUE(pin->is_current());
+    ASSERT_EQ(worker.write(0x100, bytes, progress, moved), VmAccessOutcome::Complete);
+    EXPECT_EQ(progress, bytes.size());
+    EXPECT_TRUE(std::equal(bytes.begin(), bytes.end(), memory->backing->bytes.begin() + 0x100));
+    EXPECT_EQ(memory->backing->posts, 1u);
+    EXPECT_EQ(memory->backing->write_effects, 1u);
+  }
+}
+
+TEST(GpuVmTranslationTest, ProcessTlbFlushChecksEveryWorkerSharingAPin) {
+  for (bool retire_both : {false, true}) {
+    ::rocjitsu::test::AsyncVmHarness sim;
+    auto memory =
+        std::make_shared<::rocjitsu::test::AsyncVmMemory>(*sim.owner, 0x200, 0x100, 0x108);
+    GpuVm vm;
+    const auto handle = vm.register_translated(7, memory, memory);
+    const auto pin = vm.snapshot_pinned(handle, GpuVm::PinKind::AqlPacket);
+    ASSERT_TRUE(pin);
+    const auto worker = pin->share_for_worker();
+    const std::array bytes{std::byte{0x42}};
+    std::size_t first = 0, second = 0;
+    VmTransferToken first_token;
+    VmTransferToken second_token;
+    ASSERT_EQ(pin->write(0x100, bytes, first, first_token), VmAccessOutcome::Unavailable);
+    ASSERT_TRUE(sim.engine.step());
+    ASSERT_EQ(worker.write(0x104, bytes, second, second_token), VmAccessOutcome::Unavailable);
+    ASSERT_EQ(pin->write(0x100, bytes, first, first_token), VmAccessOutcome::Complete);
+    if (retire_both) {
+      ASSERT_TRUE(sim.engine.step());
+      ASSERT_EQ(worker.write(0x104, bytes, second, second_token), VmAccessOutcome::Complete);
+    }
+    ASSERT_TRUE(vm.invalidate(handle, GpuVm::Invalidation::ProcessTlbFlush));
+    EXPECT_EQ(pin->is_current(), retire_both);
+    EXPECT_EQ(worker.is_current(), retire_both);
+    if (!retire_both) {
+      ASSERT_TRUE(sim.engine.step());
+      EXPECT_EQ(worker.write(0x104, bytes, second, second_token), VmAccessOutcome::Revoked);
+      EXPECT_EQ(second, 0u);
+    }
+    EXPECT_EQ(memory->backing->write_effects, retire_both ? 2u : 1u);
+  }
 }
 
 TEST(GpuVmTranslationTest, ProcessTlbFlushRevokesDeferredWriteUntilWorkerConsumesReply) {
