@@ -14,6 +14,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -526,14 +528,8 @@ async fn a_workload_that_forks_has_its_whole_tree_reaped() {
         .expect("teardown must not hang");
     let _ = exec;
 
-    // Asked of the process table, not inferred from a file it stopped
-    // growing. Sampling the marker's length twice across a fixed sleep
-    // measures the same property the sibling test three lines below
-    // asserts directly with `wait_gone` — but slower, and with a
-    // half-second sleep in the middle deciding how much of a still-alive
-    // grandchild's writing counts as "stopped".
     assert!(
-        mirage_supervisor::process::wait_gone(pid, Duration::from_secs(10)).await,
+        common::wait_for_grandchild_exit(pid).await,
         "pid {pid} was forked by a workload and survived the run that owned it"
     );
 }
@@ -555,7 +551,7 @@ async fn a_workload_that_exits_normally_takes_its_forks_with_it() {
     let mut forked = Forked::expected();
     let script = format!(
         "sh -c 'echo $$ > {pid}; while true; do echo x >> {marker}; sleep 0.1; done' & \
-         while [ ! -s {pid} ]; do sleep 0.01; done; exit 0",
+         while [ ! -s {marker} ]; do sleep 0.01; done; exit 0",
         pid = forked.pid_file().display(),
         marker = forked.marker().display()
     );
@@ -574,7 +570,7 @@ async fn a_workload_that_exits_normally_takes_its_forks_with_it() {
     );
 
     assert!(
-        mirage_supervisor::process::wait_gone(pid, Duration::from_secs(10)).await,
+        common::wait_for_grandchild_exit(pid).await,
         "pid {pid} was forked by a workload that exited normally and survived it"
     );
     run.destroy().await;
@@ -850,20 +846,28 @@ impl Borrowed {
 
     fn tagged(session: &mirage_core::session::SessionId, exec: &str) -> Self {
         use mirage_core::container::{ENV_RUNTIME, ENV_SESSION, owning_runtime};
-        Self(
+        use std::io::Read as _;
+
+        // Let the shell announce that its environment is visible before a
+        // cleanup scan can start. Keep it blocked on its inherited stdin.
+        // A second exec here can briefly leave /proc/<pid>/environ empty.
+        let mut child = Self(
             std::process::Command::new("/bin/sh")
+                .args(["-c", "printf R; read -r line"])
                 .env(mirage_supervisor::spec::ENV_EXEC, exec)
-                // `exec`, so there is exactly one tagged process and the
-                // test is not racing a shell's own child.
-                .args(["-c", "exec sleep 600"])
                 .env(ENV_SESSION, session.as_str())
                 .env(ENV_RUNTIME, owning_runtime())
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .expect("a stand-in borrower's workload starts"),
-        )
+        );
+        let mut stdout = child.0.stdout.take().expect("piped");
+        let mut ready = [0];
+        stdout.read_exact(&mut ready).expect("workload started");
+        assert_eq!(&ready, b"R");
+        child
     }
 
     fn pid(&self) -> u32 {

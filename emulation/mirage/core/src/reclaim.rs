@@ -300,47 +300,32 @@ mod tests {
 
     use super::*;
     use crate::container::PinnedRuntime;
+    use std::process::{Child, Command, Stdio};
 
     /// A tagged child, killed when the guard is dropped so a failing
-    /// assertion cannot leave a `sleep` behind for the rest of the suite.
-    struct Tagged(std::process::Child);
+    /// assertion cannot leave a workload behind for the rest of the suite.
+    struct Tagged(Child);
 
     impl Tagged {
-        /// One tagged process, and exactly one.
-        ///
-        /// `exec` rather than a `while` loop: a shell looping over `sleep`
-        /// has a child for most of its life, that child inherits the tag,
-        /// and a test counting processes then races the loop.
         fn spawn(session: &str) -> Self {
-            Self::script(session, "exec sleep 300")
-        }
-
-        /// A process carrying the whole marker: this session, and this
-        /// runtime directory as its owner.
-        fn script(session: &str, script: &str) -> Self {
-            Self::owned_by(session, Some(&owning_runtime()), script)
+            Self::owned_by(session, Some(&owning_runtime()))
         }
 
         /// A process tagged with `session`, and with `runtime` as the
         /// directory that owns it — or with no runtime at all, as one
         /// started by a mirage older than the marker's second half would
         /// be.
-        fn owned_by(session: &str, runtime: Option<&str>, script: &str) -> Self {
-            Self::marked(Some(session), runtime, script)
+        fn owned_by(session: &str, runtime: Option<&str>) -> Self {
+            Self::single(Self::command(Some(session), runtime))
         }
 
-        /// A process carrying whichever halves of the marker are given.
+        /// Prepare a shell with whichever halves of the marker are given.
         ///
         /// Both are optional so a test can withhold exactly one of them
         /// and leave the other in place; a candidate rejected for two
         /// reasons at once proves neither of them.
-        fn marked(session: Option<&str>, runtime: Option<&str>, script: &str) -> Self {
-            let mut command = std::process::Command::new("/bin/sh");
-            command
-                .args(["-c", script])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
+        fn command(session: Option<&str>, runtime: Option<&str>) -> Command {
+            let mut command = Command::new("/bin/sh");
             match session {
                 Some(session) => command.env(ENV_SESSION, session),
                 // Removed for the same reason the runtime is below: the
@@ -355,7 +340,35 @@ mod tests {
                 // would make an "untagged" process silently tagged.
                 None => command.env_remove(ENV_RUNTIME),
             };
-            Self(command.spawn().unwrap())
+            command
+        }
+
+        fn single(command: Command) -> Self {
+            let (child, pid) = Self::start(command, "echo $$; read -r line");
+            assert_eq!(pid, child.pid());
+            child
+        }
+
+        /// The last shell to start reports its PID and blocks on stdin.
+        /// Scanning before this point can see an empty /proc/<pid>/environ
+        /// during exec. The shell builtins keep the process tree stable.
+        fn start(mut command: Command, script: &str) -> (Self, u32) {
+            use std::io::{BufRead as _, BufReader};
+
+            let mut child = Self(
+                command
+                    .args(["-c", script])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            let pid = line.trim().parse().expect("workload reported its PID");
+            (child, pid)
         }
 
         fn pid(&self) -> u32 {
@@ -405,7 +418,7 @@ mod tests {
         // reclamation altogether and never report anything again.
         let _runtime = PinnedRuntime::new();
         let session = unique("ours");
-        let child = Tagged::owned_by(session.as_str(), Some(&owning_runtime()), "exec sleep 300");
+        let child = Tagged::owned_by(session.as_str(), Some(&owning_runtime()));
         let found = stranded_workloads(&[]);
         assert!(
             found.iter().any(|s| s.pid == child.pid()),
@@ -424,11 +437,7 @@ mod tests {
         let _runtime = PinnedRuntime::new();
         let elsewhere = tempfile::tempdir().unwrap();
         let session = unique("elsewhere");
-        let child = Tagged::owned_by(
-            session.as_str(),
-            Some(&elsewhere.path().to_string_lossy()),
-            "exec sleep 300",
-        );
+        let child = Tagged::owned_by(session.as_str(), Some(&elsewhere.path().to_string_lossy()));
         let found = stranded_workloads(&[]);
         assert!(
             !found.iter().any(|s| s.pid == child.pid()),
@@ -446,7 +455,7 @@ mod tests {
         // what somebody else's process looks like.
         let _runtime = PinnedRuntime::new();
         let session = unique("unmarked");
-        let child = Tagged::owned_by(session.as_str(), None, "exec sleep 300");
+        let child = Tagged::owned_by(session.as_str(), None);
         let found = stranded_workloads(&[]);
         assert!(
             !found.iter().any(|s| s.pid == child.pid()),
@@ -516,29 +525,13 @@ mod tests {
         // They inherit the environment, so they inherit the tag.
         let _runtime = PinnedRuntime::new();
         let session = unique("grandchild");
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("grandchild.pid");
-        let child = Tagged::script(
-            session.as_str(),
-            &format!(
-                "sleep 300 & echo $! > {marker}; wait",
-                marker = marker.display()
-            ),
+        // The outer shell must stay alive while the inner shell reports its
+        // own PID. The trailing exit keeps the parent from execing the child.
+        let (child, grandchild) = Tagged::start(
+            Tagged::command(Some(session.as_str()), Some(&owning_runtime())),
+            "/bin/sh -c 'echo $$; read -r line'; exit $?",
         );
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let grandchild = loop {
-            if let Ok(text) = std::fs::read_to_string(&marker)
-                && let Ok(pid) = text.trim().parse::<u32>()
-            {
-                break pid;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "grandchild never started"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
+        assert_ne!(grandchild, child.pid());
 
         let found = mine(&session);
         assert!(
@@ -558,6 +551,7 @@ mod tests {
             // exited even though its /proc entry still exists.
             match std::fs::read_to_string(&status) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) if e.raw_os_error() == Some(nix::libc::ESRCH) => break,
                 Err(e) => panic!("reading {status}: {e}"),
                 Ok(s) if s.lines().any(|line| line.starts_with("State:\tZ")) => break,
                 Ok(_) => {}
@@ -582,7 +576,7 @@ mod tests {
         // ever existed.
         let _runtime = PinnedRuntime::new();
         let session = unique("unattributable");
-        let child = Tagged::owned_by(session.as_str(), None, "exec sleep 300");
+        let child = Tagged::owned_by(session.as_str(), None);
 
         let scan = scan(&[]);
         assert!(
@@ -609,11 +603,7 @@ mod tests {
         let _runtime = PinnedRuntime::new();
         let elsewhere = tempfile::tempdir().unwrap();
         let session = unique("elsewhere-report");
-        let child = Tagged::owned_by(
-            session.as_str(),
-            Some(&elsewhere.path().to_string_lossy()),
-            "exec sleep 300",
-        );
+        let child = Tagged::owned_by(session.as_str(), Some(&elsewhere.path().to_string_lossy()));
         let scan = scan(&[]);
         assert!(
             !scan.reclaimable.iter().any(|s| s.pid == child.pid()),
@@ -639,19 +629,10 @@ mod tests {
 
         let _runtime = PinnedRuntime::new();
         let session = unique("nonutf8");
-        let mut command = std::process::Command::new("/bin/sh");
-        command
-            .args(["-c", "exec sleep 300"])
-            .env(ENV_SESSION, session.as_str())
-            .env(ENV_RUNTIME, owning_runtime())
-            // Invalid UTF-8: a lone 0xff can begin no sequence. Not a NUL
-            // and not an `=`, so it stays one variable in the block and
-            // the only thing wrong with it is that it cannot be decoded.
-            .env("MIRAGE_TEST_NON_UTF8", OsString::from_vec(vec![0xff, 0xfe]))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let child = Tagged(command.spawn().unwrap());
+        let mut command = Tagged::command(Some(session.as_str()), Some(&owning_runtime()));
+        // Invalid UTF-8. The variable stays intact in the environment block.
+        command.env("MIRAGE_TEST_NON_UTF8", OsString::from_vec(vec![0xff, 0xfe]));
+        let child = Tagged::single(command);
 
         let found = mine(&session);
         assert!(
@@ -686,7 +667,7 @@ mod tests {
         // child on its own, and the session check can be deleted outright
         // without the assertion noticing.
         let _runtime = PinnedRuntime::new();
-        let plain = Tagged::marked(None, Some(&owning_runtime()), "exec sleep 300");
+        let plain = Tagged::single(Tagged::command(None, Some(&owning_runtime())));
         let found = stranded_workloads(&[]);
         assert!(
             !found.iter().any(|s| s.pid == plain.pid()),
