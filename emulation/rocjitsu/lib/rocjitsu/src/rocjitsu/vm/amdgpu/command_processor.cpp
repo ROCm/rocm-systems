@@ -1535,12 +1535,22 @@ bool CommandProcessor::fits_when_idle(const DispatchEntry &entry) const {
       return spi->can_place_wgp_workgroups(entry);
     });
   }
-  const uint32_t needed = entry.has_workgroup_clusters() ? entry.cluster_size() : 1;
   // CUs that take their shader engine's scratch IDs share the engine's IDs
   // below the limit, so together they hold at most this many workgroups.
   const bool limited = entry.scratch_wave_limit_per_se != UINT32_MAX;
   const uint64_t engine_workgroup_limit =
       std::min(entry.scratch_wave_limit_per_se, scratch_waves_per_se()) / entry.wfs_per_workgroup;
+  const auto holds_one = [&](const ComputeUnitCore *cu) {
+    return usable(cu) &&
+           (!limited || !cu->takes_shader_engine_scratch_ids() || engine_workgroup_limit != 0) &&
+           cu->idle_workgroup_capacity(entry.wfs_per_workgroup, entry.group_segment_fixed_size,
+                                       entry.scratch_wave_limit_per_se, entry.vgprs_per_wf) != 0;
+  };
+  // An ordinary workgroup needs one CU that holds it.
+  if (!entry.has_workgroup_clusters()) {
+    return std::ranges::any_of(cus_, holds_one);
+  }
+  const uint32_t needed = entry.cluster_size();
   const auto capacity = [&](const std::vector<ComputeUnitCore *> &cus) {
     uint64_t workgroups = 0;
     // Workgroups on CUs that take shader-engine scratch IDs, by shader engine.
@@ -1570,7 +1580,7 @@ bool CommandProcessor::fits_when_idle(const DispatchEntry &entry) const {
     return workgroups;
   };
   // A cluster never spans shader engines, so one SPI's CUs must hold it whole.
-  if (entry.has_workgroup_clusters() && !spis_.empty()) {
+  if (!spis_.empty()) {
     for (size_t spi_index = 0; spi_index < spis_.size(); ++spi_index) {
       if (capacity(spi_visible_cus(spi_index)) >= needed) {
         return true;

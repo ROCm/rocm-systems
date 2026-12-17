@@ -24,6 +24,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <fstream>
@@ -655,6 +656,92 @@ TEST_F(ShaderEngineScratchTest, FixedCusCannotRestoreAnEngineId) {
   Wavefront *fixed = cus[0]->dispatch_wf_at(0, 0, kProgram, 104, 32, 0, std::nullopt);
   ASSERT_NE(fixed, nullptr);
   EXPECT_EQ(fixed->scratch_scoreboard_id(), 0u);
+}
+
+TEST_F(DerivedComputeUnitTest, FanOutParticipantsFollowTheFirstCuThatHoldsAWorkgroup) {
+  // Four XCDs of two four-slot CUs in shader engine 0, with four scratch slots
+  // each. XCD 0's first CU has too narrow an SGPR block and XCD 1's both do.
+  // XCDs 0 to 2 take the engine's scratch IDs; XCD 3's CUs keep their fixed
+  // IDs, its first CU 4 to 7 and its second 0 to 3.
+  struct XcdCus {
+    std::array<uint32_t, 2> sgprs;
+    bool shared;
+  };
+  constexpr std::array<XcdCus, 4> kXcds = {
+      {{{96, 104}, true}, {{96, 96}, true}, {{104, 104}, true}, {{104, 104}, false}}};
+  struct Xcds {
+    std::array<std::array<std::unique_ptr<SharedScratchCu>, 2>, 4> cus;
+    std::array<std::unique_ptr<CommandProcessor>, 4> cps;
+  };
+  const auto build = [&](Xcds &xcds) {
+    std::vector<CommandProcessor *> peers;
+    for (uint32_t rank = 0; rank < kXcds.size(); ++rank) {
+      xcds.cps[rank] = std::make_unique<CommandProcessor>("fan_out_cp" + std::to_string(rank));
+      for (uint32_t i = 0; i < 2; ++i) {
+        ComputeUnitCore::Config config = config_for(rocjitsu::IsaFamily::Cdna3, 4);
+        config.sgprs_per_wf = kXcds[rank].sgprs[i];
+        auto &cu = xcds.cus[rank][i];
+        cu = create_compute_unit<SharedScratchCu>(
+            "fan_out_cu" + std::to_string(rank) + std::to_string(i), config, &memory, &l2, {});
+        ASSERT_NE(cu, nullptr);
+        cu->shared = kXcds[rank].shared;
+        cu->set_shader_engine_location(0, kXcds[rank].shared ? i : 1 - i);
+        xcds.cps[rank]->add_compute_unit(cu.get());
+      }
+      xcds.cps[rank]->set_scratch_slots_per_cu(4);
+      peers.push_back(xcds.cps[rank].get());
+    }
+    for (uint32_t rank = 0; rank < kXcds.size(); ++rank) {
+      xcds.cps[rank]->set_xcd_topology(rank, peers);
+    }
+  };
+
+  struct Case {
+    const char *name;
+    uint32_t waves;
+    uint32_t scratch_wave_limit_per_se;
+    std::array<bool, 4> fits;
+  };
+  const std::array cases = {
+      Case{"scratch-free single wave", 1, UINT32_MAX, {true, false, true, true}},
+      // XCD 3's second CU holds the IDs below the limit.
+      Case{"four waves under a limit of 4", 4, 4, {true, false, true, true}},
+      Case{"two waves under a limit of 2", 2, 2, {true, false, true, true}},
+      // No CU holds two waves under a limit of 1, nor five waves; every XCD
+      // then takes a share.
+      Case{"two waves under a limit of 1", 2, 1, {false, false, false, false}},
+      Case{"five waves", 5, UINT32_MAX, {false, false, false, false}},
+  };
+  for (const Case &c : cases) {
+    const auto participants = static_cast<uint32_t>(std::ranges::count(c.fits, true));
+    for (uint32_t owner = 0; owner < kXcds.size(); ++owner) {
+      SCOPED_TRACE(testing::Message() << c.name << ", owner XCD " << owner);
+      Xcds xcds;
+      build(xcds);
+      if (HasFatalFailure()) {
+        return;
+      }
+      CommandProcessor &cp = *xcds.cps[owner];
+      DispatchEntry entry;
+      entry.kind = DispatchPacketKind::Kernel;
+      entry.dispatch_id = 1;
+      entry.kernel_entry_pc = kProgram;
+      entry.total_wgs = entry.grid_wgs_x = 12;
+      entry.grid_yz_valid = true;
+      entry.sgprs_per_wf = 104;
+      entry.vgprs_per_wf = 32;
+      entry.kernel_wave_size = 64;
+      entry.wfs_per_workgroup = c.waves;
+      entry.workgroup_size_x = 64 * c.waves;
+      entry.grid_size_x = 12 * entry.workgroup_size_x;
+      entry.scratch_wave_limit_per_se = c.scratch_wave_limit_per_se;
+      EXPECT_EQ(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry), c.fits[owner]);
+      // The XCDs that fit share the grid evenly, or all four do if none fits.
+      CommandProcessorPlacementTestAccess::fan_out(cp, entry);
+      const bool takes_share = participants == 0 || c.fits[owner];
+      EXPECT_EQ(entry.total_wgs, takes_share ? 12 / (participants == 0 ? 4 : participants) : 0u);
+    }
+  }
 }
 
 std::string read_file(const std::string &path) {
