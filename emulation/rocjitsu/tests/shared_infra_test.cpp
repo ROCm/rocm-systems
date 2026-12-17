@@ -667,8 +667,8 @@ TEST(TransposeLoadTest, Cdna4ShortB64ResponsesZeroMissingElements) {
     // One full group followed by two byte rows (one halfword row) and a byte.
     state.response_data.assign(161, 0xaa);
     amdgpu::transpose_response(state);
-    std::vector<uint8_t> expected(128, 0xaa);
-    expected.resize(161, 0);
+    std::vector<uint8_t> expected(161, 0);
+    std::fill_n(expected.begin(), 128, 0xaa);
     for (unsigned lane = 0; lane < 4; ++lane) {
       expected[128 + 8 * lane] = 0xaa;
       expected[129 + 8 * lane] = 0xaa;
@@ -7311,6 +7311,17 @@ TEST(RdnaAddrCalcTest, Rdna4VbufferWrapsOffsetPartBeforeBaseAddition) {
   rdna4::mubuf_calculate_addresses(inst, *wf, d);
   EXPECT_EQ(d.lane_mask, 1ULL);
   EXPECT_EQ(d.per_lane_addr[0], kBase);
+
+  // With index-only bounds, the lane is valid even when index * stride + voffset wraps.
+  cu->write_sgpr(sbase + 5, static_cast<uint32_t>(kBase >> 32) | (8u << 16));
+  cu->write_sgpr(sbase + 7, (1u << 28) | kRdnaFormat32);
+  cu->write_vgpr(vbase + 4, 0, 1);
+  cu->write_vgpr(vbase + 5, 0, 0xffff'fff8u);
+  inst.idxen = 1;
+  inst.ioffset = 0;
+  rdna4::mubuf_calculate_addresses(inst, *wf, d);
+  EXPECT_EQ(d.lane_mask, 1ULL);
+  EXPECT_EQ(d.per_lane_addr[0], kBase);
 }
 
 TEST(RdnaAddrCalcTest, Rdna4VbufferCompleteBoundsSuppressNullResource) {
@@ -8571,6 +8582,31 @@ TEST(CdnaAddrCalcTest, DenseMubufPreservesWrappedOffsetsAndPartialLanes) {
     const std::array<uint64_t, 4> addresses{UINT64_MAX - 23, 24, mi100 ? 32u : 0u, 0};
     for (uint32_t lane = 0; lane < 64; ++lane) {
       EXPECT_EQ(data.per_lane_addr[lane], addresses[lane % 4]) << lane;
+    }
+  }
+}
+
+TEST(CdnaAddrCalcTest, LinearMubufWrapsIndexedByteOffsetBeforeAddingSoffset) {
+  for (const auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                          rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
+    CdnaBufferWave wave(arch);
+    ASSERT_NE(wave.wf, nullptr);
+    wave.set_resource(encode_gfx9_buffer_resource(kCdnaBufferBase, UINT32_MAX, /*stride=*/8));
+    auto inst = cdna_mubuf_offen_inst(cdna4::kBufferLoadDwordx2Mubuf);
+    inst.idxen = 1;
+    inst.soffset = CdnaBufferWave::kSoffset;
+    wave.set_soffset(8);
+
+    // Lane 0 reaches 4 GiB only after adding SOFFSET. Lanes 1 and 2 reach it
+    // by increasing the index or the vector offset. Lane 3 overflows the product alone.
+    wave.set_lanes(4, {0, 1, 0x1fff'ffffu, 0x2000'0000u});
+    wave.set_lanes(5, {0xffff'fff8u, 0xffff'fff8u, 8, 0});
+    const auto data = cdna_mubuf_addresses(inst, *wave.wf, 4, 2);
+    EXPECT_EQ(data.lane_mask, 0xfu);
+    EXPECT_EQ(data.per_lane_addr[0], kCdnaBufferBase + (uint64_t{1} << 32));
+    for (unsigned lane : {1u, 2u, 3u}) {
+      EXPECT_EQ(data.per_lane_addr[lane], kCdnaBufferBase + 8) << lane;
     }
   }
 }

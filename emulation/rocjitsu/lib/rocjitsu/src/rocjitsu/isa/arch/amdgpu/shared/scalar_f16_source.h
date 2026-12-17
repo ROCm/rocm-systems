@@ -19,10 +19,9 @@ namespace rocjitsu::amdgpu {
 /// The flag affects only floating inlines. Registers, integer inline constants
 /// and literals retain their full raw carrier.
 ///
-/// The RDNA3.5/RDNA4/CDNA5 manuals describe low-half-only F16 inline floats,
-/// which would make HI conversion read zero. gfx1201 hardware instead places
-/// the numeric float where HI reads it. CDNA5 and RDNA3.5 follow that measured
-/// behavior by extrapolation; neither target has physical qualification here.
+/// On gfx1151 and gfx1201, S_CVT_HI_F32_F16 widens the numeric inline
+/// constant. For example, selector 242 produces FP32 1.0 in either half
+/// conversion. CDNA5 uses the same rule without a native measurement.
 [[nodiscard]] inline uint32_t read_scalar_f16_carrier(const Operand &source, const Wavefront &wf,
                                                       bool inline_high_half = false) {
   const Operand *effective = &source;

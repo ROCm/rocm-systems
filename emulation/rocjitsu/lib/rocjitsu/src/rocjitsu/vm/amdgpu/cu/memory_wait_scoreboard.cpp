@@ -22,6 +22,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/valu_operand_bytes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -241,26 +242,18 @@ uint64_t MemoryWaitScoreboard::result_lanes(const Instruction &inst, Wavefront &
   return memory_lanes(inst, wf).result;
 }
 
-static bool gfx11_rejects_buffer_load(const Instruction &inst, const Wavefront &wave) {
-  const auto arch = wave.cu().arch();
-  if (arch != rocjitsu::IsaFamily::Rdna3 && arch != rocjitsu::IsaFamily::Rdna3_5) {
-    return false;
-  }
-  const auto name = inst.mnemonic();
-  return (name.starts_with("buffer_load_") || name.starts_with("tbuffer_load_")) &&
-         !RegisterAccess(wave).vgpr_results_fit_allocation(inst);
-}
-
 MemoryWaitScoreboard::MemoryLanes MemoryWaitScoreboard::memory_lanes(const Instruction &inst,
                                                                      Wavefront &wf) {
-  if (gfx11_rejects_buffer_load(inst, wf)) {
-    return {wf.exec(), 0};
-  }
   if (wf.cu().arch() == rocjitsu::IsaFamily::Rdna2 &&
       !RegisterAccess(wf).vgpr_results_fit_allocation(inst)) {
     return {};
   }
   if (inst.is_memory_op() && wf.memory_destination_out_of_range(inst)) {
+    if ((wf.cu().arch() == IsaFamily::Rdna3 || wf.cu().arch() == IsaFamily::Rdna3_5 ||
+         wf.cu().arch() == IsaFamily::Rdna4 || wf.cu().arch() == IsaFamily::Cdna5) &&
+        inst.amdgpu_memory_addressing() != MemoryAddressing::Flat) {
+      return {wf.exec(), 0}; // Retain the counter slot without a register dependency.
+    }
     return {};
   }
   const auto *issue = inst.amdgpu_memory_issue_info();
@@ -835,15 +828,19 @@ std::array<ImageSourceBytes, 12> image_sample_source_bytes(const RegisterModifie
 } // namespace
 
 void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wavefront &wf) {
-  // These VGPR-returning loads reject the entire tuple, including TFE, before address preparation.
-  if (gfx11_rejects_buffer_load(inst, wf)) {
-    return;
-  }
   // GFX10 checks synchronous EXEC destinations after successful execution. Static
   // liveness includes untaken conditional moves and control-flow paths.
   auto access = [&](RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write) {
     if (write && reg.cls == RegClass::EXEC && checks_gds_source_lifetime(wf.cu().arch())) {
       return;
+    }
+    // A load into the preserved bytes can also race the conversion. Only a producer
+    // confined to those bytes adds a dependency beyond the ordinary write check.
+    if (write && reg.cls == RegClass::VGPR && bytes != 0xf && lanes &&
+        wf.cu().arch() == IsaFamily::Rdna4 && fp8_partial_destination(inst.amdgpu_operation()) &&
+        pending_.pending(reg, false)) {
+      check_pending(pending_.canonical(reg), lanes, uint8_t(0xf & ~bytes), false, kUnordered,
+                    nullptr, bytes);
     }
     this->access(reg, lanes, bytes, write);
   };
@@ -926,12 +923,11 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
                      wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5;
   const bool gfx12_image_atomic =
       wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 && modifiers.image_atomic_data;
-  const bool gfx11_or_gfx12_sample = (gfx11 || wf.cu().arch() == rocjitsu::IsaFamily::Rdna4) &&
-                                     modifiers.image_sample_sources &&
-                                     !modifiers.image_sample_sources->query;
-  const bool check_image_result = modifiers.gfx10_lod_query_quad ||
-                                  (gfx11 && modifiers.image_address) || gfx12_image_atomic ||
-                                  gfx11_or_gfx12_sample || modifiers.image_resource_info;
+  const bool gfx11_or_gfx12_sample =
+      (gfx11 || wf.cu().arch() == rocjitsu::IsaFamily::Rdna4) && modifiers.image_sample_sources;
+  const bool check_image_result =
+      modifiers.gfx10_lod_query_quad || (gfx11 && modifiers.image_address) || gfx12_image_atomic ||
+      gfx11_or_gfx12_sample || modifiers.image_resource_info || modifiers.bvh_resource;
   if (check_image_result) {
     for (int i = 0; i < inst.num_dst_operands(); ++i) {
       const auto &dst = *inst.dst_operand(i);
@@ -940,7 +936,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
         if (!gfx12_image_atomic && !modifiers.bvh_resource) {
           return;
         }
-        // GFX11 BVH and GFX12 atomics read the scalar descriptor before suppressing vector work.
+        // BVH and GFX12 atomics read the scalar descriptor before suppressing vector work.
         lanes = 0;
         break;
       }
@@ -2025,13 +2021,8 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
   }
 }
 
-void MemoryWaitScoreboard::bind_observation(const Instruction *observed) {
-  observing_ = observed != nullptr;
-  instruction_ = observed ? InstructionSnapshot::capture(pc_, *observed) : std::nullopt;
-}
-
 void MemoryWaitScoreboard::clear() {
-  instruction_.reset();
+  observed_ = nullptr;
   observing_ = false;
   events_.clear();
   superseded_.clear();
@@ -2195,12 +2186,14 @@ VmemWriteback vmem_writeback(const waitcheck_detail::ClassifiedEvent &event,
 }
 
 std::optional<uint32_t> completion_order_kind(const waitcheck_detail::ClassifiedEvent &event,
-                                              rocjitsu::IsaFamily arch) {
+                                              rocjitsu::IsaFamily arch, const Wavefront *wave) {
   using namespace waitcheck_detail;
   const auto model = waitcnt_model(arch).value();
-  // GLOBAL_INV occupies a LOADcnt slot in order with VMEM on gfx1250.
-  if (arch == rocjitsu::IsaFamily::Cdna5 && event.kind == WaitEventKind::GlobalInv) {
-    return uint32_t{1} << static_cast<unsigned>(WaitEventKind::VmemNoSamplerLoad);
+  if (event.counter == WaitCounterKind::Load && event.kind == WaitEventKind::Sample &&
+      (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5)) {
+    // The command processor copies MEM_ORDERED into IB_STS2.MEM_ORDER[9:8].
+    const bool ordered = wave && (wave->ib_sts2_gfx11() & (3u << 8));
+    return WaitcheckTarget::completion_order_kind(event.counter, event.kind, arch, ordered);
   }
   const bool legacy_flat =
       model == WaitcntModel::LegacyNoVscnt &&
@@ -2213,7 +2206,7 @@ std::optional<uint32_t> completion_order_kind(const waitcheck_detail::Classified
   }
   if (legacy_flat || event.kind == WaitEventKind::Smem || event.kind == WaitEventKind::Export ||
       event.kind == WaitEventKind::SqMessage || event.kind == WaitEventKind::SccWrite ||
-      event.kind == WaitEventKind::GlobalInv || event.kind == WaitEventKind::Unknown) {
+      event.kind == WaitEventKind::Unknown) {
     return std::nullopt;
   }
   uint32_t kind = 0;
@@ -2236,7 +2229,7 @@ std::optional<uint32_t> completion_order_kind(const waitcheck_detail::Classified
 
 uint64_t MemoryWaitScoreboard::issue(const waitcheck_detail::ClassifiedEvent &event,
                                      rocjitsu::IsaFamily arch, uint32_t units) {
-  const auto kind = completion_order_kind(event, arch);
+  const auto kind = completion_order_kind(event, arch, wave_);
   const auto sequence = issue(event.counter, !kind, kind.value_or(0), units);
   const auto fifo = last_order_[static_cast<size_t>(event.counter)];
   if (fifo != kUnordered) {
@@ -2271,17 +2264,20 @@ uint32_t MemoryWaitScoreboard::issue_units(const Instruction &inst,
 MemoryWaitScoreboard::WriteOrder
 MemoryWaitScoreboard::ordered_write_order(const waitcheck_detail::ClassifiedEvent &event,
                                           rocjitsu::IsaFamily arch) const {
-  const auto kind = completion_order_kind(event, arch);
+  const auto kind = completion_order_kind(event, arch, wave_);
   if (!kind) {
     return kUnordered;
   }
   const auto it = std::ranges::find_if(orders_, [&](const Order &order) {
     return order.counter == event.counter && order.kind == *kind;
   });
-  if (it == orders_.end()) {
-    return kUnordered;
-  }
-  return {static_cast<uint16_t>(it - orders_.begin()), vmem_writeback(event, arch)};
+  const auto fifo = it == orders_.end() ? kUnordered : static_cast<uint16_t>(it - orders_.begin());
+  WriteOrder order{fifo, vmem_writeback(event, arch)};
+  // GFX9 FLAT has no completion FIFO. Its VMEM lanes still write back
+  // before a native VMEM load, even before that load has created a FIFO.
+  order.native_vmem = event.kind == waitcheck_detail::WaitEventKind::VmemNoSamplerLoad &&
+                      has_ordered_vmem_writeback(arch);
+  return order;
 }
 
 bool MemoryWaitScoreboard::completed(WaitCounterKind counter, uint64_t sequence, uint16_t order,
@@ -2344,12 +2340,16 @@ void MemoryWaitScoreboard::supersede_flat_result(const Event &replacement) {
       replacement.counter == WaitCounterKind::Ds ? WaitCounterKind::Load : WaitCounterKind::Ds;
   for (size_t i = 0, count = events_.size(); i < count; ++i) {
     const auto &candidate = events_[i];
-    if (candidate.counter != other_counter || candidate.reg.cls != RegClass::VGPR ||
-        candidate.writeback_lanes == ~uint64_t{0}) {
+    const bool flat_vmem = replacement.counter == WaitCounterKind::Load &&
+                           candidate.writeback == VmemWriteback::GenericFlat;
+    if (candidate.reg.cls != RegClass::VGPR ||
+        (!flat_vmem &&
+         (candidate.counter != other_counter || candidate.writeback_lanes == ~uint64_t{0}))) {
       continue;
     }
     const auto old = candidate;
-    const uint64_t lanes = replacement.lanes & old.lanes & ~old.writeback_lanes;
+    const uint64_t lanes =
+        replacement.lanes & old.lanes & (flat_vmem ? old.writeback_lanes : ~old.writeback_lanes);
     const uint8_t bytes = replacement.bytes & old.bytes;
     const unsigned first = std::max(old.reg.index, replacement.reg.index);
     const unsigned end =
@@ -2380,11 +2380,16 @@ void MemoryWaitScoreboard::supersede_flat_result(const Event &replacement) {
 }
 
 void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
+  add_event(event, ordered_native_result, /*capture_bound_instruction=*/true);
+}
+
+void MemoryWaitScoreboard::add_event(Event &event, bool ordered_native_result,
+                                     bool capture_bound_instruction) {
   if (!event.lanes || !event.bytes || !event.reg.width) {
     return;
   }
-  if (!event.instruction && instruction_ && event.pc == pc_) {
-    event.instruction = instruction_;
+  if (capture_bound_instruction && !event.instruction && observed_ && event.pc == pc_) {
+    event.instruction = bound_instruction();
   }
   if (event.reg.cls == RegClass::VGPR && wave_ && wave_->shared_vgprs().count) {
     const auto shared = wave_->logical_shared_vgprs();
@@ -2590,7 +2595,19 @@ void MemoryWaitScoreboard::xcnt_ordered_write(RegisterRef reg, uint64_t lanes, u
 }
 
 bool MemoryWaitScoreboard::counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
-                                                 WaitCounterKind counter) {
+                                                 WaitCounterKind counter) const {
+  // Once VM work drains, GFX11 can skip FLAT even with LDS work pending.
+  // A VM position can prove progress on its own counter. It cannot prove
+  // progress for an older LDS result that may outlive the physical VM work.
+  if ((arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5) &&
+      inst.amdgpu_memory_addressing() == MemoryAddressing::Flat) {
+    if (counter == WaitCounterKind::Ds) {
+      return false;
+    }
+    if (counter == WaitCounterKind::Load || counter == WaitCounterKind::Store) {
+      return outstanding(WaitCounterKind::Load) || outstanding(WaitCounterKind::Store);
+    }
+  }
   // Replay-source lifetime is independent of completion-counter occupancy.
   if (arch != rocjitsu::IsaFamily::Cdna5 || counter == WaitCounterKind::X) {
     return true;
@@ -2624,8 +2641,9 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
   if (full) {
     auto &events = classification_scratch_;
     if (WaitcheckTarget::classify_events_into(inst, arch, events).succeeded()) {
+      const bool empty = !exec || (wave_ && wave_->memory_destination_out_of_range(inst));
       for (const auto &event : events) {
-        if (exec == 0 && !counts_with_zero_exec(inst, arch, event.counter)) {
+        if (empty && !counts_with_zero_exec(inst, arch, event.counter)) {
           continue;
         }
         // Fixed-domain FLAT reserves both counter slots before reading its address.
@@ -2703,13 +2721,15 @@ void MemoryWaitScoreboard::complete_deferred_write(DeferredWrite &write, uint64_
   auto &result = write.result;
   result.lanes &= lanes;
   if (result.lanes && !write.producers.empty()) {
-    check_pending(pending_.canonical(result.reg), result.lanes, result.bytes, true,
-                  {result.order, result.writeback}, &write);
+    WriteOrder order{result.order, result.writeback};
+    order.native_vmem = write.ordered_native_result && result.counter == WaitCounterKind::Load;
+    check_pending(pending_.canonical(result.reg), result.lanes, result.bytes, true, order, &write);
     if (wave.instruction_execution_failed()) {
       return;
     }
   }
-  add(result, write.ordered_native_result);
+  Event completed = result;
+  add_event(completed, write.ordered_native_result, /*capture_bound_instruction=*/false);
 }
 
 void MemoryWaitScoreboard::access_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes,
@@ -2719,7 +2739,7 @@ void MemoryWaitScoreboard::access_pending(RegisterRef reg, uint64_t lanes, uint8
 
 void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
                                          WriteOrder ordered_write_order,
-                                         const DeferredWrite *deferred) {
+                                         const DeferredWrite *deferred, uint8_t excluded_bytes) {
   const bool ordered_write = write && ordered_write_order.fifo != kUnordered;
   bool retire_reported = false;
   for (auto &event : events_) {
@@ -2731,7 +2751,9 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
       retire_reported = true;
       continue;
     }
-    if ((!write && event.holds_source()) ||
+    if ((event.bytes & excluded_bytes) || (!write && event.holds_source()) ||
+        (write && ordered_write_order.native_vmem &&
+         event.writeback == VmemWriteback::GenericFlat) ||
         (ordered_write && event.order == ordered_write_order.fifo &&
          ordered_vmem_writebacks(event.writeback, ordered_write_order.writeback) &&
          event.ordered_overwrite) ||
@@ -2758,7 +2780,7 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
       const RegisterRef overlap{reg.cls, first, static_cast<uint8_t>(end - first)};
       reporter_(context_, {event, deferred ? deferred->result.pc : pc_, overlap, write, threshold,
                            overlap_lanes, static_cast<uint8_t>(event.bytes & bytes),
-                           deferred ? deferred->result.instruction : instruction_});
+                           deferred ? deferred->result.instruction : bound_instruction()});
     }
     event.reported = true;
     retire_reported |= !observing_ || event.counter == WaitCounterKind::X;

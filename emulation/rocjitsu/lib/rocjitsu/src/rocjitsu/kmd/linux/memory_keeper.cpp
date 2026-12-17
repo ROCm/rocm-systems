@@ -41,6 +41,7 @@ struct Region {
   Region *next_file = nullptr;
   size_t tokens;
   uint32_t allocation_flags = 0;
+  uint32_t export_gpu_id = 0;
   bool has_allocation_flags = false;
 };
 
@@ -477,20 +478,27 @@ void *watch_lease(void *argument) {
     if (region && (request.operation == KeeperOperation::SetAllocationFlags ||
                    request.operation == KeeperOperation::GetAllocationFlags)) {
       KeeperAllocationFlagsReply policy{};
-      if (request.mode != 0 || request.size > UINT32_MAX) {
+      const bool include_gpu_id = request.name[0] == 1;
+      if (request.mode != 0 || (!include_gpu_id && request.export_gpu_id() != 0)) {
         policy.error = EINVAL;
       } else if (request.operation == KeeperOperation::SetAllocationFlags) {
-        const uint32_t flags = static_cast<uint32_t>(request.size);
-        if (region->has_allocation_flags && region->allocation_flags != flags) {
+        const uint32_t flags = request.export_flags();
+        const uint32_t gpu_id = request.export_gpu_id();
+        if (region->has_allocation_flags &&
+            (region->allocation_flags != flags || (gpu_id && region->export_gpu_id != gpu_id))) {
           policy.error = EEXIST;
-        } else {
+        } else if (!region->has_allocation_flags) {
+          region->export_gpu_id = gpu_id;
           region->allocation_flags = flags;
           region->has_allocation_flags = true;
         }
       }
       policy.flags = region->allocation_flags;
       policy.present = region->has_allocation_flags;
-      const bool sent = send_keeper_descriptor(reply, &policy, sizeof(policy), -1) == 0;
+      policy.gpu_id = region->export_gpu_id;
+      const size_t reply_size =
+          include_gpu_id ? sizeof(policy) : offsetof(KeeperAllocationFlagsReply, gpu_id);
+      const bool sent = send_keeper_descriptor(reply, &policy, reply_size, -1) == 0;
       host_close_fd(incoming);
       return sent;
     }
@@ -499,7 +507,7 @@ void *watch_lease(void *argument) {
     if (missing_descriptor) {
       result = EMFILE;
     } else if (!region && request.operation == KeeperOperation::WrapFile && incoming >= 0 &&
-               (request.mode == O_RDONLY || request.mode == O_RDWR) && request.size <= UINT32_MAX &&
+               (request.mode == O_RDONLY || request.mode == O_RDWR) &&
                (request.name[0] == 0 || request.name[0] == 1)) {
       struct stat info {};
       const int file_flags = host_call(libc_passthrough().fcntl, ::fcntl, incoming, F_GETFL);
@@ -510,18 +518,21 @@ void *watch_lease(void *argument) {
         result = EINVAL;
       } else {
         Region *backing = nullptr;
+        uint32_t gpu_id = request.export_gpu_id();
         bool conflicting_policy = false;
         for (Region *candidate = file_regions; candidate; candidate = candidate->next_file) {
           if (candidate->identity.ipc_namespace != info.st_dev ||
               candidate->identity.object != info.st_ino) {
             continue;
           }
-          if (candidate->allocation_flags != request.size) {
+          if (candidate->allocation_flags != request.export_flags() ||
+              (gpu_id && candidate->export_gpu_id != gpu_id)) {
             conflicting_policy = true;
           } else if (candidate->identity.mode == request.mode &&
                      candidate->identity.size == static_cast<uint64_t>(info.st_size)) {
             backing = candidate;
           }
+          gpu_id = candidate->export_gpu_id;
         }
         if (conflicting_policy) {
           result = EEXIST;
@@ -539,7 +550,8 @@ void *watch_lease(void *argument) {
           backing->identity.shmid = -1;
           backing->identity.mode = request.mode;
           backing->file = incoming;
-          backing->allocation_flags = static_cast<uint32_t>(request.size);
+          backing->allocation_flags = request.export_flags();
+          backing->export_gpu_id = gpu_id;
           backing->has_allocation_flags = true;
           incoming = -1;
           descriptor = create_token(epoll, backing, request.mode, ++serial);

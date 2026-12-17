@@ -41,9 +41,9 @@ template <int Format> struct SubbyteBf16Table {
 
 // Widen one 6-bit or 4-bit code vector when single-slice decode is used.
 template <int Format> inline Values widen(Words code) {
-  if constexpr (Format <= RJ_ARITH_MATRIX_FORMAT_BF8) {
-    return widen_fp8<Format == RJ_ARITH_MATRIX_FORMAT_BF8>(bit_cast<Native>(code));
-  } else if constexpr (Format == RJ_ARITH_MATRIX_FORMAT_FP4) {
+  if constexpr (Format <= RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
+    return widen_fp8<Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8>(bit_cast<Native>(code));
+  } else if constexpr (Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
 #if defined(RJ_ARITH_TARGET_X86_64_V4)
     const auto values =
         _mm512_setr_ps(0, 0.5f, 1, 1.5, 2, 3, 4, 6, -0.0f, -0.5f, -1, -1.5, -2, -3, -4, -6);
@@ -60,12 +60,12 @@ template <int Format> inline Values widen(Words code) {
     auto halves = _mm512_permutexvar_epi16(index, _mm512_load_si512(table.bits));
     return bit_cast<Values>((bit_cast<Words>(halves) << 16) | ((code & 32u) << 26));
 #else
-    constexpr int fraction = Format == RJ_ARITH_MATRIX_FORMAT_FP6 ? 3 : 2;
-    constexpr int bias = Format == RJ_ARITH_MATRIX_FORMAT_FP6 ? 1 : 3;
+    constexpr int fraction = Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ? 3 : 2;
+    constexpr int bias = Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ? 1 : 3;
     Words magnitude = code & 31u;
     Words normal = (magnitude << (23 - fraction)) + ((127u - bias) << 23);
     Values small = __builtin_convertvector(magnitude, Values) *
-                   (Format == RJ_ARITH_MATRIX_FORMAT_FP6 ? 0x1p-3f : 0x1p-4f);
+                   (Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ? 0x1p-3f : 0x1p-4f);
     Words value = magnitude < (1u << fraction) ? bit_cast<Words>(small) : normal;
     return bit_cast<Values>(value | ((code & 32u) << 26));
 #endif
@@ -85,8 +85,8 @@ void unpack(const uint32_t *const *input, float (&out)[K][Rows]) {
       // Wide gfx1250 FP4 uses a second bank of eight VGPRs for rows 16..31.
       const auto regs = input + (row / RowsPerGroup) * 8;
       const int first_lane = lane + row % RowsPerGroup;
-      if constexpr (Format <= RJ_ARITH_MATRIX_FORMAT_BF8) {
-        constexpr bool Bf8 = (Format == RJ_ARITH_MATRIX_FORMAT_BF8);
+      if constexpr (Format <= RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
+        constexpr bool Bf8 = (Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8);
         static_assert(Block % 4 == 0);
 #if defined(RJ_ARITH_TARGET_X86_64_V4)
         const __m512i hi_mask = _mm512_set1_epi32(int(0xffff0000U));
@@ -156,9 +156,9 @@ void unpack(const uint32_t *const *input, float (&out)[K][Rows]) {
         }
 #else
         // F16C widening for FP6 (mag<<7, *2^14) and BF6 (mag<<8, *2^12), exact for all 64 codes.
-        constexpr int mag_shift = (Format == RJ_ARITH_MATRIX_FORMAT_FP6) ? 7 : 8;
+        constexpr int mag_shift = (Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6) ? 7 : 8;
         const __m256 scale =
-            _mm256_set1_ps(Format == RJ_ARITH_MATRIX_FORMAT_FP6 ? 16384.0f : 4096.0f);
+            _mm256_set1_ps(Format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ? 16384.0f : 4096.0f);
         const __m256i mask31 = _mm256_set1_epi16(31);
         const __m256i mask32 = _mm256_set1_epi16(32);
         for (int j = 0; j < Block; j += 2) {
@@ -182,7 +182,8 @@ void unpack(const uint32_t *const *input, float (&out)[K][Rows]) {
           const int chunk = (Block - j < 8 - start_nib) ? (Block - j) : (8 - start_nib);
           const Words word = load_words(regs[reg] + first_lane);
           for (int s = 0; s < chunk; ++s) {
-            const Values values = widen<RJ_ARITH_MATRIX_FORMAT_FP4>(word >> (4 * (start_nib + s)));
+            const Values values =
+                widen<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4>(word >> (4 * (start_nib + s)));
             std::memcpy(out[k + j + s] + row, &values, sizeof(values));
           }
           j += chunk;
@@ -197,7 +198,7 @@ void unpack(const uint32_t *const *input, float (&out)[K][Rows]) {
 template <int Groups, int RowsPerGroup, int Rows, int K>
 void decode(const uint32_t *const *input, int format, bool interleave_four, float (&out)[K][Rows]) {
   auto decode_format = [&]<int Format>() {
-    if constexpr (Format <= RJ_ARITH_MATRIX_FORMAT_BF8) {
+    if constexpr (Format <= RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
       unpack<Format, 16, Groups, RowsPerGroup>(input, out);
     } else if (interleave_four) {
       unpack<Format, 4, Groups, RowsPerGroup>(input, out);
@@ -206,16 +207,16 @@ void decode(const uint32_t *const *input, int format, bool interleave_four, floa
     }
   };
   switch (format) {
-  case RJ_ARITH_MATRIX_FORMAT_FP8:
-    return decode_format.template operator()<RJ_ARITH_MATRIX_FORMAT_FP8>();
-  case RJ_ARITH_MATRIX_FORMAT_BF8:
-    return decode_format.template operator()<RJ_ARITH_MATRIX_FORMAT_BF8>();
-  case RJ_ARITH_MATRIX_FORMAT_FP6:
-    return decode_format.template operator()<RJ_ARITH_MATRIX_FORMAT_FP6>();
-  case RJ_ARITH_MATRIX_FORMAT_BF6:
-    return decode_format.template operator()<RJ_ARITH_MATRIX_FORMAT_BF6>();
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8:
+    return decode_format.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8>();
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8:
+    return decode_format.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8>();
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6:
+    return decode_format.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6>();
+  case RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6:
+    return decode_format.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6>();
   default:
-    return decode_format.template operator()<RJ_ARITH_MATRIX_FORMAT_FP4>();
+    return decode_format.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4>();
   }
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::mixed_x86
