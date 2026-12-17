@@ -1263,11 +1263,16 @@ private:
   };
   std::unordered_map<uint64_t, ClusterBarrierState> cluster_barriers_;
 
+  /// Deferred to the dispatch continuation while serial_quantum_due_this_tick()
+  /// holds.
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
-  /// Raised when workgroups retire and free CU resources. Like a doorbell, but
-  /// deferred while serial_quantum_due_this_tick() holds.
+  /// Raised when workgroups retire and free CU resources. Like a doorbell, and
+  /// deferred the same way.
   simdojo::Event capacity_event_{this, simdojo::EventType::TIMER_CALLBACK};
   simdojo::Event dispatch_continuation_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  /// Doorbells deferred to the dispatch continuation and not yet served by a
+  /// pass.
+  uint32_t deferred_doorbells_ = 0;
   bool dispatch_continuation_pending_ = false;
   simdojo::Tick dispatch_continuation_tick_ = simdojo::kMaxTick;
   uintptr_t dispatch_continuation_generation_ = 0;

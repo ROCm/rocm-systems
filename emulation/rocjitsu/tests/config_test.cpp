@@ -5560,11 +5560,13 @@ using TaggedPlacements = std::map<std::pair<uint32_t, uint32_t>, std::pair<uint3
 /// Submit @p packets, without barrier bits, to one queue of XCD 0 on the
 /// topology @p layout names, which fans out when the layout spans two XCDs,
 /// and run them to completion on one engine thread and @p dispatch_threads
-/// host dispatch threads. The n-th dispatch runs the kernel tagged n.
-util::FailureOr<TaggedPlacements> run_packet_sequence(TwoCuLayout layout,
-                                                      std::span<const SequencePacket> packets,
-                                                      uint32_t dispatch_threads,
-                                                      util::DiagnosticEmitter emit_error) {
+/// host dispatch threads. The n-th dispatch runs the kernel tagged n. The
+/// queue's doorbell rings once more, with the same write index, at each tick
+/// of @p repeated_doorbells.
+util::FailureOr<TaggedPlacements>
+run_packet_sequence(TwoCuLayout layout, std::span<const SequencePacket> packets,
+                    uint32_t dispatch_threads, util::DiagnosticEmitter emit_error,
+                    std::span<const simdojo::Tick> repeated_doorbells = {}) {
   TwoSpiDispatch params;
   params.layout = layout;
   params.dispatch_threads = dispatch_threads;
@@ -5591,6 +5593,9 @@ util::FailureOr<TaggedPlacements> run_packet_sequence(TwoCuLayout layout,
     const auto group_size = static_cast<uint16_t>(packet.waves * 64);
     queue.dispatch(KD_ADDR + tag * 0x100, packet.workgroups * group_size, group_size);
     ++tag;
+  }
+  for (const simdojo::Tick tick : repeated_doorbells) {
+    two.engine->schedule_event_async(two.soc->xcd(0)->command_processor()->doorbell_event(), tick);
   }
 
   two.engine->run();
@@ -5629,6 +5634,35 @@ void expect_sequence_placement_ignores_host_threads(TwoCuLayout layout,
         EXPECT_EQ(placements.value().at(group), expected)
             << "dispatch " << group.first << " workgroup " << group.second
             << " (CU, SE_ID) with one dispatch thread vs this run";
+      }
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, RepeatedDoorbellDoesNotMakePlacementFollowHostThreadCount) {
+  // 22 single-wave workgroups fill both ten-slot engines, so the last two are
+  // placed only after earlier workgroups retire. A doorbell that rings again
+  // without new packets must not refill between the quanta of two serially run
+  // CUs due at the same tick. The engine runs at most eight host-injected
+  // events at a tick before a local one, so the ninth and later rings there
+  // follow the first CU's quantum.
+  const std::array<SequencePacket, 1> packets = {{{22, 1}}};
+  for (const simdojo::Tick tick : {1u, 2u, 3u, 4u}) {
+    for (const uint32_t rings : {0u, 1u, 9u, 10u, 17u}) {
+      const std::vector<simdojo::Tick> ticks(rings, tick);
+      for (const uint32_t threads : {1u, 2u, 4u}) {
+        SCOPED_TRACE(testing::Message() << threads << " dispatch threads, " << rings
+                                        << " repeated doorbells at tick " << tick);
+        util::StringDiagnostic diagnostic;
+        auto placements = run_packet_sequence(TwoCuLayout::ShaderEngines, packets, threads,
+                                              diagnostic.emitter(), ticks);
+        ASSERT_TRUE(placements.succeeded()) << diagnostic.message();
+        ASSERT_EQ(placements.value().size(), 22u);
+        // Workgroups are dealt to the shader engines in turn.
+        for (const auto &[group, placement] : placements.value()) {
+          EXPECT_EQ(placement, std::make_pair(group.second % 2, group.second % 2))
+              << "workgroup " << group.second << " (CU, SE_ID)";
+        }
       }
     }
   }
