@@ -68,7 +68,8 @@ test_duplicate_callback()
         auto lock = std::lock_guard{registration->mutex};
         registration->queues.clear();
         registration->cb_list.clear();
-        registration->queues.emplace(first_queue, queue_entry_t{agent, nullptr, nullptr, true});
+        registration->queues.try_emplace(
+            first_queue, std::make_unique<queue_entry_t>(agent, nullptr, nullptr, true));
     }
 
     auto status_1 = 0;
@@ -194,7 +195,60 @@ struct destroy_mock_state
     hsa_agent_t              notified_agent = {};
 };
 
-auto destroy_state = destroy_mock_state{};
+auto destroy_state                   = destroy_mock_state{};
+auto destroy_sdk_interceptor_entered = std::atomic<bool>{false};
+auto release_destroy_sdk_interceptor = std::atomic<bool>{false};
+auto destroy_notification_sent       = std::atomic<bool>{false};
+auto destroy_sdk_calls               = std::atomic<uint64_t>{0};
+auto destroy_writer_calls            = std::atomic<uint64_t>{0};
+auto destroy_sdk_call_after_notify   = std::atomic<bool>{false};
+auto destroy_interceptor_data        = static_cast<void*>(nullptr);
+auto replay_test_active              = std::atomic<bool>{false};
+auto replay_phase                    = std::atomic<int>{0};
+auto release_replay                  = std::atomic<bool>{false};
+auto replay_order_failed             = std::atomic<bool>{false};
+
+void
+blocking_replay_event(hsa_queue_t*, hsa_agent_t, rocprofiler_attach_queue_phase_t phase, void*)
+{
+    if(phase == ROCPROFILER_ATTACH_QUEUE_CREATED)
+    {
+        replay_phase.store(1, std::memory_order_release);
+        while(!release_replay.load(std::memory_order_acquire))
+            std::this_thread::yield();
+        if(replay_phase.load(std::memory_order_acquire) != 1)
+            replay_order_failed.store(true, std::memory_order_release);
+        replay_phase.store(2, std::memory_order_release);
+    }
+    else if(phase == ROCPROFILER_ATTACH_QUEUE_DESTROYED)
+    {
+        if(replay_phase.load(std::memory_order_acquire) != 2)
+            replay_order_failed.store(true, std::memory_order_release);
+        replay_phase.store(3, std::memory_order_release);
+    }
+}
+
+void
+destroy_packet_writer(const void*, uint64_t)
+{
+    ++destroy_writer_calls;
+}
+
+void
+destroy_sdk_interceptor(const void*,
+                        uint64_t,
+                        uint64_t,
+                        void*,
+                        hsa_amd_queue_intercept_packet_writer_t writer)
+{
+    ++destroy_sdk_calls;
+    if(destroy_notification_sent.load(std::memory_order_acquire))
+        destroy_sdk_call_after_notify.store(true, std::memory_order_release);
+    destroy_sdk_interceptor_entered.store(true, std::memory_order_release);
+    while(!release_destroy_sdk_interceptor.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    writer(nullptr, 0);
+}
 
 void
 destroy_queue_event(hsa_queue_t*                     queue,
@@ -207,6 +261,7 @@ destroy_queue_event(hsa_queue_t*                     queue,
     state->notified_queue = queue;
     state->notified_agent = agent;
     state->calls.emplace_back("notify");
+    destroy_notification_sent.store(true, std::memory_order_release);
 }
 
 hsa_status_t
@@ -214,6 +269,14 @@ mock_runtime_destroy_queue(hsa_queue_t* queue)
 {
     destroy_state.runtime_queue = queue;
     destroy_state.calls.emplace_back("runtime");
+    if(replay_test_active.load(std::memory_order_acquire))
+    {
+        if(replay_phase.load(std::memory_order_acquire) != 3)
+            replay_order_failed.store(true, std::memory_order_release);
+        replay_phase.store(4, std::memory_order_release);
+    }
+    if(destroy_interceptor_data)
+        write_interceptor(nullptr, 0, 0, destroy_interceptor_data, destroy_packet_writer);
     return HSA_STATUS_SUCCESS;
 }
 
@@ -234,25 +297,68 @@ test_destroy_queue_notifications()
     registration->hsa_queue_destroy_fn = mock_runtime_destroy_queue;
     auto callback_status               = add_queue_cb(destroy_queue_event, &destroy_state);
     {
-        auto lock = std::lock_guard{registration->mutex};
-        registration->queues.emplace(tracked_queue, queue_entry_t{agent, nullptr, nullptr, true});
+        auto lock            = std::lock_guard{registration->mutex};
+        auto [itr, inserted] = registration->queues.try_emplace(
+            tracked_queue,
+            std::make_unique<queue_entry_t>(agent, destroy_sdk_interceptor, nullptr, true));
+        if(!inserted) return false;
+        destroy_interceptor_data = itr->second.get();
     }
 
     // Registered compute queues notify the SDK before ROCr destruction.
-    destroy_state       = destroy_mock_state{};
-    auto tracked_status = destroy_queue(tracked_queue);
-    auto tracked_state  = destroy_state;
+    destroy_state = destroy_mock_state{};
+    destroy_sdk_interceptor_entered.store(false);
+    release_destroy_sdk_interceptor.store(false);
+    destroy_notification_sent.store(false);
+    destroy_sdk_calls.store(0);
+    destroy_writer_calls.store(0);
+    destroy_sdk_call_after_notify.store(false);
+    auto interceptor = std::thread{[]() {
+        write_interceptor(nullptr, 0, 0, destroy_interceptor_data, destroy_packet_writer);
+    }};
+    while(!destroy_sdk_interceptor_entered.load(std::memory_order_acquire))
+        std::this_thread::yield();
+
+    auto  tracked_status = HSA_STATUS_ERROR;
+    auto  destroyer      = std::thread{[&]() { tracked_status = destroy_queue(tracked_queue); }};
+    auto* tracked_entry  = static_cast<queue_entry_t*>(destroy_interceptor_data);
+    while(!tracked_entry->destroying.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    auto notified_while_interceptor_active =
+        destroy_notification_sent.load(std::memory_order_acquire);
+
+    // Force map rehash while teardown waits. The shim user data must remain stable independently
+    // of the extracted map node and changes to the live queue registry.
+    auto rehash_queues = std::vector<hsa_queue_t*>{};
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        for(uintptr_t i = 0; i < 128; ++i)
+        {
+            auto* queue = reinterpret_cast<hsa_queue_t*>(uintptr_t{0x10000} + (i * 0x1000));
+            rehash_queues.emplace_back(queue);
+            registration->queues.try_emplace(
+                queue, std::make_unique<queue_entry_t>(agent, nullptr, nullptr, true));
+        }
+    }
+
+    release_destroy_sdk_interceptor.store(true, std::memory_order_release);
+    interceptor.join();
+    destroyer.join();
+    auto tracked_state = destroy_state;
 
     auto registry_empty = false;
     {
-        auto lock      = std::lock_guard{registration->mutex};
+        auto lock = std::lock_guard{registration->mutex};
+        for(auto* queue : rehash_queues)
+            registration->queues.erase(queue);
         registry_empty = registration->queues.empty();
     }
 
     // Forwarded queues are absent from the helper registry and skip notifications.
-    destroy_state         = destroy_mock_state{};
-    auto untracked_status = destroy_queue(untracked_queue);
-    auto untracked_state  = destroy_state;
+    destroy_interceptor_data = nullptr;
+    destroy_state            = destroy_mock_state{};
+    auto untracked_status    = destroy_queue(untracked_queue);
+    auto untracked_state     = destroy_state;
 
     remove_queue_cb(destroy_queue_event);
     {
@@ -268,14 +374,80 @@ test_destroy_queue_notifications()
        untracked_status == HSA_STATUS_SUCCESS && registry_empty &&
        tracked_state.calls == tracked_expected && tracked_state.notified_queue == tracked_queue &&
        tracked_state.runtime_queue == tracked_queue &&
-       tracked_state.notified_agent.handle == agent.handle &&
-       untracked_state.calls == untracked_expected && untracked_state.notified_queue == nullptr &&
+       tracked_state.notified_agent.handle == agent.handle && !notified_while_interceptor_active &&
+       destroy_sdk_calls.load() == 1 && destroy_writer_calls.load() == 2 &&
+       !destroy_sdk_call_after_notify.load() && untracked_state.calls == untracked_expected &&
+       untracked_state.notified_queue == nullptr &&
        untracked_state.runtime_queue == untracked_queue)
         return true;
 
     std::cerr << "destroy queue: callback_status=" << callback_status
               << " tracked_calls=" << tracked_state.calls.size()
               << " untracked_calls=" << untracked_state.calls.size()
+              << " registry_empty=" << registry_empty << '\n';
+    return false;
+}
+
+bool
+test_destroy_waits_for_created_replay()
+{
+    auto* registration     = CHECK_NOTNULL(get_queue_registration());
+    auto* queue            = reinterpret_cast<hsa_queue_t*>(uintptr_t{0x8000});
+    auto  agent            = hsa_agent_t{0x42};
+    auto  original_destroy = registration->hsa_queue_destroy_fn;
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        registration->queues.clear();
+        registration->cb_list.clear();
+        registration->queues.try_emplace(
+            queue, std::make_unique<queue_entry_t>(agent, nullptr, nullptr, true, 7));
+    }
+    registration->hsa_queue_destroy_fn = mock_runtime_destroy_queue;
+    destroy_interceptor_data           = nullptr;
+    replay_test_active.store(true);
+    replay_phase.store(0);
+    release_replay.store(false);
+    replay_order_failed.store(false);
+
+    auto callback_status = static_cast<int>(ROCPROFILER_STATUS_ERROR);
+    auto replay =
+        std::thread{[&]() { callback_status = add_queue_cb(blocking_replay_event, nullptr); }};
+    while(replay_phase.load(std::memory_order_acquire) != 1)
+        std::this_thread::yield();
+
+    auto  destroy_status = HSA_STATUS_ERROR;
+    auto  destroyer      = std::thread{[&]() { destroy_status = destroy_queue(queue); }};
+    auto* entry          = static_cast<queue_entry_t*>(nullptr);
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        entry     = registration->queues.at(queue).get();
+    }
+    while(!entry->destroying.load(std::memory_order_acquire))
+        std::this_thread::yield();
+
+    auto destroy_ran_during_replay = (replay_phase.load(std::memory_order_acquire) != 1);
+    release_replay.store(true, std::memory_order_release);
+    replay.join();
+    destroyer.join();
+
+    remove_queue_cb(blocking_replay_event);
+    replay_test_active.store(false);
+    auto registry_empty = false;
+    {
+        auto lock      = std::lock_guard{registration->mutex};
+        registry_empty = registration->queues.empty();
+        registration->cb_list.clear();
+    }
+    registration->hsa_queue_destroy_fn = original_destroy;
+
+    if(callback_status == ROCPROFILER_STATUS_SUCCESS && destroy_status == HSA_STATUS_SUCCESS &&
+       !destroy_ran_during_replay && replay_phase.load() == 4 && !replay_order_failed.load() &&
+       registry_empty)
+        return true;
+
+    std::cerr << "destroy replay: callback_status=" << callback_status
+              << " destroy_status=" << destroy_status << " phase=" << replay_phase.load()
+              << " order_failed=" << replay_order_failed.load()
               << " registry_empty=" << registry_empty << '\n';
     return false;
 }
@@ -508,6 +680,7 @@ main()
 {
     auto passed = test_duplicate_callback();
     passed      = test_destroy_queue_notifications() && passed;
+    passed      = test_destroy_waits_for_created_replay() && passed;
     passed      = test_queue_publication(HSA_STATUS_SUCCESS) && passed;
     passed      = test_queue_publication(HSA_STATUS_ERROR_INVALID_QUEUE) && passed;
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10

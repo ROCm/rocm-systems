@@ -25,9 +25,13 @@
 #include "table.hpp"
 
 #include "lib/common/mpl.hpp"
+#include "lib/common/scope_destructor.hpp"
 #include "lib/common/static_object.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <memory>
 #include <mutex>
 
 namespace
@@ -39,10 +43,26 @@ std::tuple<Args...> as_tuple(rocprofiler::common::mpl::type_list<Args...>);
 
 struct queue_entry_t
 {
+    queue_entry_t(hsa_agent_t         _agent,
+                  write_interceptor_t _func       = nullptr,
+                  void*               _data       = nullptr,
+                  bool                _published  = false,
+                  uint64_t            _generation = 0)
+    : agent{_agent}
+    , user_write_interceptor_func{_func}
+    , user_write_interceptor_data{_data}
+    , published{_published}
+    , generation{_generation}
+    {}
+
     hsa_agent_t         agent                       = hsa_agent_t{};
     write_interceptor_t user_write_interceptor_func = nullptr;
     void*               user_write_interceptor_data = nullptr;
     bool                published                   = false;
+    uint64_t            generation                  = 0;
+    size_t              active_replays              = 0;
+    std::atomic<bool>   destroying{false};
+    std::atomic<size_t> active_interceptors{0};
 };
 
 struct queue_cb_entry_t
@@ -51,14 +71,16 @@ struct queue_cb_entry_t
     void*                         data = nullptr;
 };
 
-using queue_collection_t = std::unordered_map<hsa_queue_t*, queue_entry_t>;
+using queue_collection_t = std::unordered_map<hsa_queue_t*, std::unique_ptr<queue_entry_t>>;
 
 struct queue_registration_t
 {
     // guards access to both queues and cb_list
     std::mutex                    mutex;
+    std::condition_variable       interceptor_cv;
     queue_collection_t            queues;
     std::vector<queue_cb_entry_t> cb_list;
+    uint64_t                      next_queue_generation = 1;
 
     decltype(AmdExtTable::hsa_amd_queue_intercept_create_fn) hsa_amd_queue_intercept_create_fn =
         nullptr;
@@ -96,15 +118,28 @@ write_interceptor(const void*                             packets,
                   hsa_amd_queue_intercept_packet_writer_t writer)
 {
     ROCP_FATAL_IF(data == nullptr) << "WriteInterceptor was not passed a valid pointer";
-    auto*       registration = CHECK_NOTNULL(get_queue_registration());
-    const auto* entry        = static_cast<const queue_entry_t*>(data);
+    auto* registration = CHECK_NOTNULL(get_queue_registration());
+    auto* entry        = static_cast<queue_entry_t*>(data);
+    entry->active_interceptors.fetch_add(1, std::memory_order_acq_rel);
+    auto interceptor_scope = rocprofiler::common::scope_destructor{[entry, registration]() {
+        auto last_interceptor = false;
+        {
+            std::lock_guard lock{registration->mutex};
+            last_interceptor =
+                (entry->active_interceptors.fetch_sub(1, std::memory_order_acq_rel) == 1);
+        }
+        if(last_interceptor) registration->interceptor_cv.notify_all();
+    }};
 
     write_interceptor_t func  = nullptr;
     void*               udata = nullptr;
     {
         std::lock_guard lg(registration->mutex);
-        func  = entry->user_write_interceptor_func;
-        udata = entry->user_write_interceptor_data;
+        if(!entry->destroying.load(std::memory_order_acquire))
+        {
+            func  = entry->user_write_interceptor_func;
+            udata = entry->user_write_interceptor_data;
+        }
     }
 
     if(func)
@@ -141,10 +176,12 @@ finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
     auto* write_interceptor_data = static_cast<queue_entry_t*>(nullptr);
     {
         std::lock_guard lg(registration->mutex);
-        auto [itr, inserted] =
-            registration->queues.emplace(new_queue, queue_entry_t{agent, nullptr, nullptr});
+        auto [itr, inserted] = registration->queues.try_emplace(
+            new_queue,
+            std::make_unique<queue_entry_t>(
+                agent, nullptr, nullptr, false, registration->next_queue_generation++));
         if(!inserted) return HSA_STATUS_ERROR_INVALID_QUEUE;
-        write_interceptor_data = &itr->second;
+        write_interceptor_data = itr->second.get();
     }
 
     status = registration->hsa_amd_queue_intercept_register_fn(
@@ -161,7 +198,7 @@ finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
         std::lock_guard lg(registration->mutex);
         // Publish and snapshot subscribers together so a concurrent subscription receives
         // this queue through either its existing-queue replay or the snapshot, exactly once.
-        snapshot                          = registration->cb_list;
+        snapshot                          = std::vector<queue_cb_entry_t>{registration->cb_list};
         write_interceptor_data->published = true;
     }
 
@@ -341,36 +378,61 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
 hsa_status_t
 destroy_queue(hsa_queue_t* hsa_queue)
 {
-    auto* registration = get_queue_registration();
-    if(registration)
+    auto* registration = CHECK_NOTNULL(get_queue_registration());
+    auto  node         = queue_collection_t::node_type{};
+    auto  snapshot     = std::vector<queue_cb_entry_t>{};
+    auto* entry        = static_cast<queue_entry_t*>(nullptr);
     {
-        auto node     = queue_collection_t::node_type{};
-        auto snapshot = std::vector<queue_cb_entry_t>{};
+        auto lock = std::unique_lock{registration->mutex};
+        auto itr  = registration->queues.find(hsa_queue);
+        if(itr != registration->queues.end())
         {
-            std::lock_guard lg(registration->mutex);
-            node = registration->queues.extract(hsa_queue);
-            if(!node.empty())
-            {
+            if(itr->second->destroying.load(std::memory_order_acquire))
+                return HSA_STATUS_ERROR_INVALID_QUEUE;
+
+            entry = itr->second.get();
+            if(itr->second->published)
                 snapshot = std::vector<queue_cb_entry_t>{registration->cb_list};
-            }
+            entry->destroying.store(true, std::memory_order_release);
+            registration->interceptor_cv.wait(lock, [entry]() {
+                return entry->active_replays == 0 && entry->active_interceptors.load() == 0;
+            });
+            node = registration->queues.extract(hsa_queue);
         }
-        if(!node.empty())
-        {
-            for(auto& cb_entry : snapshot)
-            {
-                if(cb_entry.cb)
-                {
-                    cb_entry.cb(hsa_queue,
-                                node.mapped().agent,
-                                ROCPROFILER_ATTACH_QUEUE_DESTROYED,
-                                cb_entry.data);
-                }
-            }
-        }
-        // node goes out of scope here: queue_entry_t is destroyed after callbacks (and
-        // any sync() called within them) have completed
     }
-    return CHECK_NOTNULL(registration->hsa_queue_destroy_fn)(hsa_queue);
+    if(entry)
+    {
+        for(auto& cb_entry : snapshot)
+        {
+            if(cb_entry.cb)
+                cb_entry.cb(
+                    hsa_queue, entry->agent, ROCPROFILER_ATTACH_QUEUE_DESTROYED, cb_entry.data);
+        }
+    }
+
+    auto status = CHECK_NOTNULL(registration->hsa_queue_destroy_fn)(hsa_queue);
+
+    // ROCr may still invoke the write interceptor while queue destruction is in progress. The
+    // shim bypasses SDK state once destroying is set; retain its user data until teardown and all
+    // such invocations have completed.
+    if(entry)
+    {
+        auto lock = std::unique_lock{registration->mutex};
+        registration->interceptor_cv.wait(
+            lock, [entry]() { return entry->active_interceptors.load() == 0; });
+        if(status != HSA_STATUS_SUCCESS)
+        {
+            entry->user_write_interceptor_func = nullptr;
+            entry->user_write_interceptor_data = nullptr;
+            entry->published                   = false;
+            entry->destroying.store(false, std::memory_order_release);
+            auto insert_result = registration->queues.insert(std::move(node));
+            ROCP_FATAL_IF(!insert_result.inserted)
+                << "Failed to restore queue registration after hsa_queue_destroy failed for "
+                << hsa_queue;
+        }
+    }
+    return status;
 }
 
 int
@@ -381,7 +443,8 @@ iterate_all_queues(rocprof_attach_queue_iterator_t func, void* user_data)
     std::lock_guard lg(registration->mutex);
     for(const auto& qr_pair : registration->queues)
     {
-        if(qr_pair.second.published) func(qr_pair.first, qr_pair.second.agent, user_data);
+        if(qr_pair.second->published && !qr_pair.second->destroying.load(std::memory_order_acquire))
+            func(qr_pair.first, qr_pair.second->agent, user_data);
     }
 
     return ROCPROFILER_STATUS_SUCCESS;
@@ -398,8 +461,10 @@ set_write_interceptor(hsa_queue_t* queue, write_interceptor_t func, void* data)
         ROCP_ERROR << "couldn't find registration to set write interceptor for queue " << queue;
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
-    qr_pair->second.user_write_interceptor_func = func;
-    qr_pair->second.user_write_interceptor_data = data;
+    if(!qr_pair->second->published || qr_pair->second->destroying.load(std::memory_order_acquire))
+        return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    qr_pair->second->user_write_interceptor_func = func;
+    qr_pair->second->user_write_interceptor_data = data;
     return 0;
 }
 
@@ -411,7 +476,7 @@ add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
     auto* registration = CHECK_NOTNULL(get_queue_registration());
-    auto  snapshot     = std::vector<std::pair<hsa_queue_t*, hsa_agent_t>>{};
+    auto  snapshot     = std::vector<std::pair<hsa_queue_t*, uint64_t>>{};
     {
         auto lg        = std::lock_guard{registration->mutex};
         auto duplicate = std::find_if(
@@ -426,11 +491,35 @@ add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
         registration->cb_list.push_back({cb, data});
         for(const auto& qr_pair : registration->queues)
         {
-            if(qr_pair.second.published) snapshot.emplace_back(qr_pair.first, qr_pair.second.agent);
+            if(qr_pair.second->published &&
+               !qr_pair.second->destroying.load(std::memory_order_acquire))
+                snapshot.emplace_back(qr_pair.first, qr_pair.second->generation);
         }
     }
-    for(const auto& [queue, agent] : snapshot)
+    for(const auto& [queue, generation] : snapshot)
     {
+        auto* entry = static_cast<queue_entry_t*>(nullptr);
+        auto  agent = hsa_agent_t{};
+        {
+            auto lock = std::lock_guard{registration->mutex};
+            auto itr  = registration->queues.find(queue);
+            if(itr == registration->queues.end() || itr->second->generation != generation ||
+               !itr->second->published || itr->second->destroying.load(std::memory_order_acquire))
+                continue;
+
+            entry = itr->second.get();
+            agent = entry->agent;
+            ++entry->active_replays;
+        }
+
+        auto replay_scope = rocprofiler::common::scope_destructor{[registration, entry]() {
+            auto drained = false;
+            {
+                auto lock = std::lock_guard{registration->mutex};
+                drained   = (--entry->active_replays == 0);
+            }
+            if(drained) registration->interceptor_cv.notify_all();
+        }};
         cb(queue, agent, ROCPROFILER_ATTACH_QUEUE_CREATED, data);
     }
     return ROCPROFILER_STATUS_SUCCESS;
