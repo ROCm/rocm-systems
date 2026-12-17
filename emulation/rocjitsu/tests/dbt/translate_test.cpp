@@ -2569,8 +2569,7 @@ TEST(BinaryTranslatorE2E, TranslationFailsClosedOnMultipleExecutableSections) {
   EXPECT_EQ(diagnostic->guest_offset, std::nullopt);
   EXPECT_EQ(diagnostic->output_offset, std::nullopt);
   EXPECT_TRUE(diagnostic->mnemonic.empty());
-  EXPECT_EQ(diagnostic->message,
-            "translation requires exactly one allocated executable section named .text");
+  EXPECT_EQ(diagnostic->message, not_rewritable(ElfAssumption::OneExecutableText));
 }
 
 TEST(BinaryTranslatorE2E, TranslationRejectsSoleExecutableSectionNotNamedText) {
@@ -2598,9 +2597,8 @@ TEST(BinaryTranslatorE2E, TranslationRejectsSoleExecutableSectionNotNamedText) {
   EXPECT_EQ(result.elf_bytes, image);
   EXPECT_FALSE(result.rewrite_discharge_checked);
   EXPECT_FALSE(result.rewrite_discharge_verified);
-  EXPECT_TRUE(has_error_containing(
-      result, DiagnosticKind::Legalization,
-      "translation requires exactly one allocated executable section named .text"));
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
+                                   not_rewritable(ElfAssumption::OneExecutableText)));
 }
 
 TEST(BinaryTranslatorE2E, TranslationRejectsMalformedNameOnAdditionalExecutableSection) {
