@@ -60,7 +60,8 @@ set_target_properties(
 
 # HIP application exercising the in-tree aqlprofile v2 API.
 add_executable(aqlprofile-v2-test)
-target_sources(aqlprofile-v2-test PRIVATE main.cpp workload.cpp counter.cpp agent.cpp)
+target_sources(aqlprofile-v2-test PRIVATE main.cpp input.cpp counter_defs.cpp
+                                          workload.cpp counter.cpp agent.cpp spm.cpp)
 target_include_directories(aqlprofile-v2-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(aqlprofile-v2-test PRIVATE AMD_INTERNAL_BUILD)
 target_compile_options(aqlprofile-v2-test PRIVATE -Wno-shadow -Wno-unused-parameter
@@ -68,8 +69,14 @@ target_compile_options(aqlprofile-v2-test PRIVATE -Wno-shadow -Wno-unused-parame
 set_target_properties(
     aqlprofile-v2-test PROPERTIES OUTPUT_NAME testv2 RUNTIME_OUTPUT_DIRECTORY
                                                      ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(aqlprofile-v2-test PRIVATE ${_v2_common_libs}
-                                                 rocprofiler-sdk::rocprofiler-sdk-hip)
+target_link_libraries(
+    aqlprofile-v2-test PRIVATE ${_v2_common_libs} rocprofiler-sdk::rocprofiler-sdk-hip
+                               rocprofiler-sdk::rocprofiler-sdk-yaml-cpp)
+
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/input.yaml
+               ${CMAKE_CURRENT_BINARY_DIR}/input.yaml COPYONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/counter-defs.yaml
+               ${CMAKE_CURRENT_BINARY_DIR}/counter-defs.yaml COPYONLY)
 
 # This target links as HIP, but its CXX objects and static deps may be built with
 # -fsanitize=address (e.g. TheRock's ASan build). Sanitizer link flags are only injected

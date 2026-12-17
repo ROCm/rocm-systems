@@ -53,6 +53,6 @@ add_subdirectory(core)
 add_subdirectory(util)
 add_subdirectory(pm4)
 
-if(ROCPROFILER_BUILD_TESTS)
+if(ROCPROFILER_BUILD_TESTS OR ROCPROFILER_BUILD_AQLPROFILE_TESTS)
     add_subdirectory(tests)
 endif()

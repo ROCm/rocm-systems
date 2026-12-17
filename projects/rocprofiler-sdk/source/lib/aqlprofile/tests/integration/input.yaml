@@ -1,0 +1,42 @@
+jobs:
+  - architectures: [gfx900, gfx908, gfx90a]
+    workloads: [copy, atomic, iops1, iops2, iops3]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"]
+  - architectures: [gfx940, gfx941, gfx942]
+    workloads: [copy, atomic]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU", "TCP_TOTAL_READ", "TCP_TOTAL_WRITE", "TCC_REQ", "TCC_EA0_RDREQ", "TCC_ATOMIC", "TCC_EA0_ATOMIC"]
+  - architectures: [gfx940, gfx941, gfx942]
+    workloads: [iops1, iops2, iops3]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"]
+  - architectures: [gfx950]
+    workloads: [copy]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU", "TCP_TOTAL_CACHE_ACCESSES", "TCP_CACHE_MISS", "TCP_TOTAL_READ", "TCP_TOTAL_WRITE", "TCC_EA0_WRREQ_DRAM", "TCC_EA0_WRREQ_WRITE_DRAM", "TCC_EA0_WRREQ_WRITE_DRAM_32B", "TCC_EA0_WRREQ_ATOMIC_DRAM"]
+  - architectures: [gfx950]
+    workloads: [copy]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU", "TCP_TAGRAM0_REQ", "TCP_TAGRAM1_REQ", "TCP_TAGRAM2_REQ", "TCP_TAGRAM3_REQ"]
+  - architectures: [gfx950]
+    workloads: [atomic]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU", "TCC_EA0_WRREQ_ATOMIC_DRAM", "TCC_EA0_WRREQ_ATOMIC_DRAM_32B", "TCC_EA0_WRREQ_DRAM", "TCC_EA0_WRREQ_WRITE_DRAM"]
+  - architectures: [gfx950]
+    workloads: [iops1, iops2, iops3]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU", "SQ_INSTS_VALU_FLOPS_FP32", "SQ_INSTS_VALU_FLOPS_FP64", "SQ_INSTS_VALU_FLOPS_FP32_TRANS", "SQ_INSTS_VALU_FLOPS_FP64_TRANS"]
+  - architectures: [gfx12]
+    workloads: [copy, atomic, iops1, iops2, iops3]
+    pmc: ["GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"]
+  - architectures: [gfx9, gfx12]
+    workloads: [copy]
+    pmc: ["SQ_WAVES"]
+    spm: ["CPC_CPC_STAT_BUSY", "CPF_CPF_STAT_BUSY.32", "SQ_WAVES", "SQ_CYCLES", "TCP_TOTAL_READ", "TCP_TOTAL_READ.32"]
+    options:
+      spm_interval: 61440
+      spm_timeout: 100
+      spm_dump_segments: false
+  - architectures: [gfx12]
+    workloads: [copy]
+    pmc: ["SQ_WAVES"]
+    spm: ["CPC_CPC_STAT_BUSY", "CPF_CPF_STAT_BUSY.32", "SQ_WAVES", "SQ_CYCLES", "TCP_TOTAL_READ", "TCP_TOTAL_READ.32"]
+    options:
+      spm_interval: 512
+      spm_sample_mode: REFCLK
+      spm_timeout: 100
+      spm_dump_segments: false

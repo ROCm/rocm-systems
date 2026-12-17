@@ -46,7 +46,10 @@
         }                                                                                          \
     }
 
-extern "C" const uint32_t                         HSA_AMD_TOOL_PRIORITY = 25;
+extern "C" {
+const uint32_t HSA_AMD_TOOL_PRIORITY       = 25;
+HsaApiTable*   AQLPROFILE_V2_HSA_API_TABLE = nullptr;
+}
 decltype(hsa_amd_profiling_set_profiler_enabled)* hsa_amd_profiling_set_profiler_enabled_fn =
     nullptr;
 decltype(hsa_amd_memory_pool_allocate)*      hsa_amd_memory_pool_allocate_fn      = nullptr;
@@ -93,8 +96,15 @@ iterate_agent_cb(hsa_agent_t agent, void* /*userdata*/)
 }
 
 bool
-queue_submit(hsa_queue_t* queue, hsa_ext_amd_aql_pm4_packet_t* packet)
+queue_submit(hsa_queue_t* queue, hsa_ext_amd_aql_pm4_packet_t* packet, bool wait = true)
 {
+    hsa_signal_t completion_signal{};
+    if(wait)
+    {
+        CHECK_HSA(hsa_signal_create(1, 0, nullptr, &completion_signal));
+        packet->completion_signal = completion_signal;
+    }
+
     const uint64_t write_idx = hsa_queue_add_write_index_relaxed_fn(queue, 1);
 
     size_t index      = (write_idx % queue->size) * sizeof(hsa_ext_amd_aql_pm4_packet_t);
@@ -109,17 +119,17 @@ queue_submit(hsa_queue_t* queue, hsa_ext_amd_aql_pm4_packet_t* packet)
     header->store(slot_data[0], std::memory_order_release);
     hsa_signal_store_screlease_fn(queue->doorbell_signal, write_idx);
 
-    int loops = 0;
-    while(hsa_queue_load_read_index_relaxed_fn(queue) <= write_idx)
+    if(wait)
     {
-        loops++;
-        usleep(1);
-        if(loops > 10000)
-        {
-            std::cerr << "Packet submission failed!" << std::endl;
-            return false;
-        }
+        hsa_signal_wait_acquire(completion_signal,
+                                HSA_SIGNAL_CONDITION_LT,
+                                1,
+                                static_cast<uint64_t>(-1),
+                                HSA_WAIT_STATE_BLOCKED);
+        hsa_signal_destroy(completion_signal);
+        packet->completion_signal.handle = 0;
     }
+
     return true;
 }
 
@@ -145,7 +155,11 @@ set_profiler_active_on_queue(hsa_agent_t hsa_agent, hsa_queue_t* queue)
     CHECK_HSA(
         hsa_ven_amd_aqlprofile_get_info(&profile, HSA_VEN_AMD_AQLPROFILE_INFO_ENABLE_CMD, &packet));
 
-    queue_submit(queue, &packet);
+    if(!queue_submit(queue, &packet))
+    {
+        std::cerr << "Profiler enable packet submission failed!" << std::endl;
+        abort();
+    }
     hsa_amd_memory_pool_free_fn(profile.command_buffer.ptr);
 }
 
@@ -161,7 +175,6 @@ QueueCreateInterceptor(hsa_agent_t        agent,
 {
     CHECK_HSA(hsa_queue_create_fn(
         agent, size, type, callback, data, private_segment_size, group_segment_size, queue));
-    // CHECK_HSA(hsa_amd_profiling_set_profiler_enabled_fn(*queue, true));
     set_profiler_active_on_queue(agent, *queue);
     return HSA_STATUS_SUCCESS;
 }
@@ -169,6 +182,7 @@ QueueCreateInterceptor(hsa_agent_t        agent,
 extern "C" __attribute__((visibility("default"))) bool
 OnLoad(HsaApiTable* table, uint64_t, uint64_t, const char* const*)
 {
+    AQLPROFILE_V2_HSA_API_TABLE = table;
     rocprofiler::aqlprofile::hsa_rsrc_factory_init(table);
 
     hsa_queue_create_fn = table->core_->hsa_queue_create_fn;
@@ -189,4 +203,10 @@ OnLoad(HsaApiTable* table, uint64_t, uint64_t, const char* const*)
     CHECK_HSA(table->core_->hsa_iterate_agents_fn(iterate_agent_cb, nullptr));
 
     return true;
+}
+
+extern "C" __attribute__((visibility("default"))) HsaApiTable*
+AqlprofileV2GetHsaApiTable()
+{
+    return AQLPROFILE_V2_HSA_API_TABLE;
 }

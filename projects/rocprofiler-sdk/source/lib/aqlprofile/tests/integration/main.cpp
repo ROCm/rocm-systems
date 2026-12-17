@@ -21,20 +21,17 @@
 // SOFTWARE.
 
 #include <assert.h>
-#include <stdlib.h>
-#include <unistd.h>
-#include <atomic>
-#include <chrono>
-#include <csignal>
 #include <cstddef>
-#include <cstdio>
-#include <iostream>
-#include <vector>
-#include <map>
-#include <future>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <set>
 #include "counter.hpp"
+#include "counter_defs.hpp"
+#include "input.hpp"
+#include "spm.hpp"
 #include "workload.hpp"
 #include "hip/hip_runtime.h"
+#include "lib/aqlprofile/aqlprofile.hpp"
 
 // Helper macro to detect RDNA3 (gfx11xx) architectures
 // These architectures default to Real16 mode and require .set fake16 for legacy F16 instructions
@@ -45,12 +42,18 @@
 #    define GFX11_RDNA3_ARCH 1
 #endif
 
-#define DATA_SIZE (64 * 4)
+constexpr uint32_t kDefaultDataSize = 64 * 4;
 
 #define HIP_API_CALL(CALL)                                                                         \
     do                                                                                             \
     {                                                                                              \
-        if((CALL) != hipSuccess) abort();                                                          \
+        hipError_t _hip_err = (CALL);                                                              \
+        if(_hip_err != hipSuccess)                                                                 \
+        {                                                                                          \
+            std::cerr << __FILE__ << ':' << __LINE__                                               \
+                      << " HIP error: " << hipGetErrorString(_hip_err) << std::endl;               \
+            abort();                                                                               \
+        }                                                                                          \
     } while(0)
 
 //#define ATTEMPT_GMI
@@ -78,7 +81,7 @@ public:
 class Stream
 {
 public:
-    Stream() { HIP_API_CALL(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking)); }
+    Stream() { HIP_API_CALL(hipStreamCreate(&stream)); }
     ~Stream() { HIP_API_CALL(hipStreamDestroy(stream)); }
 
     Stream(Stream& other) = delete;
@@ -92,7 +95,10 @@ public:
 class HIPWorkload : public IWorkload
 {
 public:
-    HIPWorkload(AgentInfo& agent, const std::vector<std::string>& counters)
+    HIPWorkload(AgentInfo& agent, const std::vector<std::string>& counters, uint32_t data_size)
+    : data_size_(data_size)
+    , src(data_size)
+    , dst(data_size)
     {
         col = std::make_unique<Collection>(agent, counters);
     }
@@ -113,23 +119,24 @@ public:
     }
 
     std::unique_ptr<Collection> col{nullptr};
-    hipMemory                   src{DATA_SIZE};
-    hipMemory                   dst{DATA_SIZE};
+    const uint32_t              data_size_;
+    hipMemory                   src;
+    hipMemory                   dst;
     Stream                      stream{};
 };
 
 __global__ void
-copy_kernel(float* a, const float* b)
+copy_kernel(float* a, const float* b, uint32_t data_size)
 {
     int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if(idx < DATA_SIZE) a[idx] = b[idx];
+    if(idx < data_size) a[idx] = b[idx];
 }
 
 __global__ void
-atomic_kernel(float* a, const float* b)
+atomic_kernel(float* a, const float* b, uint32_t data_size)
 {
     int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if(idx < DATA_SIZE) atomicAdd(a + threadIdx.x, b[idx]);
+    if(idx < data_size) atomicAdd(a + threadIdx.x, b[idx]);
 }
 
 __global__ void
@@ -160,26 +167,48 @@ iops_kernel2()
 class CopyWorkload : public HIPWorkload
 {
 public:
-    CopyWorkload(AgentInfo& agent, const std::vector<std::string>& counters)
-    : HIPWorkload(agent, counters)
+    CopyWorkload(AgentInfo& agent, const std::vector<std::string>& counters, uint32_t data_size)
+    : HIPWorkload(agent, counters, data_size)
     {}
     void run() override
     {
-        copy_kernel<<<DATA_SIZE / 64, 64, 0, stream.stream>>>(dst.ptr, src.ptr);
+        copy_kernel<<<data_size_ / 64, 64, 0, stream.stream>>>(dst.ptr, src.ptr, data_size_);
         stream.synchronize();
     }
     std::string_view name() override { return "CopyWorkload"; };
 };
 
+class SPMCopyWorkload : public IWorkload
+{
+public:
+    explicit SPMCopyWorkload(uint32_t data_size)
+    : data_size_(data_size)
+    , src(data_size)
+    , dst(data_size)
+    {}
+
+    void run() override
+    {
+        copy_kernel<<<data_size_ / 64, 64, 0, stream.stream>>>(dst.ptr, src.ptr, data_size_);
+        stream.synchronize();
+    }
+
+private:
+    const uint32_t data_size_;
+    hipMemory      src;
+    hipMemory      dst;
+    Stream         stream{};
+};
+
 class AtomicWorkload : public HIPWorkload
 {
 public:
-    AtomicWorkload(AgentInfo& agent, const std::vector<std::string>& counters)
-    : HIPWorkload(agent, counters)
+    AtomicWorkload(AgentInfo& agent, const std::vector<std::string>& counters, uint32_t data_size)
+    : HIPWorkload(agent, counters, data_size)
     {}
     void run() override
     {
-        atomic_kernel<<<DATA_SIZE / 64, 64, 0, stream.stream>>>(dst.ptr, src.ptr);
+        atomic_kernel<<<data_size_ / 64, 64, 0, stream.stream>>>(dst.ptr, src.ptr, data_size_);
         stream.synchronize();
     }
     std::string_view name() override { return "AtomicWorkload"; };
@@ -188,12 +217,12 @@ public:
 class IOPSWorkload1 : public HIPWorkload
 {
 public:
-    IOPSWorkload1(AgentInfo& agent, const std::vector<std::string>& counters)
-    : HIPWorkload(agent, counters)
+    IOPSWorkload1(AgentInfo& agent, const std::vector<std::string>& counters, uint32_t data_size)
+    : HIPWorkload(agent, counters, data_size)
     {}
     void run() override
     {
-        iops_kernel1<<<DATA_SIZE / 64, 64, 0, stream.stream>>>();
+        iops_kernel1<<<data_size_ / 64, 64, 0, stream.stream>>>();
         stream.synchronize();
     }
     std::string_view name() override { return "IOPSWorkload1"; };
@@ -202,12 +231,12 @@ public:
 class IOPSWorkload2 : public HIPWorkload
 {
 public:
-    IOPSWorkload2(AgentInfo& agent, const std::vector<std::string>& counters)
-    : HIPWorkload(agent, counters)
+    IOPSWorkload2(AgentInfo& agent, const std::vector<std::string>& counters, uint32_t data_size)
+    : HIPWorkload(agent, counters, data_size)
     {}
     void run() override
     {
-        iops_kernel2<<<DATA_SIZE / 64, 64, 0, stream.stream>>>();
+        iops_kernel2<<<data_size_ / 64, 64, 0, stream.stream>>>();
         stream.synchronize();
     }
     std::string_view name() override { return "IOPSWorkload2"; };
@@ -216,12 +245,12 @@ public:
 class IOPSWorkload3 : public HIPWorkload
 {
 public:
-    IOPSWorkload3(AgentInfo& agent, const std::vector<std::string>& counters)
-    : HIPWorkload(agent, counters)
+    IOPSWorkload3(AgentInfo& agent, const std::vector<std::string>& counters, uint32_t data_size)
+    : HIPWorkload(agent, counters, data_size)
     {}
     void run() override
     {
-        iops_kernel_trans<<<DATA_SIZE / 64, 64, 0, stream.stream>>>();
+        iops_kernel_trans<<<data_size_ / 64, 64, 0, stream.stream>>>();
         stream.synchronize();
     }
     std::string_view name() override { return "Trans IOPSWorkload"; };
@@ -230,8 +259,8 @@ public:
 class GMIWorkload : public HIPWorkload
 {
 public:
-    GMIWorkload(AgentInfo& agent, const std::vector<std::string>& counters)
-    : HIPWorkload(agent, counters)
+    GMIWorkload(AgentInfo& agent, const std::vector<std::string>& counters, uint32_t data_size)
+    : HIPWorkload(agent, counters, data_size)
     {}
     void run() override
     {
@@ -241,17 +270,17 @@ public:
         {
             float* srchost;
             float* dsthost;
-            HIP_API_CALL(hipHostMalloc(&srchost, DATA_SIZE * sizeof(float), policy));
-            HIP_API_CALL(hipHostMalloc(&dsthost, DATA_SIZE * sizeof(float), policy));
+            HIP_API_CALL(hipHostMalloc(&srchost, data_size_ * sizeof(float), policy));
+            HIP_API_CALL(hipHostMalloc(&dsthost, data_size_ * sizeof(float), policy));
 
-            for(size_t i = 0; i < DATA_SIZE; i++)
+            for(size_t i = 0; i < data_size_; i++)
                 srchost[i] = float(i);
 
-            copy_kernel<<<DATA_SIZE / 64, 64, 0, stream.stream>>>(dsthost, srchost);
+            copy_kernel<<<data_size_ / 64, 64, 0, stream.stream>>>(dsthost, srchost, data_size_);
             stream.synchronize();
-            atomic_kernel<<<DATA_SIZE / 64, 64, 0, stream.stream>>>(srchost, dsthost);
+            atomic_kernel<<<data_size_ / 64, 64, 0, stream.stream>>>(srchost, dsthost, data_size_);
             stream.synchronize();
-            copy_kernel<<<DATA_SIZE / 64, 64, 0, stream.stream>>>(dst.ptr, src.ptr);
+            copy_kernel<<<data_size_ / 64, 64, 0, stream.stream>>>(dst.ptr, src.ptr, data_size_);
             stream.synchronize();
 
             HIP_API_CALL(hipHostFree(srchost));
@@ -261,139 +290,55 @@ public:
     std::string_view name() override { return "GMIWorkload"; };
 };
 
-auto
-tcp1_counters(std::string_view gfxip)
+bool
+job_matches_architecture(const TestInput::Job& job, std::string_view gfxip)
 {
-    std::vector<std::string> counters = {"GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"};
-
-    if(gfxip.find("gfx95") == 0)
-    {
-        counters.push_back("TCP_CACHE_ACCESS");
-        counters.push_back("TCP_CACHE_MISS");
-        counters.push_back("TCP_READ");
-        counters.push_back("TCP_WRITE");
-        counters.push_back("TCC_EA0_WRREQ_DRAM");
-        counters.push_back("TCC_EA0_WRREQ_WRITE_DRAM");
-        counters.push_back("TCC_EA0_WRREQ_WRITE_DRAM_32B");
-        counters.push_back("TCC_EA0_WRREQ_ATOMIC_DRAM");
-    }
-    else if(gfxip.find("gfx94") == 0)
-    {
-        counters.push_back("TCP_READ");
-        counters.push_back("TCP_WRITE");
-        counters.push_back("TCC_REQ");
-        counters.push_back("TCC_EA0_RDREQ");
-        counters.push_back("TCC_ATOMIC");
-        counters.push_back("TCC_EA0_ATOMIC");
-    }
-    return counters;
+    if(job.architectures.empty()) return true;
+    int best_score = 0;
+    for(const auto& arch : job.architectures)
+        best_score = std::max(best_score, architecture_match_score(gfxip, arch));
+    return best_score > 0;
 }
 
-auto
-tcp2_counters(std::string_view gfxip)
+int
+job_match_score(const TestInput::Job& job, std::string_view gfxip)
 {
-    std::vector<std::string> counters = {"GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"};
-
-    if(gfxip.find("gfx95") == 0)
-    {
-        counters.push_back("TCP_CACHE_MISS_TG0");
-        counters.push_back("TCP_CACHE_MISS_TG1");
-        counters.push_back("TCP_CACHE_MISS_TG2");
-        counters.push_back("TCP_CACHE_MISS_TG3");
-    }
-    else if(gfxip.find("gfx94") == 0)
-    {
-        counters.push_back("TCP_READ");
-        counters.push_back("TCP_WRITE");
-        counters.push_back("TCC_REQ");
-        counters.push_back("TCC_EA0_RDREQ");
-        counters.push_back("TCC_ATOMIC");
-        counters.push_back("TCC_EA0_ATOMIC");
-    }
-    return counters;
+    if(job.architectures.empty()) return 0;
+    int best_score = 0;
+    for(const auto& arch : job.architectures)
+        best_score = std::max(best_score, architecture_match_score(gfxip, arch));
+    return best_score;
 }
 
-auto
-atomic_counters(std::string_view gfxip)
+bool
+same_job_config(const TestInput::Job& lhs, const TestInput::Job& rhs)
 {
-    std::vector<std::string> counters = {"GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"};
-
-    if(gfxip.find("gfx95") == 0)
-    {
-        counters.push_back("TCC_EA0_WRREQ_ATOMIC_DRAM");
-        counters.push_back("TCC_EA0_WRREQ_ATOMIC_DRAM_32B");
-        counters.push_back("TCC_EA0_WRREQ_DRAM");
-        counters.push_back("TCC_EA0_WRREQ_WRITE_DRAM");
-    }
-    else if(gfxip.find("gfx94") == 0)
-    {
-        counters.push_back("TCP_READ");
-        counters.push_back("TCP_WRITE");
-        counters.push_back("TCC_REQ");
-        counters.push_back("TCC_EA0_RDREQ");
-        counters.push_back("TCC_ATOMIC");
-        counters.push_back("TCC_EA0_ATOMIC");
-    }
-    return counters;
+    return lhs.workloads == rhs.workloads && lhs.data_size == rhs.data_size &&
+           lhs.spm_interval == rhs.spm_interval && lhs.spm_sample_mode == rhs.spm_sample_mode &&
+           lhs.spm_timeout == rhs.spm_timeout && lhs.spm_dump_segments == rhs.spm_dump_segments &&
+           lhs.pmc_counters == rhs.pmc_counters && lhs.spm_counters == rhs.spm_counters;
 }
 
-auto
-iops_counters(std::string_view gfxip)
+bool
+job_is_best_match(const std::vector<TestInput::Job>& jobs, size_t index, std::string_view gfxip)
 {
-    std::vector<std::string> counters = {"GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"};
+    const int score = job_match_score(jobs[index], gfxip);
+    if(score == 0) return false;
 
-    if(gfxip.find("gfx95") == 0)
+    int best_score = score;
+    for(size_t i = 0; i < jobs.size(); ++i)
     {
-        counters.push_back("SQ_INSTS_VALU_FLOPS_FP32");
-        counters.push_back("SQ_INSTS_VALU_FLOPS_FP64");
-        counters.push_back("SQ_INSTS_VALU_FLOPS_FP32_TRANS");
-        counters.push_back("SQ_INSTS_VALU_FLOPS_FP64_TRANS");
+        if(i == index) continue;
+        if(!same_job_config(jobs[index], jobs[i])) continue;
+        best_score = std::max(best_score, job_match_score(jobs[i], gfxip));
     }
-    return counters;
+    return score == best_score;
 }
 
-auto
-gmi_counters(std::string_view gfxip)
+const std::vector<std::string>&
+yaml_job_workloads(const TestInput::Job& job)
 {
-    std::vector<std::string> counters = {"GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"};
-
-    if(gfxip.find("gfx95") == 0)
-    {
-        counters.push_back("TCC_EA0_RDREQ");
-        counters.push_back("TCC_EA0_RDREQ_GMI_32B");
-        counters.push_back("TCC_EA0_WRREQ_GMI_32B");
-        counters.push_back("TCC_EA0_ATOMIC_GMI_32B");
-    }
-    else if(gfxip.find("gfx94") == 0)
-    {
-        counters.push_back("TCC_EA0_WRREQ_CREDIT_STALL");
-        counters.push_back("TCC_EA0_WRREQ_IO_CREDIT_STALL");
-        counters.push_back("TCC_EA0_WRREQ_GMI_CREDIT_STALL");
-        counters.push_back("TCC_EA0_WRREQ_DRAM_CREDIT_STALL");
-    }
-    return counters;
-}
-
-auto
-io_counters(std::string_view gfxip)
-{
-    std::vector<std::string> counters = {"GRBM_COUNT", "SQ_WAVES", "SQ_INSTS_VALU"};
-
-    if(gfxip.find("gfx95") == 0)
-    {
-        counters.push_back("TCC_EA0_RDREQ");
-        counters.push_back("TCC_EA0_RDREQ_IO_32B");
-        counters.push_back("TCC_EA0_WRREQ_IO_32B");
-        counters.push_back("TCC_EA0_ATOMIC_IO_32B");
-    }
-    else if(gfxip.find("gfx94") == 0)
-    {
-        counters.push_back("TCC_EA0_RDREQ");
-        counters.push_back("TCC_EA0_RDREQ_IO_CREDIT_STALL");
-        counters.push_back("TCC_EA0_RDREQ_GMI_CREDIT_STALL");
-        counters.push_back("TCC_EA0_RDREQ_DRAM_CREDIT_STALL");
-    }
-    return counters;
+    return job.workloads;
 }
 
 void
@@ -403,40 +348,216 @@ printcounters(const std::map<std::string, int64_t>& map)
         std::cout << " - " << name << ": " << v << std::endl;
 }
 
-int
-main()
+std::vector<std::string>
+yaml_job_pmc_counters(const TestInput::Job& job)
 {
+    return job.pmc_counters;
+}
+
+std::vector<std::string>
+yaml_job_spm_counters(const TestInput::Job& job)
+{
+    return job.spm_counters;
+}
+
+SpmOptions
+get_spm_options(const TestInput::Job& job)
+{
+    SpmOptions options{};
+    if(job.spm_interval) options.sample_interval = *job.spm_interval;
+    if(job.spm_sample_mode)
+    {
+        options.sample_mode = (*job.spm_sample_mode == "REFCLK")
+                                  ? AQLPROFILE_SPM_PARAMETER_SAMPLE_MODE_REFCLK
+                                  : AQLPROFILE_SPM_PARAMETER_SAMPLE_MODE_SCLK;
+    }
+    if(job.spm_timeout) options.timeout = *job.spm_timeout;
+    if(job.spm_dump_segments) options.dump_segments = *job.spm_dump_segments;
+    return options;
+}
+
+uint32_t
+get_data_size(const TestInput::Job& job)
+{
+    return job.data_size.value_or(kDefaultDataSize);
+}
+
+void
+run_spm_smoke_test(Queue&                          queue,
+                   AgentInfo&                      agent,
+                   const std::vector<std::string>& counters,
+                   const SpmOptions&               options,
+                   uint32_t                        data_size)
+{
+    SPMCopyWorkload workload(data_size);
+    SPMPacket       spm(agent, counters, options);
+
+    std::cout << "Name: SPM smoke" << std::endl;
+    auto results = spm.collect(queue, workload);
+    printcounters(results);
+
+    for(const auto& [name, value] : results)
+    {
+        if(value <= 0)
+        {
+            std::cerr << "SPM " << name << " did not increment" << std::endl;
+            exit(-1);
+        }
+    }
+}
+
+void
+run_yaml_job(Queue& queue, AgentInfo& agent, const TestInput::Job& job, TestMode mode)
+{
+    if(!job_matches_architecture(job, agent.gfxip)) return;
+
+    const auto pmc_counters = yaml_job_pmc_counters(job);
+    const auto spm_counters = yaml_job_spm_counters(job);
+    const auto data_size    = get_data_size(job);
+
+    for(const auto& workload_name : yaml_job_workloads(job))
+    {
+        if(mode != TestMode::Spm && !pmc_counters.empty())
+        {
+            if(workload_name == "copy")
+            {
+                CopyWorkload workload(agent, pmc_counters, data_size);
+                workload.printcounters(queue);
+            }
+            else if(workload_name == "atomic")
+            {
+                AtomicWorkload workload(agent, pmc_counters, data_size);
+                workload.printcounters(queue);
+            }
+            else if(workload_name == "iops1")
+            {
+                IOPSWorkload1 workload(agent, pmc_counters, data_size);
+                workload.printcounters(queue);
+            }
+            else if(workload_name == "iops2")
+            {
+                IOPSWorkload2 workload(agent, pmc_counters, data_size);
+                workload.printcounters(queue);
+            }
+            else if(workload_name == "iops3")
+            {
+                IOPSWorkload3 workload(agent, pmc_counters, data_size);
+                workload.printcounters(queue);
+            }
+            else if(workload_name == "gmi")
+            {
+                GMIWorkload workload(agent, pmc_counters, data_size);
+                workload.printcounters(queue);
+            }
+            else
+            {
+                std::cerr << "Unsupported jobs[*].workload=" << workload_name << std::endl;
+                exit(-1);
+            }
+        }
+
+        if(mode != TestMode::Pmc && !spm_counters.empty())
+        {
+            run_spm_smoke_test(queue, agent, spm_counters, get_spm_options(job), data_size);
+        }
+    }
+}
+
+int
+main(int argc, char** argv)
+{
+    parse_command_line(argc, argv);
+    set_counter_definitions_path(get_counter_definitions_path());
     CHECK_HSA(hsa_init());
+
+    const char* tools_lib = std::getenv("HSA_TOOLS_LIB");
+    if(tools_lib == nullptr || tools_lib[0] == '\0')
+    {
+        std::cerr << "HSA_TOOLS_LIB is not set" << std::endl;
+        exit(-1);
+    }
+
+    using get_hsa_api_table_t = HsaApiTable* (*) ();
+    auto* get_hsa_api_table =
+        reinterpret_cast<get_hsa_api_table_t>(dlsym(RTLD_DEFAULT, "AqlprofileV2GetHsaApiTable"));
+
+    if(get_hsa_api_table == nullptr)
+    {
+        void* handle = dlopen(tools_lib, RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
+        if(handle == nullptr)
+        {
+            std::cerr << "Failed to open HSA tool from HSA_TOOLS_LIB: " << tools_lib << std::endl;
+            exit(-1);
+        }
+
+        get_hsa_api_table =
+            reinterpret_cast<get_hsa_api_table_t>(dlsym(handle, "AqlprofileV2GetHsaApiTable"));
+    }
+
+    if(get_hsa_api_table == nullptr)
+    {
+        std::cerr << "Failed to locate AqlprofileV2GetHsaApiTable in HSA tool" << std::endl;
+        exit(-1);
+    }
+
+    auto* hsa_api_table = get_hsa_api_table();
+    if(hsa_api_table == nullptr)
+    {
+        std::cerr << "HSA tool did not publish HSA API table" << std::endl;
+        exit(-1);
+    }
+
+    rocprofiler::aqlprofile::hsa_rsrc_factory_init(hsa_api_table);
     AgentInfo::iterate_agents();
 
-    auto agent = AgentInfo::gpu_agents.at(0);
+    auto           agent = AgentInfo::gpu_agents.at(0);
+    const TestMode mode  = get_test_mode();
+
+    if(const auto defs_path = get_counter_definitions_path(); defs_path)
+    {
+        std::set<std::string>    seen{};
+        std::vector<std::string> combined_pmc{};
+        std::vector<std::string> combined_spm{};
+
+        if(const auto input = get_test_input_yaml(); input)
+        {
+            for(const auto& job : input->jobs)
+            {
+                if(!job_matches_architecture(job, agent->gfxip)) continue;
+
+                for(const auto& counter : yaml_job_pmc_counters(job))
+                {
+                    if(seen.insert(counter).second) combined_pmc.push_back(counter);
+                }
+
+                for(const auto& counter : yaml_job_spm_counters(job))
+                {
+                    if(seen.insert(counter).second) combined_spm.push_back(counter);
+                }
+            }
+        }
+
+        if(!combined_pmc.empty())
+            load_counter_definitions(*agent, parse_counter_selections(combined_pmc, false), false);
+        if(!combined_spm.empty())
+            load_counter_definitions(*agent, parse_counter_selections(combined_spm, true), true);
+    }
 
     {
-        Queue          queue(agent);
-        CopyWorkload   tcp1(*agent, tcp1_counters(agent->gfxip));
-        CopyWorkload   tcp2(*agent, tcp2_counters(agent->gfxip));
-        AtomicWorkload atomic(*agent, atomic_counters(agent->gfxip));
-        IOPSWorkload1  iops1(*agent, iops_counters(agent->gfxip));
-        IOPSWorkload2  iops2(*agent, iops_counters(agent->gfxip));
-        IOPSWorkload3  iops3(*agent, iops_counters(agent->gfxip));
-
-        // warmup
-        tcp1.run();
-        tcp2.run();
-        atomic.run();
-
-        // Test
-        tcp1.printcounters(queue);
-        tcp2.printcounters(queue);
-        atomic.printcounters(queue);
-        iops1.printcounters(queue);
-        iops2.printcounters(queue);
-        iops3.printcounters(queue);
-
-#ifdef ATTEMPT_GMI
-        GMIWorkload(*agent, gmi_counters(agent->gfxip)).printcounters(queue);
-        GMIWorkload(*agent, io_counters(agent->gfxip)).printcounters(queue);
-#endif
+        Queue queue(agent);
+        if(const auto input = get_test_input_yaml(); input)
+        {
+            for(size_t i = 0; i < input->jobs.size(); ++i)
+            {
+                const auto& job = input->jobs[i];
+                if(!job_is_best_match(input->jobs, i, agent->gfxip)) continue;
+                const bool has_pmc = !yaml_job_pmc_counters(job).empty();
+                const bool has_spm = !yaml_job_spm_counters(job).empty();
+                if((mode == TestMode::Pmc && !has_pmc) || (mode == TestMode::Spm && !has_spm))
+                    continue;
+                run_yaml_job(queue, *agent, job, mode);
+            }
+        }
     }
 
     CHECK_HSA(hsa_shut_down());
