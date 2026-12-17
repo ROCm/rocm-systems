@@ -170,11 +170,11 @@ public:
   }
 
   /// @brief Peek at the earliest entry's timestamp without removing it.
-  /// @returns Timestamp of the next entry, or TICK_MAX if empty.
+  /// @returns Timestamp of the next entry, or kMaxTick if empty.
   Tick next_event_time() const {
-    Tick local_time = local_entries_.empty() ? TICK_MAX : local_entries_.front().timestamp;
+    Tick local_time = local_entries_.empty() ? kMaxTick : local_entries_.front().timestamp;
     Tick asynchronous_time =
-        asynchronous_entries_.empty() ? TICK_MAX : asynchronous_entries_.front().timestamp;
+        asynchronous_entries_.empty() ? kMaxTick : asynchronous_entries_.front().timestamp;
     return std::min(local_time, asynchronous_time);
   }
 

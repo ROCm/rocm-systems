@@ -48,23 +48,25 @@ __m512 fraction(__m512 x, unsigned rounding, bool quiet_snan) {
 }
 
 // Stage all fractional parts and output controls before publishing overlapping destinations.
-void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
-         const uint32_t *const *a, bool quiet_snan) {
-  uint32_t result[1][32];
-  const auto rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
+         bool quiet_snan) {
+  uint32_t result[32];
+  const auto rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   for (int lane = 0; lane < 32; lane += 16) {
 
-    auto bits = _mm512_loadu_si512(a[0] + lane);
-    bits = _mm512_and_si512(bits, _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1));
-    bits = _mm512_xor_si512(bits, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
+    auto bits = _mm512_loadu_si512(a + lane);
+    bits = _mm512_and_si512(bits,
+                            _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1));
+    bits = _mm512_xor_si512(bits,
+                            _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0));
     auto input = _mm512_castsi512_ps(bits);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       input = flush_denorm_f32(input);
     }
     auto value = fraction(input, rounding, quiet_snan);
-    if (mode & RJ_ARITH_ALU_SDWA) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_SDWA) {
       // SDWA scales the already-rounded and guest-flushed core result.
-      if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
         value = flush_denorm_f32(value);
       }
       value = _mm512_castsi512_ps(
@@ -77,34 +79,33 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         // OMOD flushes tiny fractions before scaling, so surviving products are exact normals.
         const float scales[] = {1, 2, 4, 0.5f};
         value = _mm512_mul_ps(prepare_omod_f32(value, mode), _mm512_set1_ps(scales[omod]));
-      } else if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+      } else if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
         value = flush_denorm_f32(value);
       }
-      if (mode & RJ_ARITH_ALU_CLAMP) {
-        value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+        value = clamp_f32(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
       }
     }
-    if (!quiet_snan && (!(mode & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+    if (!quiet_snan &&
+        (!(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
       const auto magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
       value = _mm512_mask_mov_ps(value,
                                  _mm512_cmpgt_epi32_mask(magnitude, _mm512_set1_epi32(0x7f800000)),
                                  _mm512_castsi512_ps(bits));
     }
-    _mm512_storeu_si512(result[0] + lane, _mm512_castps_si512(value));
+    _mm512_storeu_si512(result + lane, _mm512_castps_si512(value));
   }
-  for (int word = 0; word < 1; ++word) {
-    for (int lane = 0; lane < 32; lane += 16) {
-      _mm512_mask_storeu_epi32(d[word] + lane, __mmask16(exec_mask >> lane),
-                               _mm512_loadu_si512(result[word] + lane));
-    }
+  for (int lane = 0; lane < 32; lane += 16) {
+    _mm512_mask_storeu_epi32(d + lane, __mmask16(exec_mask >> lane),
+                             _mm512_loadu_si512(result + lane));
   }
 }
 
 } // namespace
 
 // Select the validated source width without changing the host FP environment.
-void fract_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
-                     const uint32_t *const *a, bool quiet_snan) {
+void fract_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                     const uint32_t *a, bool quiet_snan) {
   run(flags, exec_mask, mode, d, a, quiet_snan);
 }
 

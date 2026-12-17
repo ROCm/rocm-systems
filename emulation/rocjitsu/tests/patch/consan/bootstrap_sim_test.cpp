@@ -53,6 +53,7 @@ constexpr uint64_t kOpaqueContext = 0x90000;
 constexpr uint64_t kReport = 0xa0000;
 
 constexpr std::string_view kTopology = R"({
+  "config_version": 1,
   "max_ticks":100000,"num_threads":1,"vm":{"arch":"rdna3"},
   "topology":{"root":{"name":"soc","type":"soc","children":[
     {"name":"vram","type":"gpu_memory"},
@@ -2142,6 +2143,70 @@ TEST_F(ConSanBootstrapSim, MixedWidthBarrierPreservesTheIndependentCrossWaveValu
   EXPECT_EQ(records[1].offset, 4u);
   EXPECT_EQ(after.manifest.sites[0].width, 8u);
   EXPECT_EQ(after.manifest.sites[1].width, 4u);
+}
+
+TEST_P(ConSanTargetSim, WorkgroupXyzPreservesGuestInputsAndOneDimensionalRows) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  const bool ttmp =
+      std::string_view(target.target) == "gfx1201" || std::string_view(target.target) == "gfx1250";
+  for (const unsigned version : {4u, 5u, 6u}) {
+    for (const bool packed : {false, true}) {
+      const std::string fixture = test::xyz_fixture_name(packed, version);
+      SCOPED_TRACE(fixture);
+      RunResult before, after;
+      ASSERT_NO_FATAL_FAILURE(
+          run(fixture, Bootstrap::None, before, target, threads, true, 1, false, 2));
+      ASSERT_NO_FATAL_FAILURE(
+          run(fixture, Bootstrap::Instrumented, after, target, threads, true, 1, false, 2));
+      expect_guest_state(before, after);
+      EXPECT_EQ(before.full_output, (std::vector<uint32_t>{7, 8, 23, 24}));
+      ASSERT_EQ(after.waves.size(), 4u);
+      for (unsigned row = 0; row < 4; ++row) {
+        const ::rocjitsu::test::WavefrontSnapshot &wave = after.waves[row];
+        EXPECT_EQ(wave.sgpr(14), row / 2);
+        if (ttmp) {
+          EXPECT_EQ(wave.ttmp(7), 0u);
+          EXPECT_EQ(wave.ttmp(9), row / 2);
+        } else {
+          EXPECT_EQ(wave.sgpr(16), 0u);
+          EXPECT_EQ(wave.sgpr(17), 0u);
+        }
+        for (unsigned lane = 0; lane < target.wave_size; ++lane)
+          EXPECT_EQ(wave.vgpr(0, lane), target.wave_size * (row % 2) + lane);
+      }
+      const std::vector<ObservedAccess> records = published_accesses(after);
+      ASSERT_EQ(records.size(), 8u);
+      for (unsigned index = 0; index < records.size(); ++index) {
+        const ObservedAccess &record = records[index];
+        EXPECT_EQ(record.workgroup, index / 4);
+        EXPECT_EQ(record.wave, index / 2 % 2);
+        EXPECT_EQ(record.site, index % 2);
+        EXPECT_EQ(record.mask, 1u);
+        EXPECT_EQ(record.offset, record.wave * 4);
+      }
+      EXPECT_TRUE(initialize_transport(after.manifest, {{threads, 2, 1}, {target.wave_size, 2, 1}},
+                                       after.manifest.entry.original_group_bytes, 0, 41, kReport)
+                      .failed());
+    }
+  }
+}
+
+TEST_F(ConSanBootstrapSim, WorkgroupXyzAcceptsExactlySixteenGfx1100Wave32Inputs) {
+  constexpr test::TargetMode target = {"gfx1100", 32};
+  constexpr std::string_view fixture = "group-packed-xyz-v5-user13";
+  RunResult before, after;
+  ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, 64, true, 1, false, 2));
+  ASSERT_NO_FATAL_FAILURE(
+      run(fixture, Bootstrap::Instrumented, after, target, 64, true, 1, false, 2));
+  expect_guest_state(before, after);
+  EXPECT_EQ(after.full_output, (std::vector<uint32_t>{7, 8, 23, 24}));
+  const std::vector<ObservedAccess> records = published_accesses(after);
+  ASSERT_EQ(records.size(), 8u);
+  for (size_t index = 0; index < records.size(); ++index) {
+    EXPECT_EQ(records[index].workgroup, index / 4);
+    EXPECT_EQ(records[index].wave, index / 2 % 2);
+  }
 }
 
 TEST_F(ConSanBootstrapSim, BoundedWorkgroupsPreserveEveryOutputRegisterAndLaunchIdentity) {

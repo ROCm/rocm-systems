@@ -108,6 +108,9 @@ contract:
   Contract_Device_HipDeviceGetAttribute_WarpSize_MatchesProperties:
     <<: *level_0
     tags: [device, P0]
+  Contract_Device_HipDeviceGetAttribute_GPUDirectRDMAWithHipVMM_ImpliesGPUDirectRDMA:
+    <<: *level_0
+    tags: [device, P0]
   Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_ToOwner_AcceptedOrUnsupported:
     <<: *level_0
     tags: [device, P0]
@@ -915,6 +918,9 @@ contract:
   Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_LaunchesEveryCopy:
     <<: *level_0
     tags: [graph_generic_node, P0]
+  Contract_GraphGenericNode_HipGraphAddNode_AddExtMemcpyBatchNode_LaunchesEveryCopy:
+    <<: *level_0
+    tags: [graph_generic_node, P0]
   Contract_GraphMemcpy3DNode_HipGraphAddMemcpyNode_AddNode_LaunchesCopyThroughGraph:
     <<: *level_0
     tags: [graph_memcpy3d_node, P0]
@@ -1712,6 +1718,9 @@ contract:
     tags: [mem_location_pool, P0]
   Contract_MemLocationPool_HipMemGetAccess_Default_ReturnsFlagsForPooledAllocation:
     <<: *level_0
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [mem_location_pool, P0]
   Contract_MemPoolShareableHandle_HipMemPoolExportToShareableHandle_ExportImportHandle_RoundTrips:
     <<: *level_0

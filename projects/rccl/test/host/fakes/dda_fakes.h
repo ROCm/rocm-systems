@@ -34,10 +34,12 @@ extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)
 extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)> g_allGatherDdaFabricLLEligible;
 extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)>
     g_allGatherDdaFabricLL128Eligible;
+extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)> g_allGatherDdaFabricHierEligible;
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_allGatherDdaIpcBlocks;
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_allGatherDdaFabricBlocks;
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_allGatherDdaFabricLLBlocks;
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_allGatherDdaFabricLL128Blocks;
+extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_allGatherDdaFabricHierBlocks;
 
 extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)> g_allToAllDdaIpcEligible;
 extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)> g_allToAllDdaFabricEligible;
@@ -61,8 +63,10 @@ extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_reduceScatte
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_reduceScatterDdaFabricLLBlocks;
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_reduceScatterDdaFabricLL128Blocks;
 
+extern std::function<bool(ncclComm*, size_t, ncclDataType_t)> g_broadcastDdaIpcEligible;
 extern std::function<bool(ncclComm*, size_t, ncclDataType_t)> g_broadcastDdaFabricLLEligible;
 extern std::function<bool(ncclComm*, size_t, ncclDataType_t)> g_broadcastDdaFabricLL128Eligible;
+extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_broadcastDdaIpcBlocks;
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_broadcastDdaFabricLLBlocks;
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_broadcastDdaFabricLL128Blocks;
 
@@ -70,7 +74,8 @@ extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_broadcastDda
 using DdaLaunchHook = std::function<ncclResult_t(const void*, void*, size_t, ncclDataType_t, ncclComm*, hipStream_t)>;
 using DdaReduceLaunchHook =
     std::function<ncclResult_t(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, ncclComm*, hipStream_t)>;
-extern DdaLaunchHook g_allGatherDdaIpc, g_allGatherDdaFabric, g_allGatherDdaFabricLL, g_allGatherDdaFabricLL128;
+extern DdaLaunchHook g_allGatherDdaIpc, g_allGatherDdaFabric, g_allGatherDdaFabricLL, g_allGatherDdaFabricLL128,
+    g_allGatherDdaFabricHier;
 extern DdaLaunchHook g_allToAllDdaIpc, g_allToAllDdaFabric, g_allToAllDdaFabricLL, g_allToAllDdaFabricLL128;
 using DdaCappedReduceLaunchHook = std::function<ncclResult_t(const void*, void*, size_t, ncclDataType_t, ncclRedOp_t,
                                                              ncclComm*, hipStream_t, rcclDdaLaunchCap)>;
@@ -80,6 +85,6 @@ extern DdaReduceLaunchHook g_reduceScatterDdaIpc, g_reduceScatterDdaFabric, g_re
     g_reduceScatterDdaFabricLL128;
 using DdaRootLaunchHook =
     std::function<ncclResult_t(const void*, void*, size_t, ncclDataType_t, int, ncclComm*, hipStream_t)>;
-extern DdaRootLaunchHook g_broadcastDdaFabricLL, g_broadcastDdaFabricLL128;
+extern DdaRootLaunchHook g_broadcastDdaIpc, g_broadcastDdaFabricLL, g_broadcastDdaFabricLL128;
 
 #endif  // RCCL_TEST_HOST_DDA_FAKES_H_

@@ -43,7 +43,10 @@ inline __m128i dot2_gfx1030_4lanes_v3(__m128 a0f, __m128 b0f, __m128 a1f, __m128
   const __m128i res = _mm_castps_si128(_mm256_cvtpd_ps(_mm256_castsi256_pd(rb)));
   const __m128i is_zero =
       _mm_cmpeq_epi32(_mm_and_si128(res, _mm_set1_epi32(0x7fffffff)), _mm_setzero_si128());
-  return _mm_andnot_si128(is_zero, res);
+  // An exact zero implies hi == 0 with the IEEE sum sign; see gfx1030_dot2_f32.
+  const __m128i zero =
+      _mm_and_si128(_mm_castps_si128(_mm256_cvtpd_ps(hi)), _mm_set1_epi32(int32_t(0x80000000U)));
+  return _mm_blendv_epi8(res, zero, is_zero);
 }
 
 inline __m256 widen_f16_v3(__m256i halves) {
@@ -75,19 +78,19 @@ void dot2_exact_x86_64_v3(bool bf16, bool gfx11, uint32_t exec_mask, uint32_t in
 
 void dot2_gfx1030_exact_x86_64_v3(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
                                   const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  const int a0_shift = instruction_flags & RJ_ARITH_DOT_LO_A_HIGH ? 16 : 0;
-  const int b0_shift = instruction_flags & RJ_ARITH_DOT_LO_B_HIGH ? 16 : 0;
-  const int a1_shift = instruction_flags & RJ_ARITH_DOT_HI_A_LOW ? 0 : 16;
-  const int b1_shift = instruction_flags & RJ_ARITH_DOT_HI_B_LOW ? 0 : 16;
+  const int a0_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH ? 16 : 0;
+  const int b0_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH ? 16 : 0;
+  const int a1_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW ? 0 : 16;
+  const int b1_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW ? 0 : 16;
   auto half = [](__m256i words, int shift, uint32_t negate) -> __m256i {
     __m256i h = _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(shift)),
                                  _mm256_set1_epi32(0xffff));
     return negate ? _mm256_xor_si256(h, _mm256_set1_epi32(0x8000)) : h;
   };
   const __m256i abs_c_mask =
-      _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
   const __m256i neg_c_mask =
-      _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0);
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0);
   const __m256i mag_f16 = _mm256_set1_epi32(0x7fff);
   const __m256i max_fin_f16 = _mm256_set1_epi32(0x7bff);
   const __m256i mag_f32 = _mm256_set1_epi32(0x7fffffff);
@@ -99,10 +102,10 @@ void dot2_gfx1030_exact_x86_64_v3(uint32_t exec_mask, uint32_t instruction_flags
     const __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
     const __m256i vc = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane));
 
-    const __m256i a0 = half(va, a0_shift, instruction_flags & RJ_ARITH_DOT_NEG_LO_A);
-    const __m256i b0 = half(vb, b0_shift, instruction_flags & RJ_ARITH_DOT_NEG_LO_B);
-    const __m256i a1 = half(va, a1_shift, instruction_flags & RJ_ARITH_DOT_NEG_HI_A);
-    const __m256i b1 = half(vb, b1_shift, instruction_flags & RJ_ARITH_DOT_NEG_HI_B);
+    const __m256i a0 = half(va, a0_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A);
+    const __m256i b0 = half(vb, b0_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B);
+    const __m256i a1 = half(va, a1_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A);
+    const __m256i b1 = half(vb, b1_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B);
     const __m256i acc = _mm256_xor_si256(_mm256_and_si256(vc, abs_c_mask), neg_c_mask);
 
     __m256i bad = _mm256_or_si256(
@@ -112,9 +115,9 @@ void dot2_gfx1030_exact_x86_64_v3(uint32_t exec_mask, uint32_t instruction_flags
                         _mm256_cmpgt_epi32(_mm256_and_si256(b1, mag_f16), max_fin_f16)));
     bad = _mm256_or_si256(bad, _mm256_cmpgt_epi32(_mm256_and_si256(acc, mag_f32), max_fin_f32));
 
-    // Zero non-finite lanes and subnormal FP32 accumulators before widening to FP64.
-    const __m256i c_sub =
-        _mm256_cmpeq_epi32(_mm256_and_si256(acc, exp_f32), _mm256_setzero_si256());
+    // Zero non-finite lanes and flush subnormal FP32 accumulators to a signed zero.
+    const __m256i c_sub = _mm256_and_si256(
+        _mm256_cmpeq_epi32(_mm256_and_si256(acc, exp_f32), _mm256_setzero_si256()), mag_f32);
     const __m256 a0f = widen_f16_v3(_mm256_andnot_si256(bad, a0));
     const __m256 b0f = widen_f16_v3(_mm256_andnot_si256(bad, b0));
     const __m256 a1f = widen_f16_v3(_mm256_andnot_si256(bad, a1));

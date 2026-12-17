@@ -19,8 +19,8 @@ uint32_t unfused_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32
   const auto sign_mask = _mm512_set1_epi32(INT32_MIN);
   const auto min_norm = _mm512_set1_epi32(0x00800000);
   const auto inf_bits = _mm512_set1_epi32(0x7f800000);
-  const auto keep_b = _mm512_set1_epi32((mode & RJ_ARITH_ALU_ABS_B) ? INT32_MAX : -1);
-  const auto flip_b = _mm512_set1_epi32((mode & RJ_ARITH_ALU_NEG_B) ? INT32_MIN : 0);
+  const auto keep_b = _mm512_set1_epi32((mode & RJ_INTERNAL_ARITH_ALU_ABS_B) ? INT32_MAX : -1);
+  const auto flip_b = _mm512_set1_epi32((mode & RJ_INTERNAL_ARITH_ALU_NEG_B) ? INT32_MIN : 0);
   const auto flush16 = [&](__m512i bits) -> __m512i {
     __mmask16 tiny = _mm512_cmplt_epu32_mask(_mm512_and_si512(bits, abs_mask), min_norm);
     return _mm512_mask_and_epi32(bits, tiny, bits, sign_mask);
@@ -52,7 +52,7 @@ uint32_t unfused_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32
 uint32_t interp_gfx1010_unfused_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode,
                                           uint32_t *d, const uint32_t *a, const uint32_t *b,
                                           const uint32_t *c) {
-  switch (unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24)) {
+  switch (unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24)) {
   case 1:
     return unfused_v4<_MM_FROUND_TO_POS_INF>(exec_mask, mode, d, a, b, c);
   case 2:

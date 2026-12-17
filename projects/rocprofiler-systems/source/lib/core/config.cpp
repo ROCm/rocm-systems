@@ -1284,11 +1284,6 @@ configure_settings(bool _init)
         "written to a file and re-loaded during finalization",
         true, "io", "data", "advanced");
 
-    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::MERGE_PERFETTO_FILES,
-                              "Merge Perfetto traces. If not explicitly set, it will "
-                              "default to the value of ROCPROFSYS_COLLAPSE_PROCESSES",
-                              false, "perfetto", "data", "advanced");
-
     ROCPROFSYS_CONFIG_SETTING(
         std::string, env_vars::TMPDIR, "Base directory for temporary files",
         get_env<std::string>("TMPDIR", "/tmp"), "io", "data", "advanced");
@@ -1770,15 +1765,6 @@ configure_settings(bool _init)
        _combine_perfetto_traces->second->get_config_updated())
     {
         _combine_perfetto_traces->second->set(_config->get<bool>("collapse_processes"));
-    }
-
-    auto const _merge_perfetto_files =
-        _config->find(std::string{ env_vars::MERGE_PERFETTO_FILES });
-    if(!_merge_perfetto_files->second->get_environ_updated() &&
-       !_merge_perfetto_files->second->get_config_updated())
-    {
-        _merge_perfetto_files->second->set(
-            static_cast<tim::tsettings<bool>&>(*_combine_perfetto_traces->second).get());
     }
 
     handle_deprecated_setting(std::string{ env_vars::AMD_SMI_DEVICES },

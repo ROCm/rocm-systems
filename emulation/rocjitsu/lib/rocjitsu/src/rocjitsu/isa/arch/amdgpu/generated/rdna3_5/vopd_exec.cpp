@@ -62,66 +62,69 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
           amdgpu::arith::VectorInput32 acc(registers, wf, *slot.dst, wf.exec());
           std::copy_n(acc.data, 32, result);
-          return rj_arith_v_dual_fmac_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data,
-                                              state);
+          return rj_internal_arith_v_dual_fmac_f32_w32(flags, exec_mask, 0, result, a.data, b.data,
+                                                       state);
         }
         case kVopdFmaakF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_fmaak_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data,
-                                               slot.src2_imm, state);
+          return rj_internal_arith_v_dual_fmaak_f32_w32(flags, exec_mask, 0, result, a.data, b.data,
+                                                        slot.src2_imm, state);
         }
         case kVopdFmamkF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_fmamk_f32_w32(flags, exec_mask, 0, &result, &a.data, slot.src2_imm,
-                                               &b.data, state);
+          return rj_internal_arith_v_dual_fmamk_f32_w32(flags, exec_mask, 0, result, a.data,
+                                                        slot.src2_imm, b.data, state);
         }
         case kVopdMulF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_mul_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data, state);
+          return rj_internal_arith_v_dual_mul_f32_w32(flags, exec_mask, 0, result, a.data, b.data,
+                                                      state);
         }
         case kVopdAddF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_add_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data, state);
+          return rj_internal_arith_v_dual_add_f32_w32(flags, exec_mask, 0, result, a.data, b.data,
+                                                      state);
         }
         case kVopdSubF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_sub_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data, state);
+          return rj_internal_arith_v_dual_sub_f32_w32(flags, exec_mask, 0, result, a.data, b.data,
+                                                      state);
         }
         case kVopdSubrevF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_subrev_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data,
-                                                state);
+          return rj_internal_arith_v_dual_subrev_f32_w32(flags, exec_mask, 0, result, a.data,
+                                                         b.data, state);
         }
         case kVopdMulDx9ZeroF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
-          flags = amdgpu::arith::float32_flags(wf, flags, true) & ~RJ_ARITH_FP_DX10_CLAMP_OFF;
+          flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_mul_dx9_zero_f32_w32(flags, exec_mask, 0, &result, &a.data,
-                                                      &b.data, state);
+          return rj_internal_arith_v_dual_mul_dx9_zero_f32_w32(flags, exec_mask, 0, result, a.data,
+                                                               b.data, state);
         }
         case kVopdMovB32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
-          return rj_arith_v_dual_mov_b32_w32(flags, exec_mask, 0, &result, &a.data);
+          return rj_internal_arith_v_dual_mov_b32_w32(flags, exec_mask, 0, result, a.data);
         }
         case kVopdCndmaskB32: {
           uint64_t flags = wf.cu().arithmetic_flags();
@@ -129,22 +132,24 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
           const uint32_t condition =
               slot.uses_vcc ? wf.vcc_mask() : amdgpu::read_wave_mask_scalar(*slot.src2, wf);
-          return rj_arith_v_dual_cndmask_b32_w32(flags, exec_mask, 0, &result, &a.data, &b.data,
-                                                 condition);
+          return rj_internal_arith_v_dual_cndmask_b32_w32(flags, exec_mask, 0, result, a.data,
+                                                          b.data, condition);
         }
         case kVopdMaxF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
-          flags = amdgpu::arith::float32_flags(wf, flags, true) & ~RJ_ARITH_FP_DX10_CLAMP_OFF;
+          flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_max_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data, state);
+          return rj_internal_arith_v_dual_max_f32_w32(flags, exec_mask, 0, result, a.data, b.data,
+                                                      state);
         }
         case kVopdMinF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
-          flags = amdgpu::arith::float32_flags(wf, flags, true) & ~RJ_ARITH_FP_DX10_CLAMP_OFF;
+          flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_min_f32_w32(flags, exec_mask, 0, &result, &a.data, &b.data, state);
+          return rj_internal_arith_v_dual_min_f32_w32(flags, exec_mask, 0, result, a.data, b.data,
+                                                      state);
         }
         case kVopdDot2AccF32F16: {
           uint64_t flags = wf.cu().arithmetic_flags();
@@ -157,8 +162,8 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
           amdgpu::arith::VectorInput32 acc(registers, wf, *slot.dst, wf.exec());
           std::copy_n(acc.data, 32, result);
-          return rj_arith_v_dual_dot2acc_f32_f16_w32(flags, exec_mask, 0, &result, &a.data, &b.data,
-                                                     state);
+          return rj_internal_arith_v_dual_dot2acc_f32_f16_w32(flags, exec_mask, 0, result, a.data,
+                                                              b.data, state);
         }
         case kVopdDot2AccF32Bf16: {
           uint64_t flags = wf.cu().arithmetic_flags();
@@ -171,31 +176,33 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
           amdgpu::arith::VectorInput32 acc(registers, wf, *slot.dst, wf.exec());
           std::copy_n(acc.data, 32, result);
-          return rj_arith_v_dual_dot2acc_f32_bf16_w32(flags, exec_mask, 0, &result, &a.data,
-                                                      &b.data, state);
+          return rj_internal_arith_v_dual_dot2acc_f32_bf16_w32(flags, exec_mask, 0, result, a.data,
+                                                               b.data, state);
         }
         case kVopdAddNcU32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_add_nc_u32_w32(flags, exec_mask, 0, &result, &a.data, &b.data);
+          return rj_internal_arith_v_dual_add_nc_u32_w32(flags, exec_mask, 0, result, a.data,
+                                                         b.data);
         }
         case kVopdLshlrevB32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_lshlrev_b32_w32(flags, exec_mask, 0, &result, &a.data, &b.data);
+          return rj_internal_arith_v_dual_lshlrev_b32_w32(flags, exec_mask, 0, result, a.data,
+                                                          b.data);
         }
         case kVopdAndB32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_and_b32_w32(flags, exec_mask, 0, &result, &a.data, &b.data);
+          return rj_internal_arith_v_dual_and_b32_w32(flags, exec_mask, 0, result, a.data, b.data);
         }
         default:
           wf.report_instruction_execution_error(
               amdgpu::InstructionExecutionError::UnimplementedInstruction);
-          return RJ_ARITH_ERROR_INVALID_FLAGS;
+          return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
         }
       });
 }

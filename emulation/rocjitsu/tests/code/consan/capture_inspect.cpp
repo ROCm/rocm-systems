@@ -169,8 +169,20 @@ int main(int argc, char **argv) {
                 << ",\"counter_exhausted\":"
                 << *wire::read_u32(execution.report, row + wire::kRowCounterExhausted)
                 << ",\"final_phase\":"
-                << *wire::read_u32(execution.report, row + wire::kRowFinalPhase)
-                << ",\"completions\":[";
+                << *wire::read_u32(execution.report, row + wire::kRowFinalPhase);
+      if (manifest->publication) {
+        const auto rec =
+            std::span(execution.report)
+                .subspan(row + layout.value().row_stride - kPublicationBytes, kPublicationBytes);
+        std::cout << ",\"publication\":[" << *wire::read_u32(rec, wire::kPublicationCommit) << ','
+                  << *wire::read_u32(rec, wire::kPublicationMask) << ','
+                  << *wire::read_u64(rec, wire::kPublicationAddress) << ','
+                  << *wire::read_u32(rec, wire::kPublicationOld) << ','
+                  << *wire::read_u32(rec, wire::kPublicationNew) << ','
+                  << *wire::read_u32(rec, wire::kPublicationSequence) << ','
+                  << *wire::read_u32(rec, wire::kPublicationOccurrence) << ']';
+      }
+      std::cout << ",\"completions\":[";
       bool first_completion = true;
       if (!manifest->barriers.empty()) {
         for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {

@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../common/DdaIpcTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -33,6 +34,13 @@ const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllGatherIpc<int8_t, 8, false>);
 }
+
+template <bool kBanked, bool kAligned>
+const void* KernelOf() {
+  return KernelPtr(&dda::common::ddaAllGatherIpc<int8_t, 8, false, kBanked, kAligned>);
+}
+
+void* Addr(uintptr_t a) { return reinterpret_cast<void*>(a); }
 
 class DdaAllGatherIpcMicrotest : public ::testing::Test {
  protected:
@@ -125,6 +133,21 @@ TEST_F(DdaAllGatherIpcMicrotest, Eligible_ScratchCheckUsesGatheredTotal) {
   EXPECT_TRUE(g_ddaLaunches.empty());
 }
 
+// Every rank must decide alike, so a rank with buffers off 16 B alignment gets its peers' answer at every size.
+TEST_F(DdaAllGatherIpcMicrotest, Eligible_ReadsNoBufferPointer) {
+  void* const buffers[] = {kSendbuff, kRecvbuff, Addr(0x1004), Addr(0x2002), nullptr};
+  for (size_t sendcount : {size_t{4}, size_t{2}, size_t{2048}, size_t{1u << 16}}) {
+    const bool want = Eligible(sendcount);
+    for (void* send : buffers) {
+      for (void* recv : buffers) {
+        EXPECT_EQ(ncclAllGatherDdaIpcEligible(mock_.get(), send, recv, sendcount, ncclFloat32), want)
+          << "sendcount " << sendcount << " send " << send << " recv " << recv;
+      }
+    }
+  }
+  EXPECT_TRUE(ncclAllGatherDdaIpcEligible(mock_.get(), Addr(0x1004), Addr(0x2002), 4, ncclFloat32));
+}
+
 TEST_F(DdaAllGatherIpcMicrotest, Launch_UnsupportedDatatypeReturnsInvalidArgument) {
   for (ncclDataType_t datatype : {ncclInt8, ncclInt32, ncclUint64, ncclFloat64}) {
     EXPECT_EQ(Run(16, datatype), ncclInvalidArgument) << "datatype " << datatype;
@@ -190,6 +213,28 @@ TEST_F(DdaAllGatherIpcMicrotest, Blocks_SizedOnBytesNotElements) {
 
 void* const kStagingBankPeerPtrsDev = reinterpret_cast<void*>(0xBA0);
 
+// Each rank picks its own instance: the 16 B one only when both of its buffers are 16 B aligned.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_AlignedInstanceFollowsThisRanksBuffers) {
+  const auto kernelFor = [&](const void* send, void* recv) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllGatherDdaIpc(send, recv, 256, ncclFloat32, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<const int8_t*>(3), send);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<int8_t*>(1), recv);
+    return g_ddaLaunches.at(0).kernel;
+  };
+  ASSERT_NE((KernelOf<false, true>()), (KernelOf<false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff), (KernelOf<false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff), (KernelOf<false, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2008)), (KernelOf<false, false>()));
+  // In place: sendbuff is this rank's shard of recvbuff.
+  EXPECT_EQ(kernelFor(Addr(0x2000 + 6 * 1024), kRecvbuff), (KernelOf<false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x2002 + 6 * 1024), Addr(0x2002)), (KernelOf<false, false>()));
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(1024, kStagingBankPeerPtrsDev);
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004)), (KernelOf<true, false>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff), (KernelOf<true, true>()));
+}
+
 // The banked footprint is the shard this rank stages, not the gathered total.
 TEST_F(DdaAllGatherIpcMicrotest, Launch_BankedScratchBanksAShardThatFitsABank) {
   comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(1024, kStagingBankPeerPtrsDev);
@@ -201,6 +246,87 @@ TEST_F(DdaAllGatherIpcMicrotest, Launch_BankedScratchBanksAShardThatFitsABank) {
   EXPECT_TRUE(SameBarrier(g_ddaLaunches[0].Arg<IpcGpuBarrier>(5), comm().ddaIpcBarrierState->barrierHost));
   EXPECT_EQ(g_ddaLaunches[1].kernel, Kernel());
   EXPECT_EQ(g_ddaLaunches[1].Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
+}
+
+// Runs sendcount floats and returns the launch, checking the reported blocks match its grid.
+const DdaLaunch& RunGeom(ncclComm* comm, size_t sendcount) {
+  g_ddaLaunches.clear();
+  EXPECT_EQ(ncclAllGatherDdaIpc(kSendbuff, kRecvbuff, sendcount, ncclFloat32, comm, kStream), ncclSuccess);
+  EXPECT_EQ(g_ddaLaunches.size(), 1u);
+  EXPECT_EQ(ncclAllGatherDdaIpcBlocks(comm, sendcount, ncclFloat32), g_ddaLaunches.at(0).grid.x);
+  return g_ddaLaunches.at(0);
+}
+
+std::pair<unsigned, unsigned> GridBlock(const DdaLaunch& launch) {
+  return {launch.grid.x, launch.block.x};
+}
+
+std::pair<unsigned, unsigned> DefaultGeom(size_t shardBytes) {
+  const auto geom = dda::common::getGridAndBlockDims(shardBytes, 1, 24);
+  return {geom.first.x, geom.second.x};
+}
+
+// The rules key on the gathered total (8 shards); a blocks-0 rule and sizes past the last rule keep the default grid.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_GeomRuleKeysOnTheGatheredTotal) {
+  const rcclArchThresholds table =
+    IpcGeomTable(ncclFuncAllGather, {{32u << 10, 0, 0}, {64u << 10, 8, 64}, {128u << 10, 8, 128}});
+  g_rcclDdaIpcGeomTable = [&](const ncclComm* c) {
+    EXPECT_EQ(c, mock_.get());
+    return &table;
+  };
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 1024)), DefaultGeom(4096));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(8u, 64u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), std::make_pair(8u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4100)), DefaultGeom(16400));
+  EXPECT_EQ(RunGeom(mock_.get(), 2048).kernel, Kernel());
+}
+
+TEST_F(DdaAllGatherIpcMicrotest, Launch_NoGeomTableKeepsTheDefaultGrid) {
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(1u, 512u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), DefaultGeom(16384));
+}
+
+// Blocks stop at the 24-block barrier; threads round down to 64s within [64, 512].
+TEST_F(DdaAllGatherIpcMicrotest, Launch_GeomRuleIsClamped) {
+  rcclArchThresholds table{};
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return &table; };
+  const std::pair<rcclDdaIpcGeomRule, std::pair<unsigned, unsigned>> cases[] = {
+      {{64u << 10, 40, 1000}, {24, 512}}, {{64u << 10, 24, 600}, {24, 512}}, {{64u << 10, 8, 200}, {8, 192}},
+      {{64u << 10, 8, 30}, {8, 64}},      {{64u << 10, 1, 64}, {1, 64}}};
+  for (const auto& [rule, want] : cases) {
+    table = IpcGeomTable(ncclFuncAllGather, {rule});
+    EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), want) << rule.blocks << " x " << rule.threads;
+  }
+}
+
+// Shipped tables: gfx942 runs 8 x 64 at 64K and 8 x 128 at 128K, gfx950 4 x 128 and 8 x 128; 256K keeps the default.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_ShippedTablesTuneTheWindow) {
+  const rcclArchThresholds* gfx942 = rcclGetArchThresholds("gfx942");
+  const rcclArchThresholds* gfx950 = rcclGetArchThresholds("gfx950");
+  ASSERT_NE(gfx942, nullptr);
+  ASSERT_NE(gfx950, nullptr);
+  const rcclArchThresholds* table = gfx942;
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return table; };
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 1024)), DefaultGeom(4096));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(8u, 64u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), std::make_pair(8u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 8192)), DefaultGeom(32768));
+  table = gfx950;
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 1024)), DefaultGeom(4096));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 2048)), std::make_pair(4u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 4096)), std::make_pair(8u, 128u));
+  EXPECT_EQ(GridBlock(RunGeom(mock_.get(), 8192)), DefaultGeom(32768));
+}
+
+// A rule changes the grid only: a shard that fits a bank still takes the banked instance and the bank table.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_GeomRuleKeepsTheBankedInstance) {
+  const rcclArchThresholds table = IpcGeomTable(ncclFuncAllGather, {{64u << 10, 8, 64}});
+  g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return &table; };
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(1u << 20, kStagingBankPeerPtrsDev);
+  const DdaLaunch& launch = RunGeom(mock_.get(), 2048);
+  EXPECT_EQ(launch.kernel, KernelPtr(&dda::common::ddaAllGatherIpc<int8_t, 8, false, true>));
+  EXPECT_EQ(launch.Arg<int8_t**>(0), kStagingBankPeerPtrsDev);
+  EXPECT_EQ(GridBlock(launch), std::make_pair(8u, 64u));
 }
 
 TEST_F(DdaAllGatherIpcMicrotest, Launch_LaunchErrorIsReported) {

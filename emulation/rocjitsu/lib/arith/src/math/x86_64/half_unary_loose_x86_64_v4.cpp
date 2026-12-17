@@ -20,12 +20,13 @@ template <Unary Op>
 void half_unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                                 const uint32_t *a) {
   static_assert(half_unary_rcp_rsq_sqrt<Op> || Op == Unary::Exp || Op == Unary::Log);
-  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
+  const bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
   const unsigned omod = (mode >> 6) & 3;
   const auto sign = _mm512_set1_epi32(INT32_MIN);
   for (int lane = 0; lane < 32; lane += 16) {
-    auto x = half_input(_mm512_loadu_si512(a + lane), mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, mode);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    auto x = half_input(_mm512_loadu_si512(a + lane), mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0,
+                        mode);
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       auto bits = _mm512_castps_si512(x);
       auto tiny =
           _mm512_cmplt_epi32_mask(_mm512_andnot_si512(sign, bits), _mm512_set1_epi32(0x38800000));
@@ -49,16 +50,16 @@ void half_unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
     }
     if constexpr (Op == Unary::Exp || Op == Unary::Log) {
       // EXP/LOG flush their rounded half result; reuse that conversion for OMOD.
-      if (omod || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+      if (omod || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
         auto rounded = half_narrow(value, saturate);
-        if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+        if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
           auto tiny = _mm512_cmplt_epi32_mask(_mm512_and_si512(rounded, _mm512_set1_epi32(0x7fff)),
                                               _mm512_set1_epi32(0x400));
           rounded = _mm512_mask_and_epi32(rounded, tiny, rounded, _mm512_set1_epi32(0x8000));
         }
         value = _mm512_cvtph_ps(_mm512_cvtepi32_epi16(rounded));
       }
-    } else if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+    } else if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
       auto bits = _mm512_castps_si512(value);
       auto tiny =
           _mm512_cmplt_epi32_mask(_mm512_andnot_si512(sign, bits), _mm512_set1_epi32(0x38800000));
@@ -75,7 +76,7 @@ void half_unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
     }
     if (omod) {
       // Match the existing Loose path's rounded overflow unless CLAMP discards it.
-      if (half_unary_rcp_rsq_sqrt<Op> && !(mode & RJ_ARITH_ALU_CLAMP)) {
+      if (half_unary_rcp_rsq_sqrt<Op> && !(mode & RJ_INTERNAL_ARITH_ALU_CLAMP)) {
         value = _mm512_cvtph_ps(_mm512_cvtepi32_epi16(half_narrow(value, saturate)));
       }
       auto bits = _mm512_castps_si512(value);
@@ -88,8 +89,8 @@ void half_unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
       value = _mm512_castsi512_ps(_mm512_mask_mov_epi32(bits, tiny, _mm512_setzero_si512()));
       value = _mm512_mul_ps(value, _mm512_set1_ps(omod == 3 ? 0.5f : omod == 1 ? 2.0f : 4.0f));
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
-      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
         value = _mm512_min_ps(_mm512_set1_ps(1), _mm512_max_ps(_mm512_setzero_ps(), value));
         value = _mm512_mask_mov_ps(
             value, _mm512_cmp_ps_mask(value, _mm512_setzero_ps(), _CMP_EQ_OQ), _mm512_setzero_ps());
@@ -97,7 +98,7 @@ void half_unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
         value = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1));
       }
     }
-    const int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+    const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
     auto result = _mm512_sll_epi32(half_narrow(value, saturate), _mm_cvtsi32_si128(shift));
     result =
         _mm512_or_si512(result, _mm512_and_si512(_mm512_loadu_si512(d + lane),

@@ -557,6 +557,165 @@ namespace RcclUnitTesting
     unsetenv("NCCL_P2P_LL128_ENABLE");
   }
 
+  // Runs one intranode 8 KiB int8 send/recv on two GPUs with the legacy-LL selection scene pinned,
+  // and reports whether each direction logged `protocol` at nChannels=1.
+  //
+  // The scene fixes every input the extension reads, so one env change at a time isolates one
+  // condition. Three knobs are needed because each covers a different way the channel bound
+  // escapes, and paths.cc applies them in that order:
+  //   NCCL_MAX_P2P_NCHANNELS=4      pins the pool.
+  //   NCCL_MAX_CTAS=4               bounds pairChannelsMax, which is min(p2pnChannelsPerPeer,
+  //                                 the round's maxCTAs). Intel hosts without all-XGMI take an
+  //                                 earlier branch that forces both P2P counts to 8 and never
+  //                                 consults NCCL_MAX_P2P_NCHANNELS; maxCTAs is applied after it.
+  //   RCCL_SATURATE_P2P_NCHANNELS=0 stops p2pnChannelsPerPeer being recomputed from the pool.
+  //                                 Saturation defaults on for gfx1250, where two ranks would
+  //                                 reduce the bound to 2 and leave the cap equal to the payload.
+  // Together they make the channel bound 4 on every host, so the 8 KiB payload sits strictly
+  // inside the cap (4 * 4 KiB) while still failing the per-channel cutoff: the SIMPLE step is
+  // >= 128 KiB, so minPartSize >= 16 KiB and the SIMPLE plan is one channel.
+  //
+  // nChannels=1 is part of the needle on purpose: it is the proof that the per-channel cutoff
+  // (bytes <= nChannels * threshold) did not fire, so a reported LL can only have come from the
+  // extension. llThreshold pins NCCL_P2P_LL_THRESHOLD; llBuffSize, when non-null, pins
+  // NCCL_LL_BUFFSIZE, which sets the LL step (buffer / NCCL_STEPS) and its payload (step / 2).
+  // Returns false when the node has fewer than two GPUs; the caller must then SKIP.
+  static bool RunLegacyLLSelectionScene(char const* llThreshold, char const* llBuffSize,
+                                        char const* protocol, bool& sawSend, bool& sawRecv)
+  {
+    setenv("NCCL_ALLOC_P2P_NET_LL_BUFFERS", "0", 1); // no LL128 on gfx942/gfx950
+    setenv("NCCL_P2P_LL128_ENABLE", "0", 1);         // no LL128 on gfx1250
+    setenv("NCCL_P2P_LL_THRESHOLD", llThreshold, 1); // per-channel cutoff and the cap's multiplier
+    setenv("NCCL_MAX_P2P_NCHANNELS", "4", 1);        // pin the channel pool the bound comes from
+    setenv("RCCL_SATURATE_P2P_NCHANNELS", "0", 1);   // keep gfx1250 from recomputing the per-peer bound
+    if (llBuffSize) setenv("NCCL_LL_BUFFSIZE", llBuffSize, 1);
+    // Saved and restored, not unset like the knobs above: NCCL_MAX_CTAS bounds the grid of every
+    // kernel, so a value the surrounding run set has to survive this test. getenv's result is
+    // copied first because setenv may invalidate it.
+    char const* const maxCtasOnEntry = getenv("NCCL_MAX_CTAS");
+    bool const hadMaxCtas = maxCtasOnEntry != nullptr;
+    std::string const savedMaxCtas = hadMaxCtas ? maxCtasOnEntry : "";
+    setenv("NCCL_MAX_CTAS", "4", 1);                 // bounds the bound on hosts that ignore the pool cap
+    std::string const debugGlob = "/tmp/rccl_ll_extend_" + std::to_string(getpid()) + ".*";
+    RemoveGlobbedFiles(debugGlob);
+    setenv("NCCL_DEBUG", "INFO", 1);
+    setenv("NCCL_DEBUG_SUBSYS", "COLL", 1);
+    setenv("NCCL_DEBUG_FILE", ("/tmp/rccl_ll_extend_" + std::to_string(getpid()) + ".%p").c_str(), 1);
+    bool enoughGpus = true;
+    {
+      TestBed testBed;
+      if (testBed.ev.maxGpus < 2) {
+        enoughGpus = false;
+        testBed.Finalize();
+      } else {
+        const std::vector<int>& gpuPriorityOrder = testBed.ev.GetGpuPriorityOrder();
+        testBed.InitComms(TestBed::GetDeviceIdsList(1, 2, 1, gpuPriorityOrder), {1},
+                          testBed.GetNumStreamsPerGroup(1, 1), 1);
+        if (!::testing::Test::HasFatalFailure()) {
+          OptionalColArgs options;
+          int const n = 8192;
+          bool isCorrect = true;
+          options.root = 1;
+          testBed.SetCollectiveArgs(ncclCollSend, ncclInt8, n, n, options, 0, 0, 0);
+          testBed.AllocateMem(false, false, 0, 0, 0);
+          testBed.PrepareData(0, 0, 0);
+          options.root = 0;
+          testBed.SetCollectiveArgs(ncclCollRecv, ncclInt8, n, n, options, 0, 0, 1);
+          testBed.AllocateMem(false, false, 0, 0, 1);
+          testBed.PrepareData(0, 0, 1);
+          testBed.ExecuteCollectives({0, 1}, 0);
+          testBed.ValidateResults(isCorrect, 0, 0, 1);
+          testBed.DeallocateMem(0, 0, 1);
+          testBed.DeallocateMem(0, 0, 0);
+          EXPECT_TRUE(isCorrect);
+          testBed.DestroyComms();
+        }
+        testBed.Finalize();
+      }
+    }
+    // The trailing nChannels keeps "protocol=LL " from also matching the LL128 line.
+    std::string const base = std::string("protocol=") + protocol + " dir=";
+    sawSend = DebugLogsContainNeedle(debugGlob, (base + "send bytes=8192 nChannels=1").c_str());
+    sawRecv = DebugLogsContainNeedle(debugGlob, (base + "recv bytes=8192 nChannels=1").c_str());
+    RemoveGlobbedFiles(debugGlob);
+    unsetenv("NCCL_DEBUG_FILE");
+    unsetenv("NCCL_DEBUG_SUBSYS");
+    unsetenv("NCCL_DEBUG");
+    if (llBuffSize) unsetenv("NCCL_LL_BUFFSIZE");
+    if (hadMaxCtas) setenv("NCCL_MAX_CTAS", savedMaxCtas.c_str(), 1);
+    else unsetenv("NCCL_MAX_CTAS");
+    unsetenv("RCCL_SATURATE_P2P_NCHANNELS");
+    unsetenv("NCCL_MAX_P2P_NCHANNELS");
+    unsetenv("NCCL_P2P_LL_THRESHOLD");
+    unsetenv("NCCL_P2P_LL128_ENABLE");
+    unsetenv("NCCL_ALLOC_P2P_NET_LL_BUFFERS");
+    return enoughGpus;
+  }
+
+  // 8 KiB exceeds 1 SIMPLE channel * 4 KiB but fits the 4-channel bound * 4 KiB and one LL step,
+  // so the NCCL 2.32.6 extension selects legacy LL where the per-channel cutoff alone picks SIMPLE.
+  TEST(SendRecv, LegacyLLExtendsPastPerChannelThreshold)
+  {
+    bool sawLLSend = false, sawLLRecv = false;
+    if (!RunLegacyLLSelectionScene("4096", nullptr, "LL", sawLLSend, sawLLRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawLLSend) << "8 KiB send above the 4 KiB per-channel threshold should extend to legacy LL";
+    EXPECT_TRUE(sawLLRecv) << "8 KiB recv above the 4 KiB per-channel threshold should extend to legacy LL";
+  }
+
+  // The extension only reaches LL when the payload also fits one LL data step across the LL channel
+  // plan. Shrinking NCCL_LL_BUFFSIZE to 16 KiB cuts the LL step to 2 KiB and its payload to 1 KiB,
+  // so 8 KiB no longer fits while everything else stays as above: the cap (4 * 4 KiB) is still slack
+  // and the per-channel cutoff still fails at nChannels=1. SIMPLE here is the fit check's doing and
+  // nothing else's, so dropping it from the extension turns this red.
+  TEST(SendRecv, LegacyLLStaysSimpleAboveOneLLStep)
+  {
+    bool sawSimpleSend = false, sawSimpleRecv = false;
+    if (!RunLegacyLLSelectionScene("4096", "16384", "Simple", sawSimpleSend, sawSimpleRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawSimpleSend) << "8 KiB send past one 1 KiB LL step payload must stay SIMPLE";
+    EXPECT_TRUE(sawSimpleRecv) << "8 KiB recv past one 1 KiB LL step payload must stay SIMPLE";
+  }
+
+  // The extension is capped at the channel bound * NCCL_P2P_LL_THRESHOLD. A 1 KiB threshold puts
+  // that cap at 4 KiB, below the 8 KiB payload, while the default LL buffer still fits the payload
+  // in one step -- so the cap is the only thing that can reject it. Without the cap the fit check
+  // passes and this would reach LL.
+  TEST(SendRecv, LegacyLLStaysSimpleAboveChannelBoundCap)
+  {
+    bool sawSimpleSend = false, sawSimpleRecv = false;
+    if (!RunLegacyLLSelectionScene("1024", nullptr, "Simple", sawSimpleSend, sawSimpleRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawSimpleSend) << "8 KiB send above the 4 KiB channel-bound cap must stay SIMPLE";
+    EXPECT_TRUE(sawSimpleRecv) << "8 KiB recv above the 4 KiB channel-bound cap must stay SIMPLE";
+  }
+
+  // The fit check measures the payload against the LL plan's own channel count, not the SIMPLE
+  // plan's. A 64 KiB LL buffer gives an 8 KiB step and a 4 KiB payload per channel, and the LL plan
+  // recount lands on 2 channels, so the plan carries exactly 8 KiB. Selecting LL here needs both
+  // the recount (the SIMPLE plan's single channel would carry only 4 KiB) and the check's `<=`.
+  TEST(SendRecv, LegacyLLExtendsWhenLLPlanExactlyFits)
+  {
+    bool sawLLSend = false, sawLLRecv = false;
+    if (!RunLegacyLLSelectionScene("4096", "65536", "LL", sawLLSend, sawLLRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawLLSend) << "8 KiB send exactly filling the 2-channel LL plan should extend to legacy LL";
+    EXPECT_TRUE(sawLLRecv) << "8 KiB recv exactly filling the 2-channel LL plan should extend to legacy LL";
+  }
+
+  // Half the buffer of the case above: a 32 KiB LL buffer gives a 4 KiB step, and legacy LL spends
+  // half of every step on flag words, so the plan carries 2 KiB per channel and 4 KiB in total --
+  // short of the payload. This pins the step/2 payload conversion; dropping the halving would make
+  // the plan appear to carry 8 KiB and wrongly select LL.
+  TEST(SendRecv, LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload)
+  {
+    bool sawSimpleSend = false, sawSimpleRecv = false;
+    if (!RunLegacyLLSelectionScene("4096", "32768", "Simple", sawSimpleSend, sawSimpleRecv))
+      GTEST_SKIP() << "Skipping... extended LL selection needs 2 GPUs.";
+    EXPECT_TRUE(sawSimpleSend) << "8 KiB send against a 4 KiB LL plan must stay SIMPLE";
+    EXPECT_TRUE(sawSimpleRecv) << "8 KiB recv against a 4 KiB LL plan must stay SIMPLE";
+  }
+
   // NCCL_ALLOC_P2P_NET_LL_BUFFERS=0: exercises the branch of the net.cc staging-buffer allocation
   // that does not add the dedicated LL128 buffer for shared p2p NET connections. The legacy LL
   // send/recv kernel is used; the key invariant is that LL128 is NEVER selected when the flag is off.

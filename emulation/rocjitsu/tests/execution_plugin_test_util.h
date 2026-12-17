@@ -767,6 +767,7 @@ struct PluginFixture {
                std::to_string(i) + R"(","latency":1,"weight":10})";
     }
     std::string json = std::format(R"({{
+      "config_version": 1,
       "max_ticks":10000,"num_threads":1,"exec_mode":"functional",
       "async_helper_threads":{},
       "vm":{{"arch":"{}","gpu":{{"device":{{"wave_front_size":{},
