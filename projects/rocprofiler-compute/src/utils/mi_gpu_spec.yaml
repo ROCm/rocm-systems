@@ -382,11 +382,19 @@ mi_gpu_spec:
   #########################################################
   # RDNA 3 family (gfx110x). gfx1100–gfx1102 are dGPUs with L2, Infinity Cache,
   # and VRAM. gfx1103 is a Ryzen APU with unified memory.
+  # No WMMA SQ counters in the Navi3 RAI, and the Memory Chart has no MALL
+  # panel (GCEA → VRAM), so do not enable WMMA or MALL roofline tests.
   - gpu_series: rdna3
     gpu_archs:
       - gpu_arch: gfx1100
         # Confirmed for RX 7900 XTX. Per-SKU design.l2_banks overrides when set.
         l2_banks: 24
+        roofline:
+          # Ceilings that match gfx110x/0400_roofline.yaml empirical peaks.
+          # VRAM matches AMD GDDR peak; L2/L1/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L1, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2
@@ -439,6 +447,11 @@ mi_gpu_spec:
       - gpu_arch: gfx1101
         # Confirmed for RX 7800 XT. Per-SKU design.l2_banks overrides when set.
         l2_banks: 16
+        roofline:
+          # VRAM matches AMD GDDR peak; L2/L1/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L1, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2
@@ -474,6 +487,11 @@ mi_gpu_spec:
       - gpu_arch: gfx1102
         # Confirmed for RX 7600 XT. Per-SKU design.l2_banks overrides when set.
         l2_banks: 8
+        roofline:
+          # VRAM matches AMD GDDR peak; L2/L1/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L1, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2
@@ -496,6 +514,11 @@ mi_gpu_spec:
       # Ryzen APU (gfx1103). Unified memory; no MALL/VRAM.
       - gpu_arch: gfx1103
         l2_banks: 8
+        roofline:
+          # Unified memory; cache ceilings only (no discrete VRAM roof).
+          bandwidth: [L2, L1, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2

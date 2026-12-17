@@ -23,6 +23,7 @@ gl0.bw:
     represents the rate at which the shader cores are requesting data from the cache
     hierarchy. High bandwidth indicates memory-intensive workloads.
   peak: $cu_per_gpu * 128 * $max_sclk / 1000
+  peak_empirical: $L0Bw_empirical_peak
 gl0.data_fifo_stall:
   name: GL0 Data FIFO Stall
   formula: AVG(TCP_DATA_FIFO_STALL_sum)
@@ -46,6 +47,7 @@ gl0.gl1_cache_bw:
     caches. This represents GL0 miss traffic. High bandwidth relative to peak may
     indicate cache pressure at the GL0 level or memory access patterns with poor
     locality.
+  peak_empirical: $L1Bw_empirical_peak
 gl0.gl1_rd_128b_req:
   name: GL1 Read 128B Requests
   formula: AVG(TCP_GL1_REQ_READ_128B_sum)

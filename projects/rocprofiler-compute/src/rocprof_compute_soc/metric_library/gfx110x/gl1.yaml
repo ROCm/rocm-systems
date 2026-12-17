@@ -14,6 +14,7 @@ gl1.gl2_bw:
     The number of bytes per second transferred between the GL1 and GL2 caches. This
     represents GL1 miss traffic that must be serviced by GL2. High bandwidth relative to
     peak may indicate GL1 cache pressure or poor data locality at the GL1 level.
+  peak_empirical: $L2Bw_empirical_peak
 gl1.gl2_rd_128b_req:
   name: GL1-GL2 Read Requests (128B)
   formula: AVG(GL1C_GL2_REQ_READ_128B_sum)

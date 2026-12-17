@@ -14,6 +14,7 @@ gcea.dram_rd_bw:
     The number of bytes per second read from VRAM. High read bandwidth indicates
     memory-intensive read patterns. This is a key metric for identifying
     memory-bound workloads.
+  peak_empirical: $VRAMBw_empirical_peak
 gcea.dram_rd_chained_req:
   name: DRAM Read Chained Requests
   formula: AVG(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum)

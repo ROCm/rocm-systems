@@ -60,18 +60,3 @@ tables:
     pct_of_peak: false
   - metric: l1i.gl1_rd_bw
   - metric: sl1d.gl1_rd_bw
-- title: Roofline Plot Points
-  header:
-    metric: Metric
-    value: Avg
-    unit: Unit
-  metrics:
-  - metric: l2.ai
-    label: AI L2
-  - metric: vl1d.ai
-    label: AI L1
-  - metric: gl0.ai
-    label: AI L0
-  - metric: lds.ai
-    label: AI LDS
-  - metric: compute.total_flops
