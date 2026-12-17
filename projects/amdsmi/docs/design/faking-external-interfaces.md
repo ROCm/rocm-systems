@@ -89,7 +89,8 @@ That gives a clean two-layer split for any future device-type test:
 ## The RAS sysfs seam (this fix's concrete instance of layer 2)
 
 Reusable test infrastructure (not RAS-specific) lives in
-`tests/amd_smi_test/test_fixture_utils.h`/`.cc`:
+`tests/amd_smi_test/test_fixture_utils.h`, which is the one header tests include; the
+code behind `TraceOpens()` is in `forked_call.cc`:
 - `FakeSysfsTree`: builds a real, temporary, hardware-inert file tree.
   `WriteFile()` fails the test if the fixture can't be written, so a missing
   file can't pass a `NOT_SUPPORTED` assertion by accident. `ReadFile()` returns the
@@ -98,6 +99,9 @@ Reusable test infrastructure (not RAS-specific) lives in
   caller it just calls it; for root (which bypasses file modes) it forks and drops
   to "nobody" in the child, so a `0444` file really does fail the write with
   `AMDSMI_STATUS_NO_PERM`. Make the fixture directory reachable (`chmod 0755`) first.
+- `TraceOpens()`: runs a callable and counts how often it opens a given file,
+  counting only the callable's own process. See "Monitoring file operations in
+  tests" below.
 - A generic, header-only `ScopedOverride<T>` template: takes a getter, a setter, and
   a new value. Its constructor saves the current value and installs the new one;
   its destructor restores the saved value. Being fully templated/inline, it never
@@ -204,30 +208,67 @@ behavior — the thing this fix changed — with no real hardware involved.
 
 Some regressions can only be caught by observing *how many times* (or whether)
 production code actually touched a file — not just by asserting on the
-function's return value. `ScopedFileWatch` (`test_fixture_utils.h`) covers
-this: an RAII wrapper around a Linux `inotify(7)` watch on one
-already-existing file path (construct it right after
-`FakeSysfsTree::WriteFile()`). It tallies operations — `OpenCount()`,
-`WriteCount()`, or `Count(mask)` for any other `IN_*` flag — performed by
-*any* process on that path, including a forked-and-privilege-dropped child
-(see `RAS_FEATURES__PermissionDeniedIsNotSupported`), with **zero changes to
-the production code under test**. Check `IsAvailable()` before trusting a
-count — it's `false` if the watch couldn't be set up (e.g. the target path
-didn't exist yet), and a test should `GTEST_SKIP()` or skip just that
-assertion rather than treat a failed-to-construct watch as "zero events."
+function's return value (`RAS_FEATURES__ReadsMaskExactlyOncePerCall` guards
+against reading `ras/features` once per RAS block instead of once per call).
+`TraceOpens()` (declared in `test_fixture_utils.h`, implemented in `forked_call.cc`) covers
+this, with **zero changes to the
+production code under test**: it runs a call in a forked child that traces
+itself with `PTRACE_TRACEME` and traps only `open`/`openat`/`creat`
+through seccomp (`SECCOMP_RET_TRACE`), so the parent counts that process's
+syscalls and nobody else's. Attempted and successful opens are kept apart, so
+a refused open (`EACCES`) is distinguishable from no open at all
+(`RAS_FEATURES__PermissionDeniedIsNotSupported`). It needs no capability, works
+in a default-capability root container, and adds no cost to the rest of the call.
 
-### Constraint: construct the watch before locking the file down
+```cpp
+// FakeGpu is a small helper local to ras_features_test.cc (a fake GPU registered with
+// amdsmi), not a shared fixture; any callable returning an amdsmi_status_t works.
+FakeGpu gpu(tree);  // built first: the forked child inherits it and only reads
+const auto trace = TraceOpens(tree.root() + "/card0/device/ras/features",
+                              gpu.TotalEccCountCall(AMDSMI_STATUS_SUCCESS));
+if (!trace.available) {
+  GTEST_SKIP() << "open tracing (ptrace + seccomp) unavailable in this environment";
+}
+EXPECT_EQ(trace.attempted, 1u);
+```
 
-`inotify_add_watch(2)` requires read permission on the target file only at
-construction time, not on every later event (verified empirically: a watch
-attached while a file is still readable keeps observing that inode even
-after a later `chmod()` revokes read access). `RAS_FEATURES__PermissionDeniedIsNotSupported`
-constructs its watch right after `FakeSysfsTree::WriteFile()` but *before*
-`FakeSysfsTree::SetPermissions(..., 0000)`, so `IsAvailable()` stays true
-regardless of whether the test binary runs as root — keeping the
-zero-successful-opens assertion meaningful either way.
+Points to know when using it:
+
+- The call runs in a forked child, so in-memory state it changes is lost: build
+  the fixture first, and put every call to be counted inside the lambda.
+- `as_unprivileged = true` runs the call as `nobody` when the suite is root,
+  like `RunAsUnprivilegedUser()`. The tracer runs as `nobody` too: root in a
+  default container has no `CAP_SYS_PTRACE`, so it could not otherwise resolve a
+  relative open in the call's `/proc` entries.
+- It is unavailable when the forked child cannot be traced (the suite run under
+  `strace -f`, or gdb following children; plain `strace` is fine) and on
+  non-x86_64 builds; tests skip then (`GTEST_SKIP()` when `trace.available` is false). A test
+  that also checks the call's status should run the call itself when tracing is
+  unavailable, so that check is not lost (see
+  `RAS_FEATURES__PermissionDeniedIsNotSupported`).
+  Once tracing is found unavailable, or does not start within 2 s, later calls
+  skip it at once for the rest of the run. A traced call that hangs after tracing
+  has started fails only its own test, after 2 s, and does not disable tracing.
+- It sees only the open syscalls above, so an open through `io_uring` or
+  `open_by_handle_at` is invisible.
+
+### Why not inotify
+
+The suite used an inotify watch on the fixture file. It counts opens by *any*
+process, which is wrong for "did the code under test open this file N times".
+Endpoint-security agents (CrowdStrike Falcon's `falcon-sensor-bpf` on the
+shark / strix-halo CI pool) open every freshly written `/tmp` file within a
+millisecond or so, which added a stray `IN_OPEN` to
+`RAS_FEATURES__ReadsMaskExactlyOncePerCall` (2 instead of 1) and to
+`RAS_FEATURES__PermissionDeniedIsNotSupported` (1 instead of 0, since the agent
+runs as root and the file was mode 0000) on a fraction of the runs (see
+ROCm/rocm-systems#16496). inotify also coalesces back-to-back identical events
+(`man 7 inotify`), so it can't reliably count a tight loop of opens either.
 
 ### Limitation: inotify can't exactly count back-to-back identical events
+
+(These notes describe the former inotify-based `ScopedFileWatch`, which `TraceOpens()`
+replaced. They are kept because the limitation is a property of inotify itself.)
 
 Per `man 7 inotify`: "successive identical events are coalesced into a
 single event if the older event has not yet been read ... an application
@@ -294,12 +335,16 @@ loop; the zero-vs-nonzero checks elsewhere in this file are unaffected
   inotify, but scopes to the *entire test binary process*, not one test case,
   and depends on libstdc++'s unspecified internal use of libc file APIs; a new
   category of build/test infrastructure this suite has no other precedent for.
+- **`fanotify`** reports the opener's pid, so it could separate our opens from
+  another process's, but it needs `CAP_SYS_ADMIN`, which the CI containers don't
+  have.
+- **Moving the fixture into a private mount namespace** so other processes can't
+  reach the file — a host-level eBPF sensor may still see the opens, and it needs
+  user namespaces the CI runners may not allow.
 
-inotify avoids all of these: it requires no production-code changes, keys
-naturally per-device (one watch per resolved path), and observes operations
-performed by any process against the watched inode — including a child that
-dropped privileges after `fork()` — since the watch lives in the kernel, not
-in any process's memory.
+Tracing the call's own process avoids all of these: no production-code changes,
+exact per-process counts, no privileges, and it follows a child that dropped
+privileges after `fork()`.
 
 ## Explicitly out of scope for this fix
 
