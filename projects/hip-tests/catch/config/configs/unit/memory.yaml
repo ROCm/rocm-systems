@@ -2412,7 +2412,7 @@ memory:
     tags: [query, image]
   Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB:
     <<: *level_default
-    tags: [query, P1]
+    tags: [query]
   Unit_hipPointerGetAttribute_DevicePointer_PeerAccess:
     <<: *level_default
     tags: [multigpu, query, P1]
