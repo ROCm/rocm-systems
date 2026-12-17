@@ -6,6 +6,7 @@
 
 #include "rocjitsu/kmd/linux/memory_backing.h"
 
+#include "rocjitsu/kmd/linux/host_process.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
 #include "rocjitsu/kmd/linux/private_kfd_fd.h"
@@ -37,25 +38,12 @@
 #include <sys/prctl.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
-#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 #include <vector>
-
-#if defined(__SANITIZE_ADDRESS__)
-#define RJ_MEMORY_BACKING_WITH_ASAN 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define RJ_MEMORY_BACKING_WITH_ASAN 1
-#endif
-#endif
-
-#if defined(RJ_MEMORY_BACKING_WITH_ASAN)
-#include <sanitizer/common_interface_defs.h>
-#endif
 
 namespace rocjitsu {
 namespace {
@@ -176,7 +164,8 @@ int request_reopen(int socket, int mode,
 // exist and close the peer before receiving a backing into its slot.
 int isolated_keeper_request(int token, const kmd::KeeperRequest &request) {
   int pair[2];
-  if (syscall(SYS_socketpair, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) < 0)
+  if (host_call(libc_passthrough().socketpair, ::socketpair, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
+                0, pair) < 0)
     return -1;
   const int sent = kmd::send_keeper_descriptor(token, &request, sizeof(request), pair[1]);
   const int error = errno;
@@ -336,66 +325,18 @@ std::string keeper_path() {
 }
 
 // NOFILE may have been lowered below descriptors inherited from the application.
-// Enumerate the actual table without libc directory streams after the raw clone.
+// Enumerate the actual table if libc or the host lacks close_range.
 bool close_inherited_fds() {
-  if (host_close_range(static_cast<unsigned>(kmd::kKeeperFirstUnreservedFd), UINT_MAX, 0u) == 0) {
+  const auto close_range = libc_passthrough().close_range;
+  if (close_range && close_range(kmd::kKeeperFirstUnreservedFd, UINT_MAX, 0) == 0) {
     return true;
   }
-  const int directory = host_call(libc_passthrough().openat, ::openat, AT_FDCWD, "/proc/self/fd",
-                                  O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
-  if (directory < 0) {
-    return false;
-  }
-  struct DirectoryEntry {
-    uint64_t inode;
-    int64_t offset;
-    unsigned short record_size;
-    unsigned char type;
-    char name[1];
-  };
-  alignas(DirectoryEntry) char buffer[4096];
-  int error = 0;
-  while (!error) {
-    const long bytes = host_getdents64(directory, buffer, sizeof(buffer));
-    if (bytes < 0 && errno == EINTR) {
-      continue;
+  return visit_open_descriptors([](int fd) {
+    if (fd >= kmd::kKeeperFirstUnreservedFd) {
+      host_close_fd(fd);
     }
-    if (bytes <= 0) {
-      error = bytes < 0 ? errno : 0;
-      break;
-    }
-    for (size_t position = 0; position < static_cast<size_t>(bytes);) {
-      constexpr size_t name_offset = offsetof(DirectoryEntry, name);
-      if (static_cast<size_t>(bytes) - position < name_offset + 1) {
-        error = EIO;
-        break;
-      }
-      const auto *entry = reinterpret_cast<const DirectoryEntry *>(buffer + position);
-      if (entry->record_size <= name_offset || entry->record_size > bytes - position) {
-        error = EIO;
-        break;
-      }
-      const char *name = buffer + position + name_offset;
-      unsigned number = 0;
-      size_t index = 0;
-      for (; index < entry->record_size - name_offset && name[index] >= '0' && name[index] <= '9';
-           ++index) {
-        const unsigned digit = name[index] - '0';
-        if (number > (INT_MAX - digit) / 10) {
-          break;
-        }
-        number = number * 10 + digit;
-      }
-      if (index && index < entry->record_size - name_offset && name[index] == '\0' &&
-          number >= kmd::kKeeperFirstUnreservedFd && number != static_cast<unsigned>(directory)) {
-        host_close_fd(static_cast<int>(number));
-      }
-      position += entry->record_size;
-    }
-  }
-  host_close_fd(directory);
-  errno = error;
-  return error == 0;
+    return true;
+  });
 }
 
 [[noreturn]] void exec_keeper(const char *listener_name, int lease, int startup, const char *path,
@@ -434,29 +375,6 @@ bool close_inherited_fds() {
   startup_failed(kmd::kKeeperStartupFd, errno);
 }
 
-constexpr size_t kBootstrapStackSize = 256 * 1024;
-
-int clone_keeper(int (*entry)(void *), void *stack, int flags, void *argument) {
-#if defined(RJ_MEMORY_BACKING_WITH_ASAN)
-  // clone copies ASan's thread state but changes the child's stack. Each child
-  // completes this switch at entry; the parent cancels its copy of the switch.
-  void *fake_stack = nullptr;
-  __sanitizer_start_switch_fiber(&fake_stack, stack, kBootstrapStackSize);
-#endif
-  const int child = host_call(libc_passthrough().clone, ::clone, entry,
-                              static_cast<char *>(stack) + kBootstrapStackSize, flags, argument);
-  const int error = errno;
-#if defined(RJ_MEMORY_BACKING_WITH_ASAN)
-  const void *original_stack = nullptr;
-  size_t original_size = 0;
-  __sanitizer_finish_switch_fiber(nullptr, &original_stack, &original_size);
-  __sanitizer_start_switch_fiber(nullptr, original_stack, original_size);
-  __sanitizer_finish_switch_fiber(fake_stack, nullptr, nullptr);
-#endif
-  errno = error;
-  return child;
-}
-
 struct KeeperBootstrap {
   const char *listener_name;
   int lease;
@@ -468,24 +386,19 @@ struct KeeperBootstrap {
 };
 
 int enter_keeper(void *argument) {
-#if defined(RJ_MEMORY_BACKING_WITH_ASAN)
-  __sanitizer_finish_switch_fiber(nullptr, nullptr, nullptr);
-#endif
   const auto &bootstrap = *static_cast<KeeperBootstrap *>(argument);
   exec_keeper(bootstrap.listener_name, bootstrap.lease, bootstrap.startup, bootstrap.path,
               bootstrap.owner);
 }
 
 int detach_keeper(void *argument) {
-#if defined(RJ_MEMORY_BACKING_WITH_ASAN)
-  __sanitizer_finish_switch_fiber(nullptr, nullptr, nullptr);
-#endif
   const auto &bootstrap = *static_cast<KeeperBootstrap *>(argument);
   host_close_fd(bootstrap.owner_startup);
   if (host_call(libc_passthrough().setsid, ::setsid) < 0) {
     startup_failed(bootstrap.startup, errno);
   }
-  if (clone_keeper(enter_keeper, bootstrap.child_stack, CLONE_UNTRACED | SIGCHLD, argument) < 0) {
+  if (clone_host_process(enter_keeper, bootstrap.child_stack, CLONE_UNTRACED | SIGCHLD, argument) <
+      0) {
     startup_failed(bootstrap.startup, errno);
   }
   return 0;
@@ -576,16 +489,14 @@ private:
   }
 
   bool helper_has_exited() const {
-    const int process = host_pidfd_open(helper_pid_, 0);
-    if (process < 0) {
-      return errno == ESRCH;
+    HostProcessMonitor process;
+    const int result = process.pin(helper_pid_);
+    if (result != 0) {
+      return result == -ESRCH;
     }
-    pollfd exited{process, POLLIN, 0};
-    const bool dead = host_call(libc_passthrough().poll, ::poll, &exited, 1, 0) > 0 &&
-                      (exited.revents & (POLLIN | POLLHUP));
-    const uint64_t inode = helper_inode_ ? process_inode(process) : 0;
-    host_close_fd(process);
-    return dead || (inode && inode != helper_inode_);
+    const uint64_t inode =
+        helper_inode_ && process.pidfd() >= 0 ? process_inode(process.pidfd()) : 0;
+    return inode && inode != helper_inode_;
   }
 
   int connect_socket(bool isolated = false) const {
@@ -855,7 +766,7 @@ private:
     // libc clone requires separate child stacks. Neither clone shares VM, so
     // the parent can release its stack copies immediately after the first clone.
     void *stacks =
-        host_call(libc_passthrough().mmap, ::mmap, nullptr, 2 * kBootstrapStackSize,
+        host_call(libc_passthrough().mmap, ::mmap, nullptr, 2 * kHostChildStackSize,
                   PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     if (stacks == MAP_FAILED) {
       const int error = errno;
@@ -871,10 +782,10 @@ private:
                               leases[0],
                               path,
                               owner_text,
-                              static_cast<char *>(stacks) + kBootstrapStackSize};
-    const pid_t bootstrap = clone_keeper(detach_keeper, stacks, CLONE_UNTRACED, &arguments);
+                              static_cast<char *>(stacks) + kHostChildStackSize};
+    const pid_t bootstrap = clone_host_process(detach_keeper, stacks, CLONE_UNTRACED, &arguments);
     const int error = errno;
-    host_call(libc_passthrough().munmap, ::munmap, stacks, 2 * kBootstrapStackSize);
+    host_call(libc_passthrough().munmap, ::munmap, stacks, 2 * kHostChildStackSize);
     host_close_fd(keeper_lease_fd);
     host_close_fd(leases[1]);
     if (bootstrap < 0) {
@@ -1045,7 +956,7 @@ int reserve_isolated_file(int fd, size_t size) {
     return retry ? EMFILE : errno;
   const kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::ReserveFile, {}};
   const int status =
-      syscall(SYS_fcntl, socket, F_SETFL, 0) < 0 ||
+      host_call(libc_passthrough().fcntl, ::fcntl, socket, F_SETFL, 0) < 0 ||
               kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) < 0 ||
               receive_result(socket, false, nullptr) < 0
           ? errno
@@ -1255,6 +1166,20 @@ int populate_backing_file(int fd, const void *data, size_t size, bool reserve_sp
   return populate_mapping(fd, data, size);
 }
 
+// The requesting thread reopens this descriptor while the worker is alive.
+// Resolve thread-self here, where procfs names the worker's private file table.
+static int isolated_descriptor_path(std::span<char> path, int fd) {
+  char task[64];
+  const auto size = ::readlinkat(AT_FDCWD, "/proc/thread-self", task, sizeof(task));
+  if (size < 0)
+    return errno;
+  if (static_cast<size_t>(size) == sizeof(task))
+    return ENAMETOOLONG;
+  const int count =
+      std::snprintf(path.data(), path.size(), "/proc/%.*s/fd/%d", static_cast<int>(size), task, fd);
+  return count >= 0 && static_cast<size_t>(count) < path.size() ? 0 : ENAMETOOLONG;
+}
+
 int publish_private_snapshot(PrivateKfdFd &output, const void *data, size_t size) {
   IsolatedFileTable table;
   char path[64]{};
@@ -1268,8 +1193,7 @@ int publish_private_snapshot(PrivateKfdFd &output, const void *data, size_t size
         return status;
       if (populate_mapping(fd, data, size) != 0)
         return errno;
-      std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), fd);
-      return 0;
+      return isolated_descriptor_path(path, fd);
     });
   if (error) {
     errno = error;
@@ -1277,7 +1201,8 @@ int publish_private_snapshot(PrivateKfdFd &output, const void *data, size_t size
   }
   // The writer lives only in the worker until the read-only open finishes.
   return output.receive_public([&] {
-    return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0));
+    return static_cast<int>(
+        host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0));
   });
 }
 
@@ -1370,8 +1295,9 @@ std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags,
       // An empty memfd reports it without reserving any huge pages.
       const unsigned selector = static_cast<unsigned>(flags) >> MAP_HUGE_SHIFT;
       fd = temporary.ensure([&] {
-        return static_cast<int>(syscall(SYS_memfd_create, "rocjitsu_hugetlb",
-                                        MFD_CLOEXEC | MFD_HUGETLB | (selector << MFD_HUGE_SHIFT)));
+        return static_cast<int>(
+            host_call(libc_passthrough().memfd_create, ::memfd_create, "rocjitsu_hugetlb",
+                      MFD_CLOEXEC | MFD_HUGETLB | (selector << MFD_HUGE_SHIFT)));
       });
       if (fd < 0) {
         return std::nullopt;
@@ -1757,8 +1683,7 @@ static int upgrade_pinned_file(int &captured, bool wrapped, uint32_t flags, uint
       const int file = wrapped ? resolve_isolated_file_token(captured) : captured;
       if (file < 0)
         return errno;
-      std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), file);
-      return 0;
+      return isolated_descriptor_path(path, file);
     });
   if (error) {
     errno = error;
@@ -1820,7 +1745,8 @@ int check_memory_backing_size(int fd, size_t size) {
 int copy_resident_host_pages(void *destination, const void *source, size_t length) {
   const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   std::vector<uint8_t> resident((length + page_size - 1) / page_size);
-  if (syscall(SYS_mincore, source, length, resident.data()) != 0) {
+  // mincore writes only to the residency vector.
+  if (::mincore(const_cast<void *>(source), length, resident.data()) != 0) {
     return -1;
   }
   copy_resident_pages(destination, source, length, page_size, resident);

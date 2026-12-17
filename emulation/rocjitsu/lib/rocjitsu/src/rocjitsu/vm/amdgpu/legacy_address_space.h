@@ -39,7 +39,6 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
-#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <type_traits>
 #include <unistd.h>
@@ -2965,13 +2964,10 @@ private:
   /// protection in between, and the answer would describe a mapping that no
   /// longer exists.
   ///
-  /// Every syscall here is issued raw. rocjitsu interposes open() and close(),
-  /// and those hooks take the interposer's descriptor lock -- which a DRM
-  /// GEM_VA ioctl already holds when it calls into the page table this runs
-  /// under. Reaching them from here would close that cycle:
-  ///   this path:  page table lock -> close() -> descriptor lock
-  ///   GEM_VA:     descriptor lock -> map_pages() -> page table lock
-  /// Nothing about reading procfs wants the hooks, so it does not call them.
+  /// Read procfs through the libc pass-through table. The interposed file
+  /// operations take the descriptor lock, which a DRM GEM_VA ioctl holds
+  /// before entering the page table. Calling those hooks with the page-table
+  /// lock held would invert the lock order.
   static PageWritability host_page_writability(const uint8_t *page, uintptr_t *vma_end = nullptr);
 
   inline static std::atomic<bool> proc_maps_open_failure_for_test_{false};

@@ -35,6 +35,16 @@ struct stat64;
 
 namespace rocjitsu {
 
+/// @brief Operations for scanning inherited descriptors using stack storage.
+struct DescriptorScan {
+  decltype(&::openat) openat = nullptr;
+  decltype(&::close) close = nullptr;
+  ssize_t (*getdents64)(int, void *, size_t) = nullptr;
+  decltype(&::getdirentries64) getdirentries64 = nullptr;
+
+  [[nodiscard]] bool visit(bool (*visitor)(int)) const;
+};
+
 /// @brief Real libc function pointers resolved with dlsym(RTLD_NEXT).
 ///
 /// @details The LD_PRELOAD interposer shadows these symbols. Code that needs
@@ -48,7 +58,6 @@ public:
   ssize_t (*read)(int, void *, size_t) = nullptr;
   ssize_t (*write)(int, const void *, size_t) = nullptr;
   int (*ioctl)(int, unsigned long, ...) = nullptr;
-  long (*syscall)(long, ...) = nullptr;
   void *(*mmap)(void *, size_t, int, int, int, off_t) = nullptr;
   int (*munmap)(void *, size_t) = nullptr;
   int (*mprotect)(void *, size_t, int) = nullptr;
@@ -128,6 +137,11 @@ public:
   ssize_t (*getdents64)(int, void *, size_t) = nullptr;
   int (*sem_clockwait)(sem_t *, clockid_t, const timespec *) = nullptr;
 
+  // A child cannot enter another preload, whose locks may have been held at fork.
+  DescriptorScan fork_scan;
+  int (*fork_fstat)(int, struct stat *) = nullptr;
+  int (*fork_fxstat)(int, int, struct stat *) = nullptr;
+
   /// @brief Return true after all required symbols have been resolved.
   [[nodiscard]] bool ready() const { return initialized_.load(std::memory_order_acquire); }
 
@@ -147,7 +161,7 @@ private:
 auto resolve_host_realpath() -> decltype(LibcPassthrough::realpath_fn);
 
 #if defined(RJ_STANDALONE_KEEPER)
-/// @brief Keeper host calls always take the direct libc or syscall fallback.
+/// @brief Keeper host calls use the libc fallback.
 /// @details The private helper runs without interposition. A constant empty
 /// table lets shared protocol code fold the fallback test at each call site.
 inline const LibcPassthrough &libc_passthrough() {
@@ -194,13 +208,12 @@ int proc_stat_is_exited(int stat_fd);
 /// @brief Create a private, close-on-exec scratch descriptor with no sealing requirements.
 int create_scratch_fd(const char *name);
 
-/// @brief Compatibility entry points for operations absent from older libc releases.
-/// @details Prefer the resolved libc wrapper. If unavailable, use the syscall
-/// entry point; callers retain typed arguments and errno. Standalone callers
-/// also use this fallback before the pass-through table is resolved.
+/// @brief Open a process handle. Missing libc support reports ENOSYS.
 int host_pidfd_open(pid_t pid, unsigned int flags);
-int host_close_range(unsigned int first, unsigned int last, int flags);
-ssize_t host_getdents64(int fd, void *buffer, size_t size);
+
+/// @brief Visit open descriptor numbers using only stack storage after fork or clone.
+/// @returns False on a scan error or if the visitor stops the scan.
+bool visit_open_descriptors(bool (*visit)(int));
 
 /// @brief UniqueHandle traits that close through the libc pass-through table.
 /// @details The interposer and the drivers link into ONE DSO, and the interposer

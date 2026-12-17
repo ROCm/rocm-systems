@@ -6,13 +6,12 @@
 
 #include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/base/procmap_query.h"
+#include "rocjitsu/kmd/linux/host_process.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
 #include "scoped_temp.h"
 #include "syscall_error_filter.h"
-
-#include "rocjitsu/kmd/linux/syscall_compat.h"
 
 #include <gtest/gtest.h>
 
@@ -65,6 +64,17 @@ protected:
     ASSERT_EQ(std::fflush(stdout), 0);
   }
 };
+
+int wait_for_exit(const rocjitsu::HostProcessMonitor &process) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  for (;;) {
+    const int state = process.is_exited();
+    if (state != 0 || std::chrono::steady_clock::now() >= deadline) {
+      return state;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
 
 ssize_t receive_legacy_keeper_ready(int socket, msghdr *message, int flags) {
   rocjitsu::libc_passthrough().recvmsg = ::recvmsg;
@@ -453,7 +463,7 @@ TEST_F(MemoryBackingDeathTest, TokenFullMappingNeedsTemporaryAttachmentAndView) 
 TEST_F(MemoryBackingDeathTest, PreparationReportsKeeperStartupError) {
   ASSERT_EXIT(
       {
-        set_syscall_error(SYS_pidfd_open, EPERM);
+        set_syscall_error(SYS_listen, EPERM);
         EXPECT_EQ(rocjitsu::prepare_memory_keeper(), -1);
         EXPECT_EQ(errno, EPERM);
         _exit(::testing::Test::HasFailure() ? 1 : 0);
@@ -1158,8 +1168,8 @@ void check_DescriptorSurvivesCreatingProcessExit() {
   int fd = -1;
   memcpy(&fd, CMSG_DATA(header), sizeof(fd));
   ASSERT_GE(fd, 0);
-  const int pidfd = rocjitsu::host_pidfd_open(helper, 0);
-  ASSERT_GE(pidfd, 0);
+  rocjitsu::HostProcessMonitor keeper;
+  ASSERT_EQ(keeper.pin(helper), 0);
   FILE *segments = std::fopen("/proc/sysvipc/shm", "r");
   ASSERT_NE(segments, nullptr);
   char line[512];
@@ -1179,9 +1189,7 @@ void check_DescriptorSurvivesCreatingProcessExit() {
   ASSERT_NE(view, MAP_FAILED);
   close(fd);
   close(sockets[0]);
-  pollfd exited{pidfd, POLLIN, 0};
-  EXPECT_EQ(poll(&exited, 1, 2000), 1) << "keeper retained its final descriptor";
-  close(pidfd);
+  EXPECT_EQ(wait_for_exit(keeper), 1) << "keeper retained its final descriptor";
   // The mapping itself retains the marked-for-removal segment after the keeper
   // exits. Its last unmap must remove the kernel object, too.
   shmid_ds info{};
@@ -1340,12 +1348,10 @@ void check_rebound_keeper(bool prepare_first, bool recycle_credentials = false) 
   ASSERT_GE(token, 0);
   const pid_t helper = token_keeper(token);
   ASSERT_GT(helper, 0);
-  const int pidfd = rocjitsu::host_pidfd_open(helper, 0);
-  ASSERT_GE(pidfd, 0);
+  rocjitsu::HostProcessMonitor keeper;
+  ASSERT_EQ(keeper.pin(helper), 0);
   ASSERT_EQ(kill(helper, SIGKILL), 0);
-  pollfd exited{pidfd, POLLIN, 0};
-  ASSERT_EQ(poll(&exited, 1, 2000), 1);
-  close(pidfd);
+  ASSERT_EQ(wait_for_exit(keeper), 1);
   close(token);
 
   // Use the owner's own UID and GID so the process identity must distinguish
@@ -1479,12 +1485,10 @@ void check_full_rebound_queue(bool prepare_first) {
   ASSERT_GE(token, 0);
   const pid_t helper = token_keeper(token);
   ASSERT_GT(helper, 0);
-  const int pidfd = rocjitsu::host_pidfd_open(helper, 0);
-  ASSERT_GE(pidfd, 0);
+  rocjitsu::HostProcessMonitor keeper;
+  ASSERT_EQ(keeper.pin(helper), 0);
   ASSERT_EQ(kill(helper, SIGKILL), 0);
-  pollfd exited{pidfd, POLLIN, 0};
-  ASSERT_EQ(poll(&exited, 1, 2000), 1);
-  close(pidfd);
+  ASSERT_EQ(wait_for_exit(keeper), 1);
   close(token);
 
   const auto *address = reinterpret_cast<const sockaddr *>(&private_address);
@@ -1514,6 +1518,8 @@ TEST_F(MemoryBackingDeathTest, FullReboundListenerCannotBlockKeeperReplacement) 
         alarm(6);
         check_full_rebound_queue(false);
         check_full_rebound_queue(true);
+        set_syscall_error(SYS_pidfd_open, ENOSYS);
+        check_full_rebound_queue(false);
         _exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");
@@ -1862,12 +1868,10 @@ void check_prepare_after_keeper_loss(bool fork_during_setup = false) {
   ASSERT_GE(token, 0);
   const pid_t helper = token_keeper(token);
   ASSERT_GT(helper, 0);
-  const int pidfd = rocjitsu::host_pidfd_open(helper, 0);
-  ASSERT_GE(pidfd, 0);
+  rocjitsu::HostProcessMonitor keeper;
+  ASSERT_EQ(keeper.pin(helper), 0);
   ASSERT_EQ(kill(helper, SIGKILL), 0);
-  pollfd exited{pidfd, POLLIN, 0};
-  ASSERT_EQ(poll(&exited, 1, 2000), 1);
-  close(pidfd);
+  ASSERT_EQ(wait_for_exit(keeper), 1);
   close(token);
 
   ASSERT_EQ(rocjitsu::prepare_memory_keeper(), 0);
@@ -2254,12 +2258,10 @@ void check_retirement_descriptor_reuse() {
   ASSERT_GE(retained, 0);
   close(initial);
   const pid_t helper = token_keeper(retained);
-  const int pidfd = rocjitsu::host_pidfd_open(helper, 0);
-  ASSERT_GE(pidfd, 0);
+  rocjitsu::HostProcessMonitor keeper;
+  ASSERT_EQ(keeper.pin(helper), 0);
   ASSERT_EQ(kill(helper, SIGKILL), 0);
-  pollfd exited{pidfd, POLLIN, 0};
-  ASSERT_EQ(poll(&exited, 1, 2000), 1);
-  close(pidfd);
+  ASSERT_EQ(wait_for_exit(keeper), 1);
   const int replacement = memfd_create("lease-replacement", MFD_CLOEXEC);
   ASSERT_GE(replacement, 0);
   const int lease_replacement_fd = fcntl(replacement, F_DUPFD_CLOEXEC, 256);
@@ -2309,13 +2311,10 @@ TEST_F(MemoryBackingDeathTest, KeeperLossRejectsRetainedTokens) {
         retained[0] = 0x87654321;
         const pid_t helper = token_keeper(fd);
         ASSERT_EQ(token_keeper(retained_fd), helper);
-        const int pidfd = rocjitsu::host_pidfd_open(helper, 0);
-        ASSERT_GE(pidfd, 0);
+        rocjitsu::HostProcessMonitor keeper;
+        ASSERT_EQ(keeper.pin(helper), 0);
         ASSERT_EQ(kill(helper, SIGKILL), 0);
-        pollfd exited{};
-        exited.fd = pidfd;
-        exited.events = POLLIN;
-        ASSERT_EQ(poll(&exited, 1, 2000), 1);
+        ASSERT_EQ(wait_for_exit(keeper), 1);
         EXPECT_EQ(rocjitsu::map_memory_backing(nullptr, kSize, PROT_READ, MAP_SHARED, fd, 0),
                   MAP_FAILED);
         EXPECT_EQ(errno, ESTALE);
@@ -2328,7 +2327,6 @@ TEST_F(MemoryBackingDeathTest, KeeperLossRejectsRetainedTokens) {
         EXPECT_EQ(errno, ESTALE);
         munmap(retained, kSize);
         close(retained_fd);
-        close(pidfd);
         close(fd);
         const int replacement = rocjitsu::create_memory_backing(kSize);
         ASSERT_GE(replacement, 0);
@@ -2419,16 +2417,30 @@ void check_helper_lifecycle(bool subreaper = false) {
   EXPECT_EQ(token_keeper(next), helper);
   close(next);
 
-  const int pidfd = rocjitsu::host_pidfd_open(helper, 0);
-  ASSERT_GE(pidfd, 0);
-  ASSERT_EQ(kill(helper, SIGKILL), 0);
-  pollfd exited{pidfd, POLLIN, 0};
-  ASSERT_EQ(poll(&exited, 1, 2000), 1);
-  close(pidfd);
-  close(fd);
-  if (subreaper) {
-    ASSERT_EQ(waitpid(helper, &status, 0), helper);
+  rocjitsu::HostProcessMonitor keeper;
+  if (!subreaper) {
+    ASSERT_EQ(keeper.pin(helper), 0);
   }
+  ASSERT_EQ(kill(helper, SIGKILL), 0);
+  if (subreaper) {
+    // PID 1 may inherit an ancestor's procfs. Observe its adopted child in
+    // this PID namespace and leave the status for waitpid to consume below.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    siginfo_t info{};
+    do {
+      const int rc = waitid(P_PID, helper, &info, WEXITED | WNOHANG | WNOWAIT);
+      ASSERT_TRUE(rc == 0 || errno == EINTR);
+      if (rc == 0 && info.si_pid == helper) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(info.si_pid, helper);
+    ASSERT_EQ(waitpid(helper, &status, 0), helper);
+  } else {
+    ASSERT_EQ(wait_for_exit(keeper), 1);
+  }
+  close(fd);
   EXPECT_EQ(waitpid(-1, &status, WNOHANG), -1);
   EXPECT_EQ(errno, ECHILD);
   EXPECT_EQ(child_signal, subreaper ? 1 : 0);
@@ -2635,9 +2647,9 @@ TEST(MemoryBackingTest, ConcurrentTextScansPreserveStablePagePermissions) {
   std::jthread changes([&](std::stop_token stop) {
     while (!stop.stop_requested()) {
       for (size_t i = 0; i < 32; i += 2)
-        if (syscall(SYS_mprotect, region + i * page, page, PROT_READ))
+        if (::mprotect(region + i * page, page, PROT_READ))
           ++errors;
-      if (syscall(SYS_mprotect, region, page * 32, PROT_READ | PROT_WRITE))
+      if (::mprotect(region, page * 32, PROT_READ | PROT_WRITE))
         ++errors;
     }
   });
@@ -2929,7 +2941,7 @@ void check_lease_replacement() {
   }, after{};
   ASSERT_EQ(fstat(replacement, &before), 0);
   close(replacement);
-  ASSERT_EQ(rocjitsu::host_close_range(lease, lease, 0), 0);
+  // dup2 replaces even a descriptor retained by the application.
   ASSERT_EQ(dup2(replacement_copy, lease), lease);
   close(replacement_copy);
   const int next = rocjitsu::create_memory_backing(kSize);
@@ -2964,20 +2976,17 @@ void check_credential_retirement(gid_t alternate) {
   ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &zero), 0);
   const int retained = rocjitsu::create_memory_backing(kSize);
   ASSERT_GE(retained, 0);
-  const int retained_pidfd = rocjitsu::host_pidfd_open(token_keeper(retained), 0);
-  ASSERT_GE(retained_pidfd, 0);
-  int previous_pidfd = -1;
+  rocjitsu::HostProcessMonitor retained_keeper;
+  ASSERT_EQ(retained_keeper.pin(token_keeper(retained)), 0);
+  rocjitsu::HostProcessMonitor previous;
   for (unsigned iteration = 0; iteration < 4; ++iteration) {
     ASSERT_EQ(setegid(iteration % 2 ? original : alternate), 0);
     const int next = rocjitsu::create_memory_backing(kSize);
     ASSERT_GE(next, 0) << strerror(errno);
-    if (previous_pidfd >= 0) {
-      pollfd exited{previous_pidfd, POLLIN, 0};
-      EXPECT_EQ(poll(&exited, 1, 2000), 1) << "retired credential helper survived";
-      close(previous_pidfd);
+    if (iteration != 0) {
+      EXPECT_EQ(wait_for_exit(previous), 1) << "retired credential helper survived";
     }
-    previous_pidfd = rocjitsu::host_pidfd_open(token_keeper(next), 0);
-    ASSERT_GE(previous_pidfd, 0);
+    ASSERT_EQ(previous.pin(token_keeper(next)), 0);
     close(next);
     unsigned leases = 0;
     for (int fd = 3; fd < 256; ++fd) {
@@ -2990,10 +2999,8 @@ void check_credential_retirement(gid_t alternate) {
     }
     EXPECT_EQ(leases, 0u);
   }
-  close(previous_pidfd);
   // Retiring the owner's lease must preserve independently exported tokens.
-  pollfd retained_exited{retained_pidfd, POLLIN, 0};
-  EXPECT_EQ(poll(&retained_exited, 1, 0), 0);
+  EXPECT_EQ(retained_keeper.is_exited(), 0);
   const int alias = rocjitsu::reopen_memory_backing(retained, O_RDONLY);
   ASSERT_GE(alias, 0);
   void *view = rocjitsu::map_memory_backing(nullptr, kSize, PROT_READ, MAP_SHARED, alias, 0);
@@ -3001,8 +3008,7 @@ void check_credential_retirement(gid_t alternate) {
   EXPECT_EQ(munmap(view, kSize), 0);
   close(alias);
   close(retained);
-  EXPECT_EQ(poll(&retained_exited, 1, 2000), 1);
-  close(retained_pidfd);
+  EXPECT_EQ(wait_for_exit(retained_keeper), 1);
 }
 
 TEST_F(MemoryBackingDeathTest, CredentialChangesRetireLeasesAndPreserveTokens) {
@@ -3069,20 +3075,16 @@ void check_exec_retirement() {
   close(idle_lifetime[0]);
   pid_t children[2]{};
   ASSERT_EQ(read(control[0], children, sizeof(children)), sizeof(children));
-  const int pidfd = rocjitsu::host_pidfd_open(children[0], 0);
-  const int idle_pidfd = rocjitsu::host_pidfd_open(children[1], 0);
-  ASSERT_GE(pidfd, 0);
-  ASSERT_GE(idle_pidfd, 0);
+  rocjitsu::HostProcessMonitor keeper;
+  rocjitsu::HostProcessMonitor idle;
+  ASSERT_EQ(keeper.pin(children[0]), 0);
+  ASSERT_EQ(idle.pin(children[1]), 0);
   ASSERT_EQ(write(control[0], "x", 1), 1);
   close(control[0]);
-  pollfd exited{pidfd, POLLIN, 0};
-  EXPECT_EQ(poll(&exited, 1, 2000), 1) << "helper survived its owner's exec";
-  close(pidfd);
-  pollfd idle_exited{idle_pidfd, POLLIN, 0};
-  EXPECT_EQ(poll(&idle_exited, 1, 0), 0) << "forked descriptor holder must still be alive";
+  EXPECT_EQ(wait_for_exit(keeper), 1) << "helper survived its owner's exec";
+  EXPECT_EQ(idle.is_exited(), 0) << "forked descriptor holder must still be alive";
   close(idle_lifetime[1]);
-  EXPECT_EQ(poll(&idle_exited, 1, 2000), 1);
-  close(idle_pidfd);
+  EXPECT_EQ(wait_for_exit(idle), 1);
   int status = 0;
   EXPECT_EQ(waitpid(child, &status, WNOHANG), 0) << "owner must still be alive";
   kill(child, SIGKILL);
@@ -3139,8 +3141,7 @@ void check_exit_without_pidfd() {
       const int another = rocjitsu::create_memory_backing(kSize);
       _exit(token_keeper(another) == helper ? 0 : 4);
     }).detach();
-    syscall(SYS_exit, 0);
-    _exit(5);
+    pthread_exit(nullptr);
   }
   close(control[1]);
   rocjitsu::UniqueDriverFd channel(control[0]);

@@ -230,7 +230,7 @@ public:
   /// Shared with the interposer so its early table growth covers this range.
   static constexpr int kBackingFdMin = 4096;
 
-  /// @brief Test seam invoked between procfs authorization and pidfd revalidation.
+  /// @brief Test seam invoked between procfs authorization and process revalidation.
   using DebugIdentityValidationHook = std::function<void()>;
 
   [[nodiscard]] bool daemon_mode() const { return daemon_mode_; }
@@ -310,13 +310,7 @@ public:
     debug_notification_write_hook_for_testing_ = std::move(hook);
   }
 
-  /// @brief Make clone3 fail with @p error so tests exercise the legacy clone fallback.
-  void set_debug_notification_clone3_error_for_testing(std::optional<int> error) {
-    std::lock_guard<std::mutex> lock(debug_sessions_mutex_);
-    debug_notification_clone3_error_for_testing_ = error;
-  }
-
-  /// @brief Make legacy clone with CLONE_PIDFD fail so tests use no-pidfd fallback.
+  /// @brief Make clone with CLONE_PIDFD fail so tests use no-pidfd fallback.
   void set_debug_notification_clone_pidfd_error_for_testing(std::optional<int> error) {
     std::lock_guard<std::mutex> lock(debug_sessions_mutex_);
     debug_notification_clone_pidfd_error_for_testing_ = error;
@@ -449,7 +443,7 @@ public:
   int munmap(uint32_t process_id, void *addr, size_t length,
              const std::function<void()> &on_host_vma_change = {});
   /// @brief Serialize a libc host VMA change with local SVM policy updates.
-  /// @details The callback holds host_mapping_lock only for the bare syscall.
+  /// @details The callback holds host_mapping_lock during the host mapping operation.
   /// The grant publication runs after that lock is released.
   void run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,
                                 const std::function<bool()> &bare_mapping_change) override;
@@ -1400,7 +1394,6 @@ private:
   std::function<void(bool)> queue_exception_cleanup_hook_for_testing_;
   std::function<void(bool)> debug_notification_result_hook_for_testing_;
   std::function<void()> debug_notification_write_hook_for_testing_;
-  std::optional<int> debug_notification_clone3_error_for_testing_;
   std::optional<int> debug_notification_clone_pidfd_error_for_testing_;
   bool debug_notification_deferred_reap_for_testing_ = false;
   amdgpu::InterruptSubscription interrupt_override_for_testing_;

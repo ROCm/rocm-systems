@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -680,10 +681,14 @@ TEST_F(DaemonTest, InterposerProcMapsNamesRemoteKfdMarker) {
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_EQ(r.output.find("[  SKIPPED ]"), std::string::npos) << r.output;
   };
+  const auto close_range =
+      reinterpret_cast<int (*)(unsigned, unsigned, int)>(dlsym(RTLD_DEFAULT, "close_range"));
+  if (!close_range)
+    GTEST_SKIP() << "libc lacks close_range";
   std::thread([&] {
     // Exclude inherited logs and locks from both clients without
     // closing any files in the fixture's table.
-    ASSERT_EQ(syscall(SYS_close_range, 3U, ~0U, 2U /* CLOSE_RANGE_UNSHARE */), 0);
+    ASSERT_EQ(close_range(3U, ~0U, 2U /* CLOSE_RANGE_UNSHARE */), 0);
     check();
     // A legacy KFD keeps private fdinfo readers. They must not prevent
     // the maps worker from copying the table when no spare slot remains.

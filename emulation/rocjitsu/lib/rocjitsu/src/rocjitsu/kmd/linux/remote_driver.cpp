@@ -49,7 +49,6 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/un.h>
 #include <system_error>
 #include <thread>
@@ -329,7 +328,7 @@ int snapshot_pages(void *saved, const void *addr, size_t page, std::span<const u
         continue;
       }
       while (bytes) {
-        const auto count = reader.invoke(SYS_pread64, dst, bytes, src);
+        const auto count = reader.pread(dst, bytes, src);
         if (count < 0 && errno == EINTR)
           continue;
         if (count <= 0)
@@ -348,7 +347,7 @@ int snapshot_pages(void *saved, const void *addr, size_t page, std::span<const u
 int snapshot_userptr(void *temp, void *va, size_t length) {
   const auto page = static_cast<size_t>(::getpagesize());
   std::vector<uint8_t> resident(length / page);
-  if (syscall(SYS_mincore, va, length, resident.data()) != 0)
+  if (::mincore(va, length, resident.data()) != 0)
     return errno;
   return snapshot_pages(temp, va, page, resident, false);
 }
@@ -359,7 +358,7 @@ int copy_resident_pages_to_backing(void *va, size_t length, int backing_fd) {
   if (temp == MAP_FAILED)
     return -errno;
   const int error = snapshot_userptr(temp, va, length);
-  syscall(SYS_munmap, temp, length);
+  host_call(libc_passthrough().munmap, ::munmap, temp, length);
   return -error;
 }
 
@@ -368,7 +367,7 @@ bool query_mapping(ProcReader maps, uintptr_t address, procmap_query &vma) {
   vma = {};
   vma.size = sizeof(vma);
   vma.query_addr = address;
-  if (maps.invoke(SYS_ioctl, PROCMAP_QUERY, &vma) == 0)
+  if (maps.ioctl(PROCMAP_QUERY, &vma) == 0)
     return vma.vma_start <= address && address < vma.vma_end;
   if (errno != ENOTTY && errno != EINVAL)
     return false;
@@ -377,7 +376,7 @@ bool query_mapping(ProcReader maps, uintptr_t address, procmap_query &vma) {
   size_t used = 0;
   off_t position = 0;
   for (;;) {
-    const long n = maps.invoke(SYS_pread64, bytes, sizeof(bytes), position);
+    const long n = maps.pread(bytes, sizeof(bytes), position);
     if (n < 0 && errno == EINTR)
       continue;
     if (n <= 0)
@@ -481,7 +480,7 @@ size_t matching_shared_pages(int fd, uint64_t reservation, size_t first) {
     return 0;
   });
   if (!regular)
-    syscall(SYS_munmap, probe, page);
+    host_call(libc_passthrough().munmap, ::munmap, probe, page);
   return result;
 }
 
@@ -505,16 +504,16 @@ int check_preview(uint64_t reservation, size_t first, size_t end,
     if (next == first)
       continue;
     const size_t count = std::min(next - first, mask.size());
-    const auto base = reservation + first * page;
-    if (syscall(SYS_mincore, base, count * page, mask.data()) < 0) {
+    auto *const base = reinterpret_cast<uint8_t *>(reservation + first * page);
+    if (::mincore(base, count * page, mask.data()) < 0) {
       if (errno != ENOMEM)
         return -errno;
       for (size_t i = 0; i < count; ++i) {
         const auto address = base + i * page;
-        if (syscall(SYS_mincore, address, page, &mask[i]) == 0)
+        if (::mincore(address, page, &mask[i]) == 0)
           continue;
         const int error = errno;
-        if (error != ENOMEM || syscall(SYS_msync, address, page, MS_ASYNC) == 0 || errno != ENOMEM)
+        if (error != ENOMEM || ::msync(address, page, MS_ASYNC) == 0 || errno != ENOMEM)
           return -error;
         mask[i] = 0;
       }
@@ -573,13 +572,13 @@ void *replace_render_mapping(void *addr, size_t length, int flags, int fd, uint6
     errno = ENOMEM;
     return MAP_FAILED;
   }
-  if (syscall(SYS_mincore, origin, length, mask.get()) < 0) {
+  if (::mincore(origin, length, mask.get()) < 0) {
     if (errno != ENOMEM)
       return MAP_FAILED;
     // MS_ASYNC checks coverage without changing permissions. Never
     // reinterpret a failed residency query on a mapped page as a hole.
     auto hole = [&](void *p, size_t bytes) {
-      return syscall(SYS_msync, p, bytes, MS_ASYNC) < 0 && errno == ENOMEM;
+      return ::msync(p, bytes, MS_ASYNC) < 0 && errno == ENOMEM;
     };
     if (!hole(origin, length)) {
       errno = ENOMEM;
@@ -590,7 +589,7 @@ void *replace_render_mapping(void *addr, size_t length, int flags, int fd, uint6
     if (mapped == addr)
       return mapped;
     if (mapped != MAP_FAILED) {
-      syscall(SYS_munmap, mapped, length);
+      host_call(libc_passthrough().munmap, ::munmap, mapped, length);
       errno = ENOMEM;
       return MAP_FAILED;
     }
@@ -598,7 +597,7 @@ void *replace_render_mapping(void *addr, size_t length, int flags, int fd, uint6
       return MAP_FAILED;
     for (size_t i = 0; i < pages; ++i) {
       auto *p = reinterpret_cast<void *>(base + i * page);
-      if (syscall(SYS_mincore, p, page, &mask[i]) == 0)
+      if (::mincore(p, page, &mask[i]) == 0)
         continue;
       const int error = errno;
       if (error != ENOMEM || !hole(p, page)) {
@@ -638,7 +637,7 @@ void *replace_render_mapping(void *addr, size_t length, int flags, int fd, uint6
   }
   const int map_error = errno;
   while (held)
-    syscall(SYS_munmap, collisions[--held], length);
+    host_call(libc_passthrough().munmap, ::munmap, collisions[--held], length);
   if (saved == MAP_FAILED) {
     errno = map_error;
     return MAP_FAILED;
@@ -652,7 +651,7 @@ void *replace_render_mapping(void *addr, size_t length, int flags, int fd, uint6
     else
       copy_resident_pages(result, saved, length, page, resident);
   }
-  syscall(SYS_munmap, saved, length);
+  host_call(libc_passthrough().munmap, ::munmap, saved, length);
   if (error)
     errno = error;
   return result;
@@ -907,9 +906,9 @@ std::optional<void *> RemoteDriver::map_anonymous_backing(
                          file.get(), static_cast<off_t>(offset));
       if (*result == MAP_FAILED)
         return false;
-      syscall(SYS_madvise, *result, length, MADV_POPULATE_WRITE);
+      host_call(libc_passthrough().madvise, ::madvise, *result, length, MADV_POPULATE_WRITE);
       if (rocjitsu::kmd::is_device_memory_backing(file.get()))
-        syscall(SYS_madvise, *result, length, MADV_DONTDUMP);
+        host_call(libc_passthrough().madvise, ::madvise, *result, length, MADV_DONTDUMP);
       return true;
     };
     if (auto local = current_local_driver ? current_local_driver() : nullptr)
@@ -938,7 +937,7 @@ RemoteDriver::~RemoteDriver() {
   request_close();
   stop_disconnect_monitor();
   if (kfd_marker_ != nullptr) {
-    syscall(SYS_munmap, kfd_marker_, kfd_marker_size_);
+    host_call(libc_passthrough().munmap, ::munmap, kfd_marker_, kfd_marker_size_);
   }
 }
 
@@ -1189,7 +1188,8 @@ int RemoteDriver::reissue_synthetic_kfd_fd() {
   // readiness follows debug notifications rather than regular-file semantics.
   if (kfd_marker_ == nullptr) {
     const int marker_fd = PrivateKfdFd::allocate([] {
-      return static_cast<int>(syscall(SYS_memfd_create, "rocjitsu_remote_kfd", MFD_CLOEXEC));
+      return static_cast<int>(host_call(libc_passthrough().memfd_create, ::memfd_create,
+                                        "rocjitsu_remote_kfd", MFD_CLOEXEC));
     });
     if (marker_fd < 0) {
       return -1;
@@ -1197,12 +1197,10 @@ int RemoteDriver::reissue_synthetic_kfd_fd() {
     constexpr size_t kMarkerSize = 4096;
     // PROT_NONE is only a pathname marker; mapping beyond EOF needs no file
     // growth and remains valid even when RLIMIT_FSIZE is zero.
-    // syscall is variadic. The offset is passed on the stack on x86-64,
-    // where an int leaves the high half of the offset unspecified.
-    void *marker = reinterpret_cast<void *>(
-        syscall(SYS_mmap, nullptr, kMarkerSize, PROT_NONE, MAP_SHARED, marker_fd, 0L));
+    void *marker = host_call(libc_passthrough().mmap, ::mmap, nullptr, kMarkerSize, PROT_NONE,
+                             MAP_SHARED, marker_fd, 0);
     const int error = errno;
-    syscall(SYS_close, marker_fd);
+    host_close_fd(marker_fd);
     if (marker == MAP_FAILED) {
       errno = error;
       return -1;
@@ -1210,8 +1208,10 @@ int RemoteDriver::reissue_synthetic_kfd_fd() {
     kfd_marker_ = marker;
     kfd_marker_size_ = kMarkerSize;
   }
-  const int raw_fd = PrivateKfdFd::allocate(
-      [] { return static_cast<int>(syscall(SYS_eventfd2, 0, EFD_CLOEXEC | EFD_NONBLOCK)); });
+  const int raw_fd = PrivateKfdFd::allocate([] {
+    return static_cast<int>(
+        host_call(libc_passthrough().eventfd, ::eventfd, 0, EFD_CLOEXEC | EFD_NONBLOCK));
+  });
   if (raw_fd < 0) {
     return -1;
   }
@@ -1221,7 +1221,7 @@ int RemoteDriver::reissue_synthetic_kfd_fd() {
   if (fd < 0 && (errno == EMFILE || errno == EINVAL)) {
     return raw_fd;
   }
-  syscall(SYS_close, raw_fd);
+  host_close_fd(raw_fd);
   return fd;
 }
 
@@ -2158,7 +2158,7 @@ int RemoteDriver::send_ioctl_locked(unsigned long request, void *arg,
     if (promoted) {
       *promoted = true;
     }
-    syscall(SYS_madvise, mapped, length, MADV_POPULATE_WRITE);
+    host_call(libc_passthrough().madvise, ::madvise, mapped, length, MADV_POPULATE_WRITE);
     return 0;
   };
 
@@ -2382,10 +2382,10 @@ void *RemoteDriver::mmap(void *addr, size_t length, int prot, int flags, off_t o
     }
     auto *mapped = map_client(mflags, mapping_backing, preserve_host_pages);
     if (mapped != MAP_FAILED) {
-      syscall(SYS_madvise, mapped, length, MADV_POPULATE_WRITE);
+      host_call(libc_passthrough().madvise, ::madvise, mapped, length, MADV_POPULATE_WRITE);
     }
     if (mapped != MAP_FAILED && rocjitsu::kmd::is_device_memory_backing(mapping_backing)) {
-      syscall(SYS_madvise, mapped, length, MADV_DONTDUMP);
+      host_call(libc_passthrough().madvise, ::madvise, mapped, length, MADV_DONTDUMP);
     }
 
     return mapped;
@@ -2458,7 +2458,7 @@ int RemoteDriver::munmap(void *addr, size_t length,
     int host_result = -EPERM;
     const auto bare_mapping_change = [&] {
       auto host_lock = host_mapping_lock().lock_exclusive();
-      host_result = syscall(SYS_munmap, addr, length) == 0 ? 0 : -errno;
+      host_result = host_call(libc_passthrough().munmap, ::munmap, addr, length) == 0 ? 0 : -errno;
       return host_result == 0;
     };
     const std::array replaced{

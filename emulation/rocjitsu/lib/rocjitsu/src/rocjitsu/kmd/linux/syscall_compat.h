@@ -7,11 +7,11 @@
 
 // Some build hosts have older headers than their running kernel. These syscall
 // numbers are shared by all architectures ROCm targets.
-#ifndef SYS_pidfd_open
-#ifdef __NR_pidfd_open
-#define SYS_pidfd_open __NR_pidfd_open
+#ifndef SYS_statmount
+#ifdef __NR_statmount
+#define SYS_statmount __NR_statmount
 #else
-#define SYS_pidfd_open 434
+#define SYS_statmount 457
 #endif
 #endif
 
@@ -20,13 +20,5 @@
 #define SYS_close_range __NR_close_range
 #else
 #define SYS_close_range 436
-#endif
-#endif
-
-#ifndef SYS_statmount
-#ifdef __NR_statmount
-#define SYS_statmount __NR_statmount
-#else
-#define SYS_statmount 457
 #endif
 #endif

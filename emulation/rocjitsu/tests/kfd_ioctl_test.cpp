@@ -77,7 +77,6 @@ RJ_DIAGNOSTIC_POP
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <thread>
 #include <tuple>
@@ -675,8 +674,7 @@ TEST(KfdProcessGrantIndexTest, AliasSnapshotDistinguishesReusedProcessIdentity) 
   constexpr uint32_t kOwner = 202;
   constexpr uint64_t kVa = 0x20000;
   rocjitsu::libc_passthrough().resolve();
-  int memfd = static_cast<int>(
-      syscall(SYS_memfd_create, "kfd_alias_identity", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+  int memfd = ::memfd_create("kfd_alias_identity", MFD_CLOEXEC | MFD_ALLOW_SEALING);
   ASSERT_GE(memfd, 0);
   ASSERT_EQ(ftruncate(memfd, kBytes), 0);
   ASSERT_EQ(fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK), 0);
@@ -3218,7 +3216,7 @@ TEST(KfdIoctlStandaloneTest, GetTileConfigReportsRdnaGbAddrConfig) {
 
 TEST_F(KfdIoctlTest, ImportDmabufAndQueryInfo) {
   constexpr size_t kSize = 4096;
-  int backing_fd = static_cast<int>(syscall(SYS_memfd_create, "kfd_dmabuf_test", MFD_CLOEXEC));
+  int backing_fd = ::memfd_create("kfd_dmabuf_test", MFD_CLOEXEC);
   ASSERT_GE(backing_fd, 0);
   ASSERT_EQ(ftruncate(backing_fd, kSize), 0);
 
@@ -3271,7 +3269,7 @@ TEST_F(KfdIoctlTest, ImportDmabufAndQueryInfo) {
 }
 
 TEST_F(KfdIoctlTest, ImportDmabufRejectsInvalidRangesWithoutPoisoningGpuGrants) {
-  int memfd = static_cast<int>(syscall(SYS_memfd_create, "kfd_dmabuf_range", MFD_CLOEXEC));
+  int memfd = ::memfd_create("kfd_dmabuf_range", MFD_CLOEXEC);
   ASSERT_GE(memfd, 0);
   auto process = driver_->find_process(driver_->local_process_id());
   ASSERT_NE(process, nullptr);

@@ -5,7 +5,7 @@
 /// @brief Host calls shared by the interposer and standalone memory keeper.
 
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
-#include "rocjitsu/kmd/linux/syscall_compat.h"
+#include "util/dynamic_loader.h"
 
 #include <cerrno>
 #include <cstring>
@@ -45,11 +45,16 @@ int proc_stat_is_exited(int stat_fd) {
 
 int host_pidfd_open(pid_t pid, unsigned int flags) {
   const auto &host = libc_passthrough();
-  if (host.pidfd_open) {
-    return host.pidfd_open(pid, flags);
+  auto open_process = host.pidfd_open;
+  if (!open_process && !host.ready()) {
+    // The standalone keeper runs after exec without an interposer table.
+    open_process = util::lookup_symbol<decltype(open_process)>(RTLD_NEXT, "pidfd_open");
   }
-  auto call = host.syscall ? host.syscall : ::syscall;
-  return call(SYS_pidfd_open, static_cast<long>(pid), static_cast<unsigned long>(flags));
+  if (!open_process) {
+    errno = ENOSYS;
+    return -1;
+  }
+  return open_process(pid, flags);
 }
 
 } // namespace rocjitsu

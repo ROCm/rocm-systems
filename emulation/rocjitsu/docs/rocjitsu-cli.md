@@ -726,7 +726,7 @@ kernel 6.12.59+ and 6.15+.
 | `transport.h/.cpp` | Abstract transport + Unix socket implementation |
 | `remote_driver.h/.cpp` | Client-side RPC stub |
 | `simulated_kfd.h/.cpp` | KFD ioctl dispatch, allocation table, events |
-| `interposer.cpp` | LD_PRELOAD syscall intercepts |
+| `interposer.cpp` | Intercepts libc operations through `LD_PRELOAD` |
 | `events.h/.cpp` | KFD event subsystem (create, set, wait, destroy) |
 | `host_signal_wait.h/.cpp` | Sleeping host HSA signal waits woken by simulated completions |
 | `tools/rocjitsu/main.cpp` | CLI entry point, RPC dispatch loop (daemon mode) |
