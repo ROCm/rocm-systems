@@ -1916,10 +1916,12 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
   // Device of the buffers below: the staging GPU with receive-side PXN.
   map->cudaDev = resources->pxnDev >= 0 ? resources->pxnDev : proxyState->cudaDev;
   map->sharedPoolRank = resources->sharedPoolRank;
-  // A relay allocates for a client in another process, whose connect does not wait for this process: hold the
-  // pooled side stream of this device, which this process could otherwise destroy during the allocations below.
+  // A relayed receive allocates on a GPU whose pooled side stream belongs to a communicator that does not wait
+  // for this connect: the relay's own, when it serves another rank, of its process or not (RCCL_PXN_RECV=2),
+  // or the one of the staging GPU (RCCL_PXN_RECV=1). Hold that stream, which its owner could otherwise
+  // destroy during the allocations below.
   std::optional<ncclSideStreamScope> relayStream;
-  if (map->sameProcess == 0) relayStream.emplace(proxyState->cudaDev);
+  if (resources->pxnRemote || resources->pxnDev >= 0) relayStream.emplace(map->cudaDev);
 
   if (resources->shared == 0) { // Only allocate dedicated buffers for ring/tree, not for p2p
     for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
