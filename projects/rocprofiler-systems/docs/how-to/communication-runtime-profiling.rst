@@ -465,20 +465,6 @@ rocSHMEM is AMD's GPU-native PGAS library for HPC applications. When rocSHMEM AP
 tracing is enabled, rocprofiler-systems records API names, timing, and call metadata
 for rocSHMEM host-stream operations.
 
-When enabled, rocprofiler-systems captures all eleven rocSHMEM host-stream APIs:
-
-* ``barrier_all_on_stream``
-* ``quiet_on_stream``
-* ``sync_all_on_stream``
-* ``putmem_on_stream``
-* ``getmem_on_stream``
-* ``putmem_signal_on_stream``
-* ``broadcastmem_on_stream``
-* ``alltoallmem_on_stream``
-* ``signal_wait_until_on_stream``
-* ``signal_add_on_stream``
-* ``signal_set_on_stream``
-
 .. important::
 
    rocSHMEM tracing is **disabled by default** and must be explicitly enabled by including
