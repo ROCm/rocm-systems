@@ -96,7 +96,7 @@ extern "C" {
  * @brief hipFile minor version number
  * @ingroup core
  */
-#define HIPFILE_VERSION_MINOR 7
+#define HIPFILE_VERSION_MINOR 8
 /*!
  * @brief hipFile patch version number
  * @ingroup core

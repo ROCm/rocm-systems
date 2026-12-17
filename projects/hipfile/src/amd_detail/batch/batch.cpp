@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
@@ -396,38 +397,30 @@ BatchContext::submitOperations(BatchOperations pending_ops)
     }
 }
 
-void
-BatchContext::getStatus(unsigned min_nr, unsigned *nr, hipFileIOEvents_t *iocbp, BatchDeadline deadline)
+unsigned
+BatchContext::getStatus(unsigned min_nr, std::span<hipFileIOEvents_t> events, BatchDeadline deadline)
 {
-    if (nr == nullptr) {
-        throw std::invalid_argument("Number of events cannot be null");
+    if (events.empty()) {
+        throw std::invalid_argument("Event buffer cannot be empty");
     }
-    if (*nr == 0) {
-        throw std::invalid_argument("Number of events cannot be zero");
-    }
-    if (iocbp == nullptr) {
-        throw std::invalid_argument("Event buffer cannot be null");
-    }
-    if (min_nr > *nr) {
+    if (min_nr > events.size()) {
         throw std::invalid_argument("Minimum event count exceeds event buffer capacity");
     }
     if (min_nr > capacity) {
         throw std::invalid_argument("Minimum event count exceeds batch capacity");
     }
 
-    const unsigned event_capacity = *nr;
-    *nr                           = 0;
-
     std::unique_lock<std::mutex> ulock{context_mutex};
 
-    auto collect_completed_events = [this, event_capacity, nr, iocbp]() {
-        const auto copied = std::min(static_cast<size_t>(event_capacity), completed_ops.size());
+    // completed_ops never holds more than the batch capacity, so the count fits in an unsigned
+    auto collect_completed_events = [this, events]() {
+        const auto copied = std::min(events.size(), completed_ops.size());
         for (size_t i = 0; i < copied; i++) {
-            iocbp[i] = completed_ops[i]->event();
+            events[i] = completed_ops[i]->event();
         }
         completed_ops.erase(completed_ops.begin(),
                             completed_ops.begin() + static_cast<std::ptrdiff_t>(copied));
-        *nr = static_cast<unsigned>(copied);
+        return static_cast<unsigned>(copied);
     };
 
     auto ready = [min_nr, this]() { return completed_ops.size() >= min_nr || submitted_ops.empty(); };
@@ -439,7 +432,7 @@ BatchContext::getStatus(unsigned min_nr, unsigned *nr, hipFileIOEvents_t *iocbp,
         status_cv.wait(ulock, ready);
     }
 
-    collect_completed_events();
+    return collect_completed_events();
 }
 
 void

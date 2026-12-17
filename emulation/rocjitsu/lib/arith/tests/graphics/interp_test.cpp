@@ -125,7 +125,7 @@ TEST(GraphicsInterpW32, ExactNanMatchesHardware) {
         r.v[1][0] = test.b;
         r.v[2][0] = test.c;
         const uint64_t flags = cpu | semantics | (test.ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
-        ASSERT_EQ(calls[test.op](flags, 1, test.modifiers, r.v + 3, r.v, r.v + 1, r.v + 2),
+        ASSERT_EQ(calls[test.op](flags, 1, test.modifiers, r.v[3], r.v[0], r.v[1], r.v[2]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[3][0], test.expected);
       }
@@ -192,8 +192,8 @@ TEST(GraphicsInterpW32, MatchesTheGuestModelWithoutGuestControls) {
             const uint64_t guest_mode =
                 modifier |
                 (form.half ? RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_MIX_F16_C : 0);
-            ASSERT_EQ(rj_internal_arith_v_fma_mix_f32_w32(guest_flags, ~0u, guest_mode, &ep, &avp,
-                                                          &bp, &cvp, nullptr),
+            ASSERT_EQ(rj_internal_arith_v_fma_mix_f32_w32(guest_flags, ~0u, guest_mode, ep, avp, bp,
+                                                          cvp, nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
 
             for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
@@ -207,7 +207,7 @@ TEST(GraphicsInterpW32, MatchesTheGuestModelWithoutGuestControls) {
               }
               const uint64_t flags = cpu | semantics | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
               const uint32_t *source_a = a;
-              ASSERT_EQ(form.call(flags, ~0u, modifier, r.v + 3, &source_a, r.v + 1, r.v + 2),
+              ASSERT_EQ(form.call(flags, ~0u, modifier, r.v[3], source_a, r.v[1], r.v[2]),
                         RJ_INTERNAL_ARITH_SUCCESS)
                   << semantics;
               for (int lane = 0; lane < 32; ++lane) {
@@ -245,7 +245,7 @@ TEST(GraphicsInterpW32, LooseFiniteOverflowAndGuestControls) {
                           : rj_internal_arith_v_interp_p2_f16_f32_w32;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
                              (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0),
-                         3, 0, r.v + 3, r.v, r.v + 1, r.v + 2),
+                         3, 0, r.v[3], r.v[0], r.v[1], r.v[2]),
                     RJ_INTERNAL_ARITH_SUCCESS);
           const uint32_t half = !infinity && (rtz || saturate) ? 0x7bffU : 0x7c00U;
           EXPECT_EQ(r.v[3][0], 0xdead0000U | half);
@@ -264,7 +264,7 @@ TEST(GraphicsInterpW32, LooseFiniteOverflowAndGuestControls) {
     ASSERT_EQ(
         rj_internal_arith_v_interp_p2_rtz_f16_f32_w32(
             cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 1,
-            0, r.v + 3, r.v, r.v + 1, r.v + 2),
+            0, r.v[3], r.v[0], r.v[1], r.v[2]),
         RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[3][0], 0xdead7bffU);
     EXPECT_EQ(r.v[3][1], 0xdeadbeefU);
@@ -274,7 +274,7 @@ TEST(GraphicsInterpW32, LooseFiniteOverflowAndGuestControls) {
     }
     ASSERT_EQ(rj_internal_arith_v_interp_p2_f32_w32(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
                                                         RJ_INTERNAL_ARITH_FP_ROUND_UP,
-                                                    1, 0, r.v + 3, r.v, r.v + 1, r.v + 2),
+                                                    1, 0, r.v[3], r.v[0], r.v[1], r.v[2]),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[3][0], 0x3f800001U);
     EXPECT_EQ(r.v[3][1], 0xdeadbeefU);

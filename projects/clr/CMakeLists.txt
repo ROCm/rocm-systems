@@ -44,10 +44,21 @@ option(CLR_BUILD_OCL "Build OCL" OFF)
 option(CLR_HRR_CODEGEN_CHECK "Generate and validate HRR generated sources during CLR builds" OFF)
 option(USE_NEW_HOSTCALL_IMPL
   "Use the new phase/occupancy-based hostcall implementation" OFF)
+option(CLR_BUILD_CODE_COVERAGE "Build with code coverage instrumentations" OFF)
 
 # Set default build type
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Release")
+endif()
+
+
+if (BUILD_CODE_COVERAGE)
+  if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "Code coverage only supports Clang. Not ${CMAKE_CXX_COMPILER_ID}")
+  endif()
+  # Should we narrow down to each project?
+  add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+  add_link_options(-fprofile-instr-generate -fcoverage-mapping)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/CLRHardening.cmake")

@@ -71,8 +71,7 @@ void VCvtI32F64Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_i32_f64_w32,
                                           rj_internal_arith_v_cvt_i32_f64_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/true,
-                                          /*to_double=*/false);
+                                          vdst, src0);
 }
 
 void VCvtF64I32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -104,7 +103,7 @@ void VCvtF32I32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f32_i32_w32,
                                           rj_internal_arith_v_cvt_f32_i32_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false);
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtF32I32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -126,7 +125,7 @@ void VCvtF32U32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f32_u32_w32,
                                           rj_internal_arith_v_cvt_f32_u32_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false);
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtF32U32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -151,7 +150,7 @@ void VCvtU32F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_u32_f32_w32,
                                           rj_internal_arith_v_cvt_u32_f32_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false);
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtU32F32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -179,7 +178,7 @@ void VCvtI32F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_i32_f32_w32,
                                           rj_internal_arith_v_cvt_i32_f32_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false);
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtI32F32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -226,8 +225,7 @@ void VCvtF16F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f16_f32_w32,
                                           rj_internal_arith_v_cvt_f16_f32_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false,
-                                          source_bytes, destination_bytes);
+                                          vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF16F32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -290,8 +288,7 @@ void VCvtF32F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint8_t destination_bytes = 0xF;
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f32_f16_w32,
                                           rj_internal_arith_v_cvt_f32_f16_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false,
-                                          source_bytes, destination_bytes);
+                                          vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF32F16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -429,8 +426,7 @@ void VCvtF32F64Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f32_f64_w32,
                                           rj_internal_arith_v_cvt_f32_f64_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/true,
-                                          /*to_double=*/false);
+                                          vdst, src0);
 }
 
 void VCvtF64F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -454,8 +450,7 @@ void VCvtF64F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f64_f32_w32,
                                           rj_internal_arith_v_cvt_f64_f32_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false,
-                                          /*to_double=*/true);
+                                          vdst, src0);
 }
 
 void VCvtF32Ubyte0Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -611,8 +606,7 @@ void VCvtU32F64Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u);
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_u32_f64_w32,
                                           rj_internal_arith_v_cvt_u32_f64_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/true,
-                                          /*to_double=*/false);
+                                          vdst, src0);
 }
 
 void VCvtF64U32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1176,8 +1170,7 @@ void VFrexpExpI32F64Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx10,
                                        rj_internal_arith_v_frexp_exp_i32_f64_w64_gfx10,
-                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true,
-                                       /*integer_result=*/true);
+                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true);
 }
 
 void VFrexpMantF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1615,8 +1608,7 @@ void VCvtF16U16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f16_u16_w32,
                                           rj_internal_arith_v_cvt_f16_u16_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false,
-                                          source_bytes, destination_bytes);
+                                          vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF16U16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1674,8 +1666,7 @@ void VCvtF16I16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f16_i16_w32,
                                           rj_internal_arith_v_cvt_f16_i16_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false,
-                                          source_bytes, destination_bytes);
+                                          vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF16I16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1731,8 +1722,7 @@ void VCvtU16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_u16_f16_w32,
                                           rj_internal_arith_v_cvt_u16_f16_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false,
-                                          source_bytes, destination_bytes);
+                                          vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtU16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1786,8 +1776,7 @@ void VCvtI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
   amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_i16_f16_w32,
                                           rj_internal_arith_v_cvt_i16_f16_w64, flags, modifiers,
-                                          vdst, src0, /*from_double=*/false, /*to_double=*/false,
-                                          source_bytes, destination_bytes);
+                                          vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtI16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -2203,9 +2192,9 @@ void VCvtNormI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
   const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(
-      wf, rj_internal_arith_v_cvt_norm_i16_f16_w32, rj_internal_arith_v_cvt_norm_i16_f16_w64, flags,
-      modifiers, vdst, src0, false, false, source_bytes, destination_bytes);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_norm_i16_f16_w32,
+                                          rj_internal_arith_v_cvt_norm_i16_f16_w64, flags,
+                                          modifiers, vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtNormI16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -2251,9 +2240,9 @@ void VCvtNormU16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
   const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(
-      wf, rj_internal_arith_v_cvt_norm_u16_f16_w32, rj_internal_arith_v_cvt_norm_u16_f16_w64, flags,
-      modifiers, vdst, src0, false, false, source_bytes, destination_bytes);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_norm_u16_f16_w32,
+                                          rj_internal_arith_v_cvt_norm_u16_f16_w64, flags,
+                                          modifiers, vdst, src0, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtNormU16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -3302,8 +3291,11 @@ void VFmacF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   amdgpu::arith::execute_float_fma32<false>(
-      wf, rj_internal_arith_v_fma_f32_w32, rj_internal_arith_v_fma_f32_w64,
+      wf, (routed ? rj_internal_arith_v_fma_f32_w32 : rj_internal_arith_v_fma_f32_w32_gfx10),
+      (routed ? rj_internal_arith_v_fma_f32_w64 : rj_internal_arith_v_fma_f32_w64_gfx10),
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, vdst, true);
 }
 
@@ -6770,7 +6762,8 @@ void VCvtPkNormI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_float_pack(wf, rj_internal_arith_v_cvt_pk_norm_i16_f16_w32,
                                     rj_internal_arith_v_cvt_pk_norm_i16_f16_w64, flags, modifiers,
                                     vdst, src0, src1, /*half_sources=*/true);
@@ -6788,7 +6781,8 @@ RJ_NOINLINE void VCvtPkNormI16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const auto route = amdgpu::arith::decode_native_dpp(*this, wf);
   amdgpu::arith::execute_float_pack<true>(wf, rj_internal_arith_v_cvt_pk_norm_i16_f16_w32,
                                           rj_internal_arith_v_cvt_pk_norm_i16_f16_w64, flags,
@@ -6811,7 +6805,8 @@ void VCvtPkNormU16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_float_pack(wf, rj_internal_arith_v_cvt_pk_norm_u16_f16_w32,
                                     rj_internal_arith_v_cvt_pk_norm_u16_f16_w64, flags, modifiers,
                                     vdst, src0, src1, /*half_sources=*/true);
@@ -6829,7 +6824,8 @@ RJ_NOINLINE void VCvtPkNormU16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const auto route = amdgpu::arith::decode_native_dpp(*this, wf);
   amdgpu::arith::execute_float_pack<true>(wf, rj_internal_arith_v_cvt_pk_norm_u16_f16_w32,
                                           rj_internal_arith_v_cvt_pk_norm_u16_f16_w64, flags,

@@ -3016,6 +3016,12 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     for (auto *wf : wg_wavefronts) {
       plugin_group_->onAmdgpuWavefrontDispatched(*wf);
     }
+    cu->workgroup_placed({.dispatch_id = entry.dispatch_id,
+                          .workgroup_id = global_wg_id,
+                          .wait_for_predecessors = entry.wait_for_predecessors,
+                          .xcds = entry.shard.stride(),
+                          .shard_workgroups = entry.total_wgs,
+                          .waves = wg_wavefronts});
 
     ++entry.dispatched_wgs;
     if (entry.dispatched_wgs == entry.total_wgs) {
@@ -3601,7 +3607,7 @@ void CommandProcessor::service_pm4_ring(ComputeQueueRecord &queue, simdojo::Tick
       queue.fanout_replica || queue.faulted || queue.command_retry_pending) {
     return;
   }
-  auto outcome = queue.read_pointer_journal.publish();
+  auto outcome = queue.publish_pm4_read_pointer();
   if (outcome == VmAccessOutcome::Unavailable) {
     queue.command_retry_pending = true;
     arm_stall_recheck(now);
@@ -3983,8 +3989,10 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   KernelDispatchInfo info{};
   info.dispatch_id = dp.dispatch_id;
   info.entry_pc = dp.kernel_entry_pc;
+  info.code_entry_pc = dp.kernel_entry_pc;
   info.kernel_name = "PM4 compute";
   info.code_target = cus_[0]->config().target;
+  info.isa_family = cus_[0]->arch();
   info.lds_size_bytes = dp.group_segment_fixed_size;
   info.wave_size = dp.kernel_wave_size;
   info.grid_size_x = dp.grid_size_x;
@@ -4116,6 +4124,7 @@ void CommandProcessor::fetch_pm4(ComputeQueueRecord &queue, Pm4DispatchState &qs
           .arch = cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_[0]->config().arch,
           .xcc_id = scratch_xcc_id_,
           .flush_caches = [this, &queue] { return flush_gpu_caches(queue.address_space); },
+          .flush_all_caches = [this] { return flush_gpu_caches(); },
           .dispatch =
               [this, &queue, &qs](const std::array<uint32_t, 4> &dimensions,
                                   util::DiagnosticEmitter emit_error) {
@@ -4629,7 +4638,9 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
-  uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  const uint64_t code_entry_pc =
+      pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  uint64_t entry_pc = code_entry_pc;
   // CDNA2 through CDNA4 preload kernargs through the firmware compatibility window:
   // firmware that writes the preload SGPRs, as init_wf() does, enters
   // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
@@ -5062,12 +5073,14 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dispatch_info.dispatch_id = dp.dispatch_id;
   dispatch_info.kernel_object = pkt.kernel_object;
   dispatch_info.entry_pc = entry_pc;
+  dispatch_info.code_entry_pc = code_entry_pc;
   dispatch_info.kernel_symbol = kernel_symbol;
   dispatch_info.kernel_name = kernel_name;
   dispatch_info.lds_size_bytes = dp.group_segment_fixed_size;
   dispatch_info.wave_size = wave_size;
   dispatch_info.code_target =
       cus_.empty() ? ROCJITSU_CODE_TARGET_INVALID : cus_[0]->config().target;
+  dispatch_info.isa_family = cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_[0]->arch();
   dispatch_info.grid_size_x = pkt.grid_size_x;
   dispatch_info.grid_size_y = pkt.grid_size_y;
   dispatch_info.grid_size_z = pkt.grid_size_z;
