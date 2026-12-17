@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/stats/execution_statistics.h"
+#include "rocjitsu/vm/amdgpu/target_profile.h"
 #include "util/result.h"
 
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
@@ -18,30 +19,10 @@
 #include <vector>
 
 namespace rocjitsu {
-namespace {
-
-amdgpu::SdmaPacketDialect sdma_dialect(rocjitsu::IsaFamily arch) {
-  if (arch == rocjitsu::IsaFamily::Cdna5) {
-    return amdgpu::SdmaPacketDialect::Gfx1250;
-  }
-  if (arch == rocjitsu::IsaFamily::Rdna4) {
-    return amdgpu::SdmaPacketDialect::Rdna4;
-  }
-  if (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) {
-    return amdgpu::SdmaPacketDialect::Gfx11Plus;
-  }
-  if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
-      arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Rdna2) {
-    return amdgpu::SdmaPacketDialect::LegacyExtendedCount;
-  }
-  return amdgpu::SdmaPacketDialect::Legacy;
-}
-
-} // namespace
-
 SoC::SoC(std::string name, amdgpu::GpuMemory *memory, rocjitsu::IsaFamily arch)
     : simdojo::CompositeComponent(std::move(name)), arch_(arch),
-      sdma_queue_scheduler_(gpu_vm_, cache_coherence_, sdma_dialect(arch_)),
+      gpu_vm_(amdgpu::gpu_target_profile(arch).page_tables),
+      sdma_queue_scheduler_(gpu_vm_, cache_coherence_, amdgpu::gpu_target_profile(arch).sdma),
       queue_registry_(gpu_vm_), mes_engine_(gpu_vm_, queue_registry_, *this), memory_(memory) {
   set_weight(0);
   [[maybe_unused]] const bool installed = install_internal_address_space(memory_);
@@ -334,8 +315,17 @@ util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_e
 }
 
 util::Result SoC::set_arch(rocjitsu::IsaFamily arch, util::DiagnosticEmitter emit_error) {
-  if (!sdma_queue_scheduler_.set_packet_dialect(sdma_dialect(arch))) {
+  const auto profile = amdgpu::gpu_target_profile(arch);
+  const bool change_format = profile.page_tables != amdgpu::gpu_target_profile(arch_).page_tables;
+  if (change_format &&
+      gpu_vm_.active_address_spaces() != (gpu_vm_.lookup(internal_address_space_) ? 1u : 0u)) {
+    return emit_error.emit() << "SoC page-table format cannot change with guest address spaces";
+  }
+  if (!sdma_queue_scheduler_.set_packet_dialect(profile.sdma)) {
     return emit_error.emit() << "SoC architecture cannot change while copy queues are active";
+  }
+  if (change_format) {
+    gpu_vm_.configure_page_tables(profile.page_tables);
   }
   arch_ = arch;
   return util::Result::success();

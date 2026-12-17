@@ -291,10 +291,10 @@ public:
   friend bool operator==(const VmPermissions &, const VmPermissions &) = default;
 };
 
-/// @brief Exact memory-type field of a terminal GFX12 PTE.
+/// @brief Decoded memory type of a terminal GPU PTE.
 /// @details The cache model currently treats NC and RW alike, but a peer
-/// admission must still distinguish their raw encodings across a rewalk.
-enum class Gfx12PteMtype : uint8_t { NC = 0, CC = 1, RW = 2, UC = 3 };
+/// admission must still distinguish the two across a rewalk.
+enum class GfxPteMtype : uint8_t { NC = 0, CC = 1, RW = 2, UC = 3 };
 
 /// @brief One bounded virtual-to-physical translation.
 class VmTranslation {
@@ -303,7 +303,7 @@ public:
   uint64_t address = 0;
   uint64_t contiguous_bytes = 0;
   Mtype mtype = Mtype::RW;
-  std::optional<Gfx12PteMtype> gfx12_pte_mtype = std::nullopt;
+  std::optional<GfxPteMtype> gfx_pte_mtype = std::nullopt;
   VmPermissions permissions;
 };
 

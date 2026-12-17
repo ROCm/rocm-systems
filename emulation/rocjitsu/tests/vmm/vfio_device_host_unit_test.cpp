@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 #include "scoped_temp.h"
 #include "vfio_host_test_client.h"
 
@@ -498,7 +499,7 @@ public:
       return false;
     }
     auto physical = std::make_shared<rocjitsu::PciPhysicalMemoryAccess>(*this);
-    access_ = vm_.snapshot(vm_.register_gfx12_address_space(7, root | 1, std::move(physical)));
+    access_ = vm_.snapshot(vm_.register_gfx_address_space(7, root | 1, std::move(physical)));
     l2_.set_gpu_vm(&vm_);
     return access_.has_value();
   }
@@ -524,7 +525,7 @@ private:
   int fd_;
   uint64_t fd_offset_;
   std::shared_ptr<rocjitsu::amdgpu::DeviceCacheCoherence> domain_;
-  rocjitsu::amdgpu::GpuVm vm_;
+  rocjitsu::amdgpu::GpuVm vm_{rocjitsu::amdgpu::kGc121PageTable};
   rocjitsu::amdgpu::L2Cache l2_;
   std::optional<rocjitsu::amdgpu::GpuVmAccess> access_;
 };
@@ -1117,8 +1118,8 @@ TEST(VfioTargetGrants, Gfx1250SdmaReadsSignalMetadataOnlyForGuestRam) {
   const std::array ptes{kPeerIova | kFlags, uint64_t{0}, kRamIova | kFlags};
   ASSERT_TRUE(memory.write_vram(0, std::as_bytes(std::span(ptes))));
   auto physical = std::make_shared<rocjitsu::PciPhysicalMemoryAccess>(memory);
-  auto translator =
-      std::make_shared<Gfx12GartTranslator>(physical, 1, kAperture, kAperture + 3 * kPageBytes - 1);
+  auto translator = std::make_shared<GfxGartTranslator>(
+      physical, 1, kAperture, kAperture + 3 * kPageBytes - 1, kGc121PageTable);
   GpuVm vm;
   auto access = vm.snapshot_pinned(vm.register_address_space(0, translator, physical));
   ASSERT_TRUE(access);
@@ -1584,8 +1585,9 @@ TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) 
   HostPciMemory host_memory(pair.requester_host());
   host_memory.local_[0x80] = std::byte{0x5a};
   auto physical = std::make_shared<rocjitsu::PciPhysicalMemoryAccess>(host_memory);
-  auto translator = std::make_shared<rocjitsu::amdgpu::Gfx12GartTranslator>(
-      physical, kPageTableIova | 3, kAperture, kAperture + 0x1fff);
+  auto translator = std::make_shared<rocjitsu::amdgpu::GfxGartTranslator>(
+      physical, kPageTableIova | 3, kAperture, kAperture + 0x1fff,
+      rocjitsu::amdgpu::kGc121PageTable);
   rocjitsu::amdgpu::GpuVm vm;
   const auto handle = vm.register_address_space(0, translator, physical);
   ASSERT_TRUE(handle);

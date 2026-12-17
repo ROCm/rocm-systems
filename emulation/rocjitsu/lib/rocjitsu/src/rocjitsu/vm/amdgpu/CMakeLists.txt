@@ -31,6 +31,7 @@ rj_add_object_library(rocjitsu_vm_amdgpu
     sdma_queue_binding_factory.cpp
     sdma_queue_scheduler.cpp
     sdma_ring_consumer.cpp
+    target_profile.cpp
     xcd.cpp
 )
 

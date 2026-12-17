@@ -354,7 +354,7 @@ bool MesEngine::bind_process_address_space(Queue &queue,
         fault_sink.report_vm_fault(process_id, address, access);
       };
     }
-    const amdgpu::AddressSpaceHandle handle = gpu_vm_.register_unrouted_gfx12_address_space(
+    const amdgpu::AddressSpaceHandle handle = gpu_vm_.register_unrouted_gfx_address_space(
         queue.process_id, queue.page_table_base, physical_memory, std::move(fault_reporter));
     if (!handle) {
       return false;
@@ -417,8 +417,8 @@ bool MesEngine::update_process_address_space(uint64_t process_context_address,
     return false;
   }
 
-  if (!gpu_vm_.replace_gfx12_address_space_root(matching->second.handle, page_table_base,
-                                                std::move(memory))) {
+  if (!gpu_vm_.replace_gfx_address_space_root(matching->second.handle, page_table_base,
+                                              std::move(memory))) {
     return false;
   }
 

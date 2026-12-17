@@ -146,8 +146,10 @@ public:
 
   /// @brief Wire L2 → HBM backing store links (call after engine build).
   void wire_backing(simdojo::Topology &topo);
-  /// @brief Set the architecture, or return failure while copy queues exist.
-  /// @details Rejection preserves both the architecture and the SDMA dialect.
+  /// @brief Select the architecture during serialized device assembly.
+  /// @details Active copy queues prevent replacement. A page-table format
+  /// change requires that only the internal identity space, if any, remains.
+  /// Rejection leaves the architecture, SDMA dialect and VM policy unchanged.
   /// Failure diagnostics are discarded when the emitter is omitted.
   util::Result set_arch(rocjitsu::IsaFamily arch, util::DiagnosticEmitter emit_error = {});
   rocjitsu::IsaFamily arch() const { return arch_; }

@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "rocjitsu/vm/amdgpu/target_profile.h"
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
+#include "rocjitsu/vm/amdgpu/gfx9/page_table.h"
+
+#include <cstdlib>
+
+namespace rocjitsu::amdgpu {
+
+GpuTargetProfile gpu_target_profile(IsaFamily arch) {
+  switch (arch) {
+  case IsaFamily::Cdna4: // gfx950
+    return {SdmaPacketDialect::LegacyExtendedCount, kGc9PageTable, nullptr};
+  case IsaFamily::Cdna5: // gfx1250
+    return {SdmaPacketDialect::Gfx1250, kGc121PageTable, nullptr};
+  case IsaFamily::Rdna4:
+    return {SdmaPacketDialect::Rdna4, kGc120PageTable, nullptr};
+  case IsaFamily::Rdna3:
+  case IsaFamily::Rdna3_5:
+    return {SdmaPacketDialect::Gfx11Plus, std::nullopt, nullptr};
+  case IsaFamily::Cdna3:
+  case IsaFamily::Cdna2:
+  case IsaFamily::Rdna2:
+    return {SdmaPacketDialect::LegacyExtendedCount, std::nullopt, nullptr};
+  case IsaFamily::Cdna1:
+  case IsaFamily::Rdna1:
+  case IsaFamily::Rv32i:
+  case IsaFamily::Rv64i:
+  case IsaFamily::Invalid:
+    return {SdmaPacketDialect::Legacy, std::nullopt, nullptr};
+  }
+  std::abort();
+}
+
+} // namespace rocjitsu::amdgpu

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 #include "rocjitsu/vm/amdgpu/gpu_queue_registry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/mes_engine.h"
@@ -342,7 +343,7 @@ protected:
   }
 
   std::shared_ptr<MesTestMemory> memory_ = std::make_shared<MesTestMemory>();
-  rocjitsu::amdgpu::GpuVm gpu_vm_;
+  rocjitsu::amdgpu::GpuVm gpu_vm_{rocjitsu::amdgpu::kGc121PageTable};
   rocjitsu::amdgpu::SdmaQueueScheduler sdma_scheduler_;
   rocjitsu::amdgpu::GpuQueueRegistry queue_registry_;
   RecordingComputeBindings bindings_;

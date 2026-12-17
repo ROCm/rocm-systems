@@ -8,6 +8,7 @@
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -198,7 +199,7 @@ protected:
   static constexpr uint32_t kRingBytes = 64;
   static constexpr uint64_t kReadPointer = 0x200;
 
-  GpuVm gpu_vm;
+  GpuVm gpu_vm{kGc121PageTable};
   std::shared_ptr<Pm4QueueMemory> memory;
   AddressSpaceHandle address_space;
   std::unique_ptr<simdojo::SimulationEngine> engine;
