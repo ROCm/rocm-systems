@@ -33,7 +33,7 @@ jobs:
       spm_dump_segments: false
   - architectures: [gfx12]
     workloads: [copy]
-    pmc: ["SQ_WAVES"]
+    pmc: ["SQ_WAVES", "TCP_TOTAL_READ"]
     spm: ["CPC_CPC_STAT_BUSY", "CPF_CPF_STAT_BUSY.32", "SQ_WAVES", "SQ_CYCLES", "TCP_TOTAL_READ", "TCP_TOTAL_READ.32"]
     options:
       spm_interval: 512
