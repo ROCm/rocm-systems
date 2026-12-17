@@ -106,8 +106,9 @@ struct mock_proc_info_t
 
 struct mock_nic_asic_info_t
 {
-    const char* product_name = "";
-    const char* vendor_name  = "";
+    const char*   product_name = "";
+    const char*   vendor_name  = "";
+    std::uint16_t device_id    = 0;
 };
 
 struct mock_nic_bus_info_t

@@ -14,10 +14,8 @@
 #include <cstdint>
 #include <memory>
 #include <set>
-#include <stdexcept>
 #include <vector>
 
-#include <fmt/format.h>
 #include <fmt/ranges.h>
 
 namespace rocprofsys::pmc::readers::nic
@@ -168,11 +166,12 @@ struct nic_traits
         auto& manager = get_agent_manager_instance();
         for(const auto& entry : entries)
         {
-            const auto& device = *entry.device;
+            auto& device = *entry.device;
             if(const auto registered = find_registered_agent(device))
             {
                 LOG_DEBUG("NIC device [{}] ({}) keeps agent {}", device.get_index(),
                           device.get_name(), registered->device_type_index);
+                device.bind_agent(registered->device_type_index);
                 continue;
             }
 
@@ -181,25 +180,31 @@ struct nic_traits
                 manager.get_agents_by_type(agent_type::nic).size());
             const auto logical_id = static_cast<std::int32_t>(node_id);
             const auto address    = device.get_pci_address();
-            agent      nic_agent{ .type                 = agent_type::nic,
-                                  .device_id            = device.get_index(),
-                                  .node_id              = node_id,
-                                  .logical_node_id      = logical_id,
-                                  .logical_node_type_id = logical_id,
-                                  .name                 = device.get_product_name(),
-                                  .model_name           = device.get_product_name(),
-                                  .vendor_name          = device.get_vendor_name(),
-                                  .product_name         = device.get_product_name(),
-                                  .location_id          = address.location_id,
-                                  .domain               = address.domain };
+            // The netdev names the agent in every field a user sees: it is what the
+            // user knows the NIC by, and what ROCPROFSYS_SAMPLING_AINICS matches. AMD
+            // SMI reads a NIC's marketing name from its PCI VPD node, which only root
+            // may open, so there is no vendor model name to record.
+            agent nic_agent{ .type                 = agent_type::nic,
+                             .device_id            = device.get_device_id(),
+                             .node_id              = node_id,
+                             .logical_node_id      = logical_id,
+                             .logical_node_type_id = logical_id,
+                             .name                 = device.get_display_name(),
+                             .model_name           = device.get_display_name(),
+                             .vendor_name          = device.get_vendor_name(),
+                             .product_name         = device.get_display_name(),
+                             .location_id          = address.location_id,
+                             .domain               = address.domain };
             manager.insert_agent(nic_agent);
+            device.bind_agent(nic_agent.device_type_index);
         }
     }
 
 private:
     // Each PMC re-setup, which follows any fork, enumerates the same NICs again. A NIC
-    // keeps its agent when both its AMD SMI index and its PCI address match: the index
-    // alone would name another NIC if AMD SMI enumerated differently.
+    // keeps its agent when its PCI address matches, which is the NIC's identity and is
+    // always known, since a NIC without one is never sampled. The agent's device id
+    // cannot help: it is the PCI device id, which two identical NICs share.
     [[nodiscard]] static std::shared_ptr<const agent> find_registered_agent(
         const device_t& device)
     {
@@ -207,8 +212,7 @@ private:
         const auto agents =
             get_agent_manager_instance().get_agents_by_type(agent_type::nic);
         const auto found = std::ranges::find_if(agents, [&](const auto& candidate) {
-            return candidate->device_id == device.get_index() &&
-                   candidate->domain == address.domain &&
+            return candidate->domain == address.domain &&
                    candidate->location_id == address.location_id;
         });
         return found == agents.end() ? nullptr : *found;

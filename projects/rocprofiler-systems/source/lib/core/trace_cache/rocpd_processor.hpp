@@ -157,7 +157,8 @@ private:
 namespace rocpd_detail
 {
 
-// CPU and GPU pmc_info is keyed by type index; NIC pmc_info is keyed by device id.
+// pmc_info of every agent type is keyed by type index. A NIC cannot be keyed by device
+// id: that id is the PCI device id, which identical NICs in one host share.
 [[nodiscard]] inline const agent&
 get_pmc_agent(const agent_manager& agents, const info::pmc& pmc_info)
 {
@@ -165,10 +166,9 @@ get_pmc_agent(const agent_manager& agents, const info::pmc& pmc_info)
     {
         case agent_type::cpu:
         case agent_type::gpu:
+        case agent_type::nic:
             return agents.get_agent_by_type_index(pmc_info.agent_type_index,
                                                   pmc_info.type);
-        case agent_type::nic:
-            return agents.get_agent_by_id(pmc_info.agent_type_index, pmc_info.type);
         default:
             throw std::logic_error(fmt::format("agent_type {} not handled",
                                                static_cast<int>(pmc_info.type)));

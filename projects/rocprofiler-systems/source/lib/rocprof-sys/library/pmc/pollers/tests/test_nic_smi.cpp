@@ -3,6 +3,7 @@
 
 #include "backends/amd_smi/nic_types.hpp"
 #include "core/agent.hpp"
+#include "core/agent_manager.hpp"
 #include "core/collection/counter_schema.hpp"
 #include "core/collection/source_options.hpp"
 #include "core/collection/tests/fake_sink.hpp"
@@ -34,6 +35,7 @@ namespace nic_api = backends::amd_smi::nic;
 
 using mock_backend = ::testing::StrictMock<backends::amd_smi::testing::mock_nic_backend>;
 using device_t     = nic::device<mock_backend>;
+using backends::amd_smi::testing::unique_pci_address;
 using collection::testing::fake_sink;
 using ::testing::_;
 using ::testing::AnyNumber;
@@ -43,6 +45,7 @@ using ::testing::Throw;
 constexpr std::size_t   k_first_smi_index   = 5;
 constexpr std::size_t   k_dropped_smi_index = 7;
 constexpr std::size_t   k_second_smi_index  = 9;
+constexpr std::uint16_t k_pci_device_id     = 0x1760;
 constexpr std::uint64_t k_rx_bytes          = 4096;
 constexpr std::uint64_t k_tx_cnp            = 12;
 constexpr std::uint64_t k_timestamp         = 1000;
@@ -77,23 +80,14 @@ rdma_stats()
              { .name = "tx_rdma_cnp_pkts", .value = k_tx_cnp } };
 }
 
-// Every test NIC gets its own PCI address, so it never matches an agent that an earlier
-// test left in the process-wide agent manager.
-nic_api::pci_address
-unique_pci_address()
-{
-    static std::uint32_t s_location_id = 0;
-    return nic_api::pci_address{ .domain = 0, .location_id = ++s_location_id };
-}
-
 /** A NIC with one RDMA port; `port_count` 0 makes it unsupported. */
 std::shared_ptr<mock_backend>
 make_backend(std::uint8_t port_count = 1)
 {
     const auto backend = std::make_shared<mock_backend>();
     EXPECT_CALL(*backend, get_nic_asic_info())
-        .WillOnce(
-            Return(nic_api::asic_info{ .product_name = "NIC", .vendor_name = "AMD" }));
+        .WillOnce(Return(
+            nic_api::asic_info{ .vendor_name = "AMD", .device_id = k_pci_device_id }));
     EXPECT_CALL(*backend, get_nic_port_info())
         .WillOnce(Return(nic_api::port_info{ .device_name = "rdma" }));
     EXPECT_CALL(*backend, get_nic_pci_address()).WillOnce(Return(unique_pci_address()));
@@ -110,6 +104,13 @@ make_device(std::size_t smi_index)
         .Times(AnyNumber())
         .WillRepeatedly(Return(rdma_stats()));
     return std::make_shared<device_t>(backend, smi_index);
+}
+
+std::uint32_t
+nic_agent_count()
+{
+    return static_cast<std::uint32_t>(
+        get_agent_manager_instance().get_agents_by_type(agent_type::nic).size());
 }
 
 class nic_smi_poller_test_interface : public ::testing::Test
@@ -157,17 +158,19 @@ TEST_F(nic_smi_poller_test_interface,
     EXPECT_EQ(description.columns[1].rocpd_track_name, "ainic_tx_rdma_cnp_pkts");
 }
 
-TEST_F(nic_smi_poller_test_interface, schema_device_is_the_position_among_sampled_nics)
+TEST_F(nic_smi_poller_test_interface, schema_device_is_the_agent_the_nic_bound_to)
 {
     const auto dropped = make_backend(0);
+    const auto before  = nic_agent_count();
     ASSERT_TRUE(describe({ make_device(k_first_smi_index),
                            std::make_shared<device_t>(dropped, k_dropped_smi_index),
                            make_device(k_second_smi_index) }));
 
     const auto schemas = m_sink.schemas();
     ASSERT_EQ(schemas.size(), 2U);
-    EXPECT_EQ(schemas[0].agent_index, 0U);
-    EXPECT_EQ(schemas[1].agent_index, 1U);
+    // not 0 and 1: the index is the agent's, and other tests leave agents behind
+    EXPECT_EQ(schemas[0].agent_index, before);
+    EXPECT_EQ(schemas[1].agent_index, before + 1);
     // the Perfetto tracks keep the AMD SMI index
     EXPECT_EQ(schemas[1].columns.front().perfetto_track_name,
               "NIC [9] RX RDMA BYTES (S)");

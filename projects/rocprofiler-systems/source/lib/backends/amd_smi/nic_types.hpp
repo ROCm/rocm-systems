@@ -11,11 +11,15 @@ namespace rocprofsys::backends::amd_smi::nic
 
 /**
  * @brief NIC ASIC identification info.
+ *
+ * Holds only what AMD SMI reports without root. The product name, part number and
+ * serial number of amdsmi_nic_asic_info_t come from the PCI VPD node, which is
+ * readable by root alone, so a profiled run would read "N/A" for all three.
  */
 struct asic_info
 {
-    std::string product_name;
-    std::string vendor_name;
+    std::string   vendor_name;
+    std::uint16_t device_id = 0;  ///< PCI device id, as GPU and CPU agents report
 };
 
 /**

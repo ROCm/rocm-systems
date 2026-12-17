@@ -514,17 +514,20 @@ TEST_F(DeviceBackendTest, get_edge_temperature_throws_on_backend_error)
 
 // ── NIC methods ──────────────────────────────────────────────────────────────
 
-TEST_F(DeviceBackendTest, get_nic_asic_info_maps_product_and_vendor_names)
+// The product name is deliberately left behind: AMD SMI fills it from the PCI VPD
+// node, which only root can read, so a profiled run would carry "N/A".
+TEST_F(DeviceBackendTest, get_nic_asic_info_maps_the_vendor_name_and_device_id)
 {
-    const testing::mock_nic_asic_info_t raw{ .product_name = "CX7",
-                                             .vendor_name  = "Mellanox" };
+    const testing::mock_nic_asic_info_t raw{ .product_name = "N/A",
+                                             .vendor_name  = "Broadcom",
+                                             .device_id    = 0x1760 };
     EXPECT_CALL(*testing::g_mock_backend, get_nic_asic_info(k_handle, NotNull()))
         .WillOnce(DoAll(SetArgPointee<1>(raw), Return(k_ok)));
 
     const DeviceSut sut{ m_session, k_handle };
     const auto      info = sut.get_nic_asic_info();
-    EXPECT_EQ(info.product_name, "CX7");
-    EXPECT_EQ(info.vendor_name, "Mellanox");
+    EXPECT_EQ(info.vendor_name, "Broadcom");
+    EXPECT_EQ(info.device_id, 0x1760);
 }
 
 TEST_F(DeviceBackendTest, get_nic_asic_info_throws_on_backend_error)

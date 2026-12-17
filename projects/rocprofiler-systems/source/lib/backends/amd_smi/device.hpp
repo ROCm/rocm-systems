@@ -215,7 +215,7 @@ public:
     {
         typename Backend::nic_asic_info_t raw{};
         m_session->get_nic_asic_info(m_handle, &raw);
-        return { raw.product_name, raw.vendor_name };
+        return { .vendor_name = raw.vendor_name, .device_id = raw.device_id };
     }
 
     [[nodiscard]] nic::pci_address get_nic_pci_address() const
