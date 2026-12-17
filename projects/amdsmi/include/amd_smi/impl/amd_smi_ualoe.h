@@ -25,13 +25,13 @@ amdsmi_status_t get_physical_acc_id_from_ualoe(amd::smi::AMDSmiGPUDevice* device
 
 /**
  *  @brief Fall back physical_acc_id to oam_id when the device has no UALink
- *  fabric (e.g. MI3XX), so it reports the same physical identifier as
- *  UALink-equipped hardware (e.g. MI4XX).
+ *  fabric, so it reports the same physical identifier as UALink-equipped
+ *  hardware.
  *
- *  @note Gated on an explicit capability check (@p has_ualink) rather than
- *  just physical_acc_id's UINT32_MAX sentinel: a UALoE session that merely
- *  failed to open on fabric-equipped hardware also leaves physical_acc_id at
- *  that sentinel, and must not be mistaken for "no fabric".
+ *  @note Gated on @p has_ualink rather than physical_acc_id's UINT32_MAX
+ *  sentinel, since a UALoE session that merely failed to open on
+ *  fabric-equipped hardware also leaves that sentinel and must not be
+ *  mistaken for "no fabric".
  *
  *  @param[in] has_ualink Whether the device has a UALink fabric; see
  *  AMDSmiGPUDevice::device_has_ualink().
