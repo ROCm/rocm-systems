@@ -1542,6 +1542,11 @@ set_target_properties(rccl-host-dispatch-fixture PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
 target_compile_options(rccl-host-dispatch-fixture PRIVATE --offload-host-only)
 target_link_options(rccl-host-dispatch-fixture PRIVATE -no-hip-rt)
+if(BUILD_TESTS)
+  # Where host-dispatch-e2e-test.cc copies it from when run from a package.
+  install(TARGETS rccl-host-dispatch-fixture
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}/${RCCL_MICRO_SUBDIR}/fixtures COMPONENT tests)
+endif()
 
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroHostTestDispatch host-test-dispatch-test.cc
   OBJECT_PREFIX rccl-root-obj
@@ -1552,7 +1557,8 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroHostTestDispatch host-test-dispatc
     # binary, this one included, and naming it here would close that into a cycle. The build that
     # produces this binary produces that one too.
     HOST_DISPATCH_FRONT_DOOR_PATH="$<TARGET_FILE:rccl-UnitTestsHostAll>"
-    # Where these tests write files they then execute: TMPDIR may be mounted noexec.
+    # Where these tests write files they then execute when run from the build tree: TMPDIR may
+    # be mounted noexec. From a package they use TMPDIR (MicroTestData.h).
     RCCL_HOST_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(rccl-UnitTestsMicroHostTestDispatch rccl-host-dispatch-fixture)
 

@@ -13,6 +13,7 @@
 #include <string>
 
 #include "IbVerbsWorld.h"
+#include "MicroTestData.h"
 #include "fakes/rccl_mseg_fakes.h"
 
 #undef NET_IB_CONNECT_CC_PATH
@@ -539,11 +540,14 @@ TEST(NetIbMsegParamCopies, EveryCopiedStatementMatchesItsNetIbSource) {
   static const char* const kCopies[] = {"net_ib_mseg_params.cc", "net_ib_mseg_params_connect.cc",
                                         "net_ib_mseg_params_p2p.cc"};
   const std::string kHeader = "// src/transport/net_ib/";
+  // The source tree, or the copies installed with this binary when run from a package.
+  const std::string copiesDir = rcclMicroTestPath(NET_IB_MSEG_PARAM_COPIES_DIR, "data/net_ib_mseg/fakes");
+  const std::string sourceDir = rcclMicroTestPath(NET_IB_SOURCE_DIR, "data/net_ib_mseg/net_ib");
   int checked = 0;
   for (const char* copy : kCopies) {
     SCOPED_TRACE(copy);
     std::string text;
-    ASSERT_TRUE(ReadWholeFile(std::string(NET_IB_MSEG_PARAM_COPIES_DIR) + "/" + copy, &text));
+    ASSERT_TRUE(ReadWholeFile(copiesDir + "/" + copy, &text));
     std::istringstream lines(text);
     std::string line, source, stmt;
     int depth = 0;
@@ -551,7 +555,7 @@ TEST(NetIbMsegParamCopies, EveryCopiedStatementMatchesItsNetIbSource) {
       if (stmt.empty()) {
         if (line.rfind(kHeader, 0) == 0) {
           const std::string file = line.substr(kHeader.size());
-          ASSERT_TRUE(ReadWholeFile(std::string(NET_IB_SOURCE_DIR) + "/" + file, &source)) << file;
+          ASSERT_TRUE(ReadWholeFile(sourceDir + "/" + file, &source)) << file;
           source = WithoutWhitespace(source);
           continue;
         }

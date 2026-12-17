@@ -19,6 +19,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "MicroTestData.h"
 #include "comm.h"
 #include "fakes/env_fakes.h"
 #include "fakes/nccl_fakes.h"
@@ -228,7 +229,7 @@ TEST_F(CsvTunerMicrotest, EmbeddedBytesMatchSourceCsv) {
   ASSERT_FALSE(embedded.empty());
 
   for (const auto& entry : embedded) {
-    const std::string path = std::string(RCCL_TUNER_CSV_SOURCE_DIR) + "/" + entry.first;
+    const std::string path = rcclMicroTestPath(RCCL_TUNER_CSV_SOURCE_DIR, "data/tuner") + "/" + entry.first;
     std::string onDisk;
     ASSERT_TRUE(ReadWholeFile(path, &onDisk)) << "cannot read " << path;
     EXPECT_EQ(onDisk, entry.second) << entry.first << " was not embedded verbatim";
