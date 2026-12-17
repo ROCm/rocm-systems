@@ -5531,6 +5531,10 @@ static ncclResult_t ncclCommInitChildComm(ncclComm_t comm, ncclComm_t* newcomm, 
         goto exit;
       }
     }
+  } else if (color < 0 && color != NCCL_SPLIT_NOCOLOR) {
+    WARN("color is invalid: %d must be non-negative or NCCL_SPLIT_NOCOLOR", color);
+    res = ncclInvalidArgument;
+    goto exit;
   }
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), res, exit);
 
@@ -5645,6 +5649,15 @@ ncclResult_t ncclCommShrink_impl(ncclComm_t comm, int* excludeRanksList, int exc
                                  ncclConfig_t* config, int shrinkFlags) {
   NVTX3_RANGE(NcclNvtxParamsCommShrink)
   ncclResult_t res = ncclSuccess;
+
+  // Only NCCL_SHRINK_DEFAULT (0) and NCCL_SHRINK_ABORT (1) are defined. Reject unknown bits here,
+  // before the abort below touches the parent communicator.
+  if (shrinkFlags & ~(NCCL_SHRINK_DEFAULT | NCCL_SHRINK_ABORT)) {
+    WARN("shrinkFlags is invalid: %d must be NCCL_SHRINK_DEFAULT or NCCL_SHRINK_ABORT", shrinkFlags);
+    if (newcomm) *newcomm = NCCL_COMM_NULL;
+    return ncclInvalidArgument;
+  }
+
   NCCLCHECK(ncclGroupStartInternal());
   // Handle error mode by setting abort flags and waiting for kernels to complete and unset the flags
   // to avoid bootstrap issues

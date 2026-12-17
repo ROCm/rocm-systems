@@ -10865,6 +10865,22 @@ TEST_F(InitMicrotest, CommSplit_NotReadyComm_ReturnsInvalidArgumentWithoutLaunch
   EXPECT_EQ(0, rec.calls);
 }
 
+TEST_F(InitMicrotest, CommSplit_NegativeColor_ReturnsInvalidArgumentWithoutLaunching) {
+  ReadyComm rc;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  ncclComm_t out = reinterpret_cast<ncclComm_t>(0x1);
+  ncclResult_t res = ncclSuccess;
+
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&] { res = ncclCommSplit_impl(rc.get(), /*color=*/-5, /*key=*/0, &out, /*config=*/nullptr); });
+
+  EXPECT_EQ(ncclInvalidArgument, res) << "NCCL_SPLIT_NOCOLOR is the only negative color";
+  EXPECT_EQ(nullptr, out) << "a rejected color must clear *newcomm";
+  EXPECT_EQ(0, rec.calls);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "color is invalid: -5")) << log;
+}
+
 TEST_F(InitMicrotest, CommShrink_AbortRequestedAndStreamSyncFails_LeavesTheAbortFlagsRaised) {
   Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
   g_ncclStrongStreamResult = ncclSystemError;
@@ -11068,6 +11084,40 @@ TEST_F(InitMicrotest, CommShrink_ExcludedRankEqualToNRanks_ReturnsInvalidArgumen
 
 TEST_F(InitMicrotest, CommShrink_DuplicateExcludedRank_ReturnsInvalidArgument) {
   EXPECT_EQ(ncclInvalidArgument, Shrink_RejectedWithoutLaunching({1, 2, 1}, "Rank 1 is listed more than once"));
+}
+
+TEST_F(InitMicrotest, CommShrink_UnknownFlags_ReturnsInvalidArgumentWithoutLaunching) {
+  ReadyComm rc;
+  rc.get()->nRanks = 4;
+  rc.get()->rank = 3;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  int exclude[1] = {0};
+  ncclComm_t out = reinterpret_cast<ncclComm_t>(0x1);
+  ncclResult_t res = ncclSuccess;
+
+  const std::string log = RcclUnitTesting::CaptureLog([&] {
+    res = ncclCommShrink_impl(rc.get(), exclude, /*excludeRanksCount=*/1, &out, /*config=*/nullptr, /*shrinkFlags=*/2);
+  });
+
+  EXPECT_EQ(ncclInvalidArgument, res) << "only NCCL_SHRINK_DEFAULT and NCCL_SHRINK_ABORT are defined";
+  EXPECT_EQ(nullptr, out) << "rejected flags must clear *newcomm";
+  EXPECT_EQ(0, rec.calls);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "shrinkFlags is invalid: 2")) << log;
+}
+
+// An unknown flag that happens to carry the abort bit must be rejected before the parent is aborted,
+// otherwise a typo silently kills the parent's outstanding work.
+TEST_F(InitMicrotest, CommShrink_UnknownFlagsWithAbortBit_LeavesTheParentUntouched) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  EXPECT_EQ(ncclInvalidArgument, ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/1, &out,
+                                                     /*config=*/nullptr, /*shrinkFlags=*/NCCL_SHRINK_ABORT | 0x2));
+  EXPECT_EQ(0u, c.abortFlag());
+  EXPECT_EQ(0u, c.abortFlagDev());
+  EXPECT_FALSE(c.get()->ddaDisabledAfterAbort);
 }
 
 
