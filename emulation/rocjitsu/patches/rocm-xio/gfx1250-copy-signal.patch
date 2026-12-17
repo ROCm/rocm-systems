@@ -1,0 +1,95 @@
+diff --git a/src/endpoints/sdma-ep/anvil.hip b/src/endpoints/sdma-ep/anvil.hip
+--- a/src/endpoints/sdma-ep/anvil.hip
++++ b/src/endpoints/sdma-ep/anvil.hip
+@@ -1,6 +1,7 @@
+ #include <cctype>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstddef>
+ #include <cstring>
+ #include <fstream>
+ #include <iostream>
+@@ -448,12 +449,23 @@
+                               sizeof(uint32_t);
+         it += dw;
+         dwPtr += dw;
+-      } else if (subop == SDMA_SUBOP_COPY_LINEAR_WAIT_SIGNAL_MI4) {
+-        auto* ptr = reinterpret_cast<SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4*>(
+-          dwPtr);
+-        logFile << *ptr;
+-        constexpr size_t dw = sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) /
+-                              sizeof(uint32_t);
++      } else if (subop == SDMA_SUBOP_COPY_LINEAR_WAIT_SIGNAL_MI4 &&
++                 (*dwPtr & 0xc0000000u) != 0) {
++        using Packet = SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4;
++        Packet packet{};
++        packet.HEADER_UNION.DW_0_DATA = *dwPtr;
++        constexpr size_t copy = offsetof(Packet, COPY_COUNT_UNION);
++        constexpr size_t signal = offsetof(Packet, SIGNAL_CTRL_UNION);
++        const size_t start = packet.HEADER_UNION.wait ? sizeof(uint32_t) : copy;
++        const size_t end = packet.HEADER_UNION.signal ? sizeof(Packet) : signal;
++        const size_t dw = 1 + (end - start) / sizeof(uint32_t);
++        if (dw > dw_enqueued - it) {
++          logFile << "truncated MI4 copy" << std::endl;
++          break;
++        }
++        std::memcpy(reinterpret_cast<unsigned char*>(&packet) + start,
++                    dwPtr + 1, end - start);
++        logFile << packet;
+         it += dw;
+         dwPtr += dw;
+       } else
+diff --git a/src/endpoints/sdma-ep/sdma_device.hpp b/src/endpoints/sdma-ep/sdma_device.hpp
+--- a/src/endpoints/sdma-ep/sdma_device.hpp
++++ b/src/endpoints/sdma-ep/sdma_device.hpp
+@@ -11,6 +11,7 @@
+ #pragma once
+
+ #include <cassert>
++#include <cstddef>
+ #include <cstdint>
+
+ #include <hip/hip_ext.h>
+@@ -625,17 +626,35 @@
+    */
+   if constexpr (PUT_EN && (SIGNAL_EN || COUNTER_EN)) {
+     constexpr bool both = SIGNAL_EN && COUNTER_EN;
+-    constexpr size_t space_required = sizeof(
+-                                        SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) +
+-                                      ((both) ? sizeof(SDMA_PKT_ATOMIC) : 0);
++    using FullPacket = SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4;
++    constexpr size_t copy_offset = offsetof(FullPacket, COPY_COUNT_UNION);
++    constexpr size_t signal_packet_size =
++      sizeof(uint32_t) + sizeof(FullPacket) - copy_offset;
++    static_assert(signal_packet_size == 12 * sizeof(uint32_t));
++
++    uint64_t* fused_addr = SIGNAL_EN ? signal : counter;
++    const size_t copy_size =
++      fused_addr ? signal_packet_size : sizeof(SDMA_PKT_COPY_LINEAR);
++    const size_t space_required =
++      copy_size + (both ? sizeof(SDMA_PKT_ATOMIC) : 0);
+     uint64_t offset = 0;
+     auto base = handle.ReserveQueueSpace(space_required, offset);
+     uint64_t pendingWptr = base;
+
+-    uint64_t* fused_addr = SIGNAL_EN ? signal : counter;
+-    auto ws_pkt = CreateCopyWaitSignalPacketMI4(src, dst, size, fused_addr, 1,
+-                                                false, nullptr, 0, 0);
+-    handle.placePacket(ws_pkt, pendingWptr, offset);
++    if (fused_addr) {
++      // With WAIT clear the copy block immediately follows the header.
++      const auto pkt = CreateCopyWaitSignalPacketMI4(src, dst, size, fused_addr,
++                                                     1, false, nullptr, 0, 0);
++      const auto* bytes = reinterpret_cast<const unsigned char*>(&pkt);
++      uint32_t packed[signal_packet_size / sizeof(uint32_t)];
++      __builtin_memcpy(packed, bytes, sizeof(uint32_t));
++      __builtin_memcpy(packed + 1, bytes + copy_offset,
++                       sizeof(FullPacket) - copy_offset);
++      handle.placePacket(packed, pendingWptr, offset);
++    } else {
++      auto copy = CreateCopyPacket(src, dst, size);
++      handle.placePacket(copy, pendingWptr, offset);
++    }
+     offset = 0;
+
+     if constexpr (both) {

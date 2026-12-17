@@ -334,6 +334,45 @@ TEST_F(KfdFabricAtomicTest, MappedIpcAtomicsUpdateOwnerWithoutGrantingRawPeerAcc
   EXPECT_EQ(owner_->atomic_load(owner_va_, 4).value, 42u);
 }
 
+TEST_F(KfdFabricAtomicTest, Gfx1250FusedCopyIncrementsAnImportedPeerCounter) {
+  using namespace amdgpu;
+  ASSERT_NO_FATAL_FAILURE(map_ipc());
+  ASSERT_EQ(owner_->atomic_store(owner_va_, 8, 4), VmAccessOutcome::Complete);
+  ASSERT_EQ(owner_->atomic_store(owner_va_ + 8, 4, 17), VmAccessOutcome::Complete);
+  const uint64_t source = peer_va_ + 8;
+  const uint64_t destination = peer_va_ + 16;
+  const std::array<uint32_t, 12> copy = {0x80000001,
+                                         3,
+                                         0,
+                                         static_cast<uint32_t>(source),
+                                         static_cast<uint32_t>(source >> 32),
+                                         static_cast<uint32_t>(destination),
+                                         static_cast<uint32_t>(destination >> 32),
+                                         0x6f,
+                                         static_cast<uint32_t>(peer_va_),
+                                         static_cast<uint32_t>(peer_va_ >> 32),
+                                         1,
+                                         0};
+  SdmaPacketCallbacks callbacks;
+  callbacks.admit_memory_ingress = [&](const GpuVmAccess &snapshot,
+                                       std::span<const MemoryIngressSpan> spans) {
+    return driver_->admit_gpu_alias_ingress(importer_, kRequester, snapshot, spans);
+  };
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250, std::move(callbacks));
+  SdmaPacketContinuation continuation;
+  auto result =
+      processor.process({.available_dwords = copy, .access = *peer_, .continuation = continuation});
+  for (unsigned attempt = 0; attempt < 16 && result.packet.status == PacketProcessStatus::Blocked;
+       ++attempt) {
+    (void)engine_.step();
+    result =
+        processor.process({.available_dwords = {}, .access = *peer_, .continuation = continuation});
+  }
+  ASSERT_EQ(result.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(owner_->atomic_load(owner_va_ + 16, 4).value, 17u);
+  EXPECT_EQ(owner_->atomic_load(owner_va_, 8).value, 5u);
+}
+
 TEST_F(KfdFabricAtomicTest, RejectsReadOnlyPeerAtomic) {
   using namespace amdgpu;
   ASSERT_NO_FATAL_FAILURE(map_ipc(/*writable=*/false));

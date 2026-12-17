@@ -495,7 +495,7 @@ public:
       return AddressSpaceTranslator::read_step(physical, address, bytes, access);
     }
     if (bytes.empty() || bytes.size() - 1 > std::numeric_limits<uint64_t>::max() - address) {
-      return {.outcome = VmAccessOutcome::Malformed, .report_translation_fault = true};
+      return {.outcome = VmAccessOutcome::Malformed, .report_vm_fault = true};
     }
     bool admitted = false;
     if (data_route_) {
@@ -509,7 +509,7 @@ public:
       } else {
         const auto route = data_route_(address, bytes.size(), access);
         if (route.candidate != LegacyDeferredCandidate::None) {
-          return {.outcome = VmAccessOutcome::Faulted, .report_translation_fault = true};
+          return {.outcome = VmAccessOutcome::Faulted, .report_vm_fault = true};
         }
         if (route.first_extent_bytes != 0) {
           bytes = bytes.first(std::min(bytes.size(), route.first_extent_bytes));
@@ -519,7 +519,7 @@ public:
     if (!admitted) {
       const VmAccessAdmission admission = admit_access(address, bytes.size(), access);
       if (!admission) {
-        return {.outcome = admission.outcome, .report_translation_fault = true};
+        return {.outcome = admission.outcome, .report_vm_fault = true};
       }
     }
     const auto step = address_space_->read_step(
@@ -527,7 +527,7 @@ public:
         vmid_);
     return {.completed_bytes = step.completed_bytes,
             .outcome = vm_access_outcome(step.outcome),
-            .report_translation_fault = step.policy_fault};
+            .report_vm_fault = step.policy_fault};
   }
 
   [[nodiscard]] VmTransferStep write_step(PhysicalMemoryAccess &physical, uint64_t address,
@@ -536,12 +536,12 @@ public:
       return AddressSpaceTranslator::write_step(physical, address, bytes);
     }
     if (bytes.empty() || bytes.size() - 1 > std::numeric_limits<uint64_t>::max() - address) {
-      return {.outcome = VmAccessOutcome::Malformed, .report_translation_fault = true};
+      return {.outcome = VmAccessOutcome::Malformed, .report_vm_fault = true};
     }
     if (data_route_) {
       const auto route = data_route(address, bytes.size(), VmAccessKind::Write);
       if (route.candidate != LegacyDeferredCandidate::None) {
-        return {.outcome = VmAccessOutcome::Faulted, .report_translation_fault = true};
+        return {.outcome = VmAccessOutcome::Faulted, .report_vm_fault = true};
       }
       if (route.first_extent_bytes != 0) {
         bytes = bytes.first(std::min(bytes.size(), route.first_extent_bytes));
@@ -554,7 +554,7 @@ public:
     const VmAccessAdmission admission = admit_access(address, bytes.size(), VmAccessKind::Write);
     if (!admission || !admission.direct_backing_write_allowed) {
       return {.outcome = admission ? VmAccessOutcome::Faulted : admission.outcome,
-              .report_translation_fault = true};
+              .report_vm_fault = true};
     }
     const auto step = address_space_->write_step(
         address,
@@ -562,7 +562,7 @@ public:
         vmid_);
     return {.completed_bytes = step.completed_bytes,
             .outcome = vm_access_outcome(step.outcome),
-            .report_translation_fault = step.policy_fault};
+            .report_vm_fault = step.policy_fault};
   }
 
   [[nodiscard]] std::optional<Mtype> query_mtype(uint64_t address) const override {

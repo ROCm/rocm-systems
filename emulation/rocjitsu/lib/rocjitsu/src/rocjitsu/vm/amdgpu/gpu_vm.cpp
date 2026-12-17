@@ -237,7 +237,7 @@ VmTransferStep transfer_translated_span(const AddressSpaceTranslator &translator
       access == VmAccessKind::Execute ? translator.probe_translation(address, bytes.size(), access)
                                       : translator.translate(address, bytes.size(), access);
   if (!translated) {
-    return {.outcome = translated.outcome, .report_translation_fault = true};
+    return {.outcome = translated.outcome, .report_vm_fault = true};
   }
   if (translated.translation.contiguous_bytes == 0) {
     return {.outcome = VmAccessOutcome::Malformed};
@@ -253,7 +253,10 @@ VmTransferStep transfer_translated_span(const AddressSpaceTranslator &translator
                                     bytes.first(chunk), access);
     }
   }();
-  return {.completed_bytes = outcome == VmAccessOutcome::Complete ? chunk : 0, .outcome = outcome};
+  return {.completed_bytes = outcome == VmAccessOutcome::Complete ? chunk : 0,
+          .outcome = outcome,
+          .report_vm_fault =
+              outcome != VmAccessOutcome::Complete && memory.uses_vm_fault_reporter()};
 }
 
 template <typename Span>
@@ -292,7 +295,7 @@ VmAccessOutcome access_translated(const AddressSpaceTranslator &translator,
       }
     }();
     if (step.outcome != VmAccessOutcome::Complete) {
-      if (step.report_translation_fault && fault_reporter && *fault_reporter &&
+      if (step.report_vm_fault && fault_reporter && *fault_reporter &&
           step.outcome != VmAccessOutcome::Unavailable &&
           step.outcome != VmAccessOutcome::Revoked) {
         (*fault_reporter)(address + completed_bytes, access);
@@ -1573,7 +1576,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
     }
     if (step.outcome != VmAccessOutcome::Complete) {
       release_batch();
-      if (step.report_translation_fault && step.outcome != VmAccessOutcome::Unavailable &&
+      if (step.report_vm_fault && step.outcome != VmAccessOutcome::Unavailable &&
           step.outcome != VmAccessOutcome::Revoked) {
         report_terminal_fault(address + completed_bytes, access, step.outcome);
       }
@@ -1664,6 +1667,13 @@ VmAccessOutcome GpuVmAccess::write(uint64_t address, std::span<const std::byte> 
                             allow_deferred, maintenance, ingress, {});
 }
 
+void GpuVmAccess::report_physical_atomic_fault(uint64_t address, VmAccessOutcome outcome) const {
+  if (outcome != VmAccessOutcome::Complete &&
+      access_state_->physical_memory->uses_vm_fault_reporter()) {
+    report_terminal_fault(address, VmAccessKind::Atomic, outcome);
+  }
+}
+
 bool GpuVmAccess::check_atomic_load_operand(uint64_t address, std::size_t width) const {
   if ((width != sizeof(uint16_t) && width != sizeof(uint32_t) && width != sizeof(uint64_t)) ||
       (address & (width - 1)) != 0) {
@@ -1709,8 +1719,10 @@ AtomicLoadResult GpuVmAccess::atomic_load(uint64_t address, uint32_t width) cons
     report_terminal_fault(address, VmAccessKind::Atomic, VmAccessOutcome::Malformed);
     return {.outcome = VmAccessOutcome::Malformed, .value = 0};
   }
-  return access_state_->physical_memory->atomic_load(translated.translation.domain,
-                                                     translated.translation.address, width);
+  const AtomicLoadResult result = access_state_->physical_memory->atomic_load(
+      translated.translation.domain, translated.translation.address, width);
+  report_physical_atomic_fault(address, result.outcome);
+  return result;
 }
 
 VmAccessOutcome GpuVmAccess::atomic_store(uint64_t address, uint32_t width, uint64_t value) const {
@@ -1743,8 +1755,10 @@ VmAccessOutcome GpuVmAccess::atomic_store(uint64_t address, uint32_t width, uint
     report_terminal_fault(address, VmAccessKind::Atomic, VmAccessOutcome::Malformed);
     return VmAccessOutcome::Malformed;
   }
-  return access_state_->physical_memory->atomic_store(translated.translation.domain,
-                                                      translated.translation.address, width, value);
+  const VmAccessOutcome result = access_state_->physical_memory->atomic_store(
+      translated.translation.domain, translated.translation.address, width, value);
+  report_physical_atomic_fault(address, result);
+  return result;
 }
 
 AtomicCompareExchangeResult GpuVmAccess::compare_exchange(uint64_t address, uint32_t width,
@@ -1779,8 +1793,10 @@ AtomicCompareExchangeResult GpuVmAccess::compare_exchange(uint64_t address, uint
     report_terminal_fault(address, VmAccessKind::Atomic, VmAccessOutcome::Malformed);
     return {.outcome = VmAccessOutcome::Malformed};
   }
-  return access_state_->physical_memory->compare_exchange(
+  const AtomicCompareExchangeResult result = access_state_->physical_memory->compare_exchange(
       translated.translation.domain, translated.translation.address, width, expected, desired);
+  report_physical_atomic_fault(address, result.outcome);
+  return result;
 }
 
 VmAccessOutcome
@@ -1816,8 +1832,10 @@ GpuVmAccess::atomic_modify(uint64_t address, uint32_t width,
     report_terminal_fault(address, VmAccessKind::Atomic, VmAccessOutcome::Malformed);
     return VmAccessOutcome::Malformed;
   }
-  return access_state_->physical_memory->atomic_modify(
+  const VmAccessOutcome result = access_state_->physical_memory->atomic_modify(
       translated.translation.domain, translated.translation.address, width, mutation);
+  report_physical_atomic_fault(address, result);
+  return result;
 }
 
 VmAccessOutcome GpuVmAccess::atomic_modify_lanes(
@@ -1898,6 +1916,9 @@ VmAccessOutcome GpuVmAccess::atomic_modify_lanes(
           run_domain, std::span<const uint64_t>(physical.data(), lane_count), run_mask, width,
           mutation, applied);
       if (outcome != VmAccessOutcome::Complete) {
+        if (applied < lane_count) {
+          report_physical_atomic_fault(lane_addresses[applied], outcome);
+        }
         next_lane = applied;
         return outcome;
       }

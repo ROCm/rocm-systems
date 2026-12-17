@@ -320,12 +320,12 @@ public:
 
 /// @brief Outcome of one complete physical request within a virtual transfer.
 /// @details Failure advances no bytes and retains the physical transport's
-/// no-effect guarantee. Only translation failures need the outer VM reporter;
-/// a backing transport remains responsible for its own fault publication.
+/// no-effect guarantee. The step requests the binding's reporter for a translation
+/// denial or a backing failure whose transport delegates fault publication.
 struct VmTransferStep {
   std::size_t completed_bytes = 0;
   VmAccessOutcome outcome = VmAccessOutcome::Faulted;
-  bool report_translation_fault = false;
+  bool report_vm_fault = false;
 };
 
 /// @brief Per-generation permit for a deferred backing effect.
@@ -488,6 +488,11 @@ public:
   using AtomicLaneMutation = std::function<void(uint32_t, std::span<std::byte>)>;
 
   virtual ~PhysicalMemoryAccess() = default;
+
+  /// @brief Request guest fault publication at the original VA on a terminal backing failure.
+  /// @details PCI receives only a translated address. Backings that publish their own
+  /// faults retain that responsibility, including legacy KFD memory.
+  [[nodiscard]] virtual bool uses_vm_fault_reporter() const { return false; }
 
   /// A local cache may retain clean translated lines only when every ordinary
   /// local write is reported to the device coherence domain and host BAR writes
@@ -1072,6 +1077,7 @@ private:
 
   friend class GpuVmTransferBatch;
   void report_terminal_fault(uint64_t address, VmAccessKind access, VmAccessOutcome outcome) const;
+  void report_physical_atomic_fault(uint64_t address, VmAccessOutcome outcome) const;
   [[nodiscard]] bool check_atomic_load_operand(uint64_t address, std::size_t width) const;
   [[nodiscard]] VmAccessOutcome probe_impl(uint64_t address, std::size_t size, VmAccessKind access,
                                            bool report_fault) const;

@@ -4798,6 +4798,46 @@ TEST_F(GpuDeviceGfx1250Mes, ShutdownForceCancelsPm4StateBeforeDetachingFrontendC
   EXPECT_TRUE(replacement.detach_transport(&attached_));
 }
 
+TEST_F(GpuDeviceGfx1250Mes, TranslatedComputeBackingFaultReachesTheGuestAtTheProcessAddress) {
+  using rocjitsu::amdgpu::VmAccessOutcome;
+  constexpr uint32_t kPasid = 3;
+  constexpr uint64_t kGpuAddress = kDefaultComputeRingGpu + 0x808;
+  constexpr uint64_t kBacking = kDefaultComputeRingPhysical + 0x808;
+  submit_default_compute_queue(/*aql=*/true);
+  const auto handle = soc_.mes_engine()->process_address_space_for_test(kPasid);
+  ASSERT_TRUE(handle);
+  const auto access = soc_.gpu_vm().snapshot(*handle);
+  ASSERT_TRUE(access);
+  enable_interrupt_ring();
+
+  const auto bytes = std::bit_cast<std::array<std::byte, 8>>(uint64_t{0x1c});
+  transport_.fail_next_write(kBacking, simdojo::DmaAccessOutcome::Unavailable);
+  EXPECT_EQ(access->write(kGpuAddress, bytes), VmAccessOutcome::Unavailable);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_TRUE(transport_.triggered().empty());
+
+  transport_.fail_next_write(kBacking, simdojo::DmaAccessOutcome::Faulted);
+  EXPECT_EQ(access->write(kGpuAddress, bytes), VmAccessOutcome::Faulted);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 32u);
+  EXPECT_EQ(transport_.triggered(), (std::vector<uint32_t>{0}));
+  EXPECT_EQ(transport_.dword_at(kInterruptRing) & 0xffffu, 0x001bu);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 12) & 0xffffu, kPasid);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 16), kGpuAddress >> 12);
+
+  // Atomic loads use a distinct translated path. Fault the backing of the
+  // adjacent GPU page and check the second interrupt's address independently.
+  constexpr uint64_t kAtomicGpuAddress = kGpuAddress + 0x1000;
+  transport_.fail_next_read(kDefaultComputeSecondPagePhysical + 0x808,
+                            simdojo::DmaAccessOutcome::Faulted);
+  EXPECT_EQ(access->atomic_load(kAtomicGpuAddress, sizeof(uint64_t)).outcome,
+            VmAccessOutcome::Faulted);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 64u);
+  EXPECT_EQ(transport_.triggered(), (std::vector<uint32_t>{0, 0}));
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 32 + 16), kAtomicGpuAddress >> 12);
+}
+
 TEST_F(GpuDeviceGfx1250Mes, SdmaCopyToUnmappedPageReportsFaultWithoutSignalingCompletion) {
   constexpr uint32_t kPasid = 0x123;
   constexpr uint32_t kDoorbell = 0x4808;
@@ -4855,6 +4895,44 @@ TEST_F(GpuDeviceGfx1250Mes, SdmaCopyToUnmappedPageReportsFaultWithoutSignalingCo
   EXPECT_EQ(transport_.dword_at(kInterruptRing + 20), (kDestination >> 44) & 0xf);
 }
 
+TEST_F(GpuDeviceGfx1250Mes, FusedSdmaCounterWriteFaultRetiresCopyAndReportsSignalAddress) {
+  constexpr uint32_t kPasid = 0x123;
+  constexpr uint32_t kDoorbell = 0x4808;
+  constexpr uint32_t kPage = 0x20000;
+  constexpr uint64_t kPhysical = 0x2b0000;
+  constexpr uint32_t kRptr = 0x80;
+  constexpr uint32_t kWptr = 0x88;
+  constexpr uint32_t kSource = 0x90;
+  constexpr uint32_t kDestination = 0x94;
+  constexpr uint32_t kCounter = 0x1098;
+  map_sdma_queue_page(kPage, kPhysical);
+  store_vram_qword(kDefaultProcessPtb + ((kPage >> 12) + 1) * sizeof(uint64_t),
+                   (kPhysical + 0x1000) | kGfx12SystemLeafPteFlags);
+  ASSERT_TRUE(submit_sdma_queue(kPasid, kDoorbell, kPage, kPage + kRptr, kPage + kWptr,
+                                kDefaultProcessPageTable));
+  enable_interrupt_ring();
+
+  // The transport accepts the counter load but rejects its compare/exchange.
+  const std::array<uint32_t, 12> copy = {
+      0x80000001, 3, 0, kPage + kSource, 0, kPage + kDestination, 0, 0x6f, kPage + kCounter,
+      0,          1, 0};
+  transport_.store_value(kPhysical, copy);
+  store_dword(kPhysical + kSource, 17);
+  store_qword(kPhysical + kCounter, 4);
+  ring_doorbell(kDoorbell, sizeof(copy));
+  ASSERT_TRUE(drain_until([&] {
+    return transport_.dword_at(kPhysical + kRptr) != 0 && !transport_.triggered().empty();
+  }));
+  EXPECT_EQ(transport_.dword_at(kPhysical + kRptr), sizeof(copy));
+  EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 17u);
+  EXPECT_EQ(transport_.dword_at(kPhysical + kCounter), 4u);
+  EXPECT_EQ(transport_.triggered(), (std::vector<uint32_t>{0}));
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 32u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing) & 0xffffu, 0x001bu);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 12) & 0xffffu, kPasid);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 16), (kPage + kCounter) >> 12);
+}
+
 TEST_F(GpuDeviceGfx1250Mes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSuccess) {
   constexpr uint32_t kDoorbell = 0x4808;
   constexpr uint32_t kPage = 0x20000;
@@ -4878,7 +4956,7 @@ TEST_F(GpuDeviceGfx1250Mes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSu
   ASSERT_TRUE(add());
 
   // A profiled ROCr COPY has a separate completion packet. A transport
-  // fault after translation retires the COPY without raising a VM fault.
+  // fault after translation retires the COPY and reports the destination VA.
   const std::array<uint32_t, 7> copy = {1, 3, 0, kPage + kSource, 0, kPage + kDestination, 0};
   const std::array<uint32_t, 5> fence64 = {0x205, kPage + kSignal, 0, 0, 0};
   constexpr uint64_t kProducer = sizeof(copy) + sizeof(fence64);
@@ -4918,8 +4996,9 @@ TEST_F(GpuDeviceGfx1250Mes, RestoringFaultedSdmaQueueDoesNotReplayCopyOrSignalSu
   EXPECT_EQ(transport_.dword_at(kPhysical + kDestination), 7u);
   EXPECT_EQ(transport_.dword_at(kPhysical + kSignal), 1u);
   device_.drain_doorbell_inbox_for_test();
-  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 0u);
-  EXPECT_TRUE(transport_.triggered().empty());
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 32u);
+  EXPECT_EQ(transport_.triggered(), (std::vector<uint32_t>{0}));
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 16), (kPage + kDestination) >> 12);
 
   // Reinitialize the same MQD as a fresh queue. Both packets must now run.
   store_qword(kMqdRptr, 0);

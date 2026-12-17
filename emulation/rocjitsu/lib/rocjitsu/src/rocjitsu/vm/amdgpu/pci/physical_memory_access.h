@@ -52,6 +52,8 @@ class PciPhysicalMemoryAccess final : public amdgpu::PhysicalMemoryAccess {
 public:
   explicit PciPhysicalMemoryAccess(PciMemoryAccess &memory);
 
+  [[nodiscard]] bool uses_vm_fault_reporter() const override { return true; }
+
   [[nodiscard]] bool supports_translated_local_cache() const override {
     return local_cache_coherent_;
   }
