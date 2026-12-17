@@ -879,9 +879,9 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
     testers.push_back(new FloodAmoTester(args));
     break;
   case DeviceBitcodeTestType:
-    test_name = "Device Bitcode Test";
-    testers.push_back(new DeviceBitcodeTester(args));
-    break;
+    std::cerr << "device_bitcode must be run via rocshmem_bitcode_tests, "
+                 "not rocshmem_functional_tests\n";
+    return testers;
   case LibraryInfoTestType:
     test_name = "Library Info Test";
     testers.push_back(new LibraryInfoTester(args));
@@ -1408,7 +1408,6 @@ bool Tester::peLaunchesKernel() {
   case FloodAddTestType:
   case FloodFAddTestType:
   case FloodWaitAmoTestType:
-  case DeviceBitcodeTestType:
   case BufferRegisterSymmetricTestType:
   case FenceOrderPutWaveSignalTestType:
   case FenceOrderPutLargeSmallTestType:

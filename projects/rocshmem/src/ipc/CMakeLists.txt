@@ -25,12 +25,19 @@
 ###############################################################################
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
+# Host-only IPC sources (no cross-TU device symbols, no -fgpu-rdc needed)
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_host
+  PRIVATE
+    ipc_team.cpp
+    backend_ipc.cpp
+    context_ipc_host.cpp
+)
+
+# Device IPC sources: create_ctx/destroy_ctx + all __device__ context methods
+target_sources(
+  rocshmem_device
   PRIVATE
     context_ipc_device.cpp
-    context_ipc_host.cpp
-    backend_ipc.cpp
-    ipc_team.cpp
     context_ipc_device_coll.cpp
 )

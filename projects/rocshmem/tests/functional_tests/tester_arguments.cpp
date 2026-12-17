@@ -56,6 +56,7 @@ TesterArguments::TesterArguments(int argc, char* argv[]) {
 
       // If it's a pure integer, use it directly; otherwise look up by name
       bool is_number = !a_arg.empty() && std::all_of(a_arg.begin(), a_arg.end(), ::isdigit);
+      algorithm_set  = true;
       if (is_number) {
         algorithm = std::stoul(a_arg);
       } else {

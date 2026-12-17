@@ -41,7 +41,7 @@ add_executable(rocshmem-rocprofiler-register-import-test
 
 target_link_libraries(rocshmem-rocprofiler-register-import-test
     PRIVATE
-        ${PROJECT_NAME}
+        roc::rocshmem
         rocprofiler-register::rocprofiler-register
 )
 

@@ -34,38 +34,20 @@
 
 namespace rocshmem {
 
-__host__ GDAContext::GDAContext(Backend* b, unsigned int ctx_id) : Context(b) {
-  GDABackend* backend{static_cast<GDABackend*>(b)};
-  base_heap = backend->heap.get_heap_bases().data();
-
-  barrier_sync         = backend->barrier_sync;
-  wrk_sync_pool_bases_ = backend->get_wrk_sync_bases();
-
-  ctx_id_        = ctx_id;
-  num_qps_per_pe = ctx_id_ ? backend->qps_per_pe_usr_ctx_ : backend->qps_per_pe_default_ctx_;
-
-  num_qps = num_qps_per_pe * num_pes;
-
-  // Calculate offset into the backend's GPU QP array
-  int offset = (ctx_id_ > 0) *
-               (backend->qps_per_pe_default_ctx_ + backend->qps_per_pe_usr_ctx_ * (ctx_id_ - 1));
-  offset *= num_pes;
-
-  CHECK_HIP(hipMalloc(&qp_counter, sizeof(uint32_t) * num_pes));
-  CHECK_HIP(hipMemset(qp_counter, 0, sizeof(uint32_t) * num_pes));
-  CHECK_HIP(hipMalloc(&qps, sizeof(QueuePair) * num_qps));
-  CHECK_HIP(hipMemset(qps, 0, sizeof(QueuePair) * num_qps));
-
-  CHECK_HIP(
-      hipMemcpy(qps, &backend->gpu_qps[offset], num_qps * sizeof(QueuePair), hipMemcpyDefault));
-
-  ipcImpl_.initFrom(backend->ipcImpl);
-  ipcImpl_.assignSdmaChannel(ctx_id);
+__device__ bool GDABackend::create_ctx([[maybe_unused]] int64_t options, rocshmem_ctx_t* ctx) {
+  GDAContext* ctx_{nullptr};
+  auto pop_result = ctx_free_list.get()->pop_front();
+  if (!pop_result.success) {
+    return false;
+  }
+  ctx_            = pop_result.value;
+  ctx->ctx_opaque = ctx_;
+  ctx_->tinfo     = reinterpret_cast<TeamInfo*>(ctx->team_opaque);
+  return true;
 }
 
-__host__ GDAContext::~GDAContext() {
-  CHECK_HIP(hipFree(qp_counter));
-  CHECK_HIP(hipFree(qps));
+__device__ void GDABackend::destroy_ctx(rocshmem_ctx_t* ctx) {
+  ctx_free_list.get()->push_back(static_cast<GDAContext*>(ctx->ctx_opaque));
 }
 
 __device__ void GDAContext::putmem(void* dest, const void* source, size_t nelems, int pe) {

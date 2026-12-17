@@ -134,6 +134,8 @@ void GDABackend::init() {
    */
   setup_fence_buffer();
 
+  rocshmem_device_sym_ptrs_init();
+  rocshmem_kernel_ptrs_init();
   setup_team_world();
   rte_barrier();
 
@@ -384,25 +386,6 @@ void GDABackend::cleanup_ctxs() {
   }
 
   CHECK_HIP(hipFree(ctx_array));
-}
-
-__device__ bool GDABackend::create_ctx([[maybe_unused]] int64_t options, rocshmem_ctx_t* ctx) {
-  GDAContext* ctx_{nullptr};
-
-  auto pop_result = ctx_free_list.get()->pop_front();
-  if (!pop_result.success) {
-    return false;
-  }
-  ctx_ = pop_result.value;
-
-  ctx->ctx_opaque = ctx_;
-
-  ctx_->tinfo = reinterpret_cast<TeamInfo*>(ctx->team_opaque);
-  return true;
-}
-
-__device__ void GDABackend::destroy_ctx(rocshmem_ctx_t* ctx) {
-  ctx_free_list.get()->push_back(static_cast<GDAContext*>(ctx->ctx_opaque));
 }
 
 void GDABackend::setup_team_world() {
@@ -1646,7 +1629,7 @@ void GDABackend::exchange_qp_dest_info() {
 void GDABackend::setup_heap_memory_rkey() {
   auto* base_heap = heap.get_local_heap_base();
   int access      = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ |
-                    IBV_ACCESS_REMOTE_ATOMIC;
+               IBV_ACCESS_REMOTE_ATOMIC;
 
   if (envvar::gda::pcie_relaxed_ordering) {
     access |= IBV_ACCESS_RELAXED_ORDERING;
