@@ -142,7 +142,7 @@ write_interceptor(const void*                             packets,
         }
     }
 
-    if(func)
+    if(func != nullptr)
     {
         func(packets, pkt_count, unused, udata, writer);
     }
@@ -206,7 +206,7 @@ finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
 
     for(auto& cb_entry : snapshot)
     {
-        if(cb_entry.cb)
+        if(cb_entry.cb != nullptr)
         {
             cb_entry.cb(new_queue, agent, ROCPROFILER_ATTACH_QUEUE_CREATED, cb_entry.data);
         }
@@ -400,11 +400,11 @@ destroy_queue(hsa_queue_t* hsa_queue)
             node = registration->queues.extract(hsa_queue);
         }
     }
-    if(entry)
+    if(entry != nullptr)
     {
         for(auto& cb_entry : snapshot)
         {
-            if(cb_entry.cb)
+            if(cb_entry.cb != nullptr)
                 cb_entry.cb(
                     hsa_queue, entry->agent, ROCPROFILER_ATTACH_QUEUE_DESTROYED, cb_entry.data);
         }
@@ -415,7 +415,7 @@ destroy_queue(hsa_queue_t* hsa_queue)
     // ROCr may still invoke the write interceptor while queue destruction is in progress. The
     // shim bypasses SDK state once destroying is set; retain its user data until teardown and all
     // such invocations have completed.
-    if(entry)
+    if(entry != nullptr)
     {
         auto lock = std::unique_lock{registration->mutex};
         registration->interceptor_cv.wait(
@@ -471,7 +471,7 @@ set_write_interceptor(hsa_queue_t* queue, write_interceptor_t func, void* data)
 int
 add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
 {
-    if(!cb)
+    if(cb == nullptr)
     {
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
@@ -528,7 +528,7 @@ add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
 int
 remove_queue_cb(rocprofiler_attach_queue_cb_t cb)
 {
-    if(!cb)
+    if(cb == nullptr)
     {
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }

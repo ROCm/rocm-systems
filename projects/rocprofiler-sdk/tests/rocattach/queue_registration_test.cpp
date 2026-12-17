@@ -275,7 +275,7 @@ mock_runtime_destroy_queue(hsa_queue_t* queue)
             replay_order_failed.store(true, std::memory_order_release);
         replay_phase.store(4, std::memory_order_release);
     }
-    if(destroy_interceptor_data)
+    if(destroy_interceptor_data != nullptr)
         write_interceptor(nullptr, 0, 0, destroy_interceptor_data, destroy_packet_writer);
     return HSA_STATUS_SUCCESS;
 }
@@ -600,7 +600,7 @@ test_descriptor_attributes_before_publish()
 
     auto status = create_amd_queue(hsa_agent_t{0x42}, &desc, 1);
     auto calls  = descriptor_state.calls;
-    if(desc.queue) destroy_queue(desc.queue);
+    if(desc.queue != nullptr) destroy_queue(desc.queue);
     remove_queue_cb(descriptor_queue_event);
 
     const auto expected =
@@ -661,7 +661,7 @@ test_reduced_cu_mask_is_published()
     add_queue_cb(descriptor_queue_event, &observer);
 
     auto status = create_amd_queue(hsa_agent_t{0x42}, &desc, 1);
-    if(desc.queue) destroy_queue(desc.queue);
+    if(desc.queue != nullptr) destroy_queue(desc.queue);
     remove_queue_cb(descriptor_queue_event);
 
     if(status == HSA_STATUS_SUCCESS && desc.queue != nullptr && observer.callback_seen &&

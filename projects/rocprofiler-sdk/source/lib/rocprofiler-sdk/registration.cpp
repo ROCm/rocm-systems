@@ -976,11 +976,11 @@ invoke_client_attaches()
             {
                 auto* attach_status = get_attach_status();
                 auto  clear_selection =
-                    !attach_status ||
+                    attach_status == nullptr ||
                     !attach_status->has_successful_attachment.load(std::memory_order_acquire);
                 rollback_attachment_clients(
                     attachment_clients, completed_attaches, clear_selection);
-                if(attach_status)
+                if(attach_status != nullptr)
                     attach_status->is_attached.store(false, std::memory_order_release);
                 return ROCPROFILER_STATUS_ERROR;
             }
@@ -1000,10 +1000,11 @@ invoke_client_attaches()
         }
     }
 
-    if(invoked_attaches && get_attach_status())
+    auto* attach_status = get_attach_status();
+    if(invoked_attaches && attach_status != nullptr)
     {
-        get_attach_status()->has_successful_attachment.store(true, std::memory_order_release);
-        get_attach_status()->is_attached.store(true, std::memory_order_release);
+        attach_status->has_successful_attachment.store(true, std::memory_order_release);
+        attach_status->is_attached.store(true, std::memory_order_release);
     }
 
     return ret;
