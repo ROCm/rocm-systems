@@ -4781,8 +4781,7 @@ ncclResult_t ncclCommInitAll_impl(ncclComm_t* comms, int ndev, const int* devlis
   }
 endGroup:
   if (ret != ncclSuccess) {
-    // [RCCL] Still end the group, or it stays open on this thread. Record the error first, so the group end drops
-    // the queued init jobs instead of launching an incomplete set of ranks that waits in bootstrap forever.
+    // [RCCL] Record the error so the group end drops the queued init jobs and the thread's group is closed.
     ncclGroupErrCheck(ret);
     (void)ncclGroupEndInternal();
     goto fail;

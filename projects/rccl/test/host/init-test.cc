@@ -2745,8 +2745,7 @@ TEST_F(InitMicrotest, CommInitAll_InvalidDeviceInList_ReturnsInvalidArgument) {
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 1, devlist));
 }
 TEST_F(InitMicrotest, CommInitAll_NullDevlistNdevAboveDeviceCount_ReturnsInvalidArgumentBeforeTheGroup) {
-  // ROCM-36586: without a devlist, rank i uses device i. ndev above the device count used to fail inside the
-  // init loop with ncclUnhandledCudaError, after the group had started.
+  // ROCM-36586: without a devlist, rank i uses device i, so ndev above the device count is rejected up front.
   g_deviceCount = 2;
   ScopedHook groupStart(g_ncclGroupStartInternal, [] { return ncclInternalError; });
   ncclComm_t comms[3] = {};
@@ -10864,7 +10863,7 @@ TEST_F(InitMicrotest, CommInitAll_NullDevlistNdevEqualToDeviceCount_UsesEveryDev
   Rank_ReleaseComm(comms[1]);
 }
 
-// ROCM-36586: a fault in the init loop used to skip ncclGroupEndInternal and leave the thread's group open.
+// ROCM-36586: a fault in the init loop still ends the group, with the error recorded first.
 TEST_F(InitMicrotest, CommInitAll_SetDeviceFaultInLoop_EndsTheGroupWithTheErrorRecorded) {
   InstallDevCommSetupSuccess();
   ScopeExit restoreGroup([] {
