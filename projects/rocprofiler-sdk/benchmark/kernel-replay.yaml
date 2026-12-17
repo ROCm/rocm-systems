@@ -195,14 +195,15 @@ jobs:
   # replayed dispatch, so an application that already synchronizes constantly has less to lose from
   # that drain than one that keeps a deep queue in flight, and this sweep is what separates the two.
   #
-  # It is also the axis range replay will be measured on. Range replay snapshots once per range
+  # It is also the axis range replay changes, and range-replay.yaml measures it. Range replay
+  # snapshots once per range
   # rather than once per dispatch, which turns the cost model from
   #
   #   dispatches x footprint x passes    into    ranges x footprint x passes
   #
-  # so the saving is proportional to how many dispatches fall inside a range. Recording the axis now
-  # means the kernel replay numbers it will be compared against already exist, measured on the same
-  # workloads, rather than having to be regenerated later against a moved baseline.
+  # so the saving is proportional to how many dispatches fall inside a range. Recording the axis
+  # here keeps the kernel replay numbers it is compared against measured on the same workloads
+  # rather than regenerated against a moved baseline.
   # ---------------------------------------------------------------------------
   - name: replay-sync-every-dispatch
     group: [kernel-replay, range-length-sweep]
