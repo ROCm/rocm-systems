@@ -1239,6 +1239,11 @@ int RocDecodeApiNegativeTests::TestParseVideoDataFormatChange() {
         {"AV1 10 bit key frame after a rejected 10 bit key frame of another render size", rocDecVideoCodec_AV1,
          {Av1FormatChangeFrame(false, false), Av1FormatChangeFrame(true, false, 32, true), Av1FormatChangeFrame(true, false)},
          {k8Bit420, k10Bit420}, 2, "SES"},
+        // As for VP9, a format that the sequence callback rejects makes rocDecParseVideoData return an error, and the
+        // decoder gets no picture in that format.
+        {"AV1 10 bit key frame that the sequence callback rejects", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(false, false), Av1FormatChangeFrame(true, false)},
+         {k8Bit420, k10Bit420}, 1, "SE", 10, 1},
     };
     for (const auto &test_case : test_cases) {
         FormatChangeCallbacks callbacks;
