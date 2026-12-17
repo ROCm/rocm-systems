@@ -1915,7 +1915,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   };
   // A load's zero-filled bytes are known when it issues; its copied bytes are not.
   std::shared_ptr<LdsStoredBytes> storedBytes;
-  if (lds_waw_ && issue.is_load) {
+  if (lds_waw_ && issue.is_load && !issue.lds_ranges.empty()) {
     storedBytes = std::make_shared<LdsStoredBytes>();
   }
   IntervalSet intervals;
@@ -1964,13 +1964,14 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   // established.
   const std::array obligations{
       amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::TENSORCNT, memoryOrder}};
+  const bool writesLds = issue.is_load && !intervals.empty();
   s->tensor_transfer = rs->registerEventWithIntervals(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
       std::move(intervals), obligations, memoryOrder);
   if (detector->ldsFlush() && (!issue.is_load || lds_waw_) && s->tensor_transfer.isValid()) {
     check_lds_flush(wf, instruction, detector->events().ldsIntervals(s->tensor_transfer));
   }
-  if (issue.is_load) {
+  if (writesLds) {
     if (storedBytes) {
       storedBytes->finalize();
       // The copied bytes become known when the load writes its tile to LDS,
