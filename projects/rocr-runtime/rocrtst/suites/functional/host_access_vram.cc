@@ -125,7 +125,7 @@ void HostAccessVram::AllocTest(void) {
   std::vector<hsa_agent_t> gpus;
   ASSERT_EQ(hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus), HSA_STATUS_SUCCESS);
   if (gpus.empty()) {
-    std::cout << "[ SKIPPED ] No GPU agents." << std::endl;
+    rocrtst::SkipCurrentTest("No GPU agents");
     return;
   }
 
@@ -141,12 +141,15 @@ void HostAccessVram::AllocTest(void) {
     ASSERT_EQ(hsa_amd_memory_pool_free(sys_ptr), HSA_STATUS_SUCCESS);
   }
 
+  size_t exercised = 0;
   for (size_t g = 0; g < gpus.size(); ++g) {
     hsa_amd_memory_pool_t pool;
     if (!GetCoarseDevicePool(gpus[g], &pool)) {
-      std::cout << "[ SKIPPED ] GPU " << g << " has no coarse-grained device pool." << std::endl;
+      if (verbosity() > 0)
+        std::cout << "  GPU " << g << ": no coarse-grained device pool, not tested" << std::endl;
       continue;
     }
+    ++exercised;
 
     const bool supported = HostAccessSupported(pool);
     void* ptr = nullptr;
@@ -157,7 +160,9 @@ void HostAccessVram::AllocTest(void) {
       EXPECT_EQ(err, HSA_STATUS_ERROR_INVALID_ARGUMENT)
           << "GPU " << g << ": the flag must be rejected where it is not supported";
       if (ptr != nullptr) hsa_amd_memory_pool_free(ptr);
-      std::cout << "[ SKIPPED ] GPU " << g << ": host-access VRAM not supported." << std::endl;
+      if (verbosity() > 0)
+        std::cout << "  GPU " << g << ": host-access VRAM not supported, rejection checked"
+                  << std::endl;
       continue;
     }
 
@@ -182,6 +187,7 @@ void HostAccessVram::AllocTest(void) {
     }
     ASSERT_EQ(hsa_amd_memory_pool_free(ptr), HSA_STATUS_SUCCESS);
   }
+  if (exercised == 0) rocrtst::SkipCurrentTest("No GPU has a coarse-grained device pool");
 }
 
 void HostAccessVram::KernargDispatchTest(void) {
@@ -192,18 +198,24 @@ void HostAccessVram::KernargDispatchTest(void) {
   std::vector<hsa_agent_t> gpus;
   ASSERT_EQ(hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus), HSA_STATUS_SUCCESS);
   if (gpus.empty()) {
-    std::cout << "[ SKIPPED ] No GPU agents." << std::endl;
+    rocrtst::SkipCurrentTest("No GPU agents");
     return;
   }
 
+  // A GPU without host-access VRAM has nothing to dispatch; if none has it, record a skip so the
+  // run shows in the end-of-run summary instead of passing with nothing tested.
+  size_t exercised = 0;
   for (size_t g = 0; g < gpus.size(); ++g) {
     hsa_amd_memory_pool_t pool;
     if (!GetCoarseDevicePool(gpus[g], &pool) || !HostAccessSupported(pool)) {
-      std::cout << "[ SKIPPED ] GPU " << g << ": host-access VRAM not supported." << std::endl;
+      if (verbosity() > 0)
+        std::cout << "  GPU " << g << ": host-access VRAM not supported, not tested" << std::endl;
       continue;
     }
     KernargDispatch(cpus[0], gpus[g], pool);
+    ++exercised;
   }
+  if (exercised == 0) rocrtst::SkipCurrentTest("No GPU supports host-access VRAM");
 }
 
 void HostAccessVram::KernargDispatch(hsa_agent_t cpu, hsa_agent_t gpu,
