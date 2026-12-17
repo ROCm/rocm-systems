@@ -61,6 +61,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **Job stats list the GPU processes of a job in `RDC_OPERATION_MODE_MANUAL`, and give a process that ends just before `rdc_job_stop_stats()` its stop time.**
+  - In manual mode no GPU event was ever delivered, so `rdc_job_get_stats()` returned no processes and watches of `RDC_EVNT_NOTIF_*` fields got no samples; `rdc_field_update_all()` now delivers the pending events. In both modes a process that ended less than about 2 seconds before `rdc_job_stop_stats()` kept a `stop_time` of 0; the stop now delivers the pending events first.
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 

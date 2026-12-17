@@ -30,11 +30,15 @@ THE SOFTWARE.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -146,7 +150,9 @@ class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
 };
 
 // The event fields are the VM fault and the process start and end. Records the listeners that
-// go, and listen() returns the queued events.
+// go, and listen() returns the queued events, as many as the caller has room for. With a stall
+// set, the next listen() that reads events reports that it read them, then returns only once
+// the stall is released, as a listen whose events wait to be delivered.
 class RecordingEvents : public amd::rdc::RdcNotification {
  public:
   bool is_notification_event(rdc_field_t field) const override {
@@ -155,20 +161,51 @@ class RecordingEvents : public amd::rdc::RdcNotification {
   }
   rdc_status_t add_event_listeners(const std::vector<RdcFieldKey>&) override { return RDC_ST_OK; }
   rdc_status_t remove_event_listeners(const std::vector<RdcFieldKey>& fields) override {
+    std::lock_guard<std::mutex> lock(mutex_);
     removed.insert(removed.end(), fields.begin(), fields.end());
     return RDC_ST_OK;
   }
   rdc_status_t listen(amd::rdc::rdc_evnt_notification_t* events, uint32_t* num_events,
                       uint32_t) override {
-    const uint32_t count = std::min<uint32_t>(*num_events, queued.size());
-    std::copy(queued.begin(), queued.begin() + count, events);
-    queued.erase(queued.begin(), queued.begin() + count);
-    *num_events = count;
+    std::shared_future<void> stall;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const uint32_t count = std::min<uint32_t>(*num_events, queued.size());
+      std::copy(queued.begin(), queued.begin() + count, events);
+      queued.erase(queued.begin(), queued.begin() + count);
+      *num_events = count;
+      if (count > 0) {
+        removed_at_last_read = removed.size();
+        if (stall_) {
+          stall = *stall_;
+          stall_.reset();
+          read_.set_value();
+        }
+      }
+    }
+    if (stall.valid()) stall.wait();
     return RDC_ST_OK;
   }
 
+  // The next listen() that reads events waits for release_stall(); the future is ready once it
+  // has read them.
+  std::future<void> stall_next_read() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stall_ = release_.get_future().share();
+    read_ = std::promise<void>();
+    return read_.get_future();
+  }
+  void release_stall() { release_.set_value(); }
+
   std::vector<RdcFieldKey> removed;
   std::vector<amd::rdc::rdc_evnt_notification_t> queued;
+  size_t removed_at_last_read = 0;  // listeners removed when listen() last read events
+
+ private:
+  std::mutex mutex_;
+  std::optional<std::shared_future<void>> stall_;
+  std::promise<void> release_;
+  std::promise<void> read_;
 };
 
 // Every GPU index is a GPU with one partition.
@@ -409,6 +446,105 @@ TEST_F(WatchTable, EveryJobOnAGpuGetsItsProcessEvents) {
     ASSERT_EQ(info->num_processes, 1u) << job;
     EXPECT_EQ(info->processes[0].pid, 42u) << job;
   }
+}
+
+// In RDC_OPERATION_MODE_MANUAL only rdc_field_update_all() runs: it delivers the pending events.
+TEST_F(WatchTable, AnUpdateDeliversThePendingProcessEventsToAJob) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gpus, job, 1, gauges_), RDC_ST_OK);
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 42  task: p", now_ms());
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_END, "PID: 42  task: p", now_ms());
+
+  update_all();
+  EXPECT_TRUE(events_->queued.empty()) << "the update left events unread";
+  ASSERT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  auto info = std::make_unique<rdc_job_info_t>();
+  ASSERT_EQ(cache_->rdc_job_get_stats(job, gauges_, info.get()), RDC_ST_OK);
+  ASSERT_EQ(info->num_processes, 1u) << "the job lists no process of its GPU";
+  EXPECT_EQ(info->processes[0].pid, 42u);
+  EXPECT_NE(info->processes[0].start_time, 0u) << "the process has no start time";
+  EXPECT_NE(info->processes[0].stop_time, 0u) << "the process has no stop time";
+}
+
+TEST_F(WatchTable, AnUpdateDeliversThePendingEventsToAWatch) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  ASSERT_EQ(
+      watch_table_.rdc_field_watch(gpus, field_group(RDC_EVNT_NOTIF_VMFAULT), 1000000, 60, 10),
+      RDC_ST_OK);
+  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault", now_ms());
+
+  update_all();
+  EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT), std::vector<std::string>{"fault"})
+      << "the update did not deliver the VM fault to its watch";
+}
+
+// A process that ends just before the job stops: its end is read by the stop, before the job's
+// stats are frozen and its process events released.
+TEST_F(WatchTable, AJobStopDeliversTheEventsThatArrivedBeforeIt) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gpus, job, 1, gauges_), RDC_ST_OK);
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 42  task: p", now_ms());
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_END, "PID: 42  task: p", now_ms());
+
+  ASSERT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_TRUE(events_->queued.empty()) << "the stop left the process end unread";
+  EXPECT_EQ(events_->removed_at_last_read, 0u)
+      << "the stop read the events after it released the job's process events";
+  auto info = std::make_unique<rdc_job_info_t>();
+  ASSERT_EQ(cache_->rdc_job_get_stats(job, gauges_, info.get()), RDC_ST_OK);
+  ASSERT_EQ(info->num_processes, 1u);
+  EXPECT_NE(info->processes[0].stop_time, 0u) << "the process that ended has no stop time";
+}
+
+// The notification thread of RDC_OPERATION_MODE_AUTO has read the end of a process but not yet
+// delivered it when the job stops: the stop waits for it.
+TEST_F(WatchTable, AJobStopWaitsForTheEventsOfAListenInProgress) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gpus, job, 1, gauges_), RDC_ST_OK);
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 42  task: p", now_ms());
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_END, "PID: 42  task: p", now_ms());
+  std::future<void> read = events_->stall_next_read();
+  auto listen =
+      std::async(std::launch::async, [this] { return watch_table_.rdc_field_listen_notif(100); });
+  ASSERT_EQ(read.wait_for(std::chrono::seconds(30)), std::future_status::ready)
+      << "the listen read no events";
+
+  std::atomic<bool> stopped{false};
+  auto stop = std::async(std::launch::async, [&] {
+    rdc_status_t status = watch_table_.rdc_job_stop_stats(job, gauges_);
+    stopped = true;
+    return status;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_FALSE(stopped) << "the stop did not wait for the events that a listen had read";
+  events_->release_stall();
+  EXPECT_EQ(listen.get(), RDC_ST_OK);
+  EXPECT_EQ(stop.get(), RDC_ST_OK);
+
+  auto info = std::make_unique<rdc_job_info_t>();
+  ASSERT_EQ(cache_->rdc_job_get_stats(job, gauges_, info.get()), RDC_ST_OK);
+  ASSERT_EQ(info->num_processes, 1u) << "the job lost the events of the listen";
+  EXPECT_NE(info->processes[0].stop_time, 0u) << "the process that ended has no stop time";
+}
+
+// One read returns at most 64 events (kMaxRSMIEvents); one listen reads all that are pending.
+TEST_F(WatchTable, OneListenReadsEveryPendingEvent) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  ASSERT_EQ(
+      watch_table_.rdc_field_watch(gpus, field_group(RDC_EVNT_NOTIF_VMFAULT), 1000000, 60, 1000),
+      RDC_ST_OK);
+  const uint64_t now = now_ms();
+  for (int i = 0; i < 100; i++) {
+    deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault " + std::to_string(i), now + i);
+  }
+
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  EXPECT_TRUE(events_->queued.empty()) << events_->queued.size() << " events left unread";
+  EXPECT_EQ(held_samples(0, RDC_EVNT_NOTIF_VMFAULT), 100u);
 }
 
 TEST_F(WatchTable, EveryHealthWatchOnAGpuGetsItsSamples) {
