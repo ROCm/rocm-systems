@@ -4232,12 +4232,7 @@ hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
     }
 
     if (pNodeParams->height > 1) {
-      size_t available = memObj->getSize();
-      const bool isVmmMapping =
-          (memObj->parent() != nullptr) && (memObj->getMemFlags() & CL_MEM_VA_RANGE_AMD);
-      if (!isVmmMapping) {
-        available -= offset;
-      }
+      const size_t available = memObj->getSize() - offset;
       const size_t required = pNodeParams->pitch * (pNodeParams->height - 1) +
                               pNodeParams->width * pNodeParams->elementSize;
       if (required > available) {
