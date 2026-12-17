@@ -20,14 +20,18 @@
 #include "rocjitsu/vm/amdgpu/pci/ip_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/ip_discovery.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace rocjitsu {
 
+class AtHubBlockModel;
 class SoC;
 
 struct HubInvalidationLayout;
@@ -51,20 +55,36 @@ public:
   /// @brief Only the invalidation handshake is accessible to the KIQ.
   [[nodiscard]] bool is_invalidation_request(uint64_t byte_offset) const;
   [[nodiscard]] bool is_invalidation_acknowledgement(uint64_t byte_offset) const;
+  void attach_at_hub(AtHubBlockModel *hub) { at_hub_ = hub; }
   void attach_soc(SoC *soc, uint32_t vram_megabytes) {
     soc_ = soc;
     vram_megabytes_ = vram_megabytes;
   }
-  void observe_register_write(uint64_t byte_offset, PciMemoryAccess &memory) override;
+  [[nodiscard]] std::function<void()> begin_register_write(uint64_t byte_offset, uint32_t,
+                                                           PciMemoryAccess &memory) override;
 
 private:
   MemoryHubBlockModel(std::string what, IpRegisterWindow registers,
                       const HubInvalidationLayout &layout);
 
-  [[nodiscard]] bool publish_gart(PciMemoryAccess &memory);
+  [[nodiscard]] amdgpu::GartConfig gart_config() const;
+  [[nodiscard]] bool publish_gart(PciMemoryAccess &memory, const amdgpu::GartConfig &config);
+  [[nodiscard]] bool apply_gart(PciMemoryAccess &memory, const amdgpu::GartConfig &config,
+                                uint64_t sequence, uint64_t generation, bool enabled);
+  // The BAR takes only ack_mutex_. Revocation runs under gart_mutex_ on the owner.
+  std::mutex ack_mutex_;
+  std::mutex gart_mutex_;
+  uint64_t next_sequence_ = 0;
+  uint64_t control_generation_ = 0;
+  uint64_t last_gart_operation_ = 0;
+  uint64_t disabled_generation_ = 0;
+  std::optional<amdgpu::GartConfig> last_flushed_gart_;
+  static constexpr uint32_t kInvalidationEngines = 18;
+  std::array<std::array<uint64_t, 16>, kInvalidationEngines> ack_sequences_{};
   const HubInvalidationLayout *layout_;
   SoC *soc_ = nullptr;
   uint32_t vram_megabytes_ = 0;
+  AtHubBlockModel *at_hub_ = nullptr;
 };
 
 } // namespace rocjitsu

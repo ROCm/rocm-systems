@@ -20,6 +20,7 @@
 
 namespace rocjitsu {
 
+class AtHubBlockModel;
 class MemoryHubBlockModel;
 class SoC;
 
@@ -37,11 +38,14 @@ public:
     soc_ = soc;
     memory_ = memory;
   }
+  [[nodiscard]] uint8_t interrupt_node() const { return layout_.interrupt_node; }
+  void attach_at_hub(AtHubBlockModel *hub) { at_hub_ = hub; }
   void attach_hub(const MemoryHubBlockModel &hub) { hubs_.push_back(&hub); }
 
   /// @brief Capture the register change under the PCI command lock. The
   /// returned completion must run outside both that lock and the VFIO lock.
-  [[nodiscard]] std::function<void()> observe_queue_write(uint64_t byte_offset, uint32_t value);
+  [[nodiscard]] std::function<void()> begin_register_write(uint64_t byte_offset, uint32_t,
+                                                           PciMemoryAccess &memory) override;
   /// @brief Capture the generation-checked binding at doorbell admission.
   [[nodiscard]] amdgpu::QueueHandle doorbell_queue(uint64_t byte_offset) const;
   [[nodiscard]] DoorbellDisposition submit(amdgpu::QueueHandle queue, uint64_t producer,
@@ -81,9 +85,11 @@ private:
                                                amdgpu::QueueCloseMode mode);
   std::function<void()> wake_owner_;
 
+  bool invalidate_tlbs(uint16_t pasid) override;
   bool write_register(uint32_t dword, uint32_t value) override;
   bool read_register(uint32_t dword, uint32_t &value) override;
 
+  AtHubBlockModel *at_hub_ = nullptr;
   SoC *soc_ = nullptr;
   PciMemoryAccess *memory_ = nullptr;
   std::vector<const MemoryHubBlockModel *> hubs_;

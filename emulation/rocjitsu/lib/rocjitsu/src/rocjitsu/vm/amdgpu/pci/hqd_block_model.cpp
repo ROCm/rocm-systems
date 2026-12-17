@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/pci/hqd_block_model.h"
 
+#include "rocjitsu/vm/amdgpu/pci/at_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/memory_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/queue_registers.h"
@@ -19,6 +20,10 @@ namespace {
 constexpr uint32_t kQueueIdBase = 0xfffe0000;
 
 } // namespace
+
+bool HqdBlockModel::invalidate_tlbs(uint16_t pasid) {
+  return at_hub_ && at_hub_->invalidate_pasid(pasid);
+}
 
 bool HqdBlockModel::write_register(uint32_t dword, uint32_t value) {
   const uint64_t offset = uint64_t{dword} * 4;
@@ -77,7 +82,8 @@ void HqdBlockModel::write_slot(uint32_t index, uint32_t reg, uint32_t value) {
   }
 }
 
-std::function<void()> HqdBlockModel::observe_queue_write(uint64_t offset, uint32_t value) {
+std::function<void()> HqdBlockModel::begin_register_write(uint64_t offset, uint32_t value,
+                                                          PciMemoryAccess &) {
   if (registers_.resolve(0, layout_.selector) == offset) {
     std::lock_guard lock(slots_mutex_);
     select(value);

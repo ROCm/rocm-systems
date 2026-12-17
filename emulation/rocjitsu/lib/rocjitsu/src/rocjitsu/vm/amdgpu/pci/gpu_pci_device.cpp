@@ -7,6 +7,7 @@
 #include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
+#include "rocjitsu/vm/amdgpu/pci/at_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/block_model_registry.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/hqd_block_model.h"
@@ -332,6 +333,9 @@ bool GpuPciDevice::shutdown_frontend() {
       hdp->attach_soc(nullptr);
     }
   }
+  if (at_hub_) {
+    at_hub_->attach(nullptr, nullptr, {});
+  }
   if (hqd_ != nullptr) {
     hqd_->attach_soc(nullptr, nullptr);
   }
@@ -534,6 +538,10 @@ void GpuPciDevice::build_block_models() {
         interrupts != nullptr) {
       interrupts_ = interrupts;
     }
+    if (auto *at_hub = dynamic_cast<AtHubBlockModel *>(model.get())) {
+      at_hub_ = at_hub;
+      at_hub_->attach(soc_ ? &soc_->gpu_vm() : nullptr, this, interrupt_subscription_.sink());
+    }
     if (auto *hqd = dynamic_cast<HqdBlockModel *>(model.get())) {
       hqd->attach_soc(soc_, this, [this] {
         if (engine() && !hqd_retry_scheduled_.exchange(true)) {
@@ -578,9 +586,16 @@ void GpuPciDevice::build_block_models() {
   }
 
   if (hqd_) {
+    if (!at_hub_) {
+      util::Logger::warn(std::format(
+          "{}: register-programmed compute queues require VMID mapping registers", name()));
+      models_complete_ = false;
+    }
+    hqd_->attach_at_hub(at_hub_);
     for (const OwnedBlockModel &owned : models_) {
       if (auto *hub = dynamic_cast<MemoryHubBlockModel *>(owned.model_.get())) {
         hqd_->attach_hub(*hub);
+        hub->attach_at_hub(at_hub_);
       }
     }
   }
@@ -603,7 +618,8 @@ bool GpuPciDevice::teardown_frontend_queues() {
     sdma_->teardown_queues();
   }
   const bool direct_complete = !hqd_ || hqd_->teardown_queues();
-  return mes_complete && direct_complete;
+  const bool mappings_released = !at_hub_ || at_hub_->teardown();
+  return mes_complete && direct_complete && mappings_released;
 }
 
 GpuPciDevice::SdmaPciEffectResult
@@ -914,6 +930,10 @@ uint64_t GpuPciDevice::sdma_pci_effect_count_for_test() {
 void GpuPciDevice::set_sdma_pci_effect_admitted_hook_for_test(std::function<void()> hook) {
   const std::lock_guard lock(sdma_effect_mutex_);
   sdma_effect_admitted_hook_for_test_ = std::move(hook);
+}
+
+amdgpu::AddressSpaceHandle GpuPciDevice::hqd_address_space_for_test(uint32_t vmid) const {
+  return at_hub_ ? at_hub_->binding(vmid).address_space : amdgpu::AddressSpaceHandle{};
 }
 
 void GpuPciDevice::deliver_cp_interrupt_for_test(uint32_t process_id, uint32_t event_id) {
@@ -1682,10 +1702,7 @@ bool GpuPciDevice::store_register(uint64_t byte_offset, uint32_t value,
       return false;
     }
     for (const OwnedBlockModel &owned : models_) {
-      owned.model_->observe_register_write(byte_offset, *this);
-    }
-    if (hqd_) {
-      if (auto change = hqd_->observe_queue_write(byte_offset, value)) {
+      if (auto change = owned.model_->begin_register_write(byte_offset, value, *this)) {
         const std::lock_guard lock(doorbell_inbox_mutex_);
         completion = [this, epoch = doorbell_reset_epoch_, change = std::move(change)] {
           if (auto frontend = acquire_frontend_operation(epoch)) {

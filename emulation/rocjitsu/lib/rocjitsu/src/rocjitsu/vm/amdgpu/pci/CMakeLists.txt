@@ -33,6 +33,7 @@ set(RJ_PCI_SOURCES
     sdma_block_model.cpp
     smu_block_model.cpp
     gfx1250/smu.cpp
+    at_hub_block_model.cpp
     gfx9/nbif_partition_registers.cpp
     hqd_block_model.cpp
 )

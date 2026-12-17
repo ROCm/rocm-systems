@@ -46,6 +46,7 @@ namespace rocjitsu {
 
 class SoC;
 class MesBlockModel;
+class AtHubBlockModel;
 class HqdBlockModel;
 class SdmaBlockModel;
 class SmuBlockModel;
@@ -222,6 +223,7 @@ public:
   [[nodiscard]] std::thread::id last_sdma_pci_effect_thread_for_test();
   [[nodiscard]] uint64_t sdma_pci_effect_count_for_test();
   void set_sdma_pci_effect_admitted_hook_for_test(std::function<void()> hook);
+  [[nodiscard]] amdgpu::AddressSpaceHandle hqd_address_space_for_test(uint32_t vmid) const;
   void deliver_cp_interrupt_for_test(uint32_t process_id, uint32_t event_id);
   void report_vm_fault_for_test(uint32_t process_id, uint64_t address, amdgpu::VmAccessKind access);
   [[nodiscard]] std::thread::id last_cp_interrupt_thread_for_test();
@@ -575,6 +577,7 @@ private:
   InterruptBlockModel *interrupts_ = nullptr;
   /// @brief Queue-owning adapters, borrowed from @ref models_.
   MesBlockModel *mes_ = nullptr;
+  AtHubBlockModel *at_hub_ = nullptr;
   HqdBlockModel *hqd_ = nullptr;
   SdmaBlockModel *sdma_ = nullptr;
   SmuBlockModel *smu_ = nullptr;

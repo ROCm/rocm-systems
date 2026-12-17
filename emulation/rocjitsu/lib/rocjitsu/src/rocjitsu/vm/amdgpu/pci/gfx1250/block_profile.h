@@ -27,6 +27,7 @@ inline constexpr PciBlockProfile kGfx1250Blocks = {
     .at_hub =
         {
             .version = kAtHub410Ip,
+            .vmid_mapping = nullptr,
         },
     .sdma =
         {
