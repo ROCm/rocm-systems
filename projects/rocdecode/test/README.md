@@ -256,6 +256,10 @@ The output ends with the per-demuxer "Decode status report" counts (the same wor
 `testScripts/run_rocDecodeSamples.py --check_decode_status 1`) and a summary box with one
 row per codec and demuxer. The exit status is 0 only if no decode failed.
 
+`test/test_stability_check.py` unit-tests the script without a GPU or ROCm install (a shell
+script stands in for `videodecode`, and the kernel log is scripted):
+`python3 test/test_stability_check.py`.
+
 ### Stability stream location
 
 Streams are located via `ROCDECODE_STABILITY_DIR` (default `$HOME/rocDecodeStability`),
