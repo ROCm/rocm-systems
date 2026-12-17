@@ -50,10 +50,13 @@ def test_app_dispatch_time(dispatch_times):
         key=lambda row: int(row["Dispatch_Id"]),
     )
     assert len(application) == 8
-    assert len(kernels) == 2 * len(application)
+    # Each application interval contributes two kernels. Builds with counted-queue support add two
+    # final kernels that exercise one signal first on the intercepted queue and then on a counted
+    # queue.
+    assert len(kernels) in (2 * len(application), 2 * len(application) + 2)
 
     # Each iteration queries the first kernel and then submits a second one with a barrier.
-    for query, kernel in zip(application, kernels[::2]):
+    for query, kernel in zip(application, kernels[: 2 * len(application) : 2]):
         assert int(query["End"]) - int(query["Start"]) == int(
             kernel["End_Timestamp"]
         ) - int(kernel["Start_Timestamp"])
