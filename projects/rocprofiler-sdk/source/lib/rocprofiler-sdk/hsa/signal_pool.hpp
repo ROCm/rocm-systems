@@ -62,6 +62,15 @@ construct_hsa_signal(signal_t&          signal,
                      const hsa_agent_t* consumers     = nullptr,
                      uint64_t           attributes    = 0);
 
+// Non-fatal counterpart to construct_hsa_signal: on HSA signal allocation failure, logs a warning
+// and leaves signal.value at handle 0 rather than aborting the process.
+signal_t&
+try_construct_hsa_signal(signal_t&          signal,
+                         hsa_signal_value_t initial_value = 0,
+                         uint32_t           num_consumers = 0,
+                         const hsa_agent_t* consumers     = nullptr,
+                         uint64_t           attributes    = 0);
+
 /**
  * @brief Get the signal pool object
  *

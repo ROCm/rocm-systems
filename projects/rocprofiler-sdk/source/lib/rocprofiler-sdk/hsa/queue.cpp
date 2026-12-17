@@ -409,7 +409,8 @@ WriteInterceptor(const void* packets,
     // a replay window's agent-wide drain and reader lock only see work that took the instrumented
     // path, so a dispatch forwarded untouched just before or during a window would escape both.
     const bool has_kernel_replay = kernel_replay::has_active_replay_contexts();
-    const bool has_range_replay  = range_replay::has_active_range_replay_contexts();
+    const bool has_range_replay =
+        range_replay::has_active_range_replay_contexts() || range_replay::any_range_open();
 
     if(pkt_count == 0 || (no_real_consumers && !graph_launch_active && !has_kernel_replay &&
                           !has_range_replay && !hip::event::is_active()))
@@ -1710,7 +1711,7 @@ Queue::invoke_write_interceptor(const void*                           packets,
 
 Queue::~Queue()
 {
-    sync();
+    if(!_synced_in_destroy) sync();
 
     if(_active_kernels.handle != 0 && _core_api.hsa_signal_destroy_fn != nullptr)
     {
@@ -1768,6 +1769,43 @@ Queue::create_signal(uint32_t attribute, hsa_signal_t* signal, bool use_pool)
         << " :: " << hsa::get_hsa_status_string(status);
 
     return nullptr;
+}
+
+bool
+Queue::try_create_signal(uint32_t          attribute,
+                         hsa_signal_t*     signal,
+                         bool              use_pool,
+                         pooled_signal_t** out_pooled)
+{
+    *signal = hsa_signal_t{.handle = 0};
+    if(out_pooled != nullptr) *out_pooled = nullptr;
+
+    if(auto* pool = get_signal_pool(); use_pool && pool && attribute == 0)
+    {
+        auto& _signal = pool->acquire(try_construct_hsa_signal, 0, 0, nullptr, attribute);
+        if(!_signal.in_use() || _signal.get().value.handle == 0)
+        {
+            if(_signal.in_use()) _signal.release();
+            return false;
+        }
+        *signal = _signal.get().value;
+        get_core_table()->hsa_signal_store_screlease_fn(*signal, 1);
+        if(out_pooled != nullptr) *out_pooled = &_signal;
+        return true;
+    }
+
+    if(!get_amd_ext_table() || !get_amd_ext_table()->hsa_amd_signal_create_fn) return false;
+    hsa_status_t status =
+        get_amd_ext_table()->hsa_amd_signal_create_fn(1, 0, nullptr, attribute, signal);
+    if((status != HSA_STATUS_SUCCESS && status != HSA_STATUS_INFO_BREAK) || signal->handle == 0)
+    {
+        *signal = hsa_signal_t{.handle = 0};
+        ROCP_WARNING << "hsa_amd_signal_create failed with error code " << status
+                     << " :: " << hsa::get_hsa_status_string(status);
+        return false;
+    }
+
+    return true;
 }
 
 void

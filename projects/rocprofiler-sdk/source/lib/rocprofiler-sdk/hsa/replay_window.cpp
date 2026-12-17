@@ -189,8 +189,12 @@ replay_drain_agent(hsa_agent_t agent, const replay_deadline_t& deadline)
 {
     auto* queue_controller = get_queue_controller();
     if(queue_controller == nullptr) return true;
+    if(queue_controller->has_retirement_timeout(agent)) return false;
 
-    const auto drained = [&]() { return agent_async_in_flight(*queue_controller, agent) == 0; };
+    const auto drained = [&]() {
+        return !queue_controller->has_retirement_timeout(agent) &&
+               agent_async_in_flight(*queue_controller, agent) == 0;
+    };
     return replay_wait_until([&](auto timeout) { return poll_for(drained, timeout); },
                              "this agent's async completion handler(s)",
                              deadline);

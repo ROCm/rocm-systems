@@ -109,10 +109,17 @@ fence_queue(const hsa::Queue& queue, const hsa::replay_deadline_t& deadline)
     // its signal would then have to be leaked.
     if(deadline.expired()) return false;
 
-    auto       signal        = hsa_signal_t{.handle = 0};
-    auto*      pooled_signal = hsa::Queue::create_signal(0, &signal, /*use_pool=*/true);
-    auto       leak_signal   = false;
-    const auto _release      = common::scope_destructor{[&]() {
+    auto                         signal        = hsa_signal_t{.handle = 0};
+    hsa::Queue::pooled_signal_t* pooled_signal = nullptr;
+    if(!hsa::Queue::try_create_signal(0, &signal, /*use_pool=*/true, &pooled_signal))
+    {
+        ROCP_WARNING << "range replay: host replay could not allocate a fence signal; "
+                        "the range will not be replayed";
+        return false;
+    }
+
+    auto       leak_signal = false;
+    const auto _release    = common::scope_destructor{[&]() {
         if(leak_signal) return;
         if(pooled_signal != nullptr)
             hsa::Queue::release_signal(pooled_signal);
@@ -120,21 +127,18 @@ fence_queue(const hsa::Queue& queue, const hsa::replay_deadline_t& deadline)
             queue.core_api().hsa_signal_destroy_fn(signal);
     }};
 
-    if(signal.handle != 0)
+    switch(hsa::replay_barrier_and_wait(queue, signal, deadline))
     {
-        switch(hsa::replay_barrier_and_wait(queue, signal, deadline))
-        {
-            case hsa::barrier_wait_result_t::completed: return true;
-            // Nothing reached the ring, so the signal goes back to the pool.
-            case hsa::barrier_wait_result_t::ring_full: return false;
-            case hsa::barrier_wait_result_t::timed_out:
-                // The barrier is still in the ring and the packet processor decrements this signal
-                // when it retires. Released, the signal could be handed to another dispatch or
-                // destroyed before that write, so it is leaked.
-                leak_signal = true;
-                return false;
-            case hsa::barrier_wait_result_t::not_submitted: break;
-        }
+        case hsa::barrier_wait_result_t::completed: return true;
+        // Nothing reached the ring, so the signal goes back to the pool.
+        case hsa::barrier_wait_result_t::ring_full: return false;
+        case hsa::barrier_wait_result_t::timed_out:
+            // The barrier is still in the ring and the packet processor decrements this signal
+            // when it retires. Released, the signal could be handed to another dispatch or
+            // destroyed before that write, so it is leaked.
+            leak_signal = true;
+            return false;
+        case hsa::barrier_wait_result_t::not_submitted: break;
     }
     ROCP_WARNING << "range replay: host replay could not fence a queue with a barrier; "
                     "relying on the application having synchronized the device";
@@ -202,23 +206,25 @@ state_digests(const host_range_state_t& host, std::vector<digest::region_digests
     return true;
 }
 
-void
+bool
 store_exit_digests(host_range_state_t& host)
 {
     auto digests = std::vector<digest::region_digests_t>{};
-    if(!state_digests(host, digests)) return;
+    if(!state_digests(host, digests)) return false;
     for(size_t i = 0; i < host.agents.size(); ++i)
         host.agents[i].exit_digests = std::move(digests[i]);
     for(size_t i = 0; i < host.regions.size(); ++i)
         host.regions[i].exit_digest = digests.back()[i];
     host.exit_digests_taken = true;
+    return true;
 }
 
-uint64_t
+std::optional<uint64_t>
 count_divergence(const host_range_state_t& host)
 {
+    if(!host.exit_digests_taken) return uint64_t{0};
     auto digests = std::vector<digest::region_digests_t>{};
-    if(!host.exit_digests_taken || !state_digests(host, digests)) return 0;
+    if(!state_digests(host, digests)) return std::nullopt;
 
     auto divergent = uint64_t{0};
     for(size_t i = 0; i < host.agents.size(); ++i)
@@ -557,7 +563,8 @@ finish_pass(range_context_t& ctx)
     if(!allocations_unchanged(host))
         return finish(ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE);
 
-    if(pass == 0 && divergence_check_enabled()) store_exit_digests(host);
+    if(pass == 0 && divergence_check_enabled() && !store_exit_digests(host))
+        return finish(ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED);
 
     // The application's own run always gets at least one re-execution once the tool asked for
     // replay: replay_continue_cb is not consulted before pass 1.
@@ -577,7 +584,9 @@ finish_pass(range_context_t& ctx)
         {
             settle_callback_gpu_work();
             if(!ctx.record.eligible()) return finish(ctx.record.status());
-            return finish(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED, count_divergence(host));
+            const auto divergence = count_divergence(host);
+            if(!divergence) return finish(ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED);
+            return finish(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED, *divergence);
         }
     }
 
@@ -588,7 +597,9 @@ finish_pass(range_context_t& ctx)
                         "stopping";
         settle_callback_gpu_work();
         if(!ctx.record.eligible()) return finish(ctx.record.status());
-        return finish(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED, count_divergence(host));
+        const auto divergence = count_divergence(host);
+        if(!divergence) return finish(ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED);
+        return finish(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED, *divergence);
     }
 
     // Writer locks in gpu_agents() order, taken without the lifetime lock held. They are not held

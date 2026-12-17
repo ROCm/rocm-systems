@@ -119,6 +119,13 @@ execute_config_callback(uint64_t                range_id,
 
     if(config_contexts.empty()) return plan;
 
+    // Resolve CLOSE's contexts before CONFIG ENTER, which may stop its own context. See
+    // range_plan_t.
+    tracing::populate_contexts(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY,
+                               ROCPROFILER_RANGE_REPLAY_CLOSE,
+                               plan.close_contexts,
+                               plan.close_correlation_ids);
+
     plan.config_data = make_data(range_id, rocprofiler_agent_id_t{.handle = 0}, 0);
 
     tracing::execute_phase_enter_callbacks(config_contexts,
@@ -136,12 +143,6 @@ execute_config_callback(uint64_t                range_id,
     plan.config_contexts          = std::move(config_contexts);
     plan.external_correlation_ids = std::move(extern_corr_ids);
     plan.user_data                = plan.config_contexts.front().user_data;
-
-    // Resolve CLOSE's contexts now, while the range is being admitted. See range_plan_t.
-    tracing::populate_contexts(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY,
-                               ROCPROFILER_RANGE_REPLAY_CLOSE,
-                               plan.close_contexts,
-                               plan.close_correlation_ids);
 
     if(plan.pass_count_cb)
     {
