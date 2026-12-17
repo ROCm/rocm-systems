@@ -313,9 +313,10 @@ failure notification.
 
 In controlled mode, every dispatch completion must be a fresh, dedicated tracked
 signal initialized to `1`. In application mode, the original dispatch completion
-may be null or a tracked counter with one pending owner. The adapter observes a
-private completion and forwards one release decrement to a nonzero original
-counter. The [multi-entry runner](../tests/patch/consan/consan_multi_entry_runner.cpp)
+may be null. On a qualified ROCr runtime with tracked completions explicitly
+enabled, a tracked signal may have one pending dispatch owner. The adapter
+observes a private completion and publishes the corresponding update to the
+tracked signal. The [multi-entry runner](../tests/patch/consan/consan_multi_entry_runner.cpp)
 uses null dispatch completions and waits for its tracked following-barrier signal;
 that remains a supported application pattern.
 
@@ -330,11 +331,12 @@ their signals are tracked. Clients must use bounded waits: a discarded barrier w
 untracked signal can retain its initial value, and a dependency requiring `0`
 is not satisfied by the failure value `-1`.
 
-The failure notification releases a waiter for a value less than `1`, but does
-not mean that the kernel ran. Accept only exactly `0` as normal completion, and
-check it before reading kernel output. A timeout or any other completion value
-is an execution failure.
-The [example runner](../tests/patch/consan/consan_hsa_runner.cpp) enforces these checks.
+A successful individual dispatch can leave a counter positive, for example
+after a decrement from `2` to `1`. A positive count means the final wait is
+still pending. At the final wait for a value less than `1`, require exactly
+`0` before reading kernel output. The rejection notification `-1` can release
+that wait, and both `-1` and a timeout indicate failure. The
+[example runner](../tests/patch/consan/consan_hsa_runner.cpp) enforces this check.
 
 Keep resources alive until their ownership handoffs have drained. The controlled
 runner uses a successful `rj_consan_drain()` before releasing each completed
@@ -364,11 +366,13 @@ This adapter imposes no additional limit on the number of live system-memory
 compute queues; queue creation remains subject to ROCR and system resources.
 For HIP, set `DEBUG_CLR_AQL_DEV_QUEUE=0` and `DEBUG_CLR_DEV_SIGNALS=0` before
 HIP initializes. These select system-memory AQL rings and individually created
-host signals. On systems with a device signal pool and no attached profiler,
-CLR can otherwise allocate stream signals through
-`hsa_amd_signal_batch_create` even with a system-memory ring. Batch signals
-bypass the individual create hooks. Device pools without host atomics also
-cannot support the observer's host decrement.
+host signals for HIP streams. On systems with a device signal pool and no
+attached profiler, CLR can otherwise allocate stream signals through
+`hsa_amd_signal_batch_create` even with a system-memory ring. Pooled segmented
+HIP graphs can still allocate host signals through that batch API with both
+flags set. Batch signals bypass the individual create hooks. A graph segment
+that uses such a signal as a kernel dispatch completion is rejected as untracked.
+Device pools without host atomics also cannot support the observer's host update.
 Queues created through `hsa_amd_queue_create` before image loading are supported.
 Queue priority and CU mask are retained. Freeze resolves every entry before
 publishing bindings, and kernel objects must be distinct across the admitted
@@ -377,10 +381,17 @@ nonzero private segments, and descriptor register allocations larger than their
 metadata requirement.
 Selected-entry qualification retains its stricter register and ISA requirements.
 
-The application packet profile accepts standard dispatches and AMD extended format 3
-dispatches with null completion or a signal tracked through the installed
-core/AMD signal-create hooks. ROCR callback batches are split
-in their original order, up to the shared 1024-execution budget. Hardware workgroup
+The application packet profile accepts standard dispatches and AMD extended
+format 3 dispatches. Dispatches use null completion by default. Set
+`RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS=1` only with a ROCr runtime validated
+to drain expanded intercept callbacks at full wrapped-ring capacity without a
+new application doorbell. ROCr exposes no capability for this retry guarantee.
+With the opt-in, the completion handle must be tracked through the installed
+core/AMD signal-create hooks. An idle tracked signal on a rejected dispatch
+receives the failure value `-1`.
+
+The adapter prepares each ROCr callback in packet order, up to the shared
+1024-execution budget, and writes the admitted prefix in one call. Hardware workgroup
 limits and required workgroup shapes are checked; the metadata flat bound is
 retained as inventory rather than imposing the selected detector's launch bound
 on native packets. The completion field changes to a fresh runtime-owned
@@ -391,11 +402,15 @@ unsupported.
 Multiple launches may remain pending. Each tracked nonzero completion signal
 may belong to one pending dispatch. After observing exactly zero on the private
 signal, the observer copies the proxy's dispatch timestamps to the original
-host signal, performs one release decrement and releases its lease. The
-original signal can then be reset and reused. The adapter uses the plain
-handle for host operations and preserves supported packet timestamp hints on
-the proxy. Destroying a pending signal or sharing it across pending dispatches
-rejects. Selected arguments and report storage remain owned through the
+host signal, updates its value with release ordering, and releases its lease.
+The update subtracts one for a counter and stores zero with
+`AMD_SIGNAL_HINT_VALUE_BINARY`. The adapter uses the plain handle for host
+operations and preserves supported packet timestamp hints on the proxy.
+`AMD_SIGNAL_HINT_INTR_NONE` and `AMD_SIGNAL_HINT_INTR_ON_ZERO` require an
+eventless signal, since ROCr host operations can notify the event on every
+update. HIP can use `DEBUG_CLR_SIGNAL_HINTS=0` to select default completion
+modes. A signal can be reset and reused after forwarding. Destroying a pending
+signal or sharing it across pending dispatches rejects. Selected arguments and report storage remain owned through the
 independent snapshot.
 
 A packet with the barrier bit set must follow the forwarded completions of
@@ -537,8 +552,8 @@ completion never requires rereading application-owned kernargs.
 Selected packets retain their representation, dependency signal, cluster
 geometry, performance hints and barrier bit. They replace kernargs/completion and
 strengthen acquire/release fences to SYSTEM for report visibility. The application
-adapter accepts a null completion or a tracked completion counter and forwards
-one release decrement to a tracked counter. Packets with the barrier bit set
+adapter accepts a null completion or, when enabled on a qualified runtime,
+forwards the completion to a tracked signal. Packets with the barrier bit set
 follow earlier forwarded completions on the same queue, as in the native
 application path. Saved completion evidence certifies private completion and
 visibility. It carries no single-queue or nonoverlap guarantee.
@@ -575,8 +590,8 @@ selected analysis scope. Controlled execution records the enforced single-queue,
 nonoverlap, profiling-disabled and system fine-grained conditions. It also records
 completion, visibility and successful forwarding to the original application
 signal. Application execution records system fine-grained transport and private
-completion visibility. The adapter forwards a release decrement when the
-application supplies a tracked counter. The capture evidence records private
+completion visibility. When tracked completions are enabled, the adapter
+publishes the release update to the tracked signal. The capture evidence records private
 completion visibility for either application completion form. Both modes
 require an independent owning snapshot before report storage can be reused.
 
