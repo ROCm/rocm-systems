@@ -119,7 +119,6 @@ WDDMDevice::WDDMDevice(D3DKMT_HANDLE adapter, LUID adapter_luid, uint32_t node_i
     pr_rocr_info("WDDM version: unknown\n");
 
   CreateDevice();
-  // The ML workload setting is applied later, through SetMlWorkload().
   CreatePagingQueue();
   InitCmdbufInfo();
   QuerySegmentInfo();
@@ -128,7 +127,6 @@ WDDMDevice::WDDMDevice(D3DKMT_HANDLE adapter, LUID adapter_luid, uint32_t node_i
 WDDMDevice::~WDDMDevice() {
   if (init_status_ == kDeviceSuccess ) {
     DestroyPagingQueue();
-    SetMlWorkload(false);
     DestroyDevice();
   }
 
@@ -426,48 +424,6 @@ bool WDDMDevice::DestroyPagingQueue(void) {
 
   pr_err("fail %x\n", ret);
   return false;
-}
-
-bool WDDMDevice::SetMlWorkload(bool enable) {
-  std::lock_guard<std::mutex> lock(ml_workload_lock_);
-  if (ml_workload_applied_ == enable) return true;
-
-  // FillinPowerOptPrivData: restore == false applies the ML workload optimization.
-  if (!SetPowerOptimization(/*restore=*/!enable)) return false;
-  ml_workload_applied_ = enable;
-  return true;
-}
-
-bool WDDMDevice::SetPowerOptimization(bool restore) {
-  void *priv_data;
-  int priv_size;
-
-  priv_size = Wkmi::GetPowerOptPrivDataSize();
-  priv_data = malloc(priv_size);
-  if (priv_data == nullptr) return false;
-  memset(priv_data, 0, priv_size);
-  Wkmi::FillinPowerOptPrivData(priv_data, restore);
-
-  D3DKMT_ESCAPE d3dkmt_escape;
-  memset(&d3dkmt_escape, 0, sizeof(d3dkmt_escape));
-
-  d3dkmt_escape.hAdapter              = adapter_;
-  d3dkmt_escape.hDevice               = device_;
-  d3dkmt_escape.hContext              = 0; //KMD only use device to identify the process
-  d3dkmt_escape.Type                  = D3DKMT_ESCAPE_DRIVERPRIVATE;
-  d3dkmt_escape.pPrivateDriverData    = priv_data;
-  d3dkmt_escape.PrivateDriverDataSize = priv_size;
-  d3dkmt_escape.Flags.HardwareAccess  = true;
-
-  NTSTATUS status = DXCORE_CALL(D3DKMTEscape(&d3dkmt_escape));
-  pr_debug("status %d, restore %d\n", status, restore);
-  free(priv_data);
-
-  if (status != STATUS_SUCCESS) {
-    pr_err("ML workload power optimization escape failed, status %x, restore %d\n", status, restore);
-    return false;
-  }
-  return true;
 }
 
 void WDDMDevice::UpdatePageFence(uint64_t fence_value) {

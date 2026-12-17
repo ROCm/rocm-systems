@@ -555,19 +555,6 @@ public:
   /// @return HSA_STATUS_SUCCESS if the driver successfully sets the persisting cache size.
   virtual hsa_status_t SetPersistingCacheSize(uint32_t node_id, uint64_t cache_size) = 0;
 
-  /// @brief Declare (enable) or release (!enable) an ML workload on a GPU node. Backends with no
-  /// such control keep this default.
-  /// @param[in] node_id Node ID of the agent.
-  /// @param[in] enable true to declare the workload, false to release it.
-  /// @return HSA_STATUS_SUCCESS if the driver applied the setting,
-  /// HSA_STATUS_ERROR_INVALID_ARGUMENT if this backend does not support it, or HSA_STATUS_ERROR if
-  /// the driver rejected the request.
-  virtual hsa_status_t SetMlWorkload(uint32_t node_id, bool enable) {
-    (void)node_id;
-    (void)enable;
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
   /// @brief Checks if the accelerator is ready to be used.
   /// @param[in] agent Agent to check the readiness of.
   /// @param[out] ready True if the accelerator is ready, false otherwise.

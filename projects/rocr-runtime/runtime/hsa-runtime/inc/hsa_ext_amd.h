@@ -102,10 +102,9 @@
  * - 1.40 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS
  * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
  * - 1.42 - hsa_amd_log_flag_t: HSA_AMD_LOG_FLAG_MEM, HSA_AMD_LOG_FLAG_ERROR
- * - 1.43 - hsa_amd_agent_set_attribute: HSA_AMD_AGENT_ATTRIBUTE_ML_WORKLOAD
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
-#define HSA_AMD_INTERFACE_VERSION_MINOR 43
+#define HSA_AMD_INTERFACE_VERSION_MINOR 42
 
 #ifdef __cplusplus
 extern "C" {
@@ -4685,18 +4684,6 @@ typedef enum hsa_amd_agent_attribute_s {
    * The type of this attribute is size_t.
    */
   HSA_AMD_AGENT_ATTRIBUTE_REQUEST_PERSISTING_L2_CACHE_SIZE,
-
-  /**
-   * Declare (true) or release (false) an ML workload on the agent. The kernel
-   * driver may hold a power policy while it is set. A runtime that serves ML
-   * or ROCm work, such as HIP, sets it. The value stays until the agent is
-   * destroyed and is visible to other clients in the process. Setting the
-   * same value twice is not an error.
-   *
-   * The type of this attribute is bool. hsa_amd_agent_set_attribute returns
-   * ::HSA_STATUS_ERROR_INVALID_ARGUMENT on backends with no such control.
-   */
-  HSA_AMD_AGENT_ATTRIBUTE_ML_WORKLOAD,
 
 } hsa_amd_agent_attribute_t;
 

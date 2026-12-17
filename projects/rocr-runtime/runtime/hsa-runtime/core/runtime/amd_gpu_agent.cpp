@@ -1214,15 +1214,6 @@ void GpuAgent::PreloadBlits() {
 }
 
 void GpuAgent::ReleaseResources() {
-  // Another snapshot ref can keep the device after this agent is gone.
-  {
-    std::lock_guard<std::mutex> lock(ml_workload_mutex_);
-    if (ml_workload_enabled_) {
-      if (driver().SetMlWorkload(node_id(), false) == HSA_STATUS_SUCCESS)
-        ml_workload_enabled_ = false;
-    }
-  }
-
   if (this->Enabled()) {
     this->Disable();
 
@@ -3202,13 +3193,6 @@ hsa_status_t GpuAgent::SetAgentAttribute(hsa_agent_info_t attribute, void* value
       if (status != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       persisting_l2_cache_size_ = requested;
       break;
-    }
-    case HSA_AMD_AGENT_ATTRIBUTE_ML_WORKLOAD: {
-      const bool enable = *((bool*)value);
-      std::lock_guard<std::mutex> lock(ml_workload_mutex_);
-      const hsa_status_t status = driver().SetMlWorkload(node_id(), enable);
-      if (status == HSA_STATUS_SUCCESS) ml_workload_enabled_ = enable;
-      return status;
     }
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;

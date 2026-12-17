@@ -116,7 +116,6 @@ hsaKmtMemoryGetCpuAddr;
 hsaKmtMemoryCpuMap;
 hsaKmtGetAmdGPUDeviceFd;
 hsaKmtSetPersistingCacheSize;
-hsaKmtSetMlWorkload;
 rocdxg_smi_get_device_count;
 rocdxg_smi_get_device_info;
 rocdxg_smi_get_vram_usage;
