@@ -187,26 +187,25 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
       RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_HALF |
           RJ_INTERNAL_ARITH_ALU_CLAMP |
           (Half ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0));
-  if constexpr (Gfx12) {
-    // Existing gfx1201 exception captures: full half domain or a fixed FP32
-    // sign/exponent/mantissa corpus. Inactive signaling NaNs contribute nothing.
-    uint64_t hash = capture_hash_seed;
-    Registers<2, Lanes> r;
-    for (int lane = 0; lane < Lanes; ++lane) {
-      r.v[0][lane] = Half ? 0x7c01 : 0x7f800001;
-    }
-    for (int i = 0; i < 65536; ++i) {
-      r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
-      uint32_t status = 0xffffff80U;
-      ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                     WaveMask<Lanes>(1), 0, r.v[1], r.v[0], &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
-      hash = capture_hash_word(hash, status & 127);
-    }
-    static const uint64_t hashes[] = {0x913b970847c228c5ULL, 0xe20e76a163b6a725ULL,
-                                      0xf472e5e37b9f5087ULL, 0x07408432d8c13fa5ULL};
-    EXPECT_EQ(hash, hashes[(Half ? 0 : 2) + int(cosine)]);
+  // gfx1151 (MODE 0xf0) and gfx1201 give the same causes over every FP16 input
+  // and this FP32 sample. Inactive signaling NaNs contribute nothing.
+  constexpr uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
+  uint64_t hash = capture_hash_seed;
+  Registers<2, Lanes> r;
+  for (int lane = 0; lane < Lanes; ++lane) {
+    r.v[0][lane] = Half ? 0x7c01 : 0x7f800001;
   }
+  for (int i = 0; i < 65536; ++i) {
+    r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
+    uint32_t status = 0xffffff80U;
+    ASSERT_EQ(call(flags, WaveMask<Lanes>(1), 0, r.v[1], r.v[0], &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    hash = capture_hash_word(hash, status & 127);
+  }
+  static const uint64_t hashes[] = {0x913b970847c228c5ULL, 0xe20e76a163b6a725ULL,
+                                    0xf472e5e37b9f5087ULL, 0x07408432d8c13fa5ULL};
+  EXPECT_EQ(hash, hashes[(Half ? 0 : 2) + int(cosine)]);
 }
 } // namespace
 

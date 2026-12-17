@@ -2098,8 +2098,8 @@ int rj_internal_arith_v_cmpx_class_f64_w64_gfx12(uint64_t flags, uint64_t exec_m
                                                  uint64_t instruction_flags, uint64_t *d,
                                                  const uint32_t *const *a, const uint32_t *b);
 
-// Gfx11 and gfx1150 use this comparison profile. Gfx1100 supplies proxy evidence
-// for gfx115x. DX10_CLAMP_OFF enables guest INV/DEN in reporting modes.
+// The gfx1151 replay matches the gfx1100 comparison profile with instruction CLAMP clear.
+// DX10_CLAMP_OFF enables guest INV/DEN in reporting modes.
 // bit_exact_strict_with_fp_status reduces INVALID and INPUT_DENORM on incoming EXEC. CLAMP signals
 // quiet NaNs too. Constant F/T require selected operands when reporting with DX10_CLAMP_OFF.
 // Numeric-only F/T and empty EXEC can omit both operands. Errors precede writes.
