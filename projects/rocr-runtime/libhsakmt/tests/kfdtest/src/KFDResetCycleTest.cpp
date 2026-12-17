@@ -55,6 +55,8 @@
  *                          the device state must match the state before the
  *                          first cycle, and the median reset latency of the last
  *                          10 cycles must be at most twice that of the first 10.
+ *                          In the last 10 cycles the long-lived child's median
+ *                          may exceed the fresh children's by at most 1 s.
  *                          No full GPU reset may happen.
  *   CycleNoLeakFullReset   a probe, then one full GPU reset (amdgpu_gpu_recover)
  *                          while a child holds working queues, then another
@@ -128,13 +130,15 @@
  *   failed queue creation (an exhausted SDMA pool, too many queues) as a warning
  *   or error, and with HWS many queues make the kernel warn that the runlist is
  *   oversubscribed, so those messages are allowed in the kernel log.
- * - The latency check only catches a trend between the start and the end of one
- *   run; it has no absolute limit. Both 10-cycle windows mix fresh and long-lived
- *   cycles, and the latency is dominated by the fixed preemption timeout, so the
- *   2x check only catches a large slowdown: a slowdown confined to the long-lived
- *   process must exceed about 3x to fail. The medians of the long-lived (even) and
- *   the fresh (odd) cycles of the last window are logged separately for
- *   inspection.
+ * - The latency checks have no absolute limit. The 2x check compares the start
+ *   and the end of one run; both 10-cycle windows mix fresh and long-lived cycles
+ *   and the latency is dominated by the fixed preemption timeout, so it only
+ *   catches a large slowdown. A slowdown confined to the long-lived process (whose
+ *   reset state KFD never clears) is caught by the second check instead: in the
+ *   last window, the median of the long-lived (even) cycles may exceed that of the
+ *   fresh (odd) cycles by at most kLongLivedSlackMs. Both run in the same window on
+ *   the same device, so the comparison does not depend on the preemption timeout;
+ *   a long-lived process that is faster than fresh ones is not a failure.
  */
 
 using ::testing::AssertionFailure;
@@ -160,6 +164,9 @@ const unsigned int kMaxCycles = 100000;
 // Cycles between two probes, and cycles in each latency median.
 const unsigned int kProbeEvery = 10;
 const unsigned int kLatencyWindow = 10;
+// How much slower than fresh children the long-lived child's median reset latency
+// may be in the last window.
+const HSAuint64 kLongLivedSlackMs = 1000;
 // Most compute queues and most SDMA queues a probe creates.
 const unsigned int kProbeCap = 128;
 const unsigned int kSdmaProbeCap = 256;
@@ -649,7 +656,8 @@ HSAuint64 DoubledMedianOf(const std::vector<HSAuint64> &latencies, unsigned int 
  * after every cycle. No full GPU reset may happen, the device state at the end must
  * match the state before the first cycle (VRAM within the fixture's tolerance), and
  * the median reset latency of the last 10 cycles must be at most twice that of the
- * first 10. The loop stops at the first failing cycle, probe or kernel-log check.
+ * first 10; in the last 10 cycles the median of the long-lived child may exceed that
+ * of the fresh children by at most 1 s. The loop stops at the first failing cycle, probe or kernel-log check.
  */
 TEST_F(KFDResetTest, CycleNoLeak) {
     TEST_START(TESTPROFILE_RUNALL);
@@ -791,12 +799,17 @@ TEST_F(KFDResetTest, CycleNoLeak) {
     LOG() << "Median reset latency: first " << kLatencyWindow << " cycles "
           << MedianStr(first2) << " ms, last " << kLatencyWindow << " cycles "
           << MedianStr(last2) << " ms" << std::endl;
-    // Logged only: see Limitations in the file comment.
+    const HSAuint64 longLived2 = DoubledMedianOf(latencies, lastFrom, cycles, 0);
+    const HSAuint64 fresh2 = DoubledMedianOf(latencies, lastFrom, cycles, 1);
     LOG() << "Median reset latency of cycles " << lastFrom << ".." << cycles
-          << ": long-lived child (even cycles) "
-          << MedianStr(DoubledMedianOf(latencies, lastFrom, cycles, 0)) << " ms, fresh "
-          << "children (odd cycles) "
-          << MedianStr(DoubledMedianOf(latencies, lastFrom, cycles, 1)) << " ms" << std::endl;
+          << ": long-lived child (even cycles) " << MedianStr(longLived2) << " ms, fresh "
+          << "children (odd cycles) " << MedianStr(fresh2) << " ms" << std::endl;
+    // long-lived <= fresh + slack, on doubled medians.
+    EXPECT_LE(longLived2, fresh2 + 2 * kLongLivedSlackMs)
+        << "reset latency of the long-lived child degraded: in cycles " << lastFrom << ".."
+        << cycles << " its median " << MedianStr(longLived2) << " ms exceeds the fresh "
+        << "children's median " << MedianStr(fresh2) << " ms by more than "
+        << kLongLivedSlackMs << " ms";
     // last <= 2 * first, on doubled medians.
     EXPECT_LE(last2, 2 * first2) << "reset latency degraded: median of the last "
                                  << kLatencyWindow << " cycles " << MedianStr(last2)
