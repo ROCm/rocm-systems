@@ -92,6 +92,8 @@ Follow these steps to attach the profiler to a running process and profile:
 
    To detach the profiler from the target application, press "Enter" in the terminal where ``rocprofv3`` is running. You can also send SIGINT (Ctrl+C) to ``rocprofv3`` to detach from the target.
 
+   When standard input isn't interactive, for example when ``rocprofv3`` runs from a script or CI job with standard input closed or redirected from ``/dev/null``, there's no Enter to read. ``rocprofv3`` prints a warning and exits with status 0, and the profiler stays attached until the target exits, which writes the output. To profile for a set time instead, use ``--attach-duration-msec``.
+
 5. The profiling data will be saved in the format specified using ``output-format``.
 
 .. _duration-specific:

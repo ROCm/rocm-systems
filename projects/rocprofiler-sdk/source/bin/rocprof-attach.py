@@ -550,6 +550,7 @@ def parse_arguments(args=None):
         "-d",
         "--attach-duration-msec",
         help="""Sets the amount of time in milliseconds the profiler will be attached before detaching. When unset, the profiler will wait until Enter is pressed or SIGINT (Ctrl+C) to detach.
+  If standard input reaches end-of-file first, for example when run from a script, the profiler stays attached until the target exits.
   Can also be specified in environment variable ROCPROF_ATTACH_DURATION. This option overrides the environment variable if both are set.""",
         type=int,
         required=False,
@@ -666,7 +667,19 @@ def attach(
     if attach_duration_msec is None:
         sys.stdout.write("Press Enter to detach...")
         sys.stdout.flush()  # Force the prompt to appear immediately
-        input()  # Now wait for input
+        try:
+            input()  # Now wait for input
+        except EOFError:
+            # Detaching here would end collection moments after it started, so the target
+            # keeps profiling until it exits, which writes the output.
+            print()
+            _warning(
+                "No keyboard input to press Enter, so profiling continues until PID "
+                f"{pid} exits (for example, rocprofv3 is running from a script or CI job). "
+                f"PID {pid} stays attached and its profiling output is written when it "
+                "exits. Use --attach-duration-msec to profile for a set time and then detach"
+            )
+            return
     else:
         print(f"Attaching for {attach_duration_msec} msec...\n")
         sys.stdout.flush()

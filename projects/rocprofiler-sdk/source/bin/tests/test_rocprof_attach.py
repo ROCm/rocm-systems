@@ -29,6 +29,7 @@ fake filesystem, so no real process is inspected or attached to.
 """
 
 import glob
+import io
 import os
 import re
 import sys
@@ -185,6 +186,13 @@ def _main(rocprof_attach, *args):
     )
 
 
+def _main_interactive(rocprof_attach, monkeypatch, stdin):
+    """Runs without an attach duration, so the detach waits for Enter on stdin."""
+    monkeypatch.delenv("ROCPROF_ATTACH_DURATION", raising=False)
+    monkeypatch.setattr(rocprof_attach.sys, "stdin", io.StringIO(stdin))
+    return rocprof_attach.main(["--attach", f"{PID}", "--attach-children=false"])
+
+
 # ------------------------------------------------------------------------------------------------
 # launcher
 # ------------------------------------------------------------------------------------------------
@@ -216,6 +224,34 @@ def test_default_attach_library_uses_runtime_soname(
     assert not fake_rocattach.rocattach_attach_tree.calls
     assert not fake_rocattach.rocattach_detach_tree.calls
     _output(capsys)
+
+
+def test_enter_detaches(rocprof_attach, target, fake_rocattach, monkeypatch, capsys):
+    target.run_sdk(OTHER_LIBDIR)
+    target.add_thread(PID + 1, "rocp-bg-attach")
+
+    assert _main_interactive(rocprof_attach, monkeypatch, "\n") == 0
+    assert fake_rocattach.rocattach_attach.calls == [(PID,)]
+    assert fake_rocattach.rocattach_detach.calls == [(PID,)]
+    out, err = _output(capsys)
+    assert "Press Enter to detach" in out
+    assert "no keyboard input" not in err
+
+
+def test_stdin_eof_stays_attached(
+    rocprof_attach, target, fake_rocattach, monkeypatch, capsys
+):
+    """A script or CI job has no Enter to read, so the target stays attached until it exits."""
+    target.run_sdk(OTHER_LIBDIR)
+    target.add_thread(PID + 1, "rocp-bg-attach")
+
+    assert _main_interactive(rocprof_attach, monkeypatch, "") == 0
+    assert fake_rocattach.rocattach_attach.calls == [(PID,)]
+    assert not fake_rocattach.rocattach_detach.calls
+    _, err = _output(capsys)
+    assert "WARNING: No keyboard input to press Enter" in err
+    assert f"until PID {PID} exits" in err
+    assert "--attach-duration-msec" in err
 
 
 def test_default_tool_library_matches_rocprofv3(rocprof_attach, rocprofv3):
