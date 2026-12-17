@@ -249,6 +249,28 @@ class WatchTable : public ::testing::Test {
     return texts;
   }
 
+  // The samples the cache holds for the field, also those too old to be returned, which only
+  // a clean-up drops (get_cache_stats() lists each field as "<gpu,field:count>").
+  size_t held_samples(uint32_t gpu, rdc_field_t field) {
+    const std::string stats = cache_->get_cache_stats();
+    const std::string key = "<" + std::to_string(gpu) + "," + std::to_string(field) + ":";
+    const size_t at = stats.find(key);
+    return at == std::string::npos ? 0 : std::stoul(stats.substr(at + key.size()));
+  }
+
+  // The number of the field's samples that the cache returns through rdc_field_get_value_since().
+  size_t readable_samples(uint32_t gpu, rdc_field_t field) {
+    size_t samples = 0;
+    uint64_t since = 0;
+    rdc_field_value value = {};
+    for (uint64_t next = 0; samples < 100 && cache_->rdc_field_get_value_since(
+                                                 gpu, field, since, &next, &value) == RDC_ST_OK;
+         since = next) {
+      samples++;
+    }
+    return samples;
+  }
+
   std::shared_ptr<amd::rdc::RdcGroupSettingsImpl> groups_ =
       std::make_shared<amd::rdc::RdcGroupSettingsImpl>(std::make_shared<OnePartition>());
   std::shared_ptr<amd::rdc::RdcCacheManagerImpl> cache_ =
@@ -422,6 +444,53 @@ TEST_F(WatchTable, EventSamplesFollowTheSampleLimitOfTheirWatch) {
             (std::vector<std::string>{"fault 3", "fault 4"}));
 }
 
+// The watch gives its limits to the cache: they hold for each new sample, before any clean-up.
+TEST_F(WatchTable, AWatchsSampleLimitHoldsBeforeTheFirstCleanUp) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 60, 2), RDC_ST_OK);
+  const uint64_t now = now_ms();
+  for (int i = 1; i <= 4; i++) {
+    deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault " + std::to_string(i), now + i);
+  }
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+
+  // No update_all(), which would clean up
+  EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT),
+            (std::vector<std::string>{"fault 3", "fault 4"}));
+}
+
+TEST_F(WatchTable, ASampleLimitHoldsForEachUpdate) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  // Due at every update, and 2 samples at most
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, field_group(RDC_FI_POWER_USAGE), 1, 60, 2),
+            RDC_ST_OK);
+  for (int i = 0; i < 5; i++) {
+    ASSERT_EQ(update_all(), std::vector<RdcFieldKey>{RdcFieldKey(0, RDC_FI_POWER_USAGE)});
+  }
+  // The first update also cleaned up, the next four, within a second of it, did not.
+  EXPECT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 2u);
+}
+
+// A field's limits are the largest that its watches set. A job watches its fields with limits
+// of 0: starting one keeps the samples that another watch of those fields holds.
+TEST_F(WatchTable, AJobKeepsTheSamplesThatAnotherWatchHolds) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  // Due at every update; kept for 60 s, 10 at most
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, field_group(RDC_FI_POWER_USAGE), 1, 60, 10),
+            RDC_ST_OK);
+  for (int i = 0; i < 3; i++) {
+    update_all();
+  }
+  ASSERT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 3u);
+
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gpus, job, 1, gauges_), RDC_ST_OK);
+  EXPECT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 3u);
+  update_all();
+  EXPECT_EQ(readable_samples(0, RDC_FI_POWER_USAGE), 4u);
+}
+
 TEST_F(WatchTable, EventSamplesFollowTheAgeLimitOfTheirWatch) {
   const rdc_gpu_group_t gpus = group("gpus", {0});
   const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
@@ -441,15 +510,19 @@ TEST_F(WatchTable, EventSamplesFollowTheAgeLimitOfTheirWatch) {
 TEST_F(WatchTable, EventSamplesOfAnUnwatchedFieldStillAgeOut) {
   const rdc_gpu_group_t gpus = group("gpus", {0});
   const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
-  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 60, 10), RDC_ST_OK);
+  // Samples are kept for 1 s, and 10 at most. "old" is 600 ms old when it arrives.
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 1, 10), RDC_ST_OK);
   const uint64_t now = now_ms();
-  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "old", now - 120000);
+  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "old", now - 600);
   deliver(0, RDC_EVNT_NOTIF_VMFAULT, "new", now);
   ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
   ASSERT_EQ(watch_table_.rdc_field_unwatch(gpus, faults), RDC_ST_OK);
 
-  // The clean-up keeps applying the limits of the watch that cached them.
+  // The clean-up keeps applying the limits of the watch that cached them: "old" is over 1 s old
+  // now, and is dropped, not only hidden from reads.
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
   update_all();
+  EXPECT_EQ(held_samples(0, RDC_EVNT_NOTIF_VMFAULT), 1u);
   EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT), (std::vector<std::string>{"new"}));
   // The telemetry module never watched the event field, so it is not told to stop.
   EXPECT_TRUE(modules_->telemetry->unwatched.empty());
@@ -460,10 +533,10 @@ TEST_F(WatchTable, EverySampleOfAnUnwatchedFieldAgesOut) {
   const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
   // Samples are kept for 1 s, and 1000 at most.
   ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 1, 1000), RDC_ST_OK);
-  // 400 events of one millisecond 1.2 s ago, the field's last update. The cache dates them a
-  // millisecond apart, the last one 399 ms later.
-  const uint64_t then = now_ms() - 1200;
-  for (int i = 0; i < 400; i++) {
+  // 1000 events of one millisecond 700 ms ago, the field's last update. The cache dates them a
+  // millisecond apart, the last one 999 ms later.
+  const uint64_t then = now_ms() - 700;
+  for (int i = 0; i < 1000; i++) {
     deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault " + std::to_string(i), then);
   }
   while (!events_->queued.empty()) {
@@ -471,13 +544,15 @@ TEST_F(WatchTable, EverySampleOfAnUnwatchedFieldAgesOut) {
   }
   ASSERT_EQ(watch_table_.rdc_field_unwatch(gpus, faults), RDC_ST_OK);
 
-  // The field's last update is more than 1 s old, but the cache dated its last samples less.
+  // 400 ms later the field's last update is more than 1 s old, but the cache dated its last
+  // samples less: the clean-up keeps them.
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
   update_all();
-  ASSERT_FALSE(cached_events(0, RDC_EVNT_NOTIF_VMFAULT).empty());
+  ASSERT_GT(held_samples(0, RDC_EVNT_NOTIF_VMFAULT), 0u);
   // The next clean-up, a second later, evicts them too.
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
   update_all();
-  EXPECT_TRUE(cached_events(0, RDC_EVNT_NOTIF_VMFAULT).empty());
+  EXPECT_EQ(held_samples(0, RDC_EVNT_NOTIF_VMFAULT), 0u);
 }
 
 TEST_F(WatchTable, EventFieldsAreNotWatchedByTheTelemetryModule) {
@@ -722,7 +797,8 @@ TEST(Cache, CountsOnlyTheSamplesItHolds) {
   amd::rdc::RdcCacheManagerImpl cache(10);
   const uint64_t now = now_ms();
   testing::internal::CaptureStdout();
-  // 10 samples are not more than 10. Eviction leaves 2 of them, and 8 more make 10 again.
+  // 10 samples are not more than 10. Eviction leaves 2 of them, and the 8 more stay within its
+  // limit of 2: a count that missed the drops would reach 18.
   for (uint64_t i = 0; i < 10; i++) {
     cache.rdc_update_cache(0, util_sample(now + i, 1));
   }

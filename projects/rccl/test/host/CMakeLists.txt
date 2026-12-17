@@ -339,7 +339,8 @@ foreach(_dda_param
     "RCCL_PARAM(DdaLLOneShotThreshold, \"DDA_LL_ONESHOT_THRESHOLD\", (size_t)(1) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128OneShotThreshold, \"DDA_LL128_ONESHOT_THRESHOLD\", (size_t)(4) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128AsyncWire, \"DDA_LL128_ASYNC_WIRE\", 0)"
-    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)")
+    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)"
+    "RCCL_PARAM(DdaAgHier, \"DDA_AG_HIER\", 0)")
   rccl_assert_source_line("${_rccl_src_root}/rccl_wrap.cc" "${_dda_param}" "algorithms/dda/dda-coll-seams.cc")
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/dda-coll-seams.cc" "${_dda_param}"
     "the rccl_wrap.cc DDA param")
@@ -1247,6 +1248,7 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollectives collectives-test.cc
     fakes/profiler_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
+    fakes/sched_stubs.cc
     fakes/strongstream_stubs.cc
     fakes/sym_kernels_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
@@ -1477,6 +1479,17 @@ if(_MICRO_BUILD_SYM_KERNELS)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/tuning/host_tests.cmake")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroProfilerExampleCe -- plugins/profiler/example/profiler_plugin_ce.cc
+# ---------------------------------------------------------------------------
+# The unit is the example plugin compiled unhipified, so the binary links no RCCL fakes.
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroProfilerExampleCe profiler-example-ce-test.cc
+  OBJECT_PREFIX rccl-root-obj)
+# -iquote resolves the plugin's quoted "profiler.h" and "err.h" to its own nccl/ headers ahead
+# of RCCL's; fakes/profiler_example_cuda/ supplies the cuda_runtime.h it includes.
+set_source_files_properties(profiler-example-ce-test.cc PROPERTIES COMPILE_OPTIONS
+  "-iquote;${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/profiler/example/nccl;-I${CMAKE_CURRENT_SOURCE_DIR}/fakes/profiler_example_cuda")
 
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroProxy -- src/proxy.cc

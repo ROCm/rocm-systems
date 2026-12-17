@@ -366,6 +366,16 @@ table SystemManifestDef {
   endpoints: [SystemEndpointDef];
   links: [SystemLinkDef];
   coherence_domains: [SystemCoherenceDomainDef];
+  // Opt in to KFD SDMA engine recommendations on a direct fabric mesh.
+  // libhsakmt includes advertised GPUs in its default VRAM map.
+  advertise_sdma_peer_links: bool = false;
+}
+
+/// Execution-plugin output sink configuration. Parsed by PluginLoader from the
+/// same top-level JSON as the VM config.
+table PluginSinkDef {
+  types: [string];
+  dir: string;
 }
 
 /// Top-level simulation configuration.
@@ -423,6 +433,13 @@ table SimulationConfig {
   profile_aliases: [string];
   // Appended to preserve the field IDs shared with checkpoints.
   statistics: StatisticsConfig;
+  // Optional trusted host dispatch level. Omission detects CPU and OS capabilities.
+  host_cpu_level: string;
+  // Required in JSON. Append to preserve the field IDs shared with binary checkpoints.
+  config_version: uint32;
+  // Optional execution-plugin sink configuration. The simulator schema accepts
+  // it so the plugin layer can consume it from the original JSON.
+  sinks: PluginSinkDef;
 }
 
 root_type SimulationConfig;

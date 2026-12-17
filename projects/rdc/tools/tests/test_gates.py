@@ -950,8 +950,8 @@ BAD = [
         "energy",
         FETCHER,
         "after",
-        "      RDC_FI_GPU_TEMP,     // temperature_edge\n",
-        "      RDC_FI_GPU_ENERGY,   // energy\n",
+        "  const std::set<rdc_field_t> rdc_bulk_fields = {\n",
+        "      RDC_FI_GPU_ENERGY,  // energy\n",
         "G1b",
     ),
     (

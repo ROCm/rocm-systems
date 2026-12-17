@@ -14,11 +14,11 @@ namespace rocjitsu::arith {
 // Evaluate a wave in eight-lane chunks, preserving masked lanes and the opposite half.
 void half_mad_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                         const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  const int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   for (int lane = 0; lane < 32; lane += 8) {
     auto load = [&](const uint32_t *p, uint32_t m) {
       return half_input(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p + lane)),
-                        m & RJ_ARITH_ALU_HIGH_A ? 16 : 0, m);
+                        m & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0, m);
     };
     auto x = load(a, mode), y = load(b, mode >> 1), z = load(c, mode >> 2);
     // Half products are exact in FP32; FMA retains the required FP32 sum rounding.

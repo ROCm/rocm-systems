@@ -336,7 +336,7 @@ private:
   uint32_t batch_events_processed_ = 0;
   uint32_t batch_events_before_first_async_ = 0;
   uint32_t async_events_before_first_batch_event_ = 0;
-  Tick first_async_tick_ = TICK_MAX;
+  Tick first_async_tick_ = kMaxTick;
   Event inject_event_{this, EventType::TIMER_CALLBACK};
   Event batch_event_{this, EventType::TIMER_CALLBACK};
   Event async_event_{this, EventType::TIMER_CALLBACK};
@@ -378,7 +378,7 @@ private:
   uint32_t retry_count_ = 0;
   uint32_t retries_processed_ = 0;
   uint32_t retries_before_local_ = 0;
-  Tick local_tick_ = TICK_MAX;
+  Tick local_tick_ = kMaxTick;
   Event inject_event_{this, EventType::TIMER_CALLBACK};
   Event local_event_{this, EventType::TIMER_CALLBACK};
   Event retry_event_{this, EventType::TIMER_CALLBACK};
@@ -394,7 +394,7 @@ public:
     observed_event_.set_handler([this](Tick tick, Message *) { observed_tick_ = tick; });
   }
 
-  void startup() override { schedule_event(&inject_event_, TICK_MAX - 1); }
+  void startup() override { schedule_event(&inject_event_, kMaxTick - 1); }
 
   Tick observed_tick() const { return observed_tick_; }
 
@@ -1383,7 +1383,7 @@ TEST(TerminationTest, FiniteHorizonStopsBeforeSaturatedEvent) {
       } else {
         root->add_child(std::make_unique<ScheduledPrimaryComponent>("primary0", 10));
       }
-      auto late = std::make_unique<ProducerComponent>("late1", 1, TICK_MAX,
+      auto late = std::make_unique<ProducerComponent>("late1", 1, kMaxTick,
                                                       /*register_primary=*/false);
       ProducerComponent *late_ptr = late.get();
       root->add_child(std::move(late));
@@ -1687,7 +1687,7 @@ namespace {
 /// Waits for a peer partition by re-arming its own event every tick, the way the
 /// command processor re-checks a doorbell whose grid is still running on another
 /// XCD. It schedules nothing during startup: the engine has to come up fully
-/// quiescent so the first barrier publishes TICK_MAX, which is the state the
+/// quiescent so the first barrier publishes kMaxTick, which is the state the
 /// stall has to survive.
 class PeerWaitComponent : public Component {
 public:
@@ -1733,8 +1733,8 @@ private:
 // Regression: a partition that re-arms its own event while waiting on a peer must
 // not be able to run the epoch loop by itself.
 //
-// An engine that comes up with nothing scheduled publishes TICK_MAX at its first
-// barrier. TICK_MAX is the absence of a horizon, not an infinite one, but the
+// An engine that comes up with nothing scheduled publishes kMaxTick at its first
+// barrier. kMaxTick is the absence of a horizon, not an infinite one, but the
 // epoch loop used to compare against it like any other bound -- so the first
 // partition to receive async work processed events, and everything those handlers
 // re-armed, without ever arriving at the next barrier. Its peers stayed parked in
@@ -1772,9 +1772,9 @@ TEST(TerminationTest, QuiescentEpochDoesNotStrandPeersAtTheBarrier) {
   ASSERT_TRUE(engine.wait_until_started());
 
   // Let the engine settle into the quiescent state first. Nothing is scheduled,
-  // so the first barrier publishes TICK_MAX within microseconds of startup; the
+  // so the first barrier publishes kMaxTick within microseconds of startup; the
   // kick has to land after that, because an engine that never reaches a
-  // TICK_MAX barrier does not exercise this at all.
+  // kMaxTick barrier does not exercise this at all.
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
   // Kick the waiter from a foreign thread, exactly as a doorbell write does.
@@ -2050,7 +2050,7 @@ TEST(AsyncCausalityTest, IdlePeerUsesLastCommittedTickAsAsyncFloor) {
       engine.topology().set_root(std::move(root));
       ASSERT_NO_FATAL_FAILURE(build_with_manual_partitions(engine, 2, partition_by_name_suffix));
 
-      Tick callback_tick = TICK_MAX;
+      Tick callback_tick = kMaxTick;
       Event callback(peer, EventType::TIMER_CALLBACK,
                      [&](Tick tick, Message *) { callback_tick = tick; });
       Event post(primary, EventType::TIMER_CALLBACK, [&](Tick, Message *) {
@@ -2306,7 +2306,7 @@ TEST(AsyncCausalityTest, NextTickTimestampSaturatesAtTickMax) {
   ExitStatus exit = engine.run();
 
   EXPECT_EQ(exit.reason, ExitReason::COMPLETED);
-  EXPECT_EQ(component->observed_tick(), TICK_MAX);
+  EXPECT_EQ(component->observed_tick(), kMaxTick);
 }
 
 // ============================================================================

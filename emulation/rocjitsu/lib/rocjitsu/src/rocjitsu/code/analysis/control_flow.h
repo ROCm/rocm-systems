@@ -6,26 +6,39 @@
 
 #pragma once
 
+#include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include <cstdint>
 
 namespace rocjitsu {
 
-/// @brief Whether an instruction ends the current program path.
+/// @brief Whether an instruction encodes software trap ID 2.
 ///
-/// @details ROCr reserves trap ID 2 for assertion/abort handling. Unlike other
-/// S_TRAP IDs, that path does not resume at the following instruction, so every
-/// CFG construction pass must treat it like an ordinary PROGRAM_TERMINATOR.
-[[nodiscard]] inline bool is_program_path_terminator(const Instruction &inst) {
-  if ((inst.flags() & PROGRAM_TERMINATOR) != 0) {
-    return true;
-  }
+/// @details Trap ID 2 is an abort only when the caller establishes a terminating
+/// handler contract. Offline analysis cannot infer that contract from the ISA.
+[[nodiscard]] inline bool is_software_trap_two(const Instruction &inst, rocjitsu::IsaFamily arch) {
   if ((inst.flags() & SOFTWARE_TRAP) == 0 || inst.size() != sizeof(uint32_t)) {
     return false;
   }
   const uint32_t *raw = inst.raw_encoding();
-  return raw != nullptr && static_cast<uint16_t>(raw[0]) == 2;
+  const uint32_t trap_id_mask =
+      (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5) ? 0xfu : 0xffu;
+  return raw != nullptr && (raw[0] & trap_id_mask) == 2;
+}
+
+/// @brief Whether an instruction ends the current program path.
+/// @param assume_trap_two_aborts Preserve the established ROCr abort contract
+/// for existing callers; offline checkers pass false when a handler may be absent.
+[[nodiscard]] inline bool
+is_program_path_terminator(const Instruction &inst,
+                           rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Invalid,
+                           bool assume_trap_two_aborts = true) {
+  if (is_software_trap_two(inst, arch)) {
+    return assume_trap_two_aborts;
+  }
+  return (inst.flags() & PROGRAM_TERMINATOR) != 0;
 }
 
 /// @brief Whether an indirect branch can also continue at the next instruction.

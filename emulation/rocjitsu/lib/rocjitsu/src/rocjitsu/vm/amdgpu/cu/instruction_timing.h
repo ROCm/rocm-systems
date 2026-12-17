@@ -8,6 +8,7 @@
 
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 
@@ -62,6 +63,27 @@ struct InstructionTiming {
     return inst->writes_pc() || inst->is_waitcnt() || inst->is_barrier() || inst->suspends_wave();
   }
 
+  /// @brief Every wait-counter increment @p inst can make at issue on @p arch:
+  /// the counters classify() reserves for it.
+  /// @details They come from the decoder's memory-issue obligations. An
+  /// instruction without them counts what the wait checker's per-operation
+  /// rules (WaitcheckTarget::classify_events()) say it does, in the units
+  /// MemoryWaitScoreboard::issue_units() gives. On RDNA4, `s_sendmsg`,
+  /// `s_get_barrier_state` and `s_barrier_signal_isfirst` count KMCNT,
+  /// `s_sendmsg_rtn_*` two KMCNT units (the send and the returned value),
+  /// `global_wb` and `global_wbinv` STORECNT, `ds_param_load` EXPCNT, and
+  /// `s_prefetch_data` nothing; on CDNA3 `s_sendmsg` counts LGKMCNT.
+  /// Counters without a memory-pipeline equivalent, such as XCNT, are left
+  /// out. On an architecture the wait checker does not model, the block
+  /// decides. These are simulator approximations.
+  /// ComputeUnitCore::issue_charges() reports these for an instruction that
+  /// completes outside the memory pipeline.
+  /// @param inst Decoded instruction.
+  /// @param arch The architecture @p inst was decoded for.
+  /// @returns One entry per increment; empty for an instruction that counts none.
+  static MemoryPipeline::WaitCounterTokens issue_counters(const Instruction &inst,
+                                                          rocjitsu::IsaFamily arch);
+
   /// @brief Classify a decoded instruction, taking ownership of it.
   /// @details Register hazards come from InstDefUse at @p wave_size, so a
   /// wave-mask SGPR operand covers one SGPR in Wave32 and a pair in Wave64.
@@ -81,12 +103,9 @@ struct InstructionTiming {
   /// never missed, but the same index in different banks aliases.
   /// Selector-encoded special registers (e.g.
   /// `s_mov_b32 exec_lo, ...`) are not visible to InstDefUse. Counters come
-  /// from the decoder's memory-issue obligations, or from the block if none
-  /// are recorded; a message that returns a value (`s_sendmsg_rtn_*`) issues
-  /// through SALU but counts two KMCNT units, one for the send and one for the
-  /// returned value, as MemoryWaitScoreboard::issue_units() does. These are
-  /// simulator approximations.
+  /// from issue_counters().
   /// @param inst Decoded instruction.
+  /// @param arch The architecture @p inst was decoded for.
   /// @param pc Byte address the instruction was fetched from.
   /// @param wave_size Lanes in the wave that executes it, 32 or 64.
   /// @param vgpr_msb The VGPR bank of each operand role before the instruction
@@ -96,7 +115,8 @@ struct InstructionTiming {
   ///        banks, or to compare VGPRs by encoded index.
   /// @returns The timing view, or nullopt for an instruction in no execution block.
   static std::optional<InstructionTiming> classify(std::unique_ptr<const Instruction> inst,
-                                                   uint64_t pc, uint8_t wave_size,
+                                                   rocjitsu::IsaFamily arch, uint64_t pc,
+                                                   uint8_t wave_size,
                                                    const VgprMsbBanks *vgpr_msb = nullptr);
 };
 

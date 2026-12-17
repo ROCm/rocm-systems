@@ -23,6 +23,8 @@ class SimulationEngine;
 }
 
 namespace rocjitsu {
+
+class Instruction;
 template <typename Isa> class AmdgpuIsaOperand;
 
 namespace amdgpu {
@@ -83,8 +85,8 @@ public:
   bool observes_register_access() const;
   bool debug_active() const;
   rocjitsu::IsaFamily arch() const;
+  uint64_t host_cpu_flags() const;
   uint64_t arithmetic_flags() const;
-  bool force_scalar() const;
   uint64_t shader_cycles() const;
   ImageAddressConfig image_address_config() const;
   uint32_t cus_per_shader_array() const;
@@ -132,6 +134,8 @@ public:
   void report_tensor_dma_memory_access(const TensorDmaMemoryAccessObservation &access);
   bool observes_tensor_dma_issue() const;
   void report_tensor_dma_issue(const TensorDmaIssueObservation &issue);
+  /// A load into LDS issued by `inst` has written its bytes to the wave's LDS.
+  void report_lds_destination_written(const Instruction &inst);
   bool observes_lds_barrier_arrival() const;
   void report_lds_barrier_arrival(const LdsBarrierArrivalObservation &arrival);
 

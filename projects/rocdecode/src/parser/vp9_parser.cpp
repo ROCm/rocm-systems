@@ -109,13 +109,15 @@ ParserResult Vp9VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
         } else {
             // Init Roc decoder for the first time or reconfigure the existing decoder
             if (new_seq_activated_) {
-                new_seq_activated_ = false;
                 if ((ret = FlushDpb()) != PARSER_OK) {
                     return ret;
                 }
+                // Keep new_seq_activated_ set when the callback rejects the sequence, so that the
+                // next frame calls it again instead of being decoded without a decoder.
                 if ((ret = NotifyNewSequence(&uncompressed_header_)) != PARSER_OK) {
                     return ret;
                 }
+                new_seq_activated_ = false;
             }
 
             if (uncompressed_header_.show_existing_frame) {
