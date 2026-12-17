@@ -136,7 +136,10 @@ Translation and final verification require every runtime-loaded executable byte
 to reside in one `SHF_ALLOC | SHF_EXECINSTR` section named `.text`. Inputs with
 another allocated executable section, or with executable bytes only in a
 differently named section, fail closed instead of leaving an unaudited stream in
-the output object.
+the output object. An input with no `.text` at all is refused too; a data-only
+object keeps an empty `.text`. Translation checks these and the other ELF layout
+assumptions in `dbi-design.md` with `RewritableCodeObject::verify()` before it
+examines any record.
 
 Executable entries use the same preservation contract as translation and ELF
 patching: kernel descriptors, relocation-backed function tables, allocated
@@ -145,14 +148,10 @@ target-less dynamic zero-addend `R_AMDGPU_ABS32_LO`, `R_AMDGPU_ABS32_HI`,
 `R_AMDGPU_RELATIVE64` addends into `.text`. The explicit-symbol forms store,
 respectively, the low 32 bits, high 32 bits, full 64 bits, or truncated 32 bits
 of the relocated symbol value. A target-less record that names code (an
-`R_AMDGPU_RELATIVE64` addend into `.text`, or a symbol defined there) counts
-only when an `SHF_ALLOC` section contains its write address (an
-explicit-target record follows its target section's flag). ROCr still writes a
-target-less slot that no section covers, so when growing `.text` moves such a
-slot, translation refuses instead of leaving an old code address there.
-Handling a slot no section covers is deferred: when growth leaves such a slot
-in place, translation accepts the object and the pointer can keep its old code
-address.
+`R_AMDGPU_RELATIVE64` addend into `.text`, or a symbol defined there) always
+writes inside an allocated data section: translation refuses an input with a
+loader write anywhere else before translating. An explicit-target record
+follows its target section's flag.
 
 ROCr derives dynamic `STT_OBJECT`, `STT_AMDGPU_HSA_KERNEL`, and `STT_FUNC`
 addresses from `st_value`; only `STT_FUNC` is treated here as a
@@ -174,10 +173,10 @@ carry, such as one past the last LOAD, is left as it is instead of refusing the
 rewrite.
 
 An `ET_DYN` `SHT_RELA` section is malformed when its nonzero `sh_info` is out of
-range or names an `SHT_NULL` section. Translation rejects that section metadata
-before inspecting individual relocation records. The later `R_AMDGPU_NONE` and
-text-relocation compatibility checks therefore skip malformed sections; the
-earlier structural rejection owns the diagnostic.
+range or names an `SHT_NULL` section. Translation refuses that section metadata,
+and `R_AMDGPU_NONE` in a target-less `RELA` section, before inspecting
+individual relocation records. The text-relocation compatibility checks
+therefore skip malformed sections; the earlier refusal owns the diagnostic.
 
 Relocation sections explicitly targeting non-allocated sections are likewise
 metadata and do not create executable entries. If a runtime-referenced source
