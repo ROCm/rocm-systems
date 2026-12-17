@@ -101,6 +101,49 @@ performs a synchronous operation on the same word used by the owner.
 These operations have no modeled link latency. The selected stock driver
 uses uncached peer PTEs. Cacheable peer coherence remains unqualified.
 
+### Iris SDMA queues in a guest
+
+Iris calls ROCm XIO's `create_queue` and `create_host_queue` for each local
+peer. The guest's AMDGPU driver owns the KFD topology. The simulator's
+`system.advertise_sdma_peer_links` setting only affects daemon clients.
+
+On a PCIe pair, inspect both directions in
+`/sys/class/kfd/kfd/topology/nodes/*/p2p_links/*/properties`. A peer can
+have `recommended_sdma_engine_id_mask 0` even though its source has PCIe
+SDMA engines. Without an xGMI physical ID the XIO version used by Iris
+passes engine ID `-1` to KFD on that direction. KFD rejects the queue.
+
+For [ROCm XIO at 3d46d7e](https://github.com/ROCm/rocm-xio/tree/3d46d7e2456167eb0c8953a8028f1f766812c58e),
+apply the guest library patch before building the wheel. Start in the
+rocjitsu directory and set `XIO` to a clean checkout of that revision.
+The example builds for gfx950. Install the wheel in the guest Python
+environment that runs Iris.
+
+```sh
+fix="$PWD/patches/rocm-xio/pcie-sdma-fallback.patch"
+git -C "$XIO" apply --check "$fix"
+git -C "$XIO" apply "$fix"
+CMAKE_ARGS="-DOFFLOAD_ARCH=gfx950" python3 -m pip wheel --no-deps "$XIO"
+```
+
+After installing `iris[sdma]` in the guest, set `WHEEL` to the path of that
+patched wheel and replace the dependency installed by Iris. Both wheels
+report version 0.1.0.
+
+```sh
+python3 -m pip install --force-reinstall --no-deps "$WHEEL"
+```
+
+The fallback uses local engine 0 only for a matching PCIe peer with no
+recommendation or OAM mapping, at least one local engine and no prohibition
+on peer DMA. Existing recommendations still win. Set
+`ROCM_XIO_SDMA_DEBUG=1` in the guest. Exercise at least one PCIe direction
+with `recSdmaEngIdMask=0x0` and `fallbackEngineId=-1`, and verify XIO
+requests `engineId=0` for that direction. Check `create_queue_status=0`
+in both directions. Verify the copied bytes and
+remote completion counter as well. Drop the patch once the XIO version in
+the guest handles PCIe links without a recommendation.
+
 ## GPU VM hardware path
 
 The guest uses the selected AMDGPU and AMDKFD driver with the ordinary GFXHUB,
