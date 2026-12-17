@@ -248,13 +248,6 @@ SPI Utilization:
   Workgroup Manager Utilization:
     rst: Percentage of GPU active cycles where the Shader Processor Input is busy dispatching wavefronts. High SPI busy indicates active workload dispatch. Low values may suggest insufficient parallelism or dispatch bottlenecks limiting GPU utilization.
     unit: Percent
-Wave Dispatch Statistics:
-  Dispatched Wavefronts:
-    rst: Total number of compute wavefronts dispatched by the Shader Processor Input. This represents the work scheduled for execution on the shader engines. Compare with completed wavefronts to identify dispatch-related bottlenecks.
-    unit: Wavefronts
-  Wave Dispatch Rate:
-    rst: Average wavefronts dispatched per GPU active cycle. Values greater than one indicate parallel dispatch across multiple shader engines. Low dispatch rates may indicate workload submission bottlenecks or insufficient parallelism in the application.
-    unit: Wavefronts per Cycle
 WGP Utilization:
   WGP Utilization:
     rst: Percentage of GPU-active cycles that are Sequencer busy cycles.

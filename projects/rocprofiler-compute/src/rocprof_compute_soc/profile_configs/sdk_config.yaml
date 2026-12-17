@@ -858,13 +858,6 @@ rocprofiler-sdk:
       block: SPI
       event: 50
     - architectures:
-      - gfx1100
-      - gfx1101
-      - gfx1102
-      - gfx1103
-      block: SPI
-      event: 49
-    - architectures:
       - gfx908
       - gfx90a
       - gfx942
@@ -2900,15 +2893,12 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
-      block: TCP
-      event: 17
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: TCP
-      event: 18
+      event: 17
   - name: TCP_REQ
     description: Total cache line accesses
     properties: []
@@ -2954,15 +2944,12 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
-      block: TCP
-      event: 39
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: TCP
-      event: 40
+      event: 39
   - name: GRBM_GUI_ACTIVE_sum
     description: ''
     properties: []
@@ -23298,7 +23285,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 42
+      event: 41
   - name: TCP_GL1_REQ_READ_128B
     description: ''
     properties: []
@@ -23309,7 +23296,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 32
+      event: 31
   - name: TCP_GL1_REQ_READ
     description: ''
     properties: []
@@ -23320,7 +23307,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 31
+      event: 30
   - name: TCP_GL1_REQ_WRITE
     description: ''
     properties: []
@@ -23331,7 +23318,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 34
+      event: 33
   - name: TCP_GL1_TCP_BACK_PRESSURE
     description: ''
     properties: []
@@ -23342,7 +23329,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 52
+      event: 51
   - name: TCP_REQ_READ
     description: ''
     properties: []
