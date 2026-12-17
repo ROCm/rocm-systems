@@ -119,25 +119,15 @@ def test_get_arch_alias_to_panel_id_maps_view_aliases_to_block_ids(monkeypatch):
 
 def test_metric_details_lists_blocks_tables_and_metrics():
     """A metric shows its label or library name, the library unit when the table
-    has a unit column, and a one-line description. Without sys_info, a per-channel
-    table lists no metrics."""
-    assert loader.metric_details(LISTED_VIEWS, LISTED_METRICS, None) == {
+    has a unit column, and a one-line description. A per-channel table lists no
+    metrics."""
+    assert loader.metric_details(LISTED_VIEWS, LISTED_METRICS) == {
         "0": ("Top Stats", "", ""),
         "11": ("Compute", "", ""),
         "11.1": ("Pipeline", "", ""),
         "11.1.0": ("IPC", "Instr/cycle", "Instructions per cycle."),
         "11.1.1": ("Read Rate", "GB/s", "Read bandwidth."),
         "11.2": ("Per Channel", "", ""),
-    }
-
-
-def test_metric_details_lists_a_metric_per_channel_with_sys_info():
-    details = loader.metric_details(LISTED_VIEWS, LISTED_METRICS, {"total_l2_chan": 2})
-
-    channels = {key: value for key, value in details.items() if key.startswith("11.2.")}
-    assert channels == {
-        "11.2.0": ("Channel 0", "", "Read bandwidth."),
-        "11.2.1": ("Channel 1", "", "Read bandwidth."),
     }
 
 

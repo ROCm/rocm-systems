@@ -37,8 +37,10 @@ namespace {
 
 using amd::rdc::RdcCacheManagerImpl;
 
-// Starts job `id` in the cache on GPUs 0 to gpus - 1, with one field.
-rdc_status_t start(RdcCacheManagerImpl* cache, const char id[64], uint32_t gpus) {
+// Starts job `id` in the cache on GPUs 0 to gpus - 1, with one field and the GPUs' counters at
+// `gauges`.
+rdc_status_t start(RdcCacheManagerImpl* cache, const char id[64], uint32_t gpus,
+                   const rdc_gpu_gauges_t& gauges = {}) {
   rdc_group_info_t group{};
   group.count = gpus;
   for (uint32_t i = 0; i < gpus; i++) {
@@ -47,7 +49,7 @@ rdc_status_t start(RdcCacheManagerImpl* cache, const char id[64], uint32_t gpus)
   rdc_field_group_info_t fields{};
   fields.count = 1;
   fields.field_ids[0] = RDC_FI_GPU_TEMP;
-  return cache->rdc_job_start_stats(id, group, fields, {});
+  return cache->rdc_job_start_stats(id, group, fields, gauges);
 }
 
 TEST(JobCacheTest, AJobIsThereOnceItsStartHasWorked) {
@@ -78,6 +80,38 @@ TEST(JobCacheTest, AFailedCallLeavesTheJobInfoAsItWas) {
   EXPECT_EQ(memcmp(&info, &before, sizeof(info)), 0) << "a job that does not exist";
   EXPECT_EQ(cache.rdc_job_get_stats(too_big, {}, &info), RDC_ST_MAX_LIMIT);
   EXPECT_EQ(memcmp(&info, &before, sizeof(info)), 0) << "a job with too many GPUs";
+}
+
+// A job counts the PCIe errors that a counter adds while it runs. A counter without a value at the
+// job's start, at a read or at the stop, or one that went back, counts none: not its whole value,
+// nor, after the stop, its value at the start.
+TEST(JobCacheTest, PcieErrorsCountOnlyWhatTheCountersAddedWhileTheJobRan) {
+  RdcCacheManagerImpl cache;
+  const char id[64] = "pcie";
+  const rdc_gpu_gauges_t at_start = {{{0, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}, 1000},
+                                     {{0, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}, 50}};
+  ASSERT_EQ(start(&cache, id, 1, at_start), RDC_ST_OK);
+  cache.rdc_job_start_done(id);
+
+  const rdc_gpu_gauges_t now = {{{0, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}, 1007},
+                                {{0, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}, 500},
+                                {{0, RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}, 40}};
+  rdc_job_info_t info{};
+  ASSERT_EQ(cache.rdc_job_get_stats(id, now, &info), RDC_ST_OK);
+  EXPECT_EQ(info.gpus[0].pcie_nak_sent_count_acc, 7u);
+  EXPECT_EQ(info.gpus[0].pcie_nak_rcvd_count_acc, 0u);                // no value at the start
+  EXPECT_EQ(info.gpus[0].pcie_lc_perf_other_end_recovery_count, 0u);  // went back
+  EXPECT_EQ(info.summary.pcie_nak_sent_count_acc, 7u);
+  ASSERT_EQ(cache.rdc_job_get_stats(id, {}, &info), RDC_ST_OK);
+  EXPECT_EQ(info.gpus[0].pcie_nak_sent_count_acc, 0u);  // no value at the read
+
+  // The stop reads NAKs sent only: the stopped job keeps those, and counts no recoveries rather
+  // than the 50 at its start.
+  ASSERT_EQ(cache.rdc_job_stop_stats(id, {{{0, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}, 1009}}), RDC_ST_OK);
+  ASSERT_EQ(cache.rdc_job_get_stats(id, {}, &info), RDC_ST_OK);
+  EXPECT_EQ(info.gpus[0].pcie_nak_sent_count_acc, 9u);
+  EXPECT_EQ(info.gpus[0].pcie_lc_perf_other_end_recovery_count, 0u);
+  EXPECT_EQ(info.summary.pcie_nak_sent_count_acc, 9u);
 }
 
 }  // namespace

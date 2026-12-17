@@ -209,7 +209,7 @@ class RocProfCompute_Base:
             resolved_exec_path = Path(exec_candidate).resolve()
 
             # Detect bare Python interpreter (no script, no -c/-m) regardless
-            # of ML API tracing — this always hangs the profiler.
+            # of ML API tracing. This always hangs the profiler.
             is_python = re.match(r"^python[0-9.]*$", resolved_exec_path.name)
             script_index: Optional[int] = None
             skip_flag: Optional[str] = None
@@ -269,7 +269,7 @@ class RocProfCompute_Base:
         gen_sysinfo(
             workload_dir=args.output_directory,
             app_cmd=args.remaining,
-            skip_roof=args.no_roof or not self._soc.roofline_selected(),
+            skip_roof=not self._soc.roofline_selected(),
             mspec=self._soc._mspec,
         )
 
@@ -385,6 +385,7 @@ class RocProfCompute_Base:
         pc_sampling = PCSamplingProfile(
             args=args,
             profiler=self.__profiler,
+            native_tool_used=native_tool_path is not None,
         )
         if self.__profiler == "rocprofiler-sdk":
             options = self.get_profiler_options(native_tool_path=native_tool_path)

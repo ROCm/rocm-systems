@@ -9,7 +9,7 @@ import copy
 import re
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import config
 from rocprof_compute_soc.metric_library.loader import METRIC_LIBRARY_PARENT_ARCH
@@ -30,8 +30,6 @@ from utils.utils_common import (
 # Kinds of view tables, which are also the data source keys of the panel configs.
 METRIC_TABLE = "metric_table"
 RAW_CSV_TABLE = "raw_csv_table"
-# The per-channel table size that the machine's number of L2 channels sets.
-TOTAL_L2_CHANNELS = "$total_l2_chan"
 # A view file is named after its panel id, e.g. 0300_memory_chart.yaml.
 VIEW_FILE_RE = re.compile(r"^(\d\d00)_[a-z0-9_]+\.yaml$")
 # The views that every arch shows, by panel id. They show the workload's CSV files,
@@ -127,22 +125,20 @@ def metric_label(entry: Dict[str, Any], metrics: Dict[str, Dict[str, Any]]) -> s
 def metric_details(
     views: Dict[int, Dict[str, Any]],
     metrics: Dict[str, Dict[str, Any]],
-    sys_info: Optional[Dict[str, Any]],
 ) -> Dict[str, Tuple[str, str, str]]:
     """Map the block, table and metric ids of the views to (name, unit,
-    description). Without sys_info, per-channel tables have no metrics.
+    description). Per-channel tables have no metrics.
 
     Args:
         views: The arch's views (load_views()).
         metrics: The arch's MetricLibrary.metrics.
-        sys_info: The machine's specs, which give the number of channels.
     """
     details = {}
     for panel_id, view in views.items():
         details[str(panel_id // 100)] = (view["view"], "", "")
         for table_id, table in numbered_view_tables(panel_id, view):
             if table.get("render", METRIC_TABLE) == METRIC_TABLE:
-                details.update(_table_details(table_id, table, metrics, sys_info))
+                details.update(_table_details(table_id, table, metrics))
     return details
 
 
@@ -239,13 +235,12 @@ def _table_details(
     table_id: int,
     table: Dict[str, Any],
     metrics: Dict[str, Dict[str, Any]],
-    sys_info: Optional[Dict[str, Any]],
 ) -> Dict[str, Tuple[str, str, str]]:
     """Map the id of a metric table and of each of its metrics to (name, unit,
     description)."""
     table_key = format_table_id(table_id)
     details = {table_key: (table["title"], "", "")}
-    for index, (name, row) in enumerate(_named_rows(table, metrics, sys_info)):
+    for index, (name, row) in enumerate(_named_rows(table, metrics)):
         metric = metrics.get(row.get("metric"))
         unit = ""
         if "unit" in table["header"] and metric is not None:
@@ -258,32 +253,12 @@ def _table_details(
 def _named_rows(
     table: Dict[str, Any],
     metrics: Dict[str, Dict[str, Any]],
-    sys_info: Optional[Dict[str, Any]],
 ) -> List[Tuple[str, Dict[str, Any]]]:
-    """Return each row of a metric table with the name it shows. A per-channel
-    table has a row for each channel, and none without sys_info."""
-    rows = [(metric_label(row, metrics), row) for row in table["metrics"]]
-    channels = table.get(PLACEHOLDER_RANGE_KEY)
-    if channels is None:
-        return rows
-    if sys_info is None:
+    """Return each metric of a metric table with the name it shows. A per-channel
+    table has none."""
+    if PLACEHOLDER_RANGE_KEY in table:
         return []
-    return [
-        (name.replace(placeholder, str(channel)), row)
-        for placeholder, count in channels.items()
-        for name, row in rows
-        for channel in range(_channel_count(count, sys_info))
-    ]
-
-
-def _channel_count(count: Union[int, str], sys_info: Dict[str, Any]) -> int:
-    """Return the number of channels of a per-channel table: a number, or the
-    machine's number of L2 channels."""
-    if isinstance(count, int):
-        return count
-    if count != TOTAL_L2_CHANNELS:
-        console_error(f'Built-in var "{count}" is not supported')
-    return int(sys_info["total_l2_chan"])
+    return [(metric_label(row, metrics), row) for row in table["metrics"]]
 
 
 def _normalized_view_id(view_id: str) -> str:

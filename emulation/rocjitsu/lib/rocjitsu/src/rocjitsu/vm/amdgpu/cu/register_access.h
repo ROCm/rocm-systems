@@ -5,13 +5,13 @@
 /// @brief Instruction-facing facade for observed AMDGPU register access.
 ///
 /// @details AMDGPU instruction emulation has two competing needs. Most code
-/// reads and writes logical operands, while hot SIMD and matrix paths also need
+/// reads and writes logical operands, while bulk and matrix operations also need
 /// direct lane spans over VGPR storage. This file provides the boundary between
 /// those instruction-visible accesses and the lower-level register files owned
 /// by ComputeUnitCore.
 ///
 /// Reads acquired through RegisterAccess notify the execution plugin before
-/// exposing scalar values, SIMD storage, or physical register regions. Write
+/// exposing scalar values, lane spans, or physical register regions. Write
 /// views and regions notify at acquisition, before writable storage is exposed.
 /// Every later view store is constrained to the lane mask covered by that
 /// notification. Write-only accessors do not report reads. Read-write accessors
@@ -34,7 +34,6 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "simdojo/components/vector_reg.h"
-#include "util/simd_control.h"
 
 #include <algorithm>
 #include <array>
@@ -65,7 +64,7 @@ enum class ScalarPairMode { Preserve, Replicate32 };
 /// with ad hoc plugin notifications. Instead, they acquire one of these forms of
 /// access here:
 ///
-/// - Logical operand access, including scalar/lane/chunk reads and SIMD views
+/// - Logical operand access, including scalar/lane/chunk reads and bulk views
 ///   that start from ISA operands and may need either scalar fallback values or
 ///   contiguous VGPR lane storage.
 /// - Physical VGPR regions, used by matrix, memory-address, and other helpers
@@ -81,8 +80,8 @@ enum class ScalarPairMode { Preserve, Replicate32 };
 /// - Use write_scalar(), write_lane(), and the 64-bit variants for
 ///   value-semantic logical operand writes.
 /// - Use read_chunk() / write_chunk() for logical operand lane chunks.
-/// - Use read_operand() for SIMD logical source operand views.
-/// - Use write_operand() for SIMD destination views whose old value is not read.
+/// - Use read_operand() for bulk source operand views.
+/// - Use write_operand() for bulk destination views whose old value is not read.
 /// - Acquire separate source and destination views for read-modify-write operations.
 /// - Use read_vgpr_region() when a helper already has physical VGPR indices.
 /// - Use write_vgpr_region() for physical writes that do not read old values.
@@ -456,6 +455,31 @@ public:
       return lo | (hi << 32);
     }
 
+    /// @brief Extract one observed byte from each lane of @p relative_reg into @p destination.
+    /// @details Enforces the region's byte mask so partial-byte regions never expose unobserved
+    /// bytes while avoiding per-lane raw-storage lookups.
+    Result copy_byte_to(uint32_t relative_reg, uint32_t byte_index,
+                        std::span<uint32_t> destination) const {
+      assert(relative_reg < reg_count_ && "relative VGPR outside read region");
+      if (byte_index >= sizeof(uint32_t) || (byte_mask_ & (uint8_t{1} << byte_index)) == 0) {
+        return reject("requested byte is outside VgprReadRegion byte mask");
+      }
+      if (destination.size() < wf_size_) {
+        return reject("destination is smaller than VgprReadRegion wave width");
+      }
+      if (!valid_ || !observed_) {
+        std::ranges::fill_n(destination.begin(), wf_size_, uint32_t{0});
+        return Result::success();
+      }
+      const auto *data =
+          reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(base_ + relative_reg));
+      const uint32_t shift = byte_index * 8;
+      for (uint32_t lane = 0; lane < wf_size_; ++lane) {
+        destination[lane] = (data[lane] >> shift) & 0xffu;
+      }
+      return Result::success();
+    }
+
     /// @brief Snapshot dword registers into lane-major memory.
     /// @details The region acquisition has already reported one plugin read per
     /// register. This copies only selected lanes without repeating ownership
@@ -742,7 +766,8 @@ public:
   }
 
   /// Whether all decoded VGPR result tuples fit the wave's logical allocation.
-  [[nodiscard]] bool vgpr_results_fit_allocation(const Instruction &inst) const {
+  [[nodiscard]] bool vgpr_results_fit_allocation(const Instruction &inst,
+                                                 unsigned extra_words = 0) const {
     const auto &allocation = wavefront().vgpr_alloc();
     for (int i = 0; i < inst.num_dst_operands(); ++i) {
       const auto &operand = *inst.dst_operand(i);
@@ -750,8 +775,17 @@ public:
           cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 && (inst.flags() & MATRIX_REGISTER_ACCESSES)
               ? gfx115_wmma_register(operand, true)
               : operand.decoded_vgpr();
-      if (reg && operand.size_bits() &&
-          !allocation.contains(allocation.base + reg->index, reg->width)) {
+      if (!reg || !operand.size_bits()) {
+        continue;
+      }
+      const uint32_t bank = cu_->arch() == rocjitsu::IsaFamily::Cdna5
+                                ? wavefront().vgpr_msb_for_role(operand.vgpr_msb_role()) << 8
+                                : 0;
+      const auto width =
+          (inst.flags() & COMPACT_WAVE64_MEMORY_RESULT) && wavefront().wf_size() == 64
+              ? reg->width / 2
+              : reg->width;
+      if (!allocation.contains(allocation.base + bank + reg->index, width + extra_words)) {
         return false;
       }
     }
@@ -1280,7 +1314,7 @@ public:
 
   // Logical operand access. These APIs are for instruction helpers that still
   // want operand semantics for scalar fallback, literals, delegates, and
-  // 32/64-bit VGPR pairing, but need SIMD-friendly storage when available.
+  // 32/64-bit VGPR pairing, but need contiguous lanes when available.
   // The default byte mask is deliberately conservative: operand width alone
   // does not identify high-vs-low sub-dword selections such as true16 op_sel.
   // Callers with precise byte windows can pass a narrower mask explicitly.
@@ -1810,8 +1844,7 @@ private:
   ConstVgprStorage fallback_storage(uint32_t physical_reg, uint64_t lanes, uint8_t bytes) const {
     const uint32_t source = gfx10_source_word(physical_reg);
     observe_vgpr_region(wavefront(), source, 1, lanes, bytes);
-    return {reinterpret_cast<const uint32_t *>(cu_->raw_vgpr_data(source)),
-            cu_->vgpr_storage_lane_count()};
+    return cu_->readable_vgpr_storage(source);
   }
 
   uint32_t read_remapped_valu_word(const Operand &op, uint32_t reg, uint32_t lane) const {
@@ -1828,15 +1861,20 @@ private:
   struct SourceWords {
     uint32_t lo, hi;
   };
+  // Both register reads and wait-hazard prechecks must honor this bank
+  // boundary. CDNA2 resolves its unified allocation in its operand backend.
+  static constexpr bool checks_valu_source_bank(rocjitsu::IsaFamily arch) {
+    return arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna3 ||
+           arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Rdna3_5;
+  }
+
   // VALU register-role tags identify the operands whose allocation bounds select VGPR0.
   [[nodiscard]] std::optional<SourceWords> remapped_valu_source(const Operand &op, uint32_t reg,
                                                                 uint32_t words) const {
     const auto &wf = wavefront();
     const auto arch = cu_->arch();
-    // CDNA2 resolves its unified VGPR/AccVGPR allocation in its operand backend.
-    if ((arch != rocjitsu::IsaFamily::Cdna1 && arch != rocjitsu::IsaFamily::Cdna3 &&
-         arch != rocjitsu::IsaFamily::Cdna4 && arch != rocjitsu::IsaFamily::Rdna3_5) ||
-        op.vgpr_msb_role() == VgprMsbRole::None || !wf.num_vgprs()) {
+    if (!checks_valu_source_bank(arch) || op.vgpr_msb_role() == VgprMsbRole::None ||
+        !wf.num_vgprs()) {
       return std::nullopt;
     }
     const auto base = wf.vgpr_alloc().base;

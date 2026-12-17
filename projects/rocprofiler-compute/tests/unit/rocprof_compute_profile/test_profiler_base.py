@@ -99,7 +99,7 @@ def _setup_test_files(tmp_path, remaining, setup):
 
 
 def run_pre_processing(
-    tmp_path, selected_blocks, no_roof=False, trace_ml_api=None, roofline_selected=True
+    tmp_path, selected_blocks, trace_ml_api=None, roofline_selected=True
 ):
     """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks
     and answers roofline_selected().
@@ -109,7 +109,6 @@ def run_pre_processing(
     profiling_args = argparse.Namespace(
         attach_pid=None,
         filter_blocks=[],
-        no_roof=no_roof,
         output_directory=str(tmp_path),
         remaining="./app",
         trace_ml_api=trace_ml_api,
@@ -442,6 +441,43 @@ def test_attach_library_resolution_with_fallback():
     common.clean_output_dir(True, str(output_dir))
 
 
+@pytest.mark.parametrize(
+    ("native_tool_path", "marker_trace_variable"),
+    [
+        ("/opt/rocm/lib/librocprofiler-compute-tool.so", "ROCPROF_ML_API_TRACE"),
+        (None, "ROCPROF_MARKER_API_TRACE"),
+    ],
+)
+def test_ml_api_trace_asks_one_tool_to_trace_roctx_ranges(
+    tmp_path, monkeypatch, native_tool_path, marker_trace_variable
+):
+    """The native tool traces ROCTX ranges when it runs, the SDK tool otherwise."""
+    args = argparse.Namespace(
+        remaining="-- /bin/true",
+        rocprofiler_sdk_tool_path="/opt/rocm/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so",
+        output_directory=str(tmp_path),
+        iteration_multiplexing=False,
+        attach_pid=None,
+        kernel=None,
+        kernel_iteration_range=None,
+        trace_ml_api=["torch"],
+    )
+    monkeypatch.setattr(
+        "rocprof_compute_profile.profiler_rocprofiler_sdk.resolve_rocm_library_path",
+        lambda path: path,
+    )
+    profiler = rocprofiler_sdk_profiler(args, profiler_mode="rocprofiler-sdk", soc=None)
+
+    options = profiler.get_profiler_options(native_tool_path=native_tool_path)
+
+    marker_trace_variables = {
+        name
+        for name in ("ROCPROF_ML_API_TRACE", "ROCPROF_MARKER_API_TRACE")
+        if name in options
+    }
+    assert marker_trace_variables == {marker_trace_variable}
+
+
 def test_attach_tool_library_comes_from_target_rocm(tmp_path, monkeypatch):
     """Use the SDK tool library from the ROCm installation of the target."""
     target_tool = "/opt/rocm-9.9.9/lib/rocprofiler-sdk/librocprofiler-sdk-tool.so"
@@ -608,23 +644,35 @@ def test_kernel_iteration_range_translated_for_both_backends(tmp_path):
 # get_pc_sampling_profiler_options(): sdk + v3 backends
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
-    "native_tool_path, method, expected_unit, expected_ld_preload",
+    "native_tool_path, method, expected_options",
     [
-        pytest.param(None, "host_trap", "time", ["/opt/sdk/tool.so"], id="sdk_only"),
+        pytest.param(
+            None,
+            "host_trap",
+            {
+                "LD_PRELOAD": "/opt/sdk/tool.so",
+                "ROCPROF_COUNTER_COLLECTION": "0",
+                "ROCPROF_KERNEL_TRACE": "1",
+                "ROCPROF_OUTPUT_FORMAT": "json",
+                "ROCPROF_OUTPUT_FILE_NAME": "%pid%_ps_file",
+                "ROCPROF_PC_SAMPLING_UNIT": "time",
+            },
+            id="sdk_tool",
+        ),
         pytest.param(
             "/n/native.so",
             "stochastic",
-            "cycles",
-            ["/opt/sdk/tool.so", "/n/native.so"],
-            id="native_appended",
+            {"LD_PRELOAD": "/n/native.so"},
+            id="native_tool_alone",
         ),
     ],
 )
 def test_sdk_pc_sampling_options(
-    tmp_path, native_tool_path, method, expected_unit, expected_ld_preload
+    tmp_path, monkeypatch, native_tool_path, method, expected_options
 ):
-    """sdk PC sampling options set the PC sampling env, PID-prefixed json
-    output, and append the native tool (when given) to the upstream LD_PRELOAD."""
+    """PC sampling options set the PC sampling env. Only one tool can sample a
+    GPU, so a given native tool is preloaded alone."""
+    monkeypatch.delenv("LD_PRELOAD", raising=False)
     args = _make_sanitize_args(
         ["/bin/true"],
         rocprofiler_sdk_tool_path="/opt/sdk/tool.so",
@@ -639,17 +687,11 @@ def test_sdk_pc_sampling_options(
         native_tool_path=native_tool_path
     )
 
-    assert options["ROCPROF_COUNTER_COLLECTION"] == "0"
-    assert options["ROCPROF_KERNEL_TRACE"] == "1"
-    assert options["ROCPROF_OUTPUT_FORMAT"] == "json"
     assert options["ROCPROF_OUTPUT_PATH"] == str(tmp_path)
-    assert options["ROCPROF_OUTPUT_FILE_NAME"] == "%pid%_ps_file"
     assert options["ROCPROFILER_PC_SAMPLING_BETA_ENABLED"] == "1"
     assert options["ROCPROF_PC_SAMPLING_METHOD"] == method
-    assert options["ROCPROF_PC_SAMPLING_UNIT"] == expected_unit
     assert options["ROCPROF_PC_SAMPLING_INTERVAL"] == "1000"
-    ld_preload = options["LD_PRELOAD"].split(":")
-    assert all(part in ld_preload for part in expected_ld_preload)
+    assert expected_options.items() <= options.items()
 
 
 @pytest.mark.parametrize(
@@ -718,8 +760,6 @@ def _make_rpc_args(
         mode=mode,
         list_metrics=None,
         debug_list_metrics_gfx_id=None,
-        list_blocks=None,
-        list_available_metrics=False,
         list_sets=False,
         specs=False,
         filter_blocks=filter_blocks,
@@ -731,7 +771,6 @@ def _make_rpc_args(
         experimental=experimental,
         set_selected=set_selected,
         bench_only=False,
-        no_roof=False,
         name="unit-test",
         output_directory="/tmp/unit-test",
         no_native_tool=False,
@@ -904,7 +943,6 @@ def test_pre_processing_persists_membw_analysis_config(
         experimental=True,
         filter_blocks=[],
         membw_analysis=True,
-        no_roof=True,
         output_directory=str(tmp_path),
         remaining="./app",
         trace_ml_api=None,
@@ -930,17 +968,17 @@ def test_pre_processing_persists_membw_analysis_config(
 
 
 @pytest.mark.parametrize(
-    ("roofline_selected", "no_roof", "skip_roof"),
-    [(False, False, True), (True, False, False), (True, True, True)],
-    ids=["not_selected", "selected", "no_roof"],
-)  # fmt: skip
+    ("roofline_selected", "skip_roof"),
+    [(False, True), (True, False)],
+    ids=["not_selected", "selected"],
+)
 def test_pre_processing_records_roofline_in_sysinfo_only_when_selected(
-    tmp_path: Path, roofline_selected, no_roof, skip_roof
+    tmp_path: Path, roofline_selected, skip_roof
 ) -> None:
     """sysinfo.csv lists roofline only when the SoC's selection runs the roofline
-    benchmark (OmniSoC_Base.roofline_selected()) and --no-roof is not given."""
+    benchmark (OmniSoC_Base.roofline_selected())."""
     gen_sysinfo = run_pre_processing(
-        tmp_path, ["2"], no_roof=no_roof, roofline_selected=roofline_selected
+        tmp_path, ["2"], roofline_selected=roofline_selected
     )
     assert gen_sysinfo.call_args.kwargs["skip_roof"] is skip_roof
 
@@ -964,7 +1002,6 @@ def test_pre_processing_pmc_power_gating_warning(
         experimental=True,
         filter_blocks=[],
         membw_analysis=False,
-        no_roof=True,
         output_directory=str(tmp_path),
         remaining="./app",
         trace_ml_api=None,
@@ -1463,10 +1500,13 @@ def test_pre_processing_saves_resolved_trace_ml_api_selection(
     args = _make_sanitize_args(
         [sys.executable, str(script)],
         trace_ml_api=raw_selection,
-        no_roof=True,
         output_directory=str(tmp_path),
     )
-    soc = SimpleNamespace(_mspec=SimpleNamespace(), profiling_setup=lambda: ["2"])
+    soc = SimpleNamespace(
+        _mspec=SimpleNamespace(),
+        profiling_setup=lambda: ["2"],
+        roofline_selected=lambda: False,
+    )
     monkeypatch.setattr(
         "rocprof_compute_profile.profiler_base.gen_sysinfo", lambda **kwargs: None
     )

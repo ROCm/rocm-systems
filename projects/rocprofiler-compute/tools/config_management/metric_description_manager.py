@@ -263,7 +263,7 @@ SECTIONS: Dict[str, Dict[str, str]] = {
 def sync_arch(arch: str, staging_dir: Path, docs_dir: Path) -> None:
     """Write the staging and docs files of an arch from its views and metric library."""
     library = MetricLibrary.load(default_metric_library_dir(), arch)
-    details = metric_details(load_views(arch), library.metrics, None)
+    details = metric_details(load_views(arch), library.metrics)
     staging_file = staging_dir / f"{arch}.yaml"
     staged = {}
     if staging_file.exists():

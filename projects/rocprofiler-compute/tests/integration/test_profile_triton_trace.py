@@ -62,19 +62,19 @@ def triton_trace_profiled_workload(
 
 def test_triton_trace_profile_csvs(triton_trace_profiled_workload):
     workload_dir = triton_trace_profiled_workload
-    marker_files = list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz"))
-    assert marker_files, "No marker_api_trace.csv.gz produced"
+    # The native tool traces the ranges, so the SDK tool writes no marker trace.
+    assert list(Path(workload_dir).glob("**/*marker_api_trace.csv.gz")) == []
+    marker_files = sorted(Path(workload_dir).glob("markers_*.csv.gz"))
+    assert marker_files, "No markers CSV from the native tool"
     functions = []
     for marker_file in marker_files:
-        corresponding_counter_file = marker_file.parent / marker_file.name.replace(
-            "marker_api_trace", "counter_collection"
+        dispatch_file = marker_file.with_name(
+            marker_file.name.replace("markers_", "dispatch_", 1)
         )
-        assert corresponding_counter_file.is_file(), (
-            f"counter_collection CSV not found for {marker_file}"
-        )
+        assert dispatch_file.is_file(), f"Dispatch CSV not found for {marker_file}"
         with csv_compression.open_gzip_csv_read(marker_file) as f:
             for row in csv.DictReader(f):
-                functions.append(row["Function"])
+                functions.append(row["message"])
     assert any("|triton" in fn for fn in functions)
     silu_markers = [
         marker

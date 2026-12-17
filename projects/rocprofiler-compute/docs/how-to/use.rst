@@ -154,11 +154,6 @@ For example, on a gfx950 GPU:
    +----------------------------------+----------------+---------------------------------+----------------------+------------------------------------------+
    ...
 
-.. note::
-
-   ``--list-blocks`` and ``--list-available-metrics`` are deprecated
-   and will be removed in a future release. Use ``--list-metrics`` instead.
-
 .. _basic-analyze-cli:
 
 Analyze in the command line

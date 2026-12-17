@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 
+include_guard(GLOBAL)
+
 include(HipFileCompilerOptions)
 
 # Add an executable program using hipFile build conventions

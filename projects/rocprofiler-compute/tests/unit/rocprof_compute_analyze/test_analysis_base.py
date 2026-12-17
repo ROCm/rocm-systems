@@ -128,7 +128,6 @@ def test_initalize_runs_corrects_specs_only_when_asked(
         argparse.Namespace(
             path=[[str(tmp_path)]],
             specs_correction=specs_correction,
-            no_roof=True,
             list_stats=False,
             filter_metrics=None,
             gpu_kernel=None,

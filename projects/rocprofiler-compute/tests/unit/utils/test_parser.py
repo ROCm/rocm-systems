@@ -13,7 +13,7 @@ import common
 import pandas as pd
 import pytest
 
-from pc_sampling.pc_sampling_analysis import load_pc_sample_records
+from pc_sampling.pc_samples import pc_samples_from_sdk_json
 from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils import schema
@@ -29,6 +29,17 @@ from utils.utils_common import (
     convert_metric_id_to_panel_info,
     expand_placeholder_ranges,
 )
+
+EMPTY_SDK_TOOL_DATA = {
+    "metadata": {"pid": 1},
+    "buffer_records": {
+        "pc_sample_stochastic": [],
+        "pc_sample_host_trap": [],
+        "kernel_dispatch": [],
+    },
+    "strings": {"pc_sample_instructions": [], "pc_sample_comments": []},
+    "agents": [],
+}
 
 # =============================================================================
 # Helpers to build in-memory panel configs
@@ -813,22 +824,15 @@ def _kernel_top_workload() -> SimpleNamespace:
 
 
 def test_load_pc_sampling_data_missing_or_empty_sources_return_empty() -> None:
-    """Absent tool data and empty buffer records both yield empty frames."""
+    """Absent PC samples and a workload without processes yield empty frames."""
     workload = SimpleNamespace(filter_kernel_ids=[])
 
-    assert load_pc_sampling_data(workload, None).empty
+    assert load_pc_sampling_data(workload, None, "stochastic").empty
+    assert load_pc_sampling_data(workload, [], "stochastic").empty
 
     workload.filter_kernel_ids = [0, 1, 2]
-    assert load_pc_sampling_data(workload, None).empty
-
-    empty_records = load_pc_sample_records({
-        "buffer_records": {
-            "pc_sample_stochastic": [],
-            "pc_sample_host_trap": [],
-            "kernel_dispatch": [],
-        },
-    })
-    assert empty_records.empty
+    assert load_pc_sampling_data(workload, None, "stochastic").empty
+    assert load_pc_sampling_data(workload, [], "stochastic").empty
 
 
 def test_load_pc_sampling_data_out_of_bounds_kernel_warns(monkeypatch) -> None:
@@ -837,12 +841,10 @@ def test_load_pc_sampling_data_out_of_bounds_kernel_warns(monkeypatch) -> None:
         "warning"
     ]
     workload = _kernel_top_workload()
-    tool_data = {
-        "buffer_records": {"pc_sample_stochastic": [{}], "pc_sample_host_trap": []}
-    }
+    pc_samples = [pc_samples_from_sdk_json(EMPTY_SDK_TOOL_DATA, [])]
 
     workload.filter_kernel_ids = [99]
-    result = load_pc_sampling_data(workload, [tool_data])
+    result = load_pc_sampling_data(workload, pc_samples, "stochastic")
 
     mock_warning.assert_called()
     call_args_str = str(mock_warning.call_args)

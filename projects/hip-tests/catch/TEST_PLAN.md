@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 661 | 661 | 0 |
-| **total** | **661** | **661** | **0** |
+| `contract` | 662 | 662 | 0 |
+| **total** | **662** | **662** | **0** |
 
 ## Tier: `contract`
 
@@ -135,7 +135,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Copy3D_HipMemcpy3D_Default_HostDeviceRoundTripsExtent` | hipMemcpy3D | a full-extent H2D then D2H 3D copy round-trips all bytes unchanged |
 | `Contract_Copy3D_HipMemcpy3D_Default_SingleSliceRoundTripsBytes` | hipMemcpy3D | a single-slice (depth=1) H2D then D2H 3D copy round-trips that slice's bytes |
 
-### `device` (21 cases)
+### `device` (22 cases)
 
 | Case | API | Asserts |
 |---|---|---|
@@ -143,6 +143,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_InvalidTarget_IsRejected` | hipDeviceFlushGPUDirectRDMAWrites | an out-of-range target is rejected as an invalid argument |
 | `Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_ToAllDevices_AcceptedOrUnsupported` | hipDeviceFlushGPUDirectRDMAWrites | a flush to all-devices scope is accepted or reports unsupported |
 | `Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_ToOwner_AcceptedOrUnsupported` | hipDeviceFlushGPUDirectRDMAWrites | a flush to owner scope is accepted or reports unsupported |
+| `Contract_Device_HipDeviceGetAttribute_GPUDirectRDMAWithHipVMM_ImpliesGPUDirectRDMA` | hipDeviceGetAttribute | hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported implies hipDeviceAttributeGPUDirectRDMASupported |
 | `Contract_Device_HipDeviceGetAttribute_WarpSize_MatchesProperties` | hipDeviceGetAttribute | hipDeviceAttributeWarpSize matches the warp size from hipGetDeviceProperties |
 | `Contract_Device_HipDeviceGetExecAffinitySupport_CuCountType_IsAlwaysSupported` | hipDeviceGetExecAffinitySupport | CU-count affinity is supported on every AMD device |
 | `Contract_Device_HipDeviceGetExecAffinitySupport_CuCountType_ReportsBooleanFlag` | hipDeviceGetExecAffinitySupport | a CU-count query reports a boolean flag or unsupported |
@@ -472,10 +473,11 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphExecLifecycle_HipGraphInstantiateWithFlags_ZeroFlag_LaunchSucceeds` | hipGraphInstantiateWithFlags | a graph instantiated with flag 0 launches and executes its nodes to completion |
 | `Contract_GraphExecLifecycle_HipGraphUpload_Default_ThenLaunchSucceeds` | hipGraphUpload | uploading an executable before launch leaves it launchable and produces correct results |
 
-### `graph_generic_node` (5 cases)
+### `graph_generic_node` (6 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_GraphGenericNode_HipGraphAddNode_AddExtMemcpyBatchNode_LaunchesEveryCopy` | hipGraphAddNode | an extended batch memcpy node added via the generic entry point reports its batch and launches every copy |
 | `Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_LaunchesEveryCopy` | hipGraphAddNode | a batch memcpy node added via the generic entry point reports its batch and launches every copy |
 | `Contract_GraphGenericNode_HipGraphAddNode_AddMemsetNode_LaunchesExpectedValue` | hipGraphAddNode | a memset node added via the generic entry point reports its type and launches the requested byte value |
 | `Contract_GraphGenericNode_HipGraphExecNodeSetParams_Default_UpdatesValueAfterInstantiate` | hipGraphExecNodeSetParams | updating an instantiated node's params takes effect on the next launch without re-instantiating |

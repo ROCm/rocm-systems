@@ -67,8 +67,8 @@ uint32_t clamp_count(uint64_t count, const T (&)[N], const char* rpc) {
   return static_cast<uint32_t>(count);
 }
 
-// The status of a request whose job ID does not fit the C API (char[64]) or
-// has control characters, which rdcd's log would carry; else RDC_ST_OK.
+// The status of a request whose job ID does not fit the C API (char[64]) or is
+// not clean text (rdc_valid_job_id()); else RDC_ST_OK.
 rdc_status_t check_job_id(const std::string& job_id) {
   return rdc_valid_job_id(job_id.data(), job_id.size()) ? RDC_ST_OK : RDC_ST_BAD_PARAMETER;
 }
@@ -650,6 +650,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   target->set_max_gpu_memory_used(src.max_gpu_memory_used);
   target->set_ecc_correct(src.ecc_correct);
   target->set_ecc_uncorrect(src.ecc_uncorrect);
+  target->set_pcie_lc_perf_other_end_recovery_count(src.pcie_lc_perf_other_end_recovery_count);
+  target->set_pcie_nak_sent_count_acc(src.pcie_nak_sent_count_acc);
+  target->set_pcie_nak_rcvd_count_acc(src.pcie_nak_rcvd_count_acc);
 
   ::rdc::JobStatsSummary* stats = target->mutable_power_usage();
   stats->set_max_value(src.power_usage.max_value);

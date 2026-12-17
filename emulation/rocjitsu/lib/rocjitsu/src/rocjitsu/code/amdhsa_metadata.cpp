@@ -171,6 +171,46 @@ Result fail(std::string *error, std::string_view message) {
 
 } // namespace
 
+std::optional<CodeObjectVersion> code_object_version(uint8_t elf_abi) {
+  switch (elf_abi) {
+  case ELFABIVERSION_AMDGPU_HSA_V3:
+    return CodeObjectVersion{3, 0};
+  case ELFABIVERSION_AMDGPU_HSA_V4:
+    return CodeObjectVersion{4, 1};
+  case ELFABIVERSION_AMDGPU_HSA_V5:
+    return CodeObjectVersion{5, 2};
+  case ELFABIVERSION_AMDGPU_HSA_V6:
+    return CodeObjectVersion{6, 2};
+  default:
+    return std::nullopt;
+  }
+}
+
+FailureOr<CodeObjectVersion> inspect_code_object_version(std::span<const uint8_t> image,
+                                                         const MetadataValue &root,
+                                                         std::string *error) {
+  Elf64_Ehdr header{};
+  if (image.size() < sizeof(header))
+    return fail(error, "truncated AMDHSA ELF header");
+  std::memcpy(&header, image.data(), sizeof(header));
+  if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
+      header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || header.e_machine != EM_AMDGPU)
+    return fail(error, "invalid AMDHSA ELF header");
+  const std::optional<CodeObjectVersion> version =
+      code_object_version(header.e_ident[EI_ABIVERSION]);
+  if (!version)
+    return fail(error, "unsupported AMDHSA code-object version");
+  const MetadataValue *metadata = root.field("amdhsa.version");
+  if (root.kind != MetadataValue::Kind::Map || metadata == nullptr ||
+      metadata->kind != MetadataValue::Kind::Array || metadata->array.size() != 2 ||
+      metadata->array[0].kind != MetadataValue::Kind::Integer || metadata->array[0].integer != 1 ||
+      metadata->array[1].kind != MetadataValue::Kind::Integer ||
+      metadata->array[1].integer != version->metadata_minor)
+    return fail(error, "unsupported AMDHSA metadata version");
+  return *version;
+}
+
 const MetadataValue *MetadataValue::field(std::string_view name) const {
   const std::map<std::string_view, MetadataValue>::const_iterator found = map.find(name);
   return found == map.end() ? nullptr : &found->second;
@@ -219,12 +259,8 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
     return Result::failure();
   }
   const MetadataValue &root = document.value().root();
-  const MetadataValue *version = root.field("amdhsa.version");
-  if (version == nullptr || version->kind != MetadataValue::Kind::Array ||
-      version->array.size() != 2 || version->array[0].kind != MetadataValue::Kind::Integer ||
-      version->array[0].integer != 1 || version->array[1].kind != MetadataValue::Kind::Integer ||
-      version->array[1].integer != 2) {
-    return fail(error, "unsupported AMDHSA metadata version");
+  if (inspect_code_object_version(image, root, error).failed()) {
+    return Result::failure();
   }
   const MetadataValue *kernels = root.field("amdhsa.kernels");
   if (kernels == nullptr || kernels->kind != MetadataValue::Kind::Array) {

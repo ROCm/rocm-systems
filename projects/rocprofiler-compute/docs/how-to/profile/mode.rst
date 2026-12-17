@@ -218,13 +218,14 @@ Notice the two main stages in ROCm Compute Profiler's **default** profiling rout
    (omitting any filters you have provided).
 
 2. The second stage runs the roofline benchmark to measure the roofline ceilings
-   (skipped when ``-b`` or ``--set`` selects blocks that do not include block 4).
+   (skipped with ``--set``, with ``--pc-sampling`` alone, or when ``-b`` leaves out
+   block 4).
 
 At the end of profiling, you can find all resulting ``csv`` files in a
 :ref:`SoC <def-soc>`-specific target directory; for
 example:
 
-* "MI300A" or "MI300X" for the AMD Instinct MI300 Series GPUs
+* "MI300A" or "MI300X" for the AMD Instinct™ MI300 Series GPUs
 * "MI200" for the AMD Instinct MI200 Series GPUs
 * "MI100" for the AMD Instinct MI100 Series GPUs
 
@@ -410,8 +411,8 @@ rocprof-compute exits with an error:
 * **Blocks:** ``-b`` and its aliases ``--speed-of-light``, ``--memory-chart``,
   and ``--roofline``, in any combination.
 * **A metric set:** ``--set``. See :ref:`profiling-metric-sets`.
-* **Only the roofline benchmark:** ``--roofline-bench-only``. It also can't be used
-  with the deprecated ``--no-roof``. See :ref:`roofline-bench-only`.
+* **Only the roofline benchmark:** ``--roofline-bench-only``. See
+  :ref:`roofline-bench-only`.
 
 Without any of these options, profile mode collects every block.
 
@@ -817,9 +818,6 @@ The following example demonstrates profiling roofline data only:
    ...
    INFO [roofline] Checking for roofline.csv in /home/auser/rocprofiler-compute/workloads/occupancy/MI325X
    INFO [roofline] No roofline data found. Generating...
-   Empirical Roofline Calculation
-   Copyright © 2026  Advanced Micro Devices, Inc. All rights reserved.
-   Total detected GPU devices: 8
    GPU Device 0 (gfx942) with 304 CUs: Profiling...
    99% [||||||||||||||||||||||||||||||||||||||||||||||||||||||||||| ]
    ...
@@ -855,7 +853,7 @@ This is useful for:
 * Re-generating ``roofline.csv`` in an existing workload directory without re-profiling.
 * Running the microbenchmark on a system where only HIP is available (no rocprofiler-sdk needed).
 
-``--roofline-bench-only`` can't be used with ``-b``, its aliases, ``--set`` or ``--no-roof``.
+``--roofline-bench-only`` can't be used with ``-b``, its aliases or ``--set``.
 
 .. code-block:: shell-session
 
@@ -1053,23 +1051,16 @@ use ``TorchDispatchMode`` instead, which misses backward-pass operators.
 Output
 ------
 
-When Torch operator mapping is enabled, profiling writes additional CSV files in
-the workload directory: **marker_api_trace** and **counter_collection** files with
-the ``ml_api_trace`` prefix. The source marker and counter files are **retained**
-in the workload directory.
-
-Analyze reads those files and prints an operator call tree and a per-operator
-summary (for example with ``--list-operators torch`` or ``--operator``).
+Analyze prints an operator call tree and a per-operator summary (for example
+with ``--list-operators torch`` or ``--operator``).
 The call tree also shows the arguments of each operator (see
 :ref:`operator-call-tree`).
 
 Performance counter data
 ------------------------
 
-The ``ml_api_trace_*_counter_collection.csv.gz`` files hold the same
-performance counters as a profile without Torch trace. In analyze mode,
-``--operator`` shows the usual metric tables
-for the kernels that the matching operators launched.
+In analyze mode, ``--operator`` shows the usual metric tables for the kernels
+that the matching operators launched.
 
 .. _torch-trace-limitations:
 

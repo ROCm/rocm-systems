@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Integration tests for --list-metrics and the deprecated --list-blocks option."""
+"""Integration tests for --list-metrics."""
 
 import re
 from pathlib import Path
@@ -48,62 +48,30 @@ def arch_panels_from_views(arch: str) -> Dict[str, str]:
 # =============================================================================
 
 
-def test_list_metrics(binary_handler_analyze_rocprof_compute, capsys):
-    return_code = binary_handler_analyze_rocprof_compute([
-        "--list-metrics",
-        "--debug-list-metrics-gfx-id",
-        "gfx90a",
-    ])
-    assert return_code == 0
-
-    # Test output
-    output = capsys.readouterr().out
-    assert "Platform: gfx90a (MI200)" in output
-    assert first_column_ids(output) == list(arch_panels_from_views("gfx90a"))
-    assert re.search(r"\| 6 +\| spi +\| Workgroup Manager \(SPI\) +\|", output)
-
-
-def list_blocks_supported_archs() -> list[str]:
+def list_metrics_supported_archs() -> List[str]:
     """Return the GPU archs in mi_gpu_spec.yaml."""
     return list(mi_gpu_specs.get_gpu_series_dict().keys())
 
 
-@pytest.mark.parametrize("arch", list_blocks_supported_archs())
-def test_list_blocks_all_archs(binary_handler_analyze_rocprof_compute, capsys, arch):
-    """Verify --list-blocks output matches the views' panels and aliases."""
-    args = ["--list-blocks", arch]
+@pytest.mark.parametrize("arch", list_metrics_supported_archs())
+def test_list_metrics(binary_handler_analyze_rocprof_compute, capsys, arch):
+    """The block table lists the blocks of arch's views with their aliases and
+    titles."""
+    args = ["--list-metrics", "--debug-list-metrics-gfx-id", arch]
     if arch in mi_gpu_specs.get_experimental_archs():
         args.append("--experimental")
-    return_code = binary_handler_analyze_rocprof_compute(args)
-    assert return_code == 0
+    assert binary_handler_analyze_rocprof_compute(args) == 0
 
     output = capsys.readouterr().out
-    assert "--list-blocks is deprecated" in output
-    assert "INDEX" in output
-    assert "BLOCK ALIAS" in output
-    assert "BLOCK NAME" in output
-
-    # Fixed-width parse: empty aliases break whitespace splitting.
-    # Derive column offsets from the header so this parser tracks the producer.
-    lines = output.splitlines()
-    header_idx = next(i for i, line in enumerate(lines) if line.startswith("INDEX"))
-    header = lines[header_idx]
-    alias_col = header.index("BLOCK ALIAS")
-    name_col = header.index("BLOCK NAME")
-    block_entries: dict[str, tuple[str, str]] = {}
-    for line in lines[header_idx + 1 :]:
-        block_id = line[:alias_col].strip()
-        if not block_id:
-            continue
-        alias = line[alias_col:name_col].strip()
-        name = line[name_col:].strip()
-        block_entries[block_id] = (alias, name)
-
+    assert f"Platform: {arch}" in output
+    block_entries = {
+        block_id: (alias, name)
+        for block_id, alias, name in re.findall(
+            r"^\| ([0-9]+) +\| (\S*) +\| (.+?) +\|$", output, flags=re.MULTILINE
+        )
+    }
     expected_panels = arch_panels_from_views(arch)
-    assert set(block_entries) == set(expected_panels), (
-        f"--list-blocks {arch}: rows {sorted(block_entries)} != "
-        f"view panels {sorted(expected_panels)}"
-    )
+    assert list(block_entries) == list(expected_panels)
 
     expected_aliases = get_arch_panel_id_to_alias(arch)
     for panel_id, expected_name in expected_panels.items():

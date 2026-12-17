@@ -24,13 +24,16 @@ uint32_t class_x86_64_v4(uint32_t mode, const uint32_t *const *a, const uint32_t
     auto high = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(a[Bits == 64 ? 1 : 0] + lane));
     auto classes = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane));
     if constexpr (Bits == 16) {
-      high = _mm512_srl_epi32(high, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
+      high =
+          _mm512_srl_epi32(high, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
       high = _mm512_and_si512(high, _mm512_set1_epi32(65535));
-      classes = _mm512_srl_epi32(classes, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0));
+      classes = _mm512_srl_epi32(classes,
+                                 _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0));
     }
-    high = _mm512_and_si512(high,
-                            _mm512_set1_epi32(int(mode & RJ_ARITH_ALU_ABS_A ? ~sign : UINT32_MAX)));
-    high = _mm512_xor_si512(high, _mm512_set1_epi32(int(mode & RJ_ARITH_ALU_NEG_A ? sign : 0)));
+    high = _mm512_and_si512(
+        high, _mm512_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? ~sign : UINT32_MAX)));
+    high = _mm512_xor_si512(high,
+                            _mm512_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? sign : 0)));
     auto exponent =
         _mm512_and_si512(_mm512_srli_epi32(high, fraction_bits), _mm512_set1_epi32(exponent_mask));
     auto fraction = _mm512_and_si512(high, _mm512_set1_epi32((1u << fraction_bits) - 1));

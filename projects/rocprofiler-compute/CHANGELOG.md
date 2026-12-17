@@ -40,6 +40,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Some metrics have clearer names. Some metrics are replaced by similar metrics, and the sets that held them now hold the new metrics:
   * On gfx115x and gfx120x, LDS Bank Conflict Rate replaces LDS Bank Conflicts.
   * On gfx120x, VALU FLOPs and VALU FLOPs (F64) replace VALU Issue Rate and FP64 VALU Issue Rate.
+  * On gfx120x, the roofline metric AI GL0 replaces AI L0.
 
 * Analyze shows each bandwidth in the unit that fits its value, such as TB/s or MB/s. When you compare workloads with more than one `-p`, all bandwidths are in GB/s.
 
@@ -60,6 +61,11 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Removed the analyze option `--normal-unit` (`-n`). Analyze aggregates metrics over dispatches, which was the default. A metric that is normalized, for example per cycle, says so in its formula and description.
   * Units, table titles and the Memory Chart heading no longer name a normalization unit.
 
+* Removed the options deprecated in ROCm 10.3:
+  * Use `--list-metrics` instead of `--list-blocks` and `--list-available-metrics`. `--list-metrics` does not list the per-channel metrics of the L2 Cache (per Channel) block.
+  * Use `--roofline`, `--roofline-bench-only` and `--roofline-device` instead of `--roof-only`, `--bench-only` and `--device`.
+  * Use `-b` without block 4, or `--set`, instead of `--no-roof`. Both skip roofline.
+
 ### Optimized
 
 * Some profiles need fewer application replay passes on gfx908, gfx90a, gfx942, gfx950 and gfx1250.
@@ -67,6 +73,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 ### Resolved issues
 
 * Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x, which have no XCDs.
+
+* Fixed the roofline HTML showing memory-bound kernels as compute-bound when they ran above a memory roof. The hover and the *Limited by* view now show their memory limiter.
 
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
   value.

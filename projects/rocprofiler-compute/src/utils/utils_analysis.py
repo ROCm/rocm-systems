@@ -5,7 +5,7 @@ import re
 from collections import ChainMap
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -22,6 +22,8 @@ from utils.utils_common import (
     NATIVE_COUNTERS_PREFIX,
     NATIVE_DISPATCH_PREFIX,
     NATIVE_KERNEL_SYMBOLS_PREFIX,
+    NATIVE_MARKERS_PREFIX,
+    NATIVE_PC_SAMPLES_PREFIX,
 )
 
 # Canonical column-name preference order for Percent of Peak lookups
@@ -52,7 +54,8 @@ COUNTER_RESULTS_COLUMNS: List[str] = [
 
 _NATIVE_ARTIFACT_RE = re.compile(
     rf"^(?P<kind>{NATIVE_COUNTERS_PREFIX}|{NATIVE_DISPATCH_PREFIX}"
-    rf"|{NATIVE_KERNEL_SYMBOLS_PREFIX}|{NATIVE_AGENTS_PREFIX})"
+    rf"|{NATIVE_KERNEL_SYMBOLS_PREFIX}|{NATIVE_AGENTS_PREFIX}|{NATIVE_MARKERS_PREFIX}"
+    rf"|{NATIVE_PC_SAMPLES_PREFIX})"
     rf"_(?P<fbase>.+)_(?P<pid>\d+)\.csv\.gz$"
 )
 
@@ -104,14 +107,20 @@ def get_bw_scale_and_unit(value: float) -> tuple[float, str]:
 
 @dataclass(frozen=True)
 class NativeArtifacts:
-    """The four CSVs one process wrote for one counter set."""
+    """The CSVs one process wrote in one pass.
+
+    counters is None in the PC sampling pass. pc_samples is None in a counter
+    pass, or when no sample was caught. markers is None without ROCTX ranges.
+    """
 
     fbase: str
     pid: int
-    counters: Path
+    counters: Optional[Path]
     dispatch: Path
     kernel_symbols: Path
     agents: Path
+    markers: Optional[Path]
+    pc_samples: Optional[Path]
 
 
 def validate_workload(path: str) -> None:
@@ -465,7 +474,6 @@ def find_native_artifacts(workload_dir: Path) -> List[NativeArtifacts]:
         found.setdefault(key, {})[match["kind"]] = path
 
     kinds = {
-        NATIVE_COUNTERS_PREFIX,
         NATIVE_DISPATCH_PREFIX,
         NATIVE_KERNEL_SYMBOLS_PREFIX,
         NATIVE_AGENTS_PREFIX,
@@ -478,10 +486,12 @@ def find_native_artifacts(workload_dir: Path) -> List[NativeArtifacts]:
             NativeArtifacts(
                 fbase=fbase,
                 pid=pid,
-                counters=paths[NATIVE_COUNTERS_PREFIX],
+                counters=paths.get(NATIVE_COUNTERS_PREFIX),
                 dispatch=paths[NATIVE_DISPATCH_PREFIX],
                 kernel_symbols=paths[NATIVE_KERNEL_SYMBOLS_PREFIX],
                 agents=paths[NATIVE_AGENTS_PREFIX],
+                markers=paths.get(NATIVE_MARKERS_PREFIX),
+                pc_samples=paths.get(NATIVE_PC_SAMPLES_PREFIX),
             )
         )
     return artifacts

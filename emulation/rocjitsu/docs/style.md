@@ -157,14 +157,13 @@ Foo foo = static_cast<Foo>(bar); // OK but could use auto instead to avoid repet
   diagnostics that must survive a log-groups-OFF build, plus an
   async-signal-safe `::write` backtrace path).
 
-## Register transport and arithmetic SIMD
+## Register transport and arithmetic
 
 Use the register views (`copy_to`, `copy_words_to`, `copy_from`) for whole-wave
 transport. Pass the guest lane count, as `write_vector32_result` does with
 `wave.wf_size()`. The views preserve observer and shared-register semantics;
-`lib/array` selects the host SIMD implementation for raw word transfers.
-Arithmetic SIMD backends use explicit ISA intrinsics and names that identify
-their CPU feature level, as described in the rj-arith design.
+`lib/array` selects the implementation for raw word transfers.
+See the [rj-cpu design](cpu-design.md) for the library backend rules.
 
 ## Error Handling
 
