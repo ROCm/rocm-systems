@@ -2068,6 +2068,115 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_LargeBatch) {
 /**
  * Test Description
  * ------------------------
+ * - Verifies that every entry of a batch reaches the right memory object when the batch refers to
+ *   more memory objects than the batched lookup caches per call (16). The sets of objects in use
+ *   rotate, move on and come back, so cached ranges are replaced and found again. Entries at the
+ *   first and last byte of each allocation check the range ends.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_ManyMemoryObjects) {
+  constexpr size_t kBuffers = 40;
+  constexpr size_t kBufferBytes = 4 * kOneKiB;
+  constexpr size_t kEntryBytes = 64;
+  const hipMemcpyFlags flag = GENERATE(hipMemcpyFlagDefault, hipMemcpyFlagExtPreferCE);
+
+  struct Entry {
+    size_t src, src_off, dst, dst_off, size;
+  };
+  std::vector<Entry> entries;
+  std::vector<size_t> dst_cursor(kBuffers, 0);  // next unwritten byte of each destination
+  std::vector<size_t> src_cursor(kBuffers, 0);  // next source offset of each source
+  const auto add = [&](size_t src, size_t src_off, size_t dst, size_t size) {
+    REQUIRE(dst_cursor[dst] + size <= kBufferBytes);
+    entries.push_back({src, src_off, dst, dst_cursor[dst], size});
+    dst_cursor[dst] += size;
+  };
+  const auto addNext = [&](size_t src, size_t dst) {
+    add(src, src_cursor[src], dst, kEntryBytes);
+    src_cursor[src] = (src_cursor[src] + kEntryBytes) % kBufferBytes;
+  };
+
+  const auto run = [&]() {
+    StreamGuard stream_guard(Streams::created);
+    std::vector<std::vector<unsigned char>> src_values(kBuffers);
+    std::vector<std::vector<unsigned char>> dst_expected(
+        kBuffers, std::vector<unsigned char>(kBufferBytes, 0));
+    std::vector<LinearAllocGuard<unsigned char>> allocations;
+    std::vector<unsigned char*> src(kBuffers);
+    std::vector<unsigned char*> dst(kBuffers);
+    for (size_t b = 0; b < kBuffers; ++b) {
+      src_values[b].resize(kBufferBytes);
+      for (size_t o = 0; o < kBufferBytes; ++o) {
+        src_values[b][o] = static_cast<unsigned char>((b * 131 + o * 7) % 251 + 1);
+      }
+      src[b] = static_cast<unsigned char*>(addBuffer(allocations, src_values[b],
+                                                     LinearAllocs::hipMalloc));
+      dst[b] = static_cast<unsigned char*>(addBuffer(allocations, dst_expected[b],
+                                                     LinearAllocs::hipMalloc));
+    }
+
+    const size_t count = entries.size();
+    REQUIRE(count > 0);
+    std::vector<void*> src_ptrs(count);
+    std::vector<void*> dst_ptrs(count);
+    std::vector<size_t> sizes(count);
+    for (size_t i = 0; i < count; ++i) {
+      const Entry& e = entries[i];
+      src_ptrs[i] = src[e.src] + e.src_off;
+      dst_ptrs[i] = dst[e.dst] + e.dst_off;
+      sizes[i] = e.size;
+      std::copy_n(src_values[e.src].begin() + e.src_off, e.size,
+                  dst_expected[e.dst].begin() + e.dst_off);
+    }
+
+    hipMemcpyAttributes attr{hipMemcpySrcAccessOrderAny, {}, {}, static_cast<unsigned int>(flag)};
+    size_t attrs_idx = 0;
+    HIP_CHECK(hipMemcpyBatchAsync(dst_ptrs.data(), src_ptrs.data(), sizes.data(), count, &attr,
+                                  &attrs_idx, 1, nullptr, stream_guard.stream()));
+    HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+    for (size_t b = 0; b < kBuffers; ++b) {
+      requireBufferEquals(dst[b], dst_expected[b], LinearAllocs::hipMalloc);
+    }
+  };
+
+  SECTION("Round robin over all objects") {
+    for (size_t i = 0; i < 4 * kBuffers; ++i) addNext(i % kBuffers, (i * 7 + 3) % kBuffers);
+    run();
+  }
+  SECTION("Working set that fits the cache") {
+    for (size_t i = 0; i < 400; ++i) addNext(i % 12, 20 + (i * 5) % 12);
+    run();
+  }
+  SECTION("Working set that moves on and comes back") {
+    for (const size_t phase : {0, 1, 2, 0}) {
+      for (size_t i = 0; i < 80; ++i) {
+        addNext(phase * 10 + i % 10, 10 * ((phase + 2) % 4) + i * 3 % 10);
+      }
+    }
+    run();
+  }
+  SECTION("One source, rotating destinations") {
+    for (size_t i = 0; i < 4 * 24; ++i) addNext(0, i % 24);
+    run();
+  }
+  SECTION("First and last bytes of the allocations") {
+    for (size_t b = 0; b < kBuffers; ++b) {
+      add(b, 0, b, 1);
+      add(b, kBufferBytes - 1, b, 1);
+      add(b, kBufferBytes - kEntryBytes, (b + 1) % kBuffers, kEntryBytes);
+    }
+    run();
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
  * - Verifies a batch that becomes more SDMA operations than the device-memory signal ring holds
  *   (16 x ROC_SIGNAL_POOL_SIZE). Each source is copied to two destinations, so every source is
  *   its own broadcast operation.
