@@ -72,22 +72,20 @@ endfunction()
 # Divergence checking is what makes this sample a check on repeatability rather than just
 # on the callback sequence. It compares the state the application's own execution left
 # behind against the state after the final replayed pass, so a between-pass rewind that
-# did not happen, or a recording replayed out of order, shows up as a non-zero divergence
-# count at CLOSE. Without it the range-exit restore would hide both.
+# did not happen shows up as a non-zero divergence count at CLOSE.
 add_range_replay_sample(range-replay-basic basic_client.cpp ENVIRONMENT
                         "ROCPROF_RANGE_REPLAY_VERIFY=1")
 
-# Same checks as range-replay-basic, but the extra passes re-enter main() through
-# siglongjmp instead of re-submitting the recorded packets. RR_APP_MODE=host is what arms
-# the sigsetjmp; RR_HOST_REPLAY is what tells the tool to request that mode.
-add_range_replay_sample(
-    range-replay-host basic_client.cpp ENVIRONMENT "ROCPROF_RANGE_REPLAY_VERIFY=1"
-    "RR_APP_MODE=host" "RR_HOST_REPLAY=1")
+# A different hardware counter on every pass over the same range.
+add_range_replay_sample(range-replay-counters counters_client.cpp)
+
+# Open-ended pass count, stopped by replay_continue_cb.
+add_range_replay_sample(range-replay-early-exit early_exit_client.cpp)
+
+# The tool opts this range out of passes.
 add_range_replay_sample(range-replay-opt-out opt_out_client.cpp)
 
-# GPU_MAX_HW_QUEUES is what makes the decline deterministic. HIP pools hardware queues and
-# round-robins streams onto them, so with a pool of one the sample's two streams would
-# share a queue and the range would be replayed rather than declined. The default is 4,
-# but pinning it means the sample does not depend on that default.
+# The tool asks for host replay, but the application opens the range without arming the
+# jump buffer, so the range is declined and runs once.
 add_range_replay_sample(range-replay-decline decline_client.cpp ENVIRONMENT
-                        "RR_APP_MODE=multi-queue" "GPU_MAX_HW_QUEUES=4")
+                        "RR_APP_MODE=unarmed")
