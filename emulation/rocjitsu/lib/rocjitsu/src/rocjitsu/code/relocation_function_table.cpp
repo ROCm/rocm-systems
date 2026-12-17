@@ -397,14 +397,15 @@ bool object_defines_only_kernels(const AmdGpuCodeObject &object) {
       function_names, [&](std::string_view name) { return descriptor_names.contains(name); });
 }
 
+enum class FunctionSymbolPolicy { SizedOnly, InferExtents, RequireValidExtents };
+
 // Shared ELF walk for the offset and range APIs. It validates function entries but deliberately
 // preserves each nonzero st_size verbatim: existing offset consumers do not depend on the rest of
 // the extent being valid, while discover_text_function_symbol_ranges() applies that stricter
 // contract before exposing ranges.
-static std::vector<TextFunctionSymbolRange>
-discover_text_function_symbol_candidates(const AmdGpuCodeObject &object,
-                                         bool externally_resolvable_only,
-                                         bool include_zero_sized = false);
+static std::vector<TextFunctionSymbolRange> discover_text_function_symbol_candidates(
+    const AmdGpuCodeObject &object, bool externally_resolvable_only,
+    FunctionSymbolPolicy policy = FunctionSymbolPolicy::SizedOnly);
 
 std::vector<uint64_t>
 discover_externally_resolvable_text_function_offsets(const AmdGpuCodeObject &object) {
@@ -442,12 +443,14 @@ discover_text_function_symbol_ranges(const AmdGpuCodeObject &object) {
 }
 
 std::vector<TextFunctionSymbolExtent>
-discover_text_function_symbol_extents(const AmdGpuCodeObject &object) {
+discover_text_function_symbol_extents(const AmdGpuCodeObject &object, bool reject_invalid) {
   if (!object.is_valid() || object.text_sections().size() != 1)
     return {};
   const uint64_t text_size = object.text_sections().front()->size();
   const std::vector<TextFunctionSymbolRange> candidates = discover_text_function_symbol_candidates(
-      object, /*externally_resolvable_only=*/false, /*include_zero_sized=*/true);
+      object, /*externally_resolvable_only=*/false,
+      reject_invalid ? FunctionSymbolPolicy::RequireValidExtents
+                     : FunctionSymbolPolicy::InferExtents);
   std::vector<TextFunctionSymbolExtent> extents;
   const auto append_extent = [&](uint64_t start, uint64_t size, bool inferred) {
     if (size != 0 && size % sizeof(uint32_t) == 0 && size <= text_size - start)
@@ -490,8 +493,11 @@ discover_text_function_symbol_extents(const AmdGpuCodeObject &object) {
 }
 
 template <typename Visitor>
-static bool visit_text_function_symbols(const AmdGpuCodeObject &object, Visitor visit,
-                                        bool require_complete_tables = false) {
+static bool
+visit_text_function_symbols(const AmdGpuCodeObject &object, Visitor visit,
+                            FunctionSymbolPolicy policy = FunctionSymbolPolicy::SizedOnly) {
+  const bool require_complete_tables = policy != FunctionSymbolPolicy::SizedOnly;
+  const bool reject_invalid = policy == FunctionSymbolPolicy::RequireValidExtents;
   const auto *bytes = reinterpret_cast<const uint8_t *>(object.image_data());
   const std::span<const uint8_t> image(bytes, object.image_size());
   Elf64_Ehdr ehdr{};
@@ -543,12 +549,22 @@ static bool visit_text_function_symbols(const AmdGpuCodeObject &object, Visitor 
       // ET_REL symbol values are already section-relative; every other kind is a virtual address.
       uint64_t offset = symbol.st_value;
       if (ehdr.e_type != ET_REL) {
-        if (symbol.st_value < text_vaddr)
+        if (symbol.st_value < text_vaddr) {
+          if (reject_invalid) {
+            return false;
+          }
           continue;
+        }
         offset = symbol.st_value - text_vaddr;
       }
-      if (offset >= text_size)
+      if (reject_invalid &&
+          (offset >= text_size || offset % sizeof(uint32_t) != 0 ||
+           symbol.st_size > text_size - offset || symbol.st_size % sizeof(uint32_t) != 0)) {
+        return false;
+      }
+      if (offset >= text_size) {
         continue;
+      }
       visit(offset, symbol, image,
             symtab.sh_link < sections.size() ? &sections[symtab.sh_link] : nullptr);
     }
@@ -589,9 +605,9 @@ std::optional<std::string_view> local_text_function_name(const AmdGpuCodeObject 
   return ambiguous ? std::nullopt : name;
 }
 
-static std::vector<TextFunctionSymbolRange>
-discover_text_function_symbol_candidates(const AmdGpuCodeObject &object,
-                                         bool externally_resolvable_only, bool include_zero_sized) {
+static std::vector<TextFunctionSymbolRange> discover_text_function_symbol_candidates(
+    const AmdGpuCodeObject &object, bool externally_resolvable_only, FunctionSymbolPolicy policy) {
+  const bool include_zero_sized = policy != FunctionSymbolPolicy::SizedOnly;
   std::vector<TextFunctionSymbolRange> ranges;
   const bool complete = visit_text_function_symbols(
       object,
@@ -601,7 +617,7 @@ discover_text_function_symbol_candidates(const AmdGpuCodeObject &object,
              elf_symbol_is_externally_resolvable(symbol.st_info, symbol.st_other)))
           ranges.push_back({.start_offset = offset, .size = symbol.st_size});
       },
-      include_zero_sized);
+      policy);
   if (include_zero_sized && !complete)
     return {};
   const auto range_key = [](const TextFunctionSymbolRange &range) {

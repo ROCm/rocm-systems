@@ -20,8 +20,8 @@ namespace rocjitsu {
 
 class CodeObject;
 
-/// Zero-filled intervals strictly between sized RDNA4 function symbols. An in-function
-/// zero word is v_illegal and must still be presented to the instruction decoder.
+/// Zero-filled intervals strictly between sized functions on gfx1100 and RDNA4.
+/// In-function zero words remain subject to instruction decoding.
 class TextAlignmentGaps {
 public:
   TextAlignmentGaps(const CodeObject &object, rocjitsu::IsaFamily arch);
