@@ -44,8 +44,8 @@ signaling before approving exec, so cleanup remains tied to the original
 handler group even if an application child reaper removes its leader. A failed
 handoff never permits handler execution. The bootstrap self-exits on rejection
 or its independent monotonic timeout. Without a received pidfd, it may remain a
-zombie until application reaping or fatal parent exit. Pipe spawn runs outside HSA locks
-so application `pthread_atfork` handlers may query HSA. Unsupported kernel
+zombie until application reaping or fatal parent exit. Pipe spawn runs outside
+HSA locks so application `pthread_atfork` handlers may query HSA. Unsupported kernel
 functionality or a missing descriptor handoff fails capture without falling
 back to a reused numeric PID. Neither fatal
 entry point writes to application stderr before capture or abort. The initial
@@ -74,6 +74,9 @@ layout, ring-vs-page extents, SVM/native CWSR storage, stop/query failures,
 invalid wave-state sizes, effective registration, short output, quoting,
 broken/stalled pipes, process-group cleanup after leader reaping, missing
 pidfd handoff and fatal termination while application stderr is locked.
+Hosts that support pidfd process-group signaling exercise handler execution and
+group cleanup. Hosts with pidfds but without that signaling capability exercise
+rejection before handler execution. File-output checks run in both cases.
 The complete native/libhsa/loader host run passes 658 tests with seven
 existing ignored cases. Owner and curator review corrected ring extent,
 post-loss CPU backing, VMEM enumeration, child identity and fork lock scope
