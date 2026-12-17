@@ -390,7 +390,7 @@ void FaultMutationContext::qualify_drop() const {
           facts.owner.entry.starts_with("__amd_rocclr_")) {
         record->named_error = {.code = FaultMutationErrorCode::UnsupportedForm,
                                .offset = 0,
-                               .message = "named Drop requires a CDNA5 user kernel"};
+                               .message = "named barriers require a CDNA5 user kernel"};
       } else {
         record->named_error = qualify_named_lifecycles(facts, record->lifecycles);
       }
