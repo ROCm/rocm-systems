@@ -1751,12 +1751,10 @@ struct __hip_fp8x4_e4m3_fnuz {
 #else
   __FP8_HOST__ __hip_fp8x4_e4m3_fnuz(const __hip_bfloat162 low, const __hip_bfloat162 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(static_cast<unsigned int>(
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret)) |
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret))
-                << 16))) {
+      : __x(__hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /*! create fp8x4 e4m3 type from two __half2 */
@@ -1765,12 +1763,10 @@ struct __hip_fp8x4_e4m3_fnuz {
 #else
   __FP8_HOST__ __hip_fp8x4_e4m3_fnuz(const __half2 low, const __half2 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(
-            static_cast<unsigned int>(reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          high, __default_saturation, __default_interpret)) |
-                                      reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          low, __default_saturation, __default_interpret))
-                                          << 16))) {
+      : __x(__hip_cvt_halfraw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_halfraw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /*! Default construct fp8x4 e4m3 */
@@ -2312,12 +2308,10 @@ struct __hip_fp8x4_e5m2_fnuz {
 #else
   __FP8_HOST__ __hip_fp8x4_e5m2_fnuz(const __hip_bfloat162 low, const __hip_bfloat162 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(static_cast<unsigned int>(
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret)) |
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret))
-                << 16))) {
+      : __x(__hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /*! create fp8x4 e5m2 type from two __half2 */
@@ -2326,12 +2320,10 @@ struct __hip_fp8x4_e5m2_fnuz {
 #else
   __FP8_HOST__ __hip_fp8x4_e5m2_fnuz(const __half2 low, const __half2 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(
-            static_cast<unsigned int>(reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          high, __default_saturation, __default_interpret)) |
-                                      reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          low, __default_saturation, __default_interpret))
-                                          << 16))) {
+      : __x(__hip_cvt_halfraw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_halfraw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /* default construct fp8x4 e5m2 */
@@ -2875,12 +2867,10 @@ struct __hip_fp8x2_e4m3 {
 #else
   __FP8_HOST__ __hip_fp8x4_e4m3(const __hip_bfloat162 low, const __hip_bfloat162 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(static_cast<unsigned int>(
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret)) |
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret))
-                << 16))) {
+      : __x(__hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /*! create fp8x4 e4m3 type from two __half2 */
@@ -2889,12 +2879,10 @@ struct __hip_fp8x2_e4m3 {
 #else
   __FP8_HOST__ __hip_fp8x4_e4m3(const __half2 low, const __half2 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(
-            static_cast<unsigned int>(reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          high, __default_saturation, __default_interpret)) |
-                                      reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          low, __default_saturation, __default_interpret))
-                                          << 16))) {
+      : __x(__hip_cvt_halfraw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_halfraw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /*! Default construct fp8x4 e4m3 */
@@ -3440,12 +3428,10 @@ struct __hip_fp8x4_e5m2 {
 #else
   __FP8_HOST__ __hip_fp8x4_e5m2(const __hip_bfloat162 low, const __hip_bfloat162 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(static_cast<unsigned int>(
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret)) |
-            reinterpret_cast<unsigned short>(
-                __hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret))
-                << 16))) {
+      : __x(__hip_cvt_bfloat16raw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_bfloat16raw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /*! create fp8x4 e5m2 type from two __half2 */
@@ -3454,12 +3440,10 @@ struct __hip_fp8x4_e5m2 {
 #else
   __FP8_HOST__ __hip_fp8x4_e5m2(const __half2 low, const __half2 high)
 #endif
-      : __x(reinterpret_cast<__hip_fp8x4_storage_t>(
-            static_cast<unsigned int>(reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          high, __default_saturation, __default_interpret)) |
-                                      reinterpret_cast<unsigned short>(__hip_cvt_halfraw2_to_fp8x2(
-                                          low, __default_saturation, __default_interpret))
-                                          << 16))) {
+      : __x(__hip_cvt_halfraw2_to_fp8x2(low, __default_saturation, __default_interpret) |
+            (static_cast<unsigned int>(
+                 __hip_cvt_halfraw2_to_fp8x2(high, __default_saturation, __default_interpret))
+             << 16)) {
   }
 
   /* default construct fp8x4 e5m2 */
