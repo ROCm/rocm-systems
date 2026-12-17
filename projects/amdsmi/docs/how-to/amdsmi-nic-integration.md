@@ -140,7 +140,7 @@ run during discovery regardless of vendor (see
 
 ### Vendor plugin architecture
 
-NIC support lives in a self-contained static library, ``amdsminic``, under
+NIC support lives in a self-contained library, ``amdsminic``, under
 ``src/nic/ai-nic/amdsmi_unified/``. That library exposes a vendor-neutral C
 interface (``smi_nic_interface.h``) to the AMD SMI dispatch layer and, internally,
 drives discovery through a set of **vendor plugins**. A plugin is a C++ class
@@ -855,9 +855,11 @@ internal C interface or the C++ plugin classes discussed here.
 
 ### Internal C interface (``smi_nic_interface.h``)
 
-The ``amdsminic`` static library exposes a vendor-neutral C interface,
+The ``amdsminic`` library exposes a vendor-neutral C interface,
 ``include/amd_smi/impl/nic/amdsmi_unified/interface/smi_nic_interface.h``, that the
-AMD SMI dispatch layer (``src/amd_smi/amd_smi.cc``) calls. It is context-based:
+AMD SMI dispatch layer (``src/amd_smi/amd_smi.cc``) calls. The library can be built
+as either a shared or static library, depending on the ``BUILD_SHARED_LIBS`` CMake
+option. The interface is context-based:
 
 ```c
 smi_nic_status_t smi_nic_create_context(smi_nic_ctx_t* ctx);
@@ -1230,7 +1232,7 @@ projects/amdsmi/
 │   │   ├── amd_smi.cc                        # Public API implementation (dispatch layer)
 │   │   ├── amd_smi_system.cc                 # System-level init, device discovery
 │   │   └── amd_smi_utils.cc                  # Sysfs reading utilities
-│   └── nic/ai-nic/amdsmi_unified/            # amdsminic static library
+│   └── nic/ai-nic/amdsmi_unified/            # amdsminic library
 │       ├── CMakeLists.txt                    # Explicit CPP_SRCS list; add new sources here (no globbing)
 │       ├── inc/                              # Internal headers
 │       │   ├── smi_nic.h                     # SmiNic / SmiNicPort / SmiInfiniBand
