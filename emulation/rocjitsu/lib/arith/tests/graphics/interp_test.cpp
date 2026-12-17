@@ -3,6 +3,7 @@
 
 // Tests for FP16/FP32 interpolation stages and quad-lane operand routing.
 
+#include "common/semantics.h"
 #include "graphics/helpers.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_graphics.h"
@@ -114,9 +115,9 @@ TEST(GraphicsInterpW32, ExactNanMatchesHardware) {
       rj_internal_arith_v_interp_p10_f32_w32, rj_internal_arith_v_interp_p2_f32_w32,
       rj_internal_arith_v_interp_p10_f16_f32_w32, rj_internal_arith_v_interp_p10_rtz_f16_f32_w32};
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics :
+         {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+          rocjitsu::arith::test::kStrictFpStatus}) {
       for (const NanCase &test : nan_cases) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << (&test - nan_cases));
         const bool p2 = test.op == 1;
@@ -188,7 +189,7 @@ TEST(GraphicsInterpW32, MatchesTheGuestModelWithoutGuestControls) {
             uint32_t *ep = expected;
             const uint32_t *avp = av, *bp = b, *cvp = cv;
             const uint64_t guest_flags = cpu | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
-                                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+                                         rocjitsu::arith::test::kStrictNan;
             const uint64_t guest_mode =
                 modifier |
                 (form.half ? RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_MIX_F16_C : 0);
@@ -196,9 +197,9 @@ TEST(GraphicsInterpW32, MatchesTheGuestModelWithoutGuestControls) {
                                                           cvp, nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
 
-            for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                                       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+            for (uint64_t semantics :
+                 {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+                  rocjitsu::arith::test::kStrictNan}) {
               rocjitsu::arith::test::Registers<4, 32> r{};
               for (int lane = 0; lane < 32; ++lane) {
                 r.v[1][lane] = b[lane];

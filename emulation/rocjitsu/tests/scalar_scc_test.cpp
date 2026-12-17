@@ -587,7 +587,7 @@ TEST(ScalarSccTest, Gfx10AluTrapRetiresImplicitMemoryWaitOnHandlerEntry) {
       auto profile = std::ranges::find(kScalarSccProfiles, arch, &ScalarSccProfile::arch);
       // Mode 3 reports the gfx10 CLAMP-signaling INVALID of a NaN compare operand.
       ScalarSccFixture f(*profile, "alu_trap_wait_check", 0, 106,
-                         {amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+                         {amdgpu::ArithmeticSemantics::BitExactNanFpStatus});
       ASSERT_TRUE(f.ready());
       f.cu->set_functional_quantum(1);
       f.l2.set_backing_memory(&f.gpu_mem);

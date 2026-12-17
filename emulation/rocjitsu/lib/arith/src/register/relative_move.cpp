@@ -49,9 +49,6 @@ int rj_internal_arith_v_movrels_b32_w32(uint64_t flags, uint32_t exec_mask,
                                         const uint32_t *const *a, uint32_t d_count,
                                         uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                         uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<32>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base, 0,
                   m0);
 }
@@ -63,9 +60,6 @@ int rj_internal_arith_v_movreld_b32_w32(uint64_t flags, uint32_t exec_mask,
                                         const uint32_t *const *a, uint32_t d_count,
                                         uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                         uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<32>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base, m0,
                   0);
 }
@@ -77,9 +71,6 @@ int rj_internal_arith_v_movrelsd_b32_w32(uint64_t flags, uint32_t exec_mask,
                                          const uint32_t *const *a, uint32_t d_count,
                                          uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                          uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<32>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base, m0,
                   m0);
 }
@@ -91,9 +82,6 @@ int rj_internal_arith_v_movrelsd_2_b32_w32(uint64_t flags, uint32_t exec_mask,
                                            const uint32_t *const *a, uint32_t d_count,
                                            uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                            uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<32>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base,
                   (m0 >> 16) & 1023, m0 & 1023);
 }
@@ -105,9 +93,6 @@ int rj_internal_arith_v_movrels_b32_w64(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, uint32_t d_count,
                                         uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                         uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<64>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base, 0,
                   m0);
 }
@@ -119,9 +104,6 @@ int rj_internal_arith_v_movreld_b32_w64(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, uint32_t d_count,
                                         uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                         uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<64>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base, m0,
                   0);
 }
@@ -133,9 +115,6 @@ int rj_internal_arith_v_movrelsd_b32_w64(uint64_t flags, uint64_t exec_mask,
                                          const uint32_t *const *a, uint32_t d_count,
                                          uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                          uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<64>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base, m0,
                   m0);
 }
@@ -147,9 +126,6 @@ int rj_internal_arith_v_movrelsd_2_b32_w64(uint64_t flags, uint64_t exec_mask,
                                            const uint32_t *const *a, uint32_t d_count,
                                            uint32_t a_count, uint32_t d_base, uint32_t a_base,
                                            uint32_t m0) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move<64>(flags, exec_mask, instruction_flags, d, a, d_count, a_count, d_base, a_base,
                   (m0 >> 16) & 1023, m0 & 1023);
 }

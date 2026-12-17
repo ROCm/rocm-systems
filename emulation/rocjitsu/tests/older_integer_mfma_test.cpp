@@ -161,7 +161,7 @@ TEST(OlderIntegerMfma, OverflowModeSaturatesOnGfx90aHardwareWitness) {
                                             : &cdna1::execution_backend());
     ComputeUnitCore::Config config{};
     config.arch = arch;
-    config.arithmetic = {ArithmeticSemantics::BitExactStrict};
+    config.arithmetic = {ArithmeticSemantics::BitExactNan};
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 256;
@@ -223,7 +223,7 @@ TEST(OlderIntegerMfma, OverflowModeSaturatesEachPassOnGfx90aHardwareWitness) {
   ScopedIsaExecutionBackend backend(&cdna2::execution_backend());
   ComputeUnitCore::Config config{};
   config.arch = rocjitsu::IsaFamily::Cdna2;
-  config.arithmetic = {ArithmeticSemantics::BitExactStrict};
+  config.arithmetic = {ArithmeticSemantics::BitExactNan};
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 104;
   config.vgprs_per_wf = 256;

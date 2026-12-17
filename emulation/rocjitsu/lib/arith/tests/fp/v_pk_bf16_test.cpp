@@ -17,7 +17,7 @@ namespace {
 void check(int op) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       uint32_t values[32];
       for (auto &value : values) {
         value = 0x40003f80U;

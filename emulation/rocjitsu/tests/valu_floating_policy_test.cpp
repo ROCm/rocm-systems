@@ -54,7 +54,7 @@ public:
       : memory_("policy_memory"), cache_("policy_cache") {
     amdgpu::ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;

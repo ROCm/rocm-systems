@@ -8616,7 +8616,7 @@ TEST(RaceDetectorPluginTest, Rdna2AluTrapCompletesOnlyTheEnteringWavesMemoryObli
     auto *cu = f.cu();
     cu->set_functional_quantum(1);
     // Mode 3 reports the gfx10 CLAMP-signaling INVALID of a NaN compare operand.
-    cu->restore_arithmetic_policy({ArithmeticSemantics::BitExactStrictWithFpStatus});
+    cu->restore_arithmetic_policy({ArithmeticSemantics::BitExactNanFpStatus, true});
     auto *wf = cu->dispatch_wf(0, program, 104, 256);
     ASSERT_NE(wf, nullptr);
     wf->set_exec(1);

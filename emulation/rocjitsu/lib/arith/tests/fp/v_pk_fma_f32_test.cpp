@@ -4,6 +4,7 @@
 // Packed FP32 FMA word selection, aliasing, guest rounding and inactive lanes.
 
 #include "common/cpu.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
@@ -69,9 +70,9 @@ template <int Lanes, typename Function> void check(Function function, bool legac
       const uint32_t *b[] = {b_words[0], b_words[1]};
       const uint32_t *c[] = {c_words[0], c_words[1]};
       uint32_t *d[] = {result[0], result[1]};
-      ASSERT_EQ(function(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 1, 0, d, a,
-                         b, c, nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          function(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | ieee, 1, 0, d, a, b, c, nullptr),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_GT(result[0][0] & 0x7fffffffU, 0x7f800000U);
       if (!legacy_ieee_mode || ieee != 0) {
         EXPECT_NE(result[0][0] & 0x00400000U, 0u);
@@ -79,14 +80,14 @@ template <int Lanes, typename Function> void check(Function function, bool legac
       EXPECT_GT(result[1][0] & 0x7fffffffU, 0x7f800000U);
     }
   }
-  EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, 0, nullptr, nullptr,
-                     nullptr, nullptr, nullptr),
+  EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, 0, nullptr, nullptr, nullptr,
+                     nullptr, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
-  EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, 1ULL << 32, nullptr,
-                     nullptr, nullptr, nullptr, nullptr),
+  EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, 1ULL << 32, nullptr, nullptr,
+                     nullptr, nullptr, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
     EXPECT_EQ(function(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }

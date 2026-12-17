@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // FP16 conversion contracts, seeded rounding, selectors, aliases and inactive lanes.
+#include "common/semantics.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
@@ -216,7 +217,7 @@ TEST(ConversionF16PackGfx950, GuestRoundingModesAndFpStatusRejection) {
         uint32_t *dp32 = d32, *dp64 = d64;
         const uint32_t *ap = a, *bp = b;
         const uint64_t flags = cpu | sem | (round << 24);
-        if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        if (sem == rocjitsu::arith::test::kStrictFpStatus) {
           EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, dp32, ap, bp),
                     RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, dp64, ap, bp),

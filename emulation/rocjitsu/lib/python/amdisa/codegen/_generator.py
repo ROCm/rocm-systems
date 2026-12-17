@@ -15575,13 +15575,8 @@ class CodeGenerator:
                                     '  if (inst_.src0 == amdgpu::SRC_DPP && '
                                     'dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
                                     '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {\n'
-                                    '    const uint64_t semantics = '
-                                    'wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;\n'
-                                    '    if (semantics == '
-                                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||\n'
-                                    '        semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
-                                    '      wf.report_instruction_execution_error(\n'
-                                    '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                                    '    if (!wf.qualify_arithmetic_flags(qualified_flags, '
+                                    'RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {\n'
                                     '      return;\n'
                                     '    }\n'
                                     '  }\n'
@@ -16776,6 +16771,20 @@ class CodeGenerator:
                     execution_impls = [] if inst.model_only else [exec_impl]
                     if modifier_exec_impl is not None and not inst.model_only:
                         execution_impls.append(modifier_exec_impl)
+                    # Qualification can occur in the ordinary body or a DPP/SDWA prefix.
+                    # All operand routes in that handler must receive the same bounded request.
+                    for i, impl in enumerate(execution_impls):
+                        text = str(impl)
+                        if 'qualify_arithmetic_flags(qualified_flags,' in text:
+                            head, body = text.split('{', 1)
+                            body = body.replace(
+                                'wf.cu().arithmetic_flags()', 'qualified_flags'
+                            )
+                            execution_impls[i] = cgen.Line(
+                                head
+                                + '{\n  uint64_t qualified_flags = wf.cu().arithmetic_flags();'
+                                + body
+                            )
                     if not profile.split_execution_sources:
                         inst_impls.extend(execution_impls)
                         execution_impls = []

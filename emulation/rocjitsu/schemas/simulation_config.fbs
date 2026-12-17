@@ -10,6 +10,8 @@ namespace rocjitsu.fb;
 table ArithmeticPolicyConfig {
   /// One arithmetic semantics name; omission selects loose.
   semantics: string;
+  /// Reject an unavailable guarantee instead of falling back.
+  strict: bool = null;
 }
 
 /// Configuration for a single compute unit.

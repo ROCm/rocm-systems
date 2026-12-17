@@ -63,9 +63,8 @@ void check(Call call, int kind) {
         uint32_t status = 0x80000000;
         const int result = call(cpu | semantics | (uint64_t(rounding) << 24), ~0U, 0, output.v[3],
                                 input.v[0], input.v[1], input.v[2], &status);
-        const bool strict =
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                            semantics == rocjitsu::arith::test::kStrictFpStatus;
         EXPECT_EQ(result, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                  : RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80000000U);
@@ -108,8 +107,8 @@ void check(Call call, int kind) {
          RJ_INTERNAL_ARITH_MIX_BF16_B | RJ_INTERNAL_ARITH_MIX_BF16_C);
     const int aliasing_offset = sample % 4;
     const uint32_t exec_mask = sample & 1 ? 0xa5a55a5aU : ~0U;
-    const uint64_t semantics = sample & 4 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-                                          : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
+    const uint64_t semantics =
+        sample & 4 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
     const uint64_t flags = semantics | (uint64_t((sample / 8) % 4) << 24);
     auto expected = input;
     ASSERT_EQ(call(flags, exec_mask, mode, expected.v[aliasing_offset], expected.v[0],

@@ -112,20 +112,21 @@ class WaitCheckingCliTest(unittest.TestCase):
 
     def test_bit_exact_as_the_only_launch_override(self):
         config = json.loads(self.source.read_text())
-        config["arithmetic"] = {"semantics": "bit_exact_strict"}
+        config["arithmetic"] = {"semantics": "bit_exact_nan", "strict": True}
         self.source.write_text(json.dumps(config))
         for flags, expected in [
-            ([], "bit_exact_strict"),
-            (["--bit-exact"], "bit_exact_best_effort"),
-            (["--bit-exact=false"], "bit_exact_strict"),
+            ([], "bit_exact_nan"),
+            (["--bit-exact"], "bit_exact"),
+            (["--bit-exact=false"], "bit_exact_nan"),
         ]:
             with self.subTest(flags=flags):
                 result = self.run_cli(
                     *flags, "--", sys.executable, "-c", PROBE, "local"
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                actual = json.loads(result.stdout)["config"]["arithmetic"]["semantics"]
-                self.assertEqual(actual, expected)
+                actual = json.loads(result.stdout)["config"]["arithmetic"]
+                self.assertEqual(actual["semantics"], expected)
+                self.assertEqual(actual.get("strict", False), expected != "bit_exact")
 
     @unittest.skipUnless(os.environ.get("RJ_TEST_VFIO") == "1", "requires vfio-user")
     def test_vfio_reports_installed_policy_once_at_info(self):
@@ -168,9 +169,7 @@ class WaitCheckingCliTest(unittest.TestCase):
                         log.count("CPU arithmetic semantics:"), int(level == "info")
                     )
                     if level == "info":
-                        self.assertIn(
-                            "CPU arithmetic semantics: bit_exact_best_effort", log
-                        )
+                        self.assertIn("CPU arithmetic semantics: bit_exact", log)
 
     def test_omission_preserves_json_with_and_without_cpu_budget(self):
         self.check_handoff([], "all")

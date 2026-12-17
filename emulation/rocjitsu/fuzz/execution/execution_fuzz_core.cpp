@@ -75,10 +75,18 @@ constexpr uint64_t kDataBase = 0x20000;
 
 using amdgpu::ArithmeticSemantics;
 
-// Preserve the meaning of existing corpus selectors; zero now uses the default.
-constexpr std::array kArithmeticSemantics = {
-    ArithmeticSemantics::Loose, ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-    ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus};
+// Keep existing corpus selectors and fill the remaining policy combinations.
+constexpr std::array<amdgpu::ArithmeticPolicy, 9> kArithmeticSemantics = {{
+    {ArithmeticSemantics::Loose},
+    {ArithmeticSemantics::Loose},
+    {ArithmeticSemantics::BitExact},
+    {ArithmeticSemantics::BitExactNan, true},
+    {ArithmeticSemantics::BitExactNanFpStatus, true},
+    {ArithmeticSemantics::BitExact, true},
+    {ArithmeticSemantics::BitExactNan},
+    {ArithmeticSemantics::BitExactNanFpStatus},
+    {ArithmeticSemantics::Loose, true},
+}};
 // The generated CDNA5 WMMA prefix supports the first three semantics.
 constexpr size_t kWmmaSemanticsCount = 3;
 constexpr std::array kArithmeticCpuLimits = {RJ_INTERNAL_CPU_X86_64_ZEN4, RJ_INTERNAL_CPU_BASELINE,
@@ -183,7 +191,7 @@ uint32_t initial_value(uint64_t &seed) {
 }
 
 std::string fuzz_config(FuzzTarget target, std::string_view wait_mode,
-                        ArithmeticSemantics semantics) {
+                        amdgpu::ArithmeticPolicy policy) {
   const TargetInfo &info = target_info(target);
   std::string json =
       R"({"config_version":1,"num_threads":1,"async_helper_threads":0,"vm":{"arch":")";
@@ -193,9 +201,10 @@ std::string fuzz_config(FuzzTarget target, std::string_view wait_mode,
   json += R"("},"wait_checking":")";
   json += wait_mode;
   json += R"(","arithmetic":{"semantics":")";
-  json += amdgpu::arithmetic_semantics_name(semantics);
+  json += amdgpu::arithmetic_semantics_name(policy.semantics);
+  json += policy.strict ? R"(","strict":true)" : R"(","strict":false)";
   json +=
-      R"("},"topology":{"root":{"name":"soc","type":"soc","children":[{"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[{"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},{"name":"se0","type":"shader_engine","children":[{"name":"cu0","type":"compute_unit","config":[{"key":"num_wf_slots","value":"1"},{"key":"sgprs_per_wf","value":"128"},{"key":"vgprs_per_wf","value":")";
+      R"(},"topology":{"root":{"name":"soc","type":"soc","children":[{"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[{"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},{"name":"se0","type":"shader_engine","children":[{"name":"cu0","type":"compute_unit","config":[{"key":"num_wf_slots","value":"1"},{"key":"sgprs_per_wf","value":"128"},{"key":"vgprs_per_wf","value":")";
   json += std::to_string(isa_properties(info.arch).max_addressable_vgprs_per_wf);
   json += R"("},{"key":"lds_size_kb","value":")";
   json += std::to_string(arch_lds_bytes(info.arch) / 1024);
@@ -423,7 +432,7 @@ util::FailureOr<std::vector<uint8_t>> terminated_program(std::span<const uint8_t
 namespace {
 util::FailureOr<RunStats> run_input_once(
     std::span<const uint8_t> input, std::span<const uint8_t> instructions,
-    FuzzTarget resolved_target, ArithmeticSemantics semantics,
+    FuzzTarget resolved_target, amdgpu::ArithmeticPolicy policy,
     const std::shared_ptr<amdgpu::matrix_coexecution::ExecutionResources> &async_resources,
     util::DiagnosticEmitter diagnostic, WaitProbe *probe = nullptr) {
   const auto terminated = terminated_program(instructions, resolved_target, diagnostic);
@@ -456,8 +465,8 @@ util::FailureOr<RunStats> run_input_once(
 
   util::StringDiagnostic config_diagnostic;
   util::FailureOr<config::LoadedConfig> maybe_loaded = config::load_config_from_string(
-      fuzz_config(resolved_target, wait_mode, semantics), kEmbeddedSchema,
-      config_diagnostic.emitter(), 1, async_resources);
+      fuzz_config(resolved_target, wait_mode, policy), kEmbeddedSchema, config_diagnostic.emitter(),
+      1, async_resources);
   if (maybe_loaded.failed()) {
     return diagnostic.emit() << "execution fuzz config failed: " << config_diagnostic.message();
   }
@@ -572,8 +581,7 @@ util::FailureOr<std::vector<WaitRequirement>> observe_waits(FuzzTarget target,
     return diagnostic.emit() << "invalid execution wait probe";
   }
   WaitProbe probe{wave_size, scc, {}};
-  if (run_input_once({}, program, target, ArithmeticSemantics::Loose, nullptr, diagnostic, &probe)
-          .failed()) {
+  if (run_input_once({}, program, target, {}, nullptr, diagnostic, &probe).failed()) {
     return util::Result::failure();
   }
   return std::move(probe.waits);
@@ -610,7 +618,7 @@ run_input(std::span<const uint8_t> input, std::optional<FuzzTarget> target,
   const FuzzTarget resolved_target = *selected;
   const auto semantics = semantics_selector < kArithmeticSemantics.size()
                              ? kArithmeticSemantics[semantics_selector]
-                             : ArithmeticSemantics::Loose;
+                             : amdgpu::ArithmeticPolicy{};
   const uint8_t control = has_header ? input[1] : 0;
   const std::span<const uint8_t> instructions = input.subspan(std::min(kHeaderSize, input.size()));
   const auto arch = target_info(resolved_target).arch;

@@ -528,7 +528,7 @@ void VRsqF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 
 void VRcpF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
@@ -541,7 +541,7 @@ void VRcpF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
 
 void VRsqF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
@@ -564,7 +564,7 @@ void VSqrtF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 
 void VSqrtF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
@@ -1342,14 +1342,11 @@ void VSubrevNcU32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFmacF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return;
   }
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
@@ -1358,9 +1355,9 @@ void VFmacF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_fma32<false>(
-      wf, rj_internal_arith_v_fma_f32_w32, rj_internal_arith_v_fma_f32_w64,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, vdst, true);
+  amdgpu::arith::execute_float_fma32<false>(wf, rj_internal_arith_v_fma_f32_w32,
+                                            rj_internal_arith_v_fma_f32_w64, qualified_flags,
+                                            modifiers, vdst, src0, src1, vdst, true);
 }
 
 void VCvtPkrtzF16F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -1999,7 +1996,7 @@ void VMqsadPkU16U8Vop3::execute_impl(amdgpu::Wavefront &wf) {
 
 void VTrigPreopF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
                              ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |

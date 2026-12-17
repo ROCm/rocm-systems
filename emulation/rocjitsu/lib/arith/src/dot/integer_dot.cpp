@@ -89,10 +89,10 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
   }
   if constexpr (IgnoreClamp) {
     // CLAMP is unmeasured here, so strict modes refuse it and the others wrap.
-    if ((instruction_flags & RJ_INTERNAL_ARITH_DOT_CLAMP) &&
-        (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >=
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+    if ((instruction_flags & RJ_INTERNAL_ARITH_DOT_CLAMP)) {
+      if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+        return error;
+      }
     }
     instruction_flags &= ~uint64_t(RJ_INTERNAL_ARITH_DOT_CLAMP);
   }

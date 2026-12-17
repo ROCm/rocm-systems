@@ -42,7 +42,7 @@ protected:
   void SetUp() override {
     ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     config.arch = rocjitsu::IsaFamily::Cdna5;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -161,7 +161,7 @@ TEST_F(DecodedOperandAccess, DecodedPackedFmacPreservesDirectedZeroSigns) {
     ASSERT_NE(instruction, nullptr);
     ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -288,7 +288,7 @@ TEST_F(DecodedOperandAccess, DecodedTargetsPreserveInactiveVgprLanes) {
     for (uint64_t exec : {uint64_t{0}, uint64_t{0x55555555}, uint64_t{0xffffffff}}) {
       ComputeUnitCore::Config config{};
       // Keep bitwise and FP-status checks independent of the application default.
-      config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+      config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
       config.arch = test.arch;
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 106;

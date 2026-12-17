@@ -130,8 +130,8 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
     // Policies are immutable while waves are active. Use strict numeric semantics for the
     // captured RDNA4 model.
     config.arithmetic = {arch == rocjitsu::IsaFamily::Cdna5
-                             ? amdgpu::ArithmeticSemantics::BitExactBestEffort
-                             : amdgpu::ArithmeticSemantics::BitExactStrict};
+                             ? amdgpu::ArithmeticSemantics::BitExact
+                             : amdgpu::ArithmeticSemantics::BitExactNan};
     std::unique_ptr<amdgpu::ComputeUnitCore> fmas_cu;
     ASSERT_NO_FATAL_FAILURE(
         rocjitsu::test::initialize_compute_unit(fmas_cu, "division_fmas", config, &memory, &cache));
@@ -140,8 +140,8 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
     fmas_wf->set_exec(1);
     const uint32_t fmas_base = fmas_wf->vgpr_alloc().base;
     config.arithmetic = {arch == rocjitsu::IsaFamily::Cdna5
-                             ? amdgpu::ArithmeticSemantics::BitExactBestEffort
-                             : amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus};
+                             ? amdgpu::ArithmeticSemantics::BitExact
+                             : amdgpu::ArithmeticSemantics::BitExactNanFpStatus};
     std::unique_ptr<amdgpu::ComputeUnitCore> cu;
     ASSERT_NO_FATAL_FAILURE(
         rocjitsu::test::initialize_compute_unit(cu, "division", config, &memory, &cache));

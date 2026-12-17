@@ -156,9 +156,6 @@ int minmax_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Min, true>(flags, exec_mask, mode, d, a, b,
                                                            nullptr);
 }
@@ -167,9 +164,6 @@ int rj_internal_arith_v_min_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Max, true>(flags, exec_mask, mode, d, a, b,
                                                            nullptr);
 }
@@ -178,9 +172,6 @@ int rj_internal_arith_v_max_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min3_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Min3, true>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -188,9 +179,6 @@ int rj_internal_arith_v_min3_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max3_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Max3, true>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -199,9 +187,6 @@ int rj_internal_arith_v_max3_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 int rj_internal_arith_v_minmax_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Minmax, true>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -210,9 +195,6 @@ int rj_internal_arith_v_minmax_i32_w32(uint64_t flags, uint32_t exec_mask, uint6
 int rj_internal_arith_v_maxmin_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Maxmin, true>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -220,9 +202,6 @@ int rj_internal_arith_v_maxmin_i32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_med3_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Median, true>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -230,9 +209,6 @@ int rj_internal_arith_v_med3_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Min, false>(flags, exec_mask, mode, d, a, b,
                                                             nullptr);
 }
@@ -241,9 +217,6 @@ int rj_internal_arith_v_min_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Max, false>(flags, exec_mask, mode, d, a, b,
                                                             nullptr);
 }
@@ -252,9 +225,6 @@ int rj_internal_arith_v_max_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min3_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Min3, false>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -262,9 +232,6 @@ int rj_internal_arith_v_min3_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max3_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Max3, false>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -273,9 +240,6 @@ int rj_internal_arith_v_max3_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 int rj_internal_arith_v_minmax_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Minmax, false>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -284,9 +248,6 @@ int rj_internal_arith_v_minmax_u32_w32(uint64_t flags, uint32_t exec_mask, uint6
 int rj_internal_arith_v_maxmin_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Maxmin, false>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -294,9 +255,6 @@ int rj_internal_arith_v_maxmin_u32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_med3_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::Median, false>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -304,9 +262,6 @@ int rj_internal_arith_v_med3_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Min, true>(flags, exec_mask, mode, d, a, b,
                                                                   nullptr);
 }
@@ -315,9 +270,6 @@ int rj_internal_arith_v_min_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Max, true>(flags, exec_mask, mode, d, a, b,
                                                                   nullptr);
 }
@@ -326,9 +278,6 @@ int rj_internal_arith_v_max_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min3_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Min3, true>(flags, exec_mask, mode, d, a, b,
                                                                    c);
 }
@@ -337,9 +286,6 @@ int rj_internal_arith_v_min3_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max3_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Max3, true>(flags, exec_mask, mode, d, a, b,
                                                                    c);
 }
@@ -349,9 +295,6 @@ int rj_internal_arith_v_max3_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 int rj_internal_arith_v_minmax_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Minmax, true>(flags, exec_mask, mode, d, a,
                                                                      b, c);
 }
@@ -361,9 +304,6 @@ int rj_internal_arith_v_minmax_i32_w64(uint64_t flags, uint64_t exec_mask, uint6
 int rj_internal_arith_v_maxmin_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Maxmin, true>(flags, exec_mask, mode, d, a,
                                                                      b, c);
 }
@@ -372,9 +312,6 @@ int rj_internal_arith_v_maxmin_i32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_med3_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Median, true>(flags, exec_mask, mode, d, a,
                                                                      b, c);
 }
@@ -383,9 +320,6 @@ int rj_internal_arith_v_med3_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Min, false>(flags, exec_mask, mode, d, a, b,
                                                                    nullptr);
 }
@@ -394,9 +328,6 @@ int rj_internal_arith_v_min_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Max, false>(flags, exec_mask, mode, d, a, b,
                                                                    nullptr);
 }
@@ -405,9 +336,6 @@ int rj_internal_arith_v_max_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_min3_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Min3, false>(flags, exec_mask, mode, d, a, b,
                                                                     c);
 }
@@ -416,9 +344,6 @@ int rj_internal_arith_v_min3_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_max3_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Max3, false>(flags, exec_mask, mode, d, a, b,
                                                                     c);
 }
@@ -428,9 +353,6 @@ int rj_internal_arith_v_max3_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 int rj_internal_arith_v_minmax_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Minmax, false>(flags, exec_mask, mode, d, a,
                                                                       b, c);
 }
@@ -440,9 +362,6 @@ int rj_internal_arith_v_minmax_u32_w64(uint64_t flags, uint64_t exec_mask, uint6
 int rj_internal_arith_v_maxmin_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Maxmin, false>(flags, exec_mask, mode, d, a,
                                                                       b, c);
 }
@@ -451,9 +370,6 @@ int rj_internal_arith_v_maxmin_u32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_med3_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::Median, false>(flags, exec_mask, mode, d, a,
                                                                       b, c);
 }
@@ -462,9 +378,6 @@ int rj_internal_arith_v_med3_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 int rj_internal_arith_v_add_min_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::AddMin, true>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -472,9 +385,6 @@ int rj_internal_arith_v_add_min_i32_w32(uint64_t flags, uint32_t exec_mask, uint
 int rj_internal_arith_v_add_min_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::AddMin, true>(flags, exec_mask, mode, d, a,
                                                                      b, c);
 }
@@ -483,9 +393,6 @@ int rj_internal_arith_v_add_min_i32_w64(uint64_t flags, uint64_t exec_mask, uint
 int rj_internal_arith_v_add_min_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::AddMin, false>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -493,9 +400,6 @@ int rj_internal_arith_v_add_min_u32_w32(uint64_t flags, uint32_t exec_mask, uint
 int rj_internal_arith_v_add_min_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::AddMin, false>(flags, exec_mask, mode, d, a,
                                                                       b, c);
 }
@@ -504,9 +408,6 @@ int rj_internal_arith_v_add_min_u32_w64(uint64_t flags, uint64_t exec_mask, uint
 int rj_internal_arith_v_add_max_i32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::AddMax, true>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -514,9 +415,6 @@ int rj_internal_arith_v_add_max_i32_w32(uint64_t flags, uint32_t exec_mask, uint
 int rj_internal_arith_v_add_max_i32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::AddMax, true>(flags, exec_mask, mode, d, a,
                                                                      b, c);
 }
@@ -525,9 +423,6 @@ int rj_internal_arith_v_add_max_i32_w64(uint64_t flags, uint64_t exec_mask, uint
 int rj_internal_arith_v_add_max_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax<rocjitsu::arith::IntegerMinmax::AddMax, false>(flags, exec_mask, mode, d, a, b, c);
 }
 
@@ -535,9 +430,6 @@ int rj_internal_arith_v_add_max_u32_w32(uint64_t flags, uint32_t exec_mask, uint
 int rj_internal_arith_v_add_max_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return minmax_wave64<rocjitsu::arith::IntegerMinmax::AddMax, false>(flags, exec_mask, mode, d, a,
                                                                       b, c);
 }

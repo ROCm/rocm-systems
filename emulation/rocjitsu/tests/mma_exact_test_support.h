@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "float_format_reference.h"
 #include "mma_test_util.h"
@@ -213,10 +214,10 @@ struct ExactFixture {
 
   explicit ExactFixture(
       rocjitsu::IsaFamily arch, uint32_t wave_size,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort)
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExact)
       : gpu_mem("mma_exact_mem"), l2("mma_exact_l2"), wf_size(wave_size) {
     amdgpu::ComputeUnitCore::Config cfg{};
-    cfg.arithmetic.semantics = semantics;
+    cfg.arithmetic = capture_test_policy(semantics);
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS;

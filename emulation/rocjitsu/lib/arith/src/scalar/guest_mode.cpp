@@ -31,9 +31,6 @@ int set_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate, uin
 // Return errors before changing outputs.
 int rj_internal_arith_s_round_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
                                    uint32_t *mode) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return set_mode<0>(flags, instruction_flags, immediate, mode);
 }
 
@@ -41,8 +38,5 @@ int rj_internal_arith_s_round_mode(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs.
 int rj_internal_arith_s_denorm_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
                                     uint32_t *mode) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return set_mode<4>(flags, instruction_flags, immediate, mode);
 }

@@ -4,6 +4,7 @@
 // Tests for FP8/BF8 widening, including packed source selections.
 
 #include "common/fp8_conversion_reference.h"
+#include "common/semantics.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
 
@@ -198,8 +199,7 @@ TEST(ConversionCdnaFp8, AllCodes) {
         uint32_t *d = result;
         const uint32_t *a = source;
         uint64_t mode = operation == 4 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
-        ASSERT_EQ(calls[operation](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, ~0ULL,
-                                   mode, d, a),
+        ASSERT_EQ(calls[operation](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, ~0ULL, mode, d, a),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           uint8_t code = uint8_t(start + lane);
@@ -259,8 +259,8 @@ TEST(ConversionGfx1250WidenLooseOnly, Bf8NanCode0x7dAndPackedStrictRejection) {
         d1[lane] = 0xdeadbeefU;
       }
     };
-    for (uint64_t strict : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t strict :
+         {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       reset_dst();
       EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf8_w32_gfx1250(cpu | strict, ~0U, 0, d[0], a),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -279,7 +279,7 @@ TEST(ConversionGfx1250WidenLooseOnly, Bf8NanCode0x7dAndPackedStrictRejection) {
         EXPECT_EQ(d1[lane], 0xdeadbeefU);
       }
     }
-    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT;
     reset_dst();
     ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf8_w64_gfx1250(flags, ~0ULL, 0, d[0], a),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -338,7 +338,7 @@ TEST(ConversionGfx1250Fp8Widen, Mi455xWitnesses) {
                              0x7f810001U, 0x40007f81U, 0xb1a97103U, 0x007fff7fU};
   constexpr int count = sizeof(source) / sizeof(source[0]);
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t strict = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t strict = cpu | rocjitsu::arith::test::kStrictNan;
     for (bool flush : {false, true}) {
       const uint64_t flags = strict | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
       uint32_t a_lanes[64] = {}, d_lanes[64];
@@ -381,12 +381,11 @@ TEST(ConversionGfx1250Fp8Widen, Mi455xWitnesses) {
 // refuse it before touching outputs, while best-effort keeps E5M3 subnormals.
 TEST(ConversionCvtF16Fp8Gfx1250, E5M3RefusedInStrictModes) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT),
-          uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS),
-          uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT)}) {
+    for (uint64_t semantics : {uint64_t(rocjitsu::arith::test::kStrictNan),
+                               uint64_t(rocjitsu::arith::test::kStrictFpStatus),
+                               uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT)}) {
       for (uint64_t flush : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)}) {
-        const bool strict = semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+        const bool strict = semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT;
         // E5M3 code 0x01 is its smallest subnormal, 2^-17, which is FP16 subnormal 0x0080.
         uint32_t source[64], result[64];
         for (int lane = 0; lane < 64; ++lane) {

@@ -4,6 +4,7 @@
 // Tests for NaN-propagating minimum/maximum.
 
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "fp/reference.h"
 #include "fp/selection_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -122,8 +123,8 @@ TEST(FpMinimumMaximum, FirstNaN) {
       Registers<6, 32> r;
       write_fp(r.v, 0, sample.width, sample.a);
       write_fp(r.v + 2, 0, sample.width, sample.b);
-      ASSERT_EQ(sample.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 4, r.v,
-                            r.v + 2, nullptr),
+      ASSERT_EQ(sample.call(cpu | rocjitsu::arith::test::kStrictNan, 1, 0, r.v + 4, r.v, r.v + 2,
+                            nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 4, 0, sample.width), sample.expected);
     }

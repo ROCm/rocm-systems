@@ -166,7 +166,8 @@ util::FailureOr<DbtGuestConfig> dbt_guest_from_fb(const fb::DbtGuestConfig *gues
       !config.host.simulator_config_path.empty())
     return emit_error.emit()
            << "dbt_guest.simulator_config requires execution_backend=\"simulator\"";
-  if (config.enabled && arithmetic && arithmetic->semantics()) {
+  if (config.enabled && arithmetic &&
+      (arithmetic->semantics() || arithmetic->strict().has_value())) {
     if (config.host.backend == DbtExecutionBackend::Hardware)
       return emit_error.emit() << "arithmetic applies only to CPU simulation";
     if (!config.host.simulator_config_path.empty())

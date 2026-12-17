@@ -63,8 +63,8 @@ template <int Bits, int Form> void arithmetic(auto entry) {
         for (uint64_t semantics : semantics_modes()) {
           auto actual = input;
           int status = invoke(cpu | semantics | fp, actual, aliasing_offset);
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (semantics == rocjitsu::arith::test::kStrictNan ||
+              semantics == rocjitsu::arith::test::kStrictFpStatus) {
             ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(actual, input);
           } else {
@@ -235,7 +235,7 @@ TEST(SwmmacGfx1250Float, PackedHalfwayProducts) {
     input.v[A][0] = input.v[A][1] = 0x20u;
     input.v[B][0] = 0x02u;
     input.v[D][0] = 0x3c013c00u;
-    const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT;
     ASSERT_EQ(rj_internal_arith_v_swmmac_f16_16x16x128_fp8_fp8_w32(
                   flags, 0, input.v + D, input.v + A, input.v + B, input.v + Index),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -273,8 +273,8 @@ TEST(SwmmacGfx1250Float, FusedBf16Product) {
       std::fill_n(input.v[Index], 32, 0x44444444u);
       input.v[A][0] = input.v[B][0] = 0x5f80u;
       input.v[D][0] = test.accumulator;
-      ASSERT_EQ(test.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
-                           input.v + A, input.v + B, input.v[Index]),
+      ASSERT_EQ(test.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, input.v + D, input.v + A,
+                           input.v + B, input.v[Index]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(input.v[D][0], test.expected);
     }
@@ -292,8 +292,8 @@ TEST(SwmmacGfx1250Float, ZeroBPreservesNonfiniteProducts) {
       std::fill_n(input.v[Index], 32, 0x44444444u);
       input.v[A][0] = a;
       ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
-                    input.v + A, input.v + B, input.v[Index]),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, input.v + D, input.v + A,
+                    input.v + B, input.v[Index]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_TRUE(std::isnan(std::bit_cast<float>(input.v[D][0])));
       EXPECT_EQ(input.v[D + 1][0], 0u);

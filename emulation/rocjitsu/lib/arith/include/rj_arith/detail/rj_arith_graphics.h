@@ -32,7 +32,7 @@ typedef struct rj_internal_arith_image_lod_controls {
 // first_level<=last_level, mip_filter=0..2. Other control fields have their decoded ISA ranges. No
 // guest FP controls or status apply. In all bit-exact modes the unsuffixed entries take
 // level-zero extents and subtract first_level after footprint quantization. Loose takes
-// the extents of first_level. The _gfx10 entries reject both strict modes.
+// the extents of first_level. The _gfx10 entries reject strict requests above Loose.
 int rj_internal_arith_image_get_lod_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const rj_internal_arith_image_gradients *quad_inputs,
@@ -167,7 +167,7 @@ int rj_internal_arith_v_interp_p2_f32_w64_gfx1010(uint64_t flags, uint64_t exec_
                                                   const uint32_t *a, const uint32_t *b,
                                                   const uint32_t *c);
 // Gfx1030 P1/P2 report fused-arithmetic causes of active lanes in
-// bit_exact_strict_with_fp_status, which requires status storage. CLAMP,
+// bit_exact_nan_fp_status, which requires status storage. CLAMP,
 // encoded OMOD and MODE.DX10_CLAMP suppress causes.
 int rj_internal_arith_v_interp_p1_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *d,

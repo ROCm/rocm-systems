@@ -126,7 +126,7 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         r.v[2][lane] = 0x44004200U;
         r.v[4][lane] = 0x46004500U;
       }
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0),
+      ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, ~Mask(0),
                      RJ_INTERNAL_ARITH_PK_NEG_HI_A, r.v[6], r.v[0], r.v[2], r.v[4], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
@@ -138,7 +138,7 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
     // Distinct halves make selecting low B/C observably different from high B/C.
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
         Registers r;
         r.v[0][0] = 0x40003c00U;
         r.v[2][0] = 0x44004200U;
@@ -219,7 +219,7 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         r.v[2][0] = 0x44004200U;
         r.v[4][0] = 0x46004500U;
         uint32_t status = 0;
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(1),
+        ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, Mask(1),
                        RJ_INTERNAL_ARITH_PK_LO_A_HIGH, r.v[destination], r.v[0], r.v[2], r.v[4],
                        &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -244,16 +244,14 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
 
             int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
                               r.v[2], r.v[4], &fp_status);
-            if (!gfx12 &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!gfx12 && semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
-            bool reporting =
-                gfx12 && (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+            bool reporting = gfx12 && (semantics == rocjitsu::arith::test::kStrictFpStatus);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {
@@ -297,8 +295,8 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
           r.v[2][lane] = low_overflow ? 0x7c004000U : 0x7c003c00U;
           r.v[4][lane] = r.v[6][lane] = 0;
           uint32_t status = 0x80000000U;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         Mask(1) << lane, 0, r.v[6], r.v[0], r.v[2], r.v[4], &status),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, Mask(1) << lane, 0, r.v[6],
+                         r.v[0], r.v[2], r.v[4], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_INVALID |
                                 (low_overflow ? RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW |
@@ -325,8 +323,8 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
           }
           Mask exec_mask = Mask(1) << lane;
           uint32_t fp_status = 0x80000000U;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, exec_mask, instruction_flags,
+                         r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t causes = instruction_flags ? 0 : test.causes;
           EXPECT_EQ(fp_status, 0x80000000U | causes);
@@ -335,14 +333,14 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
           for (int part = 0; part < (Packed ? 2 : 1); ++part) {
             rocjitsu::arith::test::write_fp(r.v + (Accumulate ? 6 : 4), lane, 16, test.c, part);
           }
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, exec_mask, instruction_flags,
+                         r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
           Registers before = r;
           exec_mask = 0;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, exec_mask, instruction_flags,
+                         r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           r.expect_preserved(before, 0, 0);
           EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);

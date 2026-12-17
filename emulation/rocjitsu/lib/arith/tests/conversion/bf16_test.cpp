@@ -190,8 +190,8 @@ TEST(ConversionBf16StochasticPackW64, Arithmetic) {
 TEST(ConversionBf16Unsuffixed, StrictModesRejectInheritedNanRules) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      const bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                          semantics == rocjitsu::arith::test::kStrictFpStatus;
       const int expected_error =
           strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS;
       const uint64_t flags = cpu | semantics;
@@ -258,8 +258,8 @@ TEST(ConversionBf16WidenW64, SdwaOutput) {
       const uint64_t mode = RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
       const int error =
           rj_internal_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, mode, values.v[1], values.v[0]);
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      if (semantics == rocjitsu::arith::test::kStrictNan ||
+          semantics == rocjitsu::arith::test::kStrictFpStatus) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64(flags, 0, mode, nullptr, nullptr), error);
       } else {
@@ -324,7 +324,7 @@ TEST(ConversionBf16Stochastic, Mi350xWitnesses) {
 // including MODE=0x000 and 0x0ff) establish that gfx950 v_cvt_f32_bf16_sdwa ignores OMOD across
 // all guest MODEs, honors source modifiers, output denormal flushing, sNaN quieting, and
 // CLAMP to [0, 1] (with MODE.DX10_CLAMP NaN handling), and raises no architectural TRAPSTS
-// (qualifying bit_exact_strict_with_fp_status).
+// (qualifying bit_exact_nan_fp_status).
 TEST(ConversionBf16WidenGfx950, SdwaOutputIgnoresOmodAndAcceptsFpStatus) {
   const uint32_t input[] = {0x007fU, 0x807fU, 0x7f81U, 0xff81U, 0x8000U, 0x0080U, 0x7f7fU, 0xff7fU};
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -479,10 +479,9 @@ TEST(ConversionBf16StochasticPackGfx1250, Mi455xWitnesses) {
           }
         }
         const uint64_t flags = cpu | semantics | c.policy;
-        const int expected_status =
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                : RJ_INTERNAL_ARITH_SUCCESS;
+        const int expected_status = semantics == rocjitsu::arith::test::kStrictFpStatus
+                                        ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                        : RJ_INTERNAL_ARITH_SUCCESS;
         ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(flags, ~0U, 0, w32.v[0],
                                                                      w32.v[1], w32.v[2], w32.v[3]),
                   expected_status);
@@ -512,7 +511,7 @@ TEST(ConversionBf16StochasticPackGfx1250, ControlsMaskAndAlias) {
     regs.v[1][lane] = 0x40000001U;
     regs.v[2][lane] = 0xffffffffU;
   }
-  const uint64_t strict = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+  const uint64_t strict = rocjitsu::arith::test::kStrictNan;
   EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(
                 strict | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0U, 0, regs.v[2], regs.v[0],
                 regs.v[1], regs.v[2]),
@@ -533,8 +532,8 @@ TEST(ConversionBf16StochasticPackGfx1250, StrictModesRefuseSourceSigns) {
                      neg_a = RJ_INTERNAL_ARITH_ALU_NEG_A, neg_b = RJ_INTERNAL_ARITH_ALU_NEG_B;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      const bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                          semantics == rocjitsu::arith::test::kStrictFpStatus;
       for (uint64_t mode : {neg_a | abs_b, abs_a, neg_a, abs_b, neg_b}) {
         SCOPED_TRACE(::testing::Message()
                      << "cpu=" << cpu << " semantics=" << semantics << " mode=" << mode);
@@ -571,7 +570,7 @@ TEST(ConversionBf16StochasticPackGfx1250, StrictModesRefuseSourceSigns) {
       seed.v[3][lane] = 1;
     }
     ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~0U,
+                  cpu | rocjitsu::arith::test::kStrictNan, ~0U,
                   RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_C, seed.v[0], seed.v[1],
                   seed.v[2], seed.v[3]),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -611,8 +610,8 @@ TEST(ConversionBf16StochasticPackGfx1250, CpuLevelsMatchReference) {
       SCOPED_TRACE(::testing::Message() << "cpu=" << cpu << " policy=" << policy);
       auto regs = input;
       ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | policy, ~0ULL, 0,
-                    regs.v[0], regs.v[1], regs.v[2], regs.v[3]),
+                    cpu | rocjitsu::arith::test::kStrictNan | policy, ~0ULL, 0, regs.v[0],
+                    regs.v[1], regs.v[2], regs.v[3]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       const bool saturate = policy & RJ_INTERNAL_ARITH_FP16_OVFL;
       const bool flush_in = policy & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;

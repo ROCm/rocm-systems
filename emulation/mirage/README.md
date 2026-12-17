@@ -104,7 +104,7 @@ mirage run --profile cdna4 -- bash
 ```
 
 With the rocjitsu backend, try `mirage run --bit-exact --profile cdna4 -- ./my-rocm-app`
-if results differ numerically. This selects `bit_exact_best_effort`: bit-exact
+if results differ numerically. This selects `bit_exact` with `strict: false`: bit-exact
 arithmetic where supported by rj-arith, allowing approximate fallback elsewhere.
 For strict guarantees on instructions handled by rj-arith, configure the expert
 [CPU arithmetic policy](../rocjitsu/docs/configuration.md#cpu-arithmetic-policy)

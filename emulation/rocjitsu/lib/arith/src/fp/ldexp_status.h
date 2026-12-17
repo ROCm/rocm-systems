@@ -70,7 +70,10 @@ int rdna_ldexp(uint64_t flags, Mask exec, uint64_t mod,
     return error;
   }
   if (!ordinary) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (flags & RJ_INTERNAL_ARITH_STRICT) {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+    return numeric(flags, exec, mod, d, a, b, nullptr);
   }
   if (exec && !status) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;

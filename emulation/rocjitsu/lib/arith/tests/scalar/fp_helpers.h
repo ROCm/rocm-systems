@@ -53,12 +53,11 @@ void check_scalar_fp(ScalarFpCall call, ScalarFpReference reference, bool exact 
         }
         bool flush = sample % 3 == 0;
         uint64_t flags = cpu | semantics | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-        int wanted =
-            !exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-            : !exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
-                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                : RJ_INTERNAL_ARITH_SUCCESS;
+        int wanted = !exact && semantics == rocjitsu::arith::test::kStrictFpStatus
+                         ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                     : !exact && semantics == rocjitsu::arith::test::kStrictNan
+                         ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                         : RJ_INTERNAL_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << sample);
         uint32_t words[] = {123, c, 456}, status = 0x80000040U, expected_status = status;
         ASSERT_EQ(call(flags, 0, words + 1, a, b, c, &status), wanted);
@@ -80,7 +79,7 @@ void check_scalar_fp(ScalarFpCall call, ScalarFpReference reference, bool exact 
                        /*atol=*/0x1p-149f, /*rtol=*/1.2e-7f);
           }
           if (!Conversion && exact && report && !reports_silent &&
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              semantics == rocjitsu::arith::test::kStrictFpStatus) {
             uint32_t magnitude = a & (sign - 1);
             if (magnitude > inf && !(magnitude & quiet)) {
               expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
@@ -96,8 +95,7 @@ void check_scalar_fp(ScalarFpCall call, ScalarFpReference reference, bool exact 
         }
         // Conversion causes have dedicated capture tests below;
         // this shared numerical reference only predicts single-input round status.
-        if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-            (report && !Conversion)) {
+        if (semantics != rocjitsu::arith::test::kStrictFpStatus || (report && !Conversion)) {
           EXPECT_EQ(status, expected_status);
         } else {
           EXPECT_EQ(status & 0x80000040U, 0x80000040U);
@@ -155,17 +153,16 @@ void check_scalar_captures(ScalarCaptureCall call, std::span<const ScalarCapture
                            int input_bits, int output_bits, bool rounded = true,
                            bool reports_silent = false) {
   for (auto cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics :
+         {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+          rocjitsu::arith::test::kStrictFpStatus}) {
       for (const auto &test : captures) {
         SCOPED_TRACE(::testing::Message()
                      << std::hex << cpu << '/' << semantics << " mode 0x" << test.mode << ": 0x"
                      << test.a << ", 0x" << test.b << ", 0x" << test.c);
         const uint64_t flags =
             cpu | semantics | scalar_capture_flags(test.mode, input_bits, output_bits, rounded);
-        const bool requested =
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const bool requested = semantics == rocjitsu::arith::test::kStrictFpStatus;
         const bool rejected = requested && !Reporting && !reports_silent;
         const bool reports = !reports_silent && Reporting && requested;
         uint32_t d = test.c, fp_status = 0x80000000U;

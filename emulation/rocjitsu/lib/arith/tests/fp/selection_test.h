@@ -39,7 +39,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod(Call
             for (int reg : {0, 2, 4}) {
               write_fp(r.v + reg, 0, Width, bits);
             }
-            uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+            uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding | saturation;
             int result;
             if constexpr (Operands == 3) {
@@ -84,7 +84,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
         for (int reg : {0, 2, 4}) {
           write_fp(r.v + reg, 0, Width, nan);
         }
-        uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+        uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding;
         int result;
         if constexpr (Operands == 3) {
@@ -191,16 +191,14 @@ void check_selection(Call call, const SelectionReference<Operands> &reference) {
             uint32_t fp_status = 0x80000000U;
             int error =
                 invoke(cpu | semantics, exec_mask, mode, &result, aliasing_offset, &fp_status);
-            const bool ordinary_report =
-                ReportsOrdinary && (Operands == 2 || !(mode >> 32)) &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            const bool ordinary_report = ReportsOrdinary && (Operands == 2 || !(mode >> 32)) &&
+                                         semantics == rocjitsu::arith::test::kStrictFpStatus;
             if (ordinary_report) {
               EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
             } else {
               EXPECT_EQ(fp_status, 0x80000000U);
             }
-            if (!ordinary_report &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!ordinary_report && semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               continue;

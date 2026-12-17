@@ -3,6 +3,7 @@
 
 // Tests for scalar FP comparisons and FP-status results.
 
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include "scalar/compare_helpers.h"
 
@@ -350,9 +351,8 @@ TEST(ScalarCompareGfx1250, PredicatesAndPolicy) {
           const int error =
               test.call(semantics | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0), 0,
                         &out, out, b, &status);
-          const bool strict =
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                              semantics == rocjitsu::arith::test::kStrictFpStatus;
           ASSERT_EQ(error, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                   : RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(out, strict ? a : uint32_t(expected[test.predicate]));
@@ -375,8 +375,7 @@ TEST(ScalarCompareGfx1250, PredicatesAndPolicy) {
 TEST(ScalarCompareRadeon, MissingReportingStoragePreservesScc) {
   for (auto compare : {rj_internal_arith_s_cmp_eq_f32, rj_internal_arith_s_cmp_eq_f32_gfx1150}) {
     uint32_t scc = 0xdeadbeef;
-    EXPECT_EQ(compare(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, &scc,
-                      0x7f800001u, 0, nullptr),
+    EXPECT_EQ(compare(rocjitsu::arith::test::kStrictFpStatus, 0, &scc, 0x7f800001u, 0, nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(scc, 0xdeadbeefu);
   }

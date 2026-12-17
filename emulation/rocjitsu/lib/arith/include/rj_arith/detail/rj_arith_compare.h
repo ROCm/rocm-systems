@@ -1315,7 +1315,7 @@ int rj_internal_arith_v_cmpx_u_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // a/b may be NULL. F16 half selectors, ABS/NEG, CLAMP, guest IEEE mode and
 // input/output flushing are accepted without changing the result. F64 rejects DPP.
 // Result masks are exact in both semantics. Exact-mode exception reporting is
-// not implemented: bit_exact_strict_with_fp_status returns
+// not implemented: bit_exact_nan_fp_status returns
 // RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS before modifying any output. Other modes leave FP
 // status storage unchanged. The ISA still specifies NaN exceptions for these predicates; an
 // exception-free result must not be inferred from F/T.
@@ -2100,7 +2100,7 @@ int rj_internal_arith_v_cmpx_class_f64_w64_gfx12(uint64_t flags, uint64_t exec_m
 
 // The gfx1151 replay matches the gfx1100 comparison profile with instruction CLAMP clear.
 // DX10_CLAMP_OFF enables guest INV/DEN in reporting modes.
-// bit_exact_strict_with_fp_status reduces INVALID and INPUT_DENORM on incoming EXEC. CLAMP signals
+// bit_exact_nan_fp_status reduces INVALID and INPUT_DENORM on incoming EXEC. CLAMP signals
 // quiet NaNs too. Constant F/T require selected operands when reporting with DX10_CLAMP_OFF.
 // Numeric-only F/T and empty EXEC can omit both operands. Errors precede writes.
 int rj_internal_arith_v_cmp_f_f16_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
@@ -2874,7 +2874,7 @@ int rj_internal_arith_v_cmpx_t_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mas
 // Gfx908/gfx90a (CDNA1/CDNA2) floating predicates have the same numeric mask and operand layout as
 // their unsuffixed counterparts, for Wave64 only; gfx942 and gfx950 callers should use the
 // calibrated _gfx950 floating predicates below. No other FP causes are produced. Numeric-only modes
-// leave TRAPSTS untouched. bit_exact_strict_with_fp_status rejects before accessing operands or
+// leave TRAPSTS untouched. bit_exact_nan_fp_status rejects before accessing operands or
 // outputs. Numeric masks and NaN classification complete before output stores; D or TRAPSTS may
 // overlap sources. Otherwise constants and empty EXEC do not read inputs. No new empirical
 // qualification is implied by reusing the existing numerical model.
@@ -3264,7 +3264,7 @@ int rj_internal_arith_v_cmpx_t_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask
                                               uint32_t *trapsts);
 
 // Gfx10 FP32/FP64 comparisons use the pre-GFX12 DX10_CLAMP-controlled status profile.
-// bit_exact_strict_with_fp_status reduces INVALID and INPUT_DENORM on incoming EXEC. CLAMP signals
+// bit_exact_nan_fp_status reduces INVALID and INPUT_DENORM on incoming EXEC. CLAMP signals
 // quiet NaNs too. Constant F/T require selected operands when reporting with DX10_CLAMP_OFF.
 // Numeric-only F/T and empty EXEC can omit both operands. Errors precede writes.
 int rj_internal_arith_v_cmp_f_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
@@ -3782,7 +3782,7 @@ int rj_internal_arith_v_cmpx_t_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 
 // Gfx10 FP16 comparisons use the pre-GFX12 DX10_CLAMP-controlled status profile.
 // HIGH_A/B select the source half independently.
-// bit_exact_strict_with_fp_status reduces INVALID and INPUT_DENORM on incoming EXEC. CLAMP signals
+// bit_exact_nan_fp_status reduces INVALID and INPUT_DENORM on incoming EXEC. CLAMP signals
 // quiet NaNs too. Constant F/T require selected operands when reporting with DX10_CLAMP_OFF.
 // Numeric-only F/T and empty EXEC can omit both operands. Errors precede writes.
 int rj_internal_arith_v_cmp_f_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,

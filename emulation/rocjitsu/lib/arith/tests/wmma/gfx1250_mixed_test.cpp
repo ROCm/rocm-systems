@@ -164,8 +164,8 @@ template <int M, int Block = 0, typename Entry> void arithmetic(Entry entry) {
             } else {
               status = entry(cpu | semantics, controls, d, a, b, c);
             }
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == rocjitsu::arith::test::kStrictNan ||
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
               ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               EXPECT_EQ(storage, input);
               continue;

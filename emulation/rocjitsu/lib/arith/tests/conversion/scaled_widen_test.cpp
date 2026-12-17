@@ -6,6 +6,7 @@
 
 #include "common/conversion64_reference.h"
 #include "common/fp8_conversion_reference.h"
+#include "common/semantics.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
@@ -232,29 +233,26 @@ TEST(ScaledWidenCapturedCorners, Mi350xMode3RejectionVsBf16ZeroTrapsts) {
     s[0] = 0x7f7fffffU;
     uint32_t *dp = d;
     const uint32_t *ap = a, *sp = s;
-    EXPECT_EQ(
-        rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
-        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1ULL, 0, dp, ap, sp),
+              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     EXPECT_EQ(d[0], 0xdeadbeefU);
     ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1ULL, 0, dp, ap, sp),
+                  cpu | rocjitsu::arith::test::kStrictNan, 1ULL, 0, dp, ap, sp),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800000U);
 
     d[0] = 0xdeadbeefU;
-    EXPECT_EQ(
-        rj_internal_arith_v_cvt_scalef32_f16_fp8_w64_gfx950(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
-        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(rj_internal_arith_v_cvt_scalef32_f16_fp8_w64_gfx950(
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1ULL, 0, dp, ap, sp),
+              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     EXPECT_EQ(d[0], 0xdeadbeefU);
 
     d[0] = 0xdeadbeefU;
     a[0] = 0x5656U;
-    ASSERT_EQ(
-        rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
-        RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950(
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1ULL, 0, dp, ap, sp),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f807f80U);
   }
 }

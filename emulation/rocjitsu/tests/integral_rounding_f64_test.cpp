@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded FP64 integral rounding: inherited NaNs, guest controls, aliases and stores.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "integral_rounding_reference.h"
@@ -142,9 +143,9 @@ TEST(IntegralRoundingF64, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
         // CDNA entries are numeric-only and reject explicit FP status reporting.
-        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+        if (cdna && semantics == ArithmeticSemantics::BitExactNanFpStatus) {
           continue;
         }
         ComputeUnitCore::Config config{};
@@ -152,7 +153,7 @@ TEST(IntegralRoundingF64, Arithmetic) {
         if (cdna5_family) {
           config.target = ROCJITSU_CODE_TARGET_GFX1251;
         }
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -238,7 +239,7 @@ TEST(IntegralRoundingF64, Arithmetic) {
                 if (written) {
                   uint64_t raw = sample.form == Form::Scalar ? 0xbff8000000000000ULL
                                                              : input[dpp ? (lane & ~15) + 1 : lane];
-                  if (gfx10 && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                  if (gfx10 && semantics == ArithmeticSemantics::BitExactNanFpStatus &&
                       !wave->dx10_clamp() && !sample.clamp && !sample.omod) {
                     expected_status |= rocjitsu::test::decomposition_input_causes(
                         raw, true, !(wave->fp_denorm_mode_f16_f64() & 1), false);
@@ -261,7 +262,7 @@ TEST(IntegralRoundingF64, Arithmetic) {
                       scale ? sample.omod : 0, wave->fp_round_mode_f16_f64(), sample.clamp,
                       modern || wave->dx10_clamp()};
                   const bool preserve_snan =
-                      gfx10 && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                      gfx10 && semantics == ArithmeticSemantics::BitExactNanFpStatus &&
                       !wave->ieee_mode() && (raw & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL &&
                       !(sample.clamp && wave->dx10_clamp());
                   expected = preserve_snan

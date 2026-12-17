@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded FP32 integral rounding: inherited NaNs, guest controls, aliases and stores.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "integral_rounding_reference.h"
@@ -131,14 +132,14 @@ TEST(IntegralRoundingF32, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
         // CDNA entries are numeric-only and reject explicit FP status reporting.
-        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+        if (cdna && semantics == ArithmeticSemantics::BitExactNanFpStatus) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -210,8 +211,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
                 // The DPP route decides which lanes execute. The separate VM store mask
                 // restricts destination writes without changing those lanes' FP causes.
                 const bool evaluated = dpp ? sample.form != Form::SuppressedDpp : written;
-                if (evaluated && gfx10 &&
-                    semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                if (evaluated && gfx10 && semantics == ArithmeticSemantics::BitExactNanFpStatus &&
                     !wave->dx10_clamp() && !sample.clamp && !sample.omod) {
                   expected_status |= rocjitsu::test::decomposition_input_causes(
                       raw, false, !(wave->fp_denorm_mode_f32() & 1), false);
@@ -236,7 +236,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
                       modern || wave->dx10_clamp()};
                   const bool preserve_snan =
                       (family.arch == rocjitsu::IsaFamily::Cdna4 ||
-                       (gfx10 && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus)) &&
+                       (gfx10 && semantics == ArithmeticSemantics::BitExactNanFpStatus)) &&
                       !sdwa && !wave->ieee_mode() && (raw & 0x7fffffffU) > 0x7f800000U &&
                       (!sample.clamp || !wave->dx10_clamp());
                   const uint32_t result =
@@ -272,7 +272,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
   }
 }
 
-// BitExactBestEffort uses the RDNA model for every encoding, as the strict modes do: with IEEE
+// BitExact uses the RDNA model for every encoding, as the strict modes do: with IEEE
 // clear, VOP1 and identity SDWA (7e0442f9 00061600) TRUNC both keep sNaN 0x7f800001. The DWORD
 // destination keeps the quiet bit visible.
 TEST(IntegralRoundingF32, Gfx10BestEffortSdwaPreservesSignalingNaN) {
@@ -285,7 +285,7 @@ TEST(IntegralRoundingF32, Gfx10BestEffortSdwaPreservesSignalingNaN) {
     ScopedIsaExecutionBackend backend(execution_backend);
     ComputeUnitCore::Config config{};
     config.arch = arch;
-    config.arithmetic = {ArithmeticSemantics::BitExactBestEffort};
+    config.arithmetic = {ArithmeticSemantics::BitExact};
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 8;

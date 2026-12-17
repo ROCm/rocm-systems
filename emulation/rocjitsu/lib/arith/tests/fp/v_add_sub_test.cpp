@@ -3,6 +3,7 @@
 
 // Tests for FP add/subtract and reversed-subtract entry points.
 
+#include "common/semantics.h"
 #include "fp/binary_arithmetic_test.h"
 #include "fp/captured_gfx11_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -28,8 +29,7 @@ TEST(FpAddF16Gfx12, OmodOverflowUsesGuestRounding) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (const auto &c : cases) {
       uint32_t a[32]{c.a}, b[32]{c.b}, d[32]{0xabcd0000}, status = 0x40;
-      const uint64_t flags =
-          cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | c.rounding;
+      const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus | c.rounding;
       ASSERT_EQ(rj_internal_arith_v_add_f16_w32_gfx12(flags, 1, c.omod, d, a, b, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0], 0xabcd0000u | c.result);
@@ -344,9 +344,9 @@ TEST(FpSubtractF32, NaNSignAndPriority) {
       Registers<3, 32> r;
       r.v[0][0] = 0x3f800000U;
       r.v[1][0] = 0x7fc00001U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v[2], r.v[0],
-                     r.v[1], nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | rocjitsu::arith::test::kStrictNan, 1, 0, r.v[2], r.v[0], r.v[1], nullptr),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], 0xffc00001U);
     }
     for (auto call :
@@ -354,9 +354,9 @@ TEST(FpSubtractF32, NaNSignAndPriority) {
       Registers<3, 32> r;
       r.v[0][0] = 0x7fc00001U;
       r.v[1][0] = 0xffc00002U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v[2], r.v[0],
-                     r.v[1], nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | rocjitsu::arith::test::kStrictNan, 1, 0, r.v[2], r.v[0], r.v[1], nullptr),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], 0xffc00001U);
     }
     // RDNA3 FMA's inherited IEEE-clear model preserves the selected signaling NaN.
@@ -364,10 +364,9 @@ TEST(FpSubtractF32, NaNSignAndPriority) {
       Registers<3, 32> r;
       r.v[0][0] = 0x3f800000U;
       r.v[1][0] = 0x7f800001U;
-      ASSERT_EQ(
-          rj_internal_arith_v_sub_f32_w32(cpu | ieee | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                          1, 0, r.v[2], r.v[0], r.v[1], nullptr),
-          RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_sub_f32_w32(cpu | ieee | rocjitsu::arith::test::kStrictNan, 1,
+                                                0, r.v[2], r.v[0], r.v[1], nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], ieee ? 0xffc00001U : 0xff800001U);
     }
   }
@@ -378,7 +377,7 @@ TEST(FpBinaryF32, NaNClampControl) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
       for (auto call : {rj_internal_arith_v_add_f32_w32, rj_internal_arith_v_sub_f32_w32,
                         rj_internal_arith_v_subrev_f32_w32, rj_internal_arith_v_mul_f32_w32,
                         rj_internal_arith_v_mul_dx9_zero_f32_w32}) {
@@ -706,7 +705,7 @@ template <int Lanes, typename Call> void check_sdwa_binary(Call call, uint32_t e
         const int result = call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0],
                                 actual.v[1], &status);
         EXPECT_EQ(status, 0x100U);
-        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           actual.expect_preserved(input, 0, 0);
           continue;
@@ -767,7 +766,7 @@ TEST(FpAddSubF32Gfx12, ExactValuesAndExceptionCauses) {
   auto check = [&]<int Lanes>(auto add, auto sub, auto subrev) {
     using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
     for (auto cpu : supported_cpu_levels()) {
-      for (auto semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (auto semantics : {rocjitsu::arith::test::kStrictFpStatus}) {
         for (const auto &tc : cases) {
           for (auto op : {add, sub, subrev}) {
             Registers<3, Lanes> r;
@@ -801,7 +800,7 @@ TEST(RdnaFp32Binary, OrdinaryStatusAndEncodedControls) {
     constexpr Mask last = Mask(1) << (Width - 1);
     for (auto call : {add, sub, reverse, mul}) {
       for (auto cpu : supported_cpu_levels()) {
-        for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        for (auto policy : {rocjitsu::arith::test::kStrictFpStatus}) {
           for (auto controls : {0U, RJ_INTERNAL_ARITH_ALU_CLAMP, RJ_INTERNAL_ARITH_ALU_OMOD_2}) {
             for (auto dx10 : {uint64_t(0), RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF}) {
               Registers<2, Width> r;
@@ -822,8 +821,7 @@ TEST(RdnaFp32Binary, OrdinaryStatusAndEncodedControls) {
     r.v[0][Width - 1] = 0x00800000;
     r.v[1][Width - 1] = 0x3f000001;
     uint32_t status = 0x80;
-    ASSERT_EQ(mul(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+    ASSERT_EQ(mul(rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
                   last, 0, r.v[0], r.v[0], r.v[1], &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[0][Width - 1], 0x00400000U);
@@ -838,7 +836,7 @@ TEST(RdnaFp32Binary, OrdinaryStatusAndEncodedControls) {
 }
 
 TEST(FpBinaryF32Gfx10, DppSourceRoutingAndCausesUseTheOriginalWave64Exec) {
-  const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+  const uint64_t flags = rocjitsu::arith::test::kStrictFpStatus |
                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   const uint64_t row_shr1 = RJ_INTERNAL_ARITH_DPP16 |
                             (uint64_t{0x111} << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
@@ -879,7 +877,7 @@ TEST(FpBinaryF32, WideExponentGapAndStickyInvalidOnUpperWave64Lane) {
     const uint64_t profile =
         call == rj_internal_arith_v_add_f32_w64_gfx10 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0;
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t policy : {rocjitsu::arith::test::kStrictFpStatus}) {
         Registers<2, 64> r{};
         r.v[0][0] = 0x7f800001;
         r.v[0][63] = 0x3f800000;
@@ -919,9 +917,8 @@ TEST(FpAddF32Gfx12, StatusFollowsDpp16Routing) {
                            RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK |
                            (bound_ctrl ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0);
       uint32_t status = 0x80000000U;
-      ASSERT_EQ(rj_internal_arith_v_add_f32_w32_gfx12(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3, dpp,
-                    r.v[2], r.v[0], r.v[1], &status),
+      ASSERT_EQ(rj_internal_arith_v_add_f32_w32_gfx12(cpu | rocjitsu::arith::test::kStrictFpStatus,
+                                                      3, dpp, r.v[2], r.v[0], r.v[1], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80000028U);
       EXPECT_EQ(r.v[2][0], bound_ctrl ? 0x3f800000U : 0xdeadbeefU);

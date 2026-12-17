@@ -55,7 +55,7 @@ int get_lod(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
     }
   }
   if constexpr (Model == ImageLodModel::Gfx10) {
-    if (int error = loose_only(flags, false)) {
+    if (int error = limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
       return error;
     }
   }

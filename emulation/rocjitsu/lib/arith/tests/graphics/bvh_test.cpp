@@ -104,9 +104,8 @@ void check_bvh(const uint32_t (&nodes)[Count][NodeSize],
   static_assert(Count < 32);
   constexpr uint32_t mask = (1u << Count) - 1;
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t mode : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t mode : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+                          rocjitsu::arith::test::kStrictFpStatus}) {
       for (int width : {32, 64}) {
         SCOPED_TRACE(testing::Message() << "cpu=" << cpu << " mode=" << mode << " width=" << width);
         uint32_t output[4][64]{};

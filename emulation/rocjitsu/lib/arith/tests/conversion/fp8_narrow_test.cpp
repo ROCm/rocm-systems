@@ -3,6 +3,7 @@
 
 // Tests for FP16/FP32 narrowing to FP8/BF8, including stochastic rounding.
 
+#include "common/semantics.h"
 #include "conversion/fp8_narrow_reference.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
@@ -205,7 +206,7 @@ TEST(ConversionCvtFp8NarrowGfx942, TinyResultWitnesses) {
           r.v[1][lane] = rows[lane].b;
           r.v[2][lane] = 0;
         }
-        uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+        uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                          (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
         ASSERT_EQ(entries[op](flags, (1U << count) - 1, 0, r.v[2], r.v[0], r.v[1]),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -357,8 +358,8 @@ TEST(ConversionCvtFp8NarrowGfx1250, HardwareWitnesses) {
   auto check = [](auto w32, auto w64, uint64_t guest, uint32_t a_bits, uint32_t b_bits,
                   uint32_t old, uint32_t hw) {
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t semantics :
+           {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
         SCOPED_TRACE(::testing::Message()
                      << cpu << '/' << semantics << std::hex << " a=" << a_bits << " b=" << b_bits);
         const uint64_t flags = cpu | semantics | guest;
@@ -506,7 +507,7 @@ TEST(ConversionCvtFp8NarrowGfx1250, ClampRefusedInStrictModes) {
         // FP32 sources accept no input-flush flag.
         for (uint64_t guest : std::span<const uint64_t>(guests, half ? 4 : 2)) {
           const uint64_t flags = cpu | semantics | guest;
-          const bool refused = semantics >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+          const bool refused = semantics >= rocjitsu::arith::test::kStrictNan;
           SCOPED_TRACE(::testing::Message()
                        << op << '/' << half << '/' << cpu << '/' << semantics << '/' << guest);
           for (int batch = 0; batch < 16; ++batch) {
@@ -591,7 +592,7 @@ TEST(ConversionCvtFp8NarrowGfx1250, ClampRefusedInStrictModes) {
 TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     Registers<3, 32> r;
     uint32_t status = 0x80U;
     // v_cvt_pk_fp8_f32 checks both a and b.
@@ -651,8 +652,8 @@ TEST(ConversionCvtFp8NarrowGfx12, PackedStatusReadsEachHalf) {
         r.v[0][5] = sample.a;
         r.v[1][5] = sample.b;
         uint32_t status = 0x80U;
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U << 5,
-                       0, r.v[2], r.v[0], r.v[1], &status),
+        ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, 1U << 5, 0, r.v[2], r.v[0],
+                       r.v[1], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80U | sample.causes);
       }

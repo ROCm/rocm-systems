@@ -23,9 +23,9 @@ cmake --build "$build" --target rocjitsu_tests
 ```
 
 The C++ tests use the production decoder, compute unit and BVH memory
-pipeline. They need no GPU or build-time fixture generation. Best-effort
-and strict numeric modes must preserve the incoming exception flags. Strict
-mode with FP status must reproduce the captured flags, including sticky bits.
+pipeline. They need no GPU or build-time fixture generation. The replay checks that both a permissive `bit_exact` request and a strict
+`bit_exact_nan` request preserve incoming exception flags. A strict
+`bit_exact_nan_fp_status` request must reproduce the captured flags, including sticky bits.
 
 ## Scope
 

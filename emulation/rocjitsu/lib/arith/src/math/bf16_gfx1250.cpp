@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // gfx1250 BF16 math retains the emulator's FP32 models and truncating narrowing.
-// Output scaling precedes narrowing; gfx1250 bit_exact_strict and bit_exact_strict_with_fp_status
-// are not established.
+// Output scaling precedes narrowing; gfx1250 strict bit_exact_nan and strict
+// bit_exact_nan_fp_status are not established.
 
 #include "common/bits.h"
 #include "common/validation.h"
@@ -107,8 +107,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const ui
   if (int error = validate(flags, mode & ~controls, fp)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;

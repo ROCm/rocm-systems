@@ -80,7 +80,7 @@ TEST(FpPackedFma, GuestRounding) {
         r.v[1][lane] = uint32_t(test.b) * 0x10001U;
         r.v[2][lane] = uint32_t(test.c) * 0x10001U;
       }
-      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                              (uint64_t(test.rounding) << 24) |
                              (test.flush_output ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
       ASSERT_EQ(rj_internal_arith_v_pk_fma_f16_w32(flags, ~0U, 0, r.v[3], r.v[0], r.v[1], r.v[2],

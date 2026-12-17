@@ -84,17 +84,20 @@ VirtualMachine::~VirtualMachine() {
 void VirtualMachine::log_arithmetic_policy() const {
   if (util::Logger::runtime_level() < util::Logger::Level::INFO)
     return;
+  bool strict = false;
   const char *semantics = "no compute units";
   for (SoC *soc : socs_) {
     const auto &cus = soc->all_cus();
     if (!cus.empty()) {
-      semantics = amdgpu::arithmetic_semantics_name(cus.front()->config().arithmetic.semantics);
+      const auto policy = cus.front()->config().arithmetic;
+      semantics = amdgpu::arithmetic_semantics_name(policy.semantics);
+      strict = policy.strict;
       break;
     }
   }
-  util::Logger::info("CPU arithmetic semantics: ", semantics,
+  util::Logger::info("CPU arithmetic semantics: ", semantics, strict ? " (strict)" : "",
                      ". Use --bit-exact to prefer bit-exact arithmetic with approximate fallback; "
-                     "arithmetic.semantics in JSON selects strict modes.");
+                     "arithmetic.strict in JSON disables fallback.");
 }
 
 void VirtualMachine::finish_statistics() {

@@ -82,7 +82,7 @@ template <typename Function> auto binary(Function function) {
 template <auto Numeric> auto numeric_slot() {
   return [](uint64_t flags, auto exec, auto mode, auto d, auto a, auto b, auto, auto) {
     if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS) {
       return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
     return Numeric(flags, exec, mode, d, a, b, nullptr);
@@ -92,8 +92,8 @@ template <auto Numeric> auto numeric_slot() {
 // A gfx1250 dual FMA-family slot keeps the gfx12 model in mode 2, which the ordinary entry rejects.
 template <typename Gfx12, typename Gfx1250> auto fma_slot(Gfx12 gfx12, Gfx1250 gfx1250) {
   return [gfx12, gfx1250](uint64_t flags, auto... args) {
-    if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT ||
+        (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN) {
       return gfx12(flags, args...);
     }
     return gfx1250(flags, args...);
@@ -113,8 +113,8 @@ TEST(DualWideGfx1250, Add) {
 TEST(DualWideGfx1250, AddKeepsStatusAndRejectsFpStatus) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics :
+         {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics);
       uint32_t a_lo[32] = {}, a_hi[32] = {}, b_lo[32] = {}, b_hi[32] = {}, d_lo[32], d_hi[32];
       for (int lane = 0; lane < 32; ++lane) {
@@ -126,8 +126,7 @@ TEST(DualWideGfx1250, AddKeepsStatusAndRejectsFpStatus) {
       const uint32_t *a[] = {a_lo, a_hi};
       const uint32_t *b[] = {b_lo, b_hi};
       uint32_t status = 0x10U;
-      const bool reporting =
-          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const bool reporting = semantics == rocjitsu::arith::test::kStrictFpStatus;
       EXPECT_EQ(
           rj_internal_arith_v_dual_add_f64_w32_gfx1250(cpu | semantics, 1, 0, d, a, b, &status),
           reporting ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_INTERNAL_ARITH_SUCCESS);
@@ -209,7 +208,7 @@ TEST(DualGfx1250, NumericSelectionDoesNotReport) {
   };
   for (const auto &test : cases) {
     for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
       SCOPED_TRACE(::testing::Message() << test.wide << '/' << cpu << '/' << semantics);
       uint32_t a[2][32] = {}, b[2][32] = {}, d[2][32] = {};
       // FP32 uses word 0 only; FP64 is {low, high}.
@@ -221,7 +220,7 @@ TEST(DualGfx1250, NumericSelectionDoesNotReport) {
       const uint32_t *source_a[] = {a[0], a[1]}, *source_b[] = {b[0], b[1]};
       uint32_t *destination[] = {d[0], d[1]};
       uint32_t status = 0x10U;
-      const bool mode3 = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const bool mode3 = semantics == rocjitsu::arith::test::kStrictFpStatus;
       EXPECT_EQ(test.function(cpu | semantics, 1, 0, destination, source_a, source_b, &status),
                 mode3 ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x10U);
@@ -323,9 +322,8 @@ TEST(DualGfx1250, FmaStatusPolicyAndNumericModes) {
   r.v[1][0] = 0x7f800000u;
   r.v[2][0] = 0;
   auto check = [&](auto call, bool dual) {
-    for (auto flags : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-      const bool strict = flags == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    for (auto flags : {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
+      const bool strict = flags == rocjitsu::arith::test::kStrictNan;
       const int wanted = strict ? (dual ? RJ_INTERNAL_ARITH_SUCCESS
                                         : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
                                 : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
@@ -430,12 +428,11 @@ TEST(DualGfx1250, OrdinaryFmaRejectsStrictModes) {
        }},
   };
   for (const auto &[name, call] : calls) {
-    for (auto flags : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (auto flags : {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       SCOPED_TRACE(::testing::Message() << name << '/' << flags);
       uint32_t status = 0x80000010u;
       r.v[3][0] = 0x3c003c00u;
-      EXPECT_EQ(call(flags, &status), flags == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+      EXPECT_EQ(call(flags, &status), flags == rocjitsu::arith::test::kStrictNan
                                           ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                           : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       EXPECT_EQ(r.v[3][0], 0x3c003c00u);
@@ -443,8 +440,7 @@ TEST(DualGfx1250, OrdinaryFmaRejectsStrictModes) {
     }
     uint32_t status = 0x80000010u;
     r.v[3][0] = 0x3c003c00u;
-    EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, &status),
-              RJ_INTERNAL_ARITH_SUCCESS)
+    EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, &status), RJ_INTERNAL_ARITH_SUCCESS)
         << name;
     EXPECT_NE(r.v[3][0], 0x3c003c00u) << name;
   }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Older-profile carry and multiword arithmetic with sparse EXEC and overlapping registers.
+#include "arith_policy_test_util.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -144,7 +145,7 @@ TEST(OlderCarryWideInteger, ArithmeticAndAliases) {
       for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;

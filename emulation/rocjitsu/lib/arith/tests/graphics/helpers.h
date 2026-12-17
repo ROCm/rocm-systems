@@ -77,8 +77,8 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
       // Packed FP16 output preserves the other destination half.
       r.v[3][0] = 0;
       uint32_t status = 0;
-      ASSERT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp,
-                       WaveMask<Lanes>(1), 0, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+      ASSERT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | fp, WaveMask<Lanes>(1), 0,
+                       r.v[3], r.v[0], r.v[1], r.v[2], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], expected);
     }
@@ -135,11 +135,10 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
           int error = invoke(cpu | semantics | guest, exec_mask, mode, actual.v[d], actual.v[0],
                              actual.v[1], actual.v[2], &status);
           int expected_error = RJ_INTERNAL_ARITH_SUCCESS;
-          if (lighting && loose_only && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+          if (lighting && loose_only && semantics == rocjitsu::arith::test::kStrictNan) {
             expected_error = RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
-          if (lighting && loose_only &&
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (lighting && loose_only && semantics == rocjitsu::arith::test::kStrictFpStatus) {
             expected_error = RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
           }
           ASSERT_EQ(error, expected_error);

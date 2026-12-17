@@ -31,8 +31,8 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, const uint32
                                (half ? RJ_INTERNAL_ARITH_FP_ROUND_INTERMEDIATE_F32_MASK : 0))) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::inherited_numeric(flags)) {
+    return error;
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;

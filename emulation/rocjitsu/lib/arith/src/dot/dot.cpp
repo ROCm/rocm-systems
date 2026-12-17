@@ -293,9 +293,6 @@ int rj_internal_arith_v_dot2_f32_f16_w32_gfx1030(uint64_t flags, uint32_t exec_m
                                                  const uint32_t *a, const uint32_t *b,
                                                  const uint32_t *c,
                                                  [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_gfx1030(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -306,9 +303,6 @@ int rj_internal_arith_v_dot2_f32_f16_w64_gfx1030(uint64_t flags, uint64_t exec_m
                                                  const uint32_t *a, const uint32_t *b,
                                                  const uint32_t *c,
                                                  [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_gfx1030_wave64(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -319,9 +313,6 @@ int rj_internal_arith_v_dot2_f32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
                                                const uint32_t *a, const uint32_t *b,
                                                const uint32_t *c,
                                                [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -333,9 +324,6 @@ int rj_internal_arith_v_dot2_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_ma
                                                 const uint32_t *a, const uint32_t *b,
                                                 const uint32_t *c,
                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -346,9 +334,6 @@ int rj_internal_arith_v_dot2_f32_f16_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                          const uint32_t *b, const uint32_t *c,
                                          [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
 
   return dot<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -360,9 +345,6 @@ int rj_internal_arith_v_dot2_f32_bf16_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
 
   return dot<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -374,9 +356,6 @@ int rj_internal_arith_v_dot2acc_f32_f16_w32(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, const uint32_t *b,
                                             uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
 
   const uint32_t signs = RJ_INTERNAL_ARITH_DOT_NEG_LO_A | RJ_INTERNAL_ARITH_DOT_NEG_LO_B |
                          RJ_INTERNAL_ARITH_DOT_NEG_HI_A | RJ_INTERNAL_ARITH_DOT_NEG_HI_B;
@@ -395,9 +374,6 @@ int rj_internal_arith_v_dot2_f32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
                                                const uint32_t *a, const uint32_t *b,
                                                const uint32_t *c,
                                                [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_wave64<false, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -409,9 +385,6 @@ int rj_internal_arith_v_dot2_f32_bf16_w64_gfx12(uint64_t flags, uint64_t exec_ma
                                                 const uint32_t *a, const uint32_t *b,
                                                 const uint32_t *c,
                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return dot_wave64<true, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -422,9 +395,6 @@ int rj_internal_arith_v_dot2_f32_f16_w64(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                          const uint32_t *b, const uint32_t *c,
                                          [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
 
   return dot_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -436,9 +406,6 @@ int rj_internal_arith_v_dot2_f32_bf16_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
 
   return dot_wave64<true, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
@@ -450,9 +417,6 @@ int rj_internal_arith_v_dot2acc_f32_f16_w64(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, const uint32_t *b,
                                             uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
 
   const uint32_t signs = RJ_INTERNAL_ARITH_DOT_NEG_LO_A | RJ_INTERNAL_ARITH_DOT_NEG_LO_B |
                          RJ_INTERNAL_ARITH_DOT_NEG_HI_A | RJ_INTERNAL_ARITH_DOT_NEG_HI_B;

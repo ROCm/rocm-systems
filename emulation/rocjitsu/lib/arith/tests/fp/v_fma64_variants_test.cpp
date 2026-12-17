@@ -31,11 +31,11 @@ template <int Lanes, bool Exact = false, typename Call> void check_variant(Call 
         uint32_t status = 0x1234;
         const int result = call(cpu | semantics | (uint64_t(rounding) << 24),
                                 Mask(1) << (Lanes - 1), d, a, b, &status);
-        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           continue;
         }
-        if (!Exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+        if (!Exact && semantics == rocjitsu::arith::test::kStrictNan) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           continue;
         }
@@ -79,7 +79,7 @@ template <int Lanes, typename Call> void check_accumulator_alias(Call call) {
     uint32_t *d[] = {words[0], words[1]};
     const uint32_t *a[] = {words[0], words[1]};
     uint32_t state = 0;
-    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT;
     ASSERT_EQ(call(flags, Mask(1), RJ_INTERNAL_ARITH_ALU_ABS_C, d, a, a, &state),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(words[1][0], 0x3ff00000U);
@@ -106,7 +106,7 @@ void check_min_normal(Call call) {
       const uint32_t *a[] = {av[0], av[1]}, *b[] = {bv[0], bv[1]};
       uint32_t *d[] = {dv[0], dv[1]};
       uint32_t status = 0;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                      1, 0, d, a, b, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -231,10 +231,9 @@ TEST(FpF64Cdna, ExactAndLooseOnlyQualification) {
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
-      const int expected_942 =
-          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-              ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-              : RJ_INTERNAL_ARITH_SUCCESS;
+      const int expected_942 = semantics == rocjitsu::arith::test::kStrictFpStatus
+                                   ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                   : RJ_INTERNAL_ARITH_SUCCESS;
       const int expected_950 = expected_942;
       uint32_t av[2][64]{}, bv[2][64]{}, cv[2][64]{}, dv[2][64]{};
       av[1][0] = 0x3ff80000U;
@@ -394,7 +393,7 @@ TEST(FpF64Rdna, TininessAtMinimumNormalAndSeededFlags) {
     words[3][63] = uint32_t(smallest_normal >> 32);
     words[6][0] = 0xdeadbeef;
     {
-      const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
       uint32_t status = 0x80000001u;
       ASSERT_EQ(rj_internal_arith_v_fma_f64_w64_gfx12(cpu | semantics, 1ULL << 63, 0, d, a, b, c,
                                                       &status),

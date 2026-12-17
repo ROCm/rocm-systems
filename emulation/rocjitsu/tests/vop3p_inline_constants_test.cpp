@@ -487,7 +487,7 @@ TEST(Vop3pPkInlineConstantCorrectness, Cdna3MixedMadSupportsExactModes1To3AndZer
   cfg.sgprs_per_wf = 102;
   cfg.vgprs_per_wf = 16;
   cfg.lds_size_kb = 64;
-  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
   std::unique_ptr<amdgpu::ComputeUnitCore> cu;
   ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "cdna3_mad_mix_cu", cfg, &mem, &l2));
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);

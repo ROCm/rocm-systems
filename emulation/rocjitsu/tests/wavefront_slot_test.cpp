@@ -325,7 +325,7 @@ protected:
 TEST_F(StandaloneEngineTest, DispatchModeRoundsFp32AddUp) {
   entry.initial_mode_raw = 0xf1;
   ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201,
-                                    {.semantics = ArithmeticSemantics::BitExactBestEffort}));
+                                    {.semantics = ArithmeticSemantics::BitExact}));
   memory.write32(kProgram, 0x060c0300u); // v_add_f32_e32 v6, v0, v1
   memory.write32(kProgram + 4, kEndpgm);
   ASSERT_TRUE(dispatch());

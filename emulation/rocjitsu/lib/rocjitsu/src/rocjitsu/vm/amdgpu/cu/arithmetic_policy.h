@@ -16,19 +16,21 @@ namespace rocjitsu::amdgpu {
 /// @brief rj-arith semantics modes, before placement in the flags bit field.
 enum class ArithmeticSemantics : uint8_t {
   Loose = 0,
-  BitExactBestEffort = 1,
-  BitExactStrict = 2,
-  BitExactStrictWithFpStatus = 3,
+  BitExact = 1,
+  BitExactNan = 2,
+  BitExactNanFpStatus = 3,
 };
 
 /// @brief Simulation-wide arithmetic policy; omission selects Loose.
 struct ArithmeticPolicy {
   ArithmeticSemantics semantics = ArithmeticSemantics::Loose;
+  bool strict = false;
   bool operator==(const ArithmeticPolicy &) const = default;
 };
 
 /// @brief Parse an arithmetic semantics name, rejecting unknown or reserved modes.
-util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view semantics);
+util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view semantics,
+                                                          bool strict = false);
 
 /// @brief Return the configuration spelling of an arithmetic semantics mode.
 const char *arithmetic_semantics_name(ArithmeticSemantics semantics);

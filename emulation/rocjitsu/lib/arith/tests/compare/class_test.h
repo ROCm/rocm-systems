@@ -91,7 +91,7 @@ void check_class_compare(Call call, bool gfx12 = false) {
   const auto cpu_levels = supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : semantics_modes()) {
-      if (!gfx12 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      if (!gfx12 && semantics == rocjitsu::arith::test::kStrictFpStatus) {
         Mask output = ~Mask(0);
         EXPECT_EQ(call(cpu | semantics, ~Mask(0), 0, &output,
                        input.template operand < Width == 64 ? 2 : 1 > (0), input.v[2]),

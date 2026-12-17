@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded gfx1150 dual slots: arithmetic, paired reads, masks and FP status.
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
 #include "rocjitsu/isa/decoder.h"
@@ -28,7 +29,7 @@ struct Machine {
   void initialize(ArithmeticSemantics semantics, int lanes) {
     ComputeUnitCore::Config config{};
     config.arch = rocjitsu::IsaFamily::Rdna3_5;
-    config.arithmetic = {semantics};
+    config.arithmetic = capture_test_policy(semantics);
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 8;
@@ -148,7 +149,7 @@ TEST(Gfx1150Dual, ArithmeticAndPairReads) {
 TEST(Gfx1150Dual, Dot2CancellationAndTinyNegativeAccumulator) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   Machine m;
-  ASSERT_NO_FATAL_FAILURE(m.initialize(ArithmeticSemantics::BitExactStrictWithFpStatus, 32));
+  ASSERT_NO_FATAL_FAILURE(m.initialize(ArithmeticSemantics::BitExactNanFpStatus, 32));
   m.wave->set_exec(1u << 31);
   m.wave->set_trapsts(0x42);
   for (uint32_t mode : {0x200u, 0x2fau}) {
@@ -172,7 +173,7 @@ TEST(Gfx1150Dual, Dot2CancellationAndTinyNegativeAccumulator) {
 TEST(Gfx1150Dual, Dx9RoundingAndActiveLaneCauses) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   for (auto semantics :
-       {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+       {ArithmeticSemantics::BitExactNan, ArithmeticSemantics::BitExactNanFpStatus}) {
     Machine m;
     ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, 32));
     for (bool ieee : {false, true}) {
@@ -196,8 +197,7 @@ TEST(Gfx1150Dual, Dx9RoundingAndActiveLaneCauses) {
           }
           const uint32_t active_causes =
               ((exec_mask & 0x55555555u) ? 0x30u : 0u) | ((exec_mask & 0xaaaaaaaau) ? 0x01u : 0u);
-          const uint32_t causes =
-              semantics == ArithmeticSemantics::BitExactStrict ? 0 : active_causes;
+          const uint32_t causes = semantics == ArithmeticSemantics::BitExactNan ? 0 : active_causes;
           EXPECT_EQ(m.wave->trapsts(), 0x100u | causes);
           EXPECT_EQ(m.wave->pending_alu_causes(), causes);
         }
@@ -209,8 +209,8 @@ TEST(Gfx1150Dual, Dx9RoundingAndActiveLaneCauses) {
 // Status follows EXEC even when destination stores are suppressed; DX10 disables causes.
 TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
-  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrict,
-                         ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNan,
+                         ArithmeticSemantics::BitExactNanFpStatus}) {
     Machine m;
     ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, 32));
     for (int opcode : {0, 4}) { // FMAC and ADD share this INEXACT witness.
@@ -230,11 +230,10 @@ TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
               m.wave->set_trapsts(0x100);
               m.wave->clear_pending_alu_causes();
               ASSERT_NO_FATAL_FAILURE(m.execute(pair(opcode, 8, 4)));
-              const uint32_t causes =
-                  semantics == ArithmeticSemantics::BitExactStrictWithFpStatus && !dx10 &&
-                          (exec_mask & (1U << 31))
-                      ? 32
-                      : 0;
+              const uint32_t causes = semantics == ArithmeticSemantics::BitExactNanFpStatus &&
+                                              !dx10 && (exec_mask & (1U << 31))
+                                          ? 32
+                                          : 0;
               EXPECT_EQ(m.wave->trapsts(), 0x100U | causes);
               EXPECT_EQ(m.wave->pending_alu_causes(), causes);
               const uint32_t expected =

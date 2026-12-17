@@ -109,7 +109,7 @@ TEST(CdnaVop3ConversionTest, FixedRoundingConversionsAcceptMode3AndRejectDppSdwa
     cfg.sgprs_per_wf = 102;
     cfg.vgprs_per_wf = 16;
     cfg.lds_size_kb = 64;
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
     std::unique_ptr<amdgpu::ComputeUnitCore> cu;
     ASSERT_NO_FATAL_FAILURE(
         test::initialize_compute_unit(cu, "fixed_round_mode3_cu", cfg, &memory, &l2));
@@ -193,11 +193,11 @@ TEST(CdnaVop3ConversionTest, FixedRoundingConversionsAcceptMode3AndRejectDppSdwa
     }
     wf->halt();
 
-    // Verify that DPP16 and SDWA encodings remain accepted in numeric mode 2 (BitExactStrict).
+    // Verify that DPP16 and SDWA encodings remain accepted in numeric mode 2 (BitExactNan).
     amdgpu::GpuMemory mem2("fixed_round_mode2_memory");
     amdgpu::L2Cache l22("fixed_round_mode2_l2");
     amdgpu::ComputeUnitCore::Config cfg2 = cfg;
-    cfg2.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrict;
+    cfg2.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNan, true};
     std::unique_ptr<amdgpu::ComputeUnitCore> cu2;
     ASSERT_NO_FATAL_FAILURE(
         test::initialize_compute_unit(cu2, "fixed_round_mode2_cu", cfg2, &mem2, &l22));

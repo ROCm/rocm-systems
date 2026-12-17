@@ -265,7 +265,7 @@ fn saved_arithmetic_policy_is_rejected_by_hardware_dbt() {
     let mut profile: serde_json::Value =
         serde_json::from_str(&env.ok(&["profile", "show", "mi350x"])).unwrap();
     profile["emulator"]["options"]["arithmetic_semantics"] =
-        serde_json::json!({"String": "bit_exact_strict"});
+        serde_json::json!({"String": "bit_exact_nan"});
     for (name, backend, args) in [
         ("strict-cpu", "rocjitsu", vec!["--emulator", "rocjitsu-dbt"]),
         ("strict-dbt", "rocjitsu-dbt", vec![]),

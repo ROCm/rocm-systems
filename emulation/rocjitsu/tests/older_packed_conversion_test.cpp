@@ -4,6 +4,7 @@
 // Decoded older-target FP32 packing: inherited RTZ/saturating narrowing, guest
 // controls, source staging, destination placement, aliases and inactive lanes.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -58,8 +59,7 @@ uint32_t reference(int operation, uint32_t a, uint32_t b, const Wavefront &wave,
     };
     return narrow(a, absolute & 1, negate & 1) | (narrow(b, absolute & 2, negate & 2) << 16);
   }
-  uint64_t flags =
-      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_INTERNAL_ARITH_FP_ROUND_ZERO;
+  uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | RJ_INTERNAL_ARITH_FP_ROUND_ZERO;
   flags |= (wave.fp_denorm_mode_f32() & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   flags |= (wave.fp_denorm_mode_f16_f64() & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   flags |= wave.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0;
@@ -126,7 +126,7 @@ TEST(OlderPackedConversion, Arithmetic) {
       for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 144;

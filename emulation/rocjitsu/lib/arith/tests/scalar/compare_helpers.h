@@ -54,7 +54,7 @@ void check_scalar_compare(ScalarCompareCall call, ScalarPredicate<Floating> pred
             auto am = a & magnitude, bm = b & magnitude;
             bool snan = (am > inf && !(am & quiet)) || (bm > inf && !(bm & quiet));
             bool denorm = (am && !(am & inf)) || (bm && !(bm & inf));
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
               if (snan) {
                 expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
               }

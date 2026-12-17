@@ -227,9 +227,8 @@ TEST(MathOutputControls, OverflowAndSignalingNan) {
     const uint32_t *source = a;
     uint32_t *destination = d;
     uint32_t status = 0;
-    const auto exact = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-    for (auto semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    const auto exact = cpu | rocjitsu::arith::test::kStrictNan;
+    for (auto semantics : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
       for (auto call :
            {rj_internal_arith_v_rcp_f16_w32_gfx12, rj_internal_arith_v_exp_f16_w32_gfx12}) {
         a[0] = call == rj_internal_arith_v_rcp_f16_w32_gfx12 ? 0x0400 : 0x4b80; // EXP(15).
@@ -481,9 +480,8 @@ TEST(MathIntegralF32Legacy, Arithmetic) {
           const int error = lanes == 32
                                 ? wave32[op](cpu | semantics, uint32_t(exec_mask), 0, d, a, &status)
                                 : wave64[op](cpu | semantics, exec_mask, 0, d, a, &status);
-          const bool strict =
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                              semantics == rocjitsu::arith::test::kStrictFpStatus;
           ASSERT_EQ(error, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                   : RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x100U);
@@ -506,7 +504,7 @@ TEST(MathIntegralF32Legacy, Arithmetic) {
 TEST(MathRoundF32, DirectedOmodOverflow) {
   using namespace rocjitsu::arith::test;
   for (uint64_t semantics :
-       {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+       {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
     for (auto call :
          {rj_internal_arith_v_trunc_f32_w32_gfx12, rj_internal_arith_v_ceil_f32_w32_gfx12,
           rj_internal_arith_v_rndne_f32_w32_gfx12, rj_internal_arith_v_floor_f32_w32_gfx12}) {

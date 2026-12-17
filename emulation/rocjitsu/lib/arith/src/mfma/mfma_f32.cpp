@@ -65,8 +65,8 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   const bool clamp_overflow =
       Model == MfmaF32Model::Default && !Xf32 && (flags & RJ_INTERNAL_ARITH_FP16_OVFL);
@@ -404,8 +404,8 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
     evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, flush_out, d, a, b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   [[maybe_unused]] const uint64_t loose_flags = flags & ~RJ_INTERNAL_ARITH_FP16_OVFL;
   const uint64_t loose_controls = controls & ~0x7fULL;

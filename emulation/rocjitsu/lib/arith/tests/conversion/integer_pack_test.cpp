@@ -3,6 +3,7 @@
 
 // Tests for integer narrowing/extension and byte/halfword packing.
 
+#include "common/semantics.h"
 #include "conversion/helpers.h"
 #include "conversion/integer_conversion_reference.h"
 #include "conversion/pack_reference.h"
@@ -113,7 +114,7 @@ TEST(ConversionPackB32F16, DppRoutesOnlyAAndPreservesInactiveLanes) {
     for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
       const auto flags = cpu | (gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
       {
-        const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
         std::array<uint32_t, 64> a, b;
         a.fill(0x80013000);
         a[62] = 0x7c01bc00;
@@ -128,8 +129,8 @@ TEST(ConversionPackB32F16, DppRoutesOnlyAAndPreservesInactiveLanes) {
         EXPECT_EQ(a, expected);
         EXPECT_EQ(state, 0x11u);
       }
-      EXPECT_EQ(call(flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
-                     route, nullptr, nullptr, nullptr, nullptr),
+      EXPECT_EQ(call(flags | rocjitsu::arith::test::kStrictFpStatus, exec, route, nullptr, nullptr,
+                     nullptr, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     }
   }
@@ -210,7 +211,7 @@ TEST(ConversionSatPkU8I16W64Gfx942, Arithmetic) {
 }
 
 // gfx942 shares the RDNA3 packing model and matches MI300X captures, including non-DPP
-// bit_exact_strict_with_fp_status with DX10_CLAMP-gated TRAPSTS.
+// bit_exact_nan_fp_status with DX10_CLAMP-gated TRAPSTS.
 TEST(ConversionPackB32F16W32Gfx942, Arithmetic) {
   check_pack<32, false, true, false, true>(rj_internal_arith_v_pack_b32_f16_w32_gfx942);
 }
@@ -277,8 +278,7 @@ template <int Lanes, typename Call> void check_cdna_pack_trapsts(Call call) {
               regs.v[0][0] = 0x00017c01U;
               regs.v[1][0] = 0x00010001U;
               uint32_t *dst = regs.v[alias == 0 ? 2 : alias - 1];
-              const uint64_t flags = cpu |
-                                     RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+              const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                                      (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0) |
                                      (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
                                      (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
@@ -312,10 +312,10 @@ template <int Lanes, typename Call> void check_cdna_pack_trapsts(Call call) {
     multi.v[1][Lanes - 1] = 0x00003c00U;
     uint32_t status = 0U;
     const Mask mask = Mask(1) | (Mask(1) << (Lanes - 1));
-    ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                       RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                   mask, 0, multi.v[2], multi.v[0], multi.v[1], &status),
-              RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(
+        call(cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+             mask, 0, multi.v[2], multi.v[0], multi.v[1], &status),
+        RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status,
               RJ_INTERNAL_ARITH_EXCEPTION_INVALID | RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM);
   }
@@ -379,7 +379,7 @@ TEST(ConversionPackB32F16, ClampClampsHalvesAndSuppressesStatus) {
   for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
     for (uint64_t cpu : supported_cpu_levels()) {
       {
-        const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
         for (bool clamp : {false, true}) {
           SCOPED_TRACE(::testing::Message()
                        << gfx12 << '/' << cpu << '/' << semantics << '/' << clamp);
@@ -420,9 +420,8 @@ TEST(ConversionPackB32F16, ClampSignalingNanFollowsDx10Clamp) {
   for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+            rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
         // gfx12 entry points take no DX10_CLAMP control.
         for (bool dx10_clamp : {bool(gfx12), true}) {
           SCOPED_TRACE(::testing::Message()
@@ -488,7 +487,7 @@ TEST(ConversionPackB32F16Gfx12, StatusRules) {
       {0x0001U, 0x7c00U, 0, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     for (const auto &sample : cases) {
       Registers<3, 32> r;
       r.v[0][0] = sample.a;
@@ -507,7 +506,7 @@ TEST(ConversionPackB32F16, PreGfx12Dx10GateAndLaneSpecialPriority) {
        {rj_internal_arith_v_pack_b32_f16_w64_gfx10, rj_internal_arith_v_pack_b32_f16_w64}) {
     for (auto cpu : supported_cpu_levels()) {
       {
-        const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
         for (bool dx_off : {false, true}) {
           Registers<3, 64> r;
           r.v[0][62] = 0x00010000;

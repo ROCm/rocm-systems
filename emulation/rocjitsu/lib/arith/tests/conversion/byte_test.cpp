@@ -3,6 +3,7 @@
 
 // Tests for byte/nibble widening and selected-byte packing.
 
+#include "common/semantics.h"
 #include "conversion/byte_conversion_reference.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
@@ -81,12 +82,11 @@ void check_byte_pack(Call call) {
           for (uint32_t init_ts : {0U, 0x80000055U}) {
             auto r = input, want = input;
             uint32_t ts = init_ts;
-            ASSERT_EQ(
-                call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest,
-                     ~Mask(0), mode, r.v[6], r.v[0], r.v[2], r.v[4], &ts),
-                RJ_INTERNAL_ARITH_SUCCESS);
-            ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | guest, ~Mask(0),
-                           mode, want.v[6], want.v[0], want.v[2], want.v[4], nullptr),
+            ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus | guest, ~Mask(0), mode,
+                           r.v[6], r.v[0], r.v[2], r.v[4], &ts),
+                      RJ_INTERNAL_ARITH_SUCCESS);
+            ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | guest, ~Mask(0), mode,
+                           want.v[6], want.v[0], want.v[2], want.v[4], nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(ts, init_ts);
             for (int lane = 0; lane < Lanes; ++lane) {
@@ -98,7 +98,7 @@ void check_byte_pack(Call call) {
       if constexpr (!AllowMode3Clamp) {
         auto r = input;
         uint32_t ts = 0x55U;
-        EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~Mask(0),
+        EXPECT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, ~Mask(0),
                        RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[6], r.v[0], r.v[2], r.v[4], &ts),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         r.expect_preserved(input, 0, 0);
@@ -106,8 +106,8 @@ void check_byte_pack(Call call) {
       }
       auto r = input;
       uint32_t ts = 0x55U;
-      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~Mask(0),
-                     RJ_INTERNAL_ARITH_DPP8, r.v[6], r.v[0], r.v[2], r.v[4], &ts),
+      EXPECT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, ~Mask(0), RJ_INTERNAL_ARITH_DPP8,
+                     r.v[6], r.v[0], r.v[2], r.v[4], &ts),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       r.expect_preserved(input, 0, 0);
       EXPECT_EQ(ts, 0x55U);
@@ -339,41 +339,36 @@ void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
       dv[0] = 0xdeadbeefU;
       if constexpr (Mode3) {
         status = 0U;
-        EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0),
+        EXPECT_EQ(invoke(cpu | rocjitsu::arith::test::kStrictFpStatus, 0),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(dv[0], 0x11220244U);
         EXPECT_EQ(status, 0U);
         status = 0x55U;
-        EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0),
+        EXPECT_EQ(invoke(cpu | rocjitsu::arith::test::kStrictFpStatus, 0),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x55U);
       } else {
-        EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0),
+        EXPECT_EQ(invoke(cpu | rocjitsu::arith::test::kStrictFpStatus, 0),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         EXPECT_EQ(dv[0], 0xdeadbeefU);
       }
-      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(invoke(cpu | rocjitsu::arith::test::kStrictNan, 0), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(dv[0], 0x11220244U);
 
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(
-          invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_INTERNAL_ARITH_ALU_CLAMP),
-          RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(invoke(cpu | rocjitsu::arith::test::kStrictNan, RJ_INTERNAL_ARITH_ALU_CLAMP),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       if constexpr (Mode3) {
-        EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         RJ_INTERNAL_ARITH_ALU_CLAMP),
+        EXPECT_EQ(invoke(cpu | rocjitsu::arith::test::kStrictFpStatus, RJ_INTERNAL_ARITH_ALU_CLAMP),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       }
       EXPECT_EQ(dv[0], 0xdeadbeefU);
-      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                       RJ_INTERNAL_ARITH_ALU_CLAMP),
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, RJ_INTERNAL_ARITH_ALU_CLAMP),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(dv[0], 0x11220244U);
 
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                       RJ_INTERNAL_ARITH_ALU_ABS_B),
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, RJ_INTERNAL_ARITH_ALU_ABS_B),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(dv[0], 0xdeadbeefU);
       EXPECT_EQ(status, 0x55U);

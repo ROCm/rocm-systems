@@ -56,7 +56,7 @@ template <bool Legacy, typename Mask>
     const uint64_t numeric_flags =
         (flags & ~(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_SEMANTICS_MASK |
                    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) |
-        (is_exact(flags) ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+        (is_exact(flags) ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN
                          : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) |
         RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
     for (int offset = 0; offset < lanes; offset += 32) {
@@ -119,8 +119,9 @@ int run(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
                            kFmaGuestFpFlags | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if (reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+    return error;
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
@@ -221,7 +222,7 @@ int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint
   // FMA entry (rdna3=true) so IEEE=0 preserves sNaNs and enables OMOD regardless
   // of the guest MODE FP32 denormal setting.
   const uint64_t step_flags =
-      (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+      (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN |
       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   const uint64_t output_modifiers =
       instruction_flags & uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP);

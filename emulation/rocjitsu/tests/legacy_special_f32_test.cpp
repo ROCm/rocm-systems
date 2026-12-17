@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded older FP32 EXP/LOG/SIN/COS and legacy aliases: modes, masks and storage overlap.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -41,8 +42,8 @@ float reference(float value, int operation, bool quiet, uint32_t denorm) {
       rj_internal_arith_v_exp_f32_w32, rj_internal_arith_v_log_f32_w32,
       rj_internal_arith_v_sin_f32_w32, rj_internal_arith_v_cos_f32_w32,
       rj_internal_arith_v_exp_f32_w32, rj_internal_arith_v_log_f32_w32};
-  uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                   (quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
+  uint64_t flags =
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
   if (operation == 2 || operation == 3) {
     flags |= (denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
     flags |= (denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
@@ -138,14 +139,14 @@ TEST(LegacySpecialF32, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
         // Only the RDNA EXP, LOG, SIN and COS exports report status.
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -213,12 +214,12 @@ TEST(LegacySpecialF32, Arithmetic) {
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               uint32_t causes = 0;
-              const bool qualified = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+              const bool qualified = semantics == ArithmeticSemantics::BitExactNanFpStatus;
               const rocjitsu::test::Unary32 native[] = {
                   rj_internal_arith_v_exp_f32_w32_gfx10, rj_internal_arith_v_log_f32_w32_gfx10,
                   rj_internal_arith_v_sin_f32_w32_gfx10, rj_internal_arith_v_cos_f32_w32_gfx10};
               const uint64_t flags =
-                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  (RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS | RJ_INTERNAL_ARITH_STRICT) |
                   ((sample.mode & 0x10) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                   ((sample.mode & 0x20) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
                   ((sample.mode & 0x100) ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) |

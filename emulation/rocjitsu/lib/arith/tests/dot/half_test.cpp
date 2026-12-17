@@ -7,6 +7,7 @@
 #include "common/floating_point.h"
 #include "common/half_reference.h"
 #include "common/nonuniform.h"
+#include "common/semantics.h"
 #include "common/wave.h"
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_dot.h"
@@ -94,8 +95,8 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
   // Selected gfx1100/gfx1201 witnesses from rocjitsu #13691 distinguish
   // the two accumulator floors without a large fixture corpus.
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    for (uint64_t semantics :
+         {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan}) {
       Registers<4, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         r.v[0][lane] = Bf16 ? 0x0cca8580U : 0x3e006400U;
@@ -138,8 +139,8 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
         }
         uint32_t status = 0x55;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << c.a << '/' << c.b << '/' << c.c);
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~WaveMask<Lanes>(0), 0,
-                       r.v[3], r.v[0], r.v[1], r.v[2], &status),
+        ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, ~WaveMask<Lanes>(0), 0, r.v[3],
+                       r.v[0], r.v[1], r.v[2], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(r.v[3][lane], 0xa5a50000U | c.expected);
@@ -250,7 +251,7 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_exact_simd(Ca
     auto exec_mask = exec_mask_for_case<Lanes>(scenario % 5);
     int aliasing_offset = scenario % 4;
     for (uint64_t overflow : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP16_OVFL)}) {
-      uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | overflow;
+      uint64_t flags = rocjitsu::arith::test::kStrictNan | overflow;
       auto reference = input;
       uint32_t status = 0x80000055U;
       ASSERT_EQ((invoke_dot<false, true>(call, flags, exec_mask, instruction_flags,

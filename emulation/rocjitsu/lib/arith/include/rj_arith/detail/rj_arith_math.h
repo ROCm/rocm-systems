@@ -34,7 +34,7 @@ int rj_internal_arith_v_log_legacy_f32_w64_gfx908(uint64_t flags, uint64_t exec_
 // RJ_INTERNAL_ARITH_FP_IEEE_MODE is set (or clamp to +0.0 under CLAMP with DX10_CLAMP enabled);
 // active OMOD
 // (!RJ_INTERNAL_ARITH_FP_IEEE_MODE) or CLAMP clears -0.0 to +0.0; and
-// bit_exact_strict_with_fp_status accumulates INVALID (0x01) on sNaN when
+// bit_exact_nan_fp_status accumulates INVALID (0x01) on sNaN when
 // RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF is set and neither CLAMP nor active OMOD applies (synthetic
 // DPP returns UNSUPPORTED_FP_STATUS in mode 3, and _gfx950 rejects uncaptured DPP16 row_newbcast
 // controls 0x150..0x15f with UNSUPPORTED_SEMANTICS in mode 2).
@@ -66,8 +66,8 @@ int rj_internal_arith_v_log_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 // CDNA TRIG_PREOP: A/D each span two VGPRs; B is one selector VGPR (low five bits). gfx942/gfx950
 // gate OMOD on output flushing and !IEEE; gfx1250 always applies it. With no OMOD, tiny pieces
 // remain even under guest output flushing. ABS_A/NEG_A are accepted but cannot change A's exponent.
-// CLAMP caps results at one. Loose shares this integer model; bit_exact_strict and
-// bit_exact_strict_with_fp_status are unsupported, FP status unused. Inputs may alias destinations.
+// CLAMP caps results at one. Loose shares this integer model; bit_exact_nan and
+// bit_exact_nan_fp_status are unsupported, FP status unused. Inputs may alias destinations.
 // Errors/inactive lanes preserve outputs; zero EXEC permits nulls.
 int rj_internal_arith_v_trig_preop_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
@@ -78,8 +78,8 @@ int rj_internal_arith_v_trig_preop_f64_w64_gfx942(uint64_t flags, uint64_t exec_
                                                   const uint32_t *const *a, const uint32_t *b,
                                                   uint32_t *state);
 // MI350X (gfx950) TRIG_PREOP: uses the 1184-bit hardware table and output-flush/OMOD rules,
-// calibrated against MI350X captures in bit_exact_strict, and
-// bit_exact_strict_with_fp_status (leaving state unchanged, as MI350X V_TRIG_PREOP_F64 never
+// calibrated against MI350X captures in bit_exact_nan, and
+// bit_exact_nan_fp_status (leaving state unchanged, as MI350X V_TRIG_PREOP_F64 never
 // raises TRAPSTS).
 int rj_internal_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
@@ -97,8 +97,8 @@ int rj_internal_arith_v_trig_preop_f64_w32_gfx1250(uint64_t flags, uint32_t exec
 // gfx1250 Wave32 BF16 math: one VGPR per operand, selected by HIGH_A/HIGH_D. Supports ABS_A,
 // NEG_A, OMOD and CLAMP; other destination bits are preserved. Guest rounding/flush/IEEE and
 // FP16_OVFL controls are accepted but do not change these inherited policies. Loose may use native
-// FP32 arithmetic and polynomials before the same BF16 packing. bit_exact_strict and
-// bit_exact_strict_with_fp_status are unsupported. FP status is unused; errors and inactive lanes
+// FP32 arithmetic and polynomials before the same BF16 packing. bit_exact_nan and
+// bit_exact_nan_fp_status are unsupported. FP status is unused; errors and inactive lanes
 // leave all output storage unchanged. Operands may overlap; zero EXEC permits null operand
 // pointers.
 int rj_internal_arith_v_rcp_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
@@ -129,7 +129,7 @@ int rj_internal_arith_v_tanh_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 // gfx1250 Wave32 TANH, one VGPR per operand. Supports ABS_A, NEG_A, OMOD and CLAMP; F16
 // additionally supports HIGH_A/HIGH_D and preserves the other half. The bounded result cannot
 // overflow under OMOD; guest rounding/denormal/IEEE settings do not change this inherited policy.
-// Loose can use a vector approximation. bit_exact_strict and bit_exact_strict_with_fp_status are
+// Loose can use a vector approximation. bit_exact_nan and bit_exact_nan_fp_status are
 // unsupported; FP status is unused. Operands may alias. Errors/inactive lanes preserve storage;
 // zero EXEC permits null operands.
 int rj_internal_arith_v_tanh_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
@@ -219,7 +219,7 @@ int rj_internal_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_m
 // Exact arithmetic never changes host FP controls. Loose SIMD arithmetic requires
 // host nearest-even with denormals preserved; it never changes host controls.
 // APIs without _gfx12 take RDNA3 trapsts; _gfx12 takes excp_flag_user.
-// bit_exact_strict_with_fp_status reports active-lane causes and requires status storage. CLAMP
+// bit_exact_nan_fp_status reports active-lane causes and requires status storage. CLAMP
 // suppresses all causes. On GFX10/11 so do DX10 and encoded OMOD. On GFX12 OMOD suppresses the
 // result causes, preserving INVALID and INPUT_DENORM.
 int rj_internal_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -261,7 +261,7 @@ int rj_internal_arith_v_cos_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // through CLAMP. All three guest FP flags are accepted; FP16_OVFL has no effect on these bounded
 // results. Exact semantics preserve host FP state. Loose SIMD requires host nearest-even with
 // denormals enabled. APIs without _gfx12 take RDNA3 trapsts; _gfx12 takes excp_flag_user.
-// bit_exact_strict_with_fp_status reports active-lane causes and requires status storage. CLAMP
+// bit_exact_nan_fp_status reports active-lane causes and requires status storage. CLAMP
 // suppresses all causes. On GFX10/11 so do DX10 and encoded OMOD. On GFX12 OMOD suppresses the
 // result causes, preserving INVALID and INPUT_DENORM.
 // Storage is required for nonempty EXEC, even when DPP suppresses all writes.
@@ -333,7 +333,7 @@ int rj_internal_arith_v_fract_f32_w64_gfx1201(uint64_t flags, uint64_t exec_mask
 // FP32 fractional part: x - floor(x), capped below one before OMOD/CLAMP. Supports A ABS/NEG, OMOD,
 // CLAMP and guest input/output flushing. One numeric model serves Loose and bit-exact semantics.
 // One VGPR per operand; infinite inputs produce NaN. RDNA3 ignores OMOD with IEEE mode or preserved
-// output denormals; RDNA4 does not. FRACT never reports FP status: bit_exact_strict_with_fp_status
+// output denormals; RDNA4 does not. FRACT never reports FP status: bit_exact_nan_fp_status
 // returns RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS.
 int rj_internal_arith_v_fract_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
@@ -507,7 +507,7 @@ int rj_internal_arith_v_frexp_mant_f32_w64_gfx12(uint64_t flags, uint64_t exec_m
 // operations retain signaling NaNs unless IEEE is set; RDNA4 quiets them. FP16_OVFL saturates
 // zero-input RCP/RSQ infinities.
 // FP status: RCP, RSQ, SQRT, EXP and LOG (and SIN/COS above), in their RDNA3, _gfx10 and _gfx12
-// forms, report causes in bit_exact_strict_with_fp_status, which requires status storage. See the
+// forms, report causes in bit_exact_nan_fp_status, which requires status storage. See the
 // SQRT_F16 note below. The _gfx12 FRACT API reports active-lane causes; the RDNA3 FRACT API never
 // reports. TRUNC/CEIL/RNDNE/FLOOR (unsuffixed for RDNA3, _gfx12) and FREXP_MANT (unsuffixed,
 // _gfx10, _gfx12) also report: rounding raises INVALID for a signaling NaN and INPUT_DENORM for a
@@ -561,7 +561,7 @@ int rj_internal_arith_v_floor_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t *excp_flag_user);
 
-// RDNA SQRT_F16 reports in bit_exact_strict_with_fp_status, which requires
+// RDNA SQRT_F16 reports in bit_exact_nan_fp_status, which requires
 // status storage. Encoded CLAMP suppresses all causes.
 // GFX10/11 also suppress all causes under DX10 or encoded OMOD; GFX12 OMOD
 // suppresses INEXACT. Numerical OMOD follows the architecture's own MODE rules.
@@ -840,7 +840,7 @@ int rj_internal_arith_v_floor_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 // flags. RDNA3 forms disable OMOD when RJ_INTERNAL_ARITH_FP_IEEE_MODE is set;
 // _gfx12 forms apply OMOD independently.
 // FP status: RCP, RSQ, EXP and LOG (and SIN/COS above), in their RDNA3, _gfx10 and _gfx12 forms,
-// report RDNA causes in bit_exact_strict_with_fp_status, which requires status storage. CLAMP
+// report RDNA causes in bit_exact_nan_fp_status, which requires status storage. CLAMP
 // suppresses all causes; GFX10/11 DX10 or encoded OMOD do too. RCP_IFLAG is described above.
 // RDNA SQRT reports INVALID on signaling NaNs and negative normal/infinite inputs after ABS/NEG.
 // Subnormals of both signs flush to zero. Positive normals other than powers of four raise INEXACT,
@@ -908,8 +908,8 @@ int rj_internal_arith_v_log_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // then clamp; byte placement stays separate. SDWA excludes DPP. gfx942/gfx950 integral rounding and
 // mantissa extraction share the existing integer models, but always quiet NaNs independently of
 // MODE.IEEE. OMOD remains enabled only with IEEE clear and output denormals flushed. The _gfx942
-// entries below use the inherited model in bit_exact_best_effort; bit_exact_strict is unqualified
-// (RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS) and bit_exact_strict_with_fp_status returns
+// entries below use the inherited model in bit_exact; bit_exact_nan is unqualified
+// (RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS) and bit_exact_nan_fp_status returns
 // RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS. They never write status storage. D may alias A;
 // inactive lanes and the unselected FP16 half survive.
 int rj_internal_arith_v_trunc_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
@@ -1065,7 +1065,7 @@ int rj_internal_arith_v_fract_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Inherited CDNA FP32 math models for gfx942, gfx1250, gfx908/gfx90a and gfx1010/gfx1030 SQRT,
 // plus MI350X-calibrated gfx950 entry points. gfx1250 RCP, RSQ, EXP, LOG, SIN and COS reuse the
 // RDNA4 values with no status storage, so they never raise the RDNA4 causes. Gfx950 qualifies
-// bit_exact_strict (including captured VOP3 mul:2/div:2 across all FP32 SFUs and RCP_IFLAG, VOP3
+// bit_exact_nan (including captured VOP3 mul:2/div:2 across all FP32 SFUs and RCP_IFLAG, VOP3
 // mul:4 on RCP/EXP, SDWA mul:2 across all FP32 SFUs, and SDWA mul:4/div:2 on RCP/RSQ with
 // preserved FP32 subnormals; uncaptured active OMOD encodings, including RCP_IFLAG SDWA OMOD and
 // VOP3 mul:4 outside RCP/EXP, reject strict mode). Uncalibrated architectures reject strict modes.
@@ -1200,9 +1200,9 @@ int rj_internal_arith_v_cos_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             const uint32_t *a, uint32_t *excp_flag_user);
 
 // Inherited CDNA FP16 math for gfx942 and gfx1250, plus MI350X-calibrated gfx950 entry points.
-// Gfx950 qualifies bit_exact_strict (including captured VOP3 and SDWA mul:2, rejecting uncaptured
+// Gfx950 qualifies bit_exact_nan (including captured VOP3 and SDWA mul:2, rejecting uncaptured
 // effective mul:4/div:2 in strict mode and falling back to Loose when allowed). Gfx942 and gfx1250
-// reject bit_exact_strict and bit_exact_strict_with_fp_status. One VGPR per operand; HIGH_A/HIGH_D
+// reject bit_exact_nan and bit_exact_nan_fp_status. One VGPR per operand; HIGH_A/HIGH_D
 // select halves, preserving the other destination half. Controls and DPP follow the corresponding
 // gfx11 (gfx942/gfx950) or gfx12 (gfx1250) APIs, including Loose freedom to ignore ROUND and
 // intermediate half rounding. gfx942/gfx950 also accept ALU_SDWA to finalize the already-scaled
@@ -1320,7 +1320,7 @@ int rj_internal_arith_v_cos_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             const uint32_t *a, uint32_t *excp_flag_user);
 // Older-profile integral rounding always quiets NaNs, preserves selected halves, and accepts
 // DX10_CLAMP_OFF. OMOD requires IEEE=0 and output-denormal flushing. Loose may use nearest rounding
-// for that overflow. Bit_exact_strict and bit_exact_strict_with_fp_status are unqualified. FP
+// for that overflow. bit_exact_nan and bit_exact_nan_fp_status are unqualified. FP
 // status is not produced. Source and destination may overlap.
 int rj_internal_arith_v_trunc_f16_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
@@ -1470,8 +1470,8 @@ int rj_internal_arith_v_frexp_mant_f32_w64_gfx908(uint64_t flags, uint64_t exec_
                                                   const uint32_t *a, uint32_t *trapsts);
 
 // Older-target FP32 integral rounding reuses the inherited model: NaNs are quieted regardless of
-// IEEE; OMOD still follows guest IEEE/denormal controls. bit_exact_strict and
-// bit_exact_strict_with_fp_status are rejected; FP status is not produced.
+// IEEE; OMOD still follows guest IEEE/denormal controls. bit_exact_nan and
+// bit_exact_nan_fp_status are rejected; FP status is not produced.
 int rj_internal_arith_v_trunc_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *state);

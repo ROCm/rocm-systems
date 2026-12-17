@@ -129,8 +129,8 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
           int status = entry(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (semantics == rocjitsu::arith::test::kStrictNan ||
+              semantics == rocjitsu::arith::test::kStrictFpStatus) {
             ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, before);
             continue;
@@ -180,8 +180,8 @@ template <bool Bf16> void inline_precision(Entry entry) {
     words[0][0] = Bf16 ? 0x3800U : 0x0440U;  // 2^-15 or 0x1.1p-14.
     words[8][0] = Bf16 ? 0x3f80U : 0x3c00U;  // 1.
     words[16][0] = Bf16 ? 0x3f80U : 0x3c00U; // Packed inline +1.
-    ASSERT_EQ(entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                    RJ_INTERNAL_ARITH_WMMA_INLINE_C, d, a, b, c),
+    ASSERT_EQ(entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, RJ_INTERNAL_ARITH_WMMA_INLINE_C, d,
+                    a, b, c),
               RJ_INTERNAL_ARITH_SUCCESS);
     uint16_t expected = Bf16 ? 0x3f80U : 0x3c00U;
     EXPECT_EQ(uint16_t(d[0][0]), expected);
@@ -221,7 +221,7 @@ void mixed_nan_priority() {
       words[8][0] = test.b;
       words[16][0] = test.c;
       ASSERT_EQ(rj_internal_arith_v_wmma_bf16f32_16x16x32_bf16_w32(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, d, a, b, c),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, d, a, b, c),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_GT(uint16_t(d[0][0]) & 0x7fffU, 0x7f80U);
     }
@@ -232,7 +232,7 @@ void mixed_nan_priority() {
 TEST(WmmaGfx1250Half, FinalPacking) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       for (int form = 0; form < 3; ++form) {
         for (bool large : {false, true}) {
           std::array<std::array<uint32_t, 32>, 28> words{};

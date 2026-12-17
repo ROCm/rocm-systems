@@ -178,7 +178,7 @@ TEST(Vop3CvtPkCdna3Mode3, ZeroTrapstsPackedConversionsSucceedInMode3) {
   cfg.sgprs_per_wf = 102;
   cfg.vgprs_per_wf = 32;
   cfg.lds_size_kb = 64;
-  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  cfg.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
   std::unique_ptr<amdgpu::ComputeUnitCore> cu;
   ASSERT_NO_FATAL_FAILURE(
       rocjitsu::test::initialize_compute_unit(cu, "cu_cvt_pk_cdna3_mode3", cfg, &gpu_mem, &l2));

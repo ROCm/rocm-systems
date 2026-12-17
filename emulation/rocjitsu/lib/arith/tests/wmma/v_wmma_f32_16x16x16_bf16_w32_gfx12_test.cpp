@@ -141,7 +141,7 @@ TEST(WmmaF32BF16W32Gfx12, EmptyProducts) {
         }
         auto evaluate = [](Registers &r, uint64_t cpu) {
           return rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
-              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+              cpu | rocjitsu::arith::test::kStrictNan,
               RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_NEG_LO_A |
                   RJ_INTERNAL_ARITH_WMMA_NEG_HI_B,
               r.v + 2, r.v, r.v + 4, r.v + 8);
@@ -171,10 +171,9 @@ TEST(WmmaF32BF16W32Gfx12, LastPairAfterEmptyRows) {
   rocjitsu::arith::test::set_wmma_gfx12_half<32>(input.v + 4, 0, 15, 0x3f80);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     auto r = input;
-    ASSERT_EQ(
-        rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 16, r.v, r.v + 4, r.v + 8),
-        RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
+                  cpu | rocjitsu::arith::test::kStrictNan, 0, r.v + 16, r.v, r.v + 4, r.v + 8),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (int row = 0; row < 16; ++row) {
       for (int col = 0; col < 16; ++col) {
         EXPECT_EQ(rocjitsu::arith::test::wmma_gfx12_acc<32>(r.v + 16, row, col),
@@ -210,8 +209,7 @@ TEST(WmmaF32BF16W32Gfx12, FinalStageRoundsOnceBelowMinimumNormal) {
         set_wmma_gfx12_half<32>(r.v + 4, i, 12, 0x2680U);
       }
       ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 8, r.v, r.v + 4,
-                    r.v + 8),
+                    cpu | rocjitsu::arith::test::kStrictNan, 0, r.v + 8, r.v, r.v + 4, r.v + 8),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = 8; reg < 16; ++reg) {
         for (int lane = 0; lane < 32; ++lane) {

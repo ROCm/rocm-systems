@@ -38,8 +38,8 @@ template <int Lanes, typename Call> void check_mad(Call call) {
       uint32_t status = 0x80000000;
       int result = call(cpu | semantics, Mask(1), 0, actual.v[3], actual.v[0], actual.v[1],
                         actual.v[2], &status);
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      if (semantics == rocjitsu::arith::test::kStrictNan ||
+          semantics == rocjitsu::arith::test::kStrictFpStatus) {
         EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         actual.expect_preserved(input, 0, 0);
       } else {
@@ -89,15 +89,14 @@ template <int Lanes, typename Call> void check_mad(Call call) {
       for (int destination : {0, 1, 2, 3}) {
         const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL);
         auto expected = input;
-        ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp, exec_mask, mode,
+        ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | fp, exec_mask, mode,
                        expected.v[destination], expected.v[0], expected.v[1], expected.v[2],
                        nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (auto cpu : cpus) {
           auto actual = input;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp, exec_mask,
-                         mode, actual.v[destination], actual.v[0], actual.v[1], actual.v[2],
-                         nullptr),
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | fp, exec_mask, mode,
+                         actual.v[destination], actual.v[0], actual.v[1], actual.v[2], nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           actual.expect_preserved(input, destination, 1);
           for (int lane = 0; lane < Lanes; ++lane) {

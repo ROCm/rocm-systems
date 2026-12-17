@@ -1445,7 +1445,7 @@ RJ_NOINLINE void VRsqF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
 
 void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   amdgpu::arith::execute_float_unary64(
       wf, legacy_numeric ? rj_internal_arith_v_rcp_f64_w32_gfx908 : rj_internal_arith_v_rcp_f64_w32,
       legacy_numeric ? rj_internal_arith_v_rcp_f64_w64_gfx908 : rj_internal_arith_v_rcp_f64_w64,
@@ -1454,7 +1454,7 @@ void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
 
 void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   amdgpu::arith::execute_float_unary64(
       wf, legacy_numeric ? rj_internal_arith_v_rsq_f64_w32_gfx908 : rj_internal_arith_v_rsq_f64_w32,
       legacy_numeric ? rj_internal_arith_v_rsq_f64_w64_gfx908 : rj_internal_arith_v_rsq_f64_w64,
@@ -1492,7 +1492,7 @@ RJ_NOINLINE void VSqrtF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
 
 void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
   amdgpu::arith::execute_float_unary64(
       wf,
       legacy_numeric ? rj_internal_arith_v_sqrt_f64_w32_gfx908 : rj_internal_arith_v_sqrt_f64_w32,

@@ -86,7 +86,7 @@ TEST_P(PackedF32HostControls, LeavesHostControlsUnchanged) {
   cache.set_backing_memory(&memory);
   amdgpu::ComputeUnitCore::Config config{};
   config.arch = arch;
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
   config.vgprs_per_wf = 256;

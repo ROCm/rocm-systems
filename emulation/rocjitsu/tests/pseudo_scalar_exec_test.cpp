@@ -4,6 +4,7 @@
 /// @file pseudo_scalar_exec_test.cpp
 /// @brief Cross-architecture pseudo-scalar transcendental execution tests.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/code/rj_code.h"
@@ -723,11 +724,11 @@ class PseudoScalarFixture {
 public:
   explicit PseudoScalarFixture(
       const PseudoScalarProfile &profile, uint32_t wave_size = 0,
-      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort)
+      amdgpu::ArithmeticSemantics semantics = amdgpu::ArithmeticSemantics::BitExact)
       : profile(profile), gpu_memory(std::string(profile.name) + "_pseudo_scalar_memory"),
         l2(std::string(profile.name) + "_pseudo_scalar_l2") {
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = semantics;
+    config.arithmetic = capture_test_policy(semantics);
     config.arch = profile.arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -790,7 +791,7 @@ TEST(PseudoScalarStatusTest, RaisesCausesAndWritesTheAliasedScalarDestinationAtE
       {"v_s_rcp_f16", 1, 0x7c00, 0x2a},           {"v_s_rcp_f32", 0x7f000000, 0, 0x30},
       {"v_s_rsq_f16", 1, 0x6c00, 0x02},           {"v_s_rsq_f32", 0x40000000, 0x3f3504f3, 0x20},
       {"v_s_sqrt_f16", 0xcafe4880, 0x4200, 0x20}, {"v_s_sqrt_f32", 0x41100000, 0x40400000, 0x20}};
-  const auto semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  const auto semantics = amdgpu::ArithmeticSemantics::BitExactNanFpStatus;
   for (unsigned width : {32U, 64U}) {
     PseudoScalarFixture fixture(kProfiles[0], width, semantics);
     ASSERT_TRUE(fixture.ready());
@@ -817,7 +818,7 @@ TEST(PseudoScalarStatusTest, RaisesCausesAndWritesTheAliasedScalarDestinationAtE
 // gfx1201, MODE=0xf0, EXEC=0: v_s_sqrt_f32(9.0) twice with INEXACT enabled only for the
 // second. TRAPSTS stays 0x60, so only the fresh pending cause can request the trap.
 TEST(PseudoScalarStatusTest, RepeatedCauseAtEmptyExecIsPendingAgainWhenAlreadySticky) {
-  const auto semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  const auto semantics = amdgpu::ArithmeticSemantics::BitExactNanFpStatus;
   for (unsigned width : {32U, 64U}) {
     SCOPED_TRACE(width);
     PseudoScalarFixture fixture(kProfiles[0], width, semantics);

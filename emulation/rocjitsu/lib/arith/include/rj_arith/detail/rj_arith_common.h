@@ -17,16 +17,18 @@ extern "C" {
 // Bits 0..15 of flags belong to rj_cpu/rj_cpu.h (CPU level and reserved feature bits).
 // Arithmetic controls start at bit 16.
 
-// Semantics form an ordered enumeration, not independently OR-able bits.
-// Mode 0 is loose. Mode 1 prefers exact results but permits loose fallback.
-// bit_exact_strict requires exact results. bit_exact_strict_with_fp_status additionally requires FP
-// status reporting. Modes 0 through 2 never access FP status outputs. Values 4 through 7 are
-// reserved.
-constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_MASK = 7ULL << 16;
+// Ordered guarantees for floating-point results. BIT_EXACT permits variation in the
+// sign and payload of a NaN; its quiet/signaling kind must match the target GPU.
+constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_MASK = 3ULL << 16;
 constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_LOOSE = 0ULL;
-constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT = 1ULL << 16;
-constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT = 2ULL << 16;
-constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS = 3ULL << 16;
+constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT = 1ULL << 16;
+constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN = 2ULL << 16;
+constexpr uint64_t RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS = 3ULL << 16;
+
+// Require the requested guarantee. With this bit clear, use the strongest supported
+// level up to the request. Unsupported-level errors in instruction contracts assume STRICT.
+// Only a reporting path accesses the guest FP status output.
+constexpr uint64_t RJ_INTERNAL_ARITH_STRICT = 1ULL << 18;
 
 // Guest MODE.FP16_OVFL. Availability and effects, including saturation of
 // conversion destinations, are specified by each instruction contract.
@@ -100,16 +102,16 @@ constexpr int RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS = 3;
 // never explicitly modify host FP state; ordinary arithmetic may raise sticky flags.
 
 // FP status outputs are appended to the operand list. Modes 0 through 2 do not access these
-// pointers: null is allowed and supplied storage remains unchanged. bit_exact_strict_with_fp_status
-// requires valid storage. Entry points assume required storage is valid; they do not check
-// nullness. trapsts (RDNA3) or excp_flag_user (RDNA4) accumulates participating-lane FP exception
-// causes with bitwise OR, preserving all existing bits. Status storage must not overlap operands
-// unless an instruction explicitly permits it. Errors leave status and all other outputs unchanged,
-// including for empty EXEC. Required numeric semantics that are unavailable return
-// UNSUPPORTED_SEMANTICS; required FP status reporting that is unavailable returns
-// UNSUPPORTED_FP_STATUS. Reserved semantics values are invalid and rejected before operand access.
-// Ordinary results, including comparison masks and SCC, are required in every mode. Explicit
-// register writes and non-FP side effects have separate contracts.
+// pointers: null is allowed and supplied storage remains unchanged. An execution that reports FP
+// status requires valid storage. A permissive fallback leaves that storage untouched. Entry points
+// assume required storage is valid; they do not check nullness. trapsts (RDNA3) or excp_flag_user
+// (RDNA4) accumulates participating-lane FP exception causes with bitwise OR, preserving all
+// existing bits. Status storage must not overlap operands unless an instruction explicitly permits
+// it. Errors leave status and all other outputs unchanged, including for empty EXEC. Required
+// numeric semantics that are unavailable return UNSUPPORTED_SEMANTICS; required FP status reporting
+// that is unavailable returns UNSUPPORTED_FP_STATUS. All four levels are valid with either
+// strictness setting. Ordinary results, including comparison masks and SCC, are required in every
+// mode. Explicit register writes and non-FP side effects have separate contracts.
 
 // DPP8 permutes source A within each group of eight lanes before arithmetic
 // modifiers. Pack eight 3-bit lane indices into bits 40..63, index 0 first, and

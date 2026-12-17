@@ -25,10 +25,11 @@ void register_workload(std::vector<Benchmark> &cases, const char *category, cons
       break;
     }
     const uint64_t modes[] = {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
-    const char *names[] = {"loose", "bit_exact_strict", "bit_exact_strict_with_fp_status"};
-    for (int mode = 0; mode < 3; ++mode) {
+                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN,
+                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS};
+    const char *names[] = {"loose", "bit_exact", "bit_exact_nan", "bit_exact_nan_fp_status"};
+    for (int mode = 0; mode < 4; ++mode) {
       for (uint64_t cpu : cpu_levels()) {
         Benchmark row;
         row.non_finite_inputs = one_nan_lane ? "one NaN lane" : "";
@@ -43,7 +44,7 @@ void register_workload(std::vector<Benchmark> &cases, const char *category, cons
         }
         row.semantics = names[mode];
         row.cpu = rj_internal_cpu_name(cpu);
-        uint64_t flags = modes[mode] | cpu;
+        uint64_t flags = modes[mode] | cpu | RJ_INTERNAL_ARITH_STRICT;
         operands->reset();
         row.api_status =
             operands->valid ? call(*operands, flags) : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;

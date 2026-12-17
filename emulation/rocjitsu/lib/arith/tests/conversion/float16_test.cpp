@@ -5,6 +5,7 @@
 
 #include "common/cpu.h"
 #include "common/floating_point.h"
+#include "common/semantics.h"
 #include "conversion/conversion16_reference.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
@@ -36,8 +37,8 @@ TEST(ConversionCvtF16U16, RdnaEncodedOmodAndDx10Gate) {
     uint32_t *d = output;
     input[63] = 0xffff;
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t semantics :
+           {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
         for (bool dx10_off : {true, false}) {
           for (bool omod : {true, false}) {
             uint32_t status = 0x40;
@@ -47,18 +48,18 @@ TEST(ConversionCvtF16U16, RdnaEncodedOmodAndDx10Gate) {
                            &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(output[63], 0x7c00u);
-            EXPECT_EQ(status, 0x40u | (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT &&
-                                               dx10_off && !omod
-                                           ? 0x28u
-                                           : 0u));
+            EXPECT_EQ(status,
+                      0x40u | (semantics != rocjitsu::arith::test::kStrictNan && dx10_off && !omod
+                                   ? 0x28u
+                                   : 0u));
           }
         }
       }
       output[63] = 0x1234;
-      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                     uint64_t{1} << 63, 0, d, a, nullptr),
-                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(
+          call(cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+               uint64_t{1} << 63, 0, d, a, nullptr),
+          RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(output[63], 0x1234u);
     }
   }
@@ -70,7 +71,7 @@ TEST(ConversionCvtF16F32, Gfx12DistinguishesConversionAndScaleOverflow) {
   uint32_t *dest = output;
   for (auto cpu : supported_cpu_levels()) {
     {
-      const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
       const auto flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_ROUND_ZERO;
       struct Sample {
         uint32_t raw, mode, result, causes;
@@ -189,8 +190,8 @@ void check_float16(Call call, Conversion16 operation, bool reports = false) {
 // before div2; prescaling would incorrectly produce 0x7800/0x7bff.
 TEST(ConversionGfx10, SdwaNarrowsBeforeOutputScaling) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics :
+         {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       for (bool saturate : {false, true}) {
         for (bool from_float : {false, true}) {
           uint32_t input[64], output[64];
@@ -434,12 +435,11 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
     const uint32_t *a = source;
     uint32_t *d = result;
     uint32_t status = 0x10;
-    EXPECT_EQ(rj_internal_arith_v_cvt_f16_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                      RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  1ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, d, a,
-                  &status),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    EXPECT_EQ(
+        rj_internal_arith_v_cvt_f16_f32_w64_gfx942(
+            cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+            1ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, d, a, &status),
+        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(result[0], 0xdeadbeefU);
     EXPECT_EQ(status, 0x10U);
   }
@@ -501,8 +501,8 @@ TEST(ConversionCvtF16IntegerGfx1250, UnsupportedStatusPrecedesInvalidModifiers) 
     std::fill_n(output, 64, 0xdeadbeefU);
     for (uint64_t exec : {uint64_t(0), UINT64_MAX}) {
       uint32_t status = 0x8055;
-      EXPECT_EQ(convert(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
-                        RJ_INTERNAL_ARITH_ALU_ABS_A, d, a, &status),
+      EXPECT_EQ(convert(rocjitsu::arith::test::kStrictFpStatus, exec, RJ_INTERNAL_ARITH_ALU_ABS_A,
+                        d, a, &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       EXPECT_EQ(status, 0x8055U);
       for (auto word : output) {
@@ -733,8 +733,8 @@ TEST(ConversionCvtF16F32Gfx10, ScaledSdwaNarrowingRoundsBeforeOmod) {
   for (const Case &c : cases) {
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan,
+            rocjitsu::arith::test::kStrictFpStatus}) {
         for (uint64_t ieee : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP_IEEE_MODE)}) {
           for (uint64_t dx10 : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)}) {
             for (uint64_t omod : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2),
@@ -757,10 +757,8 @@ TEST(ConversionCvtF16F32Gfx10, ScaledSdwaNarrowingRoundsBeforeOmod) {
               ASSERT_EQ(c.w64(flags, 1ULL << 63, mode, d64, a, &status64),
                         RJ_INTERNAL_ARITH_SUCCESS);
               const uint32_t causes =
-                  semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-                          dx10 && !omod
-                      ? c.causes
-                      : 0;
+                  semantics == rocjitsu::arith::test::kStrictFpStatus && dx10 && !omod ? c.causes
+                                                                                       : 0;
               EXPECT_EQ(status32, 0x40u | causes);
               EXPECT_EQ(status64, 0x40u | causes);
               const uint32_t half = ieee || !omod                          ? c.unscaled
@@ -806,12 +804,11 @@ TEST(ConversionFloat16Gfx10, ExactMatchesHardware) {
     const uint32_t *a = src;
     uint32_t *out = dst;
     uint32_t status = 0x10U;
-    ASSERT_EQ(rj_internal_arith_v_cvt_f32_f16_w64_gfx10(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                      RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, out, a,
-                  &status),
-              RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_internal_arith_v_cvt_f32_f16_w64_gfx10(
+            cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+            ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, out, a, &status),
+        RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(dst[0], 0x40000000U);
     // gfx1010/gfx1030 captures: mul:2 does not quiet an F16 sNaN when IEEE is clear.
     EXPECT_EQ(dst[1], 0x7f802000U);
@@ -820,7 +817,7 @@ TEST(ConversionFloat16Gfx10, ExactMatchesHardware) {
     for (uint64_t dx10 : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)}) {
       status = 0x10U;
       ASSERT_EQ(rj_internal_arith_v_cvt_f32_f16_w64_gfx10(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | dx10, ~0ULL,
+                    cpu | rocjitsu::arith::test::kStrictFpStatus | dx10, ~0ULL,
                     RJ_INTERNAL_ARITH_CVT_SDWA, out, a, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(dst[0], 0x3f800000U);
@@ -959,7 +956,7 @@ TEST(ConversionCvtF16IntGfx12, StatusRules) {
       {true, 65520U, RJ_INTERNAL_ARITH_ALU_CLAMP, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     for (const auto &sample : cases) {
       Registers<2, 32> r;
       r.v[0][0] = sample.input;
