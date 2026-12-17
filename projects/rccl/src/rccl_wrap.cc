@@ -2548,6 +2548,22 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
   return rcclRingFallback(comm, sendbuff, recvbuff, ncclFuncAllReduce, count, datatype, query, decision);
 }
 
+enum class AgDdaFabricTier { None, LL, LL128 };
+
+// The fabric LL/LL128 tier AllGather DDA dispatch runs at msgSize; shared with the symk withdrawal gate.
+static AgDdaFabricTier rcclAgDdaFabricTier(struct ncclComm* comm, const rcclArchThresholds* archTable,
+                                           const void* sendbuff, void* recvbuff, size_t sendcount,
+                                           ncclDataType_t datatype, size_t msgSize) {
+  const size_t llMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+  const size_t ll128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+  if (llMax > 0 && msgSize <= llMax && ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype))
+    return AgDdaFabricTier::LL;
+  if (ll128Max > 0 && msgSize <= ll128Max &&
+      ncclAllGatherDdaFabricLL128Eligible(comm, sendbuff, recvbuff, sendcount, datatype))
+    return AgDdaFabricTier::LL128;
+  return AgDdaFabricTier::None;
+}
+
 // See the header comment on rcclSelectAllGather(). Faithful consolidation of
 // ncclAllGather_impl() (DDA) and rcclSelectAllGatherAlgo() (hierarchical / direct
 // / ring); the outcome for any given operands is identical.
@@ -2626,7 +2642,8 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       agSymkRequested && !agTdmWindowAdmitsSymk && agSymMinR2 > 0 && totalBytes < agSymMinR2;
     const bool agSymSuppressedBySize = agSymkRequested && !agTdmWindowAdmitsSymk && totalBytes > agSymMaxR2;
     const bool agSymSuppressedAcrossTrays = agSymkRequested && !agTdmWindowAdmitsSymk && comm->spansTrays;
-    // Withdraw symk below agSymMinR2WhenDda only where a DDA tier runs; explicit RCCL_SYM_K_* params win.
+    // Withdraw symk below agSymMinR2WhenDda only where a DDA tier runs, so types DDA can't take keep symk.
+    // Explicit RCCL_SYM_K_* params win.
     const size_t agSymMinR2WhenDda = archTable != nullptr ? archTable->agSymMinR2WhenDda : 0;
     bool agDdaTierRuns = false;
     if (agSymkRequested && !agTdmWindowAdmitsSymk && !agSymSuppressedByMin && !agSymSuppressedBySize &&
@@ -2634,13 +2651,8 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
         rcclParamSymKMaxBytes() < 0 && IsArchMatch(comm->archName, "gfx1250") &&
         rcclDdaEnabled(comm, totalBytes, rcclDdaEntryThresholdTab(archTable, ncclFuncAllGather, comm->nRanks),
                        /*query=*/true, /*prefix=*/nullptr)) {
-      const size_t ddaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
-      const size_t ddaLL128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
-      agDdaTierRuns =
-        (ddaLLMax > 0 && msgSize <= ddaLLMax &&
-         ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) ||
-        (ddaLL128Max > 0 && msgSize <= ddaLL128Max &&
-         ncclAllGatherDdaFabricLL128Eligible(comm, sendbuff, recvbuff, sendcount, datatype));
+      agDdaTierRuns = rcclAgDdaFabricTier(comm, archTable, sendbuff, recvbuff, sendcount, datatype, msgSize) !=
+                      AgDdaFabricTier::None;
     }
     const bool agSymSuppressedByDda = agDdaTierRuns;
     const bool symEligible = agSymkRequested && !agSymSuppressedByMin && !agSymSuppressedBySize &&
@@ -2671,17 +2683,15 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
     if (!symEligible && rcclDdaEnabled(comm, totalBytes, agDdaEntryMax, query, "AG")) {
       const bool agFabricArch   = IsArchMatch(comm->archName, "gfx1250");
       if (agFabricArch) {
-        const size_t agDdaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
-        const size_t agDdaLL128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
-        if (agDdaLLMax > 0 && msgSize <= agDdaLLMax &&
-            ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+        const AgDdaFabricTier agDdaTier =
+          rcclAgDdaFabricTier(comm, archTable, sendbuff, recvbuff, sendcount, datatype, msgSize);
+        if (agDdaTier == AgDdaFabricTier::LL) {
           decision->algo = RCCL_DDA_FABRIC_LL;
           decision->protocol = NCCL_PROTO_LL;
           decision->nMaxChannels = ncclAllGatherDdaFabricLLBlocks(comm, sendcount, datatype);
           return rcclSelectDone("AG", query, decision);
         }
-        if (agDdaLL128Max > 0 && msgSize <= agDdaLL128Max &&
-            ncclAllGatherDdaFabricLL128Eligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+        if (agDdaTier == AgDdaFabricTier::LL128) {
           decision->algo = RCCL_DDA_FABRIC_LL128;
           decision->protocol = NCCL_PROTO_LL128;
           decision->nMaxChannels = ncclAllGatherDdaFabricLL128Blocks(comm, sendcount, datatype);

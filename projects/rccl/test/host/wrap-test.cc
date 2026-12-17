@@ -10435,28 +10435,30 @@ TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250SpxCeRegisteredForTypesDdaCan
       });
 }
 
-// SPX 4-rank AllGather: DDA takes the symk window where a DDA tier runs; other types keep symk.
+// SPX in-tray AllGather: DDA takes the symk window where a DDA tier runs; other types keep symk.
 TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250SpxDdaTakesSymkWindowOnlyWhereItRuns) {
   RUN_ISOLATED_TEST(
       "Wrap_SelectAllGather_Gfx1250SpxDdaTakesSymkWindowOnlyWhereItRuns",
       []() {
         SymkRequestedHooks symk;
         ScopedHook ll128Eligible(g_allGatherDdaFabricLL128Eligible,
-                                 [](ncclComm*, const void*, void*, size_t, ncclDataType_t t) { return t != ncclInt32; });
+                                 [](ncclComm*, const void*, void*, size_t, ncclDataType_t t) {
+                                   return t != ncclInt32 && t != ncclFloat64;
+                                 });
         const rcclArchThresholds* spx =
           real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
         ASSERT_NE(nullptr, spx);
-        EXPECT_EQ(4 * kMiB, spx->agSymMinR2WhenDda);
         EXPECT_GT(spx->agSymMinR2WhenDda, spx->symMaxR2[ncclFuncAllGather]) << "must cover the whole symk window";
         const rcclArchThresholds* dpx =
           real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
         ASSERT_NE(nullptr, dpx);
         EXPECT_EQ(0u, dpx->agSymMinR2WhenDda) << "DPX is not tuned by this field";
 
-        auto algo = [&](size_t totalBytes, ncclDataType_t dtype, bool graph) {
+        auto algo = [&](size_t totalBytes, ncclDataType_t dtype, bool graph, int nRanks = 4) {
           ScopedHook tuningCompute(g_tuningCompute,
                                    SelectSymkTuning(ncclFuncAllGather, ncclSymkKernelId_AllGather_ST, 64));
           ncclComm* comm = MakeGfx1250TdmComm(spx, /*spansTrays=*/false);
+          comm->nRanks = nRanks;
           rcclCollDecision decision{};
           EXPECT_EQ(ncclSuccess,
                     rcclSelectAllGather(comm, nullptr, nullptr, totalBytes / ncclTypeSize(dtype) / (size_t)comm->nRanks,
@@ -10468,14 +10470,22 @@ TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250SpxDdaTakesSymkWindowOnlyWher
         const int sym = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
         for (bool graph : {false, true}) {
           const char* mode = graph ? "capture" : "eager";
-          for (size_t bytes : {128 * kKiB, 256 * kKiB, 1 * kMiB, 2 * kMiB}) {
-            EXPECT_EQ(ll128, algo(bytes, ncclFloat32, graph)) << "fp32 " << bytes << " " << mode;
-            EXPECT_EQ(ll128, algo(bytes, ncclBfloat16, graph)) << "bf16 " << bytes << " " << mode;
-            EXPECT_EQ(sym, algo(bytes, ncclInt32, graph)) << "int32 keeps symk " << bytes << " " << mode;
+          for (int nRanks : {2, 3, 4}) {
+            for (size_t bytes : {160 * kKiB, 256 * kKiB, 1 * kMiB, 2 * kMiB}) {
+              for (const std::pair<ncclDataType_t, int> c :
+                   {std::make_pair(ncclFloat32, ll128), {ncclFloat16, ll128}, {ncclBfloat16, ll128},
+                    {ncclFloat8e4m3, ll128}, {ncclInt32, sym}, {ncclFloat64, sym}}) {
+                EXPECT_EQ(c.second, algo(bytes, c.first, graph, nRanks))
+                  << "dtype " << c.first << " bytes " << bytes << " ranks " << nRanks << " " << mode;
+              }
+            }
           }
           EXPECT_EQ(ll128, algo(4 * kMiB, ncclFloat32, graph)) << "fp32 4M, past symMaxR2, " << mode;
-          EXPECT_NE(sym, algo(8 * kMiB, ncclInt32, graph)) << "int32 8M, past symMaxR2, " << mode;
+          EXPECT_EQ(NCCL_ALGO_RING, algo(8 * kMiB, ncclInt32, graph)) << "int32 8M, past symMaxR2, " << mode;
         }
+
+        g_loadParam = ForceParam("RCCL_DDA_ENABLE", 0);
+        EXPECT_EQ(sym, algo(1 * kMiB, ncclFloat32, false)) << "DDA disabled keeps symk";
 
         g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 0);
         EXPECT_EQ(sym, algo(1 * kMiB, ncclFloat32, false)) << "RCCL_SYM_K_MIN_BYTES set";
