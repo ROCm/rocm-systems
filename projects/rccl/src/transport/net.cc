@@ -744,7 +744,7 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
            "Channel %02d/%d : receive-side PXN through rank %d not used, its proxy was not attached during init",
            channelId, connIndex, relayRank);
       if (comm->pxnRecvFallbacks++ == 0) {
-        WARN("RCCL_PXN_RECV=2: rank %d receives without the relay of rank %d, its proxy was not attached during "
+        ATTN("RCCL_PXN_RECV=2: rank %d receives without the relay of rank %d, its proxy was not attached during "
              "init. Further receives of this communicator are reported with NCCL_DEBUG=INFO only.",
              myInfo->rank, relayRank);
       }

@@ -14486,7 +14486,7 @@ TEST_F(InitMicrotest, RecvPxnAttachProxies_FailuresAreReturnedAndTheListIsFreed)
 
 // --- RCCL_PXN_RECV=1: several processes on one relay GPU (rcclRecvPxnCheckGpuSharing) ---
 // Every process that receives through a relay GPU opens a context on it, and receives can stall once
-// several processes share that GPU. Rank 0 asks the topology how many do on its host and warns from four.
+// several processes share that GPU. Rank 0 asks the topology how many do on its host and says so from four.
 // The call is past the rung-4 terminator and pinned at configure time (CMakeLists.txt).
 namespace {
 struct RecvPxnSharingScene {
@@ -14501,15 +14501,25 @@ struct RecvPxnSharingScene {
     *relay = relayRank;
     return result;
   }};
+  // The level of every line the check logs, next to the text Run() returns.
+  std::vector<ncclDebugLogLevel> levels;
+  std::string text;
+  HookOf<decltype(g_ncclDebugLog)> logged{g_ncclDebugLog,
+                                          [this](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
+    levels.push_back(level);
+    text.append(msg).append("\n");
+  }};
 
   RecvPxnSharingScene() { comm->pxnRecvUsed = true; }
   std::string Run(ncclResult_t expect = ncclSuccess) {
-    return RcclUnitTesting::CaptureLog([&] { EXPECT_EQ(expect, rcclRecvPxnCheckGpuSharing(comm.get())); });
+    EXPECT_EQ(expect, rcclRecvPxnCheckGpuSharing(comm.get()));
+    return text;
   }
 };
 }  // namespace
 
-TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_FourProcessesOnARelayGpu_WarnsAndNamesTheOtherValue) {
+// A notice (ATTN), not a warning: init succeeds, so nothing may be recorded as the last error.
+TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_FourProcessesOnARelayGpu_SaysSoAndNamesTheOtherValue) {
   SetParams({{"RCCL_PXN_RECV", 1}});
   RecvPxnSharingScene s;
   s.maxProcs = 4;
@@ -14520,6 +14530,7 @@ TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_FourProcessesOnARelayGpu_WarnsAndNa
   EXPECT_EQ(1, s.sharing.calls);
   EXPECT_NE(std::string::npos, log.find("RCCL_PXN_RECV=1: 4 processes receive on the GPU of rank 6")) << log;
   EXPECT_NE(std::string::npos, log.find("Consider RCCL_PXN_RECV=2")) << log;
+  EXPECT_EQ(std::vector<ncclDebugLogLevel>{NCCL_LOG_ATTN}, s.levels);
 }
 
 TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_FewerProcesses_SaysNothing) {

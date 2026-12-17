@@ -837,8 +837,8 @@ internal slot.
           receives into its own GPU. Every process that receives through a
           relay GPU opens a context on it, and receives can stall when several
           processes share one relay GPU (several GPUs per NIC, one process per
-          GPU). RCCL warns during initialization from four processes on one
-          GPU; use ``2`` in that case.
+          GPU). RCCL prints a notice during initialization from four processes
+          on one GPU (``NCCL_DEBUG=ATTN`` or ``INFO``); use ``2`` in that case.
         | ``2``: The proxy thread of the rank that owns the relay GPU serves
           the receive, so no other process opens a context on the relay GPU.
           That rank must be on the same host and in the same communicator. Not

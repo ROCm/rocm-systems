@@ -6124,7 +6124,8 @@ class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
   int deviceCountCalls_ = 0;
   int hdpDev_ = -1, hdpCalls_ = 0;
   std::vector<std::string> log_;
-  std::vector<std::string> warnings_;  // the lines of log_ that are warnings
+  std::vector<std::string> warnings_;  // the lines of log_ that are warnings: they report a failed call
+  std::vector<std::string> notices_;   // the lines of log_ that are notices (ATTN): no call failed
   uint32_t savedLevelMask_ = 0;
 
   static int64_t BusId(const std::string& text) {
@@ -6198,6 +6199,7 @@ class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
     g_ncclDebugLog = [this](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
       log_.push_back(msg);
       if (level == NCCL_LOG_WARN) warnings_.push_back(msg);
+      if (level == NCCL_LOG_ATTN) notices_.push_back(msg);
     };
     savedLevelMask_ = ncclDebugLevelMask;
     ncclDebugLevelMask = NCCL_DEBUG_LEVEL_MASK_UNINITIALIZED;  // every INFO reaches the hook
@@ -6217,6 +6219,7 @@ class NetRecvPxnSetupMicrotest : public NetSetupMicrotest {
     connectProxyRank_ = -1;
     log_.clear();
     warnings_.clear();
+    notices_.clear();
     gdrAsked_.clear();
     return RecvSetup(p2p ? nullptr : &graph_, connIndex);
   }
@@ -6366,6 +6369,7 @@ TEST_F(NetRecvPxnSetupMicrotest, P2pReceive_NoRankAgreedToRelay_ReceivesItself) 
       EXPECT_EQ(usableCalls_, 1);  // the own GPU takes the write: the guard still follows the switch
       EXPECT_EQ(comm_.pxnRecvFallbacks, 0);
       EXPECT_TRUE(warnings_.empty());
+      EXPECT_TRUE(notices_.empty());
     }
   }
 }
@@ -6603,15 +6607,17 @@ TEST_F(NetRecvPxnSetupMicrotest, Remote_ProxyNotAttachedDuringInit_ReceivesItsel
   EXPECT_TRUE(Logged("Channel 02/1 : receive-side PXN through rank 0 not used, its proxy was not attached"));
   EXPECT_EQ(hdpDev_, kMyRank);
   EXPECT_EQ(usableCalls_, 1);
-  // Visible without NCCL_DEBUG=INFO, once per communicator.
-  ASSERT_EQ(warnings_.size(), 1u);
-  EXPECT_NE(warnings_[0].find("RCCL_PXN_RECV=2: rank 1 receives without the relay of rank 0"), std::string::npos);
+  // A notice, once per communicator: the receive succeeds, so nothing is recorded as the last error.
+  ASSERT_EQ(notices_.size(), 1u);
+  EXPECT_NE(notices_[0].find("RCCL_PXN_RECV=2: rank 1 receives without the relay of rank 0"), std::string::npos);
+  EXPECT_TRUE(warnings_.empty());
   EXPECT_EQ(comm_.pxnRecvFallbacks, 1);
 
   proxyState_.proxyOps = nullptr;  // no proxy connection was ever made
   ASSERT_EQ(Recv(), ncclSuccess);
   ExpectNotRelayed();
   EXPECT_TRUE(Logged("its proxy was not attached"));
+  EXPECT_TRUE(notices_.empty());
   EXPECT_TRUE(warnings_.empty());
   EXPECT_EQ(comm_.pxnRecvFallbacks, 2);
 }
@@ -6625,7 +6631,8 @@ TEST_F(NetRecvPxnSetupMicrotest, Remote_RingRelayNotAttachedDuringInit_ReceivesI
 
   ExpectNotRelayed();
   EXPECT_TRUE(Logged("Channel 02/0 : receive-side PXN through rank 0 not used, its proxy was not attached"));
-  EXPECT_EQ(warnings_.size(), 1u);
+  EXPECT_EQ(notices_.size(), 1u);
+  EXPECT_TRUE(warnings_.empty());
   EXPECT_EQ(comm_.pxnRecvFallbacks, 1);
 }
 

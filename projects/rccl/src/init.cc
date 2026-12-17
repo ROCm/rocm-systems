@@ -2111,13 +2111,13 @@ static ncclResult_t startInitRasDiagnostics(struct ncclComm* comm) {
 
 // RCCL_PXN_RECV=1 opens a context on the relay GPU from every process that receives through it, and
 // receives can stall once several processes share that GPU. Rank 0 says so for its host.
-static constexpr int rcclRecvPxnGpuProcsWarn = 4;
+static constexpr int rcclRecvPxnGpuProcsNotice = 4;
 static ncclResult_t rcclRecvPxnCheckGpuSharing(struct ncclComm* comm) {
   if (rcclParamPxnRecv() != 1 || !comm->pxnRecvUsed || comm->rank != 0) return ncclSuccess;
   int maxProcs = 0, relayRank = -1;
   NCCLCHECK(rcclTopoRecvPxnGpuSharing(comm, &maxProcs, &relayRank));
-  if (maxProcs >= rcclRecvPxnGpuProcsWarn) {
-    WARN("RCCL_PXN_RECV=1: %d processes receive on the GPU of rank %d, which can stall the receives. Consider "
+  if (maxProcs >= rcclRecvPxnGpuProcsNotice) {
+    ATTN("RCCL_PXN_RECV=1: %d processes receive on the GPU of rank %d, which can stall the receives. Consider "
          "RCCL_PXN_RECV=2 when this many GPUs share a NIC.",
          maxProcs, relayRank);
   }
