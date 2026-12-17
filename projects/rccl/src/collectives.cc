@@ -656,8 +656,8 @@ NCCL_API(ncclResult_t, ncclAlltoAllv, const void* sendbuff, const size_t sendcou
 ncclResult_t ncclAlltoAllv_impl(const void* sendbuff, const size_t sendcounts[], const size_t sdispls[], void* recvbuff,
                                 const size_t recvcounts[], const size_t rdispls[], ncclDataType_t datatype,
                                 ncclComm_t comm, hipStream_t stream) {
-  // Every rank reads all four arrays, so a NULL array is a caller error. Guard the NVTX payload too: it reads
-  // The NVTX payload reads sendcounts/recvcounts before the NULL check below.
+  // Every rank reads all four arrays, so a NULL array is a caller error. The NVTX payload reads sendcounts and
+  // recvcounts before the NULL check below, so it is guarded too.
   NVTX3_FUNC_WITH_PARAMS(AlltoAllv, NcclNvtxParamsAlltoAllv,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0,
                                        (comm && sendcounts) ? sendcounts[comm->rank] * ncclTypeSize(datatype) : 0,
