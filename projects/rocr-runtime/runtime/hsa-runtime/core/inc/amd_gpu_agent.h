@@ -503,6 +503,13 @@ class GpuAgent : public GpuAgentInt {
   /// @brief Is large BAR support enabled for this GPU.
   __forceinline bool LargeBarEnabled() const { return large_bar_enabled_; }
 
+  /// @brief Can an AQL ring buffer live in device memory: large BAR, or host-access VRAM
+  /// (the thunk maps CPU-visible VRAM for the host without a large BAR).
+  bool DeviceMemRingBufSupported() const { return large_bar_enabled_ || host_access_vram_; }
+
+  /// @brief Does the general coarse-grain VRAM pool honour AllocateHostAccess.
+  bool HostAccessVramSupported() const { return host_access_vram_; }
+
   /// @brief Total number of SDMA engines (regular + XGMI) addressable via the
   /// HSA_QUEUE_SDMA_BY_ENG_ID engine-id space.
   uint32_t NumSdmaEnginesTotal() const;
@@ -1275,6 +1282,9 @@ class GpuAgent : public GpuAgentInt {
   bool xgmi_cpu_gpu_;
   /// @brief Is PCIe large BAR enabled.
   bool large_bar_enabled_;
+
+  // General coarse-grain VRAM pool honours AllocateHostAccess (see HostAccessVramSupported).
+  bool host_access_vram_ = false;
 
   // Native support (gfx12.5), set at construction and never written later. CP firmware support
   // comes from CpFirmwareCaps(); ExtendedAqlDispatchSupported() combines the two.

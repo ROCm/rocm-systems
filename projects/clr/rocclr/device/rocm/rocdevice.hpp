@@ -658,8 +658,11 @@ class Device : public NullDevice {
   bool SignalHints() const { return signal_hints_.load(std::memory_order_relaxed); }
   //! AQL queue ring buffers are placed in device memory. A profiler tool scans and rewrites the
   //! packets from the host, so its queues keep system-memory rings.
+  //! Without large BAR the ring goes in host-access VRAM. Not under PM4 emulation: its CPU
+  //! worker reads every packet, and a CPU read of VRAM through the BAR is uncached.
   bool AqlRingsInDeviceMemory() const {
-    return settings().aql_device_ring_buf_ && info_.largeBar_ &&
+    return settings().aql_device_ring_buf_ &&
+           (info_.largeBar_ || (info_.hostAccessAllocSupported_ && !pm4_emulation_)) &&
            Hsa::amd_queue_create_available() &&
            !amd::activity_prof::tool_attached.load(std::memory_order_relaxed);
   }

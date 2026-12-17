@@ -643,11 +643,16 @@ void AqlQueue::AllocRegisteredRingBuffer(uint32_t queue_size_pkts) {
   }
 
   if (IsDeviceMemRingBuf()) {
-    if (!agent_->LargeBarEnabled()) {
+    if (!agent_->DeviceMemRingBufSupported()) {
       throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_QUEUE_CREATION,
                                 "Trying to allocate an AQL ring buffer in device memory without "
-                                "large BAR PCIe enabled.");
+                                "large BAR PCIe or host-access VRAM.");
     }
+    // Without large BAR, ask for host-access VRAM: the thunk places it in CPU-visible VRAM
+    // and maps it for the host at the same address. No fallback to system memory: callers
+    // rely on a failed request rather than a silent change of placement.
+    const core::MemoryRegion::AllocateFlags host_access =
+        agent_->LargeBarEnabled() ? 0 : core::MemoryRegion::AllocateHostAccess;
     // AllocateExecutable: the CP hardware requests execute permissions for
     // packet buffer accesses — it treats AQL packets as an execution language
     // and will fault on ring buffers without the execute attribute.
@@ -660,7 +665,8 @@ void AqlQueue::AllocRegisteredRingBuffer(uint32_t queue_size_pkts) {
     // (non-temporal stores + sfence / MOVDIR64B).
     ring_buf_ = agent_->coarsegrain_allocator()(
         ring_buf_alloc_bytes_ + ring_buf_metadata_alloc_bytes_,
-        core::MemoryRegion::AllocateExecutable | core::MemoryRegion::AllocateUncached);
+        core::MemoryRegion::AllocateExecutable | core::MemoryRegion::AllocateUncached |
+            host_access);
   } else {
     // NonPaged: kfd_queue_buffer_get() needs a BO mapping, it has no SVM fallback.
     //

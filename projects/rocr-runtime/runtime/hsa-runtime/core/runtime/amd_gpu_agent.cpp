@@ -4687,6 +4687,7 @@ void GpuAgent::InitAllocators() {
     } else if (amd_region->IsGeneralCoarseLocal()) {
       coarsegrain_allocator_ = region_allocator;
       coarsegrain_deallocator_ = region_deallocator;
+      host_access_vram_ = amd_region->HostAccessAllocSupported();
     }
   }
   assert(finegrain_allocator_ && "GPU agent does not have a fine-grain allocator");
