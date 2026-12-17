@@ -218,7 +218,7 @@ class RunVfioGuestTest(unittest.TestCase):
         startup_timeout: float | None = None,
         socket_names: list[str] | None = None,
         node: str | None = None,
-        network_options: list[str] | None = None,
+        extra_options: list[str] | None = None,
         smp: int | None = None,
     ) -> tuple[int, str]:
         kernel = root / "vmlinuz"
@@ -259,8 +259,8 @@ class RunVfioGuestTest(unittest.TestCase):
                     arguments.extend(["--socket", str(root / "run" / name)])
             if node is not None:
                 arguments.extend(["--node", node])
-            if network_options is not None:
-                arguments.extend(network_options)
+            if extra_options is not None:
+                arguments.extend(extra_options)
             if smp is not None:
                 arguments.extend(["--smp", str(smp)])
             status = RUNNER.main(arguments)
@@ -1719,6 +1719,64 @@ class RunVfioGuestTest(unittest.TestCase):
                 for name in names:
                     self.assertFalse((root / "run" / name).exists())
 
+    def test_fake_qemu_receives_read_only_disk_and_max_tcg_cpu(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            disk = root / "packages, part 1.squashfs"
+            write_file(disk, b"disk")
+            status, diagnostics = self.run_fake_guest(
+                root,
+                "clean",
+                socket_names=["gpu0.sock", "gpu1.sock"],
+                extra_options=["--tcg-cpu", "max", "--read-only-disk", str(disk)],
+            )
+            self.assertEqual(status, 0, diagnostics)
+            self.assert_fake_processes_reaped(root)
+            args = json.loads((root / "qemu.argv.json").read_text())
+            self.assertEqual(args[args.index("-cpu") + 1], "max,+hypervisor")
+            drive = json.loads(args[args.index("-blockdev") + 1])
+            self.assertEqual(drive["driver"], "raw")
+            self.assertIs(drive["read-only"], True)
+            self.assertEqual(
+                drive["file"],
+                {"driver": "file", "filename": str(disk.resolve()), "read-only": True},
+            )
+            devices = [
+                json.loads(args[i + 1]) for i, a in enumerate(args) if a == "-device"
+            ]
+            self.assertEqual([dev["addr"] for dev in devices[:2]], ["0x4", "0x5"])
+            self.assertEqual(devices[2]["driver"], "virtio-blk-pci")
+            self.assertEqual(devices[2]["drive"], drive["node-name"])
+
+    def test_tcg_cpu_does_not_change_kvm(self) -> None:
+        args = RUNNER.build_qemu_arguments(
+            Path("qemu"),
+            Path("kernel"),
+            Path("initrd"),
+            [Path("socket")],
+            "kvm",
+            "4G",
+            "",
+            tcg_cpu="max",
+        )
+        self.assertEqual(args[args.index("-cpu") + 1], "host,+hypervisor")
+        self.assertNotIn("-blockdev", args)
+
+    def test_missing_disk_fails_before_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with mock.patch.object(
+                RUNNER, "available_accelerators", side_effect=AssertionError("probed")
+            ):
+                status, diagnostics = self.run_fake_guest(
+                    root,
+                    "clean",
+                    extra_options=["--read-only-disk", str(root / "missing")],
+                )
+            self.assertEqual(status, 1)
+            self.assertIn("guest disk is not a file", diagnostics)
+            self.assertFalse((root / "run").exists())
+
     def test_fake_qemu_receives_only_opted_in_socket_network_arguments(self) -> None:
         for mode in ("listen", "connect"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
@@ -1726,7 +1784,7 @@ class RunVfioGuestTest(unittest.TestCase):
                 status, diagnostics = self.run_fake_guest(
                     root,
                     "clean",
-                    network_options=[
+                    extra_options=[
                         f"--net-socket-{mode}",
                         "127.0.0.1:17000",
                         "--net-mac",
@@ -1774,7 +1832,7 @@ class RunVfioGuestTest(unittest.TestCase):
                     root,
                     "clean",
                     socket_names=[f"gpu{ordinal}.sock" for ordinal in range(5)],
-                    network_options=[
+                    extra_options=[
                         "--net-socket-listen",
                         "127.0.0.1:17000",
                         "--net-mac",
