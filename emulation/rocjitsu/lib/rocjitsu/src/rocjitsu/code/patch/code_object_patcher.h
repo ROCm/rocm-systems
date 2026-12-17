@@ -179,11 +179,17 @@ enum class ElfAssumption {
   /// above `.text` as data, so a branch into a second executable section would not follow it;
   /// DBT translates and checked edits decode `.text` only.
   OneExecutableText,
-  /// The section and program header tables lie in the image, every relocation section names a
-  /// valid target, every target-less SHT_RELA holds Elf64_Rela records inside the image, and none
-  /// of those records is R_AMDGPU_NONE, which ROCr rejects there. Every symbol table holds
-  /// Elf64_Sym records inside the image. The readers named below walk these tables directly.
+  /// The section and program header tables lie in the image, every target-less SHT_RELA holds
+  /// Elf64_Rela records inside the image, and every symbol table holds Elf64_Sym records inside
+  /// the image. The readers named below walk these tables directly.
   WellFormedTables,
+  /// Each SHT_RELA section either has sh_info zero or names a valid target section, and no
+  /// target-less SHT_RELA holds an R_AMDGPU_NONE record; ROCr refuses to load an object that
+  /// breaks either. SHT_REL sections are not checked; ROCr does not apply them. Readers sort each
+  /// relocation section by its target before reading records, and
+  /// has_unsupported_relocation_to_text(), which checked edits use, skips a section it cannot
+  /// sort, so it would miss that section's references to `.text`.
+  RelocationsRocrAccepts,
   /// Every record of a target-less SHT_RELA writes all of its bytes inside one allocated,
   /// non-executable section. The plan moves a write by its address, but the passes that look for
   /// loader writes find them through sections and skip the rest: DBT's code-pointer remap and

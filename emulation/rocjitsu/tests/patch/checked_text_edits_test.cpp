@@ -2155,6 +2155,69 @@ TEST(CheckedTextEdits, ReplacementGrowthRejectsRetainedBranchesToMovedTargets) {
   }
 }
 
+// Controls for ReplacementGrowthRejectsRetainedBranchesToMovedTargets on the same fixture: growth
+// keeps a retained branch to .text on its target, and a replaced branch to the moved helper no
+// longer needs one.
+TEST(CheckedTextEdits, ReplacementGrowthKeepsBranchesToTextAndDropsReplacedBranches) {
+  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna2;
+  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
+  const util::FailureOr<uint32_t> endpgm = build_s_endpgm(arch);
+  ASSERT_TRUE(nop.succeeded() && endpgm.succeeded());
+  for (const bool replace_branch : {false, true}) {
+    SCOPED_TRACE(replace_branch ? "branch to the helper, replaced" : "branch to .text, retained");
+    const uint64_t target = replace_branch ? 0x1400 : 0x308;
+    const int64_t displacement = static_cast<int64_t>(target) - 0x308;
+    const util::FailureOr<uint32_t> branch = build_s_branch(displacement / 4, arch);
+    ASSERT_TRUE(branch.succeeded());
+    const std::vector<uint8_t> image = without_helper_section(
+        make_branch_to_other_section_elf(branch.value(), /*helper_after_text=*/true));
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    ASSERT_EQ(source.allocated_executable_sections().size(), 1u);
+    for (test::FactsRoute route : kFactsRoutes) {
+      SCOPED_TRACE(test::facts_route_name(route));
+      test::FactsRouteFixture fixture(source, arch);
+      ASSERT_TRUE(fixture.prepare(route));
+      Instrumentor &batch = fixture.batch();
+      batch.add_point(
+          {.anchor_offset = replace_branch ? 4u : 0u,
+           .kind = InstrumentationKind::ReplaceWithInst,
+           .probe_symbol = {},
+           .probe_args = {},
+           .replacement = InstructionReplacement{
+               .expected_bytes =
+                   make_instruction_bytes({replace_branch ? branch.value() : nop.value()}),
+               .replacement_bytes = replace_branch ? make_instruction_bytes({endpgm.value()})
+                                                   : std::vector<uint8_t>{}}});
+      const Instrumentor::ValidationResult validated = batch.validate_points();
+      const InstrumentedCodeObject result = batch.patch();
+      ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
+      ASSERT_EQ(validated.sites.size(), 1u);
+      ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+      ASSERT_EQ(result.sites.size(), 1u);
+      const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
+      ASSERT_TRUE(candidate.is_valid());
+      const Section *text = test_support::find_section(candidate, ".text");
+      ASSERT_NE(text, nullptr);
+      // The word at .text + 4 is the retained branch, or the branch to the replaced site's
+      // trampoline.
+      const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
+      ASSERT_NE(decoder, nullptr);
+      uint32_t word = 0;
+      std::memcpy(&word, text->data() + 4, sizeof(word));
+      const DecodeResult decoded = decoder->decode_window(std::span(&word, 1), 4);
+      ASSERT_TRUE(decoded.succeeded());
+      ASSERT_TRUE(decoded.value()->branch_offset_bytes());
+      const std::optional<uint64_t> destination = add_signed_offset(
+          text->vaddr() + 4 + decoded.value()->size(), *decoded.value()->branch_offset_bytes());
+      const uint64_t expected =
+          replace_branch ? text->vaddr() + result.sites.front().guest_offset : target;
+      EXPECT_EQ(destination, expected);
+      EXPECT_TRUE(test::source_image_matches(source, image));
+    }
+  }
+}
+
 TEST(CheckedTextEdits, RejectsBranchWhoseVirtualAddressUnderflows) {
   // Unlike an address before .text, (0x308 + -195 * 4) = -4 cannot be a VA.
   const util::FailureOr<uint32_t> branch = build_s_branch(-195, rocjitsu::IsaFamily::Rdna2);

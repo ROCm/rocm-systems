@@ -2040,10 +2040,10 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeResolvingSymbolMetadata) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
-  // ElfAssumption::WellFormedTables refuses the NONE record by its type; reading its place
+  // ElfAssumption::RelocationsRocrAccepts refuses the NONE record by its type; reading its place
   // inside .text first would have given ElfAssumption::LoaderWritesInData.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   not_rewritable(ElfAssumption::WellFormedTables)));
+                                   not_rewritable(ElfAssumption::RelocationsRocrAccepts)));
   EXPECT_FALSE(has_error_containing(result, DiagnosticKind::ResourceLimit,
                                     "could not recover relocation-backed executable entries"));
 }
@@ -2078,10 +2078,10 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeInspectingInvalidPlace) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
-  // ElfAssumption::WellFormedTables refuses the NONE record by its type; inspecting its place
+  // ElfAssumption::RelocationsRocrAccepts refuses the NONE record by its type; inspecting its place
   // first would have given ElfAssumption::LoaderWritesInData.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   not_rewritable(ElfAssumption::WellFormedTables)));
+                                   not_rewritable(ElfAssumption::RelocationsRocrAccepts)));
 }
 
 TEST(BinaryTranslatorE2E, IgnoresTargetlessShtRelNoneLikeRocr) {
@@ -3774,7 +3774,7 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
     write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
     return image;
   };
-  // Verification also refuses the NONE record by its type (ElfAssumption::WellFormedTables)
+  // Verification also refuses the NONE record by its type (ElfAssumption::RelocationsRocrAccepts)
   // before reading its place (ElfAssumption::LoaderWritesInData) or its symbol.
   const auto expect_rejected = [](std::string_view name, const std::vector<uint8_t> &image) {
     SCOPED_TRACE(name);
@@ -3783,7 +3783,7 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
     CodeObjectPatcher patcher(object);
     EXPECT_TRUE(patcher.has_rocr_rejected_none_relocation());
     EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(object),
-              ElfAssumption::WellFormedTables);
+              ElfAssumption::RelocationsRocrAccepts);
   };
   const auto expect_malformed = [](std::string_view name, const std::vector<uint8_t> &image) {
     SCOPED_TRACE(name);
@@ -3851,8 +3851,8 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
       << "ROCr does not materialize SHT_REL as a relocation section";
   EXPECT_FALSE(rel_patcher.has_unsupported_relocation_to_text());
 
-  // The dynamic NONE record breaks ElfAssumption::WellFormedTables, so a patcher for the image
-  // is not rewritable and refuses to replace .text.
+  // The dynamic NONE record breaks ElfAssumption::RelocationsRocrAccepts, so a patcher for the
+  // image is not rewritable and refuses to replace .text.
   AmdGpuCodeObject direct_object(base.data(), base.size());
   ASSERT_TRUE(direct_object.is_valid());
   CodeObjectPatcher direct_patcher(direct_object);
@@ -4082,9 +4082,9 @@ TEST(BinaryTranslatorE2E, RejectsMalformedRelocationWithNonzeroNullTarget) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
-  // ElfAssumption::WellFormedTables requires every relocation section to name a valid target.
+  // ElfAssumption::RelocationsRocrAccepts requires every relocation section to name a valid target.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   not_rewritable(ElfAssumption::WellFormedTables)));
+                                   not_rewritable(ElfAssumption::RelocationsRocrAccepts)));
 }
 
 TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
@@ -4106,10 +4106,10 @@ TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
 
     AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
-    // ElfAssumption::WellFormedTables refuses the section metadata before the record's place,
+    // ElfAssumption::RelocationsRocrAccepts refuses the section metadata before the record's place,
     // so a patcher for the image is not rewritable and refuses to replace .text.
     EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(object),
-              ElfAssumption::WellFormedTables);
+              ElfAssumption::RelocationsRocrAccepts);
     CodeObjectPatcher patcher(object);
     EXPECT_TRUE(patcher.has_malformed_rocr_relocation_section());
     EXPECT_FALSE(patcher.has_rocr_rejected_none_relocation())
@@ -4136,7 +4136,7 @@ TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
   AmdGpuCodeObject dynamic_none_object(dynamic_none.data(), dynamic_none.size());
   ASSERT_TRUE(dynamic_none_object.is_valid());
   EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(dynamic_none_object),
-            ElfAssumption::WellFormedTables);
+            ElfAssumption::RelocationsRocrAccepts);
   CodeObjectPatcher dynamic_none_patcher(dynamic_none_object);
   EXPECT_FALSE(dynamic_none_patcher.has_malformed_rocr_relocation_section());
   EXPECT_TRUE(dynamic_none_patcher.has_rocr_rejected_none_relocation());
