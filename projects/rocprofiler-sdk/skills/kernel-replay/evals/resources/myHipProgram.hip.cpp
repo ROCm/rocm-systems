@@ -38,67 +38,83 @@
 #include <cstdlib>
 #include <vector>
 
-#define HIP_CHECK(expr)                                                        \
-  do {                                                                         \
-    hipError_t err_ = (expr);                                                  \
-    if (err_ != hipSuccess) {                                                  \
-      std::fprintf(stderr, "HIP error '%s' at %s:%d: %s\n", #expr, __FILE__,   \
-                   __LINE__, hipGetErrorString(err_));                         \
-      std::exit(1);                                                            \
-    }                                                                          \
-  } while (0)
+#define HIP_CHECK(expr)                                                                            \
+    do                                                                                             \
+    {                                                                                              \
+        hipError_t err_ = (expr);                                                                  \
+        if(err_ != hipSuccess)                                                                     \
+        {                                                                                          \
+            std::fprintf(stderr,                                                                   \
+                         "HIP error '%s' at %s:%d: %s\n",                                          \
+                         #expr,                                                                    \
+                         __FILE__,                                                                 \
+                         __LINE__,                                                                 \
+                         hipGetErrorString(err_));                                                 \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while(0)
 
-constexpr int kN = 1 << 24;
+constexpr int kN     = 1 << 24;
 constexpr int kBlock = 256;
 
 // state[i] = state[i] * decay + drive[i]: reads and writes the same buffer.
-__global__ __launch_bounds__(kBlock) void relax_state(float* __restrict__ state,
-                                                      const float* __restrict__ drive,
-                                                      float decay, int n) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < n) state[i] = state[i] * decay + drive[i];
+__global__
+__launch_bounds__(kBlock) void relax_state(float* __restrict__ state,
+                                           const float* __restrict__ drive,
+                                           float decay,
+                                           int   n)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) state[i] = state[i] * decay + drive[i];
 }
 
 // Strided read of the state buffer: poor coalescing, memory bound.
-__global__ __launch_bounds__(kBlock) void gather_strided(const float* __restrict__ state,
-                                                         float* __restrict__ out, int n,
-                                                         int stride) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < n) out[i] = state[(static_cast<long long>(i) * stride) % n];
+__global__
+__launch_bounds__(kBlock) void gather_strided(const float* __restrict__ state,
+                                              float* __restrict__ out,
+                                              int n,
+                                              int stride)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) out[i] = state[(static_cast<long long>(i) * stride) % n];
 }
 
-int main(int argc, char** argv) {
-  const int steps = argc > 1 ? std::atoi(argv[1]) : 4;
-  const size_t bytes = static_cast<size_t>(kN) * sizeof(float);
+int
+main(int argc, char** argv)
+{
+    const int    steps = argc > 1 ? std::atoi(argv[1]) : 4;
+    const size_t bytes = static_cast<size_t>(kN) * sizeof(float);
 
-  // Start away from the update's fixed point (drive / (1 - decay) = 1) so that every extra,
-  // unrestored execution of relax_state changes the checksum.
-  std::vector<float> host_state(kN, 2.0f);
-  std::vector<float> host_drive(kN, 0.001f);
+    // Start away from the update's fixed point (drive / (1 - decay) = 1) so that every extra,
+    // unrestored execution of relax_state changes the checksum.
+    std::vector<float> host_state(kN, 2.0f);
+    std::vector<float> host_drive(kN, 0.001f);
 
-  float *state = nullptr, *drive = nullptr, *out = nullptr;
-  HIP_CHECK(hipMalloc(&state, bytes));
-  HIP_CHECK(hipMalloc(&drive, bytes));
-  HIP_CHECK(hipMalloc(&out, bytes));
-  HIP_CHECK(hipMemcpy(state, host_state.data(), bytes, hipMemcpyHostToDevice));
-  HIP_CHECK(hipMemcpy(drive, host_drive.data(), bytes, hipMemcpyHostToDevice));
+    float *state = nullptr, *drive = nullptr, *out = nullptr;
+    HIP_CHECK(hipMalloc(&state, bytes));
+    HIP_CHECK(hipMalloc(&drive, bytes));
+    HIP_CHECK(hipMalloc(&out, bytes));
+    HIP_CHECK(hipMemcpy(state, host_state.data(), bytes, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(drive, host_drive.data(), bytes, hipMemcpyHostToDevice));
 
-  const dim3 block(kBlock);
-  const dim3 grid((kN + kBlock - 1) / kBlock);
-  for (int step = 0; step < steps; ++step) {
-    relax_state<<<grid, block>>>(state, drive, 0.999f, kN);
-    gather_strided<<<grid, block>>>(state, out, kN, 33);
-  }
-  HIP_CHECK(hipDeviceSynchronize());
+    const dim3 block(kBlock);
+    const dim3 grid((kN + kBlock - 1) / kBlock);
+    for(int step = 0; step < steps; ++step)
+    {
+        relax_state<<<grid, block>>>(state, drive, 0.999f, kN);
+        gather_strided<<<grid, block>>>(state, out, kN, 33);
+    }
+    HIP_CHECK(hipDeviceSynchronize());
 
-  std::vector<float> result(kN);
-  HIP_CHECK(hipMemcpy(result.data(), out, bytes, hipMemcpyDeviceToHost));
-  double checksum = 0.0;
-  for (int i = 0; i < kN; ++i) checksum += result[i];
-  std::printf("checksum %.6f\n", checksum);
+    std::vector<float> result(kN);
+    HIP_CHECK(hipMemcpy(result.data(), out, bytes, hipMemcpyDeviceToHost));
+    double checksum = 0.0;
+    for(int i = 0; i < kN; ++i)
+        checksum += result[i];
+    std::printf("checksum %.6f\n", checksum);
 
-  HIP_CHECK(hipFree(state));
-  HIP_CHECK(hipFree(drive));
-  HIP_CHECK(hipFree(out));
-  return 0;
+    HIP_CHECK(hipFree(state));
+    HIP_CHECK(hipFree(drive));
+    HIP_CHECK(hipFree(out));
+    return 0;
 }

@@ -35,39 +35,51 @@
 #include <cstdio>
 #include <cstdlib>
 
-#define HIP_CHECK(expr)                                                        \
-  do {                                                                         \
-    hipError_t err_ = (expr);                                                  \
-    if (err_ != hipSuccess) {                                                  \
-      std::fprintf(stderr, "HIP error '%s' at %s:%d: %s\n", #expr, __FILE__,   \
-                   __LINE__, hipGetErrorString(err_));                         \
-      std::exit(1);                                                            \
-    }                                                                          \
-  } while (0)
+#define HIP_CHECK(expr)                                                                            \
+    do                                                                                             \
+    {                                                                                              \
+        hipError_t err_ = (expr);                                                                  \
+        if(err_ != hipSuccess)                                                                     \
+        {                                                                                          \
+            std::fprintf(stderr,                                                                   \
+                         "HIP error '%s' at %s:%d: %s\n",                                          \
+                         #expr,                                                                    \
+                         __FILE__,                                                                 \
+                         __LINE__,                                                                 \
+                         hipGetErrorString(err_));                                                 \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while(0)
 
-constexpr int kN = 1 << 22;
+constexpr int kN     = 1 << 22;
 constexpr int kBlock = 256;
 
-__global__ __launch_bounds__(kBlock) void accumulate(float* __restrict__ total, float step,
-                                                     int n) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < n) total[i] += step * static_cast<float>(i & 15);
+__global__
+__launch_bounds__(kBlock) void accumulate(float* __restrict__ total, float step, int n)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < n) total[i] += step * static_cast<float>(i & 15);
 }
 
-int main(int argc, char** argv) {
-  const int steps = argc > 1 ? std::atoi(argv[1]) : 4;
-  float* total = nullptr;
-  HIP_CHECK(hipMallocManaged(&total, static_cast<size_t>(kN) * sizeof(float)));
-  for (int i = 0; i < kN; ++i) total[i] = 0.0f;
+int
+main(int argc, char** argv)
+{
+    const int steps = argc > 1 ? std::atoi(argv[1]) : 4;
+    float*    total = nullptr;
+    HIP_CHECK(hipMallocManaged(&total, static_cast<size_t>(kN) * sizeof(float)));
+    for(int i = 0; i < kN; ++i)
+        total[i] = 0.0f;
 
-  const dim3 block(kBlock);
-  const dim3 grid((kN + kBlock - 1) / kBlock);
-  for (int step = 0; step < steps; ++step) accumulate<<<grid, block>>>(total, 0.5f, kN);
-  HIP_CHECK(hipDeviceSynchronize());
+    const dim3 block(kBlock);
+    const dim3 grid((kN + kBlock - 1) / kBlock);
+    for(int step = 0; step < steps; ++step)
+        accumulate<<<grid, block>>>(total, 0.5f, kN);
+    HIP_CHECK(hipDeviceSynchronize());
 
-  double checksum = 0.0;
-  for (int i = 0; i < kN; ++i) checksum += total[i];
-  std::printf("checksum %.6f\n", checksum);
-  HIP_CHECK(hipFree(total));
-  return 0;
+    double checksum = 0.0;
+    for(int i = 0; i < kN; ++i)
+        checksum += total[i];
+    std::printf("checksum %.6f\n", checksum);
+    HIP_CHECK(hipFree(total));
+    return 0;
 }
