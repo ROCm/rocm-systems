@@ -68,8 +68,13 @@ target_link_libraries(
             GTest::gtest
             nlohmann_json::nlohmann_json)
 
-# Disabled until the golden dumps are committed.
-set(AQLPROFILE_PACKET_GOLDEN_DISABLED ON)
+# ThreadSanitizer only accepts mappings inside its own application ranges, none of which
+# can hold the fixed allocation addresses these tests reserve.
+if(ROCPROFILER_MEMCHECK STREQUAL "ThreadSanitizer")
+    set(AQLPROFILE_PACKET_GOLDEN_DISABLED ON)
+else()
+    set(AQLPROFILE_PACKET_GOLDEN_DISABLED OFF)
+endif()
 
 set(AQLPROFILE_PACKET_DUMP_DIR ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/packet-dumps)
 
@@ -90,4 +95,4 @@ set_property(
     TEST ${aqlprofile_packet_golden_TESTS}
     APPEND
     PROPERTY ENVIRONMENT_MODIFICATION
-             "AQLPROFILE_PACKET_DUMP_PATH=set:${AQLPROFILE_PACKET_DUMP_DIR}")
+             "AQLPROFILE_PACKET_DUMP_PATH=set:${CMAKE_CURRENT_SOURCE_DIR}/golden")

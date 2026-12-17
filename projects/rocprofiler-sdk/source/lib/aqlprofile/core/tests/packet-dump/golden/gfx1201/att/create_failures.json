@@ -1,0 +1,1260 @@
+{
+  "format_version": 1,
+  "gfx": "gfx1201",
+  "topology": "../gfx1201_ip_discovery.json",
+  "byte_order": "little-endian",
+  "create_failure": [
+    {
+      "name": "unknown_parameter_name",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": null,
+              "value": 15
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "vm_id_mask",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_VM_ID_MASK",
+              "value": 1
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "mask",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_MASK",
+              "value": 2
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "token_mask",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK",
+              "value": 3
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "token_mask2",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_TOKEN_MASK2",
+              "value": 4
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "sample_rate",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SAMPLE_RATE",
+              "value": 6
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "k_concurrent",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_K_CONCURRENT",
+              "value": 7
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "num_buffers_0",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
+              "value": 13
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "target_cu_16",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET",
+              "value": 0
+            },
+            "value": "0x00000010"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR",
+          "value": 4096
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "se_mask_0",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK",
+              "value": 5
+            },
+            "value": "0x00000000"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "buffer_size_below_128kib",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE",
+              "value": 10
+            },
+            "value": "0x0001ffff"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 131071,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ninth_perfcounter",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf000000d"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf000004d"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf0000068"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf0000067"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf0000066"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf000006c"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf0000069"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf000006b"
+          },
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME",
+              "value": 242
+            },
+            "value": "0xf000000e"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": []
+      }
+    },
+    {
+      "name": "se_mask_0x10",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK",
+              "value": 5
+            },
+            "value": "0x00000010"
+          }
+        ]
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_INVALID_ARGUMENT",
+          "value": 4097
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "defaults_allocation_0_fails",
+      "request": {
+        "parameters": [],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 0,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "defaults_allocation_1_fails",
+      "request": {
+        "parameters": [],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 1,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "defaults_allocation_2_fails",
+      "request": {
+        "parameters": [],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 2,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "size_bytes": 1280,
+            "flags": {
+              "raw": "0x00000013",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "defaults_copy_0_fails",
+      "request": {
+        "parameters": [],
+        "injected_failure": {
+          "callback": "copy",
+          "call_index": 0,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_2",
+            "size_bytes": 1280,
+            "flags": {
+              "raw": "0x00000013",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "copy",
+            "allocation": "allocation_2",
+            "offset_bytes": "0x0",
+            "size_bytes": 368,
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "defaults_copy_1_fails",
+      "request": {
+        "parameters": [],
+        "injected_failure": {
+          "callback": "copy",
+          "call_index": 1,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [
+          "start_packet"
+        ],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_2",
+            "size_bytes": 1280,
+            "flags": {
+              "raw": "0x00000013",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "copy",
+            "allocation": "allocation_2",
+            "offset_bytes": "0x0",
+            "size_bytes": 368
+          },
+          {
+            "call": "copy",
+            "allocation": "allocation_2",
+            "offset_bytes": "0x200",
+            "size_bytes": 532,
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "num_buffers_3_allocation_0_fails",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
+              "value": 13
+            },
+            "value": "0x00000003"
+          }
+        ],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 0,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "num_buffers_3_allocation_1_fails",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
+              "value": 13
+            },
+            "value": "0x00000003"
+          }
+        ],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 1,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "num_buffers_3_allocation_2_fails",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
+              "value": 13
+            },
+            "value": "0x00000003"
+          }
+        ],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 2,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "num_buffers_3_allocation_3_fails",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
+              "value": 13
+            },
+            "value": "0x00000003"
+          }
+        ],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 3,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_2",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_2"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "num_buffers_3_allocation_4_fails",
+      "request": {
+        "parameters": [
+          {
+            "name": {
+              "name": "AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS",
+              "value": 13
+            },
+            "value": "0x00000003"
+          }
+        ],
+        "injected_failure": {
+          "callback": "allocate",
+          "call_index": 4,
+          "status": {
+            "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+            "value": 4104
+          }
+        }
+      },
+      "failure": {
+        "status": {
+          "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+          "value": 4104
+        },
+        "handle_written": false,
+        "written_packets": [],
+        "callbacks": [
+          {
+            "call": "allocate",
+            "allocation": "allocation_0",
+            "size_bytes": 448,
+            "flags": {
+              "raw": "0x00000007",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_HOST",
+                "value": 1
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_1",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_2",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "allocation": "allocation_3",
+            "size_bytes": 201326592,
+            "flags": {
+              "raw": "0x00000011",
+              "host_access": false,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          },
+          {
+            "call": "allocate",
+            "size_bytes": 1536,
+            "flags": {
+              "raw": "0x00000013",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            },
+            "status": {
+              "name": "HSA_STATUS_ERROR_OUT_OF_RESOURCES",
+              "value": 4104
+            }
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_2"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_3"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_0"
+          },
+          {
+            "call": "free",
+            "allocation": "allocation_1"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "gfx": "gfx1201",
+  "topology": "../gfx1201_ip_discovery.json",
+  "harness": {
+    "environment": {
+      "AQLPROFILE_SPM_OVERRIDE_AGENT_CHECK": "1",
+      "AQLPROFILE_SPM_ENABLE_SQ_32BIT": null,
+      "AQLPROFILE_SPM_ENABLE_SQ_EVEN_LANE": null,
+      "AQLPROFILE_SPM_EMIT_WAIT_BEFORE_STOP": null
+    }
+  },
+  "configurations": [
+    {
+      "type": {
+        "name": "AQLPROFILE_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL",
+        "value": 1
+      },
+      "interval": {
+        "min_interval": 1,
+        "max_interval": 65536,
+        "mode": {
+          "name": "AQLPROFILE_SPM_PARAMETER_SAMPLE_MODE_SCLK",
+          "value": 0
+        }
+      }
+    },
+    {
+      "type": {
+        "name": "AQLPROFILE_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL",
+        "value": 1
+      },
+      "interval": {
+        "min_interval": 1,
+        "max_interval": 65536,
+        "mode": {
+          "name": "AQLPROFILE_SPM_PARAMETER_SAMPLE_MODE_REFCLK",
+          "value": 1
+        }
+      }
+    }
+  ]
+}

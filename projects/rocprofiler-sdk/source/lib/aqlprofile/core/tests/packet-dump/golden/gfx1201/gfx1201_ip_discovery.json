@@ -1,0 +1,62 @@
+{
+  "format_version": 1,
+  "gfx": "gfx1201",
+  "agent_info_version": {
+    "name": "AQLPROFILE_AGENT_VERSION_V2",
+    "value": 3
+  },
+  "agent_info": {
+    "agent_gfxip": "gfx1201",
+    "xcc_num": 1,
+    "se_num": 4,
+    "cu_num": 64,
+    "shader_arrays_per_se": 2,
+    "domain": 0,
+    "location_id": "0x00008300",
+    "cu_bitmap": {
+      "layout": "xcc-se-sa",
+      "dimensions": {
+        "xcc": 1,
+        "se": 4,
+        "shader_arrays_per_se": 2
+      },
+      "uint32_t": [
+        "0x000000ff",
+        "0x000000ff",
+        "0x000000ff",
+        "0x000000ff",
+        "0x000000ff",
+        "0x000000ff",
+        "0x000000ff",
+        "0x000000ff"
+      ]
+    }
+  },
+  "ip_discovery": {
+    "dies": [
+      {
+        "id": 0,
+        "ips": [
+          {
+            "name": "GC",
+            "instances": [
+              {
+                "id": 0,
+                "major": 12,
+                "minor": 0,
+                "revision": 1,
+                "num_instance": 0,
+                "base_addr": [
+                  "0x00001260",
+                  "0x0000a000",
+                  "0x0001c000",
+                  "0x02402c00"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

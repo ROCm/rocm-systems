@@ -1,0 +1,471 @@
+{
+  "format_version": 1,
+  "gfx": "gfx1201",
+  "topology": "../gfx1201_ip_discovery.json",
+  "block": {
+    "name": "GRBM",
+    "__implementation_aqlprofile:block_id": 3,
+    "counter_count": 2,
+    "dimensions": [
+      {
+        "position": 0,
+        "id": 5,
+        "name": "INSTANCE",
+        "extent": 1
+      }
+    ]
+  },
+  "events": [
+    {
+      "name": "GRBM_COUNT",
+      "event_id": 0
+    },
+    {
+      "name": "GRBM_GUI_ACTIVE",
+      "event_id": 2
+    }
+  ],
+  "skipped": [],
+  "byte_order": "little-endian",
+  "output_base": "0x0000200000000000",
+  "command_base": "0x0000200100000000",
+  "pmc": [
+    {
+      "request": {
+        "shape": "single-entry",
+        "events": [
+          {
+            "event": "GRBM_COUNT",
+            "block_index": 0,
+            "flags": {
+              "raw": "0x00000000"
+            }
+          }
+        ]
+      },
+      "response": {
+        "allocations": [
+          {
+            "id": "output",
+            "observed_call_index": 0,
+            "base": "0x0000200000000000",
+            "size_bytes": 16,
+            "flags": {
+              "raw": "0x0000000b",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_UNCACHED",
+                "value": 2
+              }
+            }
+          },
+          {
+            "id": "command",
+            "observed_call_index": 1,
+            "base": "0x0000200100000000",
+            "size_bytes": 768,
+            "flags": {
+              "raw": "0x00000013",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          }
+        ],
+        "memory_copies": [
+          {
+            "observed_call_index": 0,
+            "phase": "read",
+            "destination": {
+              "allocation": "command",
+              "offset_bytes": "0x0"
+            },
+            "size_bytes": 124
+          },
+          {
+            "observed_call_index": 1,
+            "phase": "start",
+            "destination": {
+              "allocation": "command",
+              "offset_bytes": "0x100"
+            },
+            "size_bytes": 112
+          },
+          {
+            "observed_call_index": 2,
+            "phase": "stop",
+            "destination": {
+              "allocation": "command",
+              "offset_bytes": "0x200"
+            },
+            "size_bytes": 32
+          }
+        ],
+        "start": {
+          "aql_packet": {
+            "size_bytes": 64,
+            "ib_bytes": 112,
+            "ib_target": {
+              "base": "command_base",
+              "offset_bytes": "0x100",
+              "align_bytes": 256
+            },
+            "uint32_t": [
+              "0x00010000",
+              "0xc0023f00",
+              "0x00000100",
+              "0x00002001",
+              "0x3080001c",
+              "0x0000000a",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000"
+            ]
+          },
+          "pm4_ib": {
+            "size_bytes": 112,
+            "uint32_t": [
+              "0xc0004600",
+              "0x00000407",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017900",
+              "0x00001808",
+              "0x00000000",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017900",
+              "0x00001840",
+              "0x00000000",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017600",
+              "0x0000020b",
+              "0x00000001",
+              "0xc0017900",
+              "0x00001808",
+              "0x00000000",
+              "0xc0017900",
+              "0x00001808",
+              "0x00000001",
+              "0xc0004600",
+              "0x00000407"
+            ]
+          }
+        },
+        "read": {
+          "aql_packet": {
+            "size_bytes": 64,
+            "ib_bytes": 124,
+            "ib_target": {
+              "base": "command_base",
+              "offset_bytes": "0x0",
+              "align_bytes": 256
+            },
+            "uint32_t": [
+              "0x00010000",
+              "0xc0023f00",
+              "0x00000000",
+              "0x00002001",
+              "0x3080001f",
+              "0x0000000a",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000"
+            ]
+          },
+          "pm4_ib": {
+            "size_bytes": 124,
+            "uint32_t": [
+              "0xc0017900",
+              "0x00001808",
+              "0x00000401",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0004600",
+              "0x00000407",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0044000",
+              "0x06016200",
+              "0x0000d040",
+              "0x00000000",
+              "0x00000000",
+              "0x00002000",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0065800",
+              "0x00000000",
+              "0x00000001",
+              "0x00000000",
+              "0x00000000",
+              "0x00000020",
+              "0x00000010",
+              "0x00018000"
+            ]
+          }
+        },
+        "stop": {
+          "aql_packet": {
+            "size_bytes": 64,
+            "ib_bytes": 32,
+            "ib_target": {
+              "base": "command_base",
+              "offset_bytes": "0x200",
+              "align_bytes": 256
+            },
+            "uint32_t": [
+              "0x00010000",
+              "0xc0023f00",
+              "0x00000200",
+              "0x00002001",
+              "0x30800008",
+              "0x0000000a",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000",
+              "0x00000000"
+            ]
+          },
+          "pm4_ib": {
+            "size_bytes": 32,
+            "uint32_t": [
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017900",
+              "0x00001808",
+              "0x00000402",
+              "0xc0004600",
+              "0x00000407"
+            ]
+          }
+        },
+        "samples": [
+          {
+            "callback_event": {
+              "__implementation_aqlprofile:block_name": 3,
+              "block_index": 0,
+              "event_id": 0,
+              "flags": {
+                "raw": "0x00000000"
+              }
+            },
+            "counter_id": 0,
+            "callback_index": 0,
+            "output": {
+              "allocation": "output",
+              "offset_bytes": "0x0",
+              "size_bytes": 8
+            },
+            "coordinates": [
+              {
+                "position": 0,
+                "id": 5,
+                "name": "INSTANCE",
+                "extent": 1,
+                "value": 0
+              }
+            ]
+          }
+        ],
+        "unreported_output_slots": [
+          {
+            "allocation": "output",
+            "offset_bytes": "0x8",
+            "size_bytes": 8
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "shape": "single-entry",
+        "events": [
+          {
+            "event": "GRBM_GUI_ACTIVE",
+            "block_index": 0,
+            "flags": {
+              "raw": "0x00000000"
+            }
+          }
+        ]
+      },
+      "response": {
+        "allocations": [
+          {
+            "id": "output",
+            "observed_call_index": 0,
+            "base": "0x0000200000000000",
+            "size_bytes": 16,
+            "flags": {
+              "raw": "0x0000000b",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_UNCACHED",
+                "value": 2
+              }
+            }
+          },
+          {
+            "id": "command",
+            "observed_call_index": 1,
+            "base": "0x0000200100000000",
+            "size_bytes": 768,
+            "flags": {
+              "raw": "0x00000013",
+              "host_access": true,
+              "device_access": true,
+              "memory_hint": {
+                "name": "AQLPROFILE_MEMORY_HINT_DEVICE_NONCOHERENT",
+                "value": 4
+              }
+            }
+          }
+        ],
+        "memory_copies": [
+          {
+            "observed_call_index": 0,
+            "phase": "read",
+            "destination": {
+              "allocation": "command",
+              "offset_bytes": "0x0"
+            },
+            "size_bytes": 124
+          },
+          {
+            "observed_call_index": 1,
+            "phase": "start",
+            "destination": {
+              "allocation": "command",
+              "offset_bytes": "0x100"
+            },
+            "size_bytes": 112
+          },
+          {
+            "observed_call_index": 2,
+            "phase": "stop",
+            "destination": {
+              "allocation": "command",
+              "offset_bytes": "0x200"
+            },
+            "size_bytes": 32
+          }
+        ],
+        "start": {
+          "aql_packet": {
+            "$ref": "#/pmc/0/response/start/aql_packet"
+          },
+          "pm4_ib": {
+            "size_bytes": 112,
+            "uint32_t": [
+              "0xc0004600",
+              "0x00000407",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017900",
+              "0x00001808",
+              "0x00000000",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017900",
+              "0x00001840",
+              "0x00000002",
+              "0xc0017900",
+              "0x00000200",
+              "0xe0000000",
+              "0xc0017600",
+              "0x0000020b",
+              "0x00000001",
+              "0xc0017900",
+              "0x00001808",
+              "0x00000000",
+              "0xc0017900",
+              "0x00001808",
+              "0x00000001",
+              "0xc0004600",
+              "0x00000407"
+            ]
+          }
+        },
+        "read": {
+          "$ref": "#/pmc/0/response/read"
+        },
+        "stop": {
+          "$ref": "#/pmc/0/response/stop"
+        },
+        "samples": [
+          {
+            "callback_event": {
+              "__implementation_aqlprofile:block_name": 3,
+              "block_index": 0,
+              "event_id": 2,
+              "flags": {
+                "raw": "0x00000000"
+              }
+            },
+            "counter_id": 0,
+            "callback_index": 0,
+            "output": {
+              "allocation": "output",
+              "offset_bytes": "0x0",
+              "size_bytes": 8
+            },
+            "coordinates": [
+              {
+                "position": 0,
+                "id": 5,
+                "name": "INSTANCE",
+                "extent": 1,
+                "value": 0
+              }
+            ]
+          }
+        ],
+        "unreported_output_slots": [
+          {
+            "allocation": "output",
+            "offset_bytes": "0x8",
+            "size_bytes": 8
+          }
+        ]
+      }
+    }
+  ]
+}
