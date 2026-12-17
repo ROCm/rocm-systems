@@ -63,11 +63,7 @@ std::atomic<uint64_t> g_replayed{0};
 std::atomic<uint64_t> g_dispatches{0};
 std::atomic<uint64_t> g_divergence{0};
 
-uint64_t
-pass_count(uint64_t, rocprofiler_user_data_t)
-{
-    return kPasses;
-}
+uint64_t pass_count(uint64_t, rocprofiler_user_data_t) { return kPasses; }
 
 void
 range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_data_t*, void*)
