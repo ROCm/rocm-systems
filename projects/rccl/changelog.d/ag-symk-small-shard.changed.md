@@ -1,0 +1,1 @@
+* On gfx1250, the symmetric TDM AllGather launches a kernel instance with one TDM wait per tile and no 16 KiB tier rounding for per-rank shards up to 2 MiB. `RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES` sets the bound; 0 turns it off.

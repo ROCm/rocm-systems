@@ -427,6 +427,47 @@ static void getRequirements_gin(struct ncclComm* comm, int* out_nBlocks, size_t*
 
 static constexpr int64_t ncclSymkHierChunkBytesEnvMax = int64_t(1) << 30;
 
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// Largest per-rank shard, in bytes, that launches AllGather_TmaST's small-shard instance. 0 keeps the default kernel
+// for every shard. Every rank must set the same value.
+RCCL_PARAM(AgSymkSmallShardMaxBytes, "AG_SYMK_SMALL_SHARD_MAX_BYTES", 2097152);
+
+// Loads AllGather_TmaST's small-shard instance and records the largest per-rank shard it serves; the symmetric
+// scheduler launches it in place of the default kernel for each call whose shard fits. The instance drains its TDM
+// stores once per tile and takes the 16 KiB tiers from one chunk, which wins on small shards and loses on large ones,
+// so the rule keys on the shard alone. Its dynamic LDS limit is set to the default kernel's, which is what the launch
+// passes. Mixed kernels across ranks stay correct (same barriers, same bytes to the same places), so a rank that
+// cannot load it falls back to the default. A failed probe is tolerated and its sticky HIP error is cleared, so the
+// next hipGetLastError check does not report it.
+static void ncclSymkAgTmaSmallShardInit(struct ncclComm* comm) {
+  struct ncclSymkState* symk = &comm->symkState;
+  symk->agTmaSmallShardKernel = nullptr;
+  symk->agTmaSmallShardKernelProfile = nullptr;
+  const int64_t maxShardBytes = rcclParamAgSymkSmallShardMaxBytes();
+  symk->agTmaSmallShardMaxBytes = maxShardBytes > 0 ? static_cast<size_t>(maxShardBytes) : 0;
+  if (symk->agTmaSmallShardMaxBytes == 0) {
+    return;
+  }
+  const int kernelIndex = ncclSymkGetKernelIndex(ncclSymkKernelId_AllGather_TmaST, ncclDevSum, ncclFloat32);
+  void* fn = ncclSymkAgTmaSmallShardKernel;
+  void* fnProfile = ncclSymkAgTmaSmallShardKernelProfile;
+  if (kernelIndex < 0 || fn == nullptr) {
+    return;
+  }
+  const int dynSmem = ncclSymkKernelMaxDynamicSmem[kernelIndex];
+  if (!CUDASUCCESS(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, dynSmem))) {
+    INFO(NCCL_INIT, "AllGather_TmaST small-shard instance not available, default kernel");
+    return;
+  }
+  if (fnProfile != nullptr &&
+      !CUDASUCCESS(cudaFuncSetAttribute(fnProfile, cudaFuncAttributeMaxDynamicSharedMemorySize, dynSmem))) {
+    fnProfile = nullptr;
+  }
+  symk->agTmaSmallShardKernel = fn;
+  symk->agTmaSmallShardKernelProfile = fnProfile;
+}
+#endif
+
 int ncclSymkHierCtas() {
   int64_t requested = ncclParamSymHierCtas();
   if (requested < 1) return 0;
@@ -584,6 +625,9 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     reqs.lsaMultimem = symk->hasLsaMultimem;
     reqs.lsaBarrierCount =
       hierGroups > 0 ? std::max(ncclSymkMaxBlocks, hierBlocks) : ncclSymkMaxBlocks;
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    ncclSymkAgTmaSmallShardInit(comm);
+#endif
     reqs.ginStrongSignalsRequired = false;
     reqs.ginVaSignalsRequired = false;
 
@@ -1091,6 +1135,8 @@ void* ncclSymkKernelListProfile[ncclSymkKernelId_Count] = {nullptr};
 int ncclSymkKernelRequirements[ncclSymkKernelId_Count] = {0};
 int ncclSymkKernelMaxDynamicSmem[ncclSymkKernelId_Count] = {0};
 int ncclSymkKernelMaxThreads[ncclSymkKernelId_Count] = {0};
+void* ncclSymkAgTmaSmallShardKernel = nullptr;
+void* ncclSymkAgTmaSmallShardKernelProfile = nullptr;
 
 int ncclSymkGetKernelIndex(ncclSymkKernelId /*id*/, int /*red*/, ncclDataType_t /*ty*/) {
   return 0;

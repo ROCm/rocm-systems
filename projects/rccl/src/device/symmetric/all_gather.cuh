@@ -15,8 +15,9 @@
 #endif
 
 // TileAligned: the caller's tier guarantees every tile address is ncclSymkTileLine-aligned, which
-// lets the staging wrappers drop TDM's head peel.
-template <int BytePerPack, int UnrollPacks, int UnrollPeers, bool EnableTma, bool TileAligned = false>
+// lets the staging wrappers drop TDM's head peel. OneWaitTierFloor: AllGather_TmaST's small-shard instance only.
+template <int BytePerPack, int UnrollPacks, int UnrollPeers, bool EnableTma, bool TileAligned = false,
+          bool OneWaitTierFloor = false>
 static __device__ void bcastDeep(ncclSymkArgsHandler const& handler, int tn, int t, bool waitNeeded,
                                  ncclLsaBarrierSession<ncclCoopCta>& bar, ncclSymPtr<char> input,
                                  ncclSymPtr<char> output, bool inPlace, int nIters, ncclTeam team, int slot0) {
@@ -50,6 +51,19 @@ static __device__ void bcastDeep(ncclSymkArgsHandler const& handler, int tn, int
   using tmaSmemStruct_t = tmaSmemStruct<Pack, UnrollPacks>;
   tmaSmemStruct_t* tmaSmem = ncclSymkTileSmem<tmaSmemStruct_t>(lw);
   constexpr size_t tileSize = UnrollPacks * WARP_SIZE * BytePerPack;
+  // Small-shard instance: drain once per tile, not once per UnrollPeers stores. The stores all read the same tile, so
+  // only the refill of buff[0] and the closing barrier need them complete. TDM only: TMA keeps its wait.
+  constexpr bool OneWait = EnableTma && NCCL_SYMK_TILE_TDM && OneWaitTierFloor;
+#if NCCL_SYMK_TILE_TDM
+  // Between waits a round issues UnrollPeers stores; capping what may stay in flight at oneWaitMaxPending keeps
+  // the wave's TENSORcnt within its range whatever the tile's alignment.
+  constexpr int oneWaitRoundOps = UnrollPeers * ncclSymkTileStoreMaxOps<TileAligned>(tileSize);
+  constexpr int oneWaitMaxPending = ncclSymkTileCntMax - oneWaitRoundOps;
+  static_assert(!OneWait || (oneWaitMaxPending >= 0 && oneWaitMaxPending + oneWaitRoundOps <= ncclSymkTileCntMax),
+                "one store round must fit TENSORcnt");
+#else
+  constexpr int oneWaitMaxPending = 0;
+#endif
 #endif
   bool skip = false; // all lanes issue loads/stores
 
@@ -107,12 +121,22 @@ static __device__ void bcastDeep(ncclSymkArgsHandler const& handler, int tn, int
             if (++r == nRanks) r = 0;
           }
 #if NCCL_SYMK_ASYNC_TILE
-          if NCCL_IF_CONSTEXPR (EnableTma) {
+          if NCCL_IF_CONSTEXPR (OneWait) {
+            // Waits only past oneWaitMaxPending ops in flight; a line-aligned tile is one op per store.
+            ncclSymkTileStoreWaitUpTo<oneWaitMaxPending>(lane);
+          } else if NCCL_IF_CONSTEXPR (EnableTma) {
             ncclSymkTileStoreWait(lane);
           }
 #endif
         }
       }
+#if NCCL_SYMK_ASYNC_TILE
+      if NCCL_IF_CONSTEXPR (OneWait) {
+        // Every peer's copy of this tile has landed before buff[0] is refilled below or the warp leaves for the
+        // closing barrier, the same condition the per-round wait gave.
+        ncclSymkTileStoreWait(lane);
+      }
+#endif
       inpPacks += intptr_t(wn) * UnrollPacks * WARP_SIZE;
       outLsa.base = (Pack*)outLsa.base + intptr_t(wn) * UnrollPacks * WARP_SIZE;
       nIters -= wn;
@@ -167,7 +191,7 @@ static __device__ void bcastEnds(ncclSymkArgsHandler const& handler, int tn, int
 
 // Copy `input` into `output` on every rank of `team`, which must be a unit-stride sub-team of the
 // LSA team, or only on LSA slot `dstSlot` when one is given.
-template <typename T, bool EnableTma, bool Deep = false>
+template <typename T, bool EnableTma, bool Deep = false, bool OneWaitTierFloor = false>
 static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, int nBlocks, bool waitNeeded,
                              ncclLsaBarrierSession<ncclCoopCta>& bar, ncclSymPtr<T> input, ncclSymPtr<T> output,
                              size_t nElts, ncclTeam team, int dstSlot = -1) {
@@ -222,18 +246,23 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
   uintptr_t cursor = nPreBytes;
 
 #if NCCL_SYMK_ASYNC_TILE
+  // Small-shard instance: take the 16 KB tiers on a floor of one chunk instead of trimming to a multiple of nBlocks.
+  // With at most one tile per warp the trim balances nothing, and at a 2 MiB shard it left only 2 KB tiles.
+  constexpr bool TierFloor = OneWaitTierFloor;
   if NCCL_IF_CONSTEXPR (EnableTma) {
     if (useTma256) {
       constexpr int BytePerPack = ncclSymkBytePerPack, UnrollPacks = ncclSymkAlign256BDeepUnrollPacks, UnrollPeers = 2;
       constexpr int BytePerChunk = ncclSymkAlign256BDeepBytePerChunk;
       uint32_t chunks = (nBytes - cursor) / BytePerChunk;
-      chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
+      if NCCL_IF_CONSTEXPR (!TierFloor) {
+        chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
+      }
       if (chunks != 0) {
         uintptr_t cursorAfter = cursor + uintptr_t(chunks) * BytePerChunk;
         // Both sides start on a 256 B boundary here (nPreBytes peels input to one, alignment % 256
         // carries output with it, window bases are page-aligned) and every tile advances by a
         // multiple of 256, so the tiles are ncclSymkTileLine-aligned and the peel can go.
-        bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma, /*TileAligned=*/true>(
+        bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma, /*TileAligned=*/true, OneWaitTierFloor>(
           handler, tn, t, waitNeeded, bar, (ncclSymPtr<char>)input + cursor,
           (ncclSymPtr<char>)output + cursor, inPlace, chunks * ncclSymkMinWarpsPerBlock, team, slot0);
         cursor = cursorAfter;
@@ -245,10 +274,12 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
       constexpr int BytePerPack = ncclSymkBytePerPack, UnrollPacks = ncclSymkAlign256BDeepUnrollPacks, UnrollPeers = 2;
       constexpr int BytePerChunk = ncclSymkAlign256BDeepBytePerChunk;
       uint32_t chunks = (nBytes - cursor) / BytePerChunk;
-      chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
+      if NCCL_IF_CONSTEXPR (!TierFloor) {
+        chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
+      }
       if (chunks != 0) {
         uintptr_t cursorAfter = cursor + uintptr_t(chunks) * BytePerChunk;
-        bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma>(
+        bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma, /*TileAligned=*/false, OneWaitTierFloor>(
           handler, tn, t, waitNeeded, bar, (ncclSymPtr<char>)input + cursor,
           (ncclSymPtr<char>)output + cursor, inPlace, chunks * ncclSymkMinWarpsPerBlock, team, slot0);
         cursor = cursorAfter;
@@ -274,10 +305,9 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
 #endif
     if (chunks >= chunkFloor) {
       uintptr_t cursorAfter = cursor + uintptr_t(chunks) * BytePerChunk;
-      bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma>(handler, tn, t, waitNeeded, bar,
-                                                                  (ncclSymPtr<char>)input + cursor,
-                                                                  (ncclSymPtr<char>)output + cursor, inPlace,
-                                                                  chunks * ncclSymkMinWarpsPerBlock, team, slot0);
+      bcastDeep<BytePerPack, UnrollPacks, UnrollPeers, EnableTma, /*TileAligned=*/false, OneWaitTierFloor>(
+        handler, tn, t, waitNeeded, bar, (ncclSymPtr<char>)input + cursor, (ncclSymPtr<char>)output + cursor, inPlace,
+        chunks * ncclSymkMinWarpsPerBlock, team, slot0);
       cursor = cursorAfter;
       waitNeeded = false;
     }
@@ -313,7 +343,7 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
   bcastEnds<UnrollPeers>(handler, tn, t, input, output, inPlace, nElts, nPreBytes / sizeof(T), nSufElts, team, slot0);
 }
 
-template <bool EnableProfiler, bool EnableTma>
+template <bool EnableProfiler, bool EnableTma, bool OneWaitTierFloor = false>
 __device__ __forceinline__ void ncclSymkRun_AllGather_ST_impl(ncclSymkDevWorkArgs const* args) {
   ncclSymkArgsHandler handler{args};
   ncclLsaBarrierSession<ncclCoopCta> bar{ncclCoopCta(), handler.comm, ncclTeamTagLsa(), blockIdx.x};
@@ -335,8 +365,9 @@ __device__ __forceinline__ void ncclSymkRun_AllGather_ST_impl(ncclSymkDevWorkArg
     int bt =
       flattenIx(threadIdx.x % WARP_SIZE, WARP_SIZE, block, nBlocks, threadIdx.x / WARP_SIZE, blockDim.x / WARP_SIZE);
     int btn = nBlocks * blockDim.x;
-    bcast<char, EnableTma>(handler, btn, bt, nBlocks, waitNeeded, bar, input, output + rank * nAllElts, nElts,
-                           ncclTeamLsa(handler.comm));
+    bcast<char, EnableTma, /*Deep=*/false, OneWaitTierFloor>(handler, btn, bt, nBlocks, waitNeeded, bar, input,
+                                                             output + rank * nAllElts, nElts,
+                                                             ncclTeamLsa(handler.comm));
     waitNeeded = false;
   });
 
@@ -349,9 +380,10 @@ __device__ __forceinline__ void ncclSymkRun_AllGather_ST(ncclSymkDevWorkArgs con
   ncclSymkRun_AllGather_ST_impl<EnableProfiler, /*EnableTma=*/false>(args);
 }
 
-template <bool EnableProfiler>
+// OneWaitTierFloor: the small-shard instance (RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES); false is the default kernel.
+template <bool EnableProfiler, bool OneWaitTierFloor>
 __device__ __forceinline__ void ncclSymkRun_AllGather_TmaST(ncclSymkDevWorkArgs const* args) {
-  ncclSymkRun_AllGather_ST_impl<EnableProfiler, /*EnableTma=*/true>(args);
+  ncclSymkRun_AllGather_ST_impl<EnableProfiler, /*EnableTma=*/true, OneWaitTierFloor>(args);
 }
 
 // Spins until `word` reaches `value`. One thread calls it.
