@@ -58,9 +58,10 @@ inline uint8_t ncclP2pChannelBaseForRound(struct ncclComm* comm, int p2pRound, i
     base = nodeDelta * divUp(comm->maxLocalRanks, batchSize);
     base += localDelta / batchSize;
     // Each round is its own work batch here, so rounds that share channels run one after another.
-    // Gray-coding keeps a ring's send and recv rounds (1 and 3) on disjoint channels at
-    // p2pnChannelsPerPeer = p2pnChannels / 2; it permutes every aligned block of 2^k rounds.
-    if (batchSize == 1) base ^= base >> 1;
+    // When a peer gets half the pool, a ring's send and recv rounds (1 and 3) share channels;
+    // Gray-coding separates them and permutes every aligned block of 2^k rounds. Smaller
+    // per-peer shares already keep those rounds apart, so their map stays as is.
+    if (batchSize == 1 && 2 * comm->p2pnChannelsPerPeer >= comm->p2pnChannels) base ^= base >> 1;
   } else {
     base = p2pRound;
   }

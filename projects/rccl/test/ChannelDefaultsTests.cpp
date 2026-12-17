@@ -183,7 +183,9 @@ TEST(P2pChannelBase, UnbatchedRingRoundsDisjoint)
         auto       gpu    = std::make_unique<ncclTopoNode>();
         CreateMockComm(comm, *topo, *gpu, "gfx1250", nRanks);
         SetMockNodes(comm, nNodes, nRanks);
-        comm->maxLocalRanks = maxLocalRanks;
+        comm->maxLocalRanks       = maxLocalRanks;
+        comm->p2pnChannels        = pool;
+        comm->p2pnChannelsPerPeer = perPeer;
 
         std::set<int> sendChannels;
         const uint8_t sendBase = ncclP2pChannelBaseForRound(comm, 1, /*p2pBatchEnable=*/0);
@@ -196,6 +198,31 @@ TEST(P2pChannelBase, UnbatchedRingRoundsDisjoint)
         EXPECT_EQ(shared, 0) << "nNodes " << nNodes;
         CleanupMockComm(comm);
     }
+}
+
+// Below half the pool every unbatched round keeps base = round.
+TEST(P2pChannelBase, UnbatchedSmallPerPeerKeepsRoundBase)
+{
+    constexpr int nNodes        = 4;
+    constexpr int maxLocalRanks = 8;
+    constexpr int nRanks        = nNodes * maxLocalRanks;
+    constexpr int pool          = 32;
+
+    ncclComm_t comm = nullptr;
+    auto       topo = std::make_unique<ncclTopoSystem>();
+    auto       gpu  = std::make_unique<ncclTopoNode>();
+    CreateMockComm(comm, *topo, *gpu, "gfx950", nRanks);
+    SetMockNodes(comm, nNodes, nRanks);
+    comm->maxLocalRanks = maxLocalRanks;
+    comm->p2pnChannels  = pool;
+
+    for (int perPeer : {2, 4, pool / 4}) {
+        comm->p2pnChannelsPerPeer = perPeer;
+        for (int round = 0; round < nRanks; round++)
+            EXPECT_EQ(ncclP2pChannelBaseForRound(comm, round, /*p2pBatchEnable=*/0), round)
+                << "perPeer " << perPeer << " round " << round;
+    }
+    CleanupMockComm(comm);
 }
 
 // ncclP2pChannelToPart cannot recover part indices >= nP2pChannels, so a per-peer count
