@@ -1803,14 +1803,18 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   // A comparison before a scalar load drains may observe a different value
   // from a later comparison, even on paths that never change EXEC. Without
   // mask tracking, a pending destination matters only if a correlated
-  // comparison reads it. Dropping the others keeps unrelated scalar loads
-  // from multiplying the replay states.
+  // comparison or the masked or parity proof reads it. Dropping the others
+  // keeps unrelated scalar loads from multiplying the replay states.
   std::vector<uint16_t> correlated_sgprs;
   if (!track_masks) {
     for (const auto &[kind, reg, value] : relevant_predicates) {
       correlated_sgprs.push_back(reg);
     }
+    if (masked_guard) {
+      correlated_sgprs.push_back(masked_guard->source);
+    }
     if (parity) {
+      correlated_sgprs.push_back(parity->saved);
       correlated_sgprs.push_back(parity->live);
     }
     std::ranges::sort(correlated_sgprs);
@@ -2651,6 +2655,29 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
         ((inst.flags() & INDIRECT_CALL) || inst.mnemonic().starts_with("s_call") ||
          (inst.mnemonic().starts_with("s_movrel") && !scratch_sgpr_write))) {
       return feasible_path_cache_[cache_key] = std::nullopt;
+    }
+    // The masked and parity proofs treat every read of their inputs as
+    // seeing the same value. A read before a scalar load into an input
+    // returns may see an older one. Check the read itself: a drain between
+    // an AND and the comparison of its result comes too late.
+    if (masked_guard || parity) {
+      const auto proof_input = [&](uint16_t reg) {
+        return (masked_guard && reg == masked_guard->source) ||
+               (parity && (reg == parity->saved || reg == parity->live));
+      };
+      for (int i = 0; i < inst.num_src_operands(); ++i) {
+        const auto *op = inst.src_operand(i);
+        const auto ref = op ? op->to_register_ref() : std::nullopt;
+        if (!ref || ref->cls != RegClass::SGPR) {
+          continue;
+        }
+        for (uint16_t reg = ref->index; reg < ref->index + ref->width; ++reg) {
+          if (proof_input(reg) &&
+              (state.masks.scalar_pending_unknown || state.masks.has_pending_sgpr(reg))) {
+            return feasible_path_cache_[cache_key] = std::nullopt;
+          }
+        }
+      }
     }
     std::span<const uint16_t> scalar_defs = path_scalar_defs(inst_view);
     if (scratch_sgpr_write) {
