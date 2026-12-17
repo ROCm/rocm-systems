@@ -60,6 +60,7 @@ SignalExhaustionErrorHandlerTest::SignalExhaustionErrorHandlerTest()
   memset(&aql(), 0, sizeof(hsa_kernel_dispatch_packet_t));
   set_kernel_file_name("dispatch_time_kernels.hsaco");
   set_kernel_name("empty_kernel");
+  set_enable_interrupt(true);
 }
 
 SignalExhaustionErrorHandlerTest::~SignalExhaustionErrorHandlerTest() {}
@@ -261,7 +262,12 @@ void SignalExhaustionErrorHandlerTest::TestSystemErrorHandlerAfterSignalExhausti
   ASSERT_GE(child, 0) << "fork() failed: " << strerror(errno);
 
   if (child == 0) {
-    bool passed = RunInChild();
+    bool passed = false;
+    try {
+      passed = RunInChild();
+    } catch (...) {
+      ADD_FAILURE() << "CHILD: unhandled exception escaped RunInChild()";
+    }
     fflush(stdout);
     fflush(stderr);
     std::cout.flush();
