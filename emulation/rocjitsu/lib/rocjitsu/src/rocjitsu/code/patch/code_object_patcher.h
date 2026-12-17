@@ -83,8 +83,7 @@ enum class TextGrowthRefusal {
   /// The `.text` header, a LOAD that maps the end of `.text`, or the alignment padding cannot
   /// describe the growth.
   InvalidLayout,
-  /// The address is the old end of `.text`, lies above it and below the first byte that moves, or
-  /// lies in a LOAD above `.text` that growth leaves in place while the storage around it moves.
+  /// The address is the old end of `.text`, or lies above it and below the first byte that moves.
   /// The plan refuses references into these ranges.
   Hole,
   /// The address lies past the end of the last PT_LOAD, outside the loader's allocation, or too
@@ -151,10 +150,6 @@ private:
   friend class CodeObjectPatcher;
 
   TextGrowthPlan() = default;
-
-  /// @brief True if @p vaddr lies in a nonempty PT_LOAD above `.text` that growth leaves in place
-  /// (its file bytes precede the end of `.text`), counting its end when @p include_end is set.
-  [[nodiscard]] bool in_load_left_in_place(uint64_t vaddr, bool include_end) const;
 
   uint64_t growth_ = 0;
   uint64_t delta_ = 0;
