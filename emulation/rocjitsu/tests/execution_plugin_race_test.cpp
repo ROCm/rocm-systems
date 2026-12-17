@@ -3178,6 +3178,30 @@ TEST_F(NamedBarrierPlanRaceTest, PlanReplacesTheExecutedRound) {
   EXPECT_TRUE(ds_read(1, 64));
 }
 
+class NamedBarrierPlanTraceTest : public NamedBarrierPlanRaceTest {
+protected:
+  NamedBarrierPlanTraceTest() {
+    plugin_config = R"({"trace":{"dispatch":1,"workgroup":0,"events":["barrier"]}})";
+  }
+};
+
+TEST_F(NamedBarrierPlanTraceTest, RecordsSignalAndPassedWait) {
+  plan_wait_releases({{0, kLeavePc, 1}});
+  signal_named(1);
+  wait_named(1);
+  EXPECT_EQ(waves[1]->state(), WfState::BARRIER);
+  EXPECT_EQ(sink->str().find("event=barrier_pass"), std::string::npos);
+  leave_named(0);
+  EXPECT_NE(waves[1]->state(), WfState::BARRIER);
+
+  const std::string &report = sink->str();
+  const auto signal = report.find("TRACE dispatch=1 wg=0 wave=1 event=barrier_signal ");
+  ASSERT_NE(signal, std::string::npos) << report;
+  EXPECT_NE(report.find("TRACE dispatch=1 wg=0 wave=1 event=barrier_pass ", signal),
+            std::string::npos)
+      << report;
+}
+
 // The ended wave's write is released into the workgroup round, which wave 0
 // acquires only at its wait.
 TEST_F(ExitedWaveRaceTest, WorkgroupRoundOrdersExitedWriteOnlyAfterWait) {
