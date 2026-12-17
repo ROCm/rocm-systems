@@ -41,4 +41,5 @@ ENV BENCHMARK_RESULTS=/results \
 
 RUN mkdir -p /results /models
 
+WORKDIR /opt/sglang-benchmarks
 CMD ["/bin/bash"]
