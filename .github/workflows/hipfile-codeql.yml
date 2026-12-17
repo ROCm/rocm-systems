@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 #
 # SPDX-License-Identifier: MIT
-name: hipfile-codeql
+name: "hipFile CodeQL"
 run-name: Run CodeQL C/C++ analysis on hipFile
 
 # CodeQL's C/C++ extractor works by tracing the real compiler invocations, so

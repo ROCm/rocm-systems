@@ -47,11 +47,10 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -83,7 +82,6 @@ RJ_DIAGNOSTIC_POP
 
 namespace rocjitsu {
 namespace {
-
 template <size_t N>
 std::vector<uint8_t>
 make_gfx1250_image_with_live_sgprs(const std::array<uint32_t, N> &instruction_words,
@@ -123,7 +121,6 @@ void enable_kernarg_segment_ptr_sgpr(std::vector<uint8_t> &image, uint32_t kerna
   kd.kernarg_size = kernarg_size;
   std::memcpy(image.data() + rodata->sectionOffset(), &kd, sizeof(kd));
 }
-
 } // namespace
 } // namespace rocjitsu
 
@@ -2619,7 +2616,6 @@ TEST(BinaryTranslatorE2E, Gfx1250KeepsDirectlyCalledHelperThatIsAlsoAddressTaken
 // is false and the kernarg set is the ONLY route to acceptance -- each case is non-vacuous by
 // construction.
 namespace {
-
 constexpr uint16_t kKernargTargetSreg = 80;
 constexpr uint16_t kKernargReturnSreg = 30;
 
@@ -2649,7 +2645,6 @@ translate_kernarg_fixture(const std::vector<uint32_t> &words, bool enable_kernar
                              result, rocjitsu::DiagnosticKind::Legalization,
                              "indirect branch or call target recovery is not implemented");
 }
-
 } // namespace
 
 TEST(BinaryTranslatorE2E, Gfx1250AdmitsKernargLoadedIndirectCallTarget) {
@@ -6873,13 +6868,6 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3CvtF32Bf16ExecutionPreservesSourceFormats)
       SourceCase{193, 0, 0xffff0000u},
   };
   constexpr std::array<uint64_t, 4> exec_masks{0, 1, 0x8000000000020005ull, UINT64_MAX};
-  class RestoreScalarGate {
-  public:
-    ~RestoreScalarGate() { util::set_force_scalar_for_testing(previous_); }
-
-  private:
-    bool previous_ = util::force_scalar();
-  } restore_scalar_gate;
 
   const auto execute = [](rocjitsu::IsaFamily arch, std::span<const uint32_t> words,
                           const SourceCase &source, uint64_t exec,
@@ -6966,23 +6954,20 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3CvtF32Bf16ExecutionPreservesSourceFormats)
     ASSERT_EQ(text->size() % sizeof(uint32_t), 0u);
     std::vector<uint32_t> target_words(text->size() / sizeof(uint32_t));
     std::memcpy(target_words.data(), text->data(), text->size());
-    for (bool force_scalar : {false, true}) {
-      util::set_force_scalar_for_testing(force_scalar);
-      SCOPED_TRACE(force_scalar);
-      for (uint64_t exec : exec_masks) {
-        SCOPED_TRACE(exec);
-        std::array<uint32_t, 64> interpreted{}, lowered{};
-        ASSERT_NO_FATAL_FAILURE(
-            execute(rocjitsu::IsaFamily::Cdna4, source_words, source_case, exec, interpreted));
-        ASSERT_NO_FATAL_FAILURE(
-            execute(rocjitsu::IsaFamily::Cdna3, target_words, source_case, exec, lowered));
-        EXPECT_EQ(lowered, interpreted);
-        for (uint32_t lane = 0; lane < 64; ++lane) {
-          const uint32_t expected =
-              exec & (uint64_t{1} << lane) ? source_case.expected : 0xdead0000u + lane;
-          EXPECT_EQ(interpreted[lane], expected) << "lane=" << lane;
-          EXPECT_EQ(lowered[lane], expected) << "lane=" << lane;
-        }
+
+    for (uint64_t exec : exec_masks) {
+      SCOPED_TRACE(exec);
+      std::array<uint32_t, 64> interpreted{}, lowered{};
+      ASSERT_NO_FATAL_FAILURE(
+          execute(rocjitsu::IsaFamily::Cdna4, source_words, source_case, exec, interpreted));
+      ASSERT_NO_FATAL_FAILURE(
+          execute(rocjitsu::IsaFamily::Cdna3, target_words, source_case, exec, lowered));
+      EXPECT_EQ(lowered, interpreted);
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        const uint32_t expected =
+            exec & (uint64_t{1} << lane) ? source_case.expected : 0xdead0000u + lane;
+        EXPECT_EQ(interpreted[lane], expected) << "lane=" << lane;
+        EXPECT_EQ(lowered[lane], expected) << "lane=" << lane;
       }
     }
   }
@@ -15775,7 +15760,6 @@ TEST(KernelDescriptorTranslator, IgnoresNonAllocExecutableSectionsForEntryRange)
 }
 
 namespace {
-
 /// @brief Scalar selector naming the low half of the flat-scratch base.
 constexpr uint16_t kFlatScratchBaseLoSelector = 230;
 /// @brief Scalar selector naming the high half of the flat-scratch base.
@@ -15817,7 +15801,6 @@ translate_gfx1250_b0_to_a0_words(std::vector<uint32_t> words,
   const auto *target_words = reinterpret_cast<const uint32_t *>(section->data());
   return std::vector<uint32_t>(target_words, target_words + section->size() / sizeof(uint32_t));
 }
-
 } // namespace
 
 // A scalar 64-bit read reaches the whole flat-scratch base through either
@@ -16402,7 +16385,6 @@ TEST(BinaryTranslatorE2E, Gfx1250RewritesVop3SelectorButKeepsCollidingLiteralFor
 }
 
 namespace {
-
 /// @brief Mnemonics reported once per translation for a deferred family, in the
 /// order the translation reported them.
 ///
@@ -16448,7 +16430,6 @@ translate_gfx1250_b0_to_a0_result(rocjitsu::BinaryTranslator &translator,
 [[nodiscard]] uint32_t gfx1250_deferred_word() {
   return cdna5::build_sopp(cdna5::kSMonitorSleepSopp, {.simm16 = 1})[0];
 }
-
 } // namespace
 
 // A deferred family passes through unchanged and is reported so the gap stays

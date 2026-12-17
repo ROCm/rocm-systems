@@ -1994,7 +1994,8 @@ void Device::ResolveCpFirmwareCaps() {
       // by a runtime that does not report the AQL extension. A profiler tool hands packet
       // completion signals to ROCr, which rejects a hinted handle.
       signal_hints_.store(
-          hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
+          DEBUG_CLR_SIGNAL_HINTS &&
+              hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
               !amd::activity_prof::tool_attached.load(std::memory_order_relaxed),
           std::memory_order_relaxed);
     }
@@ -4709,6 +4710,12 @@ void Device::ApplyHwEventPatches(const std::vector<HwEventPatch>& patches,
       ps->binary_use_ = true;
       auto* pkt = reinterpret_cast<hsa_barrier_and_packet_t*>(raw);
       pkt->completion_signal = ps->PacketHandle(profiled);
+      // Captured with no completion signal, the metadata says event_id 0. Pooled signals
+      // differ from launch to launch.
+      if (patch.flat_metadata != nullptr) {
+        memcpy(patch.flat_metadata + kMetadataEventIdOffset, &ps->event_id_,
+               sizeof(ps->event_id_));
+      }
 
       // Prepare this signal for profiling. The dispatch path assigns this
       // launch's slot only when the actual carrier is a kernel dispatch.

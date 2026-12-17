@@ -83,6 +83,10 @@ extern "C" {
 //  LIBRARY VERSION NUMBERS
 // ***********************************************************************
 
+// This is the only place the version is set. CMakeLists.txt and
+// docs/conf.py read it from these lines, so keep each one in the form
+// #define HIPFILE_VERSION_<part> <number>.
+
 /*!
  * @brief hipFile major version number
  * @ingroup core
@@ -92,7 +96,7 @@ extern "C" {
  * @brief hipFile minor version number
  * @ingroup core
  */
-#define HIPFILE_VERSION_MINOR 7
+#define HIPFILE_VERSION_MINOR 8
 /*!
  * @brief hipFile patch version number
  * @ingroup core
@@ -189,7 +193,8 @@ typedef enum hipFileOpError {
  *
  * @param [in] status Return code provided by hipFile
  *
- * @return Description of the error encountered
+ * @return Description of the error encountered, or "Unknown hipFile error"
+ *         if @p status isn't one of the hipFileOpError_t values
  */
 HIPFILE_API
 const char *hipFileGetOpErrorString(hipFileOpError_t status);
@@ -551,9 +556,8 @@ hipFileError_t hipFileBufDeregister(const void *buffer_base);
  *
  * \max_io_size_note
  *
- * @note A failed read may leave the HIP Runtime's last error set, even when
- *       -1 is returned. The return value and `errno` describe the failure.
- *       Call hipGetLastError() to clear it.
+ * @note A failed read may cause the HIP Runtime's last error to be set,
+ *       unless -1 is returned (indicating a POSIX/system error).
  *
  * @return if >= 0: Number of bytes read
  * @return if -1:   System error (check `errno` for the specific error)
@@ -577,9 +581,8 @@ ssize_t hipFileRead(hipFileHandle_t fh, void *buffer_base, size_t size, hoff_t f
  *
  * \max_io_size_note
  *
- * @note A failed write may leave the HIP Runtime's last error set, even when
- *       -1 is returned. The return value and `errno` describe the failure.
- *       Call hipGetLastError() to clear it.
+ * @note A failed write may cause the HIP Runtime's last error to be set,
+ *       unless -1 is returned (indicating a POSIX/system error).
  *
  * @return if >= 0: Number of bytes written
  * @return if -1:   System error (check `errno` for the specific error)

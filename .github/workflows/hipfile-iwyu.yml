@@ -1,4 +1,4 @@
-name: hipfile-iwyu
+name: "hipFile include-what-you-use"
 run-name: Check that hipFile still builds with include-what-you-use
 
 # Builds with HIPFILE_USE_IWYU to check that include-what-you-use still
@@ -97,9 +97,10 @@ jobs:
         # CMake hides IWYU's failures (see util/iwyu-wrapper.sh), so it runs
         # IWYU through a wrapper that records every run for the check step.
         #
-        # The compiler is amdclang++, as in the other workflows. IWYU parses
-        # with its own, older clang, so the build leaves out the warning flags
-        # when IWYU is on (see hipfile_set_compiler_flags()).
+        # The compiler is amdclang++, as in the other workflows. IWYU gets the
+        # same flags, but parses with its own, older clang, so it's told not
+        # to warn about the warning flags that clang doesn't know (see
+        # cmake/HipFileIWYU.cmake).
         #
         # HIPFILE_WERROR is off: the build workflow checks for warnings, and
         # this job is only about IWYU.

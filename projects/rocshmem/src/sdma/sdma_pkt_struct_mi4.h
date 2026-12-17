@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: MIT
  *
- * OSS7.0 SDMA packet structures (MI400-series and later; not gfx942 or gfx950).
+ * OSS7.0 SDMA packet structures (gfx1250 and later; not gfx942 or gfx950).
  *
  * Struct definitions derived from the field macros in sdma-packet.h
  * (auto-generated from OSS_70-sDMA_MAS.md).  Each struct mirrors

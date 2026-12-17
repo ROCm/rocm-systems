@@ -8,10 +8,9 @@
 #include "rocjitsu/code/consan/contract_internal.h"
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/consan/target.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/bit.h"
 #include "util/sha256.h"
@@ -27,6 +26,14 @@ struct InspectedImage {
   std::vector<KernelDescriptorInfo> kernels;
   amdhsa::MetadataDocument metadata;
 };
+
+std::optional<uint32_t> code_object_abi(uint8_t elf_abi) {
+  const std::optional<amdhsa::CodeObjectVersion> version = amdhsa::code_object_version(elf_abi);
+  if (!version || !supports_code_object_version(version->number)) {
+    return std::nullopt;
+  }
+  return version->number;
+}
 
 const amdhsa::MetadataValue *metadata_entry(const amdhsa::MetadataDocument &document,
                                             std::string_view name) {
@@ -135,11 +142,12 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
     return diagnostic.emit() << "artifact has truncated ELF header";
   }
   std::memcpy(&header, image.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
   if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
       header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
-      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA ||
-      header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V5 || header.e_type != ET_DYN ||
-      header.e_machine != EM_AMDGPU || (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || !abi || *abi != facts.code_object_abi ||
+      header.e_type != ET_DYN || header.e_machine != EM_AMDGPU ||
+      (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
       (header.e_flags & ~uint32_t{0xfff}) != 0 || header.e_shentsize != sizeof(Elf64_Shdr) ||
       header.e_phentsize != sizeof(Elf64_Phdr) || header.e_shstrndx >= header.e_shnum) {
     return diagnostic.emit() << "artifact ELF target, ABI or tables are inconsistent";
@@ -240,11 +248,16 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
         return diagnostic.emit() << "artifact kernarg wrapper overflows";
       }
       kernarg = wrapper->wrapper_size;
+      if (kernel.descriptor.kernarg_size != kernarg) {
+        return diagnostic.emit()
+               << "artifact prepared descriptor does not declare its kernarg wrapper size";
+      }
+    } else if (kernel.descriptor.kernarg_size != 0 && kernel.descriptor.kernarg_size != kernarg) {
+      return diagnostic.emit() << "artifact descriptor differs from its binding facts";
     }
     if (kernel.entry_text_offset != entry_offset || entry_offset > UINT64_MAX - text->sh_addr ||
         ((text->sh_addr + entry_offset) % 256) != 0 ||
         kernel_wavefront_size(target->arch, kernel.descriptor) != facts.wave_size ||
-        kernel.descriptor.kernarg_size != kernarg ||
         kernel.descriptor.private_segment_fixed_size !=
             (prepared ? entry.prepared_private_bytes : entry.original_private_bytes) ||
         kernel.descriptor.group_segment_fixed_size !=
@@ -284,6 +297,9 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
                                                                      : MetadataPolicy::Selected);
     if (metadata.failed()) {
       return diagnostic.emit() << metadata_error;
+    }
+    if (metadata.value().kernarg_bytes != kernarg) {
+      return diagnostic.emit() << "artifact kernarg metadata differs from its binding facts";
     }
     const uint32_t expected_sgprs = prepared ? entry.prepared_sgprs : row.original_sgprs;
     const uint32_t expected_vgprs = prepared ? entry.prepared_vgprs : row.original_vgprs;
@@ -360,6 +376,10 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   }
   Elf64_Ehdr header = {};
   std::memcpy(&header, original.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
+  if (!abi) {
+    return diagnostic.emit() << "unsupported native code-object ABI";
+  }
   const std::optional<std::vector<Elf64_Shdr>> sections =
       read_elf_table<Elf64_Shdr>(original, header.e_shoff, header.e_shnum, header.e_shentsize);
   if (!sections) {
@@ -417,7 +437,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   bindings.prepared = bindings.original;
   bindings.target = target->id;
   bindings.wave_size = kernel_wavefront_size(target->arch, kernels.front().descriptor);
-  bindings.code_object_abi = 5;
+  bindings.code_object_abi = *abi;
   bindings.original_text_bytes = text->sh_size;
   bindings.prepared_text_bytes = text->sh_size;
   for (const KernelDescriptorInfo &kernel : kernels) {
@@ -437,7 +457,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
         .prepared_descriptor_offset = entry.key,
         .original_entry_offset = kernel.entry_text_offset,
         .prepared_entry_offset = kernel.entry_text_offset,
-        .original_kernarg_bytes = kernel.descriptor.kernarg_size,
+        .original_kernarg_bytes = metadata.value().kernarg_bytes,
         .kernarg_alignment = metadata.value().kernarg_alignment,
         .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
         .prepared_group_bytes = kernel.descriptor.group_segment_fixed_size,
@@ -481,19 +501,35 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
   }
   for (const ImageEntryFacts &entry : facts.entries) {
     if (entry.disposition != EntryDisposition::Native) {
-      // Direct issues may be relocated, but their original VM drain remains
+      // Transfer issues may be relocated, but their original drain remains
       // in place. Qualify the saved wait against both executable images.
       for (const SiteFacts &site : entry.selected->sites) {
-        if (site.origin != AccessOrigin::DirectToLds)
+        if (!requires_transfer_wait(site.origin))
           continue;
+        if (is_tensor_transfer(site.origin)) {
+          cdna5::VimageMachineInst issue{};
+          const uint8_t *guest =
+              original.data() + original_image.value().text.sh_offset + site.original_offset;
+          std::memcpy(&issue, guest, sizeof(issue));
+          const auto expected =
+              tensor_issue(site.origin, issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3);
+          const uint8_t *relocated =
+              prepared.data() + prepared_image.value().text.sh_offset + site.prepared_guest_offset;
+          if (!valid_tensor_groups(issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3,
+                                   entry.original_sgprs))
+            return diagnostic.emit() << "tensor issue uses invalid descriptor register groups";
+          if (std::memcmp(expected.data(), guest, sizeof(issue)) != 0 ||
+              std::memcmp(guest, relocated, sizeof(issue)) != 0)
+            return diagnostic.emit()
+                   << "tensor issue does not match its recorded direction or original bytes";
+        }
         const uint64_t pc = site.original_completion_wait;
         uint32_t wait = 0;
         std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);
-        if ((wait & 0xffff0000u) != cdna4::build_sopp(cdna4::kSWaitcntSopp)[0] ||
-            amdgpu::decode_gfx9_waitcnt(wait).vmcnt != 0 ||
+        if (!is_transfer_drain(target_profile(entry.selected->target)->arch, wait, site.origin) ||
             std::memcmp(&wait, prepared.data() + prepared_image.value().text.sh_offset + pc, 4) !=
                 0)
-          return diagnostic.emit() << "direct-to-LDS completion does not map to original VM drain";
+          return diagnostic.emit() << "LDS transfer completion does not map to the original drain";
       }
       continue;
     }

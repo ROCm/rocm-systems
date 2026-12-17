@@ -7,7 +7,7 @@
 #ifndef ROCJITSU_VM_AMDGPU_CPU_DISPATCH_POOL_H_
 #define ROCJITSU_VM_AMDGPU_CPU_DISPATCH_POOL_H_
 
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 
 #include <algorithm>
 #include <atomic>
@@ -233,6 +233,7 @@ private:
   }
 
   void worker_loop(uint32_t worker) {
+    WorkerDecodeCacheScope decode_cache;
     auto &parked = parked_[worker];
     const unsigned preferred = worker < 63 ? worker + 1 : 1;
     std::unique_lock lock(mutex_);

@@ -13,6 +13,7 @@
 #include "hip.h"
 #include "hipfile.h"
 #include "hipfile-private.h"
+#include "hipfile-span.h"
 #include "hipfile-warnings.h"
 #include "api_trace/api-trace-internal.h"
 #include "io.h"
@@ -21,12 +22,14 @@
 #include "sys.h"
 #include "util.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <format>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -195,6 +198,19 @@ getCachedBackends()
     return backends;
 }
 
+/// @brief Throw std::invalid_argument if an IO doesn't fit in its buffer
+///
+/// The size is capped at MAX_RW_COUNT first, as the backends cap it, so this
+/// rejects only IO that every backend would reject. Checking before
+/// selectBackend() means that no backend scores an invalid IO.
+static void
+checkIoParams(const shared_ptr<IBuffer> &buffer, size_t size, hoff_t file_offset, hoff_t buffer_offset)
+{
+    if (!paramsValid(buffer, std::min(size, getMaxRwCount()), file_offset, buffer_offset)) {
+        throw std::invalid_argument("The selected file or buffer region is invalid");
+    }
+}
+
 static shared_ptr<Backend>
 selectBackend(const vector<shared_ptr<Backend>> &backends, const shared_ptr<IFile> &file,
               const shared_ptr<IBuffer> &buffer, size_t size, hoff_t file_offset, hoff_t buffer_offset)
@@ -229,6 +245,8 @@ try {
     if (file_offset < 0 || buffer_offset < 0) {
         throw std::system_error(EINVAL, std::generic_category());
     }
+
+    checkIoParams(buffer, size, file_offset, buffer_offset);
 
     std::shared_ptr<Backend> backend{selectBackend(backends, file, buffer, size, file_offset, buffer_offset)};
 
@@ -447,12 +465,14 @@ try {
         return {hipFileBatchFull, hipSuccess};
     }
 
+    const std::span<const hipFileIOParams_t> params = spanFromPointer(iocbp, nr);
+
     BatchOperations pending_ops{};
     pending_ops.reserve(nr);
 
-    for (unsigned i = 0; i < nr; i++) {
+    for (const hipFileIOParams_t &param : params) {
         // Make a copy so another thread cannot modify an accepted operation.
-        auto param_copy = std::make_unique<const hipFileIOParams_t>(iocbp[i]);
+        auto param_copy = std::make_unique<const hipFileIOParams_t>(param);
         auto [file, buffer] =
             Context<DriverState>::get()->getFileAndBuffer(param_copy->fh, param_copy->u.batch.devPtr_base);
         pending_ops.push_back(
@@ -488,18 +508,20 @@ hipFileBatchIOGetStatus(hipFileBatchHandle_t batch_idp, unsigned min_nr, unsigne
 try {
     hipFileInit();
 
-    if (iocbp == nullptr) {
-        return {hipFileInvalidValue, hipSuccess};
-    }
-    if (nr == nullptr || *nr == 0) {
-        return {hipFileInvalidValue, hipSuccess};
-    }
-    if (min_nr > *nr) {
+    if (iocbp == nullptr || nr == nullptr) {
         return {hipFileInvalidValue, hipSuccess};
     }
 
+    // Read the capacity once, so another thread can't change it after it's checked
+    const unsigned capacity = *nr;
+    if (capacity == 0 || min_nr > capacity) {
+        return {hipFileInvalidValue, hipSuccess};
+    }
+
+    const std::span<hipFileIOEvents_t> events = spanFromPointer(iocbp, capacity);
+
     std::shared_ptr<IBatchContext> batch_context = Context<DriverState>::get()->getBatchContext(batch_idp);
-    batch_context->getStatus(min_nr, nr, iocbp, makeBatchDeadline(timeout));
+    *nr = batch_context->getStatus(min_nr, events, makeBatchDeadline(timeout));
 
     return {hipFileSuccess, hipSuccess};
 }
@@ -552,6 +574,8 @@ try {
 
     auto [file, buffer, stream] =
         Context<DriverState>::get()->getFileBufferAndStream(fh, buffer_base, hipStream);
+
+    checkIoParams(buffer, *size_p, *file_offset_p, *buffer_offset_p);
 
     std::shared_ptr<Backend> backend{
         selectBackend(backends, file, buffer, *size_p, *file_offset_p, *buffer_offset_p)};
@@ -833,6 +857,10 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
 
         uint64_t globalBufRegs{s->getBufferRegistrations().load()};
 
+        // The loop below indexes the public array by the internal GPU ID
+        static_assert(Stats::MaxGpus == HIPFILE_MAX_GPUS);
+        const std::span perGpuStats{stats->per_gpu_stats};
+
         uint32_t numGpus{};
         uint64_t gpuNowUs{StatsIoTracker::nowUs()};
         for (size_t gpuId{}; gpuId < Stats::MaxGpus; ++gpuId) {
@@ -841,19 +869,19 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
             }
             ++numGpus;
 
-            hipFilePerGpuStats_t &g{stats->per_gpu_stats[gpuId]};
+            hipFilePerGpuStats_t &g{perGpuStats[gpuId]};
 
             try {
                 hipUUID uuid{Context<Hip>::get()->hipDeviceGetUuid(static_cast<int>(gpuId))};
-                static_assert(sizeof(uuid.bytes) == HIPFILE_GPU_UUID_LEN);
-                std::memcpy(g.uuid, uuid.bytes, HIPFILE_GPU_UUID_LEN);
+                static_assert(sizeof(uuid.bytes) == sizeof(g.uuid));
+                std::ranges::copy(uuid.bytes, g.uuid);
             }
             catch (const Hip::RuntimeError &e) {
                 // The UUID stays zero-filled, as hipfile.h documents
                 const std::string msg =
                     std::format("Unable to get the UUID of GPU {} for its stats (HIP error {})", gpuId,
                                 static_cast<int>(e.error));
-                Context<Sys>::get()->syslog(LOG_WARNING, msg.c_str());
+                Context<Sys>::get()->syslog(LOG_WARNING, msg);
             }
 
             // Fastpath maps to nvfs; fallback maps to posix

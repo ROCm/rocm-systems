@@ -7,12 +7,13 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
-#include "rocjitsu/vm/graphics/image_address.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
@@ -1110,6 +1111,39 @@ TEST(GpuVmPipeline, RejectedMulticastCancelsOnlyIssuedWaitPositions) {
       EXPECT_TRUE(context.wf->wait_counters().empty());
       context.cu->set_cluster_lds_multicast_engine(nullptr);
     }
+  }
+}
+
+TEST(GpuVmPipeline, RejectedMulticastChargesNothingAtIssue) {
+  // The read succeeds and the backend rejects the writeback. The issue
+  // releases its ASYNCCNT and no response follows, so a clocked driver must
+  // see no charge for it.
+  for (uint64_t exec : {uint64_t{0}, uint64_t{1}}) {
+    SCOPED_TRACE(testing::Message() << "exec=" << exec);
+    TranslatedPipelineContext context;
+    ASSERT_NO_FATAL_FAILURE(context.initialize());
+    ASSERT_NE(context.wf, nullptr);
+    constexpr uint64_t kCode = 0x1000;
+    // cluster_load_async_to_lds_b32
+    context.external->store(kCode, std::array{0xEE1AC000u, 0u, 0u, S_ENDPGM_GFX12});
+    context.wf->pc = kCode;
+    context.wf->set_exec(exec);
+    context.wf->set_cluster_info(0, 2);
+    RejectingClusterMulticastEngine backend;
+    context.cu->set_cluster_lds_multicast_engine(&backend);
+    context.cu->set_execution_failure_handler([](amdgpu::Wavefront &) { return true; });
+    // run_issue_cycle() requires the caller to own the CU's execution.
+    context.cu->set_pool_driven(true);
+    context.cu->set_on_pool_ready({});
+    const uint64_t slot = uint64_t{1} << context.wf->wf_id();
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(context.cu->run_issue_cycle(slot), slot);
+    static_cast<void>(testing::internal::GetCapturedStderr());
+    EXPECT_EQ(backend.calls, 1u);
+    EXPECT_TRUE(context.wf->is_halted());
+    EXPECT_TRUE(context.wf->wait_counters().empty());
+    EXPECT_EQ(context.cu->issue_charges(context.wf->wf_id()).size, 0u);
+    context.cu->set_cluster_lds_multicast_engine(nullptr);
   }
 }
 
@@ -4378,6 +4412,73 @@ TEST(GpuVmPipeline, TranslatedTensorLoadRetriesBeforeCommittingLdsOrBarrier) {
   EXPECT_EQ(context.external->read_history[2].address, kGlobalAddress + sizeof(uint32_t));
 }
 
+TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
+  using namespace amdgpu::tensor_dma_detail;
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize());
+  ASSERT_NE(context.wf, nullptr);
+  auto &wf = *context.wf;
+  wf.set_lds_base(context.cu->allocate_lds(256));
+  wf.set_lds_size(256);
+
+  TensorDmaDescriptor desc;
+  desc.count = 1;
+  desc.tensor_rank = 2;
+  desc.elem_size = 8;
+  desc.tile_dims = {1, 3};
+  desc.tensor_dims = {1, 2};
+  desc.global_base = 0x2fec;
+  desc.global_strides[0] = 2;
+  desc.pad = true;
+  desc.pad_interval = 2;
+  desc.pad_amount = 2;
+  desc.atomic_barrier = true;
+  desc.atomic_barrier_addr = 64;
+
+  constexpr uint64_t kFirst = 0x123456789abcdef0ull;
+  constexpr uint64_t kSecond = 0x23456789abcdef01ull;
+  context.external->store(0x2fec, kFirst);
+  context.external->store(0x2ffc, kSecond);
+  // The second row crosses a page. Only its second half needs to retry.
+  context.external->translation_granule = 4096;
+  context.external->unavailable_read_call = 3;
+  const uint32_t base = wf.lds_base();
+  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+    wf.lds().write64(base + offset, UINT64_MAX);
+  }
+  const uint32_t barrier = base + desc.atomic_barrier_addr;
+  const auto initial = amdgpu::lds_barrier_cell_init_state(2);
+  wf.lds().write64(barrier, initial);
+
+  TensorDmaState state(desc, false);
+  ASSERT_TRUE(prepare_tensor(state, wf).succeeded());
+  ASSERT_TRUE(state.dense_lds_base);
+  ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Unavailable);
+  EXPECT_EQ(state.next_element, 1u);
+  EXPECT_EQ(state.completed_bytes, 4u);
+  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+    EXPECT_EQ(wf.lds().read64(base + offset), UINT64_MAX);
+  }
+  EXPECT_EQ(wf.lds().read64(barrier), initial);
+
+  context.external->store(0x2fec, uint64_t{0});
+  context.external->store(0x2ffc, uint32_t{0});
+  ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(state.next_element, 3u);
+  EXPECT_EQ(wf.lds().read64(base), kFirst);
+  EXPECT_EQ(wf.lds().read64(base + 8), UINT64_MAX);
+  EXPECT_EQ(wf.lds().read64(base + 16), kSecond);
+  EXPECT_EQ(wf.lds().read64(base + 24), UINT64_MAX);
+  EXPECT_EQ(wf.lds().read64(base + 32), 0u);
+  wf.lds().write64(base, 42u);
+  ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(wf.lds().read64(base), 42u);
+  EXPECT_EQ(wf.lds().read64(barrier), amdgpu::lds_barrier_cell_update_arrive(initial));
+  ASSERT_EQ(context.external->read_history.size(), 4u);
+  EXPECT_EQ(context.external->read_history.back().address, 0x3000u);
+  EXPECT_EQ(context.external->read_history.back().size, 4u);
+}
+
 // A tensor load deferred for memory arrives at its barrier cell when it
 // resumes, not when it issues. Its wave is still stalled in VM_RETRY at that
 // point, so the wave issues nothing between the transfer and its arrival.
@@ -4593,14 +4694,17 @@ int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) 
 // terminal outcome. An unavailable transfer issues once before any data moves;
 // its eventual completion reports the original instruction PC.
 TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
-  class TensorDmaStepObserver final : public ExecutionPlugin {
+  class TensorDmaStepObserver final : public ExecutionPlugin,
+                                      public AmdgpuLdsDestinationWriteObserver {
   public:
     TensorDmaStepObserver() : ExecutionPlugin("tensor-dma-step") {}
+    bool observes_memory_routing() const override { return true; }
     bool observes_tensor_dma_issue() const override { return true; }
     bool observes_tensor_dma_memory_access() const override { return true; }
     void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
                                  const amdgpu::Wavefront &) override {
       ++issues;
+      issued = issue.instruction;
       lds_ranges.assign(issue.lds_ranges.begin(), issue.lds_ranges.end());
       if (on_issue) {
         on_issue();
@@ -4610,7 +4714,13 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
     onAmdgpuTensorDmaMemoryAccess(const amdgpu::TensorDmaMemoryAccessObservation &access) override {
       completion_pcs.push_back(access.pc);
     }
+    void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+      EXPECT_EQ(&inst, issued);
+      lds_writes.push_back(wf.lds().read32(wf.lds_base()));
+    }
     int issues = 0;
+    const Instruction *issued = nullptr;
+    std::vector<uint32_t> lds_writes;
     std::vector<amdgpu::TensorDmaLdsRange> lds_ranges;
     std::vector<uint64_t> completion_pcs;
     std::function<void()> on_issue;
@@ -4688,6 +4798,7 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
         EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
         EXPECT_EQ(destination_value(), kSentinel);
         EXPECT_TRUE(observer->completion_pcs.empty());
+        EXPECT_TRUE(observer->lds_writes.empty());
         EXPECT_EQ(metric("completed"), 0);
         EXPECT_EQ(metric("pending"), 1);
         EXPECT_EQ(metric("retry_depth"), 1);
@@ -4696,6 +4807,8 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
       const bool failed = outcome == amdgpu::VmAccessOutcome::Faulted;
       EXPECT_EQ(observer->issues, 1);
       EXPECT_EQ(destination_value(), failed ? kSentinel : kValue);
+      EXPECT_EQ(observer->lds_writes,
+                failed || store ? std::vector<uint32_t>{} : std::vector<uint32_t>{kValue});
       EXPECT_EQ(observer->completion_pcs,
                 failed ? std::vector<uint64_t>{} : std::vector<uint64_t>{kCodeAddress});
       EXPECT_EQ(context.wf->is_halted(), failed);

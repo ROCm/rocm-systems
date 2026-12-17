@@ -89,8 +89,10 @@ Copy `configs/gfx950_mi350x.json` to `my_config.json` and enable the race
 detector by adding these top-level settings to that configuration:
 
 ```json
-{ "require_all_plugins": true, "plugins": { "race": {} } }
+{ "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": {} } }
 ```
+
+The race plugin requires ordinary register wait checking on every compute unit, with XCNT replay checking disabled. Set top-level `"wait_checking": "on"` or pass `--wait-checking=on`. The loader checks the effective per-CU settings, including overrides.
 
 `require_all_plugins` makes a missing or invalid plugin fail initialization.
 The example checks HIP errors and exits with a failure status in that case,
@@ -153,6 +155,7 @@ and add a `sinks` section to your config:
 
 ```json
 {
+  "wait_checking": "on",
   "require_all_plugins": true,
   "plugins": { "race": {} },
   "sinks": { "types": ["file"], "dir": "/tmp/output" }
@@ -169,8 +172,8 @@ $BUILD_DIR/tools/rocjitsu/rocjitsu --config my_config.json -- ./my_app
 The human-readable heading names the affected register or LDS byte and identifies
 read-after-write (RAW), write-after-read (WAR), or write-after-write (WAW). The
 next lines identify the current access and the conflicting memory event by
-where its data moves, such as from VGPRs into LDS. Register-load conflicts name
-the destination (VGPRs, SGPRs, or TTMPs) without guessing the source memory space.
+where its data moves, such as from VGPRs into LDS. Register conflicts identify
+the pending register result or source read, with its producer and consumer PCs.
 Direct-to-LDS loads likewise say “load into LDS” because they can read global
 memory or scratch. A FLAT instruction can load from different spaces in
 different lanes, and scalar memory loads can read scratch. These events do
@@ -186,6 +189,13 @@ positive when the kernel uses a synchronization mechanism the detector does not
 observe, such as an LDS barrier phase wait; see [Limitations](#limitations).
 Completion and inter-wave synchronization are separate conditions; one wait
 instruction is not a universal fix for every reported hazard.
+
+Register reports include `producer_pc`, `consumer_pc`, and `counter` in the
+`RACE` header. `reg` is the first register in the overlap, `width` is its
+length in 32-bit register words, and `lanes` and `bytes` are overlap masks.
+`required_wait` is the largest threshold that would clear this dependency
+immediately before the consumer executes. Earlier waits may need a lower
+threshold because additional operations can issue before the consumer.
 
 Each trace row is disassembled from its own captured bytes, so code rewrites or
 unmapping do not change the reported instructions. Within the reporting wave,
@@ -210,7 +220,7 @@ integers from 2 to 256; an odd value gives the extra record to the end. Setting
 it to 256 disables middle elision. For example:
 
 ```json
-{ "require_all_plugins": true, "plugins": { "race": { "trace_context": 256 } } }
+{ "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "trace_context": 256 } } }
 ```
 
 Keep `require_all_plugins` enabled when changing this option. An invalid value,
@@ -232,17 +242,15 @@ operations, and control-flow instructions are always shown individually.
 
 The installed plugin writes a summary at destruction during VM teardown or
 plugin-group replacement. The loader discards simulation output from rejected
-candidates. The summary counts
-emitted reports and observations suppressed by the existing PC-based
-deduplication, not affected lanes or independent bugs. A successful application
-exit can occur without that teardown, so complete race reports can appear
-without a summary. Its absence does not mean zero races or zero suppressed
-observations. The structured `RACE` header and `END_RACE` delimiter remain
-available for tools that consume individual reports.
-
-The separate memory-wait warning states the threshold required immediately
-before its reported access. That threshold need not be sufficient at an earlier
-wait instruction, because more operations may have been issued in between.
+candidates. The summary counts emitted reports and suppressed observations.
+For register hazards, the detector suppresses repeats within a dispatch for the
+same producer PC, consumer PC, register class and index, access direction,
+dependency kind and counter. A later consumer or the write half of a
+read-modify-write can report the same pending producer. For LDS hazards, the
+detector suppresses another report when either PC has already been reported in
+that dispatch. The structured `RACE` header and `END_RACE` delimiter let
+tools consume individual reports as they are emitted, including in runs
+that exit before the plugin writes its summary.
 
 ## What is a race?
 
@@ -278,7 +286,7 @@ wait and barrier rules, including the exemption for matching LDS atomics.
 Enable LDS write-after-write checking with:
 
 ```json
-{ "require_all_plugins": true, "plugins": { "race": { "lds_waw": true } } }
+{ "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_waw": true } } }
 ```
 
 LDS read-after-write and write-after-read checks and register race checks
@@ -383,12 +391,14 @@ Ending a wave does not establish LDS ordering with its peers.
 The last wave to halt or be cancelled releases the detector. Cleanup does not
 depend on successful workgroup completion, so setup rollback and dispatch
 cancellation release it as well. Destroying resident wave slots also releases
-their ownership. Kernel names and recorded report summaries have a separate
-plugin lifetime and remain available after a detector is released.
+their ownership. The plugin keeps kernel names and report sites across the
+workgroups of a dispatch and releases them at dispatch completion. Cancelled
+dispatches retain their report sites until plugin teardown. Aggregate report
+counts live for the lifetime of the plugin.
 
 ### Event lifetime
 
-Every in-flight memory operation has an **event** that goes through the
+The plugin records LDS accesses as **events** that go through the
 following lifecycle:
 
 1. **ACTIVE** — the operation is in flight. Ordinary DS operations issued by
@@ -455,6 +465,46 @@ These rules describe the detector's explicit signal/wait model. Other
 protocols, such as polling a publication flag or a necessary reduction of a
 named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
 not recognized as handoffs by this model.
+
+A wave can also observe signals without waiting. Bits 22:16 of the state
+returned by `s_get_barrier_state` give the number of signals the round in
+progress has counted (CDNA5 ISA 5.6, Table 22). A wave that reads the count
+acquires what those signals released, as passing the wait acquires a completed
+round. This recognizes a consumer that polls for a producer's arrival before
+supplying its own.
+
+```asm
+; wave 0, producer
+    ds_store_b32 v0, v1
+    s_wait_dscnt 0
+    s_barrier_signal 1
+    s_barrier_wait 1
+
+; wave 1, consumer
+poll:
+    s_get_barrier_state s0, 1
+    s_wait_kmcnt 0
+    s_and_b32 s0, s0, 0x7f0000
+    s_cmp_lg_u32 s0, 0x10000
+    s_cbranch_scc1 poll
+
+    ds_load_b32 v2, v0  ; ordered
+    s_barrier_signal 1
+    s_barrier_wait 1
+```
+
+Named barrier 1 has member count two, so the round cannot complete, and the
+count cannot reset, until wave 1 signals after its load. A count of one
+therefore identifies wave 0's signal, which followed its completed store. If
+wave 0 signalled before `s_wait_dscnt 0`, the same count would not order the
+store, and the load is reported.
+
+Only the reading wave acquires, and only the signals counted when it reads.
+A count read before the producer's signal acquires nothing, and a signal
+from another producer counted after the read is not acquired. A read of a
+count that a completion has reset acquires nothing either. Reads of a cluster
+barrier's count do not acquire, because ordering between workgroups is not
+modeled.
 
 The ordering recorded by a counted barrier depends on which signals reached
 its threshold in this execution. For example, A and B each complete a write
@@ -586,7 +636,7 @@ ordered for the waves that acquired the handoff, until its wave completes it
 and every other live wave has acquired that completion.
 
 Issued generic FLAT occupies both the vector-memory and LDS counters.
-The race detector tracks each returned lane on the counter for its
+The core scoreboard tracks each returned lane on the counter for its
 resolved route. In a mixed access, the VMEM wait releases the VMEM and
 scratch results and the LDS wait releases the LDS results. For a routed
 store, the LDS counter tracks its LDS byte accesses. LDS byte conflicts
@@ -597,7 +647,7 @@ Routing preserves the decoded completion ordering for each issued counter.
 Generated VMEM/FLAT stores and atomics do not carry an EXP completion
 obligation. CDNA4 FLAT completion stays unordered in the model.
 
-Functional counter acquisition and both runtime checkers account for the two
+Functional counter acquisition, the core scoreboard and the LDS detector account for the two
 positions even when all requests use one domain. Both capacity constraints
 apply before the address is read.
 
@@ -753,14 +803,10 @@ Inline `IMAGE_GET_LOD` on GFX10/11 and `IMAGE_GET_RESINFO` occupy VMCNT
 by each successful query. GET_LOD uses sample writeback order and GET_RESINFO
 uses ordinary load writeback order.
 
-The plugin keeps track, for all registers and LDS memory bytes, of which memory
-operations are in flight. When an instruction in the emulator accesses an LDS
-byte, there is a check to see what memory events are still in flight that
-read/write that byte, from the perspective of the accessing thread. In this way,
-RAW (read-after-write), WAR (write-after-read) and WAW (write-after-write)
-hazards can be detected. For VGPRs and scalar registers, the detector also flags
-WAW when an instruction write can be clobbered by a pending asynchronous load.
-The detector also reports
+The plugin checks each LDS access against outstanding accesses to the same bytes.
+It reports read-after-write and write-after-read hazards, and write-after-write
+hazards when `lds_waw` is enabled. For VGPRs and scalar registers, the core checker
+flags a write that a pending asynchronous load could clobber. It also detects
 WAW between scalar loads targeting the same SGPR or TTMP.
 
 On architectures where scalar-memory and data-share operations use a combined
@@ -793,8 +839,7 @@ byte, halfword or DWORD read by the instruction against pending writes. A
 completed read also protects those bytes against a conflicting write from
 another wave until workgroup synchronization.
 
-**VGPR race detection** tracks events per register, using the stored exec mask
-to determine which lanes are affected. Tracking is at byte granularity within
+**Register race detection** uses the core memory-wait scoreboard. Each finding identifies the overlapping registers, lanes and bytes, the instructions involved, the wait counter and its sufficient threshold at the consumer. Tracking is at byte granularity within
 each 32-bit VGPR so that D16 instructions do not cause false positives when the
 other half is accessed independently.
 
@@ -857,7 +902,7 @@ race_detector/
 ├── plugin.h/.cpp            rocjitsu plugin adapter (translates hooks to core API)
 └── core/                    event tracking and lifetime
     ├── race_detector.h/.cpp  main detector: event allocation, validation, retirement
-    ├── wave_race_state.h/.cpp  per-wave state: register tracking, waitcnt resolution
+    ├── wave_race_state.h/.cpp  per-wave LDS events and wait-counter resolution
     ├── event_registry.h      append-only event store with prefix trimming
     ├── interval_set.h        half-open byte range tracking for LDS
     ├── types.h               core enum types and structs
@@ -873,8 +918,9 @@ Explicit wait decoding is shared with the core checker in
 Tests are part of the rocjitsu test suite (`emulation/rocjitsu/tests/`):
 
 - `race_detector_tests.cpp` — drives `RaceDetector` and `WaveRaceState` directly
-  via `race_test_builder.h`, covering VGPR, SGPR, LDS, D16, DTL, exec mask,
+  via `race_test_builder.h`, covering LDS bytes, direct-to-LDS transfers, EXEC masks,
   multi-workgroup, and mixed counter scenarios.
+- `race_detector_register_test.cpp` — checks core register findings and their reports with executed instructions.
 - `race_detector_counter_capacity_tests.cpp` — counter-capacity backpressure,
   for the combined counters before GFX12 and the gfx1250 split counters.
 - `interval_set_tests.cpp` — unit tests for `IntervalSet`.
@@ -940,10 +986,10 @@ The original
   each other. See LDS write-after-write reporting above for the reporting
   policy and the `lds_waw` option.
 
-- **Embedded waits**: the race detector applies the VINTERP EXPCNT threshold before
+- **Embedded waits**: the core wait checker applies the VINTERP EXPCNT threshold before
   checking its VGPR sources on GFX11, GFX11.5 and GFX12. A threshold of 7 leaves
   the prior exports pending. An explicit EXPCNT wait and an embedded zero threshold
-  both retire them. The typed wait-hazard suite covers the two checkers.
+  both retire them.
 
 - **Tensor DMA scope**: only the LDS side of a transfer is tracked. Its global
   memory accesses are not checked.
@@ -956,6 +1002,12 @@ The original
   mode except unaligned (CDNA5 ISA 3.3.4.1), but the ISA does not say whether
   async copies follow that rule, so neither the emulator nor the detector
   applies it to them.
+
+- **Barrier signal counts**: a wave acquires the counted signals when its
+  `s_get_barrier_state` executes, whether or not it then waits for the result
+  and tests the count. A wave that reads the count, ignores it and uses the
+  data is reported only if the read ran before the producer's signal, which
+  depends on how the simulator interleaves the waves.
 
 - **LDS barrier cells**:
   - A wave acquires a cell's completed phases when it reads the cell, whether
@@ -1017,6 +1069,6 @@ a standalone CPU-side GPU assembly emulator that parsed `.s` assembly text
 files.
 
 The detection logic is independent of any particular emulation approach — it
-operates on abstract memory events (register loads, LDS accesses, waitcnt,
+operates on abstract memory events (LDS accesses, counter updates,
 barrier) regardless of how those events are produced. The emulation part of
 race-emulator is no longer under development; rocjitsu is used for emulation.

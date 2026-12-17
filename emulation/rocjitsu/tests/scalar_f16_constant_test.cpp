@@ -10,6 +10,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
@@ -17,12 +18,12 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -35,15 +36,14 @@
 #include <string_view>
 
 namespace {
-
 using namespace rocjitsu;
 
-TEST(ScalarF16CompatibilityTest, Rdna35MinFormatsNumericInlineFloats) {
+TEST(ScalarF16ConstantTest, Rdna35MinFormatsNumericInlineFloats) {
   amdgpu::GpuMemory memory{"rdna35_scalar_f16"};
   amdgpu::L2Cache cache{"rdna35_scalar_f16_cache"};
   amdgpu::ComputeUnitCore::Config config{};
   // Keep bitwise and FP-status checks independent of the application default.
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
@@ -73,8 +73,8 @@ TEST(Rdna35ScalarFp, WaveModesAndExceptionsWithEmptyExec) {
   amdgpu::GpuMemory memory{"scalar_fp_memory"};
   amdgpu::L2Cache l2{"scalar_fp_l2"};
   amdgpu::ComputeUnitCore::Config config{};
-  // Keep bitwise and FP-status checks independent of the application default.
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+  // FP causes are reported only in BitExactStrictWithFpStatus.
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
@@ -109,28 +109,162 @@ TEST(Rdna35ScalarFp, WaveModesAndExceptionsWithEmptyExec) {
   };
   for (const auto &test : cases) {
     SCOPED_TRACE(test.mnemonic);
-    wf->set_mode_raw(test.mode);
-    wf->write_scc(false);
-    wf->set_trapsts(1u << 7); // Preserve causes from older instructions.
-    wf->clear_pending_alu_causes();
-    cu->write_sgpr(base, test.a);
-    cu->write_sgpr(base + 1, test.b);
-    cu->write_sgpr(base + 2, test.old_dst);
-    const std::array<uint32_t, 2> words{test.word, 0};
-    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-    ASSERT_NE(inst, nullptr);
-    ASSERT_EQ(std::string_view(inst->mnemonic()), test.mnemonic);
-    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_sgpr(base + 2), test.expected_dst);
-    EXPECT_EQ(wf->read_scc(), test.expected_scc);
-    EXPECT_EQ(wf->trapsts(), (1u << 7) | test.expected_causes);
-    EXPECT_EQ(wf->pending_alu_causes(), test.expected_causes);
+    // A prior sticky occurrence still produces fresh causes when the gate is open.
+    for (uint32_t seed : {0x80u, 0xffu}) {
+      wf->set_mode_raw(test.mode);
+      wf->write_scc(false);
+      wf->set_trapsts(seed);
+      wf->clear_pending_alu_causes();
+      cu->write_sgpr(base, test.a);
+      cu->write_sgpr(base + 1, test.b);
+      cu->write_sgpr(base + 2, test.old_dst);
+      const std::array<uint32_t, 2> words{test.word, 0};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_EQ(std::string_view(inst->mnemonic()), test.mnemonic);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_sgpr(base + 2), test.expected_dst);
+      EXPECT_EQ(wf->read_scc(), test.expected_scc);
+      EXPECT_EQ(wf->trapsts(), seed | test.expected_causes);
+      EXPECT_EQ(wf->pending_alu_causes(), test.expected_causes);
+    }
   }
   wf->halt();
 }
 
+// On gfx1151, SALU and one active VALU lane give the same result bits and FP causes.
+// Scalar FP16 zero-extends its result. True16 VALU retains the other half.
+TEST(Rdna35ScalarFp, PairedScalarAndVectorResultsAndCauses) {
+  using namespace rdna3_5;
+  // A signaling NaN as FP32 or low FP16, and inexact when converted from I32/U32.
+  constexpr uint32_t snan = 0x7f807c11;
+  struct Pair {
+    uint32_t scalar, vector;
+    uint32_t input = snan;
+  };
+  // s16 <- s20, s22 and v0 <- v8, v16. S_CVT_HI_F32_F16 pairs with v8.h.
+  constexpr uint16_t v8 = 256 + 8, v8_hi = v8 + 128;
+  const auto unary = [](uint16_t scalar, uint16_t vector) {
+    const bool high = scalar == kSCvtHiF32F16Sop1;
+    return Pair{build_sop1(scalar, {.ssrc0 = 20, .sdst = 16})[0],
+                build_vop1(vector, {.src0 = high ? v8_hi : v8})[0], high ? 0x7c017c11u : snan};
+  };
+  const auto binary = [](uint16_t scalar, uint16_t vector) {
+    return Pair{build_sop2(scalar, {.ssrc0 = 20, .ssrc1 = 22, .sdst = 16})[0],
+                build_vop2(vector, {.src0 = v8, .vsrc1 = 16})[0]};
+  };
+
+  for (int lanes : {32, 64}) {
+    amdgpu::GpuMemory memory{"rdna35_scalar_pairs"};
+    amdgpu::L2Cache l2{"rdna35_scalar_pairs"};
+    amdgpu::ComputeUnitCore::Config config{};
+    config.arch = IsaFamily::Rdna3_5;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 104;
+    config.vgprs_per_wf = 24;
+    std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        test::initialize_compute_unit(cu, "scalar_pairs", config, &memory, &l2));
+    auto decoder = Decoder::create(config.arch);
+    ASSERT_NE(decoder, nullptr);
+    auto *wf = cu->dispatch_wf(0, 0, config.sgprs_per_wf, config.vgprs_per_wf, lanes);
+    ASSERT_NE(wf, nullptr);
+    const auto s = wf->sgpr_alloc().base, v = wf->vgpr_alloc().base;
+    wf->set_exec(1);
+
+    enum Destination { Half, Word, Predicate };
+    // Golden values and causes with IEEE and denormals enabled, measured on gfx1151.
+    const auto check = [&](Pair op, Destination dst, uint32_t nan, uint32_t tiny,
+                           uint32_t nan_cause = 1, uint32_t tiny_cause = 2) {
+      constexpr uint32_t literal = 0x3f800000; // FMAAK/FMAMK
+      auto scalar = decoder->decode_window(std::array{op.scalar, literal});
+      auto vector = decoder->decode_window(std::array{op.vector, literal});
+      ASSERT_TRUE(scalar.succeeded());
+      ASSERT_TRUE(vector.succeeded());
+      constexpr uint32_t denorm = 0x00010001; // Subnormal as FP32 and in both FP16 halves.
+      const uint32_t keep = dst == Half ? 0xbeef0000 : 0;
+      // Also pair legacy NaN handling and independent FP16/FP32 input flushing.
+      for (uint32_t mode : {0x2f0u, 0x3f0u, 0x0f0u, 0x230u, 0x2c0u}) {
+        for (uint32_t a : {op.input, denorm}) {
+          SCOPED_TRACE(testing::Message() << scalar.value()->mnemonic() << " wave" << lanes
+                                          << std::hex << " mode " << mode << " input " << a);
+          constexpr uint32_t seed = 0x40;
+          wf->set_mode_raw(mode);
+          wf->set_trapsts(seed);
+          cu->write_sgpr(s + 16, keep);
+          cu->write_sgpr(s + 20, a);
+          cu->write_sgpr(s + 22, 0);
+          ASSERT_TRUE(cu->execute_instruction(scalar.value().get(), *wf).succeeded());
+          const uint32_t result = dst == Predicate ? wf->read_scc() : cu->read_sgpr(s + 16);
+          const uint32_t status = wf->trapsts();
+          if (dst == Half) {
+            EXPECT_EQ(result >> 16, 0U);
+          }
+          if (mode == 0x2f0 || mode == 0x3f0) {
+            EXPECT_EQ(result, a == denorm ? tiny : nan);
+            const auto cause = a == denorm ? tiny_cause : nan_cause;
+            EXPECT_EQ(status, mode == 0x3f0 ? seed : seed | cause);
+          }
+          wf->set_trapsts(seed);
+          cu->write_vgpr(v, 0, keep);
+          cu->write_vgpr(v + 8, 0, a);
+          cu->write_vgpr(v + 16, 0, 0);
+          ASSERT_TRUE(cu->execute_instruction(vector.value().get(), *wf).succeeded());
+          EXPECT_EQ(dst == Predicate ? wf->vcc() : cu->read_vgpr(v, 0), result | keep);
+          EXPECT_EQ(wf->trapsts(), status);
+        }
+      }
+    };
+
+    constexpr uint32_t q16 = 0x7e11, q32 = 0x7fc07c11;
+    check(binary(kSAddF16Sop2, kVAddF16Vop2), Half, q16, 1);
+    check(binary(kSSubF16Sop2, kVSubF16Vop2), Half, q16, 1);
+    check(binary(kSMulF16Sop2, kVMulF16Vop2), Half, q16, 0);
+    check(binary(kSMinF16Sop2, kVMinF16Vop2), Half, q16, 0);
+    check(binary(kSMaxF16Sop2, kVMaxF16Vop2), Half, q16, 1);
+    check(binary(kSFmacF16Sop2, kVFmacF16Vop2), Half, q16, 0);
+    check(unary(kSCeilF16Sop1, kVCeilF16Vop1), Half, q16, 0x3c00);
+    check(unary(kSFloorF16Sop1, kVFloorF16Vop1), Half, q16, 0);
+    check(unary(kSTruncF16Sop1, kVTruncF16Vop1), Half, q16, 0);
+    check(unary(kSRndneF16Sop1, kVRndneF16Vop1), Half, q16, 0);
+    check(binary(kSAddF32Sop2, kVAddF32Vop2), Word, q32, 0x10001);
+    check(binary(kSSubF32Sop2, kVSubF32Vop2), Word, q32, 0x10001);
+    check(binary(kSMulF32Sop2, kVMulF32Vop2), Word, q32, 0);
+    check(binary(kSMinF32Sop2, kVMinF32Vop2), Word, q32, 0);
+    check(binary(kSMaxF32Sop2, kVMaxF32Vop2), Word, q32, 0x10001);
+    check(binary(kSFmacF32Sop2, kVFmacF32Vop2), Word, q32, 0);
+    check(binary(kSFmaakF32Sop2, kVFmaakF32Vop2), Word, q32, 0x3f800000);
+    check(binary(kSFmamkF32Sop2, kVFmamkF32Vop2), Word, q32, 0x10001);
+    check(unary(kSCeilF32Sop1, kVCeilF32Vop1), Word, q32, 0x3f800000);
+    check(unary(kSFloorF32Sop1, kVFloorF32Vop1), Word, q32, 0);
+    check(unary(kSTruncF32Sop1, kVTruncF32Vop1), Word, q32, 0);
+    check(unary(kSRndneF32Sop1, kVRndneF32Vop1), Word, q32, 0);
+    check(unary(kSCvtF32I32Sop1, kVCvtF32I32Vop1), Word, 0x4eff00f8, 0x47800080, 32, 0);
+    check(unary(kSCvtF32U32Sop1, kVCvtF32U32Vop1), Word, 0x4eff00f8, 0x47800080, 32, 0);
+    check(unary(kSCvtI32F32Sop1, kVCvtI32F32Vop1), Word, 0, 0);
+    check(unary(kSCvtU32F32Sop1, kVCvtU32F32Vop1), Word, 0, 0);
+    check(unary(kSCvtF16F32Sop1, kVCvtF16F32Vop1), Half, 0x7e03, 0, 1, 0x32);
+    check(unary(kSCvtF32F16Sop1, kVCvtF32F16Vop1), Word, 0x7fc22000, 0x33800000);
+    check(unary(kSCvtHiF32F16Sop1, kVCvtF32F16Vop1), Word, 0x7fc02000, 0x33800000);
+    check(binary(kSCvtPkRtzF16F32Sop2, kVCvtPkRtzF16F32Vop2), Word, 0x7e03, 0, 0, 0);
+
+    // SOPC and VOPC share predicate bits LT=1, EQ=2, GT=4 and UNORDERED=8.
+    for (bool half : {false, true}) {
+      for (int p = 1; p <= 14; ++p) {
+        auto sopc = (half ? kSCmpLtF16Sopc : kSCmpLtF32Sopc) + p - 1;
+        auto vopc = (half ? kVCmpLtF16Vopc : kVCmpLtF32Vopc) + p - 1;
+        check({build_sopc(sopc, {.ssrc0 = 20, .ssrc1 = 22})[0],
+               build_vopc(vopc, {.src0 = v8, .vsrc1 = 16})[0]},
+              Predicate, bool(p & 8), bool(p & 4));
+      }
+    }
+    wf->halt();
+  }
+}
+
 // Scalar arithmetic executes with empty EXEC and reads sources before an aliased SGPR write.
-TEST(Rdna35ScalarFp, InheritedNanPolicyAndAliasing) {
+TEST(Rdna35ScalarFp, NanPolicyAndAliasing) {
   struct Case {
     uint32_t word, mode, a, b, expected, causes;
     bool half;
@@ -146,12 +280,15 @@ TEST(Rdna35ScalarFp, InheritedNanPolicyAndAliasing) {
       {0xbe826800, 0x2f0, 0x7f812345, 0, 0x7e09, 1, true},
       {0xbe826a00, 0xf0, 0x7c11a55a, 0, 0x7f822000, 1, false},
       {0xbe826a00, 0x2f0, 0x7c11a55a, 0, 0x7fc22000, 1, false},
-      {0xa4020100, 0xf0, 0x3f800001, 0x40000000, 0x40003c00, 32, false},
+      // On gfx1151 S_CVT_HI_F32_F16 widens numeric inline FP16 constants.
+      {0xbe826af2, 0x2f0, 0, 0, 0x3f800000, 0, false}, // 1.0
+      {0xbe826af8, 0x2f0, 0, 0, 0x3e230000, 0, false}, // 1/(2*pi) as 0x3118
+      {0xa4020100, 0xf0, 0x3f800001, 0x40000000, 0x40003c00, 0, false},
       {0xa0020100, 0x2f1, 0x3f800000, 0x33800000, 0x3f800001, 32, false},
   };
   for (int lanes : {32, 64}) {
-    for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus,
+                           amdgpu::ArithmeticSemantics::Loose}) {
       amdgpu::GpuMemory memory("rdna35_scalar_policy");
       amdgpu::L2Cache cache("rdna35_scalar_policy");
       amdgpu::ComputeUnitCore::Config config{};
@@ -196,8 +333,7 @@ TEST(Rdna35ScalarFp, InheritedNanPolicyAndAliasing) {
           } else {
             EXPECT_EQ(actual, test.expected);
           }
-          const uint32_t causes =
-              semantics == amdgpu::ArithmeticSemantics::Compatibility ? test.causes : 0;
+          const uint32_t causes = semantics == amdgpu::ArithmeticSemantics::Loose ? 0 : test.causes;
           EXPECT_EQ(wave->trapsts(), 0x100U | causes);
           EXPECT_EQ(wave->pending_alu_causes(), causes);
           EXPECT_TRUE(wave->read_scc());
@@ -230,7 +366,7 @@ protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = GetParam().arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -372,10 +508,8 @@ TEST_P(ScalarF16ConstantTest, LowAndHighConversionsUseNumericInlineFloats) {
   for (const InlineCase &test : kInlineCases) {
     SCOPED_TRACE(test.source);
     ASSERT_NO_FATAL_FAILURE(expect_sop1(kConvertLow, test.source, test.expected));
-    // gfx1201 hardware supplies the numeric float to HI despite the manuals'
-    // low-half-only F16 inline wording, which would predict zero. The gfx1250
-    // expectation extrapolates that measurement without physical qualification;
-    // the shared RDNA3.5 handler follows the same unqualified extrapolation.
+    // gfx1151 and gfx1201 both supply the numeric FP16 constant to HI.
+    // The gfx1250 expectation still needs hardware confirmation.
     ASSERT_NO_FATAL_FAILURE(expect_sop1(kConvertHigh, test.source, test.expected));
   }
 }
@@ -455,19 +589,19 @@ TEST_P(ScalarF16ConstantTest, PseudoScalarF16InlineFloatsRetainTheirRawCarrier) 
   constexpr std::array kPseudoCases{
       PseudoCase{{"v_s_exp_f16", rdna4::kVSExpF16Vop3, cdna5::kVSExpF16Vop3}, 0x3C00u, 0u, 0u},
       PseudoCase{
-          {"v_s_log_f16", rdna4::kVSLogF16Vop3, cdna5::kVSLogF16Vop3}, 0xFC00u, 0xFE00u, 0xFE00u},
+          {"v_s_log_f16", rdna4::kVSLogF16Vop3, cdna5::kVSLogF16Vop3}, 0xFC00u, 0x7E00u, 0x7E00u},
       PseudoCase{
           {"v_s_rcp_f16", rdna4::kVSRcpF16Vop3, cdna5::kVSRcpF16Vop3}, 0x7C00u, 0x8000u, 0x8174u},
       PseudoCase{
-          {"v_s_rsq_f16", rdna4::kVSRsqF16Vop3, cdna5::kVSRsqF16Vop3}, 0x7C00u, 0xFE00u, 0xFE00u},
+          {"v_s_rsq_f16", rdna4::kVSRsqF16Vop3, cdna5::kVSRsqF16Vop3}, 0x7C00u, 0x7E00u, 0x7E00u},
       PseudoCase{
-          {"v_s_sqrt_f16", rdna4::kVSSqrtF16Vop3, cdna5::kVSSqrtF16Vop3}, 0u, 0xFE00u, 0xFE00u},
+          {"v_s_sqrt_f16", rdna4::kVSSqrtF16Vop3, cdna5::kVSSqrtF16Vop3}, 0u, 0x7E00u, 0x7E00u},
   };
   // gfx1201 measurements use the low half of the FP32 inline carrier, unlike
   // numeric scalar/VALU F16 sources. CDNA5 follows that measurement without
   // physical qualification. Selectors 240..247 have a zero low half; selector
   // 248 supplies negative finite half 0xF983. Its reciprocal is subnormal 0x8174
-  // when preserved, or negative zero when flushed. Invalid domains give -qNaN.
+  // when preserved, or negative zero when flushed. Invalid domains give a quiet NaN.
   constexpr std::array<uint32_t, 9> kRawCarriers{0x3F000000u, 0xBF000000u, 0x3F800000u,
                                                  0xBF800000u, 0x40000000u, 0xC0000000u,
                                                  0x40800000u, 0xC0800000u, 0x3E22F983u};
@@ -510,5 +644,4 @@ TEST_P(ScalarF16ConstantTest, IntegerBitConsumersRetainTheFp32InlinePattern) {
     ASSERT_NO_FATAL_FAILURE(expect_sop2(test.operation, 242, 242, test.expected));
   }
 }
-
 } // namespace

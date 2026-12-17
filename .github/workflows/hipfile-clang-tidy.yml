@@ -1,4 +1,4 @@
-name: hipfile-clang-tidy
+name: "hipFile clang-tidy"
 run-name: Run clang-tidy analysis on hipFile
 
 env:
