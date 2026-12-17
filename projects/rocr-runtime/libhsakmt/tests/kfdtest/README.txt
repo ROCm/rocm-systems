@@ -61,7 +61,7 @@ Profiles (always put an outer timeout around the run):
 
 or directly:
 
-  sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<node> --gtest_filter='KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*'
+  sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<node> --gtest_filter='KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*:*_Reload*'
 
 Today reset_hws selects the same tests as reset: its only extra test, the
 _HwsOnly one, is a full-reset test, and those are left out of every profile.
@@ -113,9 +113,35 @@ rebooted, which is why the outer timeout is mandatory.
 
 Naming: tests in this lane are named KFDReset*; add the suffix _HwsOnly to a
 test that needs the HWS scheduler and _NoCwsr to one that needs
-cwsr_enable=0, and include FullReset in the name of any test that does a
-full reset, so the profiles above pick them up correctly. A test that detects
+cwsr_enable=0, include FullReset in the name of any test that does a
+full reset, and end the name with _Reload if the test needs amdgpu loaded
+with module parameters that are fixed at load time (gpu_recovery and
+debug_mask are read-only, 0444; reset_method is 0644 but the test needs it set at load),
+so the profiles above pick them up correctly. *_Reload* tests are left out of
+every profile; run them by hand in a maintenance window, see "Module-parameter
+tests" below. A test that detects
 a state later tests must not run on, but that the kernel log does not show,
 calls MarkRunUntrustworthy("<reason>") from the parent (a child reports the
 condition to the parent over its ResetPeer). The GPU-free ResetLaneLogicTest.*
 tests check this logic and run in the default per-ASIC filters.
+
+Module-parameter tests (*_Reload) - maintenance window
+
+Some tests need amdgpu loaded with specific module parameters (gpu_recovery and
+debug_mask are read-only, 0444; reset_method is 0644 but must be set at load
+for these tests). Each such test checks the parameters it needs and
+FAILS with "reset lane misconfigured: requires amdgpu.<param>==<value>
+(currently <value>)" on a box that is not loaded that way, before it touches
+the device. Run them by hand, one test per kfdtest invocation, on an otherwise
+idle box whose amdgpu can be unloaded (no display or other DRM clients). Each
+run is one critical section under a lock shared with anything else that uses
+the GPU: reload amdgpu with the test's parameters, run the test, reload amdgpu
+with the defaults:
+
+  sudo flock /tmp/gpu.lock sh -c 'modprobe -r amdgpu && modprobe amdgpu <params> &&
+      env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.<test>;
+      rc=$?; modprobe -r amdgpu && modprobe amdgpu; exit $rc'
+
+The reload with the defaults runs whatever the test result, so the box leaves
+the window in its normal configuration, and the exit status is the test's.
+Use the same lock file for every run on that box.
