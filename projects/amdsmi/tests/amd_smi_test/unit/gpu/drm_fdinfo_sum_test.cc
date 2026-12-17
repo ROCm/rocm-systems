@@ -394,9 +394,8 @@ TEST(GpuUnit, DrmFdinfoReadsIgnoreAnEarlierErrno) {
 }
 
 // drm-client-id, pasid and drm-engine-<ip> values are read as the drm-memory
-// sizes are: "-1", or a value too large for 64 bits, is not a number (sscanf()
-// with SCNu64 would read both as all-ones). The value is the first word after
-// the key, whatever blanks come before or after it.
+// sizes are: "-1", or a value too large for 64 bits, is not a number. The value
+// is the first word after the key, whatever blanks come before or after it.
 TEST(GpuUnit, DrmFdinfoSumReadsOnlyNumbersThatFit) {
   FdinfoDir dir;
   ASSERT_FALSE(dir.path().empty());

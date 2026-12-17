@@ -1,9 +1,8 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Reading DRM fdinfo for the process lists, defined in fdinfo.cc. Kept out of
-// the installed amd_smi_utils.h and fdinfo.h, and not installed itself, as
-// libamd_smi.so does not export these functions.
+// Reading DRM fdinfo for the process lists, defined in fdinfo.cc. Not
+// installed, as libamd_smi.so does not export these functions.
 
 #ifndef AMD_SMI_INCLUDE_AMD_SMI_FDINFO_H_
 #define AMD_SMI_INCLUDE_AMD_SMI_FDINFO_H_

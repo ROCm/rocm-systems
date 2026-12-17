@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #include <dirent.h>
-#include <fcntl.h>
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -11,7 +10,6 @@
 #include <cerrno>
 #include <cinttypes>
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <optional>
@@ -56,8 +54,7 @@ auto smi_amdgpu_parse_drm_memory(std::string_view line, std::string_view key, ui
 // Reads the number that the fdinfo line `line` gives for `key` (with its colon)
 // into `value`: the first word after the key, as in "drm-engine-gfx:\t5 ns".
 // Returns whether the line has that key and the word is a number that fits, as
-// smi_amdgpu_parse_drm_memory() reads one: "-1", which sscanf() with SCNu64
-// would wrap to all-ones, is not.
+// smi_amdgpu_parse_drm_memory() reads one: "-1" is not.
 static bool ParseFdinfoU64(std::string_view line, std::string_view key, uint64_t* value) {
   if (line.substr(0, key.size()) != key) {
     return false;
