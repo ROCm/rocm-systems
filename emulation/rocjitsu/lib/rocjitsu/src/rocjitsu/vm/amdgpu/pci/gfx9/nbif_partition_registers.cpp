@@ -40,9 +40,9 @@ private:
 
 } // namespace
 
-std::unique_ptr<IpBlockModel> make_nbio79_partition_registers(const GpuPciDeviceSpec &,
+std::unique_ptr<IpBlockModel> make_nbio79_partition_registers(const GpuPciDeviceSpec &spec,
                                                               IpRegisterWindow registers) {
-  return std::make_unique<NbifPartitionRegisters>(std::move(registers), 0);
+  return std::make_unique<NbifPartitionRegisters>(std::move(registers), spec.asic_revision);
 }
 
 } // namespace rocjitsu

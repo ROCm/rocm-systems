@@ -32,6 +32,7 @@ const SdmaPacketFormat &sdma_packet_format(SdmaPacketDialect dialect) {
 
 GpuTargetProfile gpu_target_profile(IsaFamily arch) {
   switch (arch) {
+  case IsaFamily::Cdna3: // gfx942
   case IsaFamily::Cdna4: // gfx950
     return {SdmaPacketDialect::LegacyExtendedCount, kGc9PageTable, nullptr};
   case IsaFamily::Cdna5: // gfx1250
@@ -41,7 +42,6 @@ GpuTargetProfile gpu_target_profile(IsaFamily arch) {
   case IsaFamily::Rdna3:
   case IsaFamily::Rdna3_5:
     return {SdmaPacketDialect::Gfx11Plus, std::nullopt, nullptr};
-  case IsaFamily::Cdna3:
   case IsaFamily::Cdna2:
   case IsaFamily::Rdna2:
     return {SdmaPacketDialect::LegacyExtendedCount, std::nullopt, nullptr};

@@ -85,7 +85,7 @@ struct ComputeHqd {
   bool active = false;
 };
 
-// Dword offsets from CP_HQD_ACTIVE in GC 9.5, GC 12.1 and the GC 12.1 MQD.
+// Dword offsets from CP_HQD_ACTIVE in GC 9.4.3, GC 9.5, GC 12.1 and the GC 12.1 MQD.
 inline constexpr uint32_t kHqdActive = 0;
 inline constexpr uint32_t kHqdVmid = 1;
 inline constexpr uint32_t kHqdBase = 6;
