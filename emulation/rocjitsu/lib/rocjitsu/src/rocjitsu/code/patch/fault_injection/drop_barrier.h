@@ -42,13 +42,19 @@ struct PhysicalDropSite {
   std::optional<uint64_t> peer_offset;
 };
 
-/// @brief CDNA5 named barrier proof. Only the completing pair is dropped.
+struct BarrierCountSetup {
+  StaticBarrierMember mov;
+  uint32_t count;
+};
+
+/// @brief CDNA5 named barrier proof. Only the completing pair is dropped by Drop.
 /// The last join associates the fixed-zero leave with the pair's workgroup ID.
 struct NamedBarrierLifecycle {
   StaticBarrierMember init;
   std::vector<StaticBarrierMember> joins;
   StaticBarrier pair;
   StaticBarrierMember leave;
+  std::optional<BarrierCountSetup> count_setup;
 };
 
 /// @brief Context-bound exact handle with inspectable selection facts.
