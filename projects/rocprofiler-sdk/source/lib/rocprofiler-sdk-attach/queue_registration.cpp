@@ -24,6 +24,7 @@
 #include "queue_registration.hpp"
 #include "table.hpp"
 
+#include "lib/common/mpl.hpp"
 #include "lib/common/static_object.hpp"
 
 #include <algorithm>
@@ -33,14 +34,8 @@ namespace
 {
 using callback_t = void (*)(hsa_status_t status, hsa_queue_t* source, void* data);
 
-template <typename Tp>
-struct second_function_arg;
-
-template <typename RetT, typename FirstT, typename SecondT>
-struct second_function_arg<RetT (*)(FirstT, SecondT)>
-{
-    using type = SecondT;
-};
+template <typename... Args>
+std::tuple<Args...> as_tuple(rocprofiler::common::mpl::type_list<Args...>);
 
 struct queue_entry_t
 {
@@ -133,9 +128,11 @@ finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
        registration->hsa_amd_queue_intercept_register_fn == nullptr)
         return HSA_STATUS_ERROR_NOT_INITIALIZED;
 
-    using enable_type = typename second_function_arg<decltype(
-        registration->hsa_amd_profiling_set_profiler_enabled_fn)>::type;
-    auto status       = registration->hsa_amd_profiling_set_profiler_enabled_fn(
+    using enable_args_type  = rocprofiler::common::mpl::function_traits<decltype(
+        registration->hsa_amd_profiling_set_profiler_enabled_fn)>::args_type;
+    using enable_args_tuple = decltype(as_tuple(enable_args_type{}));
+    using enable_type       = std::tuple_element_t<1, enable_args_tuple>;
+    auto status             = registration->hsa_amd_profiling_set_profiler_enabled_fn(
         new_queue, static_cast<enable_type>(true));
     if(status != HSA_STATUS_SUCCESS) return status;
 
@@ -331,6 +328,9 @@ create_amd_queue(hsa_agent_t agent, hsa_amd_queue_create_desc_t* descs, uint32_t
             continue;
         }
 
+        constexpr uint16_t device_memory_flags = HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF |
+                                                 HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR;
+        desc.flags &= static_cast<uint16_t>(~device_memory_flags);
         desc.queue = new_queue;
     }
 
