@@ -581,6 +581,7 @@ class CodeGenerator:
         'image_store': 'vmem_store',
         'image_atomic': 'vmem_atomic',
         'image_sample': 'vmem_load',
+        'bvh_load': 'vmem_load',
     }
     _MEMORY_CLASSES = frozenset(_MEMORY_ISSUE_KINDS) - {'ds_barrier_arrive_async'}
 
@@ -712,7 +713,9 @@ class CodeGenerator:
             )
         if arch in ('rdna1', 'rdna2') and self._image_sample_form(name):
             return True
-        if arch == 'rdna4' and name in self._RDNA4_GATHER_OPS:
+        if arch == 'rdna4' and (
+            name in self._RDNA4_GATHER_OPS or name == 'IMAGE_GET_LOD'
+        ):
             return True
         return (
             arch in self._IMAGE_MEMORY_ARCHITECTURES
@@ -775,6 +778,8 @@ class CodeGenerator:
         )
 
     def _image_instruction_form(self, name: str) -> _ImageInstructionForm:
+        if name == 'IMAGE_GET_LOD':
+            return _ImageInstructionForm(sampled=True)
         if name == 'IMAGE_MSAA_LOAD':
             return _ImageInstructionForm(msaa=True)
         if name.startswith('IMAGE_ATOMIC_'):
@@ -1528,14 +1533,14 @@ class CodeGenerator:
             and sem.name == 'V_CNDMASK_B32'
         ):
             return 1 << 31
-        if self.isa_spec.arch_name in ('rdna3', 'rdna4'):
+        if self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4'):
+            # Moves that stage SRC0 themselves apply signs after resolving M0.
+            if self._semantic_stages_src0(sem):
+                return 0
             if sem.name in ('V_MOV_B32', 'V_MOVRELD_B32', 'V_CNDMASK_B32'):
                 return 1 << 31
             if sem.name == 'V_MOV_B16':
                 return 1 << 15
-            # Relative-source moves apply signs after resolving M0.
-            if sem.semantic_class == 'vector_movrel':
-                return 0
         if sem.name == 'V_PK_FMAC_F16':
             return 0
         bit = {
@@ -8424,16 +8429,18 @@ class CodeGenerator:
         # and GFX12 VIMAGE/VSAMPLE carry five/four explicit selectors. Decode
         # the machine-inst fields for execution while retaining operand widths
         # for static liveness.
-        if (
-            cls == 'image_bvh'
-            and self.isa_spec.profile.has_gfx11_image_address_extension
+        if cls == 'image_bvh' and (
+            self.isa_spec.profile.has_gfx11_image_address_extension
+            or self.isa_spec.arch_name == 'rdna4'
         ):
             wide = str(inst.name == 'IMAGE_BVH64_INTERSECT_RAY').lower()
             L = [
                 '  std::unique_ptr<amdgpu::VectorMemState> d = acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);',
                 f'  {self._memory_cache_policy()}',
             ]
-            self._append_wait_counter_type(L, sem, 'buffer_load')
+            self._append_wait_counter_type(
+                L, sem, self._memory_issue_semantic_class(sem)
+            )
             L += [
                 '  if (amdgpu::prepare_bvh_intersection(wf, *d, inst_,',
                 f'                                       raw_encoding(), {wide}).failed()) return;',
@@ -8613,7 +8620,7 @@ class CodeGenerator:
             return '\n'.join(L)
         gfx12_sample = (
             self.isa_spec.arch_name == 'rdna4'
-            and cls == 'image_sample'
+            and (cls == 'image_sample' or image_name == 'IMAGE_GET_LOD')
             and self._uses_image_access_or_sample(image_name)
         )
         if (
@@ -8965,6 +8972,8 @@ class CodeGenerator:
         if kind is None:
             return None
         waitcnt_family = self.isa_spec.profile.waitcnt_family
+        if sem_class == 'bvh_load' and waitcnt_family == 'gfx12':
+            return 'amdgpu::WaitCounterType::BVHCNT'
         if sem_class == 'image_sample' and waitcnt_family == 'gfx12':
             return 'amdgpu::WaitCounterType::SAMPLECNT'
         if waitcnt_family not in ('gfx9', 'gfx10', 'gfx11', 'gfx12'):
@@ -9180,6 +9189,8 @@ class CodeGenerator:
 
     def _memory_issue_semantic_class(self, sem: InstructionSemantics) -> str:
         """Return the issue-metadata variant for one decoded instruction."""
+        if self.isa_spec.arch_name == 'rdna4' and sem.semantic_class == 'image_bvh':
+            return 'bvh_load'
         if (
             self.isa_spec.profile.has_gfx11_image_address_extension
             and sem.semantic_class == 'image_bvh'
@@ -12627,9 +12638,13 @@ class CodeGenerator:
                                 assert form is not None
                                 mode = form.sample_mode
                                 split_route = (
-                                    self.isa_spec.profile.has_gfx11_image_address_extension
-                                    or gfx12
-                                ) and self._uses_image_access_or_sample(inst.name)
+                                    not query
+                                    and (
+                                        self.isa_spec.profile.has_gfx11_image_address_extension
+                                        or gfx12
+                                    )
+                                    and self._uses_image_access_or_sample(inst.name)
+                                )
                                 sampler = 'inst_.samp' if gfx12 else 'inst_.ssamp * 4'
                                 fields = [
                                     f'.sampler = uint16_t({sampler})',
@@ -14709,6 +14724,15 @@ class CodeGenerator:
                                 and self._pseudo_scalar_f16_uses_raw_inline(inst_sem)
                             ):
                                 inline_format = 'F32'
+                            elif (
+                                self.isa_spec.arch_name == 'rdna4'
+                                and opnd.name == 'src0'
+                                and opnd.data_format_name
+                                in ('FMT_NUM_PK2_FP8', 'FMT_NUM_PK2_BF8')
+                            ):
+                                # Packed widening uses FP32 inline bits. Keep
+                                # the VOP1 VGPR selector's high-half bit.
+                                inline_format = 'F32'
                             elif opnd.data_format_name == 'FMT_NUM_BF16':
                                 inline_format = (
                                     'F32'
@@ -14880,11 +14904,12 @@ class CodeGenerator:
                         'rdna2',
                         'rdna3',
                         'rdna3_5',
+                        'rdna4',
                     ):
                         ctor_body_parts.append(
                             'if (mimg_has_status(&inst_, true)) flags_ |= INCLUDES_UNWRITTEN_LAST_VGPR;'
                         )
-                        if self.isa_spec.profile.has_gfx11_image_address_extension:
+                        if self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4'):
                             ctor_body_parts.append(
                                 'else if (inst_.tfe) flags_ |= RESERVES_UNWRITTEN_VGPR;'
                             )
@@ -15144,7 +15169,12 @@ class CodeGenerator:
                             not _mem_sem.semantic_class.startswith('image_')
                             or self._uses_image_access_or_sample(inst.name)
                             or self._memory_issue_semantic_class(_mem_sem)
-                            in ('buffer_store', 'buffer_load', 'buffer_atomic')
+                            in (
+                                'buffer_store',
+                                'buffer_load',
+                                'buffer_atomic',
+                                'bvh_load',
+                            )
                         )
                     ):
                         ctor_body_parts.append(
@@ -15810,7 +15840,7 @@ class CodeGenerator:
                                         if index == 1
                                         and inst.name == 'V_CNDMASK_B32'
                                         and self.isa_spec.arch_name
-                                        in ('rdna2', 'rdna3', 'rdna4')
+                                        in ('rdna2', 'rdna3', 'rdna3_5', 'rdna4')
                                         else ''
                                     )
                                     _dpp_source_setup += (
@@ -16327,14 +16357,7 @@ class CodeGenerator:
                                     '    amdgpu::arith::execute_move32(*this, wf, vdst, src0);\n'
                                     '    return;\n  }\n'
                                 )
-                            if (
-                                inst.name == 'V_MOV_B16'
-                                and self.isa_spec.arch_name == 'rdna3_5'
-                            ):
-                                # gfx1150's inherited MOV ignores encoded sign modifiers,
-                                # matching gen_integer16's non-DPP binding.
-                                sign_fields = None
-                            elif _enc_upper == 'ENC_VOP3':
+                            if _enc_upper == 'ENC_VOP3':
                                 sign_fields = 'inst_.abs', 'inst_.neg'
                             elif any(_dpp_sign_bits[:1]):
                                 sign_fields = (
@@ -16464,7 +16487,7 @@ class CodeGenerator:
                         query_inputs = None
                         if resource_info or gfx10_get_lod:
                             query_inputs = 'inst_.dmask'
-                        elif extended_image_addresses and inst.name == 'IMAGE_GET_LOD':
+                        elif inst.name == 'IMAGE_GET_LOD':
                             query_inputs = 'inst_.dmask || inst_.lwe'
                         static_coordinate_count = (
                             f'({query_inputs}) ? ({coordinate_count}) : 0u'
@@ -16896,6 +16919,10 @@ class CodeGenerator:
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/image_transfer.h', False)
                     )
+                if (
+                    self.isa_spec.profile.has_gfx11_image_address_extension
+                    or self.isa_spec.arch_name == 'rdna4'
+                ) and any(i.name in MIMG_BVH_INSTRUCTIONS for i in all_insts):
                     cpp_includes.append(
                         ('rocjitsu/vm/amdgpu/cu/graphics/bvh_intersection.h', False)
                     )

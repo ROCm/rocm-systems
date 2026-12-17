@@ -86,13 +86,13 @@ void getMemoryObjectBatchPairs(hip::Device* device, void* const* srcs, void* con
                                 std::vector<amd::Memory*>& src_memories,
                                 std::vector<amd::Memory*>& dst_memories,
                                 std::vector<size_t>& src_offsets,
-                                std::vector<size_t>& dst_offsets) {
+                                std::vector<size_t>& dst_offsets, size_t* object_count) {
   amd::Device* currentDev = (device != nullptr) ? device->devices()[0] : nullptr;
 
   amd::MemObjMap::FindMemObjBatchPairs(reinterpret_cast<const void* const*>(srcs),
                                         reinterpret_cast<const void* const*>(dsts), count,
                                         src_memories, dst_memories, src_offsets, dst_offsets,
-                                        currentDev);
+                                        currentDev, object_count);
 
   // Process each result for arena memory and Windows-specific offset adjustments
   for (size_t i = 0; i < count; ++i) {
@@ -3217,6 +3217,203 @@ struct BatchCopyClassification {
   std::vector<size_t> host_to_host_indices;
 };
 
+// Merges adjacent copies of a batch into one op, since the host cost is per copy. Only copies
+// whose path (shader or SDMA) is known here merge: peer-to-peer and device-to-device ones, not
+// imported (IPC/VMM) or host-direct memory, swap or indirect entries, nor batches with waits,
+// signals, or attributes that ask for individual copies or broadcasts. The path follows the
+// device's copy cutoffs (Settings::useShaderCopy), and the part, the copy and the result must take
+// the same path.
+//
+// The limits follow the batch: the number of distinct memory objects the batched lookup saw and
+// the sizes of the entries.
+// - The order is probed over 2 * objects entries. The first entry that continues the last op makes
+//   the batch sequential; none makes it interleaved, where a table keeps the last op per
+//   (source, destination) pair. Only SDMA copies merge through it, since shader copies gain little
+//   in that order.
+// - Shader copies need about kEntriesPerDispatch entries per size class, because copyBufferBatch
+//   issues one dispatch per class and merged ops have many sizes.
+// - ROCr's SDMA batch copy folds copies with the same source and size into one packet, which
+//   merging loses. Sequential merging still wins at any size, and the pair table needs four
+//   windows of entries to pay for itself, unless DEBUG_CLR_ENABLE_ABCE is set.
+class BatchCopyMerger {
+ public:
+  struct SizeStats {
+    size_t min;    //!< Smallest non-zero size, SIZE_MAX when there is none
+    size_t max;
+    size_t total;
+  };
+
+  // `objects` is the number of distinct memory objects of the batch, 0 when unknown.
+  BatchCopyMerger(const device::Settings& settings, size_t count, const SizeStats& sizes,
+                  size_t objects, const hipExtMemcpyAttributes* attrs, size_t numAttrs,
+                  bool hasWaitSignal)
+      : settings_(settings),
+        objects_(objects != 0 ? objects : kMaxWindow / 2),
+        window_(std::min(std::max(2 * objects_, kMinWindow), kMaxWindow)) {
+    // A merged op is at most the bytes of its pair; a call has one source and objects - 1
+    // destinations in the common case.
+    const size_t pairs = std::max<size_t>(objects_, 2) - 1;
+    const size_t largestMerged = std::max(sizes.total / pairs, sizes.min);
+    const size_t classes = amd::mostBitSet64(largestMerged / sizes.min) + 1;
+    shaderBatch_ = count >= kEntriesPerDispatch * classes;
+    tableBatch_ = DEBUG_CLR_ENABLE_ABCE || count >= 4 * window_;
+    // Without a preference only peer-to-peer copies above the P2P cutoff take SDMA.
+    anySdma_ = !settings.useShaderCopy(sizes.max, true);
+    // Copies that ask to be issued individually, or as a broadcast, are not merged.
+    bool individual = false;
+    for (size_t a = 0; a < numAttrs; ++a) {
+      anySdma_ = anySdma_ || (attrs[a].flags & hipMemcpyFlagExtPreferCE) != 0;
+      individual = individual ||
+          (attrs[a].flags & (hipMemcpyFlagExtPreferLinear | hipMemcpyFlagExtPreferBroadcast)) != 0;
+    }
+    enabled_ = !hasWaitSignal && !individual && settings.rocr_backend_ &&
+        (shaderBatch_ || anySdma_);
+  }
+
+  // False once no copy of the batch can merge; the caller then skips merge().
+  bool enabled() const { return enabled_; }
+
+  // Merges the copy into an op of `ops` (the executing device's) that it continues, and returns
+  // true; otherwise the caller appends it, as entry `entry`.
+  bool merge(std::vector<amd::BatchCopyOp>& ops, int device, size_t entry, bool isP2P,
+             amd::Memory* src, amd::Memory* dst, size_t srcOffset, size_t dstOffset, size_t size,
+             const amd::CopyMetadata& metadata) {
+    const bool sdma = onSdma(isP2P, size, metadata);
+    if (!sdma && (!shaderBatch_ || interleaved_)) return false;
+    if (imported(*src) || imported(*dst) || hostDirect(*src) || hostDirect(*dst) ||
+        !(isP2P || (getMemoryType(src) == hipMemoryTypeDevice &&
+                    getMemoryType(dst) == hipMemoryTypeDevice))) {
+      return false;
+    }
+    if (!ops.empty() &&
+        extend(ops.back(), isP2P, sdma, src, dst, srcOffset, dstOffset, size, metadata)) {
+      decided_ = true;  // sequential: entries continue the last op
+      return true;
+    }
+    if (!decided_) {
+      if (entry < window_) return false;
+      // Nothing in the window continued the last op: only the pair table can merge from here on.
+      decided_ = true;
+      interleaved_ = true;
+      enabled_ = anySdma_ && tableBatch_;
+    }
+    if (!interleaved_ || !enabled_) return false;
+    if (!reviewed_ && entry >= 3 * window_) {
+      reviewed_ = true;
+      if (hits_ == 0) {
+        enabled_ = false;  // no pair recurred either: nothing in this batch merges
+        return false;
+      }
+    }
+    return sdma &&
+        mergeThroughTable(ops, device, isP2P, src, dst, srcOffset, dstOffset, size, metadata);
+  }
+
+ private:
+  // Merging this many entries saves about as much as one extra shader dispatch costs.
+  static constexpr size_t kEntriesPerDispatch = 64;
+  static constexpr size_t kMinWindow = 4;
+  static constexpr size_t kMaxWindow = 64;
+
+  struct HostDirect {
+    const amd::Memory* mem = nullptr;
+    bool direct = false;
+  };
+
+  struct Slot {
+    const amd::Memory* src = nullptr;
+    const amd::Memory* dst = nullptr;
+    int device = -1;
+    size_t op = 0;  //!< Index of the pair's last op in the device's vector
+  };
+
+  // Imported memory can have another physical owner than its device view, which changes the copy
+  // path.
+  static bool imported(const amd::Memory& mem) { return mem.ipcShared() || mem.vmmImported(); }
+
+  // Hash for the power-of-two tables. The memory objects sit at regular strides, which would leave
+  // the low bits of the addresses constant, so the bits are mixed.
+  static size_t hashPointers(const void* a, const void* b = nullptr) {
+    return static_cast<size_t>((reinterpret_cast<uintptr_t>(a) * 0x9E3779B97F4A7C15ull ^
+                                reinterpret_cast<uintptr_t>(b) * 0xC2B2AE3D27D4EB4Full) >> 32);
+  }
+
+  // Memory the backend accesses directly from the host (such as fine-grained system memory) has its
+  // own path rules, so it is kept out instead of described to the shared rule. Cached per memory
+  // object in a table of two slots per object; a memory without a device allocation yet is not
+  // merged, and is not allocated here.
+  bool hostDirect(amd::Memory& mem) {
+    if (hostDirect_.empty()) hostDirect_.resize(amd::nextPowerOfTwo(2 * objects_));
+    HostDirect& entry = hostDirect_[hashPointers(&mem) & (hostDirect_.size() - 1)];
+    if (entry.mem != &mem) {
+      const device::Memory* devMem = mem.getDeviceMemory(*mem.getContext().devices()[0], false);
+      entry = {&mem, devMem == nullptr || devMem->isHostMemDirectAccess()};
+    }
+    return entry.direct;
+  }
+
+  // The path of a non-imported copy between device memory, as the blit manager decides it. Imported
+  // and host-direct memory never get here, so the memory-specific exceptions do not apply.
+  bool onSdma(bool isP2P, size_t size, const amd::CopyMetadata& metadata) const {
+    switch (metadata.copyEnginePreference_) {
+      case amd::CopyMetadata::BLIT:
+        return false;
+      case amd::CopyMetadata::SDMA:
+        return true;
+      default:
+        return !settings_.useShaderCopy(size, isP2P);
+    }
+  }
+
+  // Extends `last` if the copy continues it: same memory objects and linear copy attributes,
+  // adjacent ranges, and the part, the copy and the result all take the copy's path.
+  bool extend(amd::BatchCopyOp& last, bool isP2P, bool sdma, const amd::Memory* src,
+              const amd::Memory* dst, size_t srcOffset, size_t dstOffset, size_t size,
+              const amd::CopyMetadata& metadata) const {
+    if (last.srcMemory != src || last.dstMemory != dst ||
+        last.metadata.flags_ != metadata.flags_ ||
+        metadata.copyOpType_ != amd::CopyMetadata::kCopyOpLinear ||
+        last.srcOffset + last.size != srcOffset || last.dstOffset + last.size != dstOffset ||
+        onSdma(isP2P, last.size, metadata) != sdma ||
+        onSdma(isP2P, last.size + size, metadata) != sdma) {
+      return false;
+    }
+    last.size += size;
+    return true;
+  }
+
+  // The last op per (source, destination) pair of an interleaved batch, in a table of two slots per
+  // possible pair; a pair that collides evicts the other.
+  bool mergeThroughTable(std::vector<amd::BatchCopyOp>& ops, int device, bool isP2P,
+                         amd::Memory* src, amd::Memory* dst, size_t srcOffset, size_t dstOffset,
+                         size_t size, const amd::CopyMetadata& metadata) {
+    if (slots_.empty()) slots_.resize(amd::nextPowerOfTwo(2 * objects_ * objects_));
+    Slot& slot = slots_[hashPointers(src, dst) & (slots_.size() - 1)];
+    if (slot.src == src && slot.dst == dst && slot.device == device &&
+        extend(ops[slot.op], isP2P, true, src, dst, srcOffset, dstOffset, size, metadata)) {
+      ++hits_;
+      return true;
+    }
+    slot = {src, dst, device, ops.size()};  // the op the caller appends next
+    return false;
+  }
+
+  const device::Settings& settings_;
+  const size_t objects_;   //!< Distinct memory objects of the batch
+  const size_t window_;    //!< Entries probed for the order
+  bool shaderBatch_ = false;  //!< The batch is large enough to merge shader copies
+  bool tableBatch_ = false;   //!< The batch is large enough for the pair table
+  bool anySdma_ = false;      //!< Some copy of the batch can take SDMA
+  bool enabled_ = false;
+  bool decided_ = false;      //!< The order is known: at the first hit, or at the end of the window
+  bool reviewed_ = false;     //!< The zero-hit shutoff was checked, from 3 windows on
+  bool interleaved_ = false;  //!< Entries do not continue the last op
+  size_t hits_ = 0;           //!< Entries merged through the table
+  // The tables are allocated on first use: most batches never consult them.
+  std::vector<Slot> slots_;
+  std::vector<HostDirect> hostDirect_;
+};
+
 // Classifies every entry of a batch that passed ihipValidateMemcpyBatch. Shared by the immediate
 // submission path and the graph node path.
 static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
@@ -3237,6 +3434,7 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
   std::vector<amd::Memory*> dstMemories(count, nullptr);
   std::vector<size_t> srcOffsets(count, 0);
   std::vector<size_t> dstOffsets(count, 0);
+  size_t objectCount = 0;
 
   // Hoisted device fetch: avoid repeated TLS lookups inside the batched lookup and per-iteration
   // validation below. Do NOT insert hip::setCurrentDevice() between this point and the loop end.
@@ -3248,13 +3446,17 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
 
   // Batched memory object lookup for src/dst pairs with single lock acquisition
   getMemoryObjectBatchPairs(dev, srcs, dsts, count, srcMemories, dstMemories, srcOffsets,
-                            dstOffsets);
+                            dstOffsets, &objectCount);
 
   size_t validateAttrIdx = 0;
+  BatchCopyMerger::SizeStats sizeStats{SIZE_MAX, 0, 0};
   for (size_t i = 0; i < count; ++i) {
     if (sizes[i] == 0) {
       continue;
     }
+    sizeStats.min = std::min(sizeStats.min, sizes[i]);
+    sizeStats.max = std::max(sizeStats.max, sizes[i]);
+    sizeStats.total += sizes[i];
     // Indirect copies pass a sizeof(void*) pointer-holder on the indirect side and
     // dereference the real buffer on-device at execution time, so sizes[i] describes
     // the eventual data buffer.
@@ -3350,6 +3552,8 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
   const unsigned int kExtOpFlagMask =
       hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
   size_t attrIdx = 0;
+  BatchCopyMerger merger(stream.device().settings(), count, sizeStats, objectCount, attrs,
+                         numAttrs, waits != nullptr || signals != nullptr);
 
   auto classifyEntries = [&](auto waitSignalTag) -> hipError_t {
     constexpr bool withWaitSignal = decltype(waitSignalTag)::value;
@@ -3510,7 +3714,10 @@ static hipError_t ClassifyMemcpyBatch(void** dsts, void** srcs, size_t* sizes, s
             tailMeta.copyOpType_ = amd::CopyMetadata::kCopyOpLinear;
             ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i] + sizeB,
                              dstOffsets[i] + sizeB, sizes[i] - sizeB, tailMeta);
-          } else {
+          } else if (!merger.enabled() ||
+                     !merger.merge(ops, device_id, i, type == hipCopyBufferP2P, srcMemories[i],
+                                   dstMemories[i], srcOffsets[i], dstOffsets[i], sizes[i],
+                                   metadata)) {
             ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i], dstOffsets[i], sizes[i],
                              metadata, sizeB);
             if constexpr (withWaitSignal) ops.back().wait = wait;

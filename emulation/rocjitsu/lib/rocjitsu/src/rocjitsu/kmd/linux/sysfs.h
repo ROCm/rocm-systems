@@ -17,6 +17,12 @@
 
 namespace rocjitsu {
 
+/// Best-effort cleanup of a generated tree. Traversal pins directory
+/// descriptors against application replacement and never follows symlinks.
+void remove_generated_tree(const std::string &path);
+void retry_generated_tree_cleanup();
+std::string make_guest_topology_dir();
+
 /// @brief Generates a sysfs-compatible KFD topology directory for ROCR discovery.
 ///
 /// @details ROCR's libhsakmt reads GPU topology from
@@ -27,6 +33,8 @@ namespace rocjitsu {
 /// require HSA_MODEL_LIB).
 class Sysfs {
 public:
+  enum class PeerLinks { None, LegacyXgmi, Pcie };
+
   /// @brief GPU configuration for sysfs topology generation.
   struct GpuInfo {
     // Identification
@@ -140,13 +148,12 @@ public:
 
   /// @brief Generate the sysfs topology directory for multiple GPUs.
   /// @param gpus Per-GPU configurations. Each gets its own topology node.
-  /// @param publish_peer_links Whether to publish legacy XGMI discovery metadata.
-  /// Explicit manifests leave this false even when their modeled local routes
-  /// execute; zero P2P counts prevent libhsakmt from inferring native XGMI.
-  std::string generate(const std::vector<GpuInfo> &gpus, bool publish_peer_links = true);
+  /// @param peers Discovery policy for all pairs of GPUs in this node.
+  std::string generate(const std::vector<GpuInfo> &gpus, PeerLinks peers = PeerLinks::LegacyXgmi);
 
   /// @brief Get the generated KFD topology path (empty if not yet generated).
   const std::string &path() const { return topology_dir_; }
+  bool metadata_limited() const { return metadata_limited_; }
 
   /// @brief Get the generated DRM sysfs path (empty if not yet generated).
   const std::string &drm_path() const { return drm_dir_; }
@@ -166,6 +173,7 @@ private:
   GpuInfo gpu_info_{};
   std::vector<BackingFile> pending_files_;
   bool generation_failed_ = false;
+  bool metadata_limited_ = false;
 
   void queue_file(const std::string &path, const std::string &content);
   void make_dir(const std::string &path);
@@ -173,7 +181,7 @@ private:
   void write_system_properties(uint32_t num_devices);
   void write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links);
   void write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, const GpuInfo &gpu,
-                      uint32_t total_gpus, bool publish_peer_links);
+                      uint32_t total_gpus, PeerLinks peers);
   void write_drm_tree(const std::vector<GpuInfo> &gpus);
 };
 
