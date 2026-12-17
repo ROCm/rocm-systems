@@ -99,14 +99,8 @@ class TestMIGPUSpecs:
         assert MIGPUSpecs.get_memory_levels(gpu_arch) == ["LDS", "L0", "L1", "L2"]
 
     @pytest.mark.parametrize("gpu_arch", ["gfx1170", "gfx1171"])
-    def test_gfx117x_roofline_matches_gfx115x_without_wmma(self, gpu_arch):
-        assert gpu_arch in MIGPUSpecs.get_roofline_archs()
-        assert MIGPUSpecs.get_roofline_data_types(
-            gpu_arch
-        ) == MIGPUSpecs.get_roofline_data_types("gfx1153")
-        assert MIGPUSpecs.get_roofline_bandwidth(
-            gpu_arch
-        ) == MIGPUSpecs.get_roofline_bandwidth("gfx1153")
+    def test_gfx117x_has_no_roofline(self, gpu_arch):
+        assert gpu_arch not in MIGPUSpecs.get_roofline_archs()
 
     # -- is_partition_supported ----------------------------------------------
 

@@ -18,7 +18,6 @@ class gfx1171_soc(OmniSoC_Base):
 
         # GFX11.5-base defaults; not confirmed against GFX11.7 hardware.
         self._mspec.lds_banks_per_cu = 32
-        self._mspec.pipes_per_gpu = 2
 
     @demarcate
     def profiling_setup(self) -> Optional[List[str]]:

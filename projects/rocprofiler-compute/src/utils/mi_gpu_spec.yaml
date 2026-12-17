@@ -662,10 +662,6 @@ mi_gpu_spec:
           GL1C: 4
           GL2A: 4
           GL2C: 4
-        roofline:
-          bandwidth: [L2, L1, L0, LDS]
-          valu: [FP16, BF16, FP32, FP64, I8, I32, I64]
-          wmma: []  # no WMMA counters to plot against
         models:
           - gpu_model: gfx1170
             design:
@@ -688,10 +684,6 @@ mi_gpu_spec:
           GL1C: 4
           GL2A: 4
           GL2C: 4
-        roofline:
-          bandwidth: [L2, L1, L0, LDS]
-          valu: [FP16, BF16, FP32, FP64, I8, I32, I64]
-          wmma: []  # no WMMA counters to plot against
         models:
           - gpu_model: gfx1171
             design:
