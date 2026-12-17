@@ -48,7 +48,8 @@ auto smi_amdgpu_list_kfd_processes(const SmiKfdProcessLister& list, uint32_t exp
  *  @brief While one lives on a thread, the GPU process lists that the thread
  *  builds share the first listing of KFD processes that succeeds, so that a
  *  call over several GPUs lists the processes once. A failed listing is not
- *  shared. A scope made inside another starts without a listing. Make one on
+ *  shared. Only the list of the GPU that listed is kept for the cache period.
+ *  A scope made inside another starts without a listing. Make one on
  *  the stack: it must end on the thread that made it, and before any scope
  *  made after it on that thread.
  */

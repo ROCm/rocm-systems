@@ -1278,6 +1278,65 @@ TEST(GpuUnit, ProcessListByPidListsTheKfdProcessesOnce) {
   EXPECT_EQ(g_listings.load(), 2);
 }
 
+namespace {
+
+// A call over several GPUs builds a later GPU's list from the first GPU's
+// listing, which is as old as that read, so it does not keep that list for the
+// cache period: a list of that GPU after the call lists the processes again, and
+// finds one that started after the call. The GPU that listed keeps its list.
+// `is_kfd_process_on_first` picks which of the two places that keep a list the
+// call reaches: with a process in the listing, the one after the list is built;
+// without, the one for an empty listing.
+void ExpectOnlyTheListingGpuKeepsItsList(bool is_kfd_process_on_first) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  constexpr uint32_t kOnFirst = 4278;
+  constexpr uint32_t kStartedLater = 4279;
+  if (is_kfd_process_on_first) {
+    AddProcessOnGpu(&roots, kOnFirst, kKfdGpuId, kBdfText);
+  }
+  TestGpu first;
+  TestGpu second("card10", OtherTestBdf(), kOtherKfdGpuId);
+  ScopedKfdNode first_node(kKfdGpuId, first.index());
+  ScopedKfdNode second_node(kOtherKfdGpuId, second.index());
+  ScopedKfdProcessLister lister(CountListing);
+  // A minute, so that a list kept by the call would be served below.
+  ScopedProcessListCacheMs cache_period(60000);
+  g_listings = 0;
+  amdsmi_processor_handle handles[] = {first.handle(), second.handle()};
+  uint32_t num_pids = 4;
+  amdsmi_proc_info_by_pid_t by_pid[4] = {};
+  ASSERT_EQ(amdsmi_get_gpu_process_list_by_pid(handles, 2, by_pid, &num_pids),
+            AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(g_listings.load(), 1);
+  ASSERT_EQ(num_pids, is_kfd_process_on_first ? 1U : 0U);
+
+  AddProcessOnGpu(&roots, kStartedLater, kOtherKfdGpuId, kOtherBdfText);
+  uint32_t num_processes = 4;
+  amdsmi_proc_info_t list[4] = {};
+  ASSERT_EQ(amdsmi_get_gpu_process_list(second.handle(), &num_processes, list),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_listings.load(), 2) << "the second GPU's list was kept by the call";
+  ASSERT_EQ(num_processes, 1U);
+  EXPECT_EQ(list[0].pid, kStartedLater);
+
+  num_processes = 4;
+  ASSERT_EQ(amdsmi_get_gpu_process_list(first.handle(), &num_processes, list),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_listings.load(), 2) << "the first GPU's list was not kept";
+  EXPECT_EQ(num_processes, is_kfd_process_on_first ? 1U : 0U);
+}
+
+}  // namespace
+
+TEST(GpuUnit, ProcessListByPidKeepsOnlyTheListOfTheGpuThatListed) {
+  ExpectOnlyTheListingGpuKeepsItsList(true);
+}
+
+TEST(GpuUnit, ProcessListByPidKeepsOnlyTheEmptyListOfTheGpuThatListed) {
+  ExpectOnlyTheListingGpuKeepsItsList(false);
+}
+
 // A scope made inside another starts without a listing, and once it ends the
 // outer one is the thread's scope again, with its listing.
 TEST(GpuUnit, ProcessListingScopesNest) {

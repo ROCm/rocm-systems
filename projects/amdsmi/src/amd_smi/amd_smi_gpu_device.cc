@@ -222,8 +222,8 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     cache_ptr = compute_process_cache_map[gpu_id_].get();
   }
   // Held through the refresh, so a call that waits here while another call
-  // refreshes this GPU's list may get that list, if the refresh succeeds and is
-  // still within the cache period, instead of reading it again.
+  // refreshes this GPU's list may get that list, if the refresh succeeds and
+  // keeps it and it is still within the cache period, instead of reading it again.
   std::lock_guard<std::mutex> lock(cache_ptr->mtx);
   if (cache_ptr->is_valid &&
       std::chrono::steady_clock::now() - cache_ptr->updated <= ComputeProcessCacheDuration()) {
@@ -234,11 +234,11 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
   // List the KFD processes by PID only; each one's stats are read below, for
   // this GPU. A call over several GPUs shares one listing (SmiKfdListingScope).
   SmiKfdListingScope* const scope = SmiKfdListingScope::Current();
+  // False where the list is built from the listing that another GPU of the
+  // call made: as old as that read, it is not kept for the cache period.
+  const bool is_listed_here = scope == nullptr || !scope->listing.has_value();
   std::vector<rsmi_process_info_t> listed;
-  const std::vector<rsmi_process_info_t>* listing = &listed;
-  if (scope != nullptr && scope->listing.has_value()) {
-    listing = &*scope->listing;
-  } else {
+  if (is_listed_here) {
     const amdsmi_status_t list_status =
         smi_amdgpu_list_kfd_processes(KfdProcessLister(), cache_ptr->num_kfd_processes, &listed);
     if (list_status != AMDSMI_STATUS_SUCCESS) {
@@ -246,17 +246,18 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     }
     if (scope != nullptr) {
       scope->listing = std::move(listed);
-      listing = &*scope->listing;
     }
   }
-  const std::vector<rsmi_process_info_t>& procs = *listing;
+  const std::vector<rsmi_process_info_t>& procs = (scope != nullptr) ? *scope->listing : listed;
   cache_ptr->num_kfd_processes = static_cast<uint32_t>(procs.size());
   // Without a KFD process there is nothing to place on this GPU, so an idle
   // poll reads no more than the listing.
   if (procs.empty()) {
-    cache_ptr->list.clear();
-    cache_ptr->updated = std::chrono::steady_clock::now();
-    cache_ptr->is_valid = true;
+    if (is_listed_here) {
+      cache_ptr->list.clear();
+      cache_ptr->updated = std::chrono::steady_clock::now();
+      cache_ptr->is_valid = true;
+    }
     return AMDSMI_STATUS_SUCCESS;
   }
 
@@ -436,10 +437,11 @@ amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
       return status;
     }
   }
-  cache_ptr->list = compute_process_list;
-  cache_ptr->updated = std::chrono::steady_clock::now();
-  cache_ptr->is_valid = true;
-
+  if (is_listed_here) {
+    cache_ptr->list = compute_process_list;
+    cache_ptr->updated = std::chrono::steady_clock::now();
+    cache_ptr->is_valid = true;
+  }
   return AMDSMI_STATUS_SUCCESS;
 }
 
