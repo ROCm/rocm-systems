@@ -1770,6 +1770,14 @@ with an error and lists no processes when only one GPU is queried (with
 `AMDSMI_STATUS_NO_PERM`. With `--sort-by-pid`, a GPU whose list cannot be read
 is left out of the output, with no message on the terminal, and the command
 fails with the first such GPU's status only when no GPU's list can be read.
+Without `--sort-by-pid`, `amd-smi monitor --process` instead shows that text in
+the process row of each such GPU, keeps that GPU's other values and the other
+GPUs, and sets its exit code as `amd-smi process` does; with one GPU it carries
+on, where `amd-smi process` stops. With several GPUs and `--sort-by-pid`, it
+leaves such a GPU out as `amd-smi process` does, and where no GPU's list can be
+read, it shows that text as the table's only row and sets its exit code, where
+`amd-smi process` fails. Wherever it would show that text,
+`AMDSMI_STATUS_NO_PERM` stops it with an error.
 `amd-smi` with no subcommand shows `GPU <n>: [<status>] Unable to get the
 process list` as a row of its process table, after the other GPUs' processes,
 and still shows the GPU table, on `AMDSMI_STATUS_NO_PERM` too. It also prints

@@ -240,7 +240,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Concurrent process-list calls could crash or leave processes out, and a process that uses several GPUs could show another GPU's memory and engine usage.
 
 - **Fixed GPU process lists coming back empty or incomplete while processes start or exit**.  
-  - `amd-smi process`, `amd-smi monitor -q`, `amd-smi` with no subcommand and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read instead of an empty or short list (`--sort-by-pid` leaves that GPU out), and list a running process whose statistics cannot be read, with those statistics as N/A. `amd-smi` with no subcommand now exits non-zero for that error too, unless listing processes is not supported.
+  - `amd-smi process`, `amd-smi monitor -q`, `amd-smi` with no subcommand and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read, not an empty or short list (`--sort-by-pid` leaves that GPU out), and list a running process whose statistics cannot be read, with those statistics as N/A. `amd-smi` with no subcommand also exits non-zero, unless listing processes is not supported.
 
 - **Fixed per-process memory and engine usage in `amd-smi process` and the process APIs**.  
   - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage adds up all of the process's DRM clients on that GPU, VRAM (GTT on an APU) is at least what the process has allocated for compute outside a container, and `MEM_USAGE` is the sum of the three memories.
