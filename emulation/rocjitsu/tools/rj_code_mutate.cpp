@@ -46,6 +46,11 @@ constexpr std::string_view kMutationHelp =
     "over the zero-based --ordinal (default 0); invalid exact never falls back.\n"
     "Split pairs count as one barrier. For DropBarrier use --exact A and\n"
     "--companion-exact B to drop two complete barriers in source order as one mutation.\n"
+    "DropBarrier --named selects a CDNA5 immediate lifecycle (ID 1..16) by signal\n"
+    "offset or named ordinal. Only the completing signal and wait are dropped.\n"
+    "All barriers must be contiguous named runs in a wave32 user kernel.\n"
+    "M0-sourced IDs are excluded. Offline checks do not verify descriptor allocation\n"
+    "of the ID, multi-wave workgroups or the participant count read from M0.\n"
     "DropBarrier --physical lists or selects individual instructions in source order.\n"
     "Use --exact or --ordinal with --physical. RDNA4 also accepts kernels whose\n"
     "only barriers are standalone wait 0 instructions.\n"
@@ -55,7 +60,7 @@ constexpr std::string_view kMutationHelp =
     "Input: extracted little-endian AMDHSA ET_DYN ELF64, at most 256 MiB.\n"
     "Complete builtin split pairs: RDNA4 workgroup; CDNA5 workgroup/cluster.\n"
     "Full s_barrier singletons: RDNA3/CDNA3/CDNA4. See --capabilities for linked\n"
-    "concrete target/wave admission. Logical Drop rejects partial/named/dynamic barriers\n"
+    "concrete target/wave admission. Default logical Drop rejects partial/named/dynamic barriers\n"
     "and shared owners/helpers. Multiple .text sections are not supported.\n"
     "Trap-handler barrier IDs are rejected. Cluster barriers require a clustered\n"
     "dispatch that activates cluster semantics.\n"
@@ -352,6 +357,11 @@ int run(int argc, char **argv) {
                     .aliases = {},
                     .description = "Exact site .text byte offset",
                     .value_placeholder = "TEXT-OFFSET"});
+  auto named_flag = std::make_shared<MutationFlag<bool>>(
+      cli::FlagInfo{.name = "--named",
+                    .aliases = {},
+                    .description = "Select one named DropBarrier completing pair",
+                    .value_mode = cli::ValueMode::Switch});
   auto physical_flag = std::make_shared<MutationFlag<bool>>(
       cli::FlagInfo{.name = "--physical",
                     .aliases = {},
@@ -412,8 +422,9 @@ int run(int argc, char **argv) {
   if (command
           .add_flags("Mutation",
                      {input_flag, kernel_flag, output_flag, kind_flag, target_flag, exact_flag,
-                      physical_flag, destructive_flag, dry_run_flag, companion_flag, ordinal_flag,
-                      address_vgpr_flag, address_delta_flag, order_edge_flag, list_flag},
+                      named_flag, physical_flag, destructive_flag, dry_run_flag, companion_flag,
+                      ordinal_flag, address_vgpr_flag, address_delta_flag, order_edge_flag,
+                      list_flag},
                      diagnostic)
           .failed() ||
       command.add_flags("Information", {capabilities_flag, help_flag}, diagnostic).failed()) {
@@ -441,7 +452,7 @@ int run(int argc, char **argv) {
                 << " form="
                 << (capability.form == StaticBarrierForm::BuiltinSplitPair ? "split-pair"
                                                                            : "full-singleton")
-                << " physical="
+                << " named=" << (capability.named_drop ? "immediate-1..16" : "none") << " physical="
                 << (capability.physical_forms.empty() ? "none" : capability.physical_forms)
                 << " admission=" << capability.admission << '\n';
     }
@@ -510,6 +521,10 @@ int run(int argc, char **argv) {
   const bool physical = physical_flag->value().value_or(false);
   const bool destructive = destructive_flag->value().value_or(false);
   const bool dry_run = dry_run_flag->value().value_or(false);
+  const bool named = named_flag->value().value_or(false);
+  if (named && (kind != "DropBarrier" || physical || companion)) {
+    return reject("--named requires DropBarrier without --physical or --companion-exact");
+  }
   if (physical && (kind != "DropBarrier" || companion)) {
     return reject("--physical requires DropBarrier without --companion-exact");
   }
@@ -968,8 +983,11 @@ int run(int argc, char **argv) {
     std::cout << '\n';
     return finish_stdout();
   }
-  const FailureOr<FaultBarrierInventory> inventory = discover_drop_barriers(
-      context, kernel, error, physical ? DropProfile::Physical : DropProfile::Logical);
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, kernel, error,
+                             named      ? DropProfile::Named
+                             : physical ? DropProfile::Physical
+                                        : DropProfile::Logical);
   if (inventory.failed()) {
     return reject(error, "discovery");
   }
@@ -979,6 +997,19 @@ int run(int argc, char **argv) {
     return reject("target assertion does not match source ELF identity");
   }
   if (list) {
+    size_t named_ordinal = 0;
+    for (const NamedBarrierLifecycle &run : inventory.value().named_lifecycles()) {
+      const uint64_t signal = run.pair.members.front().offset;
+      std::cout << "ordinal=" << named_ordinal++ << " exact=" << signal << " target=" << target->id
+                << " section=" << inventory.value().section().index
+                << " form=named-pair id=" << run.pair.barrier_id
+                << " scope=workgroup init=" << run.init.offset << " joins=";
+      for (size_t index = 0; index < run.joins.size(); ++index) {
+        std::cout << (index == 0 ? "" : ",") << run.joins[index].offset;
+      }
+      std::cout << " members=" << signal << ":4," << run.pair.members.back().offset
+                << ":4 leave=" << run.leave.offset << '\n';
+    }
     size_t physical_ordinal = 0;
     for (const PhysicalDropSite &site : inventory.value().physical_sites()) {
       std::cout << "ordinal=" << physical_ordinal++ << " exact=" << site.member.offset
@@ -1032,7 +1063,20 @@ int run(int argc, char **argv) {
       return select_physical_drop(inventory.value(), request, error);
     }
     DropBarrierSelector selector = {.exact = std::nullopt, .ordinal = ordinal};
-    if (offset) {
+    if (offset && named) {
+      const std::span<const NamedBarrierLifecycle> runs = inventory.value().named_lifecycles();
+      const std::span<const NamedBarrierLifecycle>::iterator found =
+          std::ranges::find(runs, *offset, [](const NamedBarrierLifecycle &run) {
+            return run.pair.members.front().offset;
+          });
+      if (found == runs.end()) {
+        error = {.code = FaultMutationErrorCode::InvalidParameters,
+                 .offset = *offset,
+                 .message = "no named completing signal at this offset"};
+        return Result::failure();
+      }
+      selector.ordinal = static_cast<size_t>(found - runs.begin());
+    } else if (offset) {
       const std::span<const StaticBarrier> barriers = inventory.value().barriers();
       const std::span<const StaticBarrier>::iterator found =
           std::ranges::find_if(barriers, [&](const StaticBarrier &barrier) {
@@ -1095,7 +1139,10 @@ int run(int argc, char **argv) {
   if (!std::cerr) {
     return 3;
   }
-  std::cout << "kind=DropBarrier target=" << target->id << (site ? " physical=true" : "")
+  std::cout << "kind=DropBarrier target=" << target->id
+            << (site    ? " physical=true"
+                : named ? " named=true"
+                        : "")
             << " exact="
             << (site ? site->member.offset : selection.value().barrier().members.front().offset);
   if (selection.value().companion()) {

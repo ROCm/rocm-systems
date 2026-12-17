@@ -32,7 +32,7 @@ inline constexpr std::string_view kClusterBarrierAssumption =
     "after workgroup synchronization, with every wave waiting. Static qualification does not "
     "verify workgroup size or this protocol.";
 
-enum class DropProfile { Logical, Physical };
+enum class DropProfile { Logical, Physical, Named };
 enum class PhysicalDropForm { StandaloneWait, Signal, Wait };
 /// @brief A single physical instruction. Pair members retain their peer's offset.
 struct PhysicalDropSite {
@@ -40,6 +40,15 @@ struct PhysicalDropSite {
   PhysicalDropForm form;
   int32_t barrier_id;
   std::optional<uint64_t> peer_offset;
+};
+
+/// @brief CDNA5 named barrier proof. Only the completing pair is dropped.
+/// The last join associates the fixed-zero leave with the pair's workgroup ID.
+struct NamedBarrierLifecycle {
+  StaticBarrierMember init;
+  std::vector<StaticBarrierMember> joins;
+  StaticBarrier pair;
+  StaticBarrierMember leave;
 };
 
 /// @brief Context-bound exact handle with inspectable selection facts.
@@ -59,6 +68,7 @@ public:
   FaultMutationKind kind() const { return kind_; }
   const FaultMutationOwner &owner() const { return owner_; }
   const std::optional<PhysicalDropSite> &physical_site() const { return physical_site_; }
+  const std::optional<NamedBarrierLifecycle> &lifecycle() const { return lifecycle_; }
   const StaticBarrier &barrier() const { return barrier_; }
   const std::optional<StaticBarrier> &companion() const { return companion_; }
   bool belongs_to(const FaultMutationContext &context) const;
@@ -67,6 +77,7 @@ private:
   FaultMutationKind kind_ = FaultMutationKind::DropBarrier;
   FaultMutationOwner owner_;
   StaticBarrier barrier_;
+  std::optional<NamedBarrierLifecycle> lifecycle_;
   std::optional<PhysicalDropSite> physical_site_;
   std::weak_ptr<const AmdGpuCodeObject> source_;
   std::weak_ptr<const FaultBarrierRecord> record_;
@@ -95,6 +106,7 @@ public:
   const FaultMutationSection &section() const;
   const FaultMutationOwner &owner() const;
   std::span<const StaticBarrier> barriers() const;
+  std::span<const NamedBarrierLifecycle> named_lifecycles() const;
   std::span<const PhysicalDropSite> physical_sites() const;
 
 private:
@@ -155,6 +167,7 @@ struct FaultMutationCapability {
   uint32_t wave_size;
   std::string_view admission;
   std::string_view physical_forms;
+  bool named_drop;
 };
 /// @brief One logical Drop and its output evidence; emission alone leaves qualification unverified.
 struct DropBarrierResult {
@@ -177,6 +190,8 @@ struct DropBarrierResult {
 /// kernels containing only standalone wait 0 barriers. ROCclr helpers are
 /// excluded from physical selection. A pair member requires destructive opt-in
 /// because removing it alone may hang a workload.
+/// The Named profile exposes named_lifecycles() in signal order. Use
+/// select_drop_barrier() to bind a single completing pair and its proof.
 /// ABI admission follows the shared ELF reader and DBI patcher. Requires an admitted
 /// family/target/wave, complete file-backed executable .text at its declared address, and loaded
 /// descriptors resolving to the analyzed entries. Reject ambiguous entry names, malformed
