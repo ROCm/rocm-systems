@@ -52,13 +52,6 @@ inline hipError_t ihipGraphExecNodeUpdate(GraphExecBase* graphExec,
   return status;
 }
 
-//! True when `graph` is held by a child graph node (cloned or moved) rather than a standalone
-//! object the caller owns, e.g. a handle from hipGraphChildGraphNodeGetGraph. Moving it would
-//! hand over a graph that a node already owns.
-static inline bool ihipGraphIsEmbedded(hip::Graph* graph) {
-  return graph->IsOwnedByNode();
-}
-
 //! True when `dst` is `src` or sits beneath it, walking up from `dst` through the child graph
 //! nodes that hold each graph. Moving `src` under such a `dst` would make it contain itself.
 static bool ihipGraphIsSelfOrDescendant(hip::Graph* dst, hip::Graph* src) {
@@ -3750,7 +3743,7 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       // A graph that an active capture records into is owned by the capturing stream until
       // the capture ends, so it cannot be moved either.
       if (ownership == hipGraphChildGraphOwnershipMove &&
-          (ihipGraphIsEmbedded(childGraph) || ihipGraphIsActiveCaptureGraph(childGraph) ||
+          (childGraph->IsOwnedByNode() || ihipGraphIsActiveCaptureGraph(childGraph) ||
            ihipGraphIsSelfOrDescendant(reinterpret_cast<hip::Graph*>(graph), childGraph))) {
         HIP_RETURN(hipErrorInvalidValue);
       }
