@@ -2988,6 +2988,38 @@ INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdWgpArrayEdgeTest, ::testing::Bool(),
                            return info.param ? "DeclaredPair" : "DirectPair";
                          });
 
+/// Two XCDs of one four-CU shader array. XCD 0 declares compute units 1 and 2
+/// as its one SPI pair, between single-CU WGPs; XCD 1 declares four single-CU
+/// WGPs, so it has no pair.
+class KfdCuModeMaskPairTest : public KfdTwoXcdRdna4Test {
+protected:
+  void SetUp() override {
+    const std::string xcd0 = wgp("single0", cu("cu0")) + ", " + wgp("pair", cu("cu[1:3]")) + ", " +
+                             wgp("single3", cu("cu3"));
+    const std::string xcd1 = wgp("single0", cu("cu0")) + ", " + wgp("single1", cu("cu1")) + ", " +
+                             wgp("single2", cu("cu2")) + ", " + wgp("single3", cu("cu3"));
+    SetUpXcds(xcd0, xcd1, 4);
+  }
+};
+
+TEST_F(KfdCuModeMaskPairTest, WholeMaskPairsCannotSplitAPairOrSelectNone) {
+  // Bits 0 and 1 select compute units 0 and 1 of XCD 0, splitting its pair.
+  // Bits 2 and 3 select compute units 0 and 1 of XCD 1, which hold no pair.
+  // Each rejected mask leaves 0x33, all of XCD 0, in place, though the
+  // dispatch runs in CU mode.
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(
+      {.wgp_mode = false, .cu_masks = {{0x33u, 0}, {0x03u, -EINVAL}, {0x0cu, -EINVAL}}}, results));
+  ASSERT_EQ(results.size(), 2u);
+  for (uint32_t owner = 0; owner < results.size(); ++owner) {
+    SCOPED_TRACE(owner);
+    EXPECT_EQ(results[owner].read_id, 1u);
+    EXPECT_FALSE(results[owner].faulted);
+    EXPECT_EQ(results[owner].signal, 0u);
+    EXPECT_EQ(results[owner].workgroups_per_xcd, (std::vector<uint64_t>{2, 0}));
+  }
+}
+
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();
   ASSERT_GT(num_xcds, 1u);

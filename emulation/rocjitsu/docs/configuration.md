@@ -462,6 +462,13 @@ with an all-zero mask, the queue's next AQL kernel dispatch then waits until a
 mask that selects compute units is installed. AQL barrier packets ahead of it
 and SDMA transfers still complete.
 
+Even whole, in-range pairs of mask bits fail with `EINVAL` and keep the previous
+mask if the compute units they select split an SPI pair, or if they select
+compute units but no complete pair on a device that has one. This applies
+whatever mode the queue's kernels use, CU mode included. With the `wgp` of CUs 1
+and 2 of a four-CU array above, the bits that select CUs 0 and 1 of that array
+split its pair, so the previous mask stays in effect.
+
 ### CPU arithmetic policy
 
 The optional top-level `arithmetic` object selects one semantics mode for
