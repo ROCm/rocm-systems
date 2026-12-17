@@ -1,61 +1,40 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-# Reports how old the `develop` is that each open PR's CI was tested against,
-# as a commit status named by the `status_context` input below.
+# Posts a `ci-freshness` commit status saying how stale the `develop` is that
+# each open PR's CI merged. CI builds a test merge frozen when the run is
+# created and reused by every re-run, so a re-run a week later still tests the
+# week-old develop -- and because the TheRock pin is resolved from that same
+# merge, a stale PR does not just test an old develop, it builds an old ROCm.
 #
-# PR CI does not build the branch as pushed: it builds a test merge of the PR
-# head into `develop`, made when the run is created and reused by every
-# re-run. A re-run a week later still tests the week-old `develop`, so a green
-# CI run says very little about whether the merge result actually works. Worse,
-# the TheRock commit a PR builds is resolved from that same frozen merge, so a
-# stale PR does not merely test against an old `develop` -- it builds and runs
-# an old ROCm.
+# The script and the job live in ROCm/TheRock, since rocm-libraries runs the
+# same check; this file is what cannot be shared, the triggers and the per-repo
+# settings. See that workflow for the rest.
 #
-# The script and the job that runs it live in ROCm/TheRock, because
-# rocm-libraries needs exactly the same check over the same CI workflow. This
-# file is the part that cannot be shared: the triggers, and the settings that
-# differ per repository. See that workflow's header for how the verdict is
-# computed and for the security rules that govern it.
-#
-# This runs in REPORT-ONLY mode: every status is posted as success, with the
-# verdict in the description ("WOULD FAIL: ..." when a PR is over the limit).
-# Nothing is gated until both of these happen:
-#   1. `mode` below is changed to `enforce`, and
-#   2. the `status_context` below is added to the required status checks of
-#      the `develop` ruleset.
-# Do (1) first and let it soak; an enforcing status that is never posted would
-# block its PR permanently.
+# REPORT-ONLY: every status posts as success, with "WOULD FAIL: ..." in the
+# description when a PR is over the limit. Nothing is gated until both:
+#   1. `mode` is changed to `enforce`, and
+#   2. `ci-freshness` is added to the required status checks of the `develop`
+#      ruleset.
+# Do (1) first and let it soak. A required status that is never posted reads as
+# pending forever and blocks its PR with no way out.
 
 name: PR CI Freshness
 
 on:
-  # Fires when a CI run is created, which is the moment its merge of develop
-  # is fixed, so the status always describes the run the PR now shows. A PR
-  # event would race the CI run it is meant to judge.
-  #
-  # SECURITY: workflow_run runs in the BASE-repo context from the default
-  # branch's copy of this file, so the token can post a status even for PRs
-  # opened from FORKS. The called workflow never checks out or executes PR
-  # head code, which is what makes that safe; do not give it anything that
-  # does.
+  # Fires when a CI run is created, which is the moment its merge of develop is
+  # fixed. A PR event would race the run it is meant to judge.
   workflow_run:
-    # The `name:` of the workflow named by `ci_workflow` below. The trigger
-    # takes the name and the run lookup takes the file name, so rename them
-    # together or the status describes a workflow that never fired.
+    # The `name:` of the workflow `ci_workflow` names by file. Rename together,
+    # or this fires for a workflow nobody judges.
     workflows: ['TheRock Multi-Arch CI']
     types: [requested]
 
-  # Four times a day. The threshold is measured in days, so this only needs to
-  # be fine-grained enough that a PR cannot sit stale-green for long; anything
-  # more frequent just spends rate limit. Scheduled runs are often delayed
-  # under load, which is immaterial at this granularity.
-  #
-  # This is the trigger that makes the check mean anything: it is what lets a
-  # PR nobody has touched turn red on wall-clock time alone.
-  #
-  # Offset from the rocm-libraries sweep, which runs on the hour, so the two
-  # repositories do not contend for the same shared GitHub allowance window.
+  # The threshold is in days, so this only has to be fine enough that a PR
+  # cannot sit stale-green for long; more often just spends rate limit. This is
+  # the trigger that lets an untouched PR turn red on wall-clock time alone.
+  # Offset from the rocm-libraries sweep so the two do not contend for the same
+  # GitHub allowance window.
   schedule:
     - cron: '30 1,7,13,19 * * *'
 
@@ -66,59 +45,46 @@ on:
         type: choice
         options: [report, enforce]
         default: report
-      # A list rather than free text. This value sets the cutoff date, so a
-      # zero, a negative or a typo would put the cutoff at or after now, make
-      # `develop`'s own tip the cutoff, and mark the entire queue stale. The
-      # script rejects those too, but there is no reason to be able to type
-      # them in the first place.
+      # A list, not free text: this sets the cutoff date, so a zero, a negative
+      # or a typo would put the cutoff at or after now and mark the whole queue
+      # stale. The script rejects those too.
       max_age_days:
         description: 'Maximum days the develop that CI merged may lag'
         type: choice
         options: ['1', '2', '3', '5', '7', '14']
         default: '3'
       dry_run:
-        description: 'Evaluate and log, but post no statuses (not the same as report mode, which does post)'
+        description: 'Evaluate and log, but post nothing (unlike report mode, which does post)'
         type: boolean
         default: false
 
-# Least privilege: the only write is the commit status itself. `actions: read`
-# is for looking up the CI runs being judged. The called workflow declares the
-# same set, but these are what actually grant it -- a called workflow can only
-# narrow what the caller gives it, never widen it.
+# The only write is the commit status; `actions: read` looks up the CI runs
+# being judged. The called workflow can narrow these but never widen them.
 permissions:
   contents: read
   statuses: write
   pull-requests: read
   actions: read
 
-# Runs for the same head supersede each other; scheduled runs never cancel
-# one another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   freshness:
-    # SECURITY: pinned to a SHA, and `therock_ref` must be that same SHA. The
-    # job holds `statuses: write` in this repository, so a floating ref would
-    # let any push to TheRock post -- or withhold -- statuses here. Bump both
-    # lines together.
-    uses: ROCm/TheRock/.github/workflows/pr_ci_freshness.yml@ae87c12956ad5ed4500e68fcfbd28a16635dccd9
+    # Pinned, and `therock_ref` must be the same SHA: this job holds
+    # `statuses: write` here, so a floating ref would let any push to TheRock
+    # post or withhold statuses in this repo. Bump both lines together.
+    uses: ROCm/TheRock/.github/workflows/pr_ci_freshness.yml@ff64e68cb787223fb45927a35a74b28f3b0216c6
     with:
-      therock_ref: ae87c12956ad5ed4500e68fcfbd28a16635dccd9
+      therock_ref: ff64e68cb787223fb45927a35a74b28f3b0216c6
       base_branch: develop
       ci_workflow: therock-multi-arch-ci.yml
       status_context: ci-freshness
-      # Change to 'enforce' only after this has soaked in report mode.
       mode: ${{ inputs.mode || 'report' }}
       max_age_days: ${{ fromJSON(inputs.max_age_days || '3') }}
-      # Above the open non-draft queue, which was 906 when this was written.
-      # PRs past the cap get no status at all, which is a permanent block once
-      # the context is required, so this has headroom on purpose.
+      # Headroom over the open non-draft queue, 906 when this was written.
       max_prs: 1500
-      # A CI run scopes this to that run's head. It goes by SHA rather than PR
-      # number because a fork PR's run does not carry its PR. Schedule and
-      # manual runs leave it empty, which sweeps every open PR so a long-idle
-      # one cannot stay stale-green.
+      # Empty on schedule and dispatch, which sweeps every open PR.
       head_sha: ${{ github.event.workflow_run.head_sha || '' }}
       dry_run: ${{ inputs.dry_run || false }}

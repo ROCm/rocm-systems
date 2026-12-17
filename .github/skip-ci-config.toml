@@ -71,6 +71,7 @@ common = [
     ".github/workflows/import_pr_list.yml",
     ".github/workflows/issue-import.yml",
     ".github/workflows/labeler.yml",
+    ".github/workflows/pr-ci-freshness.yml",
     ".github/workflows/pr-import.yml",
     ".github/workflows/pr-merge-sync-patches*.yml",
     ".github/workflows/pr-org-label.yml",
