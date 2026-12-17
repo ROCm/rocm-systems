@@ -202,6 +202,11 @@ enum class ElfAssumption {
   /// No record of a target-less SHT_RELA names an SHN_ABS symbol. Growth moves a symbol with its
   /// section, so ROCr would still compute an absolute symbol's old address.
   NoAbsoluteSymbolRelocation,
+  /// Every symbol the descriptor scan treats as a kernel descriptor (names_kernel_descriptor(),
+  /// weak included) lies wholly inside the section it names (kernel_descriptor_file_offset()). The
+  /// descriptor scan skips one that does not, so DBI and DBT would miss its kernel, and the
+  /// descriptor repair finds a descriptor through the section its symbol names.
+  ScannableKernelDescriptors,
   /// Every `*.kd` symbol in a section that growth moves names a kernel descriptor the patcher
   /// recognizes and repairs. A descriptor locates its kernel entry by an offset from itself, so a
   /// moved descriptor the patcher leaves alone would start its kernel at the wrong address.

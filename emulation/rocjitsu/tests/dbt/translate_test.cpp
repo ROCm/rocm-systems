@@ -1847,6 +1847,45 @@ TEST(BinaryTranslatorE2E, RefusesARelocatableObject) {
                                    not_rewritable(ElfAssumption::LinkedSharedObject)));
 }
 
+// ROCr loads a kernel through its `.kd` symbol even when the descriptor scan would skip it, so DBT
+// would translate the other kernel and leave this one naming its old entry. Kernel 1's entry
+// offset of zero names its own descriptor in .rodata, outside .text, and refuses the object
+// before translation; with both entries in .text the same object translates.
+TEST(BinaryTranslatorE2E, RefusesAKernelDescriptorTheScanWouldSkip) {
+  constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
+  for (const bool entry_outside_text : {false, true}) {
+    SCOPED_TRACE(entry_outside_text ? "kernel 1 entry outside .text" : "both entries in .text");
+    auto image =
+        make_minimal_amdgpu_elf_with_two_kernel_descriptors({kGfx1250SEndpgm, kGfx1250SEndpgm});
+    write_value_for_test<uint32_t>(image, offsetof(Elf64_Ehdr, e_flags),
+                                   EF_AMDGPU_MACH_AMDGCN_GFX1250);
+    if (entry_outside_text) {
+      AmdGpuCodeObject layout(image.data(), image.size());
+      const Section *rodata = find_section(layout, ".rodata");
+      ASSERT_NE(rodata, nullptr);
+      write_kernel_descriptor_entry_offset(
+          image.data() + rodata->sectionOffset() + kKernelDescriptorSize, 0);
+    }
+
+    AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    BinaryTranslatorOptions options;
+    options.input_revision = ProcessorRevision::Gfx1250B0;
+    options.output_revision = ProcessorRevision::Gfx1250A0;
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
+    const auto result = translator.translate(source);
+    if (!entry_outside_text) {
+      EXPECT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                              : result.diagnostics.front().message);
+      continue;
+    }
+    EXPECT_FALSE(result.ok());
+    EXPECT_EQ(result.elf_bytes, image);
+    EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
+                                     not_rewritable(ElfAssumption::ScannableKernelDescriptors)));
+  }
+}
+
 TEST(BinaryTranslatorE2E, PreservesExplicitTargetStaticRelocationPolicy) {
   constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
   auto image = make_minimal_amdgpu_elf_with_two_kernel_descriptors(

@@ -1479,45 +1479,80 @@ TEST(ElfAssumptions, RefuseALoadLeftInPlaceUnderTheEndOfAMovedWrite) {
 
 // A descriptor in moved storage must be one the patcher recognizes and repairs; one that stays in
 // place may be anything.
+// The storage layout plus a 64-byte `.rodata` that holds a kernel descriptor: in moved storage
+// by default, or below .text, between the program headers and .text, where growth leaves it.
+constexpr uint64_t kDescriptorsVaddr = 0x3500;
+constexpr uint64_t kDescriptorsOffset = 0x500;
+constexpr uint64_t kBelowTextVaddr = 0x1100;
+constexpr uint64_t kBelowTextOffset = 0x100;
+constexpr size_t kDescriptorsIndex = 5;
+
+// A 64-byte `.rodata` at @p vaddr and file @p offset whose descriptor, at its start, has its
+// entry at @p entry.
+std::vector<uint8_t> make_descriptor_elf(const SymbolSpec &descriptor, uint64_t entry = kTextVaddr,
+                                         uint64_t vaddr = kDescriptorsVaddr,
+                                         uint64_t offset = kDescriptorsOffset) {
+  std::array<uint8_t, sizeof(amdhsa::kernel_descriptor_t)> bytes = {};
+  const int64_t entry_offset = static_cast<int64_t>(entry - vaddr);
+  std::memcpy(bytes.data() + offsetof(amdhsa::kernel_descriptor_t, kernel_code_entry_byte_offset),
+              &entry_offset, sizeof(entry_offset));
+  std::vector<SectionSpec> sections = storage_sections();
+  sections.push_back({.name = ".rodata",
+                      .flags = SHF_ALLOC,
+                      .vaddr = vaddr,
+                      .offset = offset,
+                      .size = 64,
+                      .align = 64,
+                      .contents = bytes});
+  std::vector<SymbolSpec> symbols = storage_symbols();
+  symbols.push_back(descriptor);
+  return make_layout_elf(sections, storage_segments(), symbols);
+}
+
 TEST(ElfAssumptions, RequireMovedDescriptorsThePatcherRepairs) {
   struct Case {
     std::string_view name;
     SymbolSpec symbol;
     std::optional<ElfAssumption> expected;
+    uint64_t vaddr = kDescriptorsVaddr;
+    uint64_t offset = kDescriptorsOffset;
   };
   const std::array cases = {
       Case{"global descriptor in moved storage",
-           {.section = kDataIndex,
-            .value = kDataVaddr,
+           {.section = kDescriptorsIndex,
+            .value = kDescriptorsVaddr,
             .name = "k.kd",
             .type = kElfSymbolTypeObject,
             .size = 64},
            std::nullopt},
       Case{"weak descriptor in moved storage",
-           {.section = kDataIndex,
-            .value = kDataVaddr,
+           {.section = kDescriptorsIndex,
+            .value = kDescriptorsVaddr,
             .name = "k.kd",
             .type = kElfSymbolTypeObject,
             .size = 64,
             .bind = kElfSymbolBindWeak},
            ElfAssumption::RepairableMovedDescriptors},
+      // ScannableKernelDescriptors refuses a declared descriptor of the wrong size first.
       Case{"descriptor of the wrong size in moved storage",
-           {.section = kDataIndex,
-            .value = kDataVaddr,
+           {.section = kDescriptorsIndex,
+            .value = kDescriptorsVaddr,
             .name = "k.kd",
             .type = kElfSymbolTypeObject},
-           ElfAssumption::RepairableMovedDescriptors},
-      Case{"weak descriptor that does not move",
-           {.section = kTextIndex,
-            .value = kTextVaddr,
+           ElfAssumption::ScannableKernelDescriptors},
+      Case{"weak descriptor below .text, which does not move",
+           {.section = kDescriptorsIndex,
+            .value = kBelowTextVaddr,
             .name = "k.kd",
             .type = kElfSymbolTypeObject,
             .size = 64,
             .bind = kElfSymbolBindWeak},
-           std::nullopt},
+           std::nullopt,
+           kBelowTextVaddr,
+           kBelowTextOffset},
       Case{"weak object without the descriptor suffix",
-           {.section = kDataIndex,
-            .value = kDataVaddr,
+           {.section = kDescriptorsIndex,
+            .value = kDescriptorsVaddr,
             .name = "k.data",
             .type = kElfSymbolTypeObject,
             .size = 64,
@@ -1526,11 +1561,118 @@ TEST(ElfAssumptions, RequireMovedDescriptorsThePatcherRepairs) {
   };
   for (const Case &test : cases) {
     SCOPED_TRACE(test.name);
-    std::vector<SymbolSpec> symbols = storage_symbols();
-    symbols.push_back(test.symbol);
-    EXPECT_EQ(broken_assumption(make_layout_elf(storage_sections(), storage_segments(), symbols)),
-              test.expected);
+    EXPECT_EQ(
+        broken_assumption(make_descriptor_elf(test.symbol, kTextVaddr, test.vaddr, test.offset)),
+        test.expected);
   }
+}
+
+// ROCr loads a kernel through any non-local object named `*.kd`; the descriptor scan reads only a
+// global or weak 64-byte `<kernel>.kd` in its section's file bytes whose entry lies in .text, and
+// a rewrite of .text would overwrite one stored there.
+TEST(ElfAssumptions, RequireScannableKernelDescriptors) {
+  struct Case {
+    std::string_view name;
+    SymbolSpec symbol;
+    std::optional<ElfAssumption> expected;
+    uint64_t entry = kTextVaddr;
+    uint64_t vaddr = kDescriptorsVaddr;
+    uint64_t offset = kDescriptorsOffset;
+  };
+  const SymbolSpec descriptor = {.section = kDescriptorsIndex,
+                                 .value = kDescriptorsVaddr,
+                                 .name = "k.kd",
+                                 .type = kElfSymbolTypeObject,
+                                 .size = 64};
+  SymbolSpec past_end = descriptor;
+  past_end.value = kDescriptorsVaddr + 8;
+  SymbolSpec in_other_section = descriptor;
+  in_other_section.section = kTextIndex;
+  SymbolSpec absolute = descriptor;
+  absolute.section = SHN_ABS;
+  SymbolSpec undefined = descriptor;
+  undefined.section = SHN_UNDEF;
+  undefined.value = 0;
+  // The scan reads only global and weak `.kd` symbols as descriptors. `.text` does not move, so
+  // no other assumption reads this symbol.
+  SymbolSpec local = in_other_section;
+  local.bind = kElfSymbolBindLocal;
+  SymbolSpec unsized = descriptor;
+  unsized.size = 0;
+  SymbolSpec weak = descriptor;
+  weak.bind = kElfSymbolBindWeak;
+  // .text's bytes are zero, so a descriptor read from them names the .text start.
+  SymbolSpec in_text = descriptor;
+  in_text.section = kTextIndex;
+  in_text.value = kTextVaddr;
+  SymbolSpec at_text_address = descriptor;
+  at_text_address.value = kTextVaddr;
+  SymbolSpec below_text = descriptor;
+  below_text.value = kBelowTextVaddr;
+  // Ends exactly where .text starts, in the file and at its address.
+  SymbolSpec touching_text = descriptor;
+  touching_text.value = kTextVaddr - 64;
+  // ROCr loads any `*.kd` object that is not local; the scan reads only global and weak
+  // `<kernel>.kd` ones. 10 is STB_LOOS, the first OS-specific binding.
+  SymbolSpec os_binding = descriptor;
+  os_binding.bind = 10;
+  SymbolSpec bare = descriptor;
+  bare.name = ".kd";
+  const std::array cases = {
+      Case{"descriptor in its section, entry at the .text start", descriptor, std::nullopt},
+      Case{"entry at the old .text end", descriptor, ElfAssumption::ScannableKernelDescriptors,
+           kTextEnd},
+      Case{"entry in data storage", descriptor, ElfAssumption::ScannableKernelDescriptors,
+           kDataVaddr},
+      Case{"weak descriptor with its entry in data storage", weak,
+           ElfAssumption::ScannableKernelDescriptors, kDataVaddr},
+      Case{"declared descriptor of size 0", unsized, ElfAssumption::ScannableKernelDescriptors},
+      Case{"descriptor reaching past its section's end", past_end,
+           ElfAssumption::ScannableKernelDescriptors},
+      Case{"value outside the section the symbol names", in_other_section,
+           ElfAssumption::ScannableKernelDescriptors},
+      Case{"absolute descriptor symbol", absolute, ElfAssumption::ScannableKernelDescriptors},
+      Case{"undefined descriptor symbol", undefined, std::nullopt},
+      Case{"local `.kd` symbol outside the section it names", local, std::nullopt},
+      Case{"descriptor below .text", below_text, std::nullopt, kTextVaddr, kBelowTextVaddr,
+           kBelowTextOffset},
+      Case{"descriptor ending where .text starts", touching_text, std::nullopt, kTextVaddr,
+           kTextVaddr - 64, kTextOffset - 64},
+      Case{"descriptor stored in .text", in_text, ElfAssumption::ScannableKernelDescriptors},
+      Case{"descriptor section on .text's file bytes", descriptor,
+           ElfAssumption::ScannableKernelDescriptors, kTextVaddr, kDescriptorsVaddr, kTextOffset},
+      Case{"descriptor with an OS-specific binding", os_binding,
+           ElfAssumption::ScannableKernelDescriptors},
+      Case{"descriptor named `.kd` alone", bare, ElfAssumption::ScannableKernelDescriptors},
+      Case{"descriptor section at .text's addresses", at_text_address,
+           ElfAssumption::ScannableKernelDescriptors, kTextVaddr, kTextVaddr, kDescriptorsOffset},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    EXPECT_EQ(
+        broken_assumption(make_descriptor_elf(test.symbol, test.entry, test.vaddr, test.offset)),
+        test.expected);
+  }
+}
+
+// A zero-fill section has no file bytes; its nominal file offset may belong to another section,
+// whose bytes the descriptor repair would otherwise rewrite. Only the owner's type changes here,
+// so the bytes at that offset still hold a valid descriptor.
+TEST(ElfAssumptions, RefuseADescriptorInAZeroFillSection) {
+  const SymbolSpec descriptor = {.section = kDescriptorsIndex,
+                                 .value = kDescriptorsVaddr,
+                                 .name = "k.kd",
+                                 .type = kElfSymbolTypeObject,
+                                 .size = 64};
+  std::vector<uint8_t> image = make_descriptor_elf(descriptor);
+  ASSERT_EQ(broken_assumption(image), std::nullopt);
+  const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  const uint64_t owner_offset = header.e_shoff + kDescriptorsIndex * sizeof(Elf64_Shdr);
+  Elf64_Shdr owner = test_support::read_elf_struct_for_test<Elf64_Shdr>(image, owner_offset);
+  ASSERT_EQ(owner.sh_offset, kDescriptorsOffset);
+  owner.sh_type = SHT_NOBITS;
+  test_support::write_elf_struct_for_test(image, owner_offset, owner);
+  EXPECT_EQ(broken_assumption(image), ElfAssumption::ScannableKernelDescriptors);
 }
 
 } // namespace

@@ -1125,26 +1125,31 @@ TEST(CheckedTextEdits, RejectsRelocationWritesAndInteriorSymbolEndpoints) {
         continue;
       }
       if (mode == 0) {
-        // Reuse the allocated descriptor storage for a relocation table.
-        const std::vector<Elf64_Shdr>::const_iterator data =
-            std::ranges::find_if(sections, [](const Elf64_Shdr &candidate) {
-              return candidate.sh_type == SHT_PROGBITS && (candidate.sh_flags & SHF_ALLOC) != 0 &&
-                     (candidate.sh_flags & SHF_EXECINSTR) == 0;
-            });
-        ASSERT_NE(data, sections.end());
-        const size_t data_index = static_cast<size_t>(data - sections.begin());
-        Elf64_Shdr relocation = *data;
-        relocation.sh_type = SHT_RELA;
-        relocation.sh_info = *text.sectionHeaderIndex();
-        relocation.sh_link = index;
-        relocation.sh_entsize = sizeof(Elf64_Rela);
-        relocation.sh_size = sizeof(Elf64_Rela);
+        // Append a relocation table that writes into .text, after the section header table,
+        // leaving the descriptor's section as it is.
+        const uint64_t table_offset = image.size();
         Elf64_Rela record = {};
         record.r_offset = text.vaddr() + 20;
         record.r_info = R_AMDGPU_ABS64;
-        std::memcpy(image.data() + relocation.sh_offset, &record, sizeof(record));
-        std::memcpy(image.data() + header.e_shoff + data_index * header.e_shentsize, &relocation,
-                    sizeof(relocation));
+        const Elf64_Shdr relocation = {.sh_name = 0,
+                                       .sh_type = SHT_RELA,
+                                       .sh_flags = 0,
+                                       .sh_addr = 0,
+                                       .sh_offset = table_offset,
+                                       .sh_size = sizeof(Elf64_Rela),
+                                       .sh_link = static_cast<uint32_t>(index),
+                                       .sh_info = static_cast<uint32_t>(*text.sectionHeaderIndex()),
+                                       .sh_addralign = alignof(Elf64_Rela),
+                                       .sh_entsize = sizeof(Elf64_Rela)};
+        std::vector<Elf64_Shdr> grown = sections;
+        grown.push_back(relocation);
+        header.e_shoff = table_offset + sizeof(record);
+        header.e_shnum = static_cast<uint16_t>(grown.size());
+        image.resize(header.e_shoff + grown.size() * sizeof(Elf64_Shdr));
+        std::memcpy(image.data() + table_offset, &record, sizeof(record));
+        std::memcpy(image.data(), &header, sizeof(header));
+        std::memcpy(image.data() + header.e_shoff, grown.data(), grown.size() * sizeof(Elf64_Shdr));
+        break;
       } else {
         Elf64_Sym symbol = {};
         std::memcpy(&symbol, image.data() + section.sh_offset + sizeof(symbol), sizeof(symbol));
@@ -1538,14 +1543,30 @@ TEST(CheckedTextEdits, RejectsAliasedSections) {
     ASSERT_NE(data, sections.end());
     const size_t data_index = static_cast<size_t>(data - sections.begin());
     Elf64_Shdr section = *data;
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, image.data(), sizeof(header));
+    // The aliased section's descriptor would read .text's bytes or name a moved entry, which
+    // ElfAssumption::ScannableKernelDescriptors refuses first; its symbol is left undefined so
+    // only the alias reaches the checks below.
     if (file_alias) {
       section.sh_offset = original.text_sections().front()->sectionOffset();
-      section.sh_size = original.text_sections().front()->size();
     } else {
       section.sh_addr = original.text_sections().front()->vaddr();
     }
-    Elf64_Ehdr header = {};
-    std::memcpy(&header, image.data(), sizeof(header));
+    for (const Elf64_Shdr &symtab : sections) {
+      if (symtab.sh_type != SHT_SYMTAB) {
+        continue;
+      }
+      for (uint64_t offset = symtab.sh_offset; offset < symtab.sh_offset + symtab.sh_size;
+           offset += sizeof(Elf64_Sym)) {
+        Elf64_Sym symbol = test_support::read_elf_struct_for_test<Elf64_Sym>(image, offset);
+        if (symbol.st_shndx == data_index) {
+          symbol.st_shndx = SHN_UNDEF;
+          symbol.st_value = 0;
+          test_support::write_elf_struct_for_test(image, offset, symbol);
+        }
+      }
+    }
     std::memcpy(image.data() + header.e_shoff + data_index * header.e_shentsize, &section,
                 sizeof(section));
     const AmdGpuCodeObject object(image.data(), image.size());

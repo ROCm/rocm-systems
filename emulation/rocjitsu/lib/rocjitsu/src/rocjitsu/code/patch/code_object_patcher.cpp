@@ -1298,17 +1298,7 @@ repairable_kernel_descriptor(std::span<const uint8_t> image, std::span<const Elf
       symbol.st_shndx == SHN_ABS || symbol.st_shndx >= shdrs.size()) {
     return std::nullopt;
   }
-  const Elf64_Shdr &section = shdrs[symbol.st_shndx];
-  if (symbol.st_value < section.sh_addr ||
-      symbol.st_value - section.sh_addr >
-          std::numeric_limits<uint64_t>::max() - section.sh_offset) {
-    return std::nullopt;
-  }
-  const uint64_t file_offset = section.sh_offset + (symbol.st_value - section.sh_addr);
-  if (!image_contains_range(image.size(), file_offset, sizeof(KD))) {
-    return std::nullopt;
-  }
-  return file_offset;
+  return kernel_descriptor_file_offset(shdrs, image.size(), symbol);
 }
 
 // The string table a symbol table links to, or an empty span when the link or its bytes are
@@ -1549,6 +1539,32 @@ struct MovedStorage {
     }
     const std::span<const char> strtab = symbol_string_table(image, *shdrs, symtab);
     for (const Elf64_Sym &symbol : *symbols) {
+      if (symbol.st_shndx == SHN_UNDEF) {
+        continue;
+      }
+      if (declares_kernel_descriptor(symbol, strtab)) {
+        const std::optional<uint64_t> descriptor =
+            names_kernel_descriptor(symbol, strtab, /*include_weak=*/true)
+                ? kernel_descriptor_file_offset(*shdrs, image.size(), symbol)
+                : std::nullopt;
+        const std::optional<uint64_t> entry =
+            descriptor ? kernel_descriptor_entry_vaddr(image, *descriptor, symbol) : std::nullopt;
+        if (!entry || *entry < text_header.sh_addr || *entry >= text_end_vaddr) {
+          return ElfAssumption::ScannableKernelDescriptors;
+        }
+        // The descriptor's storage must lie outside the .text that a rewrite replaces, by file
+        // offset and by address. kernel_descriptor_file_offset() keeps the file range inside the
+        // image; an address range that would wrap is refused.
+        const bool in_text_file =
+            *descriptor < text_end_file && text_header.sh_offset < *descriptor + sizeof(KD);
+        const bool in_text_vaddr =
+            symbol.st_value > std::numeric_limits<uint64_t>::max() - sizeof(KD) ||
+            (symbol.st_value < text_end_vaddr &&
+             text_header.sh_addr < symbol.st_value + sizeof(KD));
+        if (in_text_file || in_text_vaddr) {
+          return ElfAssumption::ScannableKernelDescriptors;
+        }
+      }
       if (has_kernel_descriptor_name(symbol, strtab.data(), strtab.size()) &&
           symbol.st_shndx < moved.sections.size() && moved.sections[symbol.st_shndx] &&
           !repairable_kernel_descriptor(image, *shdrs, symbol, strtab.data(), strtab.size())) {
@@ -1575,6 +1591,9 @@ std::string_view elf_assumption_message(ElfAssumption assumption) {
     return "a LOAD above .text precedes .text in the file";
   case ElfAssumption::NoAbsoluteSymbolRelocation:
     return "a loader relocation names an absolute symbol";
+  case ElfAssumption::ScannableKernelDescriptors:
+    return "a kernel descriptor symbol is not a global or weak 64-byte descriptor in its "
+           "section's file bytes, outside .text, whose entry lies in .text";
   case ElfAssumption::RepairableMovedDescriptors:
     return "a kernel descriptor in storage that text growth moves is not one the patcher repairs";
   case ElfAssumption::LinkedSharedObject:
