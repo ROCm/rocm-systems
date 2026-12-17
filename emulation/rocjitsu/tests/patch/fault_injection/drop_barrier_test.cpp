@@ -1044,7 +1044,8 @@ TEST(FaultDropBarrier, MultiTextHasAnExplicitDiagnostic) {
   FaultMutationError error;
   EXPECT_TRUE(discover_drop_barriers(context, "test_kernel", error).failed());
   EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-  EXPECT_NE(error.message.find("multi-text"), std::string::npos);
+  // Admission refuses a second executable section by name (ElfAssumption::OneExecutableText).
+  EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::OneExecutableText));
 }
 
 TEST(FaultDropBarrier, LongSameBlockPairUsesCompleteMembersWithoutDistanceCutoff) {
@@ -1408,10 +1409,15 @@ TEST(FaultDropBarrier, RejectsPartialAndCompleteFileAliasesAtDisjointAddresses) 
           // alias therefore also overlaps text and must fail the earlier text check.
           const bool overlaps_text =
               alias.offset < text->offset + text->size && text->offset < alias.offset + alias.size;
-          EXPECT_NE(error.message.find(overlaps_text ? "file-backed executable .text"
-                                                     : "descriptor load mapping"),
-                    std::string::npos)
-              << error.message;
+          std::string expected =
+              overlaps_text ? "file-backed executable .text" : "descriptor load mapping";
+          // An appended alias lies above .text. When its bytes start before the end of .text it
+          // would stay in place while storage moves, so admission refuses it first
+          // (ElfAssumption::MovedLoadsFollowText); the prepended alias reaches the checks above.
+          if (!prepend && alias.offset < text->offset + text->size) {
+            expected = elf_assumption_message(ElfAssumption::MovedLoadsFollowText);
+          }
+          EXPECT_NE(error.message.find(expected), std::string::npos) << error.message;
           EXPECT_EQ(image, pristine);
           EXPECT_TRUE(std::ranges::equal(context.image(), pristine));
         }
