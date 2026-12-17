@@ -185,8 +185,11 @@ sampler::setup()
 
     set_state(state::process::PreInit);
     using poll_fn = void (*)(std::atomic<state::process::State>*, nsec_t, promise_t*);
-    get_thread()  = std::make_unique<std::thread>(static_cast<poll_fn>(&poll),
-                                                  &get_sampler_state(), interval, nullptr);
+
+    // The polling thread registers as internal only if its creator is Internal.
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
+    get_thread() = std::make_unique<std::thread>(static_cast<poll_fn>(&poll),
+                                                 &get_sampler_state(), interval, nullptr);
 
     set_state(state::process::Active);
 }

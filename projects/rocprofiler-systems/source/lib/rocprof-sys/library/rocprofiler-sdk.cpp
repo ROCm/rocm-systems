@@ -1262,21 +1262,16 @@ tool_attach_init([[maybe_unused]] rocprofiler_client_detach_t detach_func,
         reset_sdk_session_guards();
 
         output::registry::instance().start_new_session();
+        trace_cache::get_buffer_storage().start(getpid());
+
+        // The previous session's collector is gone; its provider and contexts are not.
+        register_gpu_perf_counters();
+
+        // Restart process sampler (AMD SMI, CPU freq polling thread)
+        if(config::get_use_process_sampling())
         {
-            // Threads created below must be registered as internal by the gotcha.
-            auto const thread_state_guard = ::rocprofsys::state::thread::scoped(
-                ::rocprofsys::state::thread::Internal);
-            trace_cache::get_buffer_storage().start(getpid());
-
-            // The previous session's collector is gone; its provider and contexts are not.
-            register_gpu_perf_counters();
-
-            // Restart process sampler (AMD SMI, CPU freq polling thread)
-            if(config::get_use_process_sampling())
-            {
-                ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
-                ::rocprofsys::process_sampler::setup();
-            }
+            ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
+            ::rocprofsys::process_sampler::setup();
         }
 
         ::rocprofsys::state::process::set(::rocprofsys::state::process::Active);

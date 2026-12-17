@@ -154,9 +154,11 @@ thread_registry::subscribers_snapshot() const
 void
 thread_registry::reset_after_fork(pid_type forking_tid) noexcept
 {
+    // fork() may have caught another thread inside insert/erase, so the inherited sets
+    // can be torn: rebuild them in place instead of walking them with clear().
     std::construct_at(&m_mutex);
-    m_internal.clear();
-    m_application.clear();
+    std::construct_at(&m_internal);
+    std::construct_at(&m_application);
 
     if(!g_current_kind.has_value())
     {
