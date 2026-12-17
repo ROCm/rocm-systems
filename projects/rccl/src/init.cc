@@ -4763,6 +4763,11 @@ ncclResult_t ncclCommInitAll_impl(ncclComm_t* comms, int ndev, const int* devlis
     }
     free(gpuFlags);
     gpuFlags = nullptr;
+  } else if (ndev > totalnDev) {
+    /* [RCCL] without a devlist, rank i uses device i. */
+    WARN("Invalid device count requested : %d (totalnDev=%d)", ndev, totalnDev);
+    ret = ncclInvalidArgument;
+    goto fail;
   }
 
   ncclUniqueId uniqueId;
@@ -4771,8 +4776,16 @@ ncclResult_t ncclCommInitAll_impl(ncclComm_t* comms, int ndev, const int* devlis
   for (int i = 0; i < ndev; i++) {
     // Ignore return codes .. we need to call ncclGroupEnd to clean up anyway
     int dev = devlist ? devlist[i] : i;
-    CUDACHECKGOTO(cudaSetDevice(dev), ret, fail);
+    CUDACHECKGOTO(cudaSetDevice(dev), ret, endGroup);
     ncclCommInitRankDev(comms + i, ndev, 1, &uniqueId, i, dev, &config, __func__);
+  }
+endGroup:
+  if (ret != ncclSuccess) {
+    // [RCCL] Still end the group, or it stays open on this thread. Record the error first, so the group end drops
+    // the queued init jobs instead of launching an incomplete set of ranks that waits in bootstrap forever.
+    ncclGroupErrCheck(ret);
+    (void)ncclGroupEndInternal();
+    goto fail;
   }
   NCCLCHECKGOTO(ncclGroupEndInternal(), ret, fail);
 
