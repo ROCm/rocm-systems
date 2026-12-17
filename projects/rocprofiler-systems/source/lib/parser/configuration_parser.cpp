@@ -57,6 +57,7 @@ source_label(config_source source)
         case config_source::file: return "file";
         case config_source::environment: return "environment";
         case config_source::preset: return "preset";
+        case config_source::implicit_command_line: return "command line (implicit value)";
         case config_source::command_line: return "command line";
         default:
             throw std::logic_error(
@@ -86,9 +87,10 @@ refused_text(const backend_interface& backend, const schema_param& param,
 
 void
 reject_backend_values(const schema& config_schema, const backend_registry& backends,
-                      config_source source, parse_result& parsed)
+                      config_source source, typed_values_t& values,
+                      std::vector<std::string>& errors)
 {
-    for(auto itr = parsed.values.begin(); itr != parsed.values.end();)
+    for(auto itr = values.begin(); itr != values.end();)
     {
         const auto* param = config_schema.find_param(itr->first);
         const auto* found =
@@ -99,18 +101,18 @@ reject_backend_values(const schema& config_schema, const backend_registry& backe
             ++itr;
             continue;
         }
-        parsed.errors.push_back(fmt::format(
+        errors.push_back(fmt::format(
             "{} from {}",
             invalid_value_message(refused_text(*found, *param, itr->second), itr->first),
             source_label(source)));
-        itr = parsed.values.erase(itr);
+        itr = values.erase(itr);
     }
 }
 
 sourced_values
-make_source(config_source source, const parse_result& parsed)
+make_source(config_source source, const typed_values_t& values)
 {
-    return sourced_values{ .source = source, .values = parsed.values };
+    return sourced_values{ .source = source, .values = values };
 }
 
 /// What the command line gave @p param_id, or nothing when it is absent.
@@ -183,7 +185,11 @@ read_sources(const parse_request& request)
 {
     const auto& catalog = request.config_schema;
     const auto  checked = [&request](config_source source, parse_result parsed) {
-        reject_backend_values(request.config_schema, request.backends, source, parsed);
+        reject_backend_values(request.config_schema, request.backends, source,
+                               parsed.values, parsed.errors);
+        reject_backend_values(request.config_schema, request.backends,
+                               config_source::implicit_command_line,
+                               parsed.implicit_values, parsed.errors);
         request.errors.insert(request.errors.end(), parsed.errors.begin(),
                                parsed.errors.end());
         return parsed;
@@ -210,11 +216,13 @@ resolved_config
 resolve_collected(const collected_input& collected)
 {
     return resolve_precedence({
-        make_source(config_source::default_value, collected.defaults),
-        make_source(config_source::file, collected.file),
-        make_source(config_source::environment, collected.environment),
-        make_source(config_source::preset, collected.preset),
-        make_source(config_source::command_line, collected.command_line),
+        make_source(config_source::default_value, collected.defaults.values),
+        make_source(config_source::file, collected.file.values),
+        make_source(config_source::environment, collected.environment.values),
+        make_source(config_source::preset, collected.preset.values),
+        make_source(config_source::implicit_command_line,
+                    collected.command_line.implicit_values),
+        make_source(config_source::command_line, collected.command_line.values),
     });
 }
 
@@ -367,6 +375,7 @@ configuration_parser::initialize(schema catalog)
         m_backends    = std::move(backends);
         m_failure.clear();
         m_errors.clear();
+        m_warnings.clear();
         m_command.clear();
         m_unparsed.clear();
         return true;
@@ -398,6 +407,7 @@ configuration_parser::parse(const std::vector<std::string>& arguments)
 {
     m_command.clear();
     m_unparsed.clear();
+    m_warnings.clear();
     m_errors.clear();
     if(m_store == nullptr || m_backends == nullptr)
     {
@@ -416,6 +426,7 @@ configuration_parser::parse(const std::vector<std::string>& arguments)
     auto       collected  = read_sources(request);
     m_command             = std::move(collected.command_line.command);
     m_unparsed            = std::move(collected.command_line.unparsed);
+    m_warnings            = std::move(collected.command_line.warnings);
 
     auto resolved = resolve_collected(collected);
     apply_assigns(resolved, request);

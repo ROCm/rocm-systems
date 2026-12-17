@@ -29,8 +29,9 @@ concept config_value =
 /**
  * Where a stored value came from.
  *
- * Listed from lowest precedence to highest: command_line overrides preset, which
- * overrides environment, file, and default_value. This store records the source
+ * Listed from lowest precedence to highest: command_line overrides
+ * implicit_command_line, which overrides preset, which overrides environment, file, and
+ * default_value. This store records the source
  * but does not apply precedence; a later resolver decides whether to replace a value.
  */
 enum class config_source : std::uint8_t
@@ -39,6 +40,8 @@ enum class config_source : std::uint8_t
     file,
     environment,
     preset,
+    /// An option given without a value, which stored its implicit_value.
+    implicit_command_line,
     command_line,
 };
 
