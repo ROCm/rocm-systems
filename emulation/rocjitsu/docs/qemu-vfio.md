@@ -940,11 +940,13 @@ The launcher writes:
 
 Success requires all requested log markers, no rejected marker, QEMU status
 zero, and cooperative rocjitsu termination. The launcher sends SIGTERM to the
-server after QEMU exits and waits up to five seconds for it to stop cleanly.
-After that grace period it sends SIGKILL, reaps the server, and fails the run.
+server after QEMU exits. Use `--shutdown-timeout` to set how long the launcher
+waits for the server to stop. The default is five seconds. Large guests may
+need longer to release their shared RAM mappings. If the deadline expires,
+the launcher sends SIGKILL, reaps the server, and fails the run.
 Any server exit while QEMU is still running fails the run, regardless of exit
-status. An orderly guest disconnect does not terminate the server; it remains
-alive until the launcher observes QEMU exit and requests shutdown.
+status. After an orderly guest disconnect, the server stays alive until the
+launcher observes QEMU exit and requests shutdown.
 
 Each run needs a new output directory. Preserve the logs together with:
 
