@@ -227,13 +227,15 @@ HIP_TEST_CASE(Unit_Coalesced_Group_Getters_Via_Base_Type_Positive_Basic) {
   HIP_CHECK(hipMemset(uint_arr_dev.ptr(), 0, grid.thread_count_ * sizeof(unsigned int)));
 
   // Launch Kernel
-  coalesced_group_size_getter<<<blocks, threads>>>(uint_arr_dev.ptr(), active_mask);
+  coalesced_group_size_getter<cg::thread_group>
+      <<<blocks, threads>>>(uint_arr_dev.ptr(), active_mask);
 
   HIP_CHECK(hipMemcpy(uint_arr.ptr(), uint_arr_dev.ptr(),
                       grid.thread_count_ * sizeof(*uint_arr.ptr()), hipMemcpyDeviceToHost));
   HIP_CHECK(hipMemset(uint_arr_dev.ptr(), 0, grid.thread_count_ * sizeof(unsigned int)));
   HIP_CHECK(hipDeviceSynchronize());
-  coalesced_group_thread_rank_getter<<<blocks, threads>>>(uint_arr_dev.ptr(), active_mask);
+  coalesced_group_thread_rank_getter<cg::thread_group>
+      <<<blocks, threads>>>(uint_arr_dev.ptr(), active_mask);
 
   // Verify coalesced_group.size() values
   unsigned int coalesced_size = 0;

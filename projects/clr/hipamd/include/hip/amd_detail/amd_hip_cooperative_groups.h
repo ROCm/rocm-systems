@@ -452,7 +452,7 @@ class coalesced_group : public thread_group {
  protected:
   // Constructor
   explicit __CG_QUALIFIER__ coalesced_group(lane_mask member_mask)
-      : thread_group(internal::cg_coalesced_group) {
+      : thread_group(internal::cg_coalesced_group, __popcll(member_mask)) {
     coalesced_info.member_mask = member_mask;  // Which threads are active
     coalesced_info.num_threads =
         __popcll(coalesced_info.member_mask);    // How many threads are active
