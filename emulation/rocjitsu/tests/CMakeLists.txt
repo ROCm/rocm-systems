@@ -205,7 +205,9 @@ set_tests_properties(
         PASS_REGULAR_EXPRESSION
             "rocjitsu ${PROJECT_VERSION}[\r\n]+git revision: .+[\r\n]+git commit: .+[\r\n]+config_version: 1[\r\n]*$"
 )
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# The daemon guest relies on preload interposition. Explicit embedding-only
+# helper and plugin origin behavior is covered by VmEmbeddingApi below.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ROCJITSU_ENABLE_INTERPOSER)
     file(
         RELATIVE_PATH
         _rj_cli_keeper_install_path

@@ -70,11 +70,37 @@ endif()
 _write_decoy_helper("${_install_relative_helper}" "${_install_marker}")
 _write_decoy_helper("${_working_relative_helper}" "${_working_marker}")
 
+set(_topology_check "${TEST_ROOT}/check-generated-topology.cmake")
+file(
+    WRITE "${_topology_check}"
+    [=[
+file(
+    GLOB _generation_ids
+    LIST_DIRECTORIES false
+    "$ENV{ROCJITSU_RUNTIME_DIR}/rocjitsu_topology_*/generation_id"
+)
+set(_has_nonempty_generation_id false)
+foreach(_generation_id IN LISTS _generation_ids)
+    file(SIZE "${_generation_id}" _generation_id_size)
+    if(_generation_id_size GREATER 0)
+        set(_has_nonempty_generation_id true)
+        break()
+    endif()
+endforeach()
+if(NOT _has_nonempty_generation_id)
+    message(
+        FATAL_ERROR
+        "rocjitsu did not generate a nonempty topology under $ENV{ROCJITSU_RUNTIME_DIR}"
+    )
+endif()
+]=]
+)
+
 execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -E env --unset=LD_LIBRARY_PATH "PATH=${_path}"
         "ROCJITSU_RUNTIME_DIR=${_runtime_root}/helper" rocjitsu --daemon
-        --profile mi350x -- /usr/bin/true
+        --profile mi350x -- "${CMAKE_COMMAND}" -P "${_topology_check}"
     WORKING_DIRECTORY "${_working_directory}"
     RESULT_VARIABLE _helper_status
     OUTPUT_VARIABLE _helper_output
