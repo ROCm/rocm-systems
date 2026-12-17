@@ -576,7 +576,7 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(const MesOperation &oper
   } else if (const auto *invalidate = std::get_if<MesInvalidateTlbs>(&operation)) {
     const auto address_space = address_spaces_.find(invalidate->pasid);
     if (address_space == address_spaces_.end() ||
-        !gpu_vm_.invalidate(address_space->second.handle)) {
+        !gpu_vm_.invalidate(address_space->second.handle, GpuVm::Invalidation::ProcessTlbFlush)) {
       util::Logger::warn(
           std::format("{}: cannot invalidate PASID {}", diagnostic_name_, invalidate->pasid));
       return amdgpu::VmAccessOutcome::Faulted;
