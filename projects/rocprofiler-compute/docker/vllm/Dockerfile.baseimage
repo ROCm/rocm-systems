@@ -2,7 +2,6 @@
 ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 FROM ${VLLM_BASE_IMAGE}
 
-ARG COMPUTE=
 ARG ROCM_VERSION=latest
 ARG GFX_ARCH=gfx950
 ARG TARBALL_NAME=<tarball_name>
@@ -37,19 +36,6 @@ ENV BENCHMARK_RESULTS=/results \
     HF_HOME=/models \
     TRITON_CACHE_DIR=/root/.cache/triton
 
-# Pip compute Python deps when COMPUTE=working-tree. CMake the checkout at /app.
-COPY requirements.txt /tmp/rocprofiler-compute-requirements.txt
-RUN mkdir -p /results /models && \
-    if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
-        echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
-        exit 1; \
-    elif [ "${COMPUTE}" = "working-tree" ]; then \
-        apt-get update && apt-get install -y --no-install-recommends \
-            git cmake ninja-build build-essential libdw-dev && \
-        rm -rf /var/lib/apt/lists/* && \
-        git config --global --add safe.directory /app && \
-        python3 -m pip install --upgrade pip && \
-        python3 -m pip install -r /tmp/rocprofiler-compute-requirements.txt; \
-    fi
+RUN mkdir -p /results /models
 
 CMD ["/bin/bash"]
