@@ -36,8 +36,11 @@ bool Signal::Init(const amd::Device& dev, uint64_t init, device::Signal::WaitSta
   dev_ = static_cast<const pal::Device*>(&dev);
   ws_ = ws;
 
-  void* buffer = dev_->GlbCtx().svmAlloc(sizeof(amd_signal_t), alignof(amd_signal_t),
-                                         CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_SVM_ATOMICS);
+  // The Signal object owns this storage and releases it on destruction.
+  // ROCCLR_MEM_INTERNAL_MEMORY prevents hipDeviceReset() from freeing it independently.
+  void* buffer = dev_->GlbCtx().svmAlloc(
+      sizeof(amd_signal_t), alignof(amd_signal_t),
+      CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_SVM_ATOMICS | ROCCLR_MEM_INTERNAL_MEMORY);
   if (!buffer) {
     ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE, "Failed to create amd_signal_t buffer");
     return false;
