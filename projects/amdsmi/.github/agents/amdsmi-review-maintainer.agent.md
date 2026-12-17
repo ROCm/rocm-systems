@@ -36,10 +36,10 @@ passes:
    finding, so they don't crowd out code findings.
 3. **Code walk** — for every changed function (library and examples), read
    the whole function, including lines the hunk doesn't touch, and check AP1,
-   AP3, BR5–BR7, ST1–ST4, CL1–CL3 and CX1–CX8 (PY1–PY4 in Python) against it
+   AP3, BR5–BR7, ST1–ST4, CL1–CL3 and CX1–CX9 (PY1–PY4 in Python) against it
    (the gates decide what untouched lines yield); run the analyses A2–A4 on
    it; look up every new helper in the Helper Index.
-4. **Test walk** — for every new or changed test, check TS1–TS8, EV4, CX1 and
+4. **Test walk** — for every new or changed test, check TS1–TS9, EV4, CX1 and
    CX2 (a new test file keeps the braces and named constants of the test files
    beside it), and CL4 for a test of a lock or of threads.
 5. **Prose walk** — for every comment, docstring, test name, header doc block,
@@ -71,7 +71,10 @@ changed function and test, listing only what applies:
   setting the error indicator (ST1)
 - each fallback that stats or opens the target of another process's fd or link
   (`/proc/<pid>/fd`): a network file system that does not answer blocks it, so
-  check the link text first (`readlinkat()`) where only some targets matter (A3)
+  check the link text first (`readlinkat()`) where only some targets matter, and
+  stat the file through an `O_PATH` pin whose own link is checked again: the
+  check and the stat each resolve the entry, and the process can swap the fd in
+  between (A3, A5)
 - unnamed literals, one-line `if`/loop bodies, and declarations that spell out
   a type `auto` could take (CX1, CX2)
 - sibling code with the same pattern, and any hardcoded ASIC name, ID, count
@@ -145,12 +148,16 @@ review.
   - whether it can keep a failure or a "not yet" that later calls trust.
   - for a reuse within an age (a read kept for N ms): both a thing created and a
     thing removed during it show late, and the docs name both.
+  - for a value built from a snapshot that other callers share (one listing for
+    a whole call): it is stamped with the snapshot's time, or not kept.
 
   (#12620: a memo of a process's GPUs was reused for a forked child that had
   dropped root; a function-local static kept "no kfd major" for good when it
   was read before amdgpu loaded; one log-once flag for all GPUs hid every
   GPU's error but the first; the notes on a 500 ms reuse named a queue created
-  during it, not `/dev/kfd` closed.)
+  during it, not `/dev/kfd` closed; a GPU's process list built from the listing
+  another GPU made in the same call was kept as new, so the next call within the
+  cache period missed a process started since that listing.)
 - **A3 Each new outside read, in every environment** — for every new syscall,
   and every new read of `/proc`, `/sys` or the environment, list the
   environments in which it fails or answers differently: seccomp profiles
@@ -203,7 +210,10 @@ review.
   one the text names (develop's merge base, not an earlier commit of the PR).
   (#12620: three reviewers cleared the path for a process that exits mid-read,
   but an `ENOENT` it ignored kept the process as a ghost with zero usage,
-  where an exit a moment earlier gave `NOT_FOUND`; "the hooks are not
+  where an exit a moment earlier gave `NOT_FOUND`; a check of an fd's link
+  under `/dev/` was followed by an `fstatat()` that resolved the same
+  `/proc/<pid>/fd/<n>` again, so a process that swapped the fd with `dup2()` in
+  between got a file outside `/dev/` stat'ed; "the hooks are not
   exported" held for the `.so`, not for the shipped static archive; a decline
   said init rebuilt a cache that was a function-local static; a mapping of
   `ENOENT` dropped as unreachable after one review round let a `/proc`
@@ -225,6 +235,8 @@ Scan the diff for these signals first; each one makes its items mandatory.
 | A loop over devices, blocks or handles that skips a member or returns on its status | ST1, ST3 |
 | A check that decides which device or process a result belongs to, or which ones a command acts on | BR7 |
 | A test hook or mock that forces a branch; a stress, churn or retry test | TS1, TS2 |
+| A test that sleeps or times a span, or needs `unshare()`, a namespace or a seccomp filter | TS9 |
+| C++ in the library or the tests | CX9 |
 | New or changed public entry point (`amdsmi_*`, `rsmi_*`) | AP3, AP7, DC2, TS3 (negative oracle) |
 | Globals, static objects, caches, mutexes or threads in or near the change | CL1–CL4 |
 | Changes who owns or frees objects held in a global or static container | CL1, CL2 |
@@ -458,6 +470,16 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   silently ignores filter and exclude entries that match nothing, so renames
   must update them. Deleting a test needs a reason: where is that behavior
   covered now?
+- **TS9 Timing and environment premises** — An assertion that holds only if two
+  steps run within a time limit (two reads inside a reuse period) measures the
+  span and skips that assertion, or retries if a retry is cheap, when a stall
+  breaks the premise; check it once with a pause longer than the limit (a
+  sleep where a debugger would stop). A test that needs what a container may
+  refuse (`unshare()`, a namespace, a seccomp filter) skips with the reason
+  where it is refused (Docker's default seccomp profile gives `EPERM` for
+  `unshare()`), and is run once in a container. (#12620: a reuse check failed
+  after a 1.2 s pause; a test that unshared its fd table failed in an AlmaLinux
+  8 container until it skipped there.)
 
 ### AP — Public contract
 
@@ -574,6 +596,16 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   control flow already guarantees and guards that cannot change the result
   (`x != M ? x : M`), merge duplicated branches, and return early instead of
   nesting.
+- **CX9 Compiler floor** — Library and test C++ builds with the oldest compiler
+  a supported distribution ships: GCC 8.5 on RHEL 8 and AlmaLinux 8
+  (`run_amdsmi_build.py` installs the distribution's `gcc-c++`, and
+  `CMakeLists.txt` links `stdc++fs` for GCC below 9). CI's RHEL 8 and
+  AlmaLinux 8 jobs build with Clang, so only a GCC 8.5 build shows what it
+  rejects, such as `N` deduced for `const T (&)[N]` from a braced list of
+  `int`. Check each changed translation unit with `-fsyntax-only` and its
+  flags from `compile_commands.json` in an AlmaLinux 8 container. (#12620: a
+  seccomp test helper kept the unit tests from building with GCC 8.5 while CI
+  stayed green.)
 
 ### PY — Python CLI and bindings
 
@@ -588,7 +620,12 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   default, `--json`, `--csv` and `--file` outputs and with co-active flags; an
   error path must not clobber output already written. Reuse the existing
   output keys and categories: a new flag changes scope or source, not the
-  schema. The Python interface returns raw values; the CLI formats them.
+  schema. The Python interface returns raw values; the CLI formats them. A fix
+  to an error path is checked in every output of that view (the table,
+  standard error, the exit code, JSON, CSV): none may still say there is
+  nothing where a read failed. (#12620: the default view printed a failed
+  process list to standard error, but its table still said "No running
+  processes found".)
 - **PY3 CLI options follow the house pattern** — A new option joins the
   argparse group for its area (shown only where the feature applies, like the
   CPU options), takes the short flag and help style of its neighbors, lists its
@@ -620,8 +657,10 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   check that a release cut has not left them in a released section. A "before"
   clause ("used to", "no longer") is a claim about the merge base (A5): check it
   there, and check that no two entries describe the same case differently.
-  (#12620: an entry said a program without `/proc` used to find no process,
-  while the base listed KFD's host processes and another entry said so.)
+  Each command the entry names has its behavior in the how-to. (#12620: an
+  entry said a program without `/proc` used to find no process, while the base
+  listed KFD's host processes and another entry said so; an entry named
+  `amd-smi monitor -q`, whose errors the how-to did not describe.)
 - **DC2 Header precision** — `amdsmi.h` states units, sign convention, required
   permissions, every returned status, ASIC/platform scope and cardinality
   ("exactly one" vs "at most one"), consistently across the header, in its
@@ -643,6 +682,10 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   or backend a rule depends on ("the WSL backend", not "depending on the
   platform"). After an edit, check each changed doc block for words left on a
   line of their own and for a sentence that now reads as part of another note.
+  After a call or a parser is replaced, grep the comments for its name, and
+  drop the includes it leaves without a user. (#12620: a comment still
+  explained a case through `sscanf()` after the file stopped using it, beside
+  an include whose last user had gone.)
 - **DC4 Runnable examples, matching messages** — Doc examples run as written
   (every name defined, no state leaking between snippets), call only public
   APIs, follow the existing example pattern (initialize, get handles, clean up
@@ -779,7 +822,7 @@ finding.
 | Marker | Use for |
 |--------|---------|
 | **❌ BLOCKING** | Hardware-specific fix with no failure record, raw input or validation on the affected hardware (EV1–EV3); a driver or firmware cause asserted without ruling out amd-smi, or a supported feature removed instead of fixed (RC1, RC3); behavior changed on paths the bug never reaches (BR2); hand-edited generated files (BR3); `SUCCESS` that hides a failure (ST1); a new guard no test catches (TS1); changed meaning or layout of an existing field, struct, enum or status, or a public item removed without deprecation (AP1, AP7); reachable UB, races or lifetime bugs (CL1, CL2, CX5); title or body that no longer matches the diff (PR1); new policy with no agreed rationale (PR3) |
-| **⚠️ IMPORTANT** | Every other EV, RC, BR, ST, TS, AP and CL finding; PY1–PY4; DC1–DC4; CX4; CX5 without reachable UB; PR2, PR4 |
+| **⚠️ IMPORTANT** | Every other EV, RC, BR, ST, TS, AP and CL finding; PY1–PY4; DC1–DC4; CX4; CX5 without reachable UB; CX9; PR2, PR4 |
 | **💡 SUGGESTION** | CX1–CX3, CX6–CX8 |
 | **📋 FUTURE WORK** | Pre-existing problems the diff exposes but doesn't cause, filed per PR2 |
 
