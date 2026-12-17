@@ -569,21 +569,20 @@ warnings have their own suppression mechanism, described under
   for the files you touched. When a check reports nothing, delete its line
   for good.
 - **include-what-you-use (IWYU)**: configure with `-DHIPFILE_USE_IWYU=ON`
-  (Clang only) in a separate build directory, since it leaves out the
-  warning flags, and build; IWYU prints the `#include` lines it suggests
-  adding or removing for each file. Unlike the other checks, it doesn't have
-  to report nothing, since some of its suggestions are wrong. Make the
-  suggestions that are right for the files you touch, and ignore the ones
-  that are wrong. Fix a suggestion that names a library's internal header,
-  rather than its public one, with a mapping in a `cmake/iwyu-*.imp` file,
-  as [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's
-  own failures, so to check that IWYU ran cleanly, build through
+  (Clang only) in a separate build directory, and build; IWYU prints the
+  `#include` lines it suggests adding or removing for each file. Unlike the
+  other checks, it doesn't have to report nothing, since some of its
+  suggestions are wrong. Make the suggestions that are right for the files
+  you touch, and ignore the ones that are wrong. Fix a suggestion that
+  names a library's internal header, rather than its public one, with a
+  mapping in a `cmake/iwyu-*.imp` file, as
+  [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's own
+  failures, so to check that IWYU ran cleanly, build through
   [`util/iwyu-wrapper.sh`](util/iwyu-wrapper.sh) and check the result with
   [`util/check-iwyu.sh`](util/check-iwyu.sh) (the wrapper's comments show
-  how). CI:
-  [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml), which fails
-  only when IWYU itself fails, and lists its suggestions without acting on
-  them.
+  how). CI: [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml),
+  which fails only when IWYU itself fails, and lists its suggestions without
+  acting on them.
 - **Sanitizer-clean**: the unit tests must run without a report from any
   sanitizer, and any change that involves pointers, memory, or concurrency
   must be tested this way. The sanitizers work with Clang (`amdclang++` or
