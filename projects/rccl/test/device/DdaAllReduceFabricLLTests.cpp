@@ -313,15 +313,19 @@ class DdaAllReduceFabricLL : public DeviceTestBase {
     }
   }
 
-  // From the one-shot's reference: launches the LL peer-parallel one-shot on grid x threads over T, reading send.
+  // From the one-shot's reference: launches the LL peer-parallel one-shot over T on grid x threads, reading send; in
+  // place, the kInPlace instance.
   template <typename T>
   void peerParLaunch(unsigned grid, unsigned threads, const void* send, int held = kHoldNothing) {
     reset();
-    if (send == dRecv_) {
+    const bool inPlace = send == dRecv_;
+    if (inPlace) {
       HIP_CHECK(hipMemcpy(dRecv_, in_[self_].data(), bytes_, hipMemcpyHostToDevice));
     }
     publishOneShot(held);
-    ASSERT_NO_FATAL_FAILURE(launchLL<T>(&dda::common::ddaAllReduceFlatLLPeerPar<T>, grid, send, threads));
+    ASSERT_NO_FATAL_FAILURE(launchLL<T>(inPlace ? &dda::common::ddaAllReduceFlatLLPeerPar<T, true> :
+                                                  &dda::common::ddaAllReduceFlatLLPeerPar<T>,
+                                        grid, send, threads));
   }
 
   // recvbuff is the one-shot's bit for bit, every peer has my lines and the epoch cells moved on.
@@ -334,16 +338,23 @@ class DdaAllReduceFabricLL : public DeviceTestBase {
     expectEpochAdvanced();
   }
 
-  // One LL peer-parallel run over T on nRanks ranks as rank self, out of place or in place, checked against the
-  // one-shot's result on the same inputs.
+  // One LL peer-parallel run over T on nRanks ranks as rank self, checked against the one-shot; in place, a kInPlace
+  // rerun must give the same bits.
   template <typename T>
   void peerParCase(int nRanks, int self, size_t bytes, unsigned grid, unsigned threads, bool inPlace = false) {
     SCOPED_TRACE(::testing::Message() << typeName<T>() << ", " << nRanks << " ranks, self " << self << ", " << bytes
                                       << " B, " << grid << "x" << threads << (inPlace ? ", in place" : ""));
     ASSERT_NO_FATAL_FAILURE((spreadReference<T, 0>(nRanks, self, bytes, (uint32_t)(nRanks * 7919 + bytes + grid))));
-    ASSERT_NO_FATAL_FAILURE(peerParLaunch<T>(grid, threads, inPlace ? dRecv_ : dSend_));
+    ASSERT_NO_FATAL_FAILURE(peerParLaunch<T>(grid, threads, dSend_));
     ASSERT_TRUE(peers_.Finishes(stream_, [] {}, kWatchdog)) << "LL peer-parallel one-shot did not finish";
-    expectPeerParResult();
+    ASSERT_NO_FATAL_FAILURE(expectPeerParResult());
+    if (inPlace) {
+      const std::vector<uint32_t> outOfPlace = recvWords();
+      ASSERT_NO_FATAL_FAILURE(peerParLaunch<T>(grid, threads, dRecv_));
+      ASSERT_TRUE(peers_.Finishes(stream_, [] {}, kWatchdog)) << "in-place LL peer-parallel one-shot did not finish";
+      EXPECT_TRUE(recvWords() == outOfPlace) << "in place left the out-of-place result";
+      expectPeerParResult();
+    }
   }
 
   // Peer's lines below packet end in my scratch under flag_: its copy of my shard (kCopyArea) or its reduced shard.
@@ -633,7 +644,8 @@ TEST_F(DdaAllReduceFabricLL, PeerParPassesAndIdleBlocks) {
   peerParCase<float>(9, kSelf, 400, 16, 64);
 }
 
-// In place: every packet is pushed before its block folds into the same recvbuff range, across passes too.
+// In place the kInPlace instance gives the out-of-place bits: each packet is pushed before its block folds over it,
+// across passes too.
 TEST_F(DdaAllReduceFabricLL, PeerParInPlaceMatchesOneShotBitwise) {
   peerParCase<float>(12, kSelf, 2048, 12, 256, /*inPlace=*/true);
   peerParCase<bf16>(12, 7, kOneShotBytes, 3, 512, /*inPlace=*/true);

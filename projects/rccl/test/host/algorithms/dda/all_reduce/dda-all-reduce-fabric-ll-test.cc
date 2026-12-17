@@ -1426,6 +1426,38 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParEachDatatypeLaunchesItsOwn
             KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<dda::common::fp8e5m2>));
 }
 
+// In place the LL peer-parallel one-shot takes its kInPlace instance on the out-of-place grid; distinct buffers take
+// the regular one.
+TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParInPlaceTakesTheInPlaceInstance) {
+  const void* const regular = KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>);
+  const void* const inPlaceKernel = KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16, true>);
+  ASSERT_NE(regular, inPlaceKernel);
+  const std::pair<int, size_t> cells[] = {{12, 2048}, {32, 1024}, {96, 2048}};
+  for (const auto& [nRanks, bytes] : cells) {
+    const DdaLaunch outOfPlace = RunBytes(nRanks, bytes);
+    EXPECT_EQ(outOfPlace.kernel, regular) << nRanks << " " << bytes;
+    const DdaLaunch inPlace = RunBytesInPlace(nRanks, bytes);
+    EXPECT_EQ(inPlace.kernel, inPlaceKernel) << nRanks << " " << bytes;
+    EXPECT_EQ(inPlace.grid.x, outOfPlace.grid.x) << nRanks << " " << bytes;
+    EXPECT_EQ(inPlace.block.x, outOfPlace.block.x) << nRanks << " " << bytes;
+    EXPECT_EQ(Reported(nRanks, bytes), inPlace.grid.x) << nRanks << " " << bytes;
+    ASSERT_EQ(inPlace.args.size(), 10u) << nRanks << " " << bytes;
+    EXPECT_EQ(inPlace.Arg<bf16*>(1), kRecvbuff);
+    EXPECT_EQ(inPlace.Arg<const bf16*>(2), kRecvbuff);
+  }
+  // Overlapping but distinct buffers are not an in-place call.
+  EXPECT_EQ(RunBytes(32, 1024, kRecvbuff, static_cast<char*>(kRecvbuff) + 16).kernel, regular);
+  comm().nRanks = 32;
+  EXPECT_EQ(RunOneLL(1024 / 4, ncclFloat32, {}, kRecvbuff, kRecvbuff).kernel,
+            KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<float, true>));
+  EXPECT_EQ(RunOneLL(1024 / 2, ncclFloat16, {}, kRecvbuff, kRecvbuff).kernel,
+            KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<half, true>));
+  EXPECT_EQ(RunOneLL(1024, ncclFloat8e4m3, {}, kRecvbuff, kRecvbuff).kernel,
+            KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<dda::common::fp8e4m3, true>));
+  EXPECT_EQ(RunOneLL(1024, ncclFloat8e5m2, {}, kRecvbuff, kRecvbuff).kernel,
+            KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<dda::common::fp8e5m2, true>));
+}
+
 // The LL peer-parallel grid stays within the LL epoch cells; where they cannot hold 256 items a block, the rule.
 TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParGridKeepsTheEpochCells) {
   EXPECT_EQ(RunBytes(64, 2048).grid.x, 64u);
