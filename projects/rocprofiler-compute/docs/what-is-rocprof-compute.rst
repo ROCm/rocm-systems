@@ -262,6 +262,14 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - ✅
      - ❌
      - Roofline micro-benchmarks require MI200 or later. See :ref:`standalone-roofline`.
+   * - AMD Radeon™ GPUs (RDNA3, gfx1100, gfx1101, gfx1102)
+     - ✅
+     - ❌
+     - Counters, Speed-of-Light, and Memory Chart supported; roofline benchmarking is not supported. See :doc:`conceptual/rdna/rdna-performance-model`.
+   * - AMD Ryzen™ APUs (RDNA3, gfx1103)
+     - ✅
+     - ❌
+     - Counters, Speed-of-Light, and Memory Chart supported; roofline benchmarking is not supported. See :doc:`conceptual/rdna/rdna-performance-model`.
    * - AMD Ryzen™ AI Max / Ryzen AI Max+ 300 and 400 Series and Ryzen AI 5/7 PRO 4xx Series (Strix/Halo, Gorgon/Halo; gfx1150/gfx1151/gfx1152/gfx1153)
      - ✅
      - ✅

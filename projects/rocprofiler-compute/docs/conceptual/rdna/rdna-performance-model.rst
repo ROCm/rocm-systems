@@ -96,7 +96,7 @@ Metric chapters
 The chapters below cover RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
 On discrete gfx1100, gfx1101 and gfx1102 the Memory Chart ends at GCEA toward
 VRAM. On gfx1103 Ryzen APUs the Memory Chart uses the same system-memory layout
-as gfx115x.
+as gfx115x. Roofline benchmarking is not supported on RDNA3 (gfx110x).
 
 * :doc:`system-speed-of-light`: The top-level metrics and how they count FLOPs and bandwidth.
 
