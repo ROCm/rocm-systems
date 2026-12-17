@@ -285,6 +285,7 @@ set (SRC_FILES gtest-1.6.0/gtest-all.cpp
   src/KFDPCSamplingTest.cpp
   src/KFDNegativeTest.cpp
   src/KFDResetTest.cpp
+  src/KFDResetPartitionTest.cpp
   src/KFDUALinkTest.cpp
   src/RDMATest.cpp
   src/KFDAISTest.cpp)
@@ -346,8 +347,10 @@ target_link_libraries(kfdtest
 
 configure_file ( scripts/kfdtest.exclude kfdtest.exclude COPYONLY )
 configure_file ( scripts/run_kfdtest.sh run_kfdtest.sh COPYONLY )
+configure_file ( scripts/run_reset_partitions.sh run_reset_partitions.sh COPYONLY )
 
 install( PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/kfdtest ${CMAKE_CURRENT_BINARY_DIR}/run_kfdtest.sh
+	${CMAKE_CURRENT_BINARY_DIR}/run_reset_partitions.sh
 	DESTINATION bin )
 install( FILES ${CMAKE_CURRENT_BINARY_DIR}/kfdtest.exclude
 	DESTINATION share/kfdtest )
