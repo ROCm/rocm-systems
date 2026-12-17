@@ -122,7 +122,12 @@ hipError_t Event::elapsedTime(Event& eStop, float& ms) {
     // Hence for now make sure CPU status is updated by calling awaitCompletion();
     awaitEventCompletion();
     eStop.awaitEventCompletion();
-    ms = static_cast<float>(eStop.time(false) - time(false)) * kNsToMs;
+    // Stop first: if ROCr needs a newer clock pair for the stop end (normally the later tick), the
+    // start end translated next uses it too (roc::Device::getHwEventTime), unless another thread
+    // re-reads the pair in between (rare)
+    const int64_t stop_ns = eStop.time(false);
+    const int64_t start_ns = time(false);
+    ms = static_cast<float>(stop_ns - start_ns) * kNsToMs;
   }
   return hipSuccess;
 }

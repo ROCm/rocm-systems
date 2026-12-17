@@ -142,7 +142,8 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
 
   //! Cache timing data from HSA for this signal (called once when signal completes).
   //! completed skips the value check when the caller already knows the signal completed.
-  void CacheTimingData(hsa_agent_t gpu_device, bool completed = false);
+  //! refresh translates the timing again even if it is cached (see the definition).
+  void CacheTimingData(hsa_agent_t gpu_device, bool completed = false, bool refresh = false);
 
   //! Caches the timing of a completed compute use from the raw start and end ticks the caller
   //! read from the signal, as CacheTimingData would
