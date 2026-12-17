@@ -1463,6 +1463,20 @@ ncclResult_t ncclProfilerStopGroupEvent(struct ncclKernelPlan* plan) {
 // Largest channel count the descriptor's uint8_t coll.nChannels field can carry.
 #define PROFILER_DESCR_MAX_NCHANNELS 255
 
+static uint64_t* profilerGetSymCounters(struct ncclKernelPlan* plan, struct ncclTaskColl* task);
+
+// Whether this plan will post ncclProfileKernelCh events at all. A symmetric plan whose device
+// counters are unavailable posts none: profilerPostPlanWorkSym() returns early, which is the case
+// under graph capture, where the collective's own events are still delivered on every replay.
+static bool profilerPlanPostsChannelEvents(struct ncclKernelPlan* plan, struct ncclTaskColl* task) {
+  if (!plan->isSymColl) return true;
+  // The args carry the counters this answer depends on. Without them the answer is unknown, and
+  // the two errors are not equal: claiming no channel events can retire a record while they are
+  // still arriving, while claiming some only holds it, so say yes.
+  if (plan->kernelSymArgs == nullptr) return true;
+  return profilerGetSymCounters(plan, task) != nullptr;
+}
+
 static bool profilerNChannelsUnknown = false;
 
 // Narrows a collective's channel count into the uint8_t coll.nChannels field of the event
@@ -1472,8 +1486,11 @@ static bool profilerNChannelsUnknown = false;
 // would instead report a small exact-looking count, such as 1 for 257 channels. A count of 0 with
 // nWarps of 0 remains the Addon sentinel for a collective that delivers no channel events at all,
 // so the pair separates the two; plugins/profiler/README.md carries the contract.
-static uint8_t profilerDescrCollNChannels(uint16_t nChannels) {
+static uint8_t profilerDescrCollNChannels(uint16_t nChannels, bool postsChannelEvents) {
   if (nChannels <= PROFILER_DESCR_MAX_NCHANNELS) return (uint8_t)nChannels;
+  // Nothing to wait for, so do not ask a plugin to wait for the maximum: the caller pairs this
+  // with nWarps of 0, the sentinel for a collective that delivers no channel events.
+  if (!postsChannelEvents) return 0;
   // Once per process: the limit is a property of the build, not of the operation. ATTN, not WARN,
   // because nothing failed: WARN also replaces ncclLastError, so ncclGetLastError() would report
   // this notice and lose a real error stored before it.
@@ -1511,8 +1528,16 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
       eDescr.coll.count = ct->count;
       eDescr.coll.root = ct->root;
       eDescr.coll.datatype = ncclDatatypeToString(ct->datatype);
-      eDescr.coll.nChannels = profilerDescrCollNChannels(ct->nChannels);
-      eDescr.coll.nWarps = ct->nWarps;
+      // A count above the field reports 0, which a plugin reads with nWarps: non-zero warps mean
+      // "unknown, wait for your own maximum", and no warps mean no channel events are coming. A
+      // plan that posts none has to say the second, or the plugin waits for children that cannot
+      // arrive and holds the record on every replay. A count the field can hold is reported as
+      // it is either way, so a plugin still waits for channels such a plan will not deliver;
+      // that is the plugin's own reading of an exact count and is left alone here.
+      bool postsChannelEvents = profilerPlanPostsChannelEvents(plan, ct);
+      eDescr.coll.nChannels = profilerDescrCollNChannels(ct->nChannels, postsChannelEvents);
+      eDescr.coll.nWarps =
+        (eDescr.coll.nChannels == 0 && ct->nChannels != 0 && !postsChannelEvents) ? 0 : ct->nWarps;
       eDescr.coll.isSymColl = plan->isSymColl;
       if (plan->isSymColl) {
         const char* variant = ncclSymkKernelIdToString(static_cast<int>(ct->devFuncId));

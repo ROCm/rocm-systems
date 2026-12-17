@@ -1572,6 +1572,76 @@ TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsUnknown_KeepsWarpsNonZ
   EXPECT_NE(starts[0].d.coll.nWarps, 0) << "0/0 is the Addon sentinel for no channel events";
 }
 
+// A symmetric plan whose device counters are unavailable posts no channel events, which is the
+// case under graph capture, while its collective events are delivered again on every replay. A
+// count above the field would otherwise report the unknown value with warps, and a plugin reading
+// that waits for children that never arrive and keeps the record of every replay.
+TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsUnknownWithNoChannelEvents_ReportsNoChannels) {
+  alignas(16) static ncclSymkDevWorkArgs4K buf;
+  std::memset(&buf, 0, sizeof(buf));
+  plan_->kernelSymArgs = &buf.args;
+  plan_->isSymColl = true;
+  Load(ncclProfileColl);
+  ncclTaskColl* ct = AddColl(ncclProfileColl);
+  ct->nChannels = 256;
+  ct->nWarps = 8;
+
+  buf.args.profilerMode = 0;  // captured: no channel events will be posted
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
+  auto captured = fake_.StartsOf(ncclProfileColl);
+  ASSERT_EQ(captured.size(), 1u);
+  EXPECT_EQ(captured[0].d.coll.nChannels, 0);
+  EXPECT_EQ(captured[0].d.coll.nWarps, 0)
+      << "0 channels with warps tells a plugin to wait for its own maximum, and none are coming";
+
+  fake_.Clear();
+  buf.args.profilerMode = 1;  // channel events will be posted
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
+  auto live = fake_.StartsOf(ncclProfileColl);
+  ASSERT_EQ(live.size(), 1u);
+  EXPECT_EQ(live[0].d.coll.nChannels, 0);
+  EXPECT_NE(live[0].d.coll.nWarps, 0) << "here the plugin does have to wait for its own maximum";
+}
+
+// A symmetric plan can reach the descriptor before its device args exist, and the answer then
+// depends on memory that is not there. Erring towards "events are coming" only holds a record;
+// erring the other way retires one while its channels are still arriving.
+TEST_F(ProfilerPlanMicrotest, StartTaskEvents_SymPlanWithoutArgs_ReportsTheUnknownCount) {
+  plan_->isSymColl = true;
+  plan_->kernelSymArgs = nullptr;
+  Load(ncclProfileColl);
+  ncclTaskColl* ct = AddColl(ncclProfileColl);
+  ct->nChannels = 256;
+  ct->nWarps = 8;
+
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
+  auto starts = fake_.StartsOf(ncclProfileColl);
+  ASSERT_EQ(starts.size(), 1u);
+  EXPECT_EQ(starts[0].d.coll.nChannels, 0);
+  EXPECT_NE(starts[0].d.coll.nWarps, 0);
+}
+
+// Only the count that cannot be expressed changes. A count the field can hold is still reported
+// as itself on such a plan, so a plugin keyed on it waits for channels the plan will not deliver;
+// that is the plugin's own reading of an exact count and is not papered over here.
+TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsThatFitWithNoChannelEvents_AreUnchanged) {
+  alignas(16) static ncclSymkDevWorkArgs4K buf;
+  std::memset(&buf, 0, sizeof(buf));
+  plan_->kernelSymArgs = &buf.args;
+  plan_->isSymColl = true;
+  buf.args.profilerMode = 0;
+  Load(ncclProfileColl);
+  ncclTaskColl* ct = AddColl(ncclProfileColl);
+  ct->nChannels = 8;
+  ct->nWarps = 8;
+
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
+  auto starts = fake_.StartsOf(ncclProfileColl);
+  ASSERT_EQ(starts.size(), 1u);
+  EXPECT_EQ(starts[0].d.coll.nChannels, 8);
+  EXPECT_EQ(starts[0].d.coll.nWarps, 8);
+}
+
 // p2p has no nWarps to pair with a 0, and neither of its sources can exceed the field: the
 // channel mask is one 64-bit word, and the task's own count is already 8-bit. So it reports its
 // own value and never the unknown one.

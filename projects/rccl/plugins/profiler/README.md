@@ -558,6 +558,15 @@ wait for. A plugin must promote `nChannels == 0` with `nWarps != 0`, and must no
 or it waits forever for an Addon collective's children and holds its record for the life of the
 process.
 
+A collective that will deliver no channel events at all reports the Addon pair, no channels and
+no warps, even when its real channel count does not fit the field. Otherwise a plugin would be
+told to wait for its own maximum and would hold the record for children that cannot arrive. A
+plan replayed from a graph capture is the case that matters: it delivers its collective events
+again on every replay while posting no channel events. Note that a count the field *can* hold is
+still reported as itself on such a plan, so a plugin waiting on it waits for channels that will
+not arrive; that is the plugin's own reading of an exact count, and nothing in the descriptor
+distinguishes it.
+
 Reporting 0 rather than a truncated count is what makes an older plugin binary safe. 0 is the value
 such a binary already receives for these operations, because the count used to wrap, and a binary
 that promotes it stays correct without being rebuilt. Truncation would be worse than the wrap it
