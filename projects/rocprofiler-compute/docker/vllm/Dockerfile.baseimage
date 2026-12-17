@@ -12,13 +12,15 @@ RUN if [ -z "${ROCM_VERSION}" ]; then \
         :; \
     else \
         if [ "${ROCM_VERSION}" = latest ]; then \
-            python3 -m pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            python3 -m pip install --upgrade \
+                --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
                 "rocm[profiler,devel,libraries,device-${GFX_ARCH}]"; \
         else \
-            python3 -m pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            python3 -m pip install --upgrade \
+                --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
                 "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"; \
         fi && \
-        rocm-sdk init && \
+        python3 -m rocm_sdk init && \
         ln -sfn "$(python3 -c 'import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path("purelib")) / "_rocm_sdk_devel")')" \
             /opt/rocm-sdk-devel && \
         printf '%s\n' \
