@@ -860,10 +860,14 @@ template <unsigned int size> class thread_block_tile_base : public tile_base<siz
   binary_partition(const thread_block_tile<fsize, fparent>& tgrp, bool pred);
 
 #if !defined(HIP_DISABLE_WARP_SYNC_BUILTINS)
+  // Fixed tiles occupy aligned, contiguous lanes. A wave mask becomes tile-relative
+  // by shifting its first lane to bit zero.
+  __CG_QUALIFIER__ unsigned int first_lane() const {
+    return numThreads == warpSize ? 0 : (__lane_id() & ~(numThreads - 1));
+  }
+
   __CG_QUALIFIER__ unsigned long long build_mask() const {
-    unsigned long long mask = ~0ull >> (64 - numThreads);
-    // thread_rank() gives thread id from 0..thread launch size.
-    return mask << (((internal::workgroup::thread_rank() % warpSize) / numThreads) * numThreads);
+    return (~0ull >> (64 - numThreads)) << first_lane();
   }
 #endif  // HIP_DISABLE_WARP_SYNC_BUILTINS
 
@@ -889,7 +893,7 @@ template <unsigned int size> class thread_block_tile_base : public tile_base<siz
 #if !defined(HIP_DISABLE_WARP_SYNC_BUILTINS)
   __CG_QUALIFIER__ unsigned long long ballot(int pred) const {
     const auto mask = build_mask();
-    return internal::helper::adjust_mask(mask, __ballot_sync(mask, pred));
+    return __ballot_sync(mask, pred) >> first_lane();
   }
 
   __CG_QUALIFIER__ int any(int pred) const { return __any_sync(build_mask(), pred); }
@@ -898,12 +902,12 @@ template <unsigned int size> class thread_block_tile_base : public tile_base<siz
 
   template <typename T> __CG_QUALIFIER__ unsigned long long match_any(T value) const {
     const auto mask = build_mask();
-    return internal::helper::adjust_mask(mask, __match_any_sync(mask, value));
+    return __match_any_sync(mask, value) >> first_lane();
   }
 
   template <typename T> __CG_QUALIFIER__ unsigned long long match_all(T value, int& pred) const {
     const auto mask = build_mask();
-    return internal::helper::adjust_mask(mask, __match_all_sync(mask, value, &pred));
+    return __match_all_sync(mask, value, &pred) >> first_lane();
   }
 #endif  // HIP_DISABLE_WARP_SYNC_BUILTINS
 };
