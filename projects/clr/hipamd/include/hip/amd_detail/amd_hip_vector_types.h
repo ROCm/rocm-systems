@@ -803,6 +803,7 @@ __MAKE_VECTOR_TYPE__(double, double);
 #else  // !defined(__has_attribute)
 
 #if defined(_MSC_VER)
+#include <cstdint>
 #include <mmintrin.h>
 #include <xmmintrin.h>
 #include <emmintrin.h>
