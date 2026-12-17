@@ -4065,9 +4065,9 @@ const std::vector<uint32_t> kSplitModes{0xf0u, 0x70u, 0xb0u, 0xd0u, 0xe0u, 0xf3u
 // captures cover 84 MODE values). MODE 0x30 and 0xc0 each clear one denormal
 // field of 0xf0; 0x70/0xb0 and 0xd0/0xe0 clear one input/output bit of the
 // F16/F64 and F32 fields; 0xf3 and 0xfc round one precision toward zero.
-// FP16_OVFL (bit 23) clamps F16 but not BF16 overflow. RDNA3.5 uses the RDNA3
-// rule without a hardware capture. tests/fixtures/float_dot/README.md lists the
-// capture batches.
+// FP16_OVFL (bit 23) clamps F16 but not BF16 overflow. On gfx1151 both wave
+// widths reproduce the gfx1100 values for these operands and modes. See
+// tests/fixtures/float_dot/README.md for the capture batches.
 std::vector<ArithmeticCase> dot2_packed16_cases() {
   struct Lane {
     const char *name;
@@ -4366,7 +4366,7 @@ struct DotModifiers {
 };
 
 // VOP3P DOT lanes captured on gfx1201 and, for the instructions RDNA3 has, on
-// gfx1100 (the RDNA3.5 rows reuse the gfx1100 values without a capture); see
+// gfx1100. Both gfx1151 wave sizes reproduce the gfx1100 values here. See
 // tests/fixtures/float_dot/README.md for the capture batches. MODE 0x30 and 0xc0
 // each clear one denormal field of 0xf0, and 0x70/0xb0 and 0xd0/0xe0 one
 // input/output bit of the F16/F64 and F32 fields; 0xf3 and 0xfc round one
@@ -5083,8 +5083,7 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationUsesGuestIeeeModeForSignalingNaNs) {
 }
 
 TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
-  // gfx1150 reports MUL causes through the gfx1100 VALU proxy. Overflow in an active
-  // lane distinguishes a numerical call from a reporting call.
+  // With EXEC=1 and MODE=0x2f0, gfx1151 reports OVERFLOW and INEXACT.
   amdgpu::GpuMemory memory("gfx1150_memory");
   amdgpu::L2Cache cache("gfx1150_cache");
   cache.set_backing_memory(&memory);

@@ -430,16 +430,16 @@ TEST(RegisterSetTest, FlatStoragePreservesAllRegisterClassesInLivenessUpdate) {
   gen.expand({RegClass::VCC, 0, 1});
   const RegisterSet expected = (source - kill) | gen;
   const uint64_t *sources[] = {source.bit_words().data()};
-  for (uint64_t cpu : {RJ_CPU_BASELINE, resolve_host_cpu_flags()}) {
+  for (uint64_t cpu : {RJ_INTERNAL_CPU_BASELINE, resolve_host_cpu_flags()}) {
     RegisterSet in, out;
-    EXPECT_TRUE(rj_array_update_liveness_u64(cpu, in.bit_words().data(), out.bit_words().data(),
-                                             kill.bit_words().data(), gen.bit_words().data(),
-                                             sources, 1, static_cast<int>(in.bit_words().size())));
+    EXPECT_TRUE(rj_internal_array_update_liveness_u64(
+        cpu, in.bit_words().data(), out.bit_words().data(), kill.bit_words().data(),
+        gen.bit_words().data(), sources, 1, static_cast<int>(in.bit_words().size())));
     EXPECT_EQ(out, source);
     EXPECT_EQ(in, expected);
-    EXPECT_FALSE(rj_array_update_liveness_u64(cpu, in.bit_words().data(), out.bit_words().data(),
-                                              kill.bit_words().data(), gen.bit_words().data(),
-                                              sources, 1, static_cast<int>(in.bit_words().size())));
+    EXPECT_FALSE(rj_internal_array_update_liveness_u64(
+        cpu, in.bit_words().data(), out.bit_words().data(), kill.bit_words().data(),
+        gen.bit_words().data(), sources, 1, static_cast<int>(in.bit_words().size())));
   }
 }
 

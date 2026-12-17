@@ -78,7 +78,7 @@ util::FailureOr<double> measure(Call call, Operands &r, uint64_t flags, double m
   }
   r.reset();
   for (;;) {
-    int status = RJ_ARITH_SUCCESS;
+    int status = RJ_INTERNAL_ARITH_SUCCESS;
     auto start = std::chrono::steady_clock::now();
     for (uint64_t i = 0; i < iterations; ++i) {
       // FMAC/DOT2ACC/SWMMAC read old D. Restore it to avoid drifting to Inf or
@@ -89,7 +89,7 @@ util::FailureOr<double> measure(Call call, Operands &r, uint64_t flags, double m
       std::atomic_signal_fence(std::memory_order_seq_cst);
     }
     auto elapsed = std::chrono::steady_clock::now() - start;
-    if (status != RJ_ARITH_SUCCESS) {
+    if (status != RJ_INTERNAL_ARITH_SUCCESS) {
       return util::Result::failure();
     }
     double ms = std::chrono::duration<double, std::milli>(elapsed).count();

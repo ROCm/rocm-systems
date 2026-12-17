@@ -181,6 +181,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
+- **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
+  - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
@@ -306,6 +309,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
+
+- **Fixed `amdsmi_get_power_info()` reporting a power of exactly 255 W as N/A in the Python library**.  
+  - `amd-smi metric --power` showed `N/A` for a socket or UBB power of exactly 255 W.
+
+- **Fixed wrong overdrive clock values from `amdsmi_get_gpu_od_volt_info()`**.  
+  - The memory clock range showed the fabric clock range, and the clock limits did not show the values the GPU reported, in the C, Python and Rust libraries.
+
+- **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
+  - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
 ### Upcoming Changes
 

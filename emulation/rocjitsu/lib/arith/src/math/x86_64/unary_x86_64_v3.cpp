@@ -22,8 +22,9 @@ namespace {
 // destination lanes.
 template <Unary Op>
 void run(uint32_t exec_mask, uint32_t modifiers, uint32_t *d, const uint32_t *a, uint64_t flags) {
-  const __m256i keep = _mm256_set1_epi32((modifiers & RJ_ARITH_ALU_ABS_A) ? 0x7fffffff : -1);
-  const __m256i flip = _mm256_set1_epi32((modifiers & RJ_ARITH_ALU_NEG_A) ? INT32_MIN : 0);
+  const __m256i keep =
+      _mm256_set1_epi32((modifiers & RJ_INTERNAL_ARITH_ALU_ABS_A) ? 0x7fffffff : -1);
+  const __m256i flip = _mm256_set1_epi32((modifiers & RJ_INTERNAL_ARITH_ALU_NEG_A) ? INT32_MIN : 0);
   const auto sdwa_output = sdwa_output_policy(flags, modifiers);
   const float scales[] = {1, 2, 4, 0.5f};
   const __m256 scale = _mm256_set1_ps(scales[(modifiers >> 6) & 3]);
@@ -34,18 +35,19 @@ void run(uint32_t exec_mask, uint32_t modifiers, uint32_t *d, const uint32_t *a,
     if constexpr (unary_flushes_f32<Op>) {
       value = flush_denorm_f32(value);
     } else {
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         value = flush_denorm_f32(value);
       }
     }
     const auto input = value;
     if constexpr (Op == Unary::Fract) {
-      value = fract_value_x86_64_v3(value, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24),
-                                    flags & RJ_ARITH_FP_IEEE_MODE);
+      value =
+          fract_value_x86_64_v3(value, unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24),
+                                flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
     } else {
       value = unary_value<Op>(value);
       if constexpr (Op == Unary::FrexpMant) {
-        if (flags & RJ_ARITH_FP_IEEE_MODE) {
+        if (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) {
           auto bits = _mm256_castps_si256(value);
           auto nan = _mm256_cmpgt_epi32(_mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX)),
                                         _mm256_set1_epi32(0x7f800000));
@@ -57,21 +59,21 @@ void run(uint32_t exec_mask, uint32_t modifiers, uint32_t *d, const uint32_t *a,
     if constexpr (unary_flushes_f32<Op>) {
       value = flush_denorm_f32(value);
     }
-    if (modifiers & RJ_ARITH_ALU_SDWA) {
+    if (modifiers & RJ_INTERNAL_ARITH_ALU_SDWA) {
       // The core flushes its result before SDWA scales and rounds that encoding.
-      if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
         value = flush_denorm_f32(value);
       }
       value = _mm256_castsi256_ps(
           sdwa_output_f32(conversion_simd::Lanes<32>(_mm256_castps_si256(value)), sdwa_output)
               .bits);
     } else {
-      if (modifiers & RJ_ARITH_ALU_OMOD_MASK) {
+      if (modifiers & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
         value = prepare_omod_f32(value, modifiers);
         const auto unscaled = value;
         value = _mm256_mul_ps(value, scale);
         if constexpr (unary_rounds_f32<Op>) {
-          const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+          const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
           if (rounding) {
             // Scaling an integral result is exact except for finite overflow.
             // Correct nearest-even infinity when guest rounding selects maximum finite.
@@ -95,17 +97,18 @@ void run(uint32_t exec_mask, uint32_t modifiers, uint32_t *d, const uint32_t *a,
         }
       } else if constexpr (Op == Unary::Fract) {
         // OMOD already enforces output flushing, independently of guest policy.
-        if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+        if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
           value = flush_denorm_f32(value);
         }
       }
-      if (modifiers & RJ_ARITH_ALU_CLAMP) {
-        value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+      if (modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+        value = clamp_f32(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
       }
     }
     if constexpr (unary_rounds_f32<Op> || Op == Unary::Fract || Op == Unary::FrexpMant) {
-      if (!(flags & RJ_ARITH_FP_IEEE_MODE) &&
-          (!(modifiers & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+      if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
+          (!(modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) ||
+           (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
         auto nan = _mm256_cmpgt_epi32(
             _mm256_and_si256(_mm256_castps_si256(input), _mm256_set1_epi32(INT32_MAX)),
             _mm256_set1_epi32(0x7f800000));

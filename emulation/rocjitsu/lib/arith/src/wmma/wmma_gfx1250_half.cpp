@@ -22,19 +22,19 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   constexpr bool PackedC = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   constexpr bool DotFirst = Bf16 && !PackedC;
 
-  if (int error = validate(
-          flags,
-          controls & ~uint64_t(kWmmaInstructionFlags | (PackedC ? RJ_ARITH_WMMA_INLINE_C : 0)),
-          kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+  if (int error = validate(flags,
+                           controls & ~uint64_t(kWmmaInstructionFlags |
+                                                (PackedC ? RJ_INTERNAL_ARITH_WMMA_INLINE_C : 0)),
+                           kMatrixIgnoredFpFlags | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   uint32_t inline_word = 0;
   const uint32_t *inline_c[] = {&inline_word};
   if constexpr (PackedC) {
-    if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_INTERNAL_ARITH_WMMA_INLINE_C) {
       // Loose inline C is a packed half; widen before the shared backend path.
       inline_word =
           as_bits(Bf16 ? bf16_to_float(uint16_t(c[0][0])) : f16_to_float(uint16_t(c[0][0])));
@@ -43,22 +43,22 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
-    if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
+    if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_ZEN4)) {
       wmma_gfx1250_half_x86_64_v4_bf16<Form>(flags, controls, d, a, b, c);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     wmma_gfx1250_half_x86_64_v4<Form>(flags, controls, d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     wmma_gfx1250_half_x86_64_v3<Form>(flags, controls, d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   float left[512], right[512];
@@ -89,41 +89,46 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     }
   }
   gfx1250_write_result<Form>(flags, d, result);
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
 // Evaluate gfx1250 F16-input WMMA with FP32 output.
-int rj_arith_v_wmma_f32_16x16x32_f16_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_f32_16x16x32_f16_w32(uint64_t flags, uint64_t controls,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c) {
   return evaluate<Wmma1250Form::F32F16>(flags, controls, d, a, b, c);
 }
 
 // Evaluate gfx1250 BF16-input WMMA with FP32 output.
-int rj_arith_v_wmma_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t controls,
+                                                   uint32_t *const *d, const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   const uint32_t *const *c) {
   return evaluate<Wmma1250Form::F32Bf16>(flags, controls, d, a, b, c);
 }
 
 // Evaluate gfx1250 F16-result WMMA with final-only narrowing.
-int rj_arith_v_wmma_f16_16x16x32_f16_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_f16_16x16x32_f16_w32(uint64_t flags, uint64_t controls,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c) {
   return evaluate<Wmma1250Form::F16>(flags, controls, d, a, b, c);
 }
 
 // Evaluate gfx1250 BF16-result WMMA with final-only narrowing.
-int rj_arith_v_wmma_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t controls,
+                                                    uint32_t *const *d, const uint32_t *const *a,
+                                                    const uint32_t *const *b,
+                                                    const uint32_t *const *c) {
   return evaluate<Wmma1250Form::Bf16>(flags, controls, d, a, b, c);
 }
 
 // Evaluate gfx1250 BF16F32-result WMMA with final-only narrowing.
-int rj_arith_v_wmma_bf16f32_16x16x32_bf16_w32(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
-                                              const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_bf16f32_16x16x32_bf16_w32(uint64_t flags, uint64_t controls,
+                                                       uint32_t *const *d, const uint32_t *const *a,
+                                                       const uint32_t *const *b,
+                                                       const uint32_t *const *c) {
   return evaluate<Wmma1250Form::Bf16F32>(flags, controls, d, a, b, c);
 }

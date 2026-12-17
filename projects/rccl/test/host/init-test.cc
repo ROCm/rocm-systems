@@ -2720,6 +2720,14 @@ TEST_F(InitMicrotest, CommInitAll_NegativeNdev_ReturnsInvalidArgument) {
   ncclComm_t comms[1] = {};
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, -1, nullptr));
 }
+TEST_F(InitMicrotest, CommInitAll_ZeroNdev_ReturnsInvalidArgument) {
+  // ROCM-36343: ndev == 0 used to pass validation and then read the never-written comms[0].
+  ncclComm_t comms[1] = {};
+  int devlist[1] = {0};
+  EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 0, nullptr));
+  EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 0, devlist));
+  EXPECT_EQ(nullptr, comms[0]);
+}
 TEST_F(InitMicrotest, CommInitAll_NullComms_ReturnsInvalidArgument) {
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(nullptr, 2, nullptr));
 }

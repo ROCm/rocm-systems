@@ -259,9 +259,9 @@ TEST(OlderNormalizedConversion, Arithmetic) {
                     raw >>= 16;
                   const uint16_t magnitude = uint16_t(raw) & 0x7fff;
                   if (magnitude > 0x7c00 && !(magnitude & 0x0200))
-                    expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+                    expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
                   if (magnitude && magnitude < 0x0400 && (wave->fp_denorm_mode_f16_f64() & 1))
-                    expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                    expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
                 }
               }
               EXPECT_EQ(wave->trapsts(), expected_status);

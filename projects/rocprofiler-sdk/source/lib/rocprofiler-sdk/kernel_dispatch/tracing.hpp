@@ -50,10 +50,13 @@ using packet_data_t          = hsa::packet_data_t;
 using profiling_time         = tracing::profiling_time;
 
 profiling_time
-get_dispatch_time(const queue_info_session_t& session, packet_data_t& packet_data);
+get_dispatch_time(rocprofiler_timestamp_t enqueue_ts, const packet_data_t& packet_data);
 
 void
-dispatch_complete(queue_info_session_t& session, packet_data_t& packet_data, profiling_time);
+dispatch_complete(context::correlation_id* correlation_id,
+                  rocprofiler_thread_id_t  tid,
+                  packet_data_t&           packet_data,
+                  profiling_time           dispatch_time);
 
 // Emit the KERNEL_DISPATCH_COMPLETE callback and buffered record from value data
 // alone. Shared by dispatch_complete() (signal path) and the no-signal finalizer,

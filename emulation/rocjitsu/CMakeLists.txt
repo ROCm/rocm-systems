@@ -463,6 +463,8 @@ if(BUILD_TESTING)
     include(rj_test_registration)
 endif()
 
+# These libraries are internal to rocjitsu. Keep their targets, archives, and
+# headers out of the installed SDK and its CMake exports.
 # CPU-dispatched libraries select their own baseline and specialized implementations.
 # Configure them before rj_host_cpu so they do not inherit its -march policy.
 add_subdirectory(lib/cpu)

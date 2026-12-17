@@ -62,9 +62,9 @@ __m128i fma_odd32_4(__m128 a, __m128 b, __m128 c) {
 __m128i eval_half8_rne(__m256 xa, __m256 xb, __m256 xc, uint64_t flags, uint32_t mode,
                        unsigned active_finite) {
   const unsigned omod = (mode >> 6) & 3;
-  const bool saturate = (flags & RJ_ARITH_FP16_OVFL) != 0;
-  const bool ftz_out = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
-  const bool clamp = (mode & RJ_ARITH_ALU_CLAMP) != 0;
+  const bool saturate = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
+  const bool ftz_out = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
+  const bool clamp = (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) != 0;
 
   auto rf = _mm256_fmadd_ps(xa, xb, xc);
   auto ri = _mm256_castps_si256(rf);
@@ -140,9 +140,9 @@ __m128i eval_half8_rne(__m256 xa, __m256 xb, __m256 xc, uint64_t flags, uint32_t
 [[gnu::noinline]] void repair_lanes_v3(unsigned bad, int base, uint64_t flags, uint32_t mode,
                                        const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                        bool rdna3, uint16_t *out) {
-  const int as = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const int bs = mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
-  const int cs = mode & RJ_ARITH_ALU_HIGH_C ? 16 : 0;
+  const int as = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const int bs = mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
+  const int cs = mode & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0;
   for (; bad; bad &= bad - 1) {
     const int i = __builtin_ctz(bad);
     uint16_t x = uint16_t(a[base + i] >> as);
@@ -162,9 +162,9 @@ __m128i eval_half8_rne(__m256 xa, __m256 xb, __m256 xc, uint64_t flags, uint32_t
     const int lane = base + (hidx >> 1);
     const int half = hidx & 1;
     const uint32_t mode = modes[half];
-    uint16_t x = uint16_t(a[lane] >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
-    uint16_t y = uint16_t(b[lane] >> (mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0));
-    uint16_t z = uint16_t(c[lane] >> (mode & RJ_ARITH_ALU_HIGH_C ? 16 : 0));
+    uint16_t x = uint16_t(a[lane] >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
+    uint16_t y = uint16_t(b[lane] >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0));
+    uint16_t z = uint16_t(c[lane] >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0));
     out[hidx] = repair_fma_f16(x, y, z, flags, mode, rdna3);
   }
 }
@@ -174,7 +174,7 @@ __m128i eval_half8_rne(__m256 xa, __m256 xb, __m256 xc, uint64_t flags, uint32_t
 void half_fma_directed_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                           uint32_t *d, const uint32_t *a, const uint32_t *b, const uint32_t *c,
                           bool rdna3) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   uint32_t output[32];
   for (int lane = 0; lane < 32; lane += 8) {
     const uint32_t *sources[] = {a, b, c};
@@ -182,13 +182,14 @@ void half_fma_directed_v3(uint64_t flags, uint32_t exec_mask, uint32_t instructi
     auto bad = _mm256_setzero_si256();
     RJ_ARITH_UNROLL(3)
     for (int src = 0; src < 3; ++src) {
-      auto x = half_input(
-          _mm256_loadu_si256(reinterpret_cast<const __m256i *>(sources[src] + lane)),
-          instruction_flags & (RJ_ARITH_ALU_HIGH_A << src) ? 16 : 0, instruction_flags >> src);
+      auto x =
+          half_input(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(sources[src] + lane)),
+                     instruction_flags & (RJ_INTERNAL_ARITH_ALU_HIGH_A << src) ? 16 : 0,
+                     instruction_flags >> src);
       auto bits = _mm256_castps_si256(x);
       auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
       bad = _mm256_or_si256(bad, _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7f7fffff)));
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         x = flush_denorm_f16(x);
       }
       values[src] = x;
@@ -204,18 +205,18 @@ void half_fma_directed_v3(uint64_t flags, uint32_t exec_mask, uint32_t instructi
       auto x = part ? _mm256_extractf128_ps(values[0], 1) : _mm256_castps256_ps128(values[0]);
       auto y = part ? _mm256_extractf128_ps(values[1], 1) : _mm256_castps256_ps128(values[1]);
       auto z = part ? _mm256_extractf128_ps(values[2], 1) : _mm256_castps256_ps128(values[2]);
-      halves[part] =
-          mixed_half_value4(x, y, z, flags & RJ_ARITH_FP16_OVFL, false,
-                            omod || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS), false, rounding);
+      halves[part] = mixed_half_value4(
+          x, y, z, flags & RJ_INTERNAL_ARITH_FP16_OVFL, false,
+          omod || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS), false, rounding);
     }
     auto result = _mm256_inserti128_si256(_mm256_castsi128_si256(halves[0]), halves[1], 1);
     if (omod) {
       const float scales[] = {1, 2, 4, 0.5f};
       auto wide = prepare_omod_f16(half_input(result, 0, 0), instruction_flags);
       wide = _mm256_mul_ps(wide, _mm256_set1_ps(scales[omod]));
-      result = half_narrow(wide, flags & RJ_ARITH_FP16_OVFL, rounding);
+      result = half_narrow(wide, flags & RJ_INTERNAL_ARITH_FP16_OVFL, rounding);
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto negative = _mm256_cmpgt_epi32(result, _mm256_set1_epi32(0x7fff));
       result = _mm256_andnot_si256(negative, _mm256_min_epi32(result, _mm256_set1_epi32(0x3c00)));
     }
@@ -226,14 +227,17 @@ void half_fma_directed_v3(uint64_t flags, uint32_t exec_mask, uint32_t instructi
         if (!((repair >> i) & 1)) {
           continue;
         }
-        uint16_t x = uint16_t(a[lane + i] >> (instruction_flags & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
-        uint16_t y = uint16_t(b[lane + i] >> (instruction_flags & RJ_ARITH_ALU_HIGH_B ? 16 : 0));
-        uint16_t z = uint16_t(c[lane + i] >> (instruction_flags & RJ_ARITH_ALU_HIGH_C ? 16 : 0));
+        uint16_t x =
+            uint16_t(a[lane + i] >> (instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
+        uint16_t y =
+            uint16_t(b[lane + i] >> (instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0));
+        uint16_t z =
+            uint16_t(c[lane + i] >> (instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0));
         output[lane + i] = repair_fma_f16(x, y, z, flags, instruction_flags, rdna3);
       }
     }
   }
-  int shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   for (int lane = 0; lane < 32; lane += 8) {
     auto result =
         _mm256_sll_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(output + lane)),
@@ -259,21 +263,22 @@ inline unsigned dup_4_to_8(unsigned mask4) {
 void half_fma_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                               uint32_t *d, const uint32_t *a, const uint32_t *b, const uint32_t *c,
                               bool rdna3) {
-  if (flags & RJ_ARITH_FP_ROUND_MASK) {
+  if (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
     half_fma_directed_v3(flags, exec_mask, instruction_flags, d, a, b, c, rdna3);
     return;
   }
-  const bool ftz_in = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
+  const bool ftz_in = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
   __m128i out16[4];
 
   auto load_half8 = [&](const uint32_t *src, int lane, int op, __m256i &bad_v) -> __m256 {
     auto w = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + lane));
-    if (instruction_flags & (RJ_ARITH_ALU_HIGH_A << op)) {
+    if (instruction_flags & (RJ_INTERNAL_ARITH_ALU_HIGH_A << op)) {
       w = _mm256_srli_epi32(w, 16);
     }
     w = _mm256_and_si256(
-        w, _mm256_set1_epi32((instruction_flags & (RJ_ARITH_ALU_ABS_A << op)) ? 0x7fff : 0xffff));
-    if (instruction_flags & (RJ_ARITH_ALU_NEG_A << op)) {
+        w, _mm256_set1_epi32((instruction_flags & (RJ_INTERNAL_ARITH_ALU_ABS_A << op)) ? 0x7fff
+                                                                                       : 0xffff));
+    if (instruction_flags & (RJ_INTERNAL_ARITH_ALU_NEG_A << op)) {
       w = _mm256_xor_si256(w, _mm256_set1_epi32(0x8000));
     }
     auto mag = _mm256_and_si256(w, _mm256_set1_epi32(0x7fff));
@@ -310,7 +315,7 @@ void half_fma_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instr
     out16[chunk] = h;
   }
 
-  const int shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const auto keep = _mm256_set1_epi32(shift ? 0xffff : int(0xffff0000U));
   for (int chunk = 0; chunk < 4; ++chunk) {
     auto v = _mm256_sll_epi32(_mm256_cvtepu16_epi32(out16[chunk]), _mm_cvtsi32_si128(shift));
@@ -329,32 +334,35 @@ bool packed_fma_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, const uint32
                                 uint32_t *d, const uint32_t *a, const uint32_t *b,
                                 const uint32_t *c, uint32_t *, bool rdna3) {
   if (reports_fp_status(flags) &&
-      (!(modes[0] & RJ_ARITH_ALU_CLAMP) || !(modes[1] & RJ_ARITH_ALU_CLAMP))) {
+      (!(modes[0] & RJ_INTERNAL_ARITH_ALU_CLAMP) || !(modes[1] & RJ_INTERNAL_ARITH_ALU_CLAMP))) {
     return false;
   }
-  constexpr uint32_t kHighABC = RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C;
+  constexpr uint32_t kHighABC =
+      RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_C;
   const bool identity_opsel = !(modes[0] & kHighABC) && ((modes[1] & kHighABC) == kHighABC);
-  const bool uniform_omod_clamp = ((modes[0] & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) ==
-                                   (modes[1] & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)));
-  if (!(flags & RJ_ARITH_FP_ROUND_MASK) && identity_opsel && uniform_omod_clamp) {
+  const bool uniform_omod_clamp =
+      ((modes[0] & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP)) ==
+       (modes[1] & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP)));
+  if (!(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) && identity_opsel && uniform_omod_clamp) {
     // Process 4 packed lanes (8 contiguous FP16 values) per YMM in one pass.
-    const uint32_t common_mode = modes[0] & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP);
-    const bool ftz_in = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
+    const uint32_t common_mode =
+        modes[0] & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP);
+    const bool ftz_in = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
     const uint32_t abs_m[3] = {
-        ((modes[0] & RJ_ARITH_ALU_ABS_A) ? 0x00007fffU : 0x0000ffffU) |
-            ((modes[1] & RJ_ARITH_ALU_ABS_A) ? 0x7fff0000U : 0xffff0000U),
-        ((modes[0] & RJ_ARITH_ALU_ABS_B) ? 0x00007fffU : 0x0000ffffU) |
-            ((modes[1] & RJ_ARITH_ALU_ABS_B) ? 0x7fff0000U : 0xffff0000U),
-        ((modes[0] & RJ_ARITH_ALU_ABS_C) ? 0x00007fffU : 0x0000ffffU) |
-            ((modes[1] & RJ_ARITH_ALU_ABS_C) ? 0x7fff0000U : 0xffff0000U),
+        ((modes[0] & RJ_INTERNAL_ARITH_ALU_ABS_A) ? 0x00007fffU : 0x0000ffffU) |
+            ((modes[1] & RJ_INTERNAL_ARITH_ALU_ABS_A) ? 0x7fff0000U : 0xffff0000U),
+        ((modes[0] & RJ_INTERNAL_ARITH_ALU_ABS_B) ? 0x00007fffU : 0x0000ffffU) |
+            ((modes[1] & RJ_INTERNAL_ARITH_ALU_ABS_B) ? 0x7fff0000U : 0xffff0000U),
+        ((modes[0] & RJ_INTERNAL_ARITH_ALU_ABS_C) ? 0x00007fffU : 0x0000ffffU) |
+            ((modes[1] & RJ_INTERNAL_ARITH_ALU_ABS_C) ? 0x7fff0000U : 0xffff0000U),
     };
     const uint32_t neg_m[3] = {
-        ((modes[0] & RJ_ARITH_ALU_NEG_A) ? 0x00008000U : 0U) |
-            ((modes[1] & RJ_ARITH_ALU_NEG_A) ? 0x80000000U : 0U),
-        ((modes[0] & RJ_ARITH_ALU_NEG_B) ? 0x00008000U : 0U) |
-            ((modes[1] & RJ_ARITH_ALU_NEG_B) ? 0x80000000U : 0U),
-        ((modes[0] & RJ_ARITH_ALU_NEG_C) ? 0x00008000U : 0U) |
-            ((modes[1] & RJ_ARITH_ALU_NEG_C) ? 0x80000000U : 0U),
+        ((modes[0] & RJ_INTERNAL_ARITH_ALU_NEG_A) ? 0x00008000U : 0U) |
+            ((modes[1] & RJ_INTERNAL_ARITH_ALU_NEG_A) ? 0x80000000U : 0U),
+        ((modes[0] & RJ_INTERNAL_ARITH_ALU_NEG_B) ? 0x00008000U : 0U) |
+            ((modes[1] & RJ_INTERNAL_ARITH_ALU_NEG_B) ? 0x80000000U : 0U),
+        ((modes[0] & RJ_INTERNAL_ARITH_ALU_NEG_C) ? 0x00008000U : 0U) |
+            ((modes[1] & RJ_INTERNAL_ARITH_ALU_NEG_C) ? 0x80000000U : 0U),
     };
     __m128i out[8];
     const uint32_t *srcs[3] = {a, b, c};
@@ -404,7 +412,7 @@ bool packed_fma_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, const uint32
                                     _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
       auto result =
           _mm256_inserti128_si256(_mm256_castsi128_si256(out[2 * chunk]), out[2 * chunk + 1], 1);
-      if (modes[0] & RJ_ARITH_ALU_SDWA) {
+      if (modes[0] & RJ_INTERNAL_ARITH_ALU_SDWA) {
         result = sdwa_finalize_packed_f16(conversion_simd::Lanes<32>(result),
                                           sdwa_output_policy(flags, modes[0]))
                      .bits;
@@ -418,14 +426,16 @@ bool packed_fma_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, const uint32
   for (int lane = 0; lane < 32; ++lane) {
     staged[lane] = d[lane];
   }
-  half_fma_exact_x86_64_v3(flags, exec_mask, modes[0] & ~RJ_ARITH_ALU_SDWA, staged, a, b, c, rdna3);
-  half_fma_exact_x86_64_v3(flags, exec_mask, (modes[1] & ~RJ_ARITH_ALU_SDWA) | RJ_ARITH_ALU_HIGH_D,
+  half_fma_exact_x86_64_v3(flags, exec_mask, modes[0] & ~RJ_INTERNAL_ARITH_ALU_SDWA, staged, a, b,
+                           c, rdna3);
+  half_fma_exact_x86_64_v3(flags, exec_mask,
+                           (modes[1] & ~RJ_INTERNAL_ARITH_ALU_SDWA) | RJ_INTERNAL_ARITH_ALU_HIGH_D,
                            staged, a, b, c, rdna3);
   for (int lane = 0; lane < 32; lane += 8) {
     auto mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
                                   _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
     auto result = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(staged + lane));
-    if (modes[0] & RJ_ARITH_ALU_SDWA) {
+    if (modes[0] & RJ_INTERNAL_ARITH_ALU_SDWA) {
       result = sdwa_finalize_packed_f16(conversion_simd::Lanes<32>(result),
                                         sdwa_output_policy(flags, modes[0]))
                    .bits;

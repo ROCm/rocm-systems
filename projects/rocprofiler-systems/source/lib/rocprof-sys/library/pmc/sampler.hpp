@@ -58,6 +58,11 @@ void
 postfork_child_reset_sampler_lock();
 
 #if ROCPROFILER_VERSION >= 600
+/**
+ * Creates the GPU perf-counter collector of the current session. The provider behind it
+ * is created on the first call and reused afterwards, because the SDK cannot destroy
+ * the contexts it creates.
+ */
 void
 register_gpu_perf_counter_source(const std::vector<std::shared_ptr<agent>>& agent_list);
 #endif

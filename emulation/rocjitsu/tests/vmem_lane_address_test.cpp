@@ -96,9 +96,10 @@ uint64_t random_u64(std::mt19937_64 &rng) {
 // ---------------------------------------------------------------------------
 
 void check_global_forms(std::mt19937_64 &rng, uint32_t wf_size) {
-  const uint64_t host = rj_cpu_init_flags(nullptr) & RJ_CPU_LEVEL_MASK;
+  const uint64_t host = rj_internal_cpu_init_flags(nullptr) & RJ_INTERNAL_CPU_LEVEL_MASK;
   std::vector<uint64_t> levels;
-  for (uint64_t level : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_V4, RJ_CPU_X86_64_ZEN4}) {
+  for (uint64_t level : {RJ_INTERNAL_CPU_BASELINE, RJ_INTERNAL_CPU_X86_64_V3,
+                         RJ_INTERNAL_CPU_X86_64_V4, RJ_INTERNAL_CPU_X86_64_ZEN4}) {
     if (level > host) {
       break;
     }
@@ -158,23 +159,23 @@ void check_global_forms(std::mt19937_64 &rng, uint32_t wf_size) {
     // Check every host-supported rj-array CPU level explicitly.
     for (uint64_t cpu : levels) {
       got.fill(0xA5A5);
-      rj_array_lane_addresses_u32(cpu, got.data(), lo.data(), static_cast<int>(wf_size), exec,
-                                  bias);
-      ASSERT_EQ(want_u32, got) << rj_cpu_name(cpu) << " u32";
+      rj_internal_array_lane_addresses_u32(cpu, got.data(), lo.data(), static_cast<int>(wf_size),
+                                           exec, bias);
+      ASSERT_EQ(want_u32, got) << rj_internal_cpu_name(cpu) << " u32";
 
       got.fill(0xA5A5);
-      rj_array_lane_addresses_s32(cpu, got.data(), lo.data(), static_cast<int>(wf_size), exec, bias,
-                                  scale);
-      ASSERT_EQ(want_s32, got) << rj_cpu_name(cpu) << " s32";
+      rj_internal_array_lane_addresses_s32(cpu, got.data(), lo.data(), static_cast<int>(wf_size),
+                                           exec, bias, scale);
+      ASSERT_EQ(want_s32, got) << rj_internal_cpu_name(cpu) << " s32";
 
       got.fill(0xA5A5);
-      rj_array_lane_addresses_u64(cpu, got.data(), lo.data(), hi.data(), static_cast<int>(wf_size),
-                                  exec, bias);
-      ASSERT_EQ(want_u64, got) << rj_cpu_name(cpu) << " u64";
+      rj_internal_array_lane_addresses_u64(cpu, got.data(), lo.data(), hi.data(),
+                                           static_cast<int>(wf_size), exec, bias);
+      ASSERT_EQ(want_u64, got) << rj_internal_cpu_name(cpu) << " u64";
 
-      EXPECT_EQ(want_window, rj_array_lanes_in_window_u64(
+      EXPECT_EQ(want_window, rj_internal_array_lanes_in_window_u64(
                                  cpu, want_u64.data(), static_cast<int>(wf_size), exec, keep, base))
-          << rj_cpu_name(cpu) << " window";
+          << rj_internal_cpu_name(cpu) << " window";
     }
   }
 }

@@ -57,6 +57,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -301,6 +302,99 @@ public:
                             std::optional<uint32_t> register_block,
                             std::optional<uint32_t> shader_engine_scratch_id = std::nullopt);
 
+  /// @brief Whether dispatch_wf() and dispatch_wfs() leave the waves they place in PRE_LAUNCH.
+  /// @details A timing model that decides when each placed wave starts returns
+  /// true and calls launch_wave() for each wave of a workgroup it has been told
+  /// of through workgroup_placed(). When false, placed waves start RUNNING.
+  virtual bool holds_placed_waves() const { return false; }
+
+  /// @brief Start a wave that placement left in PRE_LAUNCH.
+  /// @details Moves the wave to RUNNING, ready from the current cycle, and wakes
+  /// whatever drives this CU, as placing it RUNNING would have. Call on this
+  /// CU's engine thread, from an event rather than from inside a step of this
+  /// CU. A wave the debugger or its queue has paused stays paused until resumed.
+  /// A slot freed meanwhile may already hold a later wave, so a caller that
+  /// keeps a wave across events compares its dispatch_generation() first.
+  /// @returns false, changing nothing, unless @p wf is in PRE_LAUNCH, e.g. when
+  ///          its workgroup was withdrawn meanwhile (see workgroup_withdrawn()).
+  bool launch_wave(Wavefront &wf);
+
+  /// One workgroup the command processor has placed on this CU.
+  struct PlacedWorkgroup {
+    uint32_t dispatch_id;
+    /// Flat workgroup id within the dispatch's grid.
+    uint32_t workgroup_id;
+    /// The ordering the command processor applied: the dispatch waited for every
+    /// earlier packet in its queue to complete before any of its workgroups was
+    /// placed. An AQL dispatch takes it from its barrier bit; a PM4 dispatch,
+    /// which has no AQL header, always waits.
+    bool wait_for_predecessors;
+    /// Number of XCDs eligible to receive the dispatch's workgroups, counting
+    /// those whose share is empty: a one-workgroup grid fanned out across four
+    /// XCDs reports four, though only one XCD places a wave.
+    uint32_t xcds;
+    /// Number of the dispatch's workgroups this CU's XCD places.
+    uint32_t shard_workgroups;
+    /// The workgroup's waves, in wave order, all resident on this CU. Valid only
+    /// during workgroup_placed(): the span points into the command processor's
+    /// placement state, so copying the PlacedWorkgroup does not keep it alive.
+    /// A timing model that launches the waves later copies each wave pointer and
+    /// its dispatch_generation() before returning.
+    std::span<Wavefront *const> waves;
+  };
+
+  /// @brief Called once the command processor has placed a workgroup on this CU.
+  /// @details Called for every CU, after the waves are fully initialized and
+  /// reported to plugins, on the command processor's engine thread, which is
+  /// this CU's, while the command processor holds its queue lock: do not call
+  /// back into it. The waves are in PRE_LAUNCH when holds_placed_waves() is
+  /// true, else RUNNING but not yet stepped. Exactly one workgroup_withdrawn()
+  /// or workgroup_completed() follows for the workgroup. The default does
+  /// nothing; a timing model schedules the events that launch the waves here.
+  virtual void workgroup_placed(const PlacedWorkgroup &) {}
+
+  /// @brief Called when a workgroup placed on this CU is freed without finishing.
+  /// @details Its waves are freed and HALTED, launch_wave() returns false for
+  /// them, and no workgroup_completed() follows. A workgroup whose waves had all
+  /// ended but whose completion was not yet sent is withdrawn too, on the thread
+  /// that would have sent the completion. Otherwise called after the wave-state
+  /// lock is released, by whichever path freed the workgroup:
+  /// - Cluster rollback, when a later workgroup of the same cluster cannot be
+  ///   placed: on the command processor's engine thread, under its queue lock.
+  /// - Dispatch abort after a wave of this CU fails, and the command processor's
+  ///   abort of that queue's other dispatches on this CU: on the thread that
+  ///   stepped this CU, a dispatch pool worker when dispatch_threads > 1, once
+  ///   the command processor has handled the fault.
+  /// - Any other dispatch abort by the command processor, for a queue fault, a
+  ///   fault in another CU, or a queue being closed: under its queue lock, on its
+  ///   engine thread, on the thread that stepped the failing CU, or on the thread
+  ///   that closes the queue, which need not be an engine thread.
+  /// Do not call back into the command processor. Off this CU's engine thread,
+  /// hand the notice over to that thread rather than scheduling events directly.
+  /// A workgroup restored from a checkpoint is withdrawn or completed without
+  /// having been placed.
+  virtual void workgroup_withdrawn(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
+
+  /// @brief Called when a placed workgroup has finished on this CU.
+  /// @details The workgroup's last wave has ended, every wave of it is HALTED
+  /// and has released its slot and registers. Called on the thread that ended
+  /// the last wave, after that thread releases the wave-state lock and before
+  /// the command processor learns of the completion. Another thread that takes
+  /// the lock meanwhile, e.g. to reconfigure an unrelated queue, leaves the
+  /// notice to it. The thread that ends the wave is the one stepping this CU,
+  /// its engine thread or a dispatch pool worker when dispatch_threads > 1,
+  /// except for deferred writeback: a wave in ENDING that waits for a deferred
+  /// memory response ends when that response releases its last counter, on the
+  /// thread that delivers it. A cluster LDS multicast backend that returns
+  /// Deferred (set_cluster_lds_multicast_engine()) can deliver its responses on
+  /// any thread. A model that schedules events from this hook hands them to this
+  /// CU's partition when called on another thread, e.g. with
+  /// simdojo::SimulationEngine::schedule_event_async().
+  /// A workgroup freed without finishing, by cluster rollback or by an aborted
+  /// dispatch, gets workgroup_withdrawn() instead, as does one whose queue faults
+  /// in the same step: the fault is handled first.
+  virtual void workgroup_completed(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
+
   /// @brief Advance every RUNNING wavefront by one instruction, then report
   /// residency.
   /// @details Issues one instruction to each wavefront currently in the RUNNING
@@ -437,7 +531,7 @@ public:
   /// @code
   ///   run_issue_cycle() --> route_memory_inst()
   ///                           |  FLAT aperture rewrite
-  ///                           +--> plugins' onAmdgpuMemoryAccessRouted(access)
+  ///                           +--> plugins' routed issue and traffic hooks
   ///                           +--> memory_routed(access, inst, wf)
   ///                           v
   ///   SCALAR_MEM / LOCAL_MEM / GLOBAL_MEM pipeline (performs the access)
@@ -990,6 +1084,11 @@ public:
   /// @brief Return the packed architectural state of a split-barrier domain.
   uint32_t barrier_state(const Wavefront &wf, int32_t barrier_id) const;
 
+  /// @brief Execute S_GET_BARRIER_STATE: return barrier_state() and, when it
+  /// counts signals of a workgroup or named barrier's round in progress,
+  /// report the read to plugins with that round.
+  uint32_t read_barrier_state(Wavefront &wf, int32_t barrier_id);
+
   /// @brief Wait on the completion bit selected by a split-barrier ID.
   void barrier_wait(Wavefront &wf, int32_t barrier_id);
 
@@ -1024,7 +1123,8 @@ public:
   /// @details Used to unwind an already-committed cluster peer when a later peer in
   /// the same clustered dispatch fails. Frees the WG's resident waves and drops its
   /// refcount WITHOUT firing the completion hook or CP notify (the WG never executed),
-  /// then reclaims LDS if the CU is now idle and unpinned. The caller is responsible
+  /// then reclaims LDS if the CU is now idle and unpinned, and calls
+  /// workgroup_withdrawn() once the lock is released. The caller is responsible
   /// for unpinning any CP-side cluster LDS pin. Cancellation callbacks and resource
   /// reclamation hold the CU mutex to exclude execution and runtime snapshots.
   void abort_workgroup(uint32_t dispatch_id, uint32_t wg_id);
@@ -1032,6 +1132,8 @@ public:
   /// @brief Cancel every resident wave and pending completion for one dispatch.
   /// @details Used by the command processor after a terminal dispatch fault.
   /// No normal wave/workgroup completion or plugin-completion callback is fired.
+  /// Each placed workgroup freed gets workgroup_withdrawn(), sent once the
+  /// outermost wave-state guard on this thread releases the lock.
   void abort_dispatch(uint32_t dispatch_id);
 
   /// @brief Bind statistics before execution begins with no owned memory instructions.
@@ -1057,18 +1159,20 @@ public:
         }
         wf->hot_hook_subscriptions_valid_ = false;
         wf->hot_hook_observer_count_ = 0;
+        wf->hot_hook_observes_register_hazards_ = false;
       }
     }
     plugin_group_ = std::move(replacement);
     observes_before_execute_instruction_ = plugin_group_->observes_before_execute_instruction();
     observes_after_execute_instruction_ = plugin_group_->observes_after_execute_instruction();
+    after_execute_instruction_flags_ = plugin_group_->after_execute_instruction_flags();
     observes_async_instruction_issued_ = plugin_group_->observes_async_instruction_issued();
     observes_memory_instruction_routing_ = plugin_group_->observes_memory_instruction_routing();
     observes_vgpr_reads_ = plugin_group_->observes_vgpr_reads();
     observes_vgpr_writes_ = plugin_group_->observes_vgpr_writes();
     observes_sgpr_reads_ = plugin_group_->observes_sgpr_reads();
     observes_scalar_register_writes_ = plugin_group_->observes_scalar_register_writes();
-    observes_memory_routing_ = plugin_group_->observes_memory_routing();
+    has_memory_routing_observers_ = plugin_group_->has_memory_routing_observers();
     observes_register_access_ = observes_vgpr_reads_ || observes_vgpr_writes_ ||
                                 observes_sgpr_reads_ || observes_scalar_register_writes_;
   }
@@ -1534,13 +1638,13 @@ public:
     return owns_vgpr_range(wf, base, count);
   }
 
-  /// RDNA 3.5 suppresses the complete vector-memory result outside the guest's
+  /// RDNA and CDNA5 suppress the complete vector-memory result outside the guest's
   /// allocated VGPR tuple, even if that tuple fits in the simulator's register slot.
   [[nodiscard]] bool owns_memory_result_range(const Wavefront &wf, uint32_t base,
                                               uint32_t count) const {
     if (arch() == rocjitsu::IsaFamily::Rdna4 || arch() == rocjitsu::IsaFamily::Rdna3 ||
         arch() == rocjitsu::IsaFamily::Rdna3_5 || arch() == rocjitsu::IsaFamily::Rdna1 ||
-        arch() == rocjitsu::IsaFamily::Rdna2) {
+        arch() == rocjitsu::IsaFamily::Rdna2 || arch() == rocjitsu::IsaFamily::Cdna5) {
       return &wf.raw_cu() == this && wf.vgpr_alloc().contains(base, count);
     }
     return owns_memory_result_vgprs(wf, base, count);
@@ -2045,7 +2149,8 @@ private:
     // The decoded instruction already selects its ISA execution callback.
     inst->execute(*inst, &wf);
     if (inst->data()) {
-      if (config_.arch == rocjitsu::IsaFamily::Rdna4) {
+      if (config_.arch == rocjitsu::IsaFamily::Rdna4 ||
+          config_.arch == rocjitsu::IsaFamily::Cdna5) {
         nullify_unallocated_memory_result(*inst, wf);
       } else if ((config_.arch == rocjitsu::IsaFamily::Rdna3 ||
                   config_.arch == rocjitsu::IsaFamily::Rdna3_5) &&
@@ -2081,7 +2186,7 @@ protected:
     }
     pending_queue_exceptions_.push_back({queue_id, process_id, status, wave,
                                          clear_debug_stop_on_success, retain_failure_for_debugger,
-                                         delivery_policy});
+                                         delivery_policy, notice_owner()});
     return true;
   }
 
@@ -2279,17 +2384,20 @@ protected:
   /// @param wf The issuing wavefront.
   /// @param route_tag The pipeline tag the instruction ended up with.
   /// @param decoded_route_tag The pipeline tag before routing changed it.
-  /// @param normalized_to_local Whether a FLAT access was rewritten into LDS.
+  /// @param normalized_to_local Whether routing moved a uniform FLAT access to the LDS pipeline.
   /// @param pre_routing_addresses Original addresses when routing rewrote them.
   /// @param flat_local_lane_mask Requesting FLAT lanes in the LDS aperture half.
   /// @param flat_dds_lane_mask Requesting FLAT lanes in the DDS aperture half.
-  /// @param notify_plugins Whether the plugin group observes this access; the
-  ///        listener, when set, is told regardless.
-  void report_routed_access(const Instruction &inst, Wavefront &wf, uint8_t route_tag,
+  /// @param subscriptions Which routed-memory hooks are observed for this wave.
+  void report_routed_memory(const Instruction &inst, Wavefront &wf, uint8_t route_tag,
                             uint8_t decoded_route_tag, bool normalized_to_local,
                             std::span<const uint64_t> pre_routing_addresses,
                             uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask,
-                            bool notify_plugins);
+                            ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions);
+  void report_routed_traffic(const Instruction &inst, Wavefront &wf, const RoutedMemoryIssue &issue,
+                             uint8_t decoded_route_tag,
+                             std::span<const uint64_t> pre_routing_addresses,
+                             ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions);
 
   /// @brief Fire the on_idle callback if registered.
   void notify_idle() {
@@ -2358,7 +2466,10 @@ protected:
   /// a wave hitting s_endpgm on the engine thread would otherwise close an AB-BA
   /// cycle against a concurrent dispatch or DESTROY_QUEUE. release_wf() therefore
   /// queues its notifications instead of sending them, and the outermost guard
-  /// delivers them here, after the lock is dropped.
+  /// delivers them here, after the lock is dropped. Each thread delivers the
+  /// notifications it queued (see notice_owner()). A guard released while its
+  /// thread is already delivering this CU's notifications leaves the new ones to
+  /// that delivery loop.
   class WaveStateGuard {
   public:
     explicit WaveStateGuard(ComputeUnitCore &cu) : cu_(cu), lock_(cu.wave_state_mutex_) {
@@ -2369,8 +2480,9 @@ protected:
     ~WaveStateGuard() {
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
-      if (--cu_.wave_state_depth_ == 0 && (cu_.has_pending_execution_notifications() ||
-                                           cu_.notification_flush_hook_for_testing_)) [[unlikely]] {
+      if (--cu_.wave_state_depth_ == 0 &&
+          (cu_.has_pending_execution_notifications() || cu_.notification_flush_hook_for_testing_) &&
+          !cu_.flushing_on_this_thread()) [[unlikely]] {
         unlock_and_flush();
       }
     }
@@ -2378,7 +2490,17 @@ protected:
   private:
     RJ_NOINLINE void unlock_and_flush() {
       auto hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
+      const std::thread::id self = std::this_thread::get_id();
+      cu_.flushing_threads_.push_back(self);
       lock_.unlock();
+      struct EndFlush {
+        ComputeUnitCore &cu;
+        std::thread::id self;
+        ~EndFlush() {
+          std::lock_guard<std::recursive_mutex> lock(cu.wave_state_mutex_);
+          std::erase(cu.flushing_threads_, self);
+        }
+      } end_flush{cu_, self};
       if (hook) {
         hook();
       }
@@ -2389,16 +2511,35 @@ protected:
     std::unique_lock<std::recursive_mutex> lock_;
   };
 
-  /// @brief Send command-processor notifications queued under the wave-state lock.
+  /// @brief Send the command-processor notifications this thread queued under the
+  /// wave-state lock, and those queued outside any WaveStateGuard.
+  /// @details Sends queue faults first and loops until none are left, so a fault's
+  /// dispatch abort can still turn a completion of the same step into a withdrawal.
+  /// Only then sends withdrawals, completions and the capacity event.
   /// @warning Must be called with that lock released; it takes hw_queue_mutex_.
   void flush_execution_notifications();
+
+  /// @brief The thread to deliver a notification queued now.
+  /// @details The thread holding a WaveStateGuard, which flushes once it releases
+  /// the guard, or no thread, letting any flush send it, when queued without one.
+  /// Call under @ref wave_state_mutex_.
+  std::thread::id notice_owner() const {
+    return wave_state_depth_ > 0 ? std::this_thread::get_id() : std::thread::id{};
+  }
+
+  /// @brief Whether this thread is sending this CU's queued notifications.
+  /// @details Call under @ref wave_state_mutex_.
+  bool flushing_on_this_thread() const {
+    return std::ranges::find(flushing_threads_, std::this_thread::get_id()) !=
+           flushing_threads_.end();
+  }
 
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
   bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
-           !pending_wg_completions_.empty() || pending_capacity_change_ ||
-           !pending_execution_failures_.empty();
+           !pending_wg_completions_.empty() || !pending_wg_withdrawals_.empty() ||
+           pending_capacity_change_ || !pending_execution_failures_.empty();
   }
 
   struct PendingQueueException {
@@ -2409,6 +2550,8 @@ protected:
     bool clear_debug_stop_on_success;
     bool retain_failure_for_debugger;
     QueueExceptionDeliveryPolicy delivery_policy;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
   };
 
   bool enter_trap_handler(Wavefront &wave, uint32_t trap_id);
@@ -2434,6 +2577,11 @@ protected:
   /// @brief Fault a dispatch for an exhausted GWS inactivity budget or a barrier before INIT.
   void fail_gws_wait(Wavefront &wf, const char *reason);
 
+  /// @brief End the functional quantum when only a held wave's launch can make progress.
+  /// @details Yields when a resident wave is in PRE_LAUNCH and every other one
+  /// that is not paused waits at a barrier or on GWS. Call under the wave-state lock.
+  void yield_until_held_wave_launch();
+
   /// @brief Cancel a fatal decode or execution failure without successful completion.
   /// @param exception_claimed The illegal-instruction handler already owns notification;
   /// do not also publish a queue-abort exception.
@@ -2445,9 +2593,20 @@ protected:
   /// @details Only ever touched under @ref wave_state_mutex_, so the value
   /// belongs to whichever thread currently owns it.
   unsigned wave_state_depth_ = 0;
+  /// @brief Threads inside unlock_and_flush() for this CU, under @ref wave_state_mutex_.
+  std::vector<std::thread::id> flushing_threads_;
+  struct PendingWorkgroupNotice {
+    RetiredWorkgroup workgroup;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
+  };
   /// @brief Workgroups that finished while the wave-state lock was held.
   /// @details Drained by @ref flush_execution_notifications once the lock is dropped.
-  std::vector<RetiredWorkgroup> pending_wg_completions_;
+  std::vector<PendingWorkgroupNotice> pending_wg_completions_;
+  /// @brief Placed workgroups a dispatch abort freed while the lock was held.
+  /// @details Drained into workgroup_withdrawn() by @ref flush_execution_notifications.
+  /// A completion turned into a withdrawal keeps its owner.
+  std::vector<PendingWorkgroupNotice> pending_wg_withdrawals_;
   bool pending_capacity_change_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
@@ -2455,6 +2614,8 @@ protected:
     uint32_t dispatch_id = 0;
     /// Empty for an instruction failure; a value preserves VM-fault reporting.
     std::optional<VmAccessOutcome> vm_outcome;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
   };
   /// @brief Dispatch failures deferred until the wave-state lock is dropped.
   /// @details Drained before workgroup completions so the CP marks failed
@@ -2464,6 +2625,8 @@ protected:
     uint32_t queue_id;
     uint32_t process_id;
     std::string reason;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
   };
   std::vector<PendingExecutionFailure> pending_execution_failures_;
   /// @brief Runtime queue exceptions raised while the wave-state lock was held.
@@ -2638,6 +2801,7 @@ protected:
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
   bool observes_before_execute_instruction_ = false;
   bool observes_after_execute_instruction_ = false;
+  uint64_t after_execute_instruction_flags_ = 0;
   bool observes_async_instruction_issued_ = false;
   bool observes_memory_instruction_routing_ = false;
   bool observes_vgpr_reads_ = false;
@@ -2645,7 +2809,7 @@ protected:
   bool observes_sgpr_reads_ = false;
   bool observes_scalar_register_writes_ = false;
   bool pool_driven_ = false;
-  bool observes_memory_routing_ = false;
+  bool has_memory_routing_observers_ = false;
   bool observes_register_access_ = false;
   RoutedMemoryListener *routed_memory_listener_ = nullptr;
   uint64_t memory_wait_diagnostic_count_ = 0;
@@ -2830,6 +2994,9 @@ inline bool InstructionComputeUnitView::observes_tensor_dma_issue() const {
 inline void
 InstructionComputeUnitView::report_tensor_dma_issue(const TensorDmaIssueObservation &issue) {
   raw_cu().plugin_group().onAmdgpuTensorDmaIssued(issue, raw_wavefront());
+}
+inline void InstructionComputeUnitView::report_lds_destination_written(const Instruction &inst) {
+  raw_cu().plugin_group().onAmdgpuLdsDestinationWritten(inst, raw_wavefront());
 }
 inline bool InstructionComputeUnitView::observes_lds_barrier_arrival() const {
   return raw_cu().plugin_group().observes_lds_barrier_arrival(raw_wavefront());
