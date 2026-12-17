@@ -147,6 +147,57 @@ TEST_F(DerivedComputeUnitTest, ValidatesTheConfigurationLikeCreate) {
   EXPECT_EQ(derived.message(), created.message());
 }
 
+// Adapted from Benoit Jacob's register-pressure test in ROCm/rocm-systems#11038.
+TEST_F(DerivedComputeUnitTest, Gfx1100ReclaimsOneWave32AllocationOnRetirement) {
+  ComputeUnitCore::Config config = config_for(IsaFamily::Rdna3, 32);
+  config.target = ROCJITSU_CODE_TARGET_GFX1100;
+  std::unique_ptr<ComputeUnitCore> cu =
+      ComputeUnitCore::create("gfx1100", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL);
+  ASSERT_NE(cu, nullptr);
+
+  // 256 VGPRs round up to 264. Each 1536-entry SIMD holds five such
+  // waves, even though six would fit without allocation rounding.
+  EXPECT_TRUE(cu->can_accept_workgroup(10, 0, UINT32_MAX, 256, 0, 32));
+  EXPECT_FALSE(cu->can_accept_workgroup(11, 0, UINT32_MAX, 256, 0, 32));
+  std::array<Wavefront *, 10> waves{};
+  ASSERT_EQ(cu->dispatch_wfs(waves, 0, kProgram, 104, 256, 32, UINT32_MAX), 10u);
+  EXPECT_EQ(cu->dispatch_wf(1, kProgram, 104, 256, 32), nullptr);
+  waves.front()->halt();
+  EXPECT_TRUE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 256, 0, 32));
+  EXPECT_FALSE(cu->can_accept_workgroup(2, 0, UINT32_MAX, 256, 0, 32));
+  EXPECT_NE(cu->dispatch_wf(1, kProgram, 104, 256, 32), nullptr);
+  EXPECT_EQ(cu->dispatch_wf(2, kProgram, 104, 256, 32), nullptr);
+}
+
+TEST_F(DerivedComputeUnitTest, SpiChargesSharedWave64RegistersOnceDuringPlacement) {
+  ComputeUnitCore::Config config = config_for(IsaFamily::Rdna3, 32);
+  config.target = ROCJITSU_CODE_TARGET_GFX1100;
+  std::unique_ptr<ComputeUnitCore> cu =
+      ComputeUnitCore::create("gfx1100", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL);
+  ASSERT_NE(cu, nullptr);
+  ShaderProcessorInput spi({cu.get()});
+  DispatchEntry entry{};
+  entry.kernel_entry_pc = kProgram;
+  entry.kernel_wave_size = 64;
+  entry.sgprs_per_wf = 104;
+  // Six waves fit per SIMD at 64 private and 112 shared VGPRs each.
+  // Charging the incoming wave's shared registers twice rejects the sixth.
+  entry.vgprs_per_wf = 176;
+  entry.shared_vgpr_count = 112;
+  entry.wfs_per_workgroup = 12;
+  entry.grid_size_x = entry.workgroup_size_x = 768;
+  entry.grid_wgs_x = 1;
+  ASSERT_FALSE(spi.enqueue_wg(0, 0, &entry).failed());
+  ASSERT_TRUE(
+      spi.try_dispatch([](ComputeUnitCore *, Wavefront *wave, const DispatchEntry &, uint32_t,
+                          uint32_t) { EXPECT_EQ(wave->shared_vgprs().count, 112u); }));
+  EXPECT_EQ(cu->num_wfs(), 12u);
+  EXPECT_FALSE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 176, 0, 64, false, 112));
+  cu->wf(0)->halt();
+  EXPECT_TRUE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 176, 0, 64, false, 112));
+  EXPECT_FALSE(cu->can_accept_workgroup(2, 0, UINT32_MAX, 176, 0, 64, false, 112));
+}
+
 struct RdnaVgprPoolCase {
   const char *name;
   IsaFamily arch;

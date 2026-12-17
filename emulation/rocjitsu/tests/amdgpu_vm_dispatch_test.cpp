@@ -2094,6 +2094,61 @@ TEST(RdnaDispatchTest, ChecksIdleVgprPoolCapacityBeforeAqlAdmission) {
   }
 }
 
+TEST(RdnaDispatchTest, ReportsVgprOverflowToTheRuntimeWithoutRetiringThePacket) {
+  constexpr uint64_t kExceptionStatus = 0x6000;
+  constexpr uint64_t kCompletionSignal = 0x7000;
+  constexpr uint32_t kExceptionEvent = 42;
+  for (const uint32_t vgprs : {192u, 200u}) {
+    SCOPED_TRACE(vgprs);
+    VmFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(
+        fixture.initialize("rdna3_5", 2, 32, 64, 128, 256, 1, 10000, true, "gfx1151"));
+    const uint32_t code[] = {0xbfb00000u}; // s_endpgm
+    const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code), 104, vgprs);
+    init_completion_signal(fixture.mem(), kCompletionSignal);
+    fixture.mem()->write64(kExceptionStatus, 0);
+
+    uint32_t events = 0;
+    amdgpu::InterruptSubscription owner([&](uint32_t process_id, uint32_t event_id) {
+      EXPECT_EQ(process_id, 0u);
+      EXPECT_EQ(event_id, kExceptionEvent);
+      EXPECT_EQ(fixture.mem()->read64(kExceptionStatus),
+                KFD_EC_MASK(EC_QUEUE_PACKET_DISPATCH_REGISTER_INVALID));
+      ++events;
+    });
+    amdgpu::ComputeQueueConfig queue{};
+    queue.queue_id = 1;
+    queue.ring_base_va = test::AqlQueue::DEFAULT_RING_ADDR;
+    queue.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
+    queue.read_ptr_va = test::AqlQueue::DEFAULT_READ_PTR_ADDR;
+    queue.write_ptr_va = test::AqlQueue::DEFAULT_WRITE_PTR_ADDR;
+    queue.doorbell_va = test::AqlQueue::DEFAULT_DOORBELL_ADDR;
+    queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
+    queue.exception_status_va = kExceptionStatus;
+    queue.exception_event_id = kExceptionEvent;
+    queue.exception_event_sink = owner.sink();
+    fixture.cp()->register_queue(queue);
+    const auto packet = make_dispatch_packet(kernel, kCompletionSignal, 512, 512);
+    fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                              queue.ring_base_va);
+    fixture.mem()->write64(queue.read_ptr_va, 0);
+    fixture.mem()->write64(queue.write_ptr_va, 1);
+    fixture.mem()->write64(queue.doorbell_va, 1);
+    for (unsigned ring = 0; ring < 2; ++ring) {
+      fixture.engine->schedule_event_now(fixture.cp()->doorbell_event());
+      for (unsigned step = 0; step < 100 && fixture.engine->step(); ++step) {
+      }
+    }
+    const bool fits = vgprs == 192;
+    EXPECT_EQ(events, fits ? 0u : 1u);
+    EXPECT_EQ(fixture.cp()->queue_exception_suspended_for_test(1, 0), !fits);
+    EXPECT_EQ(fixture.cp()->queue_faulted_for_test(1, 0), !fits);
+    EXPECT_EQ(fixture.cp()->dispatched_workgroups(), fits ? 1u : 0u);
+    EXPECT_EQ(fixture.mem()->read64(queue.read_ptr_va), fits ? 1u : 0u);
+    EXPECT_EQ(completion_signal_value(fixture.mem(), kCompletionSignal), fits ? 0 : 1);
+  }
+}
+
 TEST(RdnaDispatchTest, WgpModeCompletesGroupBeyondOneCuVgprCapacity) {
   VmFixture fixture;
   ASSERT_NO_FATAL_FAILURE(

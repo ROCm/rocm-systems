@@ -181,16 +181,23 @@ public:
 
       ComputeUnitCore *cu = placement->cu;
       uint32_t lds_base = placement->lds_base;
+      // Reserve the group with the same shared-register count used for admission.
+      std::vector<Wavefront *> wg_wfs(wg.entry->wfs_per_workgroup);
+      const size_t reserved = cu->dispatch_wfs(
+          wg_wfs, wg.global_wg_id, wg.entry->kernel_entry_pc, wg.entry->sgprs_per_wf,
+          wg.entry->vgprs_per_wf, wg.entry->kernel_wave_size, wg.entry->scratch_wave_limit_per_se,
+          wg.entry->wgp_mode, wg.entry->shared_vgpr_count);
+      if (reserved != wg_wfs.size()) {
+        for (Wavefront *wave : std::span(wg_wfs).first(reserved)) {
+          cu->free_wavefront_resources(*wave);
+        }
+        cu->maybe_reset_lds_alloc();
+        return false;
+      }
       cu->begin_workgroup(wg.entry->dispatch_id, wg.global_wg_id, wg.entry->wfs_per_workgroup,
                           wg.entry->num_named_barriers);
-      std::vector<Wavefront *> wg_wfs;
-      wg_wfs.reserve(wg.entry->wfs_per_workgroup);
       for (uint32_t w = 0; w < wg.entry->wfs_per_workgroup; ++w) {
-        Wavefront *wf =
-            cu->dispatch_wf(wg.global_wg_id, wg.entry->kernel_entry_pc, wg.entry->sgprs_per_wf,
-                            wg.entry->vgprs_per_wf, wg.entry->kernel_wave_size,
-                            wg.entry->scratch_wave_limit_per_se);
-        assert(wf && "dispatch_wf failed after select_cu returned a CU");
+        Wavefront *wf = wg_wfs[w];
         wf->set_lds_base(lds_base);
         wf->set_lds_size(
             lds_workgroup_window_bytes(cu->arch(), wg.entry->group_segment_fixed_size));
@@ -198,13 +205,11 @@ public:
         wf->set_lds(placement->lds);
         wf->set_workgroup_dispatch(wg.entry->dispatch_id, wg.entry->wfs_per_workgroup);
         wf->set_accum_vgpr_base(wg.entry->accum_vgpr_base);
-        wf->set_shared_vgpr_count(wg.entry->shared_vgpr_count);
         wf->set_address_space(wg.entry->address_space);
         wf->set_process_id(wg.entry->process_id, wg.entry->process_identity_kind);
         wf->set_queue_id(wg.entry->queue_id);
         wf->set_exec(initial_exec_mask_for_wave(*wg.entry, wg.global_wg_id, w, wf->wf_size()));
         init_wf(cu, wf, *wg.entry, wg.global_wg_id, w);
-        wg_wfs.push_back(wf);
       }
       init_ordered_append(*cu, *wg.entry, wg_wfs);
       if (on_wg_dispatch) {

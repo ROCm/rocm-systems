@@ -5297,24 +5297,24 @@ void CommandProcessor::arm_stall_recheck(simdojo::Tick now) {
   stall_recheck_backoff_ = std::min(stall_recheck_backoff_ * 2, kMaxStallRecheckBackoff);
 }
 
-void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick now) {
+uint64_t CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick now) {
   if (queue.packet_format != QueuePacketFormat::Aql || queue.submission_queue) {
-    return;
+    return 0;
   }
   // A replica's work arrives as dispatch shards, not from the ring. Reading the
   // ring here would also advance a read pointer the owning XCD owns, and its
   // suspension flags are the owner's copy rather than state this CP maintains.
   if (queue.fanout_replica) {
-    return;
+    return 0;
   }
   if (queue.faulted) {
-    return;
+    return 0;
   }
   // ROCr owns a use-once scratch allocation until the dispatch retires and the
   // reclaim notification is acknowledged. Do not inspect a following packet:
   // doing so could request or reuse scratch that ROCr has not released yet.
   if (queue.scratch_reclaim.active()) {
-    return;
+    return 0;
   }
   // Barrier packets serialize later fetch, not merely their first admission
   // pass. Keep the successor in the ring until the blocking entry has completed
@@ -5322,7 +5322,7 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
   if (std::ranges::any_of(queue.entries, [](const DispatchEntry &entry) {
         return entry.blocks_following && !entry.completion_notified;
       })) {
-    return;
+    return 0;
   }
 
   // One queue-service transaction observes one immutable address-space
@@ -5333,7 +5333,7 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
       gpu_vm_ != nullptr ? gpu_vm_->snapshot_pinned(queue.address_space) : std::nullopt;
   if (!transaction_access) {
     queue.faulted = true;
-    return;
+    return 0;
   }
   const GpuVmAccess &access = *transaction_access;
 
@@ -5359,15 +5359,15 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
     uint64_t read_idx = 0;
     if (!load_queue_pointer(queue.read_ptr_va, read_idx) ||
         !load_queue_pointer(queue.write_ptr_va, write_idx)) {
-      return;
+      return 0;
     }
     const uint64_t fetch_idx = std::max(read_idx, queue.fetch_cursor);
     queue.debug_work_deferred |= fetch_idx < write_idx;
-    return;
+    return 0;
   }
   if ((queue.doorbell_mode == QueueDoorbellMode::HostPolled && queue.doorbell_base == nullptr) ||
       (queue.doorbell_mode == QueueDoorbellMode::VmPolled && queue.doorbell_va == 0)) {
-    return;
+    return 0;
   }
 
   // Read producer and consumer indices through the transaction's immutable VM
@@ -5376,7 +5376,7 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
   uint64_t read_idx = 0;
   if (!load_queue_pointer(queue.read_ptr_va, read_idx) ||
       !load_queue_pointer(queue.write_ptr_va, write_idx)) {
-    return;
+    return 0;
   }
   util::Logger::vm([&](auto &os) {
     static uint64_t fetch_count = 0;
@@ -5404,7 +5404,7 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
     const uint64_t doorbell = queue.last_doorbell;
     // KFD leaves the queue unarmed until its first doorbell notification.
     if (doorbell == std::numeric_limits<uint64_t>::max()) {
-      return;
+      return 0;
     }
     // Explicit frontends provide an admission bound. A polled host doorbell
     // can lose a higher value when publishers ring out of reservation order;
@@ -5533,6 +5533,13 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
       assert(false && "fixed-size AQL processor requested additional packet bytes");
     } else {
       queue.faulted = true;
+      if (result.diagnostic == AqlPacketDiagnostic::VgprCapacityExceeded &&
+          (queue.exception_status_va || queue.uses_kfd_queue_abi)) {
+        // Leave the rejected packet in the ring. Its completion signal must
+        // never be mistaken for a successful dispatch.
+        queue.fetch_cursor = process_limit;
+        return kAqlQueueDispatchRegisterInvalid;
+      }
     }
     break;
   }
@@ -5540,6 +5547,7 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
   // Advance fetch independently of retirement. Live dispatches retain their
   // public ring slots until completion.
   queue.fetch_cursor = process_limit;
+  return 0;
 }
 
 void CommandProcessor::handle_doorbell(simdojo::Tick timestamp) {
@@ -5586,11 +5594,33 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
     entries_before += queue.entries.size();
   }
 
-  for (ComputeQueueRecord &queue : compute_queues_) {
-    if (!queue.publication_retry_pending) {
-      fetch_from_queue(queue, now);
+  auto fetch_queues = [&]() {
+    for (ComputeQueueRecord &queue : compute_queues_) {
+      if (queue.publication_retry_pending) {
+        continue;
+      }
+      const uint64_t status = fetch_from_queue(queue, now);
+      if (!status) {
+        continue;
+      }
+      // The structure lock keeps this registration alive. Release the queue
+      // lock before KFD stops peer replicas and serializes the status update.
+      // ROCr suspends its queue before acknowledging, so do not wait here.
+      const uint32_t queue_id = queue.queue_id;
+      const uint32_t process_id = queue.process_id;
+      lock.unlock();
+      const bool delivered =
+          queue_fault_sink_.deliver_exception(queue_id, process_id, status, /*wait=*/false);
+      lock.lock();
+      if (!delivered && engine()) {
+        engine()->request_exit(
+            std::format("Failed to deliver queue exception {:#x} for process {} queue {}", status,
+                        process_id, queue_id),
+            /*code=*/1);
+      }
     }
-  }
+  };
+  fetch_queues();
 
   size_t entries_after = 0;
   for (const ComputeQueueRecord &queue : compute_queues_) {
@@ -5819,11 +5849,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
 
     const uint32_t dispatch_id_before_refetch = next_dispatch_id_;
     if (!process_refetched_entries) {
-      for (ComputeQueueRecord &queue : compute_queues_) {
-        if (!queue.publication_retry_pending) {
-          fetch_from_queue(queue, now);
-        }
-      }
+      fetch_queues();
     }
     process_refetched_entries = false;
 
