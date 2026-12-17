@@ -4,6 +4,7 @@
 // Standalone HIP payload for the stock-driver guest in docs/gfx950-vfio.md.
 #include <hip/hip_runtime.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -58,9 +59,22 @@ int main() {
 
     check(hipSetDevice(requester), "select requester");
     check(hipDeviceEnablePeerAccess(owner, 0), "enable peer access");
+    hipEvent_t start{}, stop{};
+    check(hipEventCreate(&start), "create start event");
+    check(hipEventCreate(&stop), "create stop event");
+    check(hipEventRecord(start), "record start event");
     update<<<1, 1>>>(peer);
     check(hipGetLastError(), "launch peer kernel");
+    check(hipEventRecord(stop), "record stop event");
     check(hipDeviceSynchronize(), "wait for peer kernel");
+    float elapsed_ms = 0;
+    check(hipEventElapsedTime(&elapsed_ms, start, stop), "time peer kernel");
+    check(hipEventDestroy(stop), "destroy stop event");
+    check(hipEventDestroy(start), "destroy start event");
+    if (!std::isfinite(elapsed_ms) || elapsed_ms <= 0) {
+      std::fprintf(stderr, "GPU %d reported invalid event duration %g ms\n", requester, elapsed_ms);
+      return EXIT_FAILURE;
+    }
     check(hipDeviceDisablePeerAccess(owner), "disable peer access");
 
     PeerWords observed{};

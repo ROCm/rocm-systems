@@ -15,7 +15,7 @@ gfx9_block_profile(IsaFamily isa, IpBlockVersion gc, IpBlockVersion at_hub, IpBl
                    uint8_t oss_revision, const PciBootFirmware &firmware,
                    std::span<const ManagementBlockProfile> management = {}) {
   return {
-      .gc = {gc, isa, gc9_layout(), make_queue_block<HqdBlockModel, kGc9Hqd>, &firmware},
+      .gc = {gc, isa, gc9_layout(isa), make_queue_block<HqdBlockModel, kGc9Hqd>, &firmware},
       .at_hub = {at_hub, &kGfx9AtHub},
       .sdma = {sdma, kSdma44, &kSdma44UserQueues},
       .gc_hub = gc9_hub_layout(gc),

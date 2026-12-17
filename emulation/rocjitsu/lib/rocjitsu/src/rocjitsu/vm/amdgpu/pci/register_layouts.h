@@ -61,6 +61,13 @@ public:
   }
 };
 
+struct RlcClockRegisters {
+  IsaFamily timestamp_arch;
+  uint32_t count_low;
+  uint32_t count_high;
+  uint32_t capture;
+};
+
 struct GraphicsCacheRegisters {
   uint32_t data_operation;
   uint32_t instruction_operation;
@@ -76,6 +83,7 @@ struct GraphicsRegisterLayout {
   uint32_t sh_mem_config;
   uint32_t private_base_shift;
   uint64_t private_size;
+  std::optional<RlcClockRegisters> rlc_clock;
   std::optional<GraphicsCacheRegisters> cache;
   uint32_t xcp_control = 0;
   uint32_t xcp_reset = 0;
