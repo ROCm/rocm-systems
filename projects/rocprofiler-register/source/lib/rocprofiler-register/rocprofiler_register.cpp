@@ -1357,20 +1357,21 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
     // No previous tool library was attached
     if(prev_tool_lib_path.empty())
     {
-        // Preserve the existing WSL late-loading guard across cold SDK loading, table
-        // propagation, and tool loading. Client ownership does not inspect this marker.
+        // Released external librocdxg packages keep one unrefcounted global topology
+        // snapshot. Enumerating during late attach can release a snapshot still used by
+        // the running HSA runtime. Set the existing WSL safety marker before loading the
+        // SDK because its topology enumeration can run before the rocattach table is
+        // delivered. Attachment client ownership is tracked separately and does not
+        // inspect this marker.
         constexpr auto attachment_marker = "ROCPROFILER_REGISTER_TOOL_ATTACHED";
-        const auto*    previous_marker   = std::getenv(attachment_marker);
-        auto           marker_was_set    = (previous_marker != nullptr);
-        auto           marker_value =
-            (marker_was_set) ? std::string{ previous_marker } : std::string{};
-        auto marker_scope = common::scope_destructor{ [&]() {
-            if(marker_was_set)
-                setenv(attachment_marker, marker_value.c_str(), 1);
+        auto           previous_marker   = common::get_env_optional(attachment_marker);
+        auto           marker_scope      = common::scope_destructor{ [&]() {
+            if(previous_marker)
+                common::set_env(attachment_marker, *previous_marker, 1);
             else
                 unsetenv(attachment_marker);
         } };
-        setenv(attachment_marker, "1", 1);
+        common::set_env(attachment_marker, true, 1);
 
         if(existing_scanned_data.set_api_table_fn == nullptr)
         {

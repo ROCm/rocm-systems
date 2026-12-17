@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include "../common/defines.hpp"
+#include <rocprofiler-sdk/defines.h>
 
 #include <cstdint>
 
@@ -29,9 +29,8 @@ struct rocprofiler_tool_configure_result_t;
 
 // Model frameworks that expose the standard configure symbol for optional integration but decline
 // profiling. Symbol discovery should initialize the SDK without suppressing attachment support.
-extern "C" rocprofiler_tool_configure_result_t*
-rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t*)
-    ROCPROFILER_TEST_PUBLIC_API;
+extern "C" ROCPROFILER_EXPORT rocprofiler_tool_configure_result_t*
+rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t*);
 
 extern "C" rocprofiler_tool_configure_result_t*
 rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t*)

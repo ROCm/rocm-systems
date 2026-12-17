@@ -908,6 +908,45 @@ invoke_client_finalizers()
     return true;
 }
 
+using attachment_client_ptr_t = std::optional<client_library>*;
+
+void
+rollback_attachment_clients(const std::vector<attachment_client_ptr_t>& clients,
+                            const std::vector<attachment_client_ptr_t>& completed_attaches,
+                            bool                                        clear_selection)
+{
+    for(auto* client : clients)
+        if(client && *client) context::stop_client_contexts((*client)->internal_client_id);
+
+    hsa::async_copy_sync();
+    hsa::queue_controller_sync();
+    kfd::signal_less_fence_completions();
+    for(auto* client : clients)
+        if(client && *client) pc_sampling::service_sync((*client)->internal_client_id);
+
+    for(auto itr = completed_attaches.rbegin(); itr != completed_attaches.rend(); ++itr)
+    {
+        auto* client = *itr;
+        if(client && *client && (*client)->configure_attach_result &&
+           (*client)->configure_attach_result->tool_detach)
+            (*client)->configure_attach_result->tool_detach(
+                (*client)->configure_attach_result->tool_data);
+    }
+
+    for(auto* client : clients)
+    {
+        if(!client || !*client) continue;
+        context::deactivate_client_contexts((*client)->internal_client_id);
+    }
+
+    if(clear_selection)
+    {
+        auto lock = scoped_lock_t{get_registration_mutex()};
+        for(auto* client : clients)
+            if(client && *client) (*client)->configured_by_attach = false;
+    }
+}
+
 rocprofiler_status_t
 invoke_client_attaches()
 {
@@ -920,13 +959,17 @@ invoke_client_attaches()
         return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
     }
 
-    auto ret              = ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
-    auto invoked_attaches = false;
+    auto attachment_clients = std::vector<attachment_client_ptr_t>{};
     for(auto& itr : *get_clients())
-    {
-        if(!itr || !itr->configured_by_attach) continue;
+        if(itr && itr->configured_by_attach) attachment_clients.emplace_back(&itr);
 
-        auto _contexts = context::get_client_contexts(itr->internal_client_id);
+    auto ret                = ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
+    auto invoked_attaches   = false;
+    auto completed_attaches = std::vector<attachment_client_ptr_t>{};
+    for(auto* client : attachment_clients)
+    {
+        auto& itr       = *client;
+        auto  _contexts = context::get_client_contexts(itr->internal_client_id);
         if(itr->configure_attach_result && itr->configure_attach_result->tool_attach)
         {
             ROCP_INFO << fmt::format(
@@ -937,10 +980,17 @@ invoke_client_attaches()
                                                           _contexts.data(),
                                                           _contexts.size(),
                                                           itr->configure_attach_result->tool_data);
-            if(status != 0) return ROCPROFILER_STATUS_ERROR;
+            if(status != 0)
+            {
+                rollback_attachment_clients(attachment_clients, completed_attaches, true);
+                if(get_attach_status())
+                    get_attach_status()->is_attached.store(false, std::memory_order_release);
+                return ROCPROFILER_STATUS_ERROR;
+            }
 
             ret              = ROCPROFILER_STATUS_SUCCESS;
             invoked_attaches = true;
+            completed_attaches.emplace_back(client);
         }
         else
         {
@@ -1176,7 +1226,7 @@ configure_attachment_tools(const char* tool_paths)
         begin = end + 1;
     }
 
-    auto selected = std::vector<std::optional<client_library>*>{};
+    auto selected = std::vector<attachment_client_ptr_t>{};
     {
         auto lock = scoped_lock_t{get_registration_mutex()};
         if(get_fini_status() != 0) return ROCPROFILER_STATUS_ERROR_FINALIZED;
@@ -1234,7 +1284,11 @@ configure_attachment_tools(const char* tool_paths)
 
     for(auto* client : selected)
     {
-        if(!*client) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        if(!*client)
+        {
+            rollback_attachment_clients(selected, {}, true);
+            return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        }
         auto configure = (*client)->configure_func;
         auto invoked   = false;
         {
@@ -1244,14 +1298,27 @@ configure_attachment_tools(const char* tool_paths)
         if(!invoked)
         {
             auto status = ::rocprofiler_force_configure(configure);
-            if(status != ROCPROFILER_STATUS_SUCCESS) return status;
+            if(status != ROCPROFILER_STATUS_SUCCESS)
+            {
+                rollback_attachment_clients(selected, {}, true);
+                return status;
+            }
         }
     }
 
-    auto lock = scoped_lock_t{get_registration_mutex()};
-    for(auto* client : selected)
-        if(!*client || !(*client)->configured_by_attach || !(*client)->configure_result)
-            return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    auto ready = false;
+    {
+        auto lock = scoped_lock_t{get_registration_mutex()};
+        ready     = std::all_of(selected.begin(), selected.end(), [](const auto* client) {
+            return client && *client && (*client)->configured_by_attach &&
+                   (*client)->configure_result;
+        });
+    }
+    if(!ready)
+    {
+        rollback_attachment_clients(selected, {}, true);
+        return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    }
     return ROCPROFILER_STATUS_SUCCESS;
 }
 

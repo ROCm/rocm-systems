@@ -402,6 +402,13 @@ setup(int pid)
         sessions->emplace(pid, target_tid);
         session = &(sessions->at(pid).session);
     }
+    auto setup_complete = false;
+    auto rollback_setup = common::scope_destructor{[&]() {
+        if(setup_complete) return;
+        session->detach();
+        auto lg = get_sessions_lock_guard();
+        sessions->erase(pid);
+    }};
 
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attempting attachment to pid " << pid;
     status = session->attach();
@@ -484,6 +491,7 @@ setup(int pid)
         return ROCATTACH_STATUS_ERROR;
     }
 
+    setup_complete = true;
     return ROCATTACH_STATUS_SUCCESS;
 }
 

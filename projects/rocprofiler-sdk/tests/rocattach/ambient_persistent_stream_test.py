@@ -114,6 +114,17 @@ def _native_getenv(name):
     return getenv(name.encode("utf-8"))
 
 
+def _failed_tools(args):
+    tools = []
+    if args.rollback_tool:
+        tools.append(args.rollback_tool)
+    if args.callback_success_tool:
+        tools.append(args.callback_success_tool)
+    if args.callback_failure_tool:
+        tools.append(args.callback_failure_tool)
+    return tools
+
+
 def _child(args):
     sync_dir = Path(args.sync_dir)
     kernels = ctypes.CDLL(args.kernels, mode=ctypes.RTLD_GLOBAL)
@@ -134,6 +145,7 @@ def _child(args):
             raise RuntimeError("ordinary anytime force configuration failed")
     startup_count = 0
     attachment_count = 0
+    failed_tool_counts = {}
     try:
         # Phase 1: startup collection only; the attachment tool is not loaded yet.
         if args.startup_tool:
@@ -145,6 +157,20 @@ def _child(args):
                 f"{startup_count}\n", encoding="utf-8"
             )
         (sync_dir / "phase-1.done").touch()
+
+        failed_tools = _failed_tools(args)
+        if failed_tools:
+            _wait_for(sync_dir / "failed-attach.continue")
+            if args.startup_tool:
+                startup_count = _tool_count(args.startup_tool)
+            failed_tool_counts = {tool: _tool_count(tool) for tool in failed_tools}
+            _run_dispatches(kernels)
+            if args.startup_tool:
+                startup_count = _wait_tool_count(args.startup_tool, startup_count + 3)
+            for tool, count in failed_tool_counts.items():
+                failed_tool_counts[tool] = _wait_tool_count(tool, count)
+            (sync_dir / "failed-attach.done").touch()
+
         _wait_for(sync_dir / "phase-1.continue")
 
         if _native_getenv("ROCPROFILER_REGISTER_TOOL_ATTACHED") is not None:
@@ -155,6 +181,8 @@ def _child(args):
         # Phase 2: both the startup and attachment clients must receive exactly three records.
         if args.startup_tool:
             startup_count = _tool_count(args.startup_tool)
+        for tool in failed_tool_counts:
+            failed_tool_counts[tool] = _tool_count(tool)
         attachment_count = _tool_count(args.tool)
         _run_dispatches(kernels)
         if args.startup_tool:
@@ -163,6 +191,8 @@ def _child(args):
                 f"{startup_count}\n", encoding="utf-8"
             )
         attachment_count = _wait_tool_count(args.tool, attachment_count + 3)
+        for tool, count in failed_tool_counts.items():
+            failed_tool_counts[tool] = _wait_tool_count(tool, count)
         (sync_dir / "attached.count").write_text(
             f"{attachment_count}\n", encoding="utf-8"
         )
@@ -241,6 +271,17 @@ def _parent(args):
             "--tool",
             args.tool,
             *(["--startup-tool", args.startup_tool] if args.startup_tool else []),
+            *(["--rollback-tool", args.rollback_tool] if args.rollback_tool else []),
+            *(
+                ["--callback-success-tool", args.callback_success_tool]
+                if args.callback_success_tool
+                else []
+            ),
+            *(
+                ["--callback-failure-tool", args.callback_failure_tool]
+                if args.callback_failure_tool
+                else []
+            ),
             *(["--force-startup-tool"] if args.force_startup_tool else []),
             "--sync-dir",
             str(sync_dir),
@@ -256,16 +297,38 @@ def _parent(args):
         _wait_for(sync_dir / "phase-1.done", child)
         _wait_for_listener(child.pid)
 
-        os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = args.tool
         os.environ["ROCPROFILER_REGISTER_LIBRARY"] = args.sdk
-        if args.startup_tool:
-            os.environ["ROCPROFILER_TEST_DETACH_ENTERED"] = str(detach_entered)
-            os.environ["ROCPROFILER_TEST_DETACH_RELEASE"] = str(detach_release)
         rocattach = ctypes.CDLL(args.rocattach)
         rocattach.rocattach_attach.argtypes = [ctypes.c_int]
         rocattach.rocattach_attach.restype = ctypes.c_int
         rocattach.rocattach_detach.argtypes = [ctypes.c_int]
         rocattach.rocattach_detach.restype = ctypes.c_int
+
+        if args.rollback_tool:
+            os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = (
+                f"{args.rollback_tool}:{args.declining_tool}"
+            )
+            if rocattach.rocattach_attach(child.pid) == 0:
+                raise RuntimeError("partial attachment tool list unexpectedly succeeded")
+
+        if args.callback_success_tool:
+            os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = (
+                f"{args.callback_success_tool}:{args.callback_failure_tool}"
+            )
+            os.environ["ROCPROFILER_TEST_ATTACH_FAIL_ONCE"] = "1"
+            callback_status = rocattach.rocattach_attach(child.pid)
+            os.environ.pop("ROCPROFILER_TEST_ATTACH_FAIL_ONCE", None)
+            if callback_status == 0:
+                raise RuntimeError("failing attachment callback unexpectedly succeeded")
+
+        if _failed_tools(args):
+            (sync_dir / "failed-attach.continue").touch()
+            _wait_for(sync_dir / "failed-attach.done", child)
+
+        os.environ["ROCPROF_ATTACH_TOOL_LIBRARY"] = args.tool
+        if args.startup_tool:
+            os.environ["ROCPROFILER_TEST_DETACH_ENTERED"] = str(detach_entered)
+            os.environ["ROCPROFILER_TEST_DETACH_RELEASE"] = str(detach_release)
 
         if rocattach.rocattach_attach(child.pid) != 0:
             raise RuntimeError("rocattach_attach failed")
@@ -343,11 +406,23 @@ def main():
     parser.add_argument("--kernels", required=True)
     parser.add_argument("--tool", required=True)
     parser.add_argument("--startup-tool")
+    parser.add_argument("--rollback-tool")
+    parser.add_argument("--declining-tool")
+    parser.add_argument("--callback-success-tool")
+    parser.add_argument("--callback-failure-tool")
     parser.add_argument("--force-startup-tool", action="store_true")
     parser.add_argument("--sync-dir", required=True)
     args = parser.parse_args()
     if args.force_startup_tool and not args.startup_tool:
         parser.error("--force-startup-tool requires --startup-tool")
+    if not args.child and bool(args.rollback_tool) != bool(args.declining_tool):
+        parser.error("--rollback-tool and --declining-tool must be specified together")
+    if not args.child and bool(args.callback_success_tool) != bool(
+        args.callback_failure_tool
+    ):
+        parser.error(
+            "--callback-success-tool and --callback-failure-tool must be specified together"
+        )
     if args.child:
         return _child(args)
     for name in ("rocattach", "sdk", "fixture"):

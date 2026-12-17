@@ -69,6 +69,40 @@ target_link_libraries(
     rocattach-minimal-startup-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk
                                            rocprofiler-sdk::tests-build-flags)
 
+add_library(rocattach-minimal-rollback-tool SHARED)
+target_sources(rocattach-minimal-rollback-tool PRIVATE minimal_attachment_tool.cpp)
+target_compile_definitions(rocattach-minimal-rollback-tool
+                           PRIVATE ROCPROFILER_TEST_ROLLBACK_TOOL=1 __HIP_PLATFORM_AMD__)
+target_link_libraries(
+    rocattach-minimal-rollback-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk
+                                            rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-minimal-callback-success-tool SHARED)
+target_sources(rocattach-minimal-callback-success-tool
+               PRIVATE minimal_attachment_tool.cpp)
+target_compile_definitions(
+    rocattach-minimal-callback-success-tool
+    PRIVATE ROCPROFILER_TEST_CALLBACK_SUCCESS_TOOL=1 __HIP_PLATFORM_AMD__)
+target_link_libraries(
+    rocattach-minimal-callback-success-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk
+                                                    rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-minimal-callback-failure-tool SHARED)
+target_sources(rocattach-minimal-callback-failure-tool
+               PRIVATE minimal_attachment_tool.cpp)
+target_compile_definitions(
+    rocattach-minimal-callback-failure-tool
+    PRIVATE ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL=1 __HIP_PLATFORM_AMD__)
+target_link_libraries(
+    rocattach-minimal-callback-failure-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk
+                                                    rocprofiler-sdk::tests-build-flags)
+
+add_library(rocattach-declining-tool SHARED)
+target_sources(rocattach-declining-tool PRIVATE declining_attachment_tool.cpp)
+target_link_libraries(
+    rocattach-declining-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+                                     rocprofiler-sdk::tests-build-flags)
+
 add_library(rocattach-ambient-configure-fixture SHARED)
 target_sources(rocattach-ambient-configure-fixture PRIVATE ambient_configure_fixture.cpp)
 target_link_libraries(
@@ -238,6 +272,70 @@ rocprofiler_add_integration_execute_test(
     SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
     FAIL_REGULAR_EXPRESSION
         "${ROCPROFILER_DEFAULT_FAIL_REGEX}|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocattach-failed-callback-rollback-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/ambient_persistent_stream_test.py --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --sdk
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library> --fixture
+        $<TARGET_FILE:rocattach-ambient-configure-fixture> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool
+        $<TARGET_FILE:rocattach-minimal-attachment-tool> --startup-tool
+        $<TARGET_FILE:rocattach-minimal-startup-tool> --callback-success-tool
+        $<TARGET_FILE:rocattach-minimal-callback-success-tool> --callback-failure-tool
+        $<TARGET_FILE:rocattach-minimal-callback-failure-tool> --sync-dir
+        ${CMAKE_CURRENT_BINARY_DIR}/failed-callback-rollback
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+            rocprofiler-sdk::rocprofiler-sdk-shared-library
+            python-hip-kernels
+            rocattach-ambient-configure-fixture
+            rocattach-minimal-attachment-tool
+            rocattach-minimal-startup-tool
+            rocattach-minimal-callback-success-tool
+            rocattach-minimal-callback-failure-tool
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Ambient persistent-stream attachment test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+    FAIL_REGULAR_EXPRESSION
+        "threw an exception|Permission denied|Could not create logging file|Subprocess aborted|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
+    )
+
+rocprofiler_add_integration_execute_test(
+    rocattach-partial-configuration-rollback-test-execute
+    COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/ambient_persistent_stream_test.py --rocattach
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library> --sdk
+        $<TARGET_FILE:rocprofiler-sdk::rocprofiler-sdk-shared-library> --fixture
+        $<TARGET_FILE:rocattach-ambient-configure-fixture> --kernels
+        $<TARGET_FILE:python-hip-kernels> --tool
+        $<TARGET_FILE:rocattach-minimal-attachment-tool> --rollback-tool
+        $<TARGET_FILE:rocattach-minimal-rollback-tool> --declining-tool
+        $<TARGET_FILE:rocattach-declining-tool> --startup-tool
+        $<TARGET_FILE:rocattach-minimal-startup-tool> --sync-dir
+        ${CMAKE_CURRENT_BINARY_DIR}/partial-configuration-rollback
+    DEPENDS rocprofiler-sdk::rocprofiler-sdk-rocattach-shared-library
+            rocprofiler-sdk::rocprofiler-sdk-shared-library
+            python-hip-kernels
+            rocattach-ambient-configure-fixture
+            rocattach-minimal-attachment-tool
+            rocattach-minimal-rollback-tool
+            rocattach-declining-tool
+            rocattach-minimal-startup-tool
+    TIMEOUT 120
+    LABELS "attachment"
+    ENVIRONMENT "${rocattach-test-env}"
+    DISABLED ${IS_DISABLED}
+    PASS_REGULAR_EXPRESSION "Ambient persistent-stream attachment test PASSED"
+    SKIP_REGULAR_EXPRESSION "no ROCm-capable device is detected"
+    FAIL_REGULAR_EXPRESSION
+        "threw an exception|Permission denied|Could not create logging file|Subprocess aborted|Minimal attachment tool FAILED|sdk-attach API table was registered after HSA|Queue controller was initialized before attach table"
     )
 
 rocprofiler_add_integration_execute_test(

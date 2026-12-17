@@ -41,6 +41,7 @@ namespace
 {
 auto configure_count                 = std::atomic<int>{0};
 auto initialize_count                = std::atomic<int>{0};
+auto attach_attempt_count            = std::atomic<int>{0};
 auto attach_count                    = std::atomic<int>{0};
 auto detach_count                    = std::atomic<int>{0};
 auto dispatch_count                  = std::atomic<uint64_t>{0};
@@ -91,21 +92,29 @@ tool_finalize(void*)
 {
     // CTest treats the failure text as authoritative, so callback routing and first-attach context
     // state remain test assertions even though a tool finalizer cannot change process exit status.
-#if defined(ROCPROFILER_TEST_STARTUP_TOOL)
+#if defined(ROCPROFILER_TEST_STARTUP_TOOL) || defined(ROCPROFILER_TEST_ROLLBACK_TOOL) ||           \
+    defined(ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL)
     constexpr auto expected_attach_count = 0;
 #else
-    constexpr auto expected_attach_count = 1;
+    constexpr auto expected_attach_count         = 1;
+#endif
+#if defined(ROCPROFILER_TEST_STARTUP_TOOL) || defined(ROCPROFILER_TEST_ROLLBACK_TOOL)
+    constexpr auto expected_attach_attempt_count = 0;
+#else
+    constexpr auto expected_attach_attempt_count = 1;
 #endif
     if(configure_count.load() != 1 || initialize_count.load() != 1 ||
+       attach_attempt_count.load() != expected_attach_attempt_count ||
        attach_count.load() != expected_attach_count ||
        detach_count.load() != expected_attach_count ||
-       (expected_attach_count > 0 && !first_attach_context_was_active.load()))
+       (expected_attach_attempt_count > 0 && !first_attach_context_was_active.load()))
     {
         std::fprintf(stderr,
-                     "Minimal attachment tool FAILED: configure=%d initialize=%d attach=%d "
-                     "detach=%d first_attach_context_was_active=%d\n",
+                     "Minimal attachment tool FAILED: configure=%d initialize=%d "
+                     "attach_attempt=%d attach=%d detach=%d first_attach_context_was_active=%d\n",
                      configure_count.load(),
                      initialize_count.load(),
+                     attach_attempt_count.load(),
                      attach_count.load(),
                      detach_count.load(),
                      static_cast<int>(first_attach_context_was_active.load()));
@@ -128,7 +137,11 @@ tool_attach(rocprofiler_client_detach_t,
         return -1;
     // Reattachment may need to restart a detached context, but the first callback must observe the
     // state established by tool_initialize.
-    if(attach_count.load() == 0) first_attach_context_was_active.store(is_active != 0);
+    auto attempt = attach_attempt_count.fetch_add(1);
+    if(attempt == 0) first_attach_context_was_active.store(is_active != 0);
+#if defined(ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL)
+    if(attempt == 0 && std::getenv("ROCPROFILER_TEST_ATTACH_FAIL_ONCE")) return -1;
+#endif
     if(is_active == 0 && rocprofiler_start_context(contexts[0]) != ROCPROFILER_STATUS_SUCCESS)
         return -1;
 
@@ -157,9 +170,8 @@ tool_detach(void*)
 }
 }  // namespace
 
-extern "C" rocprofiler_tool_configure_result_t*
-rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* client_id)
-    ROCPROFILER_TEST_PUBLIC_API;
+extern "C" ROCPROFILER_EXPORT rocprofiler_tool_configure_result_t*
+rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* client_id);
 
 extern "C" rocprofiler_tool_configure_result_t*
 rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* client_id)
@@ -167,8 +179,14 @@ rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* 
     ++configure_count;
 #if defined(ROCPROFILER_TEST_STARTUP_TOOL)
     client_id->name = "minimal-startup-tool";
+#elif defined(ROCPROFILER_TEST_ROLLBACK_TOOL)
+    client_id->name                              = "minimal-rollback-tool";
+#elif defined(ROCPROFILER_TEST_CALLBACK_SUCCESS_TOOL)
+    client_id->name = "minimal-callback-success-tool";
+#elif defined(ROCPROFILER_TEST_CALLBACK_FAILURE_TOOL)
+    client_id->name = "minimal-callback-failure-tool";
 #else
-    client_id->name                      = "minimal-attachment-tool";
+    client_id->name = "minimal-attachment-tool";
 #endif
     static auto result = rocprofiler_tool_configure_result_t{
         sizeof(rocprofiler_tool_configure_result_t),
@@ -179,9 +197,8 @@ rocprofiler_configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* 
     return &result;
 }
 
-extern "C" rocprofiler_tool_configure_attach_result_t*
-rocprofiler_configure_attach(uint32_t, const char*, uint32_t, rocprofiler_client_id_t*)
-    ROCPROFILER_TEST_PUBLIC_API;
+extern "C" ROCPROFILER_EXPORT rocprofiler_tool_configure_attach_result_t*
+rocprofiler_configure_attach(uint32_t, const char*, uint32_t, rocprofiler_client_id_t*);
 
 extern "C" rocprofiler_tool_configure_attach_result_t*
 rocprofiler_configure_attach(uint32_t, const char*, uint32_t, rocprofiler_client_id_t*)
@@ -195,8 +212,8 @@ rocprofiler_configure_attach(uint32_t, const char*, uint32_t, rocprofiler_client
     return &result;
 }
 
-extern "C" uint64_t
-rocprofiler_test_dispatch_count() ROCPROFILER_TEST_PUBLIC_API;
+extern "C" ROCPROFILER_EXPORT uint64_t
+rocprofiler_test_dispatch_count();
 
 extern "C" uint64_t
 rocprofiler_test_dispatch_count()
