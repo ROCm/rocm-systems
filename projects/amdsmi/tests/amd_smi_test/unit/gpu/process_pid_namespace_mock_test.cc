@@ -1975,7 +1975,9 @@ TEST(GpuUnit, PidNamespaceLookupsReadTheKfdLineOnlyAsTheKernelWritesIt) {
 // A read kept for a process drops the reads too old to reuse, and keeps those
 // young enough. Reuse is then made a minute long: a dropped read is read again,
 // a kept one is reused. The period is changed between the reads so that the
-// test need not wait it out.
+// test need not wait it out. Where a stall puts a second between the young read
+// and the one that drops the old one, the young one may be dropped too, so the
+// check that it is reused is skipped.
 TEST(GpuUnit, PidNamespaceProcessGpusDropOnlyTheReadsTooOldToReuse) {
   const auto files = FindGpuFiles();
   if (!files) {
@@ -2010,15 +2012,22 @@ TEST(GpuUnit, PidNamespaceProcessGpusDropOnlyTheReadsTooOldToReuse) {
   EXPECT_EQ(gpus_of(kOld), this_gpu);
   constexpr int64_t kASecondMs = 1000;
   std::this_thread::sleep_for(std::chrono::milliseconds(kASecondMs + 100));
+  const auto young_read_start = std::chrono::steady_clock::now();
   EXPECT_EQ(gpus_of(kYoung), this_gpu);
   // Kept with a period of a second, this read drops kOld's, over a second old,
   // and keeps kYoung's, made just before.
   amd::smi::SetLocalReadsReuseMsForTesting(kASecondMs);
   EXPECT_EQ(gpus_of(kLast), this_gpu);
+  const auto young_to_last = std::chrono::steady_clock::now() - young_read_start;
   amd::smi::SetLocalReadsReuseMsForTesting(kAMinuteMs);
   ns.MoveQueue(kOld, kOtherKfdGpuId);
   ns.MoveQueue(kYoung, kOtherKfdGpuId);
   EXPECT_EQ(gpus_of(kOld), std::vector<uint32_t>{ns.other_index()}) << "read again";
+  if (young_to_last >= std::chrono::milliseconds(kASecondMs)) {
+    GTEST_SKIP() << "kYoung's and kLast's reads took "
+                 << std::chrono::duration_cast<std::chrono::milliseconds>(young_to_last).count()
+                 << " ms, so kYoung's may have been dropped";
+  }
   EXPECT_EQ(gpus_of(kYoung), this_gpu) << "reused";
 }
 
