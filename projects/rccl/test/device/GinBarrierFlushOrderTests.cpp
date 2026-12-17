@@ -13,8 +13,8 @@
 #error "GinBarrierFlushOrderTests.cpp must stay non-RDC: its stub specializations would ODR-merge with other TUs"
 #endif
 
-// Compile only the borrowed backend slot, whose leaves are stubbed below; skip gin_device_api.h since the real
-// backend headers are not needed. The NCCL_GIN_GPI_ENABLE #undef/#define only forces that dispatch case on.
+// Use the EFA GDA slot so the phase barrier is compiled. Stub the backend operations below
+// and skip the real device API headers. BarrierOptions selects the barrier for each case.
 #undef NCCL_GIN_PROXY_ENABLE
 #define NCCL_GIN_PROXY_ENABLE 0
 #undef NCCL_GIN_GDAKI_ENABLE
@@ -24,9 +24,9 @@
 #undef NCCL_GIN_ANVIL_SDMA_ENABLE
 #define NCCL_GIN_ANVIL_SDMA_ENABLE 0
 #undef NCCL_GIN_EFA_GDA_ENABLE
-#define NCCL_GIN_EFA_GDA_ENABLE 0
+#define NCCL_GIN_EFA_GDA_ENABLE 1
 #undef NCCL_GIN_GPI_ENABLE
-#define NCCL_GIN_GPI_ENABLE 1
+#define NCCL_GIN_GPI_ENABLE 0
 #define _NCCL_GIN_DEVICE_API_H_
 
 #include <cstdint>
@@ -39,8 +39,7 @@
 #include "nccl_device/gin/gin_device_common.h"
 #include "nccl_device/gin/gin_device_host_common.h"
 
-// GPI is not compiled under HIP, so its dispatch slot is only borrowed as a mock: no GPI behaviour is exercised.
-constexpr auto kMockBackend = NCCL_NET_DEVICE_GIN_GPI;
+constexpr auto kMockBackend = NCCL_NET_DEVICE_GIN_EFA_GDA;
 
 namespace RcclUnitTesting {
 namespace {
