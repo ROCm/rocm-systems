@@ -9,6 +9,26 @@ namespace amd::pal {
 
 #define RUNTIME_KERNEL(...) #__VA_ARGS__
 
+const char* FillBuffer2DSourceCode = RUNTIME_KERNEL(
+__kernel void __amd_rocclr_fillByteRows(__global uchar* dst, ulong pitch, ulong width,
+                                        ulong height, uint value) {
+  const ulong x = get_global_id(0) * 16;
+  const ulong y = get_global_id(1);
+  if (x >= width || y >= height) {
+    return;
+  }
+  __global uchar* ptr = dst + y * pitch + x;
+  if (width - x >= 16) {
+    // Byte-aligned vector stores also handle offset pointers and odd pitches.
+    vstore16((uchar16)((uchar)value), 0, ptr);
+  } else {
+    for (ulong i = 0; i < width - x; ++i) {
+      ptr[i] = (uchar)value;
+    }
+  }
+}
+);
+
 const char* SchedulerSourceCode = RUNTIME_KERNEL(
 \n
 extern void __amd_scheduler(__global void*, __global void*, uint);

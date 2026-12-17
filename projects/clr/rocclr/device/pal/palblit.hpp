@@ -263,6 +263,7 @@ class KernelBlitManager : public DmaBlitManager {
     BlitCopyBuffer,
     BlitCopyBufferAligned,
     FillBufferUnAligned,
+    FillByteRows,
     FillImage,
     Scheduler,
     GwsInit,
@@ -410,6 +411,13 @@ class KernelBlitManager : public DmaBlitManager {
       amd::CopyMetadata copyMetadata = amd::CopyMetadata()  //!< Memory copy MetaData
   ) const;
 
+  bool canFillBuffer2D() const {
+    return !setup_.disableFillBuffer_ && kernels_[FillByteRows] != nullptr;
+  }
+
+  bool fillBuffer2D(Memory& memory, const void* pattern, size_t offset, uint64_t width,
+                    uint64_t height, uint64_t pitch) const;
+
   //! Fills a buffer memory with a pattern data
   virtual bool fillBuffer(device::Memory& memory,       //!< Memory object to fill with pattern
                           const void* pattern,          //!< Pattern data
@@ -541,11 +549,11 @@ static const char* BlitName[KernelBlitManager::BlitTotal] = {
     "__amd_rocclr_copyImageToBuffer",   "__amd_rocclr_copyBufferToImage",
     "__amd_rocclr_copyBufferRect",      "__amd_rocclr_copyBufferRectAligned",
     "__amd_rocclr_copyBuffer",          "__amd_rocclr_copyBufferAligned",
-    "__amd_rocclr_fillBufferUnAligned", "__amd_rocclr_fillImage",
-    "__amd_rocclr_scheduler",           "__amd_rocclr_gwsInit",
-    "__amd_rocclr_streamOpsWrite",      "__amd_rocclr_streamOpsWait",
-    "__amd_rocclr_initHeap",            "__amd_rocclr_streamOpsIncrement",
-    "__amd_rocclr_streamOpsDecrement"};
+    "__amd_rocclr_fillBufferUnAligned", "__amd_rocclr_fillByteRows",
+    "__amd_rocclr_fillImage",           "__amd_rocclr_scheduler",
+    "__amd_rocclr_gwsInit",             "__amd_rocclr_streamOpsWrite",
+    "__amd_rocclr_streamOpsWait",       "__amd_rocclr_initHeap",
+    "__amd_rocclr_streamOpsIncrement",  "__amd_rocclr_streamOpsDecrement"};
 
 /*@}*/  // namespace amd::pal
 }  // namespace amd::pal

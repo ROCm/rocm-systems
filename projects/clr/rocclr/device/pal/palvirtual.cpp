@@ -1913,17 +1913,28 @@ void VirtualGPU::submitFillMemory(amd::FillMemoryCommand& cmd) {
     amd::BufferRect rect;
     rect.create(static_cast<size_t*>(origin), static_cast<size_t*>(region), pitch, 0);
 
-    bool force_blit = false;
-    if (amd::IS_HIP) {
-      // Always use blit for memset for HIP.
-      force_blit = true;
+    // A padded HIP byte fill can use one dispatch for all rows. Keep the row path for
+    // other patterns, multi-slice fills and dimensions outside the 2D dispatch range.
+    auto& blit = static_cast<KernelBlitManager&>(blitMgr());
+    if (amd::IS_HIP && cmd.type() == CL_COMMAND_FILL_BUFFER && cmd.patternSize() == 1 &&
+        depth == 1 && height > 1 && height <= 65536 && width > 0 && width < pitch &&
+        width <= UINT32_MAX && blit.canFillBuffer2D()) {
+      auto* memory = dev().getGpuMemory(&cmd.memory());
+      memory->syncCacheFromHost(*this);
+      if (blit.fillBuffer2D(*memory, cmd.pattern(), rect.start_, width, height, pitch)) {
+        cmd.memory().signalWrite(&gpuDevice_);
+      } else {
+        cmd.setStatus(CL_INVALID_OPERATION);
+      }
+      profilingEnd(cmd);
+      return;
     }
 
     for (size_t slice = 0; slice < depth; slice++) {
       for (size_t row = 0; row < height; row++) {
         const size_t rowOffset = rect.offset(0, row, slice);
         if (!fillMemory(cmd.type(), &cmd.memory(), cmd.pattern(), cmd.patternSize(),
-                        amd::Coord3D{rowOffset, 0, 0}, amd::Coord3D{width, 1, 1}, force_blit)) {
+                        amd::Coord3D{rowOffset, 0, 0}, amd::Coord3D{width, 1, 1}, amd::IS_HIP)) {
           cmd.setStatus(CL_INVALID_OPERATION);
         }
       }

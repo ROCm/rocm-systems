@@ -866,6 +866,7 @@ Device::~Device() {
 
 extern const char* SchedulerSourceCode;
 extern const char* SchedulerSourceCode20;
+extern const char* FillBuffer2DSourceCode;
 
 constexpr int TrapHandlerABIVersion = 11;
 extern const char* TrapHandlerCode;
@@ -2968,6 +2969,7 @@ bool Device::createBlitProgram() {
     } else {
       extraBlits = device::HipExtraSourceCodeNoGWS;
     }
+    extraBlits.append(FillBuffer2DSourceCode);
   } else {
     if (settings().oclVersion_ >= OpenCL20) {
       extraBlits = iDev()->GetDispatchKernelSource();
