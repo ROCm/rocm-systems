@@ -4899,11 +4899,16 @@ static HSAKMT_STATUS _fmm_map_to_gpu(HsaKFDContext *ctx,
 	}
 
 err_map_failed:
-	while (ret && i--) {
-		/* KFD skips the first n_success devices */
-		args.n_success = 0;
-		args.handle = object->handles[i];
-		hsakmt_ioctl(ctx->fd, AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &args);
+	/* Unmap the failed handle too: KFD keeps the devices that it mapped before
+	 * the failure. Unmapping stops at the first device that is not mapped.
+	 */
+	if (ret) {
+		do {
+			/* KFD skips the first n_success devices */
+			args.n_success = 0;
+			args.handle = object->handles[i];
+			hsakmt_ioctl(ctx->fd, AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &args);
+		} while (i--);
 	}
 exit_ok:
 err_object_not_found:
