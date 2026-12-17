@@ -94,15 +94,16 @@ inline uint32_t fp8_narrow_reference(bool bf8, bool stochastic, uint32_t raw, ui
 inline uint32_t fp8_narrow_result(int op, uint32_t a, uint32_t b, uint32_t old, uint32_t mode,
                                   bool saturate, int arch = 12, bool half = false,
                                   bool flush_out = false) {
-  bool e5m3 = arch == 1250 && !(op & 1) && (mode & RJ_ARITH_ALU_CLAMP);
+  bool e5m3 = arch == 1250 && !(op & 1) && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
   int ref_arch = (arch == 950 && !half) ? 12 : arch;
   if (e5m3 || (half && op >= 2)) {
-    mode &= ~(RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B);
+    mode &= ~(RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+              RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B);
   }
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     a &= 0x7fffffff;
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     a ^= 0x80000000;
   }
   uint32_t value =
@@ -110,15 +111,15 @@ inline uint32_t fp8_narrow_result(int op, uint32_t a, uint32_t b, uint32_t old, 
   int shift = ((mode >> 16) & 3) * 8;
   uint32_t selected = 255;
   if (op < 2) {
-    if (mode & RJ_ARITH_ALU_ABS_B) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_ABS_B) {
       b &= 0x7fffffff;
     }
-    if (mode & RJ_ARITH_ALU_NEG_B) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_B) {
       b ^= 0x80000000;
     }
     value |= fp8_narrow_reference(op & 1, false, b, 0, saturate, ref_arch, e5m3, half, flush_out)
              << 8;
-    shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+    shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
     selected = 65535;
   }
   uint32_t mask = selected << shift;

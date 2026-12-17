@@ -126,7 +126,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
                     .prepared_descriptor_offset = kernel.descriptor_file_offset,
                     .original_entry_offset = program.kernel.entry_text_offset,
                     .prepared_entry_offset = kernel.entry_text_offset,
-                    .original_kernarg_bytes = program.kernel.descriptor.kernarg_size,
+                    .original_kernarg_bytes = program.original_kernarg_bytes,
                     .kernarg_alignment = program.kernarg_alignment,
                     .original_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
                     .prepared_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
@@ -239,8 +239,9 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
   }
   if (program.publication) {
     auto args = context_args;
-    args.push_back(probe_arg_vgpr(program.publication_address));
-    args.push_back(probe_arg_vgpr(program.publication_address + 1));
+    const auto address_arg = program.publication_scalar_base ? probe_arg_sgpr : probe_arg_vgpr;
+    args.push_back(address_arg(program.publication_address));
+    args.push_back(address_arg(program.publication_address + 1));
     args.push_back(probe_arg_vgpr(program.publication_result));
     args.push_back({ProbeArgSource::AnchorExecLo});
     args.push_back(program.wave_size == 64 ? ProbeArgValue{ProbeArgSource::AnchorExecHi}
@@ -698,7 +699,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
                      .prepared_descriptor_offset = final_kernel->descriptor_file_offset,
                      .original_entry_offset = kernel.entry_text_offset,
                      .prepared_entry_offset = final_kernel->entry_text_offset,
-                     .original_kernarg_bytes = kernel.descriptor.kernarg_size,
+                     .original_kernarg_bytes = metadata.value().kernarg_bytes,
                      .kernarg_alignment = metadata.value().kernarg_alignment,
                      .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
                      .prepared_group_bytes = final_kernel->descriptor.group_segment_fixed_size,

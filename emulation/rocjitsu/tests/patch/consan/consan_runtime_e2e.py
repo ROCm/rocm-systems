@@ -722,6 +722,11 @@ class Driver:
             guest = original.read_bytes()
             prepared = (artifact / 'prepared.hsaco').read_bytes()
             atomic = struct.pack('<III', 0xEE0D407C, 0x02180005, 2)
+            cdna = args.target in ('gfx942', 'gfx950')
+            if cdna:
+                atomic = struct.pack('<II', 0xDD098000, 0x001E0100)
+            elif args.target == 'gfx1100':
+                atomic = struct.pack('<II', 0xDCD64000, 0x001E0100)
             assert guest.count(atomic) == prepared.count(atomic) == 1
             pc, final = guest.index(atomic), prepared.index(atomic)
             nop, load, store, ds, xcnt = (
@@ -734,7 +739,18 @@ class Driver:
             wb = [0xEE0B007C, 0x00080000, 0]
             earlier_ds_wait = fixture_name == 'publication_earlier_ds_wait'
             weak = fixture_name == 'publication_no_release' or earlier_ds_wait
-            if args.target == 'gfx1201':
+            branch_opcode = 0xBFA0
+            if cdna:
+                load = 0xBF8C0F70
+                release = [0xE0A08000, 0, 0xBF8C0070]
+                prefix = struct.pack('<3I', *([nop] * 3 if weak else release))
+                acquire = struct.pack('<2I', 0xE0A48000, 0)
+                branch_opcode = 0xBF82
+            elif args.target == 'gfx1100':
+                load = 0xBF8903F7
+                prefix = struct.pack('<2I', 0xBC7C0000, nop if weak else 0xBF89FC07)
+                acquire = struct.pack('<4I', 0xE0B00000, 0, 0xE0AC0000, 0)
+            elif args.target == 'gfx1201':
                 prefix = struct.pack('<2I', store, nop if weak else 0xBFC80000)
                 acquire = struct.pack('<3I', 0xEE0AC07C, 0x00080000, 0)
             else:
@@ -752,31 +768,33 @@ class Driver:
             if earlier_ds_wait:
                 # The original LDS drain precedes the addend definition.
                 wait_distance = 16 if args.target == 'gfx1201' else 44
+                if cdna:
+                    wait_distance = 28
                 guest_wait = pc - wait_distance
                 prepared_wait = final - wait_distance
                 assert (
                     guest[guest_wait : guest_wait + 4]
                     == prepared[prepared_wait : prepared_wait + 4]
-                    == struct.pack('<I', ds)
+                    == struct.pack('<I', 0xBF8CC07F if cdna else ds)
                 )
             assert (
                 guest[pc - len(prefix) : pc]
                 == prepared[final - len(prefix) : final]
                 == prefix
             )
-            start = pc + 16
-            relocated = final + 16
+            start = pc + len(atomic) + 4
+            relocated = final + len(atomic) + 4
             assert (
                 guest[start : start + len(acquire)]
                 == prepared[relocated : relocated + len(acquire)]
                 == acquire
             )
-            branch, opcode = struct.unpack_from('<hH', prepared, final + 12)
-            assert opcode == 0xBFA0
-            target = final + 16 + branch * 4
+            branch, opcode = struct.unpack_from('<hH', prepared, final + len(atomic))
+            assert opcode == branch_opcode
+            target = relocated + branch * 4
             assert (
                 prepared[target : target + 4]
-                == guest[pc + 12 : pc + 16]
+                == guest[start - 4 : start]
                 == struct.pack('<I', load)
             )
         if fixture_name.startswith(('async_to_lds_', 'async_from_lds_')):
@@ -1450,10 +1468,12 @@ class Driver:
                     )
                     assert dispatch['kernel_name'] == 'lds_producer_consumer'
                     assert dispatch['waves_per_workgroup'] == 2
-                    assert (
-                        dispatch['mnemonics']['global_atomic_add_u32']['executions']
-                        == 2
+                    mnemonic = (
+                        'global_atomic_add'
+                        if self.args.target in ('gfx942', 'gfx950')
+                        else 'global_atomic_add_u32'
                     )
+                    assert dispatch['mnemonics'][mnemonic]['executions'] == 2
             (execution,) = decoded['executions']
             rows = execution['rows']
             assert len(rows) == 2

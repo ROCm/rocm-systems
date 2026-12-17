@@ -10,24 +10,26 @@
 #include "register/dpp.h"
 
 #include <limits>
+#include <type_traits>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // Pre-gfx12 conversions suppress causes for encoded OMOD or MODE.DX10_CLAMP
 // even when the numeric output multiplier is disabled. Test once per wave.
 template <bool Gfx12> bool conversion_status_enabled(uint64_t flags, uint64_t mode) {
-  return Gfx12 || ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(mode & RJ_ARITH_ALU_OMOD_MASK));
+  return Gfx12 || ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
+                   !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK));
 }
 
 // Conversion result kernels can write aliased inputs. Read causes from the incoming wave,
 // then publish them after the numeric kernel succeeds. Nonreporting modes use the existing SIMD
 // path.
-template <bool PairSource, typename Mask, typename Numeric, typename Classify>
-int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
-                           const uint32_t *const *a, uint32_t *status, bool enabled,
-                           Numeric numeric, Classify classify) {
+template <bool PairSource, typename Mask, typename Dest, typename Source, typename Numeric,
+          typename Classify>
+int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, Dest d, Source a,
+                           uint32_t *status, bool enabled, Numeric numeric, Classify classify) {
   if (exec && reports_fp_status(flags) && !status) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   const uint64_t numbers = without_fp_status(flags);
   if (!reports_fp_status(flags) || !exec || !enabled) {
@@ -42,33 +44,38 @@ int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *c
     if (!mask) {
       continue;
     }
-    const uint32_t *source = a[0] + 32 * half;
-    auto collect = [&](uint32_t active, const uint32_t *const *routed) {
+    const uint32_t *source;
+    if constexpr (std::is_same_v<Source, const uint32_t *>) {
+      source = a + 32 * half;
+    } else {
+      source = a[0] + 32 * half;
+    }
+    auto collect = [&](uint32_t active, const uint32_t *routed) {
       while (active) {
         const unsigned lane = unsigned(__builtin_ctz(active));
-        uint64_t raw = routed[0][lane];
+        uint64_t raw = routed[lane];
         if constexpr (PairSource) {
           raw |= uint64_t(a[1][32 * half + lane]) << 32;
         }
         causes |= classify(raw, flags, uint32_t(mode));
         active &= active - 1;
       }
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     };
     if (mode >> 32) {
       if (int error = execute_dpp(numbers, mask, dpp_half_wave_instruction_flags(mode, half),
-                                  &source, collect)) {
+                                  source, collect)) {
         return error;
       }
     } else {
-      collect(mask, &source);
+      collect(mask, source);
     }
   }
   if (int error = numeric(numbers, exec, mode, d, a)) {
     return error;
   }
   *status |= causes;
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Classify a selected source before narrowing or widening it.
@@ -76,36 +83,38 @@ template <typename From, typename To>
 uint32_t floating_conversion_causes(uint64_t input, uint64_t flags, uint32_t mode) {
   using Lane = typename From::Lane;
   const Lane raw =
-      (From::kWidth == 16 && (mode & RJ_ARITH_ALU_HIGH_A) ? input >> 16 : input) & From::kBits;
+      (From::kWidth == 16 && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? input >> 16 : input) &
+      From::kBits;
   const Lane mag = raw & From::kMagnitude;
   if (mag >= From::kInfinity) {
-    return mag > From::kInfinity && !(mag & From::kQuiet) ? RJ_ARITH_EXCEPTION_INVALID : 0;
+    return mag > From::kInfinity && !(mag & From::kQuiet) ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID : 0;
   }
   const bool denormal = mag && mag < From::kMinNormal;
-  if (!mag || (denormal && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
+  if (!mag || (denormal && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
     return 0;
   }
-  uint32_t causes = denormal ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0;
+  uint32_t causes = denormal ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM : 0;
   if constexpr (To::kWidth < From::kWidth) {
     Lane bits = raw;
-    if (mode & RJ_ARITH_ALU_ABS_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       bits &= From::kMagnitude;
     }
-    if (mode & RJ_ARITH_ALU_NEG_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       bits ^= From::kSign;
     }
     const uint64_t exact = From::kWidth == 64 ? uint64_t(bits) : widen_bits_f64<false>(bits);
     constexpr bool half = To::kWidth == 16;
-    const unsigned rounding = (flags & RJ_ARITH_FP_ROUND_MASK) >> 24;
+    const unsigned rounding = (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24;
     const uint32_t rounded = conversion_detail::float_policy<From, To>(flags, 0)(bits);
     const uint32_t numeric_causes = rounding_causes<half>(exact, rounded, rounding);
-    if (const unsigned omod = (mode & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT) {
+    if (const unsigned omod =
+            (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) >> RJ_INTERNAL_ARITH_ALU_OMOD_SHIFT) {
       // Gfx12 records overflow from the conversion or the separate multiply-by-2/4 stage.
       // OMOD suppresses inexact and underflow even when the delivered result is flushed.
       const unsigned exp = (rounded & To::kMagnitude) >> To::kMantissaBits;
       const bool scaled_overflow = omod != 3 && exp >= To::kExponentMax - omod;
-      return causes | (numeric_causes & RJ_ARITH_EXCEPTION_OVERFLOW) |
-             (scaled_overflow ? RJ_ARITH_EXCEPTION_OVERFLOW : 0);
+      return causes | (numeric_causes & RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW) |
+             (scaled_overflow ? RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW : 0);
     }
     causes |= numeric_causes;
   }
@@ -117,28 +126,28 @@ uint32_t floating_conversion_causes(uint64_t input, uint64_t flags, uint32_t mod
 template <typename Format, typename Int>
 uint32_t truncation_causes(uint64_t raw, uint64_t flags, uint32_t mode) {
   if constexpr (Format::kWidth == 16) {
-    raw >>= (mode & RJ_ARITH_ALU_HIGH_A) ? 16 : 0;
+    raw >>= (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0;
   }
   const uint64_t magnitude = raw & Format::kMagnitude;
   const bool denormal = magnitude && magnitude < Format::kMinNormal;
-  if (!magnitude || (denormal && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
+  if (!magnitude || (denormal && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
     return 0;
   }
-  const bool negative = (bool(raw & Format::kSign) && !(mode & RJ_ARITH_ALU_ABS_A)) !=
-                        bool(mode & RJ_ARITH_ALU_NEG_A);
+  const bool negative = (bool(raw & Format::kSign) && !(mode & RJ_INTERNAL_ARITH_ALU_ABS_A)) !=
+                        bool(mode & RJ_INTERNAL_ARITH_ALU_NEG_A);
   constexpr uint64_t limit = (uint64_t(Format::kBias) + std::numeric_limits<Int>::digits)
                              << Format::kMantissaBits;
   if (magnitude >= Format::kInfinity ||
       (negative ? !std::numeric_limits<Int>::is_signed || magnitude > limit : magnitude >= limit)) {
-    return RJ_ARITH_EXCEPTION_INVALID;
+    return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
-  uint32_t causes = denormal ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0;
-  if ((mode & RJ_ARITH_ALU_CLAMP) && !(mode & RJ_ARITH_ALU_OMOD_MASK)) {
+  uint32_t causes = denormal ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM : 0;
+  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)) {
     const unsigned field = magnitude >> Format::kMantissaBits;
     if (field < Format::kBias ||
         (field < Format::kBias + Format::kMantissaBits &&
          (magnitude & ((uint64_t{1} << (Format::kBias + Format::kMantissaBits - field)) - 1)))) {
-      causes |= RJ_ARITH_EXCEPTION_INEXACT;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     }
   }
   return causes;

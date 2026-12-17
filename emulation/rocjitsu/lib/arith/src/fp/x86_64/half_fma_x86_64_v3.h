@@ -51,7 +51,7 @@ inline __m256i half_fma_value(__m256 x, __m256 y, __m256 z, bool saturate,
           _mm256_blendv_epi8(result, _mm256_and_si256(result, _mm256_set1_epi32(0x8000)), tiny);
     }
   }
-  if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     auto negative = _mm256_cmpgt_epi32(result, _mm256_set1_epi32(0x7fff));
     auto nan = _mm256_cmpgt_epi32(_mm256_and_si256(result, _mm256_set1_epi32(0x7fff)),
                                   _mm256_set1_epi32(0x7c00));

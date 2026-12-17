@@ -130,22 +130,22 @@ template <rocjitsu::arith::Binary Op>
                                                      uint32_t instruction_flags, uint32_t *d,
                                                      const uint32_t *a, const uint32_t *b,
                                                      bool exact, bool preserve_input_snan) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
-  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
-  const bool ftz_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  const bool ftz_out = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-  const bool clamp = instruction_flags & RJ_ARITH_PK_CLAMP;
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
+  const bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
+  const bool ftz_in = flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  const bool ftz_out = flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  const bool clamp = instruction_flags & RJ_INTERNAL_ARITH_PK_CLAMP;
   // Source negation is an XOR of the two FP16 sign bits held in one 32-bit lane.
-  const uint32_t neg_a = ((instruction_flags & RJ_ARITH_PK_NEG_LO_A) ? 0x00008000U : 0U) |
-                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_A) ? 0x80000000U : 0U);
-  const uint32_t neg_b = ((instruction_flags & RJ_ARITH_PK_NEG_LO_B) ? 0x00008000U : 0U) |
-                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_B) ? 0x80000000U : 0U);
+  const uint32_t neg_a = ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_LO_A) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_HI_A) ? 0x80000000U : 0U);
+  const uint32_t neg_b = ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_LO_B) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_HI_B) ? 0x80000000U : 0U);
   const auto neg_a_vector = _mm256_set1_epi32(int(neg_a));
   const auto neg_b_vector = _mm256_set1_epi32(int(neg_b));
-  const bool lo_a_high = instruction_flags & RJ_ARITH_PK_LO_A_HIGH;
-  const bool hi_a_low = instruction_flags & RJ_ARITH_PK_HI_A_LOW;
-  const bool lo_b_high = instruction_flags & RJ_ARITH_PK_LO_B_HIGH;
-  const bool hi_b_low = instruction_flags & RJ_ARITH_PK_HI_B_LOW;
+  const bool lo_a_high = instruction_flags & RJ_INTERNAL_ARITH_PK_LO_A_HIGH;
+  const bool hi_a_low = instruction_flags & RJ_INTERNAL_ARITH_PK_HI_A_LOW;
+  const bool lo_b_high = instruction_flags & RJ_INTERNAL_ARITH_PK_LO_B_HIGH;
+  const bool hi_b_low = instruction_flags & RJ_INTERNAL_ARITH_PK_HI_B_LOW;
   const bool has_opsel = lo_a_high || hi_a_low || lo_b_high || hi_b_low;
 
   __m256i out[4];
@@ -185,7 +185,7 @@ template <rocjitsu::arith::Binary Op>
     auto tiny = ftz_out ? rounds_below(value, 0x38800000, rounding) : __mmask16(0);
     if (clamp) {
       auto clamped = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1.0f));
-      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+      if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
         auto result_nan = exact ? any_nan : _mm512_cmp_ps_mask(value, value, _CMP_UNORD_Q);
         value = _mm512_mask_mov_ps(clamped, result_nan, value);
       } else {
@@ -193,7 +193,8 @@ template <rocjitsu::arith::Binary Op>
       }
     }
     auto encoded = narrow_packed(value, rounding, saturate);
-    if (preserve_input_snan && any_nan && (!clamp || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+    if (preserve_input_snan && any_nan &&
+        (!clamp || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
       auto nan_x = _mm256_cmpgt_epu16_mask(_mm256_and_si256(raw_a, _mm256_set1_epi16(0x7fff)),
                                            _mm256_set1_epi16(0x7c00));
       auto nan_y = _mm256_cmpgt_epu16_mask(_mm256_and_si256(raw_b, _mm256_set1_epi16(0x7fff)),
@@ -221,8 +222,9 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
                            uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
                            bool preserve_input_snan) {
   if constexpr (Packed) {
-    constexpr uint64_t kGeneralFlags = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                       RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL;
+    constexpr uint64_t kGeneralFlags =
+        RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP16_OVFL;
     if (instruction_flags || (flags & kGeneralFlags)) {
       half_binary_packed_general_v4<Op>(flags, exec_mask, instruction_flags, d, a, b, exact,
                                         preserve_input_snan);
@@ -275,9 +277,9 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
   // Add and Mul, whose one caller sits behind `if constexpr (arithmetic)`, and
   // packed selection leaves through selection_f16_x86_64_v4 before reaching it.
   // The remaining body therefore serves the unpacked halves alone.
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
-  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
-  const int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
+  const bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
+  const int d_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const float scales[] = {1, 2, 4, 0.5f};
   for (int lane = 0; lane < 32; lane += 16) {
     auto a_words = _mm512_loadu_si512(a + lane), b_words = _mm512_loadu_si512(b + lane);
@@ -285,9 +287,9 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
     for (int half = 0; half < (Packed ? 2 : 1); ++half) {
       const uint32_t m =
           Packed ? packed_half_instruction_flags(instruction_flags, half != 0) : instruction_flags;
-      auto x = half_input(a_words, m & RJ_ARITH_ALU_HIGH_A ? 16 : 0, m);
-      auto y = half_input(b_words, m & RJ_ARITH_ALU_HIGH_B ? 16 : 0, m >> 1);
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      auto x = half_input(a_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0, m);
+      auto y = half_input(b_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0, m >> 1);
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         x = flush(x);
         y = flush(y);
       }
@@ -311,7 +313,7 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       }
       const unsigned omod = (m >> 6) & 3;
       // Classify before narrowing: a subnormal-grid round-up can still be tiny.
-      auto tiny = (omod || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))
+      auto tiny = (omod || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))
                       ? rounds_below(value, 0x38800000, rounding)
                       : __mmask16(0);
 
@@ -328,27 +330,29 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         bits = _mm512_mask_mov_epi32(bits, tiny, _mm512_setzero_si512());
         value = _mm512_mul_ps(_mm512_castsi512_ps(bits), _mm512_set1_ps(scales[omod]));
       }
-      if (m & RJ_ARITH_ALU_CLAMP) {
+      if (m & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         auto clamped = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1));
         value =
-            flags & RJ_ARITH_FP_DX10_CLAMP_OFF
+            flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
                 ? _mm512_mask_mov_ps(clamped, _mm512_cmp_ps_mask(value, value, _CMP_UNORD_Q), value)
                 : clamped;
       }
       auto encoded = narrow(value, rounding, saturate);
       {
         if (preserve_input_snan &&
-            (!(m & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+            (!(m & RJ_INTERNAL_ARITH_ALU_CLAMP) || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
           // Conversion quiets sNaNs; restore the selected source with its input modifiers.
           auto raw_half = [](__m512i words, int shift, bool abs, bool negate) {
             auto bits = _mm512_and_si512(_mm512_srl_epi32(words, _mm_cvtsi32_si128(shift)),
                                          _mm512_set1_epi32(abs ? 0x7fff : 0xffff));
             return _mm512_xor_si512(bits, _mm512_set1_epi32(negate ? 0x8000 : 0));
           };
-          auto raw_x = raw_half(a_words, m & RJ_ARITH_ALU_HIGH_A ? 16 : 0, m & RJ_ARITH_ALU_ABS_A,
-                                bool(m & RJ_ARITH_ALU_NEG_A) != (Op == Binary::Subrev));
-          auto raw_y = raw_half(b_words, m & RJ_ARITH_ALU_HIGH_B ? 16 : 0, m & RJ_ARITH_ALU_ABS_B,
-                                bool(m & RJ_ARITH_ALU_NEG_B) != (Op == Binary::Sub));
+          auto raw_x = raw_half(a_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0,
+                                m & RJ_INTERNAL_ARITH_ALU_ABS_A,
+                                bool(m & RJ_INTERNAL_ARITH_ALU_NEG_A) != (Op == Binary::Subrev));
+          auto raw_y = raw_half(b_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0,
+                                m & RJ_INTERNAL_ARITH_ALU_ABS_B,
+                                bool(m & RJ_INTERNAL_ARITH_ALU_NEG_B) != (Op == Binary::Sub));
           auto nan_x = _mm512_cmpgt_epi32_mask(_mm512_and_si512(raw_x, _mm512_set1_epi32(0x7fff)),
                                                _mm512_set1_epi32(0x7c00));
           auto nan_y = _mm512_cmpgt_epi32_mask(_mm512_and_si512(raw_y, _mm512_set1_epi32(0x7fff)),
@@ -357,7 +361,7 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
           encoded = _mm512_mask_mov_epi32(encoded, nan_x, raw_x);
         }
       }
-      if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
 
         encoded = _mm512_mask_and_epi32(encoded, tiny, encoded, _mm512_set1_epi32(0x8000));
       }

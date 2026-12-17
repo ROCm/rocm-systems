@@ -21,9 +21,9 @@ template <int Lanes, int Operands, typename Call> void check_add(Call call, Add 
       call,
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode, [[maybe_unused]] int lane) {
-        return integer_add_reference(operation, a, b, c, mode & RJ_ARITH_ALU_CLAMP);
+        return integer_add_reference(operation, a, b, c, mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
       },
-      RJ_ARITH_ALU_CLAMP, operation == Add::SubrevU32);
+      RJ_INTERNAL_ARITH_ALU_CLAMP, operation == Add::SubrevU32);
 }
 
 } // namespace rocjitsu::arith::test

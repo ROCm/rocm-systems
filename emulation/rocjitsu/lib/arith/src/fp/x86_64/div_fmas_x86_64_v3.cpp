@@ -16,8 +16,9 @@
 namespace {
 
 // Source modifiers this backend applies before the fused multiply-add.
-constexpr uint32_t kSourceModifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
-                                      RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C;
+constexpr uint32_t kSourceModifiers = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+                                      RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                                      RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C;
 
 class Ops {
 public:
@@ -113,8 +114,8 @@ repair_lanes(uint32_t bad_active, int base, uint32_t mode, uint32_t condition, u
              const uint32_t *const *b, const uint32_t *const *c, uint32_t *out0, uint32_t *out1) {
   using F = rocjitsu::arith::IeeeFormat<Width>;
   using T = typename F::Bits;
-  const bool flush_output = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-  const bool dx10_clamp_off = flags & RJ_ARITH_FP_DX10_CLAMP_OFF;
+  const bool flush_output = flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  const bool dx10_clamp_off = flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   for (; bad_active; bad_active &= bad_active - 1) {
     const int i = __builtin_ctz(bad_active);
     const int lane = base + i;
@@ -151,8 +152,9 @@ void run_f32_rne(uint32_t exec_mask, uint32_t mode, uint32_t *const *d, const ui
                  const uint32_t *const *b, const uint32_t *const *c, uint32_t condition,
                  uint64_t flags, bool quiet_nan, bool gradual_before_omod) {
   using F = rocjitsu::arith::IeeeFormat<32>;
-  const unsigned omod = (mode & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
-  const bool clamp = (mode & RJ_ARITH_ALU_CLAMP) != 0;
+  const unsigned omod =
+      (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) >> RJ_INTERNAL_ARITH_ALU_OMOD_SHIFT;
+  const bool clamp = (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) != 0;
   const auto abs_mask = _mm256_set1_epi32(int(F::sign - 1));
   const auto sign_mask = _mm256_set1_epi32(int(F::sign));
   __m256i out[4];
@@ -163,22 +165,22 @@ void run_f32_rne(uint32_t exec_mask, uint32_t mode, uint32_t *const *d, const ui
     auto bi = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b[0] + lane));
     auto ci = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c[0] + lane));
     if (mode & kSourceModifiers) {
-      if (mode & RJ_ARITH_ALU_ABS_A) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         ai = _mm256_and_si256(ai, abs_mask);
       }
-      if (mode & RJ_ARITH_ALU_ABS_B) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_ABS_B) {
         bi = _mm256_and_si256(bi, abs_mask);
       }
-      if (mode & RJ_ARITH_ALU_ABS_C) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_ABS_C) {
         ci = _mm256_and_si256(ci, abs_mask);
       }
-      if (mode & RJ_ARITH_ALU_NEG_A) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
         ai = _mm256_xor_si256(ai, sign_mask);
       }
-      if (mode & RJ_ARITH_ALU_NEG_B) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_NEG_B) {
         bi = _mm256_xor_si256(bi, sign_mask);
       }
-      if (mode & RJ_ARITH_ALU_NEG_C) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_NEG_C) {
         ci = _mm256_xor_si256(ci, sign_mask);
       }
     }
@@ -258,8 +260,9 @@ void run_f64_rne(uint32_t exec_mask, uint32_t mode, uint32_t *const *d, const ui
                  const uint32_t *const *b, const uint32_t *const *c, uint32_t condition,
                  uint64_t flags, bool quiet_nan, bool gradual_before_omod) {
   using F = rocjitsu::arith::IeeeFormat<64>;
-  const unsigned omod = (mode & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
-  const bool clamp = (mode & RJ_ARITH_ALU_CLAMP) != 0;
+  const unsigned omod =
+      (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) >> RJ_INTERNAL_ARITH_ALU_OMOD_SHIFT;
+  const bool clamp = (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) != 0;
   const auto abs_mask = _mm256_set1_epi64x(int64_t(F::sign - 1));
   const auto sign_mask = _mm256_set1_epi64x(int64_t(F::sign));
   const auto perm = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
@@ -271,22 +274,22 @@ void run_f64_rne(uint32_t exec_mask, uint32_t mode, uint32_t *const *d, const ui
     auto bi = load_f64(b, lane);
     auto ci = load_f64(c, lane);
     if (mode & kSourceModifiers) {
-      if (mode & RJ_ARITH_ALU_ABS_A) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         ai = _mm256_and_si256(ai, abs_mask);
       }
-      if (mode & RJ_ARITH_ALU_ABS_B) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_ABS_B) {
         bi = _mm256_and_si256(bi, abs_mask);
       }
-      if (mode & RJ_ARITH_ALU_ABS_C) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_ABS_C) {
         ci = _mm256_and_si256(ci, abs_mask);
       }
-      if (mode & RJ_ARITH_ALU_NEG_A) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
         ai = _mm256_xor_si256(ai, sign_mask);
       }
-      if (mode & RJ_ARITH_ALU_NEG_B) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_NEG_B) {
         bi = _mm256_xor_si256(bi, sign_mask);
       }
-      if (mode & RJ_ARITH_ALU_NEG_C) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_NEG_C) {
         ci = _mm256_xor_si256(ci, sign_mask);
       }
     }
@@ -393,7 +396,7 @@ void div_fmas_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                         uint32_t *state, bool quiet_nan, bool gradual_before_omod) {
   // Directed guest rounding needs the integer model's own rounding; status reporting stays on
   // it as well, because it owns the exception classifier.
-  if (state || (flags & RJ_ARITH_FP_ROUND_MASK)) {
+  if (state || (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK)) {
     division_vector_run<Width, Ops>(exec_mask, mode, d, a, b, c, condition, flags, state, quiet_nan,
                                     gradual_before_omod);
     return;

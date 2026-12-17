@@ -37,19 +37,19 @@ void dot2_x86_64_v4(uint64_t exec_mask, uint32_t instruction_flags, uint32_t *d,
                     const uint32_t *b, const uint32_t *c) {
   for (int lane = 0; lane < Lanes; lane += 16) {
     auto aw = _mm512_loadu_si512(a + lane), bw = _mm512_loadu_si512(b + lane);
-    auto a0 = select(aw, instruction_flags & RJ_ARITH_DOT_LO_A_HIGH ? 16 : 0,
-                     instruction_flags & RJ_ARITH_DOT_NEG_LO_A);
-    auto a1 = select(aw, instruction_flags & RJ_ARITH_DOT_HI_A_LOW ? 0 : 16,
-                     instruction_flags & RJ_ARITH_DOT_NEG_HI_A);
-    auto b0 = select(bw, instruction_flags & RJ_ARITH_DOT_LO_B_HIGH ? 16 : 0,
-                     instruction_flags & RJ_ARITH_DOT_NEG_LO_B);
-    auto b1 = select(bw, instruction_flags & RJ_ARITH_DOT_HI_B_LOW ? 0 : 16,
-                     instruction_flags & RJ_ARITH_DOT_NEG_HI_B);
+    auto a0 = select(aw, instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH ? 16 : 0,
+                     instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A);
+    auto a1 = select(aw, instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW ? 0 : 16,
+                     instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A);
+    auto b0 = select(bw, instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH ? 16 : 0,
+                     instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B);
+    auto b1 = select(bw, instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW ? 0 : 16,
+                     instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B);
     auto cb = _mm512_xor_si512(
         _mm512_and_si512(
             _mm512_loadu_si512(c + lane),
-            _mm512_set1_epi32(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
-        _mm512_set1_epi32(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0));
+            _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
+        _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0));
     auto acc = _mm512_castsi512_ps(cb);
     auto value = _mm512_fmadd_ps(widen<Bf16>(a0), widen<Bf16>(b0), acc);
     value = _mm512_fmadd_ps(widen<Bf16>(a1), widen<Bf16>(b1), value);

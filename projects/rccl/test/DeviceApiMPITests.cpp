@@ -1082,6 +1082,142 @@ TEST_F(DeviceApiMPITests, Barrier_Lsa_MultiCtaIndex) {
 }
 
 // ===========================================================================
+// Resource buffers: ncclGetResourceBufferLsaPointer, ncclGetResourceBuffer and
+// ncclGetResourceBufferPeerPointer
+// ===========================================================================
+
+// Creates a device communicator with one 4 KiB resource buffer and returns its handle.
+static ncclResult_t createResourceBufferDevComm(ncclComm_t comm, int lsaBarrierCount, ncclDevComm* devComm,
+                                                ncclDevResourceHandle_t* handle) {
+  ncclDevResourceRequirements_t resReq = {};
+  resReq.bufferSize = 4096;
+  resReq.bufferAlign = 128;
+  resReq.outBufferHandle = handle;
+  ncclDevCommRequirements reqs = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
+  reqs.lsaBarrierCount = lsaBarrierCount;
+  reqs.resourceRequirementsList = &resReq;
+  return ncclDevCommCreate(comm, &reqs, devComm);
+}
+
+// Each rank writes its world rank into its own copy of the resource buffer, then reads every LSA peer's copy through
+// ncclGetResourceBufferLsaPointer and through the symmetric pointer from ncclGetResourceBuffer.
+__global__ void resourceBufferLsaKernel(ncclDevResourceHandle_t h, int* outLsaPtr, int* outSymPtr,
+                                        ncclDevComm devComm) {
+  ncclCoopCta coop = ncclCoopCta();
+  ncclLsaBarrierSession<ncclCoopCta> bar(coop, devComm, ncclTeamLsa(devComm), devComm.lsaBarrier, blockIdx.x);
+  if (threadIdx.x == 0) {
+    *static_cast<int*>(ncclGetResourceBufferLocalPointer(devComm, h)) = devComm.rank;
+  }
+  bar.sync(coop, cuda::memory_order_acq_rel);
+  ncclSymPtr<char> sym = ncclGetResourceBuffer(devComm, h);
+  for (int peer = threadIdx.x; peer < devComm.lsaSize; peer += blockDim.x) {
+    outLsaPtr[peer] = *static_cast<int*>(ncclGetResourceBufferLsaPointer(devComm, h, peer));
+    outSymPtr[peer] = *reinterpret_cast<int*>(sym.lsaPtr(peer));
+  }
+  // Keep every rank's buffer in use until all peers have read it.
+  bar.sync(coop, cuda::memory_order_acq_rel);
+}
+
+TEST_F(DeviceApiMPITests, ResourceBuffer_LsaAndSymPtr) {
+  if (auto reason = lsaSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2))
+    GTEST_SKIP() << "Requires >=2 processes";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+
+  ncclDevResourceHandle_t handle = 0;
+  ncclDevComm devComm{};
+  ASSERT_MPI_EQ(ncclSuccess, createResourceBufferDevComm(comm, /*lsaBarrierCount=*/1, &devComm, &handle));
+  auto devCommCleanup = makeScopeGuard([&]() { (void)ncclDevCommDestroy(comm, &devComm); });
+
+  int rank = -1;
+  ncclCommUserRank(comm, &rank);
+  const int lsaSize = devComm.lsaSize;
+  ASSERT_MPI_EQ(true, lsaSize >= 2);
+  const int lsaBase = rank - devComm.lsaRank;  // the LSA team is a consecutive range of world ranks
+
+  int* dOut = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dOut, 2 * lsaSize * sizeof(int)));
+  auto outCleanup = makeScopeGuard([&]() { if (dOut) (void)hipFree(dOut); });
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dOut, -1, 2 * lsaSize * sizeof(int)));
+
+  MPI_Barrier(MPI_COMM_WORLD);
+  resourceBufferLsaKernel<<<1, kThreads, 0, stream>>>(handle, dOut, dOut + lsaSize, devComm);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+
+  std::vector<int> hOut(2 * lsaSize);
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(hOut.data(), dOut, hOut.size() * sizeof(int), hipMemcpyDeviceToHost));
+  for (int peer = 0; peer < lsaSize; ++peer) {
+    ASSERT_MPI_EQ(lsaBase + peer, hOut[peer]);            // ncclGetResourceBufferLsaPointer
+    ASSERT_MPI_EQ(lsaBase + peer, hOut[lsaSize + peer]);  // ncclGetResourceBuffer(...).lsaPtr
+  }
+}
+
+// Peers in the P2P domain but outside the LSA team: ncclGetResourceBufferPeerPointer resolves them through the
+// lsaPeerDelta4G table (the HIP table-lookup arm). This needs an LSA team smaller than the node, which only
+// NCCL_LSA_TEAM_SIZE gives on one node, so the test skips otherwise.
+__global__ void resourceBufferWriteRankKernel(ncclDevResourceHandle_t h, ncclDevComm devComm) {
+  if (threadIdx.x == 0) *static_cast<int*>(ncclGetResourceBufferLocalPointer(devComm, h)) = devComm.rank;
+}
+__global__ void resourceBufferPeerPointerKernel(ncclDevResourceHandle_t h, int* out, ncclDevComm devComm) {
+  ncclTeam world = ncclTeamWorld(devComm);
+  for (int peer = threadIdx.x; peer < devComm.nRanks; peer += blockDim.x) {
+    out[peer] = ncclDevCommCanGetPeerPointer(devComm, peer)
+                    ? *static_cast<int*>(ncclGetResourceBufferPeerPointer(devComm, h, world, peer))
+                    : -2;
+  }
+}
+
+TEST_F(DeviceApiMPITests, ResourceBuffer_PeerPointerOutsideLsaTeam) {
+  if (auto reason = lsaSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  int worldSize = 0;
+  MPI_Comm_size(MPI_COMM_WORLD, &worldSize);
+  if (nodeLocalRanks() != worldSize)
+    GTEST_SKIP() << "Requires all ranks on one node";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+
+  ncclDevResourceHandle_t handle = 0;
+  ncclDevComm devComm{};
+  ASSERT_MPI_EQ(ncclSuccess, createResourceBufferDevComm(comm, /*lsaBarrierCount=*/0, &devComm, &handle));
+  auto devCommCleanup = makeScopeGuard([&]() { (void)ncclDevCommDestroy(comm, &devComm); });
+
+  // The LSA size is comm-wide, so every rank takes the same branch.
+  if (devComm.lsaSize >= devComm.nRanks)
+    GTEST_SKIP() << "One LSA team spans the node; set NCCL_LSA_TEAM_SIZE below the rank count";
+
+  const int nRanks = devComm.nRanks;
+  int* dOut = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dOut, nRanks * sizeof(int)));
+  auto outCleanup = makeScopeGuard([&]() { if (dOut) (void)hipFree(dOut); });
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dOut, -1, nRanks * sizeof(int)));
+
+  // The LSA barrier only orders ranks inside one LSA team, so order the write and the reads across teams on the host.
+  resourceBufferWriteRankKernel<<<1, 1, 0, stream>>>(handle, devComm);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+  MPI_Barrier(MPI_COMM_WORLD);
+  resourceBufferPeerPointerKernel<<<1, kThreads, 0, stream>>>(handle, dOut, devComm);
+  ASSERT_MPI_EQ(hipSuccess, hipGetLastError());
+  ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
+  // Keep every rank's buffer alive until all peers have read it.
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  std::vector<int> hOut(nRanks);
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(hOut.data(), dOut, nRanks * sizeof(int), hipMemcpyDeviceToHost));
+  for (int peer = 0; peer < nRanks; ++peer) {
+    ASSERT_MPI_EQ(peer, hOut[peer]);  // every rank on the node is in the P2P domain, inside the LSA team or not
+  }
+}
+
+// ===========================================================================
 // Group B — Reduce/Copy fixed overload extensions
 // ===========================================================================
 

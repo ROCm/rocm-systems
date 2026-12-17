@@ -2,6 +2,10 @@
 #
 # SPDX-License-Identifier: MIT
 
+# rocm-cmake's package file adds its modules to CMAKE_MODULE_PATH, which is
+# directory-scoped, so the guard can't be GLOBAL.
+include_guard(DIRECTORY)
+
 include(FetchContent)
 
 # Use the rocm-cmake that comes with ROCm, or fetch it if there isn't

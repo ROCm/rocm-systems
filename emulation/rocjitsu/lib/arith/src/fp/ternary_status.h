@@ -14,11 +14,11 @@ template <Minmax3 Op>
 int resolve_ternary_status(uint64_t &flags, uint64_t exec_mask, uint64_t mode, uint32_t *&status) {
   using Policy = MinmaxPolicy<Op>;
   if (exec_mask && !status && reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  const bool report = reports_fp_status(flags) && !(mode & RJ_ARITH_ALU_CLAMP) &&
-                      (!Policy::legacy ||
-                       ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(mode & RJ_ARITH_ALU_OMOD_MASK)));
+  const bool report = reports_fp_status(flags) && !(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+                      (!Policy::legacy || ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
+                                           !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)));
   flags = without_fp_status(flags);
   status = report ? status : nullptr;
   return validate_semantics(flags);

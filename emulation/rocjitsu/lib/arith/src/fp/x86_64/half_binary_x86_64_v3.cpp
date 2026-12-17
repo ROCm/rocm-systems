@@ -132,22 +132,22 @@ template <Binary Op>
                                                      uint32_t instruction_flags, uint32_t *d,
                                                      const uint32_t *a, const uint32_t *b,
                                                      bool exact, bool preserve_input_snan) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
-  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
-  const bool ftz_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  const bool ftz_out = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-  const bool clamp = instruction_flags & RJ_ARITH_PK_CLAMP;
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
+  const bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
+  const bool ftz_in = flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  const bool ftz_out = flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  const bool clamp = instruction_flags & RJ_INTERNAL_ARITH_PK_CLAMP;
   // Source negation is an XOR of the two FP16 sign bits held in one 32-bit lane.
-  const uint32_t neg_a = ((instruction_flags & RJ_ARITH_PK_NEG_LO_A) ? 0x00008000U : 0U) |
-                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_A) ? 0x80000000U : 0U);
-  const uint32_t neg_b = ((instruction_flags & RJ_ARITH_PK_NEG_LO_B) ? 0x00008000U : 0U) |
-                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_B) ? 0x80000000U : 0U);
+  const uint32_t neg_a = ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_LO_A) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_HI_A) ? 0x80000000U : 0U);
+  const uint32_t neg_b = ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_LO_B) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_INTERNAL_ARITH_PK_NEG_HI_B) ? 0x80000000U : 0U);
   const auto neg_a_vector = _mm_set1_epi32(int(neg_a));
   const auto neg_b_vector = _mm_set1_epi32(int(neg_b));
-  const bool lo_a_high = instruction_flags & RJ_ARITH_PK_LO_A_HIGH;
-  const bool hi_a_low = instruction_flags & RJ_ARITH_PK_HI_A_LOW;
-  const bool lo_b_high = instruction_flags & RJ_ARITH_PK_LO_B_HIGH;
-  const bool hi_b_low = instruction_flags & RJ_ARITH_PK_HI_B_LOW;
+  const bool lo_a_high = instruction_flags & RJ_INTERNAL_ARITH_PK_LO_A_HIGH;
+  const bool hi_a_low = instruction_flags & RJ_INTERNAL_ARITH_PK_HI_A_LOW;
+  const bool lo_b_high = instruction_flags & RJ_INTERNAL_ARITH_PK_LO_B_HIGH;
+  const bool hi_b_low = instruction_flags & RJ_INTERNAL_ARITH_PK_HI_B_LOW;
   const bool has_opsel = lo_a_high || hi_a_low || lo_b_high || hi_b_low;
 
   __m128i out[8];
@@ -194,13 +194,14 @@ template <Binary Op>
     auto tiny = ftz_out ? rounds_below(value, 0x38800000, rounding) : _mm256_setzero_si256();
     if (clamp) {
       auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1.0f));
-      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+      if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
         clamped = _mm256_blendv_ps(clamped, value, _mm256_cmp_ps(value, value, _CMP_UNORD_Q));
       }
       value = clamped;
     }
     auto encoded = narrow_packed8(value, rounding, saturate);
-    if (preserve_input_snan && any_nan && (!clamp || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+    if (preserve_input_snan && any_nan &&
+        (!clamp || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
       auto nan_x =
           _mm_cmpgt_epi16(_mm_and_si128(raw_a, _mm_set1_epi16(0x7fff)), _mm_set1_epi16(0x7c00));
       auto nan_y =
@@ -234,8 +235,9 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
                            bool preserve_input_snan) {
   constexpr bool arithmetic = rocjitsu::arith::is_arithmetic(Op);
   if constexpr (Packed && arithmetic) {
-    constexpr uint64_t kGeneralFlags = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                       RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL;
+    constexpr uint64_t kGeneralFlags =
+        RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP16_OVFL;
     if (instruction_flags || (flags & kGeneralFlags)) {
       half_binary_packed_general_v3<Op>(flags, exec_mask, instruction_flags, d, a, b, exact,
                                         preserve_input_snan);
@@ -289,14 +291,14 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
     }
     return;
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   constexpr bool legacy = Op == Binary::MinLegacy || Op == Binary::MaxLegacy ||
                           Op == Binary::MinLegacyCdna || Op == Binary::MaxLegacyCdna;
   constexpr bool preserve_nan_inputs = legacy || Op == Binary::Minimum || Op == Binary::Maximum;
   uint32_t instruction_flag_cases[] = {
       Packed ? packed_half_instruction_flags(instruction_flags, false) : instruction_flags,
       packed_half_instruction_flags(instruction_flags, true)};
-  int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int d_shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   auto keep = _mm256_set1_epi32(d_shift ? 65535 : -65536);
   const float scales[] = {1, 2, 4, 0.5f};
   for (int lane = 0; lane < 32; lane += 8) {
@@ -305,9 +307,11 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
     auto result = _mm256_setzero_si256();
     for (int half = 0; half < (Packed ? 2 : 1); ++half) {
       uint32_t m = instruction_flag_cases[half];
-      auto x = half_input<preserve_nan_inputs>(a_words, m & RJ_ARITH_ALU_HIGH_A ? 16 : 0, m);
-      auto y = half_input<preserve_nan_inputs>(b_words, m & RJ_ARITH_ALU_HIGH_B ? 16 : 0, m >> 1);
-      if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+      auto x =
+          half_input<preserve_nan_inputs>(a_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0, m);
+      auto y = half_input<preserve_nan_inputs>(b_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0,
+                                               m >> 1);
+      if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
         // FP16 subnormals are normal FP32 values after conversion. Compare the
         // promoted magnitude against FP16's minimum normal, retaining the sign.
         auto flush_input = [](__m256 input) {
@@ -338,7 +342,7 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       if constexpr (legacy) {
         constexpr bool maximum = Op == Binary::MaxLegacy || Op == Binary::MaxLegacyCdna;
         constexpr bool first_nan = Op != Binary::MinLegacyCdna && Op != Binary::MaxLegacyCdna;
-        value = minmax_legacy<maximum, first_nan>(x, y, flags & RJ_ARITH_FP_IEEE_MODE);
+        value = minmax_legacy<maximum, first_nan>(x, y, flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
       }
       if constexpr (Op == Binary::MinNum) {
         value = minmax<false, false>(x, y);
@@ -354,8 +358,8 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       }
 
       auto tiny = _mm256_setzero_si256();
-      if (arithmetic &&
-          ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (m & RJ_ARITH_ALU_OMOD_MASK))) {
+      if (arithmetic && ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+                         (m & RJ_INTERNAL_ARITH_ALU_OMOD_MASK))) {
         tiny = rounds_below(value, 0x38800000, rounding);
       }
       if (arithmetic && exact) {
@@ -363,18 +367,18 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         value = _mm256_blendv_ps(value, y, _mm256_cmp_ps(y, y, _CMP_UNORD_Q));
         value = _mm256_blendv_ps(value, x, _mm256_cmp_ps(x, x, _CMP_UNORD_Q));
       }
-      if (m & RJ_ARITH_ALU_OMOD_MASK) {
+      if (m & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
         if (arithmetic) {
           value = _mm256_andnot_ps(_mm256_castsi256_ps(tiny), value);
         }
         if (arithmetic && exact && !Packed) {
           // Narrow and widen in registers; ordinary Loose needs neither conversion.
-          auto narrowed = half_narrow(value, flags & RJ_ARITH_FP16_OVFL, rounding);
+          auto narrowed = half_narrow(value, flags & RJ_INTERNAL_ARITH_FP16_OVFL, rounding);
           value = _mm256_cvtph_ps(_mm_packus_epi32(_mm256_castsi256_si128(narrowed),
                                                    _mm256_extracti128_si256(narrowed, 1)));
         }
         if constexpr (arithmetic) {
-          if ((m & RJ_ARITH_ALU_OMOD_MASK) == RJ_ARITH_ALU_OMOD_HALF) {
+          if ((m & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) == RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
             auto underflow = rounds_below(value, 0x39000000, rounding);
             auto sign = _mm256_and_ps(value, _mm256_set1_ps(-0.0f));
             value = _mm256_blendv_ps(value, sign, _mm256_castsi256_ps(underflow));
@@ -388,7 +392,7 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         } else {
           value = selection_omod_round<16>(value, scaled, flags);
           if constexpr (Op == Binary::MinLegacy || Op == Binary::MaxLegacy) {
-            if (!(flags & RJ_ARITH_FP_IEEE_MODE)) {
+            if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
               auto both_nan = _mm256_and_ps(_mm256_cmp_ps(x, x, _CMP_UNORD_Q),
                                             _mm256_cmp_ps(y, y, _CMP_UNORD_Q));
               value = _mm256_blendv_ps(value, x, both_nan);
@@ -396,9 +400,9 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
           }
         }
       }
-      if (m & RJ_ARITH_ALU_CLAMP) {
+      if (m & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1));
-        if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+        if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
           auto magnitude =
               _mm256_and_si256(_mm256_castps_si256(value), _mm256_set1_epi32(INT32_MAX));
           auto nan = _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7f800000));
@@ -406,12 +410,12 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         }
         value = clamped;
       }
-      auto encoded =
-          half_narrow<legacy>(value, flags & RJ_ARITH_FP16_OVFL, arithmetic ? rounding : 0);
+      auto encoded = half_narrow<legacy>(value, flags & RJ_INTERNAL_ARITH_FP16_OVFL,
+                                         arithmetic ? rounding : 0);
       if constexpr (arithmetic) {
         // DX10_CLAMP off lets a NaN through CLAMP, so the selected sNaN is restored as well.
         if (preserve_input_snan &&
-            (!(m & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+            (!(m & RJ_INTERNAL_ARITH_ALU_CLAMP) || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
           // Restore selected raw sNaNs, with ABS, NEG and the SUB sign flip, after F16C has
           // quieted them.
           auto raw_half = [](__m256i words, int shift, bool abs, bool negate) {
@@ -419,10 +423,12 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
                                          _mm256_set1_epi32(abs ? 0x7fff : 0xffff));
             return _mm256_xor_si256(bits, _mm256_set1_epi32(negate ? 0x8000 : 0));
           };
-          auto raw_x = raw_half(a_words, m & RJ_ARITH_ALU_HIGH_A ? 16 : 0, m & RJ_ARITH_ALU_ABS_A,
-                                bool(m & RJ_ARITH_ALU_NEG_A) != (Op == Binary::Subrev));
-          auto raw_y = raw_half(b_words, m & RJ_ARITH_ALU_HIGH_B ? 16 : 0, m & RJ_ARITH_ALU_ABS_B,
-                                bool(m & RJ_ARITH_ALU_NEG_B) != (Op == Binary::Sub));
+          auto raw_x = raw_half(a_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0,
+                                m & RJ_INTERNAL_ARITH_ALU_ABS_A,
+                                bool(m & RJ_INTERNAL_ARITH_ALU_NEG_A) != (Op == Binary::Subrev));
+          auto raw_y = raw_half(b_words, m & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0,
+                                m & RJ_INTERNAL_ARITH_ALU_ABS_B,
+                                bool(m & RJ_INTERNAL_ARITH_ALU_NEG_B) != (Op == Binary::Sub));
           auto nan_x = _mm256_cmpgt_epi32(_mm256_and_si256(raw_x, _mm256_set1_epi32(0x7fff)),
                                           _mm256_set1_epi32(0x7c00));
           auto nan_y = _mm256_cmpgt_epi32(_mm256_and_si256(raw_y, _mm256_set1_epi32(0x7fff)),
@@ -432,7 +438,7 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         }
       }
       // Every subnormal result is tiny; OMOD has already zeroed tiny results.
-      if (arithmetic && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+      if (arithmetic && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
 
         auto sign = _mm256_and_si256(encoded, _mm256_set1_epi32(0x8000));
         encoded = _mm256_blendv_epi8(encoded, sign, tiny);

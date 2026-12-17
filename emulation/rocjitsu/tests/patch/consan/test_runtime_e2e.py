@@ -16,18 +16,25 @@ class RuntimeIntegration(unittest.TestCase):
     def test_atomic_flat_and_publication_geometry_uses_two_full_waves(self):
         for wave in (32, 64):
             cases = (
-                'atomic_u32_count',
-                'atomic_u32_read',
-                'flat_load_overlap',
-                'publication',
+                ('atomic_u32_count', None),
+                ('atomic_u32_read', None),
+                ('flat_load_overlap', None),
+                ('publication', 'gfx1100'),
+                ('publication_no_release', 'gfx1100'),
+                ('publication_wrong_token', 'gfx1100'),
+                ('publication', 'gfx1201'),
             )
             if wave == 64:
-                cases += ('publication_upper_exec',)
-            for case in cases:
-                with self.subTest(wave=wave, case=case):
+                cases += (
+                    ('publication_upper_exec', 'gfx1201'),
+                    ('publication', 'gfx942'),
+                    ('publication', 'gfx950'),
+                )
+            for case, target in cases:
+                with self.subTest(wave=wave, case=case, target=target):
                     argv = ['--case', case, '--wave-size', str(wave)]
-                    if case.startswith('publication'):
-                        argv += ['--target', 'gfx1201']
+                    if target:
+                        argv += ['--target', target]
                     for extra in ([], ['--threads', str(2 * wave)]):
                         args = parse_target_arguments(
                             argparse.ArgumentParser(), argv + extra
