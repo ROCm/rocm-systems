@@ -4688,10 +4688,10 @@ typedef enum hsa_amd_agent_attribute_s {
 
   /**
    * Declare (true) or release (false) an ML workload on the agent. The driver
-   * may select power policy from it, and holds that policy while the flag is
-   * set, so a process that is not an ML workload must not set it. The runtime
-   * releases it when the agent is destroyed. Setting the same value twice is
-   * not an error.
+   * may hold a power policy while the flag is set. A runtime that serves ML
+   * or ROCm work, such as HIP, sets it. Other clients leave it clear. The
+   * runtime releases it when the agent is destroyed. Setting the same value
+   * twice is not an error.
    *
    * The type of this attribute is bool. hsa_amd_agent_set_attribute returns
    * ::HSA_STATUS_ERROR_INVALID_ARGUMENT on backends with no such control.

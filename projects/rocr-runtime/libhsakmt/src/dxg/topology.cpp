@@ -749,13 +749,12 @@ hsaKmtGetNodeWallclockFrequency(HSAuint32 NodeId, uint64_t* Frequency) {
 HSAKMT_STATUS HSAKMTAPI hsaKmtSetMlWorkload(HSAuint32 NodeId, bool Enable) {
   CHECK_DXG_OPEN();
 
-  wsl::thunk::WDDMDevice* device = nullptr;
-  {
-    std::lock_guard<std::recursive_mutex> lck(dxg_runtime->hsakmt_mutex);
-    if (!dxg_topology->g_system || NodeId >= dxg_topology->g_system->NumNodes)
-      return HSAKMT_STATUS_INVALID_NODE_UNIT;
-    device = get_wddmdev(NodeId);
-  }
+  std::lock_guard<std::recursive_mutex> lck(dxg_runtime->hsakmt_mutex);
+
+  if (!dxg_topology->g_system || NodeId >= dxg_topology->g_system->NumNodes)
+    return HSAKMT_STATUS_INVALID_NODE_UNIT;
+
+  wsl::thunk::WDDMDevice* device = get_wddmdev(NodeId);
   // A CPU node has no WDDM device.
   if (device == nullptr) return HSAKMT_STATUS_INVALID_NODE_UNIT;
 

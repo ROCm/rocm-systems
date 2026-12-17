@@ -570,8 +570,13 @@ LOAD_ERROR:
       HSAKMT_PFN(hsaKmtDbgGetQueueData) = (HSAKMT_DEF(hsaKmtDbgGetQueueData)*)(&hsaKmtDbgGetQueueData);
       HSAKMT_PFN(hsaKmtGetClockCounters) = (HSAKMT_DEF(hsaKmtGetClockCounters)*)(&hsaKmtGetClockCounters);
       HSAKMT_PFN(hsaKmtGetClockCountersPrecise) = (HSAKMT_DEF(hsaKmtGetClockCountersPrecise)*)(&hsaKmtGetClockCountersPrecise);
+#if defined(_WIN32)
+      // Windows links the DXG thunk. WSL resolves the export.
+      HSAKMT_PFN(hsaKmtSetMlWorkload) = (HSAKMT_DEF(hsaKmtSetMlWorkload)*)(&hsaKmtSetMlWorkload);
+#else
       // The in-tree Linux libhsakmt has no ML workload control.
       HSAKMT_PFN(hsaKmtSetMlWorkload) = nullptr;
+#endif
       HSAKMT_PFN(hsaKmtPmcGetCounterProperties) = (HSAKMT_DEF(hsaKmtPmcGetCounterProperties)*)(&hsaKmtPmcGetCounterProperties);
       HSAKMT_PFN(hsaKmtPmcRegisterTrace) = (HSAKMT_DEF(hsaKmtPmcRegisterTrace)*)(&hsaKmtPmcRegisterTrace);
       HSAKMT_PFN(hsaKmtPmcUnregisterTrace) = (HSAKMT_DEF(hsaKmtPmcUnregisterTrace)*)(&hsaKmtPmcUnregisterTrace);

@@ -1214,6 +1214,12 @@ void GpuAgent::PreloadBlits() {
 }
 
 void GpuAgent::ReleaseResources() {
+  // Another snapshot ref can keep the device after this agent is gone.
+  if (ml_workload_enabled_) {
+    if (driver().SetMlWorkload(node_id(), false) == HSA_STATUS_SUCCESS)
+      ml_workload_enabled_ = false;
+  }
+
   if (this->Enabled()) {
     this->Disable();
 
@@ -3196,7 +3202,9 @@ hsa_status_t GpuAgent::SetAgentAttribute(hsa_agent_info_t attribute, void* value
     }
     case HSA_AMD_AGENT_ATTRIBUTE_ML_WORKLOAD: {
       const bool enable = *((bool*)value);
-      return driver().SetMlWorkload(node_id(), enable);
+      const hsa_status_t status = driver().SetMlWorkload(node_id(), enable);
+      if (status == HSA_STATUS_SUCCESS) ml_workload_enabled_ = enable;
+      return status;
     }
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
