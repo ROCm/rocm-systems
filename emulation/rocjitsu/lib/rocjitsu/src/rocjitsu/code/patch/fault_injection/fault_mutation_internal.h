@@ -17,6 +17,14 @@ namespace rocjitsu {
 struct Elf64_Ehdr;
 struct FaultBarrierRecord;
 struct TextEditError;
+struct NamedBarrierLifecycle;
+
+/// @brief Prove all immediate named runs in an admitted CDNA5 wave32 source.
+/// @details The caller checks target, wave and owner policy. Mixed forms fail
+/// without publishing even a complete prefix of the kernel's lifecycles.
+[[nodiscard]] FaultMutationError
+qualify_named_lifecycles(const FaultSourceFacts &facts,
+                         std::vector<NamedBarrierLifecycle> &lifecycles);
 
 class FaultMutationContext::State {
 public:

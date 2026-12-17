@@ -26,6 +26,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
@@ -197,6 +198,55 @@ protected:
 
 class FaultMutationCliFamily : public FaultMutationCli,
                                public ::testing::WithParamInterface<test::DropTargetRow> {};
+
+TEST_F(FaultMutationCli, NamedDropSelectsOnlyTheCompletingSignalOffset) {
+  write(input_, test::make_barrier_elf_for_target(test::kDropRows[4],
+                                                  {0xbe805181u, 0xbe805281u, 0xbe804e81u,
+                                                   0xbf940001u, 0xbf950000u, 0xbfb00000u}));
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--named", "--list"}), 0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("ordinal=0 exact=8"), std::string::npos);
+  EXPECT_NE(
+      stdout_.find("form=named-pair id=1 scope=workgroup init=0 joins=4 members=8:4,12:4 leave=16"),
+      std::string::npos);
+  expect_rejected(args({"--named", "--exact", "12", "--ordinal", "0"}));
+  expect_rejected(args({"--named", "--exact", "0"}));
+  expect_rejected(args({"--named", "--physical"}));
+  expect_rejected(args({"--named", "--allow-destructive"}));
+  expect_rejected(args({"--named", "--exact", "8", "--companion-exact", "12"}));
+  write(input_, test::make_barrier_elf_for_target(test::kDropRows[2],
+                                                  {test::kSignal, test::kWait, 0xbfb00000u}));
+  expect_rejected(args({"--named"}));
+  EXPECT_NE(stderr_.find("named Drop requires a CDNA5 user kernel"), std::string::npos);
+}
+
+TEST_F(FaultMutationCli, NamedDropPreservesTheUnselectedRunOnBothCdna5Targets) {
+  const std::array<test::ExpectedReplacement, 2> edits = {
+      {{.offset = 8, .expected = {0x81, 0x4e, 0x80, 0xbe}, .replacement = {0, 0, 0x80, 0xbf}},
+       {.offset = 12, .expected = {1, 0, 0x94, 0xbf}, .replacement = {0, 0, 0x80, 0xbf}}}};
+  for (const test::DropTargetRow &row : test::kDropRows) {
+    if (row.arch != IsaFamily::Cdna5) {
+      continue;
+    }
+    SCOPED_TRACE(row.name);
+    const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+        row, {0xbe805181u, 0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u, 0xbe805182u,
+              0xbe805282u, 0xbe804e82u, 0xbf940002u, 0xbf950000u, 0xbfb00000u});
+    write(input_, image);
+    const FaultMutationContext context(image);
+    const std::optional<std::vector<uint8_t>> expected =
+        test::expected_replacement_image(context.source(), edits, row.arch);
+    ASSERT_TRUE(expected);
+    ASSERT_EQ(invoke(args({"--named", "--exact", "8", "--ordinal", "1"})), 0) << stderr_;
+    EXPECT_NE(stdout_.find("named=true exact=8 logical_mutations=1 members=2"), std::string::npos);
+    EXPECT_NE(stderr_.find("descriptor allocates the selected ID"), std::string::npos);
+    EXPECT_NE(stderr_.find("multi-wave workgroups"), std::string::npos);
+    EXPECT_NE(stderr_.find("M0 holds a valid participant count"), std::string::npos);
+    EXPECT_EQ(read(output_), *expected);
+    EXPECT_EQ(read(input_), image);
+    ASSERT_TRUE(std::filesystem::remove(output_));
+  }
+}
 
 TEST_F(FaultMutationCli, PhysicalDropChecksOptInBeforePreviewAndEmission) {
   const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
@@ -651,6 +701,8 @@ TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
             std::string::npos);
   EXPECT_EQ(invoke({"--capabilities"}), 0);
   const std::string capabilities = stdout_;
+  EXPECT_NE(capabilities.find("target=gfx1250 wave=32 form=split-pair named=immediate-1..16"),
+            std::string::npos);
   EXPECT_NE(capabilities.find("physical=standalone-wait-0,destructive-pair-member"),
             std::string::npos);
   EXPECT_NE(capabilities.find("ordered exact group of two"), std::string::npos);
