@@ -704,13 +704,6 @@ The following example sets ``ROCPROFSYS_SAMPLING_FREQ``:
       }
    }
 
-.. note::
-
-   ``rocprof-sys-avail -G <filename> -F json`` writes the configuration in the hierarchical
-   preset format (with top-level groups such as ``tracing``, ``sampling`` and ``output``). Load that file
-   with the ``--preset=<filename>`` option of ``rocprof-sys-sample`` or ``rocprof-sys-run``, not with
-   ``ROCPROFSYS_CONFIG_FILE``.
-
 Sample XML configuration file
 -----------------------------------
 
