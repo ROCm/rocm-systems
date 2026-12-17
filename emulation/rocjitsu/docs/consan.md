@@ -592,6 +592,9 @@ native mixing, then replay in a fresh process after removing test artifacts.
 Their application's following completion barrier is part of the fixture; the
 ConSan interceptor adds none. These controls exercise simulator execution,
 including TTMP workgroup attribution, and do not establish physical-GPU coverage.
+`ConSanExecutionTraceSim.Preload` runs the same path with a gfx1250 entry that
+reads its last preloaded dword from `s27` after the entry callback. It compares the
+original and traced outputs and checks the trace rows.
 
 ### Execution evidence and analysis scope
 

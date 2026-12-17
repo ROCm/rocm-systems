@@ -71,7 +71,11 @@
 .type mk_a,@function
 .p2align 8
 mk_a:
+#if MK_PRELOAD
+  s_mov_b32 s4, s27
+#else
   s_load_b32 s4, s[0:1], 0
+#endif
   s_load_b64 s[6:7], s[0:1], 8
   wait_all
   v_lshrrev_b32 v4, 5, v0
@@ -333,6 +337,7 @@ amdhsa.kernels:
     .uses_dynamic_stack: false
 #endif
     .args:
+#if !MK_PRELOAD
       - .name: seed
         .size: 4
         .offset: 0
@@ -342,11 +347,18 @@ amdhsa.kernels:
         .offset: 4
         .value_kind: hidden_block_count_x
 #endif
+#endif
       - .name: output
         .size: 8
         .offset: 8
         .value_kind: global_buffer
         .address_space: global
+#if MK_PRELOAD
+      - .name: seed
+        .size: 4
+        .offset: 100
+        .value_kind: by_value
+#endif
 #endif
 #if MK_ENTRY_MASK & 2
   - .name: mk_b
