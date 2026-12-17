@@ -5183,7 +5183,11 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
       gfx11_result_retired(event, section_offset, arch)) {
     return;
   }
-  if (guarded_load_witness(event, inst, section_offset, arch) == false) {
+  // This search correlates guards that the first one ignores, so it can rule
+  // out a path that the first search found.
+  const std::optional<bool> guarded_witness =
+      guarded_load_witness(event, inst, section_offset, arch);
+  if (guarded_witness == false) {
     return;
   }
   // An outstanding dedicated VMEM producer can be older than the merged
@@ -5214,7 +5218,8 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
   diag.producer_file_offset = event.file_offset;
   diag.producer_instruction = event.instruction.str();
   diag.required_count = required_count;
-  diag.path_search_incomplete = decision == CfgDiagnosticDecision::ReportIncompleteSearch;
+  diag.path_search_incomplete =
+      decision == CfgDiagnosticDecision::ReportIncompleteSearch || !guarded_witness;
 
   std::ostringstream msg;
   msg << "missing " << wait_expression(event.counter, required_count, arch).value() << " before ";

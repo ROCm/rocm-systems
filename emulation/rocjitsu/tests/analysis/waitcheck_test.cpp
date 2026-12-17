@@ -8711,6 +8711,47 @@ TEST(WaitcheckTest, Gfx1250ScalarDrainPathDoesNotCompleteAnInconclusiveLaneSearc
   }
 }
 
+TEST(WaitcheckTest, Gfx942MarksDiagnosticsWhoseGuardedLoadSearchIsInconclusive) {
+  // The MFMA runs only when s5 > 2, so the younger load has issued and
+  // vmcnt(1) covers v0. The first search ignores the younger load's guard and
+  // finds a path. Only the guarded-load search, which correlates that guard,
+  // can rule it out. With 15,000 NOPs, the four other tested registers give
+  // it more states than the search limit.
+  for (const uint32_t nops : {0u, 15000u}) {
+    SCOPED_TRACE(nops);
+    std::vector<uint32_t> words{
+        0xe05c1000, 0x800e000a, // buffer_load_dwordx4 v[0:3], v10, s[56:59], 0 offen
+        0xbf068105,             // s_cmp_eq_u32 s5, 1
+        0xbf850002,             // s_cbranch_scc1 +2
+        0xe05c1000, 0x800e040b, // buffer_load_dwordx4 v[4:7], v11, s[56:59], 0 offen
+    };
+    for (uint32_t sgpr = 6; sgpr <= 9; ++sgpr) {
+      // s_cmp_le_u32 sN, 2; s_cbranch_scc1 +1; s_nop 0
+      words.insert(words.end(), {0xbf0b8200u | sgpr, 0xbf850001u, 0xbf800000u});
+    }
+    words.insert(words.end(), nops, 0xbf800000u);
+    words.insert(words.end(), {
+                                  0xbf0b8205u, // s_cmp_le_u32 s5, 2
+                                  0xbf850003u, // s_cbranch_scc1 end
+                                  0xbf8c0f71u, // s_waitcnt vmcnt(1)
+                                  0xd3e18000u,
+                                  0x0402010cu, // MFMA reads v[0:1]
+                                  0xbf810000u, // s_endpgm
+                              });
+    const auto image = waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool limited = nops != 0;
+    ASSERT_EQ(report.diagnostics.size(), limited ? 1u : 0u) << diagnostic_summary(report);
+    if (limited) {
+      EXPECT_EQ(report.diagnostics.front().reg.index, 0u);
+      EXPECT_TRUE(report.diagnostics.front().path_search_incomplete);
+      EXPECT_EQ(report.diagnostics_path_search_incomplete, 1u);
+    }
+  }
+}
+
 TEST(WaitcheckTest, ObjectAnalysisIgnoresBranchInfeasibleSkippedWaitPath) {
   std::vector<uint32_t> program;
   append_inst(program, s_cmp_eq_u32(0, 129)); // s0 == 1
