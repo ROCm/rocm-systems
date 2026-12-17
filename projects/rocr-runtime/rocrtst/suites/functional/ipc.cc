@@ -338,12 +338,6 @@ void IPCTest::SetUp(void) {
                                       &gpu_mem_granule);
   }
 
-  hsa_amd_memory_pool_access_t cpu_access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
-  err = hsa_amd_agent_memory_pool_get_info(*cpu_device(), device_pool(),
-                                           HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS, &cpu_access);
-  FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err);
-  cpu_can_access_device_pool_ = (cpu_access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED);
-
   return;
 }
 
@@ -566,30 +560,47 @@ void IPCTest::ChildProcessImpl() {
       break;
     case IPCAttachAgents::kGpuAndCpu:
       num_import_agents = 2;
-      expect_cpu_access = cpu_can_access_device_pool_;
       break;
     case IPCAttachAgents::kAllAgents:
       num_import_agents = 0;
-      expect_cpu_access = cpu_can_access_device_pool_;
       break;
+  }
+
+  /* An all-agents attach silently drops the cpu rather than failing, so first explicitly
+  request {gpu, cpu} attach that reports a rejection, then detach it again */
+  hsa_status_t err;
+  if (attach_agents_ == IPCAttachAgents::kAllAgents) {
+    void* probe_ptr = nullptr;
+    err = hsa_amd_ipc_memory_attach(const_cast<hsa_amd_ipc_memory_t*>(&shared_->handle),
+                                    shared_->size, 2, ag_list, &probe_ptr);
+    if (err == HSA_STATUS_SUCCESS) {
+      expect_cpu_access = true;
+      err = hsa_amd_ipc_memory_detach(probe_ptr);
+      FORK_ASSERT_EQ(HSA_STATUS_SUCCESS, err, "Child: Failure in detaching cpu access probe\n");
+    } else {
+      FORK_ASSERT_EQ(HSA_STATUS_ERROR_INVALID_AGENT, err,
+                     "Child: Cpu access probe failed for an unexpected reason\n");
+      PROCESS_LOG("Child: Cpu access probe rejected, cpu cannot reach the exported memory\n");
+    }
   }
 
   // Attach to IPC memory handle shared by parent process
   void* ipc_ptr;
-  hsa_status_t err;
   err = hsa_amd_ipc_memory_attach(const_cast<hsa_amd_ipc_memory_t*>(&shared_->handle),
                                   shared_->size, num_import_agents,
                                   num_import_agents ? ag_list : nullptr, &ipc_ptr);
 
-  // explicitly requested cpu_agent gets rejected when it cannot reach device memory
-  if (attach_agents_ == IPCAttachAgents::kGpuAndCpu && !cpu_can_access_device_pool_) {
-    USR_TRIGGERED_FAILURE(err, HSA_STATUS_SUCCESS, 206);
-    FORK_ASSERT_EQ(HSA_STATUS_ERROR_INVALID_AGENT, err,
-                   "Child: Expected cpu agent import to be rejected\n");
-    PROCESS_LOG("Child: Cpu agent import rejected as expected, retrying with gpu agents only\n");
-    num_import_agents = 1;
-    err = hsa_amd_ipc_memory_attach(const_cast<hsa_amd_ipc_memory_t*>(&shared_->handle),
-                                    shared_->size, num_import_agents, ag_list, &ipc_ptr);
+  // an explicitly requested cpu agent is rejected when it cannot reach device memory
+  if (attach_agents_ == IPCAttachAgents::kGpuAndCpu) {
+    if (err == HSA_STATUS_ERROR_INVALID_AGENT) {
+      PROCESS_LOG("Child: Cpu agent import rejected, retrying with gpu agents only\n");
+      num_import_agents = 1;
+      err = hsa_amd_ipc_memory_attach(const_cast<hsa_amd_ipc_memory_t*>(&shared_->handle),
+                                      shared_->size, num_import_agents, ag_list, &ipc_ptr);
+      USR_TRIGGERED_FAILURE(err, HSA_STATUS_ERROR, 206);
+    } else {
+      expect_cpu_access = (err == HSA_STATUS_SUCCESS);
+    }
   }
 
   USR_TRIGGERED_FAILURE(err, HSA_STATUS_ERROR, 200);

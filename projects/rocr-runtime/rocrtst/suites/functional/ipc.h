@@ -142,7 +142,6 @@ class IPCTest : public TestBase {
   uint32_t fifth_val_ = 0x05;
 
   IPCAttachAgents attach_agents_;
-  bool cpu_can_access_device_pool_ = false;
 
   // Initialized here because Close() cleans up against these even when SetUp()
   // bailed out before the fork

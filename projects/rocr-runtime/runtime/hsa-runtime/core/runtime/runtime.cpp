@@ -2142,7 +2142,7 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
 
     bool cpu_reachable = false;
     if (cpu_explicit) {
-      // Every named cpu agent has to reach the exported memory
+      // Every named cpu agent has to be able to reach the exported memory
       cpu_reachable = true;
       for (uint32_t i = 0; i < num_agents && cpu_reachable; i++)
         if (agents[i]->device_type() == Agent::DeviceType::kAmdCpuDevice)
@@ -2156,6 +2156,7 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     }
 
     if (!cpu_reachable) {
+      // return error for explicit access requests and ignore implicit cpu requests
       if (cpu_explicit) return HSA_STATUS_ERROR_INVALID_AGENT;
       cpu_requested = false;
     }
