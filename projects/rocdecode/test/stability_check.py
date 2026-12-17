@@ -880,15 +880,34 @@ def main():
         for disp, rel, reason in excluded:
             print("  %-4s %s  (%s)" % (disp, rel, reason))
 
+    # Per demuxer, every stream in the set; the lines add up to the total. The
+    # rejected count shows how the demuxer itself copes with the stream errors.
     for dkey, dname, _ in demuxers:
-        rs = [r for r in records if r[1] == dkey and r[3] in ("PASS",) + FAIL_STATUSES]
-        done = sum(1 for r in rs if r[3] == "PASS")
+        rs = [r for r in records if r[1] == dkey]
+        count = lambda *statuses: sum(1 for r in rs if r[3] in statuses)
+        not_decoded = [
+            (count(st), st.lower())
+            for st in ("EXCLUDED", "N/A", "SKIPPED", "NOT RUN")
+            if count(st)
+        ]
         print("\nDecode status report of the %d streams (%s):" % (len(rs), dname))
-        print("     - The number of completely decoded streams is %d" % done)
+        print("     - The number of completely decoded streams is %d" % count("PASS"))
         print(
             "     - The number of streams that did not finish decoding is %d"
-            % (len(rs) - done)
+            % count(*FAIL_STATUSES)
         )
+        print(
+            "     - The number of streams the demuxer could not open is %d"
+            % count("REJECTED")
+        )
+        if not_decoded:
+            print(
+                "     - The number of streams not decoded is %d (%s)"
+                % (
+                    sum(n for n, _ in not_decoded),
+                    ", ".join("%d %s" % nd for nd in not_decoded),
+                )
+            )
 
     if gpu_fatal_lines:
         rows.append(

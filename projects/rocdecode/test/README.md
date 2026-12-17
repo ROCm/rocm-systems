@@ -252,9 +252,12 @@ the script waits 12 s, longer than amdgpu's default job timeout, and checks the 
 more. Error streams can wedge VCN badly enough to need a reboot, so run the full sweep
 where you can reach the machine.
 
-The output ends with the per-demuxer "Decode status report" counts (the same wording as
-`testScripts/run_rocDecodeSamples.py --check_decode_status 1`) and a summary box with one
-row per codec and demuxer. The exit status is 0 only if no decode failed.
+The output ends with a per-demuxer "Decode status report" (the wording of
+`testScripts/run_rocDecodeSamples.py --check_decode_status 1`) that counts every stream in
+the set: completely decoded, did not finish, could not be opened by the demuxer (which shows
+how the demuxer itself copes with the stream errors), and not decoded (excluded, N/A,
+skipped, not run). A summary box with one row per codec and demuxer follows. The exit status
+is 0 only if no decode failed.
 
 `test/test_stability_check.py` unit-tests the script without a GPU or ROCm install (a shell
 script stands in for `videodecode`, and the kernel log is scripted):

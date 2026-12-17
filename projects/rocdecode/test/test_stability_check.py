@@ -267,6 +267,23 @@ class SweepTest(unittest.TestCase):
         for stream, (ffmpeg, builtin) in expected.items():
             self.assertEqual(self.status(stream, "ffmpeg"), ffmpeg, stream)
             self.assertEqual(self.status(stream, "builtin"), builtin, stream)
+        # The report counts every stream, and its lines add up to the total.
+        self.assertIn(
+            "Decode status report of the 8 streams (FFmpeg demuxer):\n"
+            "     - The number of completely decoded streams is 2\n"
+            "     - The number of streams that did not finish decoding is 4\n"
+            "     - The number of streams the demuxer could not open is 1\n"
+            "     - The number of streams not decoded is 1 (1 skipped)\n",
+            self.output,
+        )
+        self.assertIn(
+            "Decode status report of the 8 streams (built-in reader):\n"
+            "     - The number of completely decoded streams is 1\n"
+            "     - The number of streams that did not finish decoding is 4\n"
+            "     - The number of streams the demuxer could not open is 1\n"
+            "     - The number of streams not decoded is 2 (1 n/a, 1 skipped)\n",
+            self.output,
+        )
 
     def test_clean_sweep_passes(self):
         self.add_streams("pass1.264", "pass2.264")
