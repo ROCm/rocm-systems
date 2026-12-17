@@ -391,10 +391,12 @@ void Device::DrainDeferredIpcSignals() {
 }
 
 // ================================================================================================
-bool Device::StreamCaptureBlocking() {
+bool Device::StreamCaptureBlocking(bool includeInvalidated) {
   std::shared_lock lock(streamSetLock_);
   for (auto* stream : streamSet_) {
-    if (stream->GetCaptureStatus() == hipStreamCaptureStatusActive &&
+    const hipStreamCaptureStatus status = stream->GetCaptureStatus();
+    if ((status == hipStreamCaptureStatusActive ||
+         (includeInvalidated && status == hipStreamCaptureStatusInvalidated)) &&
         (stream->Flags() & hipStreamNonBlocking) == 0) {
       return true;
     }

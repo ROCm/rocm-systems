@@ -427,7 +427,7 @@ static hipError_t ihipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr, si
       hip_stream->InvalidateCapture();
       return hipErrorStreamCaptureUnsupported;
     }
-  } else if (hip::Stream::StreamCaptureBlocking()) {
+  } else if (hip::getCurrentDevice()->StreamCaptureBlocking(true)) {
     CHECK_STREAM_CAPTURING();
   }
 
