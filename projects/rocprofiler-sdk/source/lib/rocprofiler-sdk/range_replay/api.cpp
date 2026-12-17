@@ -84,10 +84,10 @@ end_range()
         return 0;
     }
 
-    // No packet re-submit on this line. A range the tool did not open for host replay has already
-    // had its one execution. Close it. An earlier decline (another queue, a foreign thread) is
-    // reported as-is. Opt-out stays NO_PASS_COUNT. Anything that would have been packet-replayed
-    // closes as PACKET_REPLAY_UNSUPPORTED.
+    // Only a host-replay range gets extra passes. A range the tool did not open for host replay has
+    // had its one execution, so close it. An earlier decline is reported as-is, opting out of
+    // passes stays NO_PASS_COUNT, and a tool that asked for passes without host_replay gets
+    // PACKET_REPLAY_UNSUPPORTED.
     auto ctx = range_context_t{};
     if(!take_range(ctx)) return -1;
 
@@ -136,15 +136,15 @@ rocprofiler_range_replay_begin(uint64_t range_id)
     ctx->plan = range_replay::execute_config_callback(
         range_id, ctx->thread_id, ctx->internal_corr_id, ctx->ancestor_corr_id);
 
-    // Host replay uses the interception path in hsa/queue.cpp to see dispatches from other
-    // threads. The write-pointer virtualization path has its own submission handling, which this
-    // beta does not cover, so a range opened under it is declined rather than replayed.
+    // Range replay uses the interception path in hsa/queue.cpp to see dispatches. The write-pointer
+    // virtualization path has its own submission handling, which this beta does not cover, so a
+    // range opened under it is declined rather than replayed.
     if(::rocprofiler::hsa::queue_interposition::supports_queue_interposition())
     {
         static std::atomic<bool> _warned{false};
         if(!_warned.exchange(true, std::memory_order_relaxed))
             ROCP_WARNING << "range replay: not supported with queue interposition enabled; ranges "
-                            "will be recorded and declined";
+                            "will be declined";
         ctx->record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH);
     }
 

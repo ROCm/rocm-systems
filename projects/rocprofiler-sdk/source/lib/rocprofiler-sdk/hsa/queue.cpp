@@ -371,16 +371,6 @@ WriteInterceptor(const void* packets,
 
     auto& queue = *static_cast<Queue*>(data);
 
-    // A range replay pass writes its already-transformed packets to the same ring the application
-    // submits through, which lands back here on this thread. Forward them untouched: transforming
-    // them a second time would mint a second dispatch record and a second completion signal for
-    // each packet.
-    if(interceptor_passthrough())
-    {
-        writer(packets, pkt_count);
-        return;
-    }
-
     auto*      gls                 = ::rocprofiler::hip::graph::current_launch_state();
     const bool graph_launch_active = (gls != nullptr);
     // SPM no longer registers a queue-controller callback, so it does not count toward
@@ -463,8 +453,7 @@ WriteInterceptor(const void* packets,
     }
 
     // Must stay ahead of the graph-launch fast path below: see range_replay/queue_hooks.hpp.
-    if(has_range_replay)
-        range_replay::submission_hook(&queue, packets_arr, pkt_count, graph_launch_active, writer);
+    if(has_range_replay) range_replay::submission_hook(&queue, packets_arr, pkt_count);
 
     if(has_kernel_replay)
     {
@@ -1490,12 +1479,11 @@ WriteInterceptor(const void* packets,
     // dispatch's device writes. Hold the per-agent SHARED lock across the submit below so a replay
     // writer waits for in-flight submits to finish and cannot open its window until we return,
     // while ordinary dispatches still run concurrently with each other. Gated on the replay
-    // services so non-replay runs take no lock at all, and skipped on a thread that is replaying a
-    // range: it already holds this same mutex as a writer. (The async GPU tail is handled by the
-    // replay window's agent-wide drain, not by this lock.)
+    // services so non-replay runs take no lock at all. (The async GPU tail is handled by the replay
+    // window's agent-wide drain, not by this lock.)
     std::optional<std::shared_lock<std::shared_mutex>> replay_reader_guard{};
     std::atomic<uint64_t>*                             submit_epoch = nullptr;
-    if((has_kernel_replay || has_range_replay) && !range_replay::this_thread_replaying())
+    if(has_kernel_replay || has_range_replay)
     {
         const auto agent_id = queue.get_agent().get_rocp_agent()->id;
         replay_reader_guard.emplace(agent_replay_mutex(agent_id));

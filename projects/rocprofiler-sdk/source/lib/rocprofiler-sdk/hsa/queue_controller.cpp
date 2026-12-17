@@ -1160,8 +1160,8 @@ enable_queue_intercept()
         bool has_hip_event_tracing = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
                                      itr->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_EVENT);
 
-        // Range replay records the dispatches inside a range from WriteInterceptor and re-submits
-        // them through it, so it needs the interceptor for the same reason.
+        // Range replay counts the dispatches inside a range, and detects dispatches from other
+        // threads, from WriteInterceptor, so it needs the interceptor for the same reason.
         bool has_range_replay = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY);
 
         if(itr->dispatch_counter_collection || itr->pc_sampler || has_kernel_tracing ||

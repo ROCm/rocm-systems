@@ -67,10 +67,10 @@ struct range_plan_t
     uint64_t total_passes = 0;
     bool     indefinite   = false;
     // True when the tool asked for more than the application's own execution. A range with
-    // replay_requested == false is still recorded-and-declined so the tool gets a CLOSE status.
+    // replay_requested == false still closes with a CLOSE status.
     bool replay_requested = false;
-    // Tool set host_replay during CONFIG. Extra passes re-enter the caller's frame via siglongjmp
-    // instead of re-submitting the recorded packets.
+    // Tool set host_replay during CONFIG. Extra passes re-enter the caller's frame via siglongjmp.
+    // Without it a range runs once and closes PACKET_REPLAY_UNSUPPORTED.
     bool host_replay = false;
 };
 
