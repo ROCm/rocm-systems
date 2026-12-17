@@ -1660,6 +1660,11 @@ CodeObjectPatcher::CodeObjectPatcher(const AmdGpuCodeObject &obj)
   }
 }
 
+CodeObjectPatcher::CodeObjectPatcher(const RewritableCodeObject &obj)
+    : CodeObjectPatcher(obj.object()) {
+  rewritable_ = true;
+}
+
 std::span<uint8_t> CodeObjectPatcher::text_bytes() {
   return {image_.data() + text_offset_, text_size_};
 }
@@ -2026,6 +2031,10 @@ FailureOr<uint64_t> TextGrowthPlan::relocated_place(uint64_t vaddr,
 
 FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
                                                               TextGrowthRefusal &refusal) const {
+  if (!rewritable_) {
+    refusal = TextGrowthRefusal::NotRewritable;
+    return Result::failure();
+  }
   const auto refuse = [&refusal] {
     refusal = TextGrowthRefusal::InvalidLayout;
     return Result::failure();
@@ -2131,6 +2140,11 @@ bool CodeObjectPatcher::replace_text(
     std::span<const PcRelativeTextRelocation> code_relocations,
     bool require_every_text_symbol_mapped,
     const std::unordered_map<uint64_t, uint64_t> *canonical_code_pointer_placement) {
+  // A plan from a patcher built from a RewritableCodeObject is valid for any patcher with the same
+  // headers, so this patcher must carry that proof too.
+  if (!rewritable_) {
+    return false;
+  }
   // Keep fail-closed behavior for callers that assume word-aligned executable
   // sections; accepting a non-word-aligned replacement can break downstream
   // PC-relative patching and branch-distance checks.

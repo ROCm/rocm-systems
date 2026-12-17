@@ -2543,7 +2543,17 @@ TranslatedCodeObject BinaryTranslator::translate_impl(const AmdGpuCodeObject &ob
     return leave_unchanged();
   }
 
-  CodeObjectPatcher patcher(obj);
+  // Translation rearranges and grows .text, which relies on every ElfAssumption.
+  ElfAssumption broken_assumption = ElfAssumption::OneExecutableText;
+  const FailureOr<RewritableCodeObject> rewritable =
+      RewritableCodeObject::verify(obj, broken_assumption);
+  if (rewritable.failed()) {
+    append_error(result.diagnostics, DiagnosticKind::Legalization,
+                 "code object is not rewritable: " +
+                     std::string(elf_assumption_message(broken_assumption)));
+    return leave_unchanged();
+  }
+  CodeObjectPatcher patcher(rewritable.value());
 
   // Reject relocation-section metadata ROCr cannot materialize before examining
   // individual records. ROCr then processes target-less SHT_RELA sections as

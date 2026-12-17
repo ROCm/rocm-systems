@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../../rewritable_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "target_fixture.h"
 
@@ -1634,7 +1635,7 @@ protected:
     for (uint32_t offset = sizeof(uint32_t); offset < first_size; offset += sizeof(uint32_t)) {
       std::memcpy(patched.data() + anchor + offset, &nop, sizeof(nop));
     }
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     ASSERT_TRUE(patcher.replace_text(patched));
     image = std::move(patcher).emit();
   }
@@ -2060,7 +2061,7 @@ TEST_F(ConSanInputFixture, LdsAccessOrderAtAJoinIncludesEveryPredecessor) {
       std::memcpy(words.data() + first + 10, text.data() + write, 8);
     }
     words[first + 12] = backward_branch.value();
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     ASSERT_TRUE(patcher.replace_text(
         {reinterpret_cast<const uint8_t *>(words.data()), words.size() * sizeof(uint32_t)}));
     const std::vector<uint8_t> joined = std::move(patcher).emit();
@@ -2109,7 +2110,7 @@ TEST_F(ConSanInputFixture, MutuallyExclusiveArmsReceiveSourceOrderedSiteIds) {
   }
   words[4] = terminator.value();
   words[12] = terminator.value();
-  CodeObjectPatcher patcher(source);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
   ASSERT_TRUE(patcher.replace_text(
       {reinterpret_cast<const uint8_t *>(words.data()), words.size() * sizeof(uint32_t)}));
   const std::vector<uint8_t> branched = std::move(patcher).emit();

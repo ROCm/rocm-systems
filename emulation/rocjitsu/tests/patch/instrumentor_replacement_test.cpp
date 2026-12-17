@@ -752,6 +752,8 @@ TEST(InstrumentorReplacement, ComposesProbeAndReplacementAtTheSameSite) {
 
 // Reuse the kernel fixture and its executable LOAD, including actual loaded
 // prefix bytes. Descriptor data keeps its original section and ABI ownership.
+// An external target is loaded code before .text that no section covers, so
+// .text stays the only executable section.
 std::vector<uint8_t> make_probe_cfg_extent_elf(bool external_target) {
   constexpr uint32_t define = cdna4::build_sop1(
       cdna4::kSMovB32Sop1, {.ssrc0 = scalar_positive_inline_u32(7), .sdst = 8})[0];
@@ -802,23 +804,8 @@ std::vector<uint8_t> make_probe_cfg_extent_elf(bool external_target) {
   load->p_filesz += sizeof(foreign);
   load->p_memsz += sizeof(foreign);
   std::memcpy(image.data() + load->p_offset, foreign.data(), sizeof(foreign));
-  std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
-  sections.push_back({.sh_name = 0,
-                      .sh_type = SHT_PROGBITS,
-                      .sh_flags = SHF_ALLOC | SHF_EXECINSTR,
-                      .sh_addr = target,
-                      .sh_offset = load->p_offset,
-                      .sh_size = sizeof(foreign),
-                      .sh_link = 0,
-                      .sh_info = 0,
-                      .sh_addralign = sizeof(uint32_t),
-                      .sh_entsize = 0});
-  header.e_shnum = static_cast<uint16_t>(sections.size());
-  image.resize(header.e_shoff + sections.size() * sizeof(Elf64_Shdr));
-  std::memcpy(image.data(), &header, sizeof(header));
   std::memcpy(image.data() + header.e_phoff, segments->data(),
               segments->size() * sizeof(Elf64_Phdr));
-  std::memcpy(image.data() + header.e_shoff, sections.data(), sections.size() * sizeof(Elf64_Shdr));
   return image;
 }
 
@@ -893,7 +880,7 @@ TEST(InstrumentorReplacement, ProbeAdmissionRequiresTheEffectiveGuestToStayInIts
     const std::vector<uint8_t> pristine = image;
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    ASSERT_EQ(source.allocated_executable_sections().size(), test_case.external ? 2u : 1u);
+    ASSERT_EQ(source.allocated_executable_sections().size(), 1u);
     const Section &text = *source.text_sections().front();
     uint32_t branch = 0;
     std::memcpy(&branch, text.data() + 8, sizeof(branch));
@@ -1928,8 +1915,7 @@ TEST(InstrumentorReplacement, FullTextFactsRetainClauseMembershipAcrossUnreachab
 
 std::vector<uint8_t> make_rdna4_function_alignment_elf(const std::vector<uint32_t> &words,
                                                        size_t first_function_words = 1,
-                                                       size_t second_entry_word = 2,
-                                                       int foreign_kind = 0) {
+                                                       size_t second_entry_word = 2) {
   std::vector<uint8_t> image =
       test_support::make_minimal_amdgpu_elf_with_two_kernels_and_function_pointers(
           words, second_entry_word,
@@ -1939,57 +1925,6 @@ std::vector<uint8_t> make_rdna4_function_alignment_elf(const std::vector<uint32_
   std::memcpy(&header, image.data(), sizeof(header));
   header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1201;
   std::memcpy(image.data(), &header, sizeof(header));
-  if (foreign_kind == 0) {
-    return image;
-  }
-  std::optional<std::vector<Elf64_Shdr>> sections =
-      read_elf_table<Elf64_Shdr>(image, header.e_shoff, header.e_shnum, header.e_shentsize);
-  std::optional<std::vector<Elf64_Phdr>> segments =
-      read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
-  if (!sections || !segments) {
-    return {};
-  }
-  const std::vector<Elf64_Shdr>::iterator foreign =
-      std::ranges::find_if(*sections, [](const Elf64_Shdr &section) {
-        return section.sh_type == SHT_PROGBITS && (section.sh_flags & SHF_WRITE) != 0;
-      });
-  if (foreign == sections->end() || foreign->sh_size != 4 * sizeof(uint32_t)) {
-    return {};
-  }
-  foreign->sh_flags |= SHF_EXECINSTR;
-  for (Elf64_Phdr &segment : *segments) {
-    if (segment.p_type == PT_LOAD && segment.p_offset == foreign->sh_offset) {
-      segment.p_flags |= PF_X;
-    }
-  }
-  // This loaded slot now contains code, not the fixture's function pointers.
-  for (Elf64_Shdr &section : *sections) {
-    if (section.sh_type == SHT_RELA) {
-      section.sh_size = 0;
-    }
-  }
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
-  const uint32_t end = build_s_endpgm(arch).value();
-  std::array<uint32_t, 4> foreign_words = {end, build_s_nop(0, arch).value(), end, end};
-  if (foreign_kind == 2) {
-    foreign_words[1] = 0; // Same section-local offset as the proven .text gap.
-  }
-  if (foreign_kind == 3) {
-    const AmdGpuCodeObject source(image.data(), image.size());
-    if (!source.is_valid() || source.text_sections().size() != 1) {
-      return {};
-    }
-    const int64_t displacement =
-        (static_cast<int64_t>(source.text_sections().front()->vaddr() + sizeof(uint32_t)) -
-         static_cast<int64_t>(foreign->sh_addr + sizeof(uint32_t))) /
-        static_cast<int64_t>(sizeof(uint32_t));
-    foreign_words[0] = build_s_branch(static_cast<int16_t>(displacement), arch).value();
-  }
-  std::memcpy(image.data() + foreign->sh_offset, foreign_words.data(), sizeof(foreign_words));
-  std::memcpy(image.data() + header.e_shoff, sections->data(),
-              sections->size() * sizeof(Elf64_Shdr));
-  std::memcpy(image.data() + header.e_phoff, segments->data(),
-              segments->size() * sizeof(Elf64_Phdr));
   return image;
 }
 
@@ -2106,40 +2041,6 @@ TEST(InstrumentorReplacement, Rdna4FunctionAlignmentDoesNotHideExecutableBytesOr
       EXPECT_TRUE(std::ranges::any_of(result.errors, [](const std::string &message) {
         return message.find("alignment") != std::string::npos;
       }));
-    }
-    EXPECT_TRUE(test::source_image_matches(source, pristine));
-  }
-}
-
-TEST(InstrumentorReplacement, TextFunctionAlignmentDoesNotApplyToForeignSectionOffsets) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
-  const uint32_t end = build_s_endpgm(arch).value();
-  const uint32_t nop = build_s_nop(0, arch).value();
-  for (int foreign_kind = 1; foreign_kind <= 3; ++foreign_kind) {
-    SCOPED_TRACE(foreign_kind);
-    const std::vector<uint8_t> image =
-        make_rdna4_function_alignment_elf({end, 0, nop, end}, 1, 2, foreign_kind);
-    const std::vector<uint8_t> pristine = image;
-    const AmdGpuCodeObject source(image.data(), image.size());
-    ASSERT_TRUE(source.is_valid());
-    Instrumentor instrumentor(source, arch);
-    TextEditError error;
-    const InstructionBoundaries *facts = instrumentor.instruction_boundaries(error);
-    if (foreign_kind == 1) {
-      ASSERT_NE(facts, nullptr) << error.message;
-    } else {
-      EXPECT_EQ(facts, nullptr) << "foreign executable bytes/references must fail source queries";
-      EXPECT_NE(error.message.find(foreign_kind == 2 ? "executable section" : "alignment"),
-                std::string::npos)
-          << error.message;
-    }
-    instrumentor.add_point(replacement_point(8, {nop}, {build_s_nop(1, arch).value()}));
-    const InstrumentedCodeObject result = instrumentor.patch();
-    if (foreign_kind == 1) {
-      ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-      EXPECT_EQ(result.sites.size(), 1u);
-    } else {
-      expect_no_output(result);
     }
     EXPECT_TRUE(test::source_image_matches(source, pristine));
   }
@@ -2513,11 +2414,12 @@ TEST(InstrumentorReplacement, RelocatableSymbolEndpointsKeepSectionRelativeCoord
   }
 }
 
-void expect_loaded_prefix_relocation_policy(uint64_t bytes_before_text, bool overlaps_text) {
+// A loader write that ends at the .text boundary stays in the data section before it, so both
+// replacements, including the one at the first instruction, are emitted.
+TEST(InstrumentorReplacement, AllowsRelocationWriteEndingAtTextBoundary) {
   constexpr rocjitsu::IsaFamily arch = test::kLoadedPrefixArch;
   test::LoadedPrefixRelocation fixture;
-  ASSERT_NO_FATAL_FAILURE(
-      test::make_loaded_prefix_relocation(bytes_before_text, overlaps_text, fixture));
+  ASSERT_NO_FATAL_FAILURE(test::make_loaded_prefix_relocation(8, false, fixture));
   const std::vector<uint8_t> pristine = fixture.image;
   const AmdGpuCodeObject source(fixture.image.data(), fixture.image.size());
   const util::FailureOr<uint32_t> replacement_nop = build_s_nop(1, arch);
@@ -2527,41 +2429,18 @@ void expect_loaded_prefix_relocation_policy(uint64_t bytes_before_text, bool ove
   instrumentor.add_point(replacement_point(0, {fixture.barrier_word}, {fixture.nop_word}));
   const Instrumentor::ValidationResult validation = instrumentor.validate_points();
   const InstrumentedCodeObjectDebug result = instrumentor.patch_with_debug_summaries();
-  if (overlaps_text) {
-    EXPECT_FALSE(validation.errors.empty());
-    EXPECT_TRUE(validation.sites.empty());
-    EXPECT_TRUE(validation.edit_error);
-    if (validation.edit_error) {
-      EXPECT_EQ(validation.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-    }
-    expect_no_output(result);
-    EXPECT_TRUE(result.patches.empty());
-    EXPECT_TRUE(result.edit_error);
-    if (result.edit_error) {
-      EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-    }
-  } else {
-    ASSERT_TRUE(validation.errors.empty()) << validation.errors.front();
-    EXPECT_FALSE(validation.edit_error);
-    ASSERT_EQ(validation.sites.size(), 2u);
-    expect_pure_replacements(source, result,
-                             {{.offset = 4,
-                               .expected = instruction_bytes({fixture.nop_word}),
-                               .replacement = instruction_bytes({replacement_nop.value()})},
-                              {.offset = 0,
-                               .expected = instruction_bytes({fixture.barrier_word}),
-                               .replacement = instruction_bytes({fixture.nop_word})}},
-                             arch);
-  }
+  ASSERT_TRUE(validation.errors.empty()) << validation.errors.front();
+  EXPECT_FALSE(validation.edit_error);
+  ASSERT_EQ(validation.sites.size(), 2u);
+  expect_pure_replacements(source, result,
+                           {{.offset = 4,
+                             .expected = instruction_bytes({fixture.nop_word}),
+                             .replacement = instruction_bytes({replacement_nop.value()})},
+                            {.offset = 0,
+                             .expected = instruction_bytes({fixture.barrier_word}),
+                             .replacement = instruction_bytes({fixture.nop_word})}},
+                           arch);
   EXPECT_TRUE(test::source_image_matches(source, pristine));
-}
-
-TEST(InstrumentorReplacement, RejectsRelocationWriteStartingInLoadedPrefix) {
-  expect_loaded_prefix_relocation_policy(4, true);
-}
-
-TEST(InstrumentorReplacement, AllowsRelocationWriteEndingAtTextBoundary) {
-  expect_loaded_prefix_relocation_policy(8, false);
 }
 
 } // namespace

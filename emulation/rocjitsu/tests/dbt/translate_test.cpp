@@ -12,6 +12,7 @@
 
 #include "../amdgpu_elf_test_support.h"
 #include "../elf_test_support.h"
+#include "../rewritable_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/basic_block.h"
@@ -106,6 +107,11 @@ using test_support::write_elf_struct_for_test;
 using test_support::write_kernel_descriptor_entry_offset;
 using test_support::write_kernel_descriptor_for_test;
 using test_support::write_value_for_test;
+
+// The Legalization diagnostic translation gives for a code object that breaks @p assumption.
+std::string not_rewritable(ElfAssumption assumption) {
+  return "code object is not rewritable: " + std::string(elf_assumption_message(assumption));
+}
 
 uint32_t add_elf_name(std::vector<uint8_t> &names, std::string_view name) {
   const uint32_t offset = static_cast<uint32_t>(names.size());
@@ -1309,7 +1315,7 @@ TEST(CodeObjectPatcher, ReplaceTextRejectsCodeRelocationTargetPastEndOfText) {
     auto image = make_minimal_amdgpu_elf_with_text_and_rodata();
     AmdGpuCodeObject co(image.data(), image.size());
     EXPECT_TRUE(co.is_valid());
-    CodeObjectPatcher patcher(co);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
     const std::array<PcRelativeTextRelocation, 1> code_relocations = {
         PcRelativeTextRelocation{.target_getpc_offset = 0,
                                  .target_literal_offset = 4,
@@ -2022,8 +2028,10 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeResolvingSymbolMetadata) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::WellFormedTables refuses the NONE record by its type; reading its place
+  // inside .text first would have given ElfAssumption::LoaderWritesInData.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   "R_AMDGPU_NONE outside a valid explicit-target"));
+                                   not_rewritable(ElfAssumption::WellFormedTables)));
   EXPECT_FALSE(has_error_containing(result, DiagnosticKind::ResourceLimit,
                                     "could not recover relocation-backed executable entries"));
 }
@@ -2058,8 +2066,10 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeInspectingInvalidPlace) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::WellFormedTables refuses the NONE record by its type; inspecting its place
+  // first would have given ElfAssumption::LoaderWritesInData.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   "R_AMDGPU_NONE outside a valid explicit-target"));
+                                   not_rewritable(ElfAssumption::WellFormedTables)));
 }
 
 TEST(BinaryTranslatorE2E, IgnoresTargetlessShtRelNoneLikeRocr) {
@@ -2202,8 +2212,9 @@ TEST(BinaryTranslatorE2E, RejectsUnsupportedSymbolRelocationsToText) {
 
     EXPECT_FALSE(result.ok());
     EXPECT_EQ(result.elf_bytes, image);
+    // ElfAssumption::LoaderWritesInData refuses a target-less record whose write width is unknown.
     EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                     "unsupported relocation referencing .text"));
+                                     not_rewritable(ElfAssumption::LoaderWritesInData)));
   }
 }
 
@@ -2464,8 +2475,9 @@ TEST(BinaryTranslatorE2E, TranslationFailsClosedOnMalformedAllocatedRelocation) 
     return candidate.kind == DiagnosticKind::Legalization;
   });
   ASSERT_NE(diagnostic, result.diagnostics.end());
-  EXPECT_EQ(diagnostic->message,
-            "translation could not recover relocation-backed executable entries");
+  // ElfAssumption::WellFormedTables refuses the relocation section's symbol table link before
+  // entry recovery reads it.
+  EXPECT_EQ(diagnostic->message, not_rewritable(ElfAssumption::WellFormedTables));
 }
 
 TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresUnreferencedVisibleSymbolMetadata) {
@@ -2827,7 +2839,7 @@ TEST(CodeObjectPatcher, ReplaceTextGrowsTextAndShiftsFollowingSections) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::array<uint32_t, 4> text_words = {0xBF800000u, 0xBF800000u, 0xDEADBEEFu, 0xCAFEBABEu};
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3343,7 +3355,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesSectionAlignmentWithOrWithoutLoads) 
       ASSERT_EQ(original_sections[2].sh_addr % original_sections[2].sh_addralign, 0u);
       const AmdGpuCodeObject source(image.data(), image.size());
       ASSERT_TRUE(source.is_valid());
-      CodeObjectPatcher patcher(source);
+      CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
       std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
       replacement.resize(replacement.size() + growth, 0);
       ASSERT_TRUE(patcher.replace_text(replacement));
@@ -3395,7 +3407,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesIndependentFileAndVirtualSectionAlig
                          original_sections.size() * sizeof(Elf64_Shdr));
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
     replacement.resize(replacement.size() + 4, 0);
     ASSERT_TRUE(patcher.replace_text(replacement));
@@ -3435,7 +3447,7 @@ TEST(CodeObjectPatcher, ReplaceTextRejectsUnrepresentableSectionShiftWithoutMuta
                          sections.size() * sizeof(Elf64_Shdr));
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
     replacement.resize(replacement.size() + 4, 0);
     EXPECT_FALSE(patcher.replace_text(replacement));
@@ -3453,7 +3465,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesLoadSegmentAlignment) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3511,7 +3523,7 @@ TEST(CodeObjectPatcher, ReplaceTextRelocatesTextSymbolsWithExactOffsetMap) {
   AmdGpuCodeObject co(image.data(), image.size());
   ASSERT_TRUE(co.is_valid());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::array<uint32_t, 4> text_words = {0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF800000u};
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   constexpr std::array<TextOffsetRelocation, 2> relocations = {
@@ -3584,7 +3596,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesMovedKernelDescriptorEntryAddress) {
   const int64_t original_entry_offset =
       read_kernel_descriptor_entry_offset(original_rodata->data());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3613,7 +3625,7 @@ TEST(CodeObjectPatcher, ReplaceTextUpdatesRelocationOffsetsIntoMovedSections) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3651,7 +3663,7 @@ TEST(CodeObjectPatcher, ReplaceTextShiftsRelativeAddendsIntoMovedSections) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3752,12 +3764,16 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
     write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
     return image;
   };
+  // Verification also refuses the NONE record by its type (ElfAssumption::WellFormedTables)
+  // before reading its place (ElfAssumption::LoaderWritesInData) or its symbol.
   const auto expect_rejected = [](std::string_view name, const std::vector<uint8_t> &image) {
     SCOPED_TRACE(name);
     AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
     CodeObjectPatcher patcher(object);
     EXPECT_TRUE(patcher.has_rocr_rejected_none_relocation());
+    EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(object),
+              ElfAssumption::WellFormedTables);
   };
   const auto expect_malformed = [](std::string_view name, const std::vector<uint8_t> &image) {
     SCOPED_TRACE(name);
@@ -3825,6 +3841,8 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
       << "ROCr does not materialize SHT_REL as a relocation section";
   EXPECT_FALSE(rel_patcher.has_unsupported_relocation_to_text());
 
+  // The dynamic NONE record breaks ElfAssumption::WellFormedTables, so a patcher for the image
+  // is not rewritable and refuses to replace .text.
   AmdGpuCodeObject direct_object(base.data(), base.size());
   ASSERT_TRUE(direct_object.is_valid());
   CodeObjectPatcher direct_patcher(direct_object);
@@ -3842,6 +3860,32 @@ TEST(BinaryTranslatorE2E, RejectsRelocationTargetingText) {
   // relocates instructions, so translation must fail closed and leave the code
   // object unchanged rather than apply the relocation to the wrong bytes.
   auto image = make_minimal_amdgpu_elf_with_relocation_after_text(/*place_reloc_in_text=*/true);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+  auto result = translator.translate(source);
+
+  EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::LoaderWritesInData refuses a loader write into .text.
+  EXPECT_TRUE(rocjitsu::has_error_containing(result, rocjitsu::DiagnosticKind::Legalization,
+                                             not_rewritable(ElfAssumption::LoaderWritesInData)));
+}
+
+// ROCr skips a relocation section that names a target section, so admission accepts one that
+// targets .text. Translation still refuses: it cannot move the place along with its instruction.
+TEST(BinaryTranslatorE2E, RejectsExplicitTargetRelocationPlaceInsideText) {
+  auto image = make_minimal_amdgpu_elf_with_relocation_after_text(/*place_reloc_in_text=*/true);
+  const auto ehdr = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  auto shdrs = read_elf_array_for_test<Elf64_Shdr>(image, ehdr.e_shoff, ehdr.e_shnum);
+  const auto text = std::ranges::find_if(
+      shdrs, [](const Elf64_Shdr &section) { return (section.sh_flags & SHF_EXECINSTR) != 0; });
+  const auto rela = std::ranges::find_if(
+      shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_RELA; });
+  ASSERT_NE(text, shdrs.end());
+  ASSERT_NE(rela, shdrs.end());
+  rela->sh_info = static_cast<uint32_t>(text - shdrs.begin());
+  write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
@@ -4028,8 +4072,9 @@ TEST(BinaryTranslatorE2E, RejectsMalformedRelocationWithNonzeroNullTarget) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::WellFormedTables requires every relocation section to name a valid target.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   "malformed ROCr relocation-section metadata"));
+                                   not_rewritable(ElfAssumption::WellFormedTables)));
 }
 
 TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
@@ -4051,6 +4096,10 @@ TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
 
     AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
+    // ElfAssumption::WellFormedTables refuses the section metadata before the record's place,
+    // so a patcher for the image is not rewritable and refuses to replace .text.
+    EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(object),
+              ElfAssumption::WellFormedTables);
     CodeObjectPatcher patcher(object);
     EXPECT_TRUE(patcher.has_malformed_rocr_relocation_section());
     EXPECT_FALSE(patcher.has_rocr_rejected_none_relocation())
@@ -4076,6 +4125,8 @@ TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
       kElfSymbolTypeFunc, /*defined_in_text=*/true, /*addend=*/0, R_AMDGPU_NONE);
   AmdGpuCodeObject dynamic_none_object(dynamic_none.data(), dynamic_none.size());
   ASSERT_TRUE(dynamic_none_object.is_valid());
+  EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(dynamic_none_object),
+            ElfAssumption::WellFormedTables);
   CodeObjectPatcher dynamic_none_patcher(dynamic_none_object);
   EXPECT_FALSE(dynamic_none_patcher.has_malformed_rocr_relocation_section());
   EXPECT_TRUE(dynamic_none_patcher.has_rocr_rejected_none_relocation());
@@ -4091,7 +4142,7 @@ TEST(CodeObjectPatcher, AllowsAppendOnlyGrowthWithoutTextMapForMappingIncompatib
                                                       /*addend=*/4, R_AMDGPU_ABS64);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
   ASSERT_FALSE(patcher.has_malformed_rocr_relocation_section());
   ASSERT_FALSE(patcher.has_rocr_rejected_none_relocation());
   ASSERT_TRUE(patcher.has_unsupported_relocation_to_text());
@@ -4105,7 +4156,7 @@ TEST(CodeObjectPatcher, RelocatesReferencedTextSymbolWithExactOffsetMap) {
   auto image = make_amdgpu_elf_with_symbol_relocation(kElfSymbolTypeFunc, /*defined_in_text=*/true);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 4> expanded_text = {0xBF800000u, 0xBF800000u, 0xBF800000u,
                                                  0xBF800000u};
@@ -4134,7 +4185,7 @@ TEST(CodeObjectPatcher, RejectsReferencedTextSymbolWithoutExactOffsetMap) {
   auto image = make_amdgpu_elf_with_symbol_relocation(kElfSymbolTypeFunc, /*defined_in_text=*/true);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 3> expanded_text = {0xBF800000u, 0xBF800000u, 0xBF800000u};
   constexpr std::array<TextOffsetRelocation, 1> incomplete_mapping = {
@@ -4150,7 +4201,7 @@ TEST(CodeObjectPatcher, RejectsConflictingReferencedTextSymbolPlacements) {
                                                       /*defined_in_text=*/true);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 4> expanded_text = {0xBF800000u, 0xBF800000u, 0xBF800000u,
                                                  0xBF800000u};

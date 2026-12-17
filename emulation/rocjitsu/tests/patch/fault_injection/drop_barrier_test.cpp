@@ -5,6 +5,7 @@
 
 #include "../../analysis/static_barrier_test_targets.h"
 #include "../../dbi_test_util.h"
+#include "../../rewritable_test_util.h"
 #include "../replacement_test_util.h"
 #include "barrier_fixture.h"
 #include "barrier_oracle.h"
@@ -419,162 +420,6 @@ TEST_P(FaultDropBarrierFamily, ExactSiblingSelectionAndCandidateCorruption) {
       EXPECT_EQ(error.code, FaultMutationErrorCode::ValidationFailure);
     }
   }
-}
-
-TEST_P(FaultDropBarrierFamily, PreservesAdditionalExecutableSection) {
-  const DropTargetRow &row = GetParam();
-  std::vector<uint8_t> image = make_barrier_elf_for_target(row, make_barrier_words(row));
-  const AmdGpuCodeObject original(image.data(), image.size());
-  ASSERT_TRUE(original.is_valid());
-  std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
-  const std::vector<Elf64_Shdr>::const_iterator data =
-      std::ranges::find_if(sections, [](const Elf64_Shdr &candidate) {
-        return candidate.sh_type == SHT_PROGBITS && (candidate.sh_flags & SHF_ALLOC) != 0 &&
-               (candidate.sh_flags & SHF_EXECINSTR) == 0;
-      });
-  ASSERT_NE(data, sections.end());
-  const size_t data_index = static_cast<size_t>(data - sections.begin());
-  const Elf64_Shdr section = *data;
-  Elf64_Ehdr header = {};
-  std::memcpy(&header, image.data(), sizeof(header));
-  // Descriptors are data, not instructions. Keep them separate from the real
-  // executable sibling while sharing its loaded mapping.
-  const std::array<uint32_t, 2> sibling_words = {checked_encoding(build_s_nop(0, row.arch)),
-                                                 checked_encoding(build_s_endpgm(row.arch))};
-  const uint64_t sibling_offset = section.sh_offset + section.sh_size;
-  const Elf64_Shdr sibling = {.sh_name = 0,
-                              .sh_type = SHT_PROGBITS,
-                              .sh_flags = SHF_ALLOC | SHF_EXECINSTR,
-                              .sh_addr = section.sh_addr + section.sh_size,
-                              .sh_offset = sibling_offset,
-                              .sh_size = sizeof(sibling_words),
-                              .sh_link = 0,
-                              .sh_info = 0,
-                              .sh_addralign = sizeof(uint32_t),
-                              .sh_entsize = 0};
-  const uint8_t *sibling_bytes = reinterpret_cast<const uint8_t *>(sibling_words.data());
-  image.insert(image.begin() + sibling_offset, sibling_bytes,
-               sibling_bytes + sizeof(sibling_words));
-  for (Elf64_Shdr &shifted : sections) {
-    if (shifted.sh_offset >= sibling_offset) {
-      shifted.sh_offset += sizeof(sibling_words);
-    }
-  }
-  const size_t sibling_index = sections.size();
-  sections.push_back(sibling);
-  header.e_shoff += sizeof(sibling_words);
-  header.e_shnum = static_cast<uint16_t>(sections.size());
-  image.resize(header.e_shoff + sections.size() * sizeof(Elf64_Shdr));
-  std::optional<std::vector<Elf64_Phdr>> segments =
-      read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
-  ASSERT_TRUE(segments);
-  const std::vector<Elf64_Phdr>::iterator data_load =
-      std::ranges::find_if(*segments, [&](const Elf64_Phdr &segment) {
-        return segment.p_type == PT_LOAD && segment.p_offset == section.sh_offset;
-      });
-  ASSERT_NE(data_load, segments->end());
-  data_load->p_filesz += sizeof(sibling_words);
-  data_load->p_memsz += sizeof(sibling_words);
-  data_load->p_flags |= PF_X;
-  std::memcpy(image.data(), &header, sizeof(header));
-  std::memcpy(image.data() + header.e_phoff, segments->data(),
-              segments->size() * sizeof(Elf64_Phdr));
-  std::memcpy(image.data() + header.e_shoff, sections.data(), sections.size() * sizeof(Elf64_Shdr));
-  const FaultMutationContext context(image);
-  ASSERT_TRUE(context.source().is_valid());
-  ASSERT_EQ(context.source().text_sections().size(), 1u);
-  ASSERT_EQ(context.source().allocated_executable_sections().size(), 2u);
-  std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), row.target);
-  ASSERT_TRUE(decoder);
-  std::array<uint32_t, 2> decoded_words = {};
-  std::memcpy(decoded_words.data(), image.data() + sibling.sh_offset, sizeof(decoded_words));
-  constexpr std::array<std::string_view, 2> mnemonics = {"s_nop", "s_endpgm"};
-  for (size_t index = 0; index < decoded_words.size(); ++index) {
-    const DecodeResult instruction =
-        decoder->decode_window(std::span(decoded_words).subspan(index), index * sizeof(uint32_t));
-    ASSERT_TRUE(instruction.succeeded());
-    EXPECT_EQ(instruction.value()->size(), sizeof(uint32_t));
-    EXPECT_EQ(instruction.value()->mnemonic(), mnemonics[index]);
-  }
-  FaultMutationError error;
-  const FailureOr<FaultBarrierInventory> inventory =
-      discover_drop_barriers(context, "test_kernel", error);
-  ASSERT_TRUE(inventory.succeeded()) << error.message;
-  const DropBarrierSelection selection = select_barrier_for_test(inventory.value());
-  const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, selection, error);
-  ASSERT_TRUE(result.succeeded()) << error.message;
-  const std::vector<uint8_t> expected = expected_drop_for_test(context, selection);
-  EXPECT_EQ(result.value().image, expected);
-  EXPECT_TRUE(matches_drop_output(context, selection, result.value().image, error).succeeded());
-  std::vector<uint8_t> candidate = result.value().image;
-  const AmdGpuCodeObject emitted(candidate.data(), candidate.size());
-  const std::vector<Elf64_Shdr> updated_sections = CodeObjectPatcher(emitted).section_headers();
-  ASSERT_EQ(updated_sections.size(), sections.size());
-  const Elf64_Shdr &updated_executable = updated_sections[sibling_index];
-  EXPECT_EQ(updated_executable.sh_flags, sibling.sh_flags);
-  ASSERT_EQ(updated_executable.sh_size, sibling.sh_size);
-  EXPECT_GT(updated_executable.sh_offset, sibling.sh_offset);
-  EXPECT_GT(updated_executable.sh_addr, sibling.sh_addr);
-  ASSERT_LE(updated_executable.sh_offset + updated_executable.sh_size, candidate.size());
-  EXPECT_EQ(std::memcmp(candidate.data() + updated_executable.sh_offset, sibling_words.data(),
-                        sizeof(sibling_words)),
-            0);
-  const Elf64_Shdr &updated_data = updated_sections[data_index];
-  EXPECT_EQ(updated_data.sh_flags, section.sh_flags);
-  ASSERT_EQ(updated_data.sh_size, section.sh_size);
-  EXPECT_EQ(updated_data.sh_flags & SHF_EXECINSTR, 0u);
-  EXPECT_GT(updated_data.sh_offset, section.sh_offset);
-  EXPECT_GT(updated_data.sh_addr, section.sh_addr);
-  ASSERT_LE(updated_data.sh_offset + updated_data.sh_size, candidate.size());
-  const FaultMutationContext mutant(candidate);
-  ASSERT_TRUE(descriptors_preserved(context, mutant));
-  const Section &original_text = *context.source().text_sections().front();
-  const Section &updated_text = *mutant.source().text_sections().front();
-  const std::vector<KernelDescriptorInfo> original_descriptors =
-      scan_kernel_descriptors(context.image(), original_text.sectionOffset(), original_text.size(),
-                              original_text.sectionHeaderIndex());
-  const std::vector<KernelDescriptorInfo> updated_descriptors =
-      scan_kernel_descriptors(mutant.image(), updated_text.sectionOffset(), updated_text.size(),
-                              updated_text.sectionHeaderIndex());
-  ASSERT_FALSE(original_descriptors.empty());
-  ASSERT_EQ(updated_descriptors.size(), original_descriptors.size());
-  std::vector<uint8_t> normalized(candidate.begin() + updated_data.sh_offset,
-                                  candidate.begin() + updated_data.sh_offset +
-                                      updated_data.sh_size);
-  for (const KernelDescriptorInfo &original_descriptor : original_descriptors) {
-    ASSERT_GE(original_descriptor.descriptor_file_offset, section.sh_offset);
-    const uint64_t relative = original_descriptor.descriptor_file_offset - section.sh_offset;
-    ASSERT_LE(relative + sizeof(original_descriptor.descriptor), section.sh_size);
-    const std::vector<KernelDescriptorInfo>::const_iterator updated_descriptor = std::ranges::find(
-        updated_descriptors, original_descriptor.kernel_name, &KernelDescriptorInfo::kernel_name);
-    ASSERT_NE(updated_descriptor, updated_descriptors.end());
-    ASSERT_GE(updated_descriptor->descriptor_file_offset, updated_data.sh_offset);
-    ASSERT_EQ(updated_descriptor->descriptor_file_offset - updated_data.sh_offset, relative);
-    EXPECT_EQ(updated_descriptor->entry_text_offset, original_descriptor.entry_text_offset);
-    ASSERT_LE(updated_text.vaddr() + original_descriptor.entry_text_offset,
-              static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
-    ASSERT_LE(updated_data.sh_addr + relative,
-              static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
-    const int64_t expected_entry =
-        static_cast<int64_t>(updated_text.vaddr() + original_descriptor.entry_text_offset) -
-        static_cast<int64_t>(updated_data.sh_addr + relative);
-    EXPECT_EQ(updated_descriptor->descriptor.kernel_code_entry_byte_offset, expected_entry);
-    std::memcpy(normalized.data() + relative +
-                    offsetof(amdhsa::kernel_descriptor_t, kernel_code_entry_byte_offset),
-                &original_descriptor.descriptor.kernel_code_entry_byte_offset,
-                sizeof(original_descriptor.descriptor.kernel_code_entry_byte_offset));
-  }
-  EXPECT_TRUE(
-      std::ranges::equal(normalized, std::span(image).subspan(section.sh_offset, section.sh_size)));
-  EXPECT_TRUE(std::ranges::equal(context.image(), image));
-  EXPECT_EQ(std::memcmp(context.source().image_data(), image.data(), image.size()), 0);
-  candidate[updated_executable.sh_offset] ^= 1;
-  EXPECT_TRUE(matches_drop_output(context, selection, candidate, error).failed());
-  EXPECT_EQ(error.code, FaultMutationErrorCode::ValidationFailure);
-  candidate[updated_executable.sh_offset] ^= 1;
-  candidate[updated_data.sh_offset] ^= 1;
-  EXPECT_TRUE(matches_drop_output(context, selection, candidate, error).failed());
-  EXPECT_EQ(error.code, FaultMutationErrorCode::ValidationFailure);
 }
 
 TEST_P(FaultDropBarrierFamily, RejectsDefaultAndForeignSelection) {
@@ -1155,7 +1000,8 @@ TEST(FaultDropBarrier, RejectsDeclaredExecutableOwnerOutsideAnalyzedText) {
   const FaultMutationContext context(image);
   ASSERT_TRUE(context.source().is_valid());
   ASSERT_EQ(context.source().allocated_executable_sections().size(), 2u);
-  // Generic replacement can preserve this layout without proving recipe ownership.
+  // ElfAssumption::OneExecutableText refuses the second executable section for generic
+  // replacement and for discovery alike, before discovery looks for owners outside .text.
   const Section &text = *context.source().text_sections().front();
   InstructionReplacement replacement = {.expected_bytes = std::vector<uint8_t>(4),
                                         .replacement_bytes = std::vector<uint8_t>(4)};
@@ -1168,13 +1014,12 @@ TEST(FaultDropBarrier, RejectsDeclaredExecutableOwnerOutsideAnalyzedText) {
                           .probe_args = {},
                           .replacement = std::move(replacement)});
   const InstrumentedCodeObject emitted = instrumentor.patch();
-  ASSERT_TRUE(emitted.errors.empty()) << emitted.errors.front();
-  EXPECT_FALSE(emitted.elf_bytes.empty());
-  ASSERT_EQ(emitted.sites.size(), 1u);
+  EXPECT_TRUE(emitted.elf_bytes.empty());
+  test_support::expect_elf_assumption_refusal(emitted.edit_error, ElfAssumption::OneExecutableText);
   FaultMutationError error;
   EXPECT_TRUE(discover_drop_barriers(context, "test_kernel", error).failed());
   EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-  EXPECT_NE(error.message.find("executable owners outside .text"), std::string::npos);
+  EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::OneExecutableText));
 }
 
 TEST(FaultDropBarrier, MultiTextHasAnExplicitDiagnostic) {
@@ -1593,8 +1438,15 @@ TEST(FaultDropBarrier, AcceptsTouchingAndEmptyFileRangesAtDisjointAddresses) {
       {.offset = descriptor->offset + word_size, .size = 0},
   };
   for (const FixtureFileRange range : ranges) {
+    // An appended LOAD lies above the others. One above .text whose bytes start before the end
+    // of .text breaks ElfAssumption::MovedLoadsFollowText, so such a range is mapped only below
+    // the others.
+    const bool follows_text = range.offset >= text->offset + text->size;
     for (const uint32_t flags : {kElfReadPermission, kElfReadPermission | PF_X}) {
       for (const bool prepend : {false, true}) {
+        if (!prepend && !follows_text) {
+          continue;
+        }
         SCOPED_TRACE(range.offset);
         SCOPED_TRACE(range.size);
         SCOPED_TRACE(flags);
@@ -1650,9 +1502,9 @@ void exclude_trailing_text_padding(std::vector<uint8_t> &image) {
 }
 
 void prepare_descriptor_relocation_load(std::vector<uint8_t> &image) {
+  constexpr uint64_t word_size = sizeof(uint32_t);
   ASSERT_NO_FATAL_FAILURE(exclude_trailing_text_padding(image));
   edit_segment(image, FixtureLoadRange::KernelDescriptor, [](Elf64_Phdr &segment) {
-    constexpr uint64_t word_size = sizeof(uint32_t);
     segment.p_offset -= word_size;
     segment.p_vaddr -= word_size;
     segment.p_paddr -= word_size;
@@ -1660,6 +1512,29 @@ void prepare_descriptor_relocation_load(std::vector<uint8_t> &image) {
     // Keep writes beginning just before the descriptor and at its preload field loaded.
     segment.p_memsz += 2 * word_size;
   });
+  // The descriptor's section takes in the padding word and the loaded word after the descriptor
+  // too, so a loader write that begins just before the descriptor or ends after it stays in one
+  // data section (ElfAssumption::LoaderWritesInData).
+  const std::optional<FixtureFileRange> descriptor =
+      fixture_file_range(image, FixtureLoadRange::KernelDescriptor);
+  ASSERT_TRUE(descriptor);
+  Elf64_Ehdr header = {};
+  std::memcpy(&header, image.data(), sizeof(header));
+  ASSERT_EQ(header.e_shentsize, sizeof(Elf64_Shdr));
+  for (size_t index = 0; index < header.e_shnum; ++index) {
+    const uint64_t header_offset = header.e_shoff + index * sizeof(Elf64_Shdr);
+    Elf64_Shdr section = {};
+    std::memcpy(&section, image.data() + header_offset, sizeof(section));
+    if ((section.sh_flags & SHF_ALLOC) == 0 || section.sh_offset != descriptor->offset) {
+      continue;
+    }
+    section.sh_addr -= word_size;
+    section.sh_offset -= word_size;
+    section.sh_size += 2 * word_size;
+    std::memcpy(image.data() + header_offset, &section, sizeof(section));
+    return;
+  }
+  FAIL() << "no allocated section starts at the descriptor";
 }
 
 void append_descriptor_relocation(std::vector<uint8_t> &image, std::string_view entry,
@@ -1758,8 +1633,8 @@ void append_descriptor_relocation(std::vector<uint8_t> &image, std::string_view 
             dynamic ? RocrRelocationSectionMode::Dynamic
                     : RocrRelocationSectionMode::ExplicitTarget);
   if (dynamic && descriptor_delta < 0) {
-    EXPECT_FALSE(elf_relocation_place_is_allocated(header, sections, relocs, *place))
-        << "the prefix control starts in loaded padding outside allocated sections";
+    EXPECT_TRUE(elf_relocation_place_is_allocated(header, sections, relocs, *place))
+        << "the prefix control starts in the descriptor's section, before the descriptor";
   }
 }
 
