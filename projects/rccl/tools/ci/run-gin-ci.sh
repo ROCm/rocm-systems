@@ -20,7 +20,7 @@
 #                  (default: ${SLURM_SUBMIT_DIR:-$PWD}/nccl-debug)
 #   RCCL_TESTS_DIR     rccl-tests source tree (default: $WORKDIR/projects/rccl-tests)
 #   GIN_PYTEST_TIMEOUT Wall-clock cap for pytest matrix entries (default: 1800s)
-#   GIN_PYTEST_HW_CASES  mpirun cases under -k GinSdma (default: 10). Offline
+#   GIN_PYTEST_HW_CASES  mpirun cases under -k GinSdma (default: 12). Offline
 #                  parser/tier guards do not launch and are not counted.
 #   RCCL_TESTS_BCAST_GIN_TYPE  NCCL_GIN_TYPE for Broadcast pytest (default: 7)
 #   RCCL_TESTS_BCAST_TIMEOUT_S / RCCL_TESTS_BCAST_CONN_RETRIES
@@ -39,8 +39,9 @@ BENCH_TIMEOUT="${BENCH_TIMEOUT:-600s}"
 BENCH_KILL_AFTER="${BENCH_KILL_AFTER:-30s}"
 GIN_PYTEST_TIMEOUT="${GIN_PYTEST_TIMEOUT:-1800s}"
 # Hardware launches selected by rccl-gin-bcast-pytest (-k GinSdma): 6 segmented
-# (2 sizes x 3 dtypes) + scatter-allgather + pipelined scatter-allgather + 2 hang guards.
-GIN_PYTEST_HW_CASES="${GIN_PYTEST_HW_CASES:-10}"
+# (2 sizes x 3 dtypes) + scatter-allgather + pipelined scatter-allgather + 2 hang guards
+# + 2 flow-ring (-t 1, -t 2).
+GIN_PYTEST_HW_CASES="${GIN_PYTEST_HW_CASES:-12}"
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 WORKDIR="$(cd "${script_dir}/../../../.." && pwd)"

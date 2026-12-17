@@ -294,11 +294,14 @@ def test_BroadcastGinSdmaFlowRing(request, threads):
     That is 256 steps through 8 FIFO slots, so every slot is reused within one
     launch. With -t 2 only host thread 0 creates the devComms, so this also
     checks that every thread picks the flow-ring tier rather than hanging.
+    Every root runs, so the ring is cut at a different rank each time and
+    roots on thread 1 are covered.
     """
     rc, out, debug = _run_bcast_gin_sdma(
         request,
         1 * MiB,
         "int32",
+        root="all",
         extra_env=[
             "NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES=1M",
             "NCCL_GIN_ANVIL_BCAST_FLOW_CTAS=1",
@@ -546,6 +549,25 @@ def test_BroadcastGinSdmaPipelinedCaseRunsEveryRoot(monkeypatch):
     monkeypatch.setattr(module, "launch_bcast_gin_sdma", fake_launch)
     test_BroadcastGinSdmaPipelinedScatterAllgather(_FakeRequest())
     assert seen.get("root") == "all"
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_BroadcastGinSdmaFlowRingCaseRunsEveryRoot(monkeypatch, threads):
+    """The flow-ring case must cover every root at each thread count."""
+    import sys
+
+    module = sys.modules[__name__]
+    seen = {}
+
+    def fake_launch(_request, _msg_bytes, _dtype, **kwargs):
+        seen.update(kwargs)
+        return 0, _clean_bcast_output("flow-ring"), "gin-anvil-sdma"
+
+    monkeypatch.setattr(module, "BCAST_NP", 4)
+    monkeypatch.setattr(module, "launch_bcast_gin_sdma", fake_launch)
+    test_BroadcastGinSdmaFlowRing(_FakeRequest(), threads)
+    assert seen.get("root") == "all"
+    assert seen.get("threads") == threads
 
 
 def _clean_bcast_output(tier):
