@@ -279,8 +279,10 @@ int rj_internal_arith_v_cvt_pk_u16_u32_w64(uint64_t flags, uint64_t exec_mask,
 // Normalized conversions scale by 32767 (signed) or 65535 (unsigned), round once to nearest-even,
 // and saturate to [-32767,32767] or [0,65535]. NaNs map to zero. All operands hold one VGPR. Packed
 // forms put A/B in D's low/high halves; unary forms preserve the unselected D half. Floating
-// sources support ABS/NEG; FP16 sources support HIGH_A/B, unary destinations support HIGH_D. CLAMP
-// is accepted without numeric effect; unary forms also accept and ignore OMOD.
+// sources support ABS/NEG, and FP16 sources support HIGH_A/B. Unary HIGH_D selects the
+// destination half. For the unsuffixed and _gfx12 packed FP16 entries, HIGH_D copies the
+// converted A value to both halves, including A's DPP routing and sign modifiers. CLAMP
+// is accepted without numeric effect. Unary forms also accept and ignore OMOD.
 // RJ_INTERNAL_ARITH_FP16_OVFL has no effect. Host FP exception flags may change.
 
 // RDNA packed normalized conversions leave FP status unchanged. Unary normalized

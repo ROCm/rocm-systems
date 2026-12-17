@@ -6,7 +6,7 @@
 
 #include "samples.h"
 
-namespace rdna35_capture {
+namespace rdna_capture {
 
 // These form lists share operand words across opcodes. The template arguments
 // supply the fixed bits of word 0 for each encoding. The form order is part
@@ -148,7 +148,7 @@ inline constexpr std::initializer_list<Form> kPackedTernary = {
     {Vop3p, 0x1bfdfeff, 0xbf803c01},
 };
 
-inline constexpr Instruction kInstructions[] = {
+inline constexpr Instruction kGfx1151[] = {
     {"DS_BPERMUTE_B32",
      {{0xdacc0004, 0x00001008}},
      {{0x9383f7463d2f1108, 0x2d0d0a3c2ac54a9d}, {0x94adbab1b11fd1fd, 0x2d0d0a3c2ac54a9d}}},
@@ -2452,4 +2452,4 @@ inline constexpr Instruction kInstructions[] = {
      kBinaryDpp<0x3a002000, 0xd51d0000>,
      {{0x698389095a1ba425, 0x8a20763fef0f31d5}, {0x9630c5fb5478f08c, 0x8a20763fef0f31d5}}},
 };
-} // namespace rdna35_capture
+} // namespace rdna_capture
