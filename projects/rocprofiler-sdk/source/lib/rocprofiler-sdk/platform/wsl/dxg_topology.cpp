@@ -651,6 +651,10 @@ apply_node_topology(const DxgNode& node, rocprofiler_agent_t& info)
     info.gpu_id                    = props.KFDGpuID;
     info.fw_version.ui32.uCode     = props.EngineId.ui32.uCode;
     info.sdma_fw_version.uCodeSDMA = props.uCodeEngineVersions.uCodeSDMA;
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    // fw_version.uCode only has 10 bits, the full compute version goes next to uCodeSDMA.
+    info.sdma_fw_version.uCodeCompute = props.uCodeEngineVersions.uCodeCompute;
+#endif
 
     auto _uuid       = ::rocprofiler::agent::uuid_view_t{};
     _uuid.value64[0] = props.UniqueID;

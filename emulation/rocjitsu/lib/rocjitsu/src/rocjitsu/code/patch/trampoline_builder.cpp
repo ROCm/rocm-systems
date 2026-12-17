@@ -125,13 +125,8 @@ bool plan_argument_moves(std::span<const ProbeArgValue> args, const ProbeAbi &ab
     report(err, "trampoline plan: original_size must be nonzero and dword aligned");
     return false;
   }
-  if (plan.emit_original && plan.original_size != 4 && plan.original_size != 8) {
-    report(err, "trampoline plan: original_size must be 4 or 8 when relocating the original");
-    return false;
-  }
-  if (plan.patch_anchor && plan.original_size != 4 && plan.original_size != 8 &&
-      plan.original_size != 12) {
-    report(err, "trampoline plan: original_size must be 4, 8 or 12 when patching the anchor");
+  if ((plan.emit_original || plan.patch_anchor) && plan.original_size > 12) {
+    report(err, "trampoline plan: original_size must be 4, 8 or 12 for anchor replay or splice");
     return false;
   }
   const size_t expected_words = plan.original_size / sizeof(uint32_t);
@@ -325,7 +320,13 @@ util::FailureOr<SpillBracket> build_spill_bracket(const std::vector<SpillSlot> &
 } // namespace
 
 std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &plan,
-                                                        std::string *error_out) {
+                                                        std::string *error_out,
+                                                        TrampolineBuildErrorCode *error_code) {
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::InvalidPlan;
+  const auto valid_pc = [](uint64_t pc) {
+    return pc % sizeof(uint32_t) == 0 && pc <= uint64_t{INT64_MAX} - sizeof(uint32_t);
+  };
   OptionalStringDiagnosticSink record_error(error_out);
   const util::DiagnosticEmitter error(record_error);
 
@@ -338,6 +339,8 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
                        ? compute_sopp_branch_simm16(plan.anchor_offset, plan.trampoline_offset)
                        : std::optional<int16_t>{};
   if (plan.patch_anchor && !fwd) {
+    if (error_code && valid_pc(plan.anchor_offset) && valid_pc(plan.trampoline_offset))
+      *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
     report(error_out, "relocation trampoline forward branch exceeds s_branch simm16");
     return std::nullopt;
   }
@@ -359,9 +362,17 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
     body.insert(body.end(), item.words.begin(), item.words.end());
   }
 
+  if (!valid_pc(plan.trampoline_offset) ||
+      body.size() >
+          (uint64_t{INT64_MAX} - sizeof(uint32_t) - plan.trampoline_offset) / sizeof(uint32_t)) {
+    report(error_out, "relocation trampoline return coordinate is not representable");
+    return std::nullopt;
+  }
   const uint64_t return_branch_pc = plan.trampoline_offset + body.size() * sizeof(uint32_t);
   const auto ret = compute_sopp_branch_simm16(return_branch_pc, plan.return_target);
   if (plan.returns_to_kernel && !ret) {
+    if (error_code && valid_pc(plan.return_target))
+      *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
     report(error_out, "relocation trampoline return branch exceeds s_branch simm16");
     return std::nullopt;
   }
@@ -399,6 +410,8 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
     }
     out.trampoline_words.push_back(backward.value());
   }
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::None;
   return out;
 }
 
@@ -461,6 +474,13 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   // orchestrator sets plan.kernel_sgpr_count; it defaults to the conservative
   // cross-ISA allocatable limit.
   const uint32_t sgpr_bound = ordinary_sgpr_bound(plan.arch, plan.kernel_sgpr_count);
+
+  for (const ProbeArgValue &arg : plan.probe_args) {
+    if (arg.source == ProbeArgSource::AnchorSgpr && arg.register_index >= sgpr_bound) {
+      report(error_out, "guest SGPR argument exceeds the kernel's ordinary SGPR allocation");
+      return false;
+    }
+  }
 
   // The entry-storage pair holds a value produced once at kernel entry and read
   // at arbitrary later sites, so both lanes must be inside the range the temps
@@ -552,11 +572,16 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   // Target-address pair: dead, even-aligned, and not the link pair. It is
   // read by s_swappc before the probe body runs, so it may overlap
   // probe_body_clobbers.
+  if (entry_storage.intersects(observed)) {
+    report(error_out, "observed guest register overlaps persistent entry storage");
+    return false;
+  }
   if (entry_storage.intersects(save_destinations)) {
     report(error_out, "register preservation overlaps the framework's entry storage");
     return false;
   }
-  const RegisterSet target_unavail = live_at_anchor | link_pair | entry_storage | save_destinations;
+  const RegisterSet target_unavail =
+      live_at_anchor | observed | link_pair | entry_storage | save_destinations;
   const std::optional<uint16_t> target_pair = find_free_sgpr_pair(target_unavail, sgpr_bound);
   if (!target_pair) {
     report(error_out, "probe-call resource planning: no dead SGPR pair available for the probe "
@@ -631,7 +656,8 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   // A full-exec site opens the window for its own sake: the probe runs inside it
   // rather than under the anchor mask.
   const bool needs_full_mask = will_spill || !plan.register_saves.empty() ||
-                               !plan.probe_args.empty() || plan.force_full_exec;
+                               !plan.probe_args.empty() || plan.force_full_exec ||
+                               plan.cdna5_valu_spacing;
 
   // EXEC/VCC/M0 operand codes are resolved per-arch, but only when actually
   // reserving that register -- so a plan with no special-state saves (and no
@@ -657,7 +683,11 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   // Word count is derived from the resource decisions, not a fixed envelope size.
   // Each add/addc uses the 32-bit literal form (instruction + literal word) so the
   // count is independent of the (layout-dependent) addend values.
-  uint32_t envelope_words = 0;
+  if (plan.cdna5_valu_spacing && plan.arch != rocjitsu::IsaFamily::Cdna5) {
+    report(error_out, "CDNA5 VALU spacing requires a CDNA5 target");
+    return false;
+  }
+  uint32_t envelope_words = plan.cdna5_valu_spacing ? 8 : 0;
   envelope_words += 1;     // s_getpc_b64
   envelope_words += 2 + 2; // s_add_u32 + literal, s_addc_u32 + literal
   envelope_words += 1;     // s_swappc_b64
@@ -665,6 +695,9 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   // field names, a register source does not.
   for (const ProbeArgValue &arg : plan.probe_args) {
     switch (arg.source) {
+    case ProbeArgSource::AnchorSgpr:
+      envelope_words += 1;
+      break;
     case ProbeArgSource::AnchorVgpr:
       break; // Parallel copies are counted together, including cycle breaks.
     case ProbeArgSource::Immediate:
@@ -736,8 +769,11 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   return true;
 }
 
-std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const TrampolinePlan &plan,
-                                                                  std::string *error_out) {
+std::optional<TrampolineBytes>
+TrampolineBuilder::emit_probe_call(const TrampolinePlan &plan, std::string *error_out,
+                                   TrampolineBuildErrorCode *error_code) {
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::InvalidPlan;
   OptionalStringDiagnosticSink record_error(error_out, "probe-call emission: ");
   const util::DiagnosticEmitter error(record_error);
 
@@ -822,7 +858,8 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
   // special_state_saves membership.
   const bool full_mask_exec = !plan.vgpr_spills.empty() || !plan.sgpr_spills.empty() ||
                               !plan.acc_spills.empty() || !plan.probe_args.empty() ||
-                              !plan.register_saves.empty() || plan.force_full_exec;
+                              !plan.register_saves.empty() || plan.force_full_exec ||
+                              plan.cdna5_valu_spacing;
 
   // SGPR pair holding the saved anchor EXEC (populated by the save loop below).
   // Reused to restore the anchor mask before the call; always present when the
@@ -871,6 +908,17 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
     return std::nullopt;
   }
 
+  // CDNA5 ISA 5.7.2/7.12.1: scalar waits do not discharge WMMA/TRANS
+  // register hazards. These independent VALUs precede even spill source reads
+  // and temporary writes, with EXEC widened so masked guests receive spacing.
+  if (plan.cdna5_valu_spacing) {
+    if (plan.arch != rocjitsu::IsaFamily::Cdna5) {
+      report(error_out, "CDNA5 VALU spacing requires a CDNA5 target");
+      return std::nullopt;
+    }
+    env.insert(env.end(), 8, cdna5::build_vop1(cdna5::kVNopVop1)[0]);
+  }
+
   // Spill saves: store each live+clobbered register before the call.
   env.insert(env.end(), spill.prologue.begin(), spill.prologue.end());
   if (plan.probe_args.size() > kMaxProbeArgVgprs) {
@@ -883,26 +931,30 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
     report(error_out, "probe-call emission: argument block does not fit the call ABI");
     return std::nullopt;
   }
-  RegisterSet unavailable_backups = arg_registers(*argument_abi);
+  // These registers hold framework values before the envelope copies guest arguments.
+  RegisterSet overwritten_before_args;
+  for (const SpecialStateSlot &save : plan.special_state_saves) {
+    overwritten_before_args.expand({RegClass::SGPR, save.temp_base, save.width});
+  }
+  if (plan.entry_storage_base) {
+    overwritten_before_args.expand({RegClass::SGPR, *plan.entry_storage_base, 2});
+  }
+  for (const EntryRegisterCapture &capture : plan.entry_register_captures) {
+    overwritten_before_args.expand({RegClass::SGPR, capture.sgpr, 1});
+  }
+
+  RegisterSet unavailable_backups = arg_registers(*argument_abi) | overwritten_before_args;
   unavailable_backups.expand(probe_link_pair(*argument_abi));
   unavailable_backups.expand({RegClass::SGPR, target_lo, 2});
   if (plan.preserve_scc) {
     unavailable_backups.expand({RegClass::SGPR, plan.scc_temp, 1});
-  }
-  for (const SpecialStateSlot &save : plan.special_state_saves) {
-    unavailable_backups.expand({RegClass::SGPR, save.temp_base, save.width});
-  }
-  if (plan.entry_storage_base) {
-    unavailable_backups.expand({RegClass::SGPR, *plan.entry_storage_base, 2});
-  }
-  for (const EntryRegisterCapture &capture : plan.entry_register_captures) {
-    unavailable_backups.expand({RegClass::SGPR, capture.sgpr, 1});
   }
   RegisterSet register_save_destinations;
   if (!validate_register_saves(plan, {}, unavailable_backups, register_save_destinations,
                                error_out)) {
     return std::nullopt;
   }
+  overwritten_before_args |= register_save_destinations;
   for (const RegisterSave &save : plan.register_saves) {
     if (save.cls == RegClass::SGPR) {
       if (!append_scalar(build_s_mov_b32(save.destination, save.source, plan.arch, &error))) {
@@ -968,6 +1020,9 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
       case ProbeArgSource::EntryVgprLane0:
         source = "EntryVgprLane0";
         break;
+      case ProbeArgSource::AnchorSgpr:
+        source = "AnchorSgpr";
+        break;
       case ProbeArgSource::AnchorVgpr:
         source = "AnchorVgpr";
         break;
@@ -1025,6 +1080,22 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
       if (word.failed()) {
         return std::nullopt;
       }
+      env.push_back(word.value());
+      break;
+    }
+    case ProbeArgSource::AnchorSgpr: {
+      if (arg.register_index >= ordinary_sgpr_bound(plan.arch, plan.kernel_sgpr_count)) {
+        report(error_out, "probe-call emission: invalid anchor SGPR");
+        return std::nullopt;
+      }
+      if (overwritten_before_args.intersects(
+              {.cls = RegClass::SGPR, .index = arg.register_index})) {
+        report(error_out, "probe-call emission: anchor SGPR overwritten before argument capture");
+        return std::nullopt;
+      }
+      const auto word = build_v_mov_b32_src(vdst, arg.register_index, plan.arch, &error);
+      if (word.failed())
+        return std::nullopt;
       env.push_back(word.value());
       break;
     }
@@ -1248,7 +1319,7 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
   std::vector<InlineAsmItem> &items =
       after_original ? emit_plan.after_items : emit_plan.before_items;
   items.push_back(InlineAsmItem{.words = std::move(env)});
-  return build(emit_plan, error_out);
+  return build(emit_plan, error_out, error_code);
 }
 
 } // namespace rocjitsu

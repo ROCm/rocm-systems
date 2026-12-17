@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -15,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -467,6 +470,44 @@ TEST_F(NetIbGinMicrotest, AllGather_SecondRegistrationFailureReleasesFirstHandle
   EXPECT_EQ(deregMr.calls, 1);
 }
 
+// ncclCommAbort while the peer never answers: the ring stops after one poll and releases both registrations.
+TEST_F(NetIbGinMicrotest, AllGather_AbortFlagStopsPollingAndReleasesBothRegistrations) {
+  ncclGinIbCollComm coll{};
+  coll.rank = 0;
+  coll.nranks = 2;
+  volatile uint32_t abortFlag = 1;
+  coll.abortFlag = &abortFlag;
+  int registration = 1;
+  ScopedHook regMr(g_ginNetRegMr, [&](void*, void*, size_t, int, void** handle) {
+    *handle = &registration;
+    return ncclSuccess;
+  });
+  ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
+  int request = 1;
+  ScopedHook isend(g_ginNetIsend, [&](void*, void*, size_t, int, void*, void*, void** posted) {
+    *posted = &request;
+    return ncclSuccess;
+  });
+  ScopedHook irecv(g_ginNetIrecv, [&](void*, int, void**, size_t*, int*, void**, void**, void** posted) {
+    *posted = &request;
+    return ncclSuccess;
+  });
+  // Never completes; the error after many polls only bounds a ring that ignores the abort.
+  int polls = 0;
+  ScopedHook test(g_ginNetTest, [&](void*, int* done, int*) {
+    *done = 0;
+    return ++polls > 1000 ? ncclSystemError : ncclSuccess;
+  });
+  int source = 7;
+  int gathered[2] = {};
+
+  EXPECT_EQ(ncclGinIbAllGather(&coll, &source, gathered, sizeof(source)), ncclInternalError);
+  EXPECT_EQ(isend.calls, 1);
+  EXPECT_EQ(irecv.calls, 1);
+  EXPECT_EQ(test.calls, 2);
+  EXPECT_EQ(deregMr.calls, 2);
+}
+
 TEST_F(NetIbGinMicrotest, AllToAll_ExtractsLocalRankColumnAndFreesScratch) {
   ncclGinIbCollComm coll{};
   coll.rank = 1;
@@ -619,8 +660,12 @@ TEST_F(NetIbGinMicrotest, ProxyConnect_GdrSupportedBuildsProxyConnection) {
   });
   void* coll = nullptr;
 
-  ASSERT_EQ(ncclRmaIbProxyConnect(nullptr, handles, 1, 0, &listen, &coll, nullptr), ncclSuccess);
+  volatile uint32_t abortFlag = 0;
+
+  ASSERT_EQ(ncclRmaIbProxyConnect(nullptr, handles, 1, 0, &listen, &coll, &abortFlag), ncclSuccess);
   ASSERT_NE(coll, nullptr);
+  // The RMA proxy's connect hands its abort flag on, so createContext and the barriers can stop on abort.
+  EXPECT_EQ(static_cast<ncclGinIbCollComm*>(coll)->abortFlag, &abortFlag);
   g_hostAllocs.Free(coll);
 }
 
@@ -901,9 +946,32 @@ TEST_F(NetIbGinMicrotest, CreateContext_PeerArrayWithoutSelfStillConnectsSelf) {
   g_hostAllocs.Free(contexts);
 }
 
+// ncclCommAbort while a peer never connects back: the context build stops after one accept and closes the listener.
+TEST_F(NetIbGinMicrotest, CreateContext_AbortFlagStopsWaitingForAnAccept) {
+  GinCreateContextScene scene(/*nranks=*/2, /*rank=*/0);
+  volatile uint32_t abortFlag = 1;
+  scene.coll.abortFlag = &abortFlag;
+  // The error after many tries only bounds a loop that ignores the abort.
+  int tries = 0;
+  ScopedHook acceptLate(g_ginAccept, [&](void*, void** comm, ncclNetDeviceHandle_t**, int) {
+    *comm = nullptr;
+    return ++tries > 1000 ? ncclSystemError : ncclSuccess;
+  });
+  ncclRmaConfig_t config{};
+  config.nContexts = 1;
+  void* contexts = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(ncclRmaIbProxyCreateContext(&scene.coll, &config, &contexts), ncclInternalError);
+  EXPECT_EQ(contexts, nullptr);
+  EXPECT_EQ(acceptLate.calls, 1);
+  EXPECT_EQ(scene.closeListen.calls, 1);
+  EXPECT_EQ(scene.isend.calls, 0);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
+}
+
 // AICOMRCCL-3094: partial context creation must release child arrays allocated
 // before a later child allocation fails.
-TEST_F(NetIbGinMicrotest, DISABLED_CreateContext_PartialAllocationFailureReleasesEarlierChildren) {
+TEST_F(NetIbGinMicrotest, CreateContext_PartialAllocationFailureReleasesEarlierChildren) {
   ncclGinIbCollComm coll{};
   coll.rank = 0;
   coll.nranks = 1;
@@ -917,6 +985,15 @@ TEST_F(NetIbGinMicrotest, DISABLED_CreateContext_PartialAllocationFailureRelease
     return ncclSuccess;
   });
   ScopedHook closeListen(g_ginNetCloseListen, [](void*) { return ncclSuccess; });
+  // The cleanup walks every peer slot; none was connected, so each close gets no comm.
+  ScopedHook closeSend(g_ginNetCloseSend, [](void* comm) {
+    EXPECT_EQ(comm, nullptr);
+    return ncclSuccess;
+  });
+  ScopedHook closeRecv(g_ginNetCloseRecv, [](void* comm) {
+    EXPECT_EQ(comm, nullptr);
+    return ncclSuccess;
+  });
   // top-level context, handles, fullSendComm, then fullRecvComm
   g_hostAllocs.failCall = 4;
   ncclRmaConfig_t config{};
@@ -928,9 +1005,51 @@ TEST_F(NetIbGinMicrotest, DISABLED_CreateContext_PartialAllocationFailureRelease
   EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 
+// AICOMRCCL-4266: a peer connection that fails midway (the NIC rejecting a QP once its queue budget is spent)
+// closes what the earlier peers already opened, in both directions, and leaves nothing allocated.
+TEST_F(NetIbGinMicrotest, CreateContext_PeerConnectFailureClosesEarlierPeersAndFreesContext) {
+  GinCreateContextScene scene(/*nranks=*/3, /*rank=*/0);
+  int peerArray[] = {0, 1, 2};
+  ncclRmaConfig_t config{};
+  config.nContexts = 1;
+  config.peerArray = peerArray;
+  config.peerArrayCount = 3;
+  int connects = 0;
+  ScopedHook secondFails(g_ginConnect, [&](void*, int, void*, void** comm, ncclNetDeviceHandle_t**, int, int) {
+    if (++connects == 2) return ncclSystemError;
+    *comm = &scene.sendToken;
+    return ncclSuccess;
+  });
+  // Only the established connections are closed; empty slots reach the plugin as nullptr.
+  std::vector<void*> closedSends, closedRecvs;
+  ScopedHook closeSend(g_ginNetCloseSend, [&](void* comm) {
+    if (comm != nullptr) closedSends.push_back(comm);
+    return ncclSuccess;
+  });
+  ScopedHook closeRecv(g_ginNetCloseRecv, [&](void* comm) {
+    if (comm != nullptr) closedRecvs.push_back(comm);
+    return ncclSuccess;
+  });
+  void* context = reinterpret_cast<void*>(0x1);
+
+  EXPECT_EQ(ncclRmaIbProxyCreateContext(&scene.coll, &config, &context), ncclSystemError);
+  EXPECT_EQ(context, nullptr);
+  EXPECT_EQ(connects, 2);
+  EXPECT_EQ(closedSends, (std::vector<void*>{&scene.sendToken}));
+  EXPECT_EQ(closedRecvs, (std::vector<void*>{&scene.recvToken}));
+  EXPECT_EQ(scene.closeListen.calls, 1);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
+}
+
+// AICOMRCCL-4266: ncclRmaProxyCreateContext's cleanup destroys a context whose plugin createContext failed, which
+// the plugin never returned.
+TEST_F(NetIbGinMicrotest, DestroyContext_NullContextIsANoOp) {
+  EXPECT_EQ(ncclRmaIbProxyDestroyContext(nullptr), ncclSuccess);
+}
+
 // AICOMRCCL-3094: failure after peers are established must close both
 // directions and free all context allocations.
-TEST_F(NetIbGinMicrotest, DISABLED_CreateContext_BarrierFailureClosesEstablishedPeersAndFreesContext) {
+TEST_F(NetIbGinMicrotest, CreateContext_BarrierFailureClosesEstablishedPeersAndFreesContext) {
   ncclGinIbCollComm coll{};
   coll.rank = 0;
   coll.nranks = 1;
@@ -1352,6 +1471,42 @@ TEST_F(NetIbGinMicrotest, Test_ErrorCompletionReturnsRemoteErrorWithoutCompletin
   EXPECT_EQ(done, 0);
   EXPECT_EQ(scene.send.ginSeq.completed, 0u);
   ncclIbFreeRequest(req);
+}
+
+// The failure is wc[1] of the poll: the warning must name devs[0] and remDevs[0], not index them by the
+// completion's batch position, since a single-port request has no devBases[1].
+TEST_F(NetIbGinMicrotest, Test_ErrorCompletionBehindSuccessLogsFirstDeviceGids) {
+  GinDataScene scene;
+  scene.send.devs[0].base.gidInfo.link_layer = IBV_LINK_LAYER_ETHERNET;
+  ASSERT_EQ(inet_pton(AF_INET6, "fe80::1", &scene.send.devs[0].base.gidInfo.localGid), 1);
+  ASSERT_EQ(inet_pton(AF_INET6, "fe80::2", &scene.send.base.remDevs[0].remoteGid), 1);
+  ncclIbRequest* first = scene.PostPut();
+  ncclIbRequest* failed = scene.PostPut();
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(failed, nullptr);
+  scene.QueueCompletion(first);
+  scene.QueueCompletion(failed, IBV_WC_REM_ACCESS_ERR);
+  ScopedHook getAddr(g_ncclSocketGetAddr, [](ncclSocket*, ncclSocketAddress* addr) {
+    std::memset(addr, 0, sizeof(*addr));
+    return ncclSuccess;
+  });
+  ScopedHook toString(g_ncclSocketToString, [](const ncclSocketAddress*, char* line, size_t length, int) {
+    std::snprintf(line, length, "test-peer");
+    return line;
+  });
+  std::string warnings;
+  ScopedHook debugLog(g_ncclDebugLog, [&](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
+    if (level == NCCL_LOG_WARN) warnings += msg;
+  });
+  int done = 0;
+
+  EXPECT_EQ(ncclRmaIbProxyTest(nullptr, failed, &done), ncclRemoteError);
+  EXPECT_EQ(done, 0);
+  EXPECT_EQ(scene.send.ginSeq.completed, first->id);
+  EXPECT_NE(warnings.find("fe80::1"), std::string::npos) << warnings;
+  EXPECT_NE(warnings.find("fe80::2"), std::string::npos) << warnings;
+  ncclIbFreeRequest(first);
+  ncclIbFreeRequest(failed);
 }
 
 TEST_F(NetIbGinMicrotest, Test_PollFailurePropagatesWithoutCompletingRequest) {

@@ -190,6 +190,7 @@ declare -A TEST_NUMBERS=(
   ["signalwaituntil"]="173"
   ["qp_putnbi_poll"]="174"
   ["sdma_putnbi_poll"]="175"
+  ["signal_ops_on_stream"]="176"
   ["tile_put_rowmajor_start_coord"]="177"
   ["tile_get_rowmajor_start_coord"]="178"
   ["tile_put_wave_rowmajor_start_coord"]="179"
@@ -208,19 +209,20 @@ declare -A TEST_NUMBERS=(
   ["tile_get_wave_3d"]="192"
   ["tile_put_wave_4d"]="193"
   ["tile_get_wave_4d"]="194"
-  ["signal_ops_on_stream"]="195"
-  ["tile_put_3d_strided"]="196"
-  ["tile_get_3d_strided"]="197"
-  ["tile_put_wg_3d_strided"]="198"
-  ["tile_get_wg_3d_strided"]="199"
-  ["tile_put_wave_3d_strided"]="200"
-  ["tile_get_wave_3d_strided"]="201"
-  ["tile_put_4d_strided"]="202"
-  ["tile_get_4d_strided"]="203"
-  ["tile_put_wg_4d_strided"]="204"
-  ["tile_get_wg_4d_strided"]="205"
-  ["tile_put_wave_4d_strided"]="206"
-  ["tile_get_wave_4d_strided"]="207"
+  ["tile_put_3d_strided"]="195"
+  ["tile_get_3d_strided"]="196"
+  ["tile_put_wg_3d_strided"]="197"
+  ["tile_get_wg_3d_strided"]="198"
+  ["tile_put_wave_3d_strided"]="199"
+  ["tile_get_wave_3d_strided"]="200"
+  ["tile_put_4d_strided"]="201"
+  ["tile_get_4d_strided"]="202"
+  ["tile_put_wg_4d_strided"]="203"
+  ["tile_get_wg_4d_strided"]="204"
+  ["tile_put_wave_4d_strided"]="205"
+  ["tile_get_wave_4d_strided"]="206"
+  ["host_putmem_signal"]="207"
+  ["host_putmem_signal_add"]="208"
 )
 
 # Detect which runtime to use
@@ -376,6 +378,9 @@ ExecTest_SLR() {
   if [[ -n "${ROCSHMEM_TEST_USE_DEFAULT_STREAM:-}" ]]; then
     env_vars+=("ROCSHMEM_TEST_USE_DEFAULT_STREAM=$ROCSHMEM_TEST_USE_DEFAULT_STREAM")
   fi
+  if [[ -n "${ROCSHMEM_HOST_TRANSPORT:-}" ]]; then
+    env_vars+=("ROCSHMEM_HOST_TRANSPORT=$ROCSHMEM_HOST_TRANSPORT")
+  fi
   if [[ "$TEST_NAME" == "buffer_register_symmetric" &&
         "${selected_backend:-}" == gda* ]]; then
     env_vars+=("ROCSHMEM_DISABLE_MIXED_IPC=1")
@@ -408,9 +413,9 @@ ExecTest_SLR() {
 
   # Add environment variables and application
   if (( NUM_WF > 0 )); then
-    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
+    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" --num-wf "$NUM_WF" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
   else
-    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap} ${ROCSHMEM_TEST_ARGS:-} )
+    cmd+=("env" "${env_vars[@]}" "$APP" -a "$TEST_NUM" -w "$NUM_WG" -z "$NUM_THREADS" ${NOVERIF:+-noverif} -localbuftype ${LOCALBUFTYPE:-heap})
   fi
 
   if [[ "" != "$MAX_MSG_SIZE" ]]
@@ -557,6 +562,7 @@ ExecTest_MPI() {
         ${ROCSHMEM_MAX_NUM_HOST_CONTEXTS:+-x "ROCSHMEM_MAX_NUM_HOST_CONTEXTS=$ROCSHMEM_MAX_NUM_HOST_CONTEXTS"}
         ${ROCSHMEM_TEST_USE_DEFAULT_STREAM:+-x "ROCSHMEM_TEST_USE_DEFAULT_STREAM=$ROCSHMEM_TEST_USE_DEFAULT_STREAM"}
         ${ROCSHMEM_TEST_UUID:+-x "ROCSHMEM_TEST_UUID=$ROCSHMEM_TEST_UUID"}
+        ${ROCSHMEM_HOST_TRANSPORT:+-x "ROCSHMEM_HOST_TRANSPORT=$ROCSHMEM_HOST_TRANSPORT"}
         "${test_env_args[@]}"
         ${TIMEOUT:+--timeout "$TIMEOUT"}
         ${HOSTFILE:+--hostfile "$HOSTFILE"}
@@ -972,8 +978,8 @@ TestOnStream() {
   ExecTest  "sync_all_on_stream"     2  1           1
   ExecTest  "alltoallmem_on_stream"  2  1           64        1048576
   ExecTest  "broadcastmem_on_stream" 2  1           64        1048576
-  export ROCSHMEM_MAX_NUM_CONTEXTS=1024
-  export ROCSHMEM_MAX_NUM_HOST_CONTEXTS=1024
+  export ROCSHMEM_MAX_NUM_CONTEXTS=256
+  export ROCSHMEM_MAX_NUM_HOST_CONTEXTS=256
   ExecTest  "reduce_on_stream"       2  1           64        1048576
   unset ROCSHMEM_MAX_NUM_CONTEXTS
   unset ROCSHMEM_MAX_NUM_HOST_CONTEXTS
@@ -1020,6 +1026,24 @@ TestHostRma() { #AIROCSHMEM-419
   ExecTest  "host_amo_all_pes"    $npes    1      1
   ExecTest  "host_amo_self"       $npes    1      1
   ROCSHMEM_TEST_UUID=$saved_uuid
+}
+
+TestHostVerbs() {
+  ##############################################################################
+  #       | Name                    | Ranks | WGs | Threads | Max Msg Size    #
+  # Host put-with-signal over the verbs host transport. putmem_signal and      #
+  # signal query are implemented only on the verbs host path, so these run     #
+  # with ROCSHMEM_HOST_TRANSPORT=verbs and need a USE_HOST_VERBS build, the GDA #
+  # backend, and an RDMA-capable NIC.                                          #
+  ##############################################################################
+  local saved_uuid=$ROCSHMEM_TEST_UUID
+  local saved_transport=$ROCSHMEM_HOST_TRANSPORT
+  ROCSHMEM_TEST_UUID=1
+  ROCSHMEM_HOST_TRANSPORT=verbs
+  ExecTest  "host_putmem_signal"       2        1      1        65536
+  ExecTest  "host_putmem_signal_add"   2        1      1        65536
+  ROCSHMEM_TEST_UUID=$saved_uuid
+  ROCSHMEM_HOST_TRANSPORT=$saved_transport
 }
 
 TestOther() {
@@ -1085,7 +1109,7 @@ TestOther() {
   else echo "Skip:   flood_* (AIROCSHMEM-324: RO flood tests fail in UCX)"; fi
 
   # This test requires more contexts than workgroups
-  export ROCSHMEM_MAX_NUM_CONTEXTS=1024
+  export ROCSHMEM_MAX_NUM_CONTEXTS=256
   ExecTest  "teamctxinfra"        2       1            1
   ExecTest  "teamctxsingleinfra"  2       1            1
   ExecTest  "teamctxblockinfra"   4       1            1
@@ -1096,7 +1120,7 @@ TestOther() {
   ExecTest  "teamctxsharedinfra"  5       1            1
   ExecTest  "teamctxsubsetparentinfra" 4  1            1
   ExecTest  "teamctxsubsetparentinfra" 5  1            1
-  export ROCSHMEM_MAX_NUM_HOST_CONTEXTS=1024
+  export ROCSHMEM_MAX_NUM_HOST_CONTEXTS=256
   ExecTest  "host_ctx_create"          2       1            1
   if [[ $TEST != ro* ]]; then # host team sync/barrier hangs on RO
   ExecTest  "hostteamsyncbarrier"      2  1            1
@@ -1416,6 +1440,13 @@ case $TEST in
     # Host non-MPI IPC tests are only supported on IPC backend
     if [[ ! "$TEST" =~ ^(gda|ro) ]]; then
       TestHostRma
+    fi
+    ;;
+  *"hostverbs")
+    if grep -q "USE_HOST_VERBS.*: ON" <<< "$ROCSHMEM_BUILD_INFO"; then
+      TestHostVerbs
+    else
+      echo "Skip: hostverbs tests require the verbs host layer (USE_HOST_VERBS=OFF in this build)"
     fi
     ;;
   *"host")

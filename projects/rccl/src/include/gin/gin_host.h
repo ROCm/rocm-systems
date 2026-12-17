@@ -99,6 +99,7 @@ ncclResult_t ncclGetGinType(struct ncclComm* comm, ncclGinType_t* ginType);
 ncclResult_t ncclGetRailedGinType(struct ncclComm* comm, ncclGinType_t* ginType);
 // True if ginType is among the comm's active backends, whether or not it is the
 // default that ncclGetGinType reports. Same connectivity and finalize gates.
+// False for Anvil SDMA on a splitShare child that ncclGinConnectOnce rejects.
 bool ncclGinTypeActive(struct ncclComm* comm, ncclGinType_t ginType);
 
 // FIXME change to ncclGinState instead of ncclComm, no need to pass comm
@@ -122,6 +123,13 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
                              ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
                              uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS],
                              int winFlags, bool multiSegment = false, int memType = NCCL_PTR_CUDA);
+// RCCL: one GIN window over several physical segments; with comm->rcclMultiSegRma GIN proxies get fd -1
+// (see transport/rccl_mseg.h).
+ncclResult_t rcclGinRegisterMultiSeg(
+  struct ncclComm* comm, void* address, size_t size,
+  void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags, int memType);
 ncclResult_t ncclGinDeregister(struct ncclComm* comm,
                                void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
                                uint32_t const ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS]);

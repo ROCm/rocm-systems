@@ -136,9 +136,10 @@ int localRankOf(MPI_Comm world) {
 /* =====================================================================
  * Device kernels — call the bitcode thunks (not the templates).
  *
- * ncclGin_C_init / ncclTeam* are NCCL_DEVICE_INLINE helpers from the staged
- * headers (they inline into the kernel); only the four nccl*BarrierSession*
- * symbols are external thunks resolved from librccl_device.bc.
+ * The ncclGin_C constructor and ncclTeam* are NCCL_DEVICE_INLINE helpers from
+ * the staged headers (they inline into the kernel); only the four
+ * nccl*BarrierSession* symbols are external thunks resolved from
+ * librccl_device.bc.
  * ==================================================================== */
 
 /* [C1] GIN-only rail barrier: Init once, then Sync `iters` times. Each Sync

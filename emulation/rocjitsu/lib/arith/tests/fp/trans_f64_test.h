@@ -97,15 +97,16 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
                  : scenario % 3 == 1 ? 0x7ff0000000000000ULL
                                      : 1ULL);
       }
-      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                       (scenario & 1 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
-                       (scenario & 4 ? RJ_ARITH_FP_IEEE_MODE : 0) |
-                       (scenario & 2 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
-                       (!Gfx12 && (scenario & 8) ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) |
+      uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                       (scenario & 1 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                       (scenario & 4 ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
+                       (scenario & 2 ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
+                       (!Gfx12 && (scenario & 8) ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0) |
                        (uint64_t(scenario >> 5) & 3) << 24;
-      uint64_t mode = ((uint64_t(scenario) & 3) << 6) | (scenario & 4 ? RJ_ARITH_ALU_CLAMP : 0) |
-                      (scenario & 8 ? RJ_ARITH_ALU_ABS_A : 0) |
-                      (scenario & 16 ? RJ_ARITH_ALU_NEG_A : 0);
+      uint64_t mode = ((uint64_t(scenario) & 3) << 6) |
+                      (scenario & 4 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                      (scenario & 8 ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                      (scenario & 16 ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
       if (scenario >= 128) {
         mode = 0; // Keep the datapath result observable without CLAMP/OMOD.
       }
@@ -114,13 +115,13 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
       int destination = 1 + scenario % 2;
       auto expected = input;
       ASSERT_EQ(call(flags, exec_mask, mode, expected.v + destination, expected.v, nullptr),
-                RJ_ARITH_SUCCESS);
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (auto cpu : cpus) {
         auto actual = input;
         uint32_t status = 0x80000000U;
         SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu);
         ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v + destination, actual.v, &status),
-                  RJ_ARITH_SUCCESS);
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80000000U);
         for (int lane = 0; lane < Lanes; ++lane) {
           ASSERT_EQ(read_fp(actual.v + destination, lane, 64),
@@ -142,14 +143,14 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
         write_fp(input.v, lane, 64,
                  0x3ff0000000000000ULL | (((window << 24) + base + uint64_t(lane)) << (52 - bits)));
       }
-      const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       auto expected = input;
       ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), 0, expected.v + 2, expected.v, nullptr),
-                RJ_ARITH_SUCCESS);
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (auto cpu : cpus) {
         auto actual = input;
         ASSERT_EQ(call(flags | cpu, ~WaveMask<Lanes>(0), 0, actual.v + 2, actual.v, nullptr),
-                  RJ_ARITH_SUCCESS);
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           ASSERT_EQ(read_fp(actual.v + 2, lane, 64), read_fp(expected.v + 2, lane, 64))
               << base << '/' << cpu << '/' << lane;
@@ -172,36 +173,31 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
         for (int d : {1, 2}) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << scenario << '/' << d);
-          bool precise = semantics != RJ_ARITH_SEMANTICS_LOOSE;
+          bool precise = semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
           auto input = random_input;
-          uint64_t mode =
-              (scenario & 1 ? RJ_ARITH_ALU_NEG_A : 0) | (scenario & 2 ? RJ_ARITH_ALU_ABS_A : 0) |
-              ((uint64_t(scenario >> 2) & 3) << 6) | (scenario & 16 ? RJ_ARITH_ALU_CLAMP : 0);
+          uint64_t mode = (scenario & 1 ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0) |
+                          (scenario & 2 ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                          ((uint64_t(scenario >> 2) & 3) << 6) |
+                          (scenario & 16 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
           if (precise) {
             // Empirical math outputs come from goldens, not a libm oracle.
             for (int lane = 0; lane < Lanes; ++lane) {
               write_fp(input.v, lane, 64, trans_f64_inputs[lane % 32]);
             }
-            mode &= ~(RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A);
+            mode &= ~(RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A);
           }
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000040U;
-          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                           : RJ_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, &status),
-                    wanted);
-          // No semantics reports FP status; none may access the supplied storage.
-          EXPECT_EQ(status, 0x80000040U);
-          if (wanted) {
-            actual.expect_preserved(input, 0, 0);
-            continue;
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            EXPECT_EQ(status, 0x80000040U);
           }
           // gfx11 disables OMOD when output denormals are preserved, as here.
           uint32_t effective = uint32_t(mode);
           if (!Gfx12) {
-            effective &= ~RJ_ARITH_ALU_OMOD_MASK;
+            effective &= ~RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
           }
           for (int lane = 0; lane < Lanes; ++lane) {
             if (!((exec_mask >> lane) & 1)) {
@@ -216,12 +212,12 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
                   op, modified_fp(fp_value(read_fp(input.v, lane, 64), 64), mode, 0));
             }
             expected = omod_f64_reference(expected, effective);
-            if (effective & RJ_ARITH_ALU_CLAMP) {
+            if (effective & RJ_INTERNAL_ARITH_ALU_CLAMP) {
               expected = !(expected > 0) ? 0 : std::min(expected, 1.0);
             }
             expect_fp(read_fp(actual.v + d, lane, 64), fp_bits(expected, 64), 64,
-                      precise ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                              : RJ_ARITH_SEMANTICS_LOOSE,
+                      precise ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                              : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                       /*atol=*/0, /*rtol=*/1e-15);
           }
           actual.expect_preserved(input, d, 2);
@@ -230,8 +226,8 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
     }
   }
   auto unchanged = random_input;
-  uint64_t known =
-      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
+  uint64_t known = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                   RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP;
   expect_alu_invalid_flags<false>(
       [&](auto f, auto m) {
         uint32_t status = 0x80000040U;

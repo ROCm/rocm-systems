@@ -49,15 +49,15 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_buffer.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/buffer_format.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/buffer_format.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -93,6 +93,109 @@ TEST(BufferFormatTest, Gfx11TwoBitSnormRoundsHalfAwayFromZero) {
       EXPECT_EQ(std::bit_cast<uint32_t>(packed), (format == 33 ? red_two_bit : alpha_two_bit)[i]);
     }
   }
+}
+
+TEST(BufferFormatTest, Gfx11Float16StoresRoundTowardZeroAndSaturateFiniteOverflow) {
+  struct Case {
+    uint32_t f32;
+    uint16_t f16;
+  };
+  // Measured on gfx1201 hardware (buffer_store_format_x with BUF_FMT_16_FLOAT).
+  constexpr std::array cases{
+      Case{0x00000000u, 0x0000u}, // +0.0
+      Case{0x80000000u, 0x8000u}, // -0.0
+      Case{0x3f800000u, 0x3c00u}, // 1.0
+      Case{0x3f801001u, 0x3c00u}, // 1.0 + >0.5 ulp_f16 -> RTZ truncates down
+      Case{0x3f801fffu, 0x3c00u}, // 1.0 + (1-eps) ulp_f16 -> RTZ
+      Case{0x3f803000u, 0x3c01u}, // tie-to-odd -> RTZ
+      Case{0xbf801fffu, 0xbc00u}, // negative RTZ toward zero
+      Case{0x387fffffu, 0x03ffu}, // just below min normal -> max subnormal
+      Case{0x337fffffu, 0x0000u}, // just below min subnormal -> 0
+      Case{0x477fe000u, 0x7bffu}, // 65504.0 (max finite f16)
+      Case{0x477ff000u, 0x7bffu}, // 65520.0 -> saturates to 0x7bff (not +Inf)
+      Case{0x47800000u, 0x7bffu}, // 65536.0 -> saturates to 0x7bff
+      Case{0x7f7fffffu, 0x7bffu}, // FLT_MAX -> saturates to 0x7bff
+      Case{0xc77ff000u, 0xfbffu}, // -65520.0 -> saturates to 0xfbff
+      Case{0xff7fffffu, 0xfbffu}, // -FLT_MAX -> saturates to 0xfbff
+      Case{0x7f800000u, 0x7c00u}, // +Inf stays +Inf
+      Case{0xff800000u, 0xfc00u}, // -Inf stays -Inf
+      Case{0x7fc00000u, 0x7e00u}, // qNaN
+      Case{0x7f800001u, 0x7c01u}, // sNaN preserves nonzero payload
+  };
+  for (auto test : cases) {
+    SCOPED_TRACE(testing::Message() << std::hex << "f32=0x" << test.f32);
+    const std::array<uint32_t, 1> source{test.f32};
+    std::array<uint8_t, 2> bytes{};
+    ASSERT_TRUE(amdgpu::pack_buffer_format(13u, identity, source, bytes,
+                                           amdgpu::BufferFormatEncoding::Gfx11)
+                    .succeeded());
+    EXPECT_EQ(std::bit_cast<uint16_t>(bytes), test.f16);
+  }
+  // Legacy Gfx9 encoding retains round-to-nearest-even until measured.
+  const std::array<uint32_t, 1> overflow{0x477ff000u};
+  std::array<uint8_t, 2> legacy{};
+  ASSERT_TRUE(amdgpu::pack_buffer_format(2u | (7u << 4), identity, overflow, legacy,
+                                         amdgpu::BufferFormatEncoding::Gfx9)
+                  .succeeded());
+  EXPECT_EQ(std::bit_cast<uint16_t>(legacy), 0x7c00u);
+}
+
+TEST(BufferFormatTest, Gfx11GeneralStoreSelectorsMatchHardwareRouting) {
+  auto sel = [](uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
+    return x | (y << 3) | (z << 6) | (w << 9);
+  };
+  const std::array<uint32_t, 4> src{0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
+  auto pack4 = [&](uint32_t format, uint32_t selectors, uint32_t count = 4,
+                   amdgpu::BufferStoreMissingChannel missing =
+                       amdgpu::BufferStoreMissingChannel::ReplicateFirst) {
+    std::array<uint8_t, 16> raw{};
+    EXPECT_TRUE(amdgpu::pack_buffer_format(format, selectors, std::span(src).first(count), raw,
+                                           amdgpu::BufferFormatEncoding::Gfx11, missing)
+                    .succeeded());
+    std::array<uint32_t, 4> out{};
+    std::memcpy(out.data(), raw.data(), raw.size());
+    return out;
+  };
+  // 4-channel (32_32_32_32_UINT, format 61): direct when s1==Y, reversed otherwise.
+  EXPECT_EQ(pack4(61, sel(4, 5, 6, 7)), (std::array{src[0], src[1], src[2], src[3]}));
+  EXPECT_EQ(pack4(61, sel(4, 4, 4, 4)), (std::array{src[3], src[3], src[3], src[3]}));
+  EXPECT_EQ(pack4(61, sel(5, 5, 5, 5)), (std::array{src[1], src[1], src[1], src[1]}));
+  EXPECT_EQ(pack4(61, sel(6, 6, 6, 6)), (std::array{src[1], src[1], src[1], src[1]}));
+  EXPECT_EQ(pack4(61, sel(7, 7, 7, 7)), (std::array{src[0], src[0], src[0], src[0]}));
+  EXPECT_EQ(pack4(61, sel(0, 1, 4, 5)), (std::array{src[2], src[3], 1u, 0u}));
+  EXPECT_EQ(pack4(61, sel(4, 0, 5, 1)), (std::array{1u, src[2], 0u, src[3]}));
+  EXPECT_EQ(pack4(61, sel(4, 5, 0, 1)), (std::array{src[0], src[1], 0u, 1u}));
+  EXPECT_EQ(pack4(61, sel(5, 6, 7, 4)), (std::array{src[3], src[0], src[1], src[2]}));
+  EXPECT_EQ(pack4(61, sel(0, 1, 4, 5), 4), (std::array{src[2], src[3], 1u, 0u}));
+  // Float constant 1 writes 1.0f on any selected channel (32_32_32_32_FLOAT, format 63).
+  EXPECT_EQ(pack4(63, sel(0, 1, 4, 5)), (std::array{src[2], src[3], 0x3f800000u, 0u}));
+  // 3-channel (32_32_32_UINT, format 58): direct s0, s1, s2.
+  EXPECT_EQ(pack4(58, sel(6, 5, 4, 0)), (std::array{src[2], src[1], src[0], 0u}));
+  EXPECT_EQ(pack4(58, sel(7, 6, 5, 4)), (std::array{src[3], src[2], src[1], 0u}));
+  EXPECT_EQ(pack4(58, sel(4, 4, 4, 0)), (std::array{src[0], src[0], src[0], 0u}));
+  // 2-channel (32_32_UINT, format 48): controlled by s0==X, s1>=4, s2>=4.
+  EXPECT_EQ(pack4(48, sel(4, 5, 0, 0)), (std::array{src[0], src[1], 0u, 0u}));
+  EXPECT_EQ(pack4(48, sel(5, 4, 0, 0)), (std::array{src[1], src[0], 0u, 0u}));
+  EXPECT_EQ(pack4(48, sel(4, 5, 6, 7)), (std::array{src[0], src[3], 0u, 0u}));
+  EXPECT_EQ(pack4(48, sel(0, 0, 4, 5)), (std::array{src[3], src[0], 0u, 0u}));
+  // Constant Y and Z store (X, W) in that order even when dst_sel_x is not X: the
+  // order flip belongs to the two shader-source branches above, not this one.
+  EXPECT_EQ(pack4(48, sel(5, 0, 0, 0)), (std::array{src[0], src[3], 0u, 0u}));
+  // 1-channel (32_UINT, format 20): s0==X ? X : W.
+  EXPECT_EQ(pack4(20, sel(4, 0, 0, 0)), (std::array{src[0], 0u, 0u, 0u}));
+  EXPECT_EQ(pack4(20, sel(0, 0, 0, 0)), (std::array{src[3], 0u, 0u, 0u}));
+  EXPECT_EQ(pack4(20, sel(0, 0, 0, 0), 1, amdgpu::BufferStoreMissingChannel::Zero),
+            (std::array{0u, 0u, 0u, 0u}));
+  // Reserved selector values 2 and 3 remain rejected.
+  std::array<uint8_t, 16> untouched{};
+  untouched.fill(0xa5);
+  EXPECT_TRUE(amdgpu::pack_buffer_format(61, sel(2, 5, 6, 7), src, untouched,
+                                         amdgpu::BufferFormatEncoding::Gfx11)
+                  .failed());
+  EXPECT_TRUE(amdgpu::pack_buffer_format(61, sel(4, 3, 6, 7), src, untouched,
+                                         amdgpu::BufferFormatEncoding::Gfx11)
+                  .failed());
+  EXPECT_EQ(untouched[0], 0xa5u);
 }
 
 TEST(BufferFormatTest, ZeroSelectorsUseA8RoutingOnlyForSingleChannelFloat32) {
@@ -311,6 +414,9 @@ TEST(BufferFormatTest, RdnaSwizzleUsesIndexOrLaneAndKeepsScalarOffsetLinear) {
   EXPECT_EQ(rdna_buffer_address(1u << 30, add_tid, 32, false, 0, 0, 0, 63).offset, 1820);
   EXPECT_EQ(rdna_buffer_address(0, add_tid, 32, true, 1, 4, 4, 5).offset, 40);
   EXPECT_EQ(rdna_buffer_address(0, add_tid, 32, false, 0, 4, 4, 5).offset, 168);
+  // Bit 30 is SWIZZLE_ENABLE: swizzle encoding 2 (bit 31 only) stays linear.
+  EXPECT_FALSE(rdna_buffer_address(2u << 30, 0, 64, true, 1, 4, 0, 0).swizzled);
+  EXPECT_EQ(rdna_buffer_address(2u << 30, 0, 64, true, 1, 4, 0, 0).offset, 68u);
 }
 
 TEST(BufferFormatTest, Cdna4FormattedLoadCanWriteLdsWithoutClobberingVgprs) {
@@ -1005,8 +1111,15 @@ TEST_P(BufferFormatExecutionTest, D16FloatRgb1ConvertsRgbAndFillsMissingChannels
 }
 
 TEST_P(BufferFormatExecutionTest, UnqualifiedStoreSelectorsAreRejectedBeforeMemoryIssue) {
+  const bool gfx11 = GetParam() == rocjitsu::IsaFamily::Rdna3 ||
+                     GetParam() == rocjitsu::IsaFamily::Rdna3_5 ||
+                     GetParam() == rocjitsu::IsaFamily::Rdna4;
   auto decoder = Decoder::create(GetParam());
-  descriptor(46, 4, 4 | (4 << 3) | (4 << 6) | (4 << 9));
+  // Reserved selector values (2/3) are rejected on all architectures; unmeasured
+  // selector patterns remain rejected on pre-Gfx11 encodings.
+  const uint32_t rejected_sel =
+      gfx11 ? (2u | (5u << 3) | (6u << 6) | (7u << 9)) : (4u | (4u << 3) | (4u << 6) | (4u << 9));
+  descriptor(46, 4, rejected_sel);
   memory.write32(0x1000, 0xa5a5a5a5u);
   std::unique_ptr<Instruction> inst;
   if (GetParam() == rocjitsu::IsaFamily::Rdna4) {
@@ -1022,9 +1135,14 @@ TEST_P(BufferFormatExecutionTest, UnqualifiedStoreSelectorsAreRejectedBeforeMemo
   EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).failed());
   EXPECT_EQ(inst->data(), nullptr);
   EXPECT_EQ(memory.read32(0x1000), 0xa5a5a5a5u);
-  for (uint32_t selectors :
-       {4u | (5u << 3) | (0u << 6) | (1u << 9), 7u | (7u << 3) | (5u << 6) | (5u << 9),
-        4u | (6u << 3) | (7u << 6) | (5u << 9)}) {
+  const std::array<uint32_t, 3> candidates =
+      gfx11 ? std::array{2u | (5u << 3) | (6u << 6) | (7u << 9),
+                         4u | (3u << 3) | (6u << 6) | (7u << 9),
+                         4u | (5u << 3) | (2u << 6) | (3u << 9)}
+            : std::array{4u | (5u << 3) | (0u << 6) | (1u << 9),
+                         7u | (7u << 3) | (5u << 6) | (5u << 9),
+                         4u | (6u << 3) | (7u << 6) | (5u << 9)};
+  for (uint32_t selectors : candidates) {
     descriptor(46, 4, selectors);
     amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
     state.is_load = false;
@@ -1101,6 +1219,8 @@ TEST_P(BufferFormatExecutionTest, ZeroSelectorsRejectUnqualifiedFormatsThroughBo
       : GetParam() == rocjitsu::IsaFamily::Rdna1 ? amdgpu::BufferFormatEncoding::Rdna1
       : GetParam() == rocjitsu::IsaFamily::Rdna2 ? amdgpu::BufferFormatEncoding::Rdna2
                                                  : amdgpu::BufferFormatEncoding::Gfx11;
+  if (encoding == amdgpu::BufferFormatEncoding::Gfx11)
+    GTEST_SKIP() << "Gfx11 supports all defined DST_SEL store patterns";
   const std::array<uint32_t, 4> components{bits(1), bits(2), bits(3), bits(4)};
   for (uint32_t format : {20u, 21u, 13u, 50u, 46u}) {
     SCOPED_TRACE(format);
@@ -1174,16 +1294,25 @@ TEST_P(BufferFormatExecutionTest, NarrowStoreRoutingUsesQualifiedSelectorPattern
       }
     }
   }
-  for (uint32_t selectors :
-       {identity, 4u | (5u << 3) | (4u << 6) | (5u << 9), 7u | (6u << 3) | (5u << 6) | (4u << 9)}) {
-    descriptor(18, 16, selectors);
-    amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
-    state.is_load = false;
-    EXPECT_TRUE(amdgpu::prepare_buffer_format(*wf, state, 4, -1, 4).failed());
-    std::array<uint8_t, 2> bytes{0xa5, 0xa5};
-    const std::array<uint32_t, 4> components{0x11, 0x22, 0x33, 0x44};
-    EXPECT_TRUE(amdgpu::pack_buffer_format(18, selectors, components, bytes).failed());
-    EXPECT_EQ(bytes, (std::array<uint8_t, 2>{0xa5, 0xa5}));
+  const auto encoding =
+      arch_is_cdna_4_or_lower(GetParam())        ? amdgpu::BufferFormatEncoding::Gfx9
+      : GetParam() == rocjitsu::IsaFamily::Rdna1 ? amdgpu::BufferFormatEncoding::Rdna1
+      : GetParam() == rocjitsu::IsaFamily::Rdna2 ? amdgpu::BufferFormatEncoding::Rdna2
+                                                 : amdgpu::BufferFormatEncoding::Gfx11;
+  if (encoding != amdgpu::BufferFormatEncoding::Gfx11) {
+    for (uint32_t selectors : {identity, 4u | (5u << 3) | (4u << 6) | (5u << 9),
+                               7u | (6u << 3) | (5u << 6) | (4u << 9)}) {
+      descriptor(18, 16, selectors);
+      amdgpu::VectorMemState state(amdgpu::GLOBAL_MEM);
+      state.is_load = false;
+      EXPECT_TRUE(amdgpu::prepare_buffer_format(*wf, state, 4, -1, 4).failed());
+      std::array<uint8_t, 2> bytes{0xa5, 0xa5};
+      const std::array<uint32_t, 4> components{0x11, 0x22, 0x33, 0x44};
+      EXPECT_TRUE(
+          amdgpu::pack_buffer_format(encoded_format(18), selectors, components, bytes, encoding)
+              .failed());
+      EXPECT_EQ(bytes, (std::array<uint8_t, 2>{0xa5, 0xa5}));
+    }
   }
 }
 
@@ -1332,7 +1461,7 @@ TEST_P(BufferFormatExecutionTest, NormalizedLoads) {
   }
 }
 
-TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBoundaries) {
+TEST_P(BufferFormatExecutionTest, RdnaSwizzledTransfersKeepPayloadContiguousFromStartAddress) {
   if (GetParam() != rocjitsu::IsaFamily::Rdna3 && GetParam() != rocjitsu::IsaFamily::Rdna3_5 &&
       GetParam() != rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "RDNA3+ swizzle geometry";
@@ -1351,7 +1480,9 @@ TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBo
     for (uint32_t unit : {4u, 16u}) {
       const uint32_t stride = unit * 2, offset = unit - 4;
       constexpr uint32_t base = 0x1000, soffset = 3;
-      // Index 1, group size 8, and two records. SOFFSET stays outside swizzling.
+      // Index 1, group size 8, and two records. Hardware swizzles the starting
+      // byte address once (keeping SOFFSET linear) and transfers multi-dword
+      // and unaligned payloads contiguously from that address.
       cu->write_sgpr(sb, soffset);
       cu->write_sgpr(sb + 4, base);
       cu->write_sgpr(sb + 5, (stride << 16) | ((unit == 4 ? 1u : 3u) << 30));
@@ -1359,7 +1490,7 @@ TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBo
       cu->write_sgpr(sb + 7, identity | (48u << 12) | (1u << 28));
       cu->write_vgpr(vb, 0, 1);
       const uint64_t first = base + unit + offset + soffset;
-      const uint64_t second = base + unit + unit * 8 + soffset;
+      const uint64_t next_row = base + unit + unit * 8 + soffset;
       for (bool typed : {false, true}) {
         for (bool load : {true, false}) {
           SCOPED_TRACE(testing::Message() << "translated=" << translated << " unit=" << unit
@@ -1367,8 +1498,8 @@ TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBo
           cu->l1_vector().invalidate_all();
           l2.invalidate_all();
           memory.write32(first, load ? 0x11223344 : 0);
-          memory.write32(second, load ? 0x55667788 : 0);
-          memory.write32(first + 4, 0xdeadbeef);
+          memory.write32(first + 4, load ? 0x55667788 : 0);
+          memory.write32(next_row, 0xdeadbeef);
           cu->write_vgpr(vb + 8, 0, load ? 0 : 0x11223344);
           cu->write_vgpr(vb + 9, 0, load ? 0 : 0x55667788);
           std::unique_ptr<Instruction> inst;
@@ -1403,8 +1534,7 @@ TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBo
           ASSERT_EQ(state.lane_mask, 1u);
           ASSERT_EQ(state.elem_size * state.num_elems, 8u);
           ASSERT_EQ(state.per_lane_addr[0], first);
-          ASSERT_EQ(state.scratch_swizzle_unit, unit);
-          ASSERT_EQ(state.scratch_addr_base_offset, soffset);
+          ASSERT_FALSE(state.scratch_swizzle);
           amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
           ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
           cu->l1_vector().flush_all();
@@ -1412,14 +1542,111 @@ TEST_P(BufferFormatExecutionTest, RdnaTransfersSwizzleEveryComponentAcrossUnitBo
           EXPECT_EQ(cu->read_vgpr(vb + 8, 0), 0x11223344u);
           EXPECT_EQ(cu->read_vgpr(vb + 9, 0), 0x55667788u);
           EXPECT_EQ(memory.read32(first), 0x11223344u);
-          EXPECT_EQ(memory.read32(second), 0x55667788u);
-          EXPECT_EQ(memory.read32(first + 4), 0xdeadbeefu);
+          EXPECT_EQ(memory.read32(first + 4), 0x55667788u);
+          EXPECT_EQ(memory.read32(next_row), 0xdeadbeefu);
         }
       }
     }
   }
   wf->set_address_space({});
   cu->set_gpu_vm(nullptr);
+}
+
+TEST_P(BufferFormatExecutionTest, RdnaAddTidSwizzleRepeatsForEachDword) {
+  const bool rdna4 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  if (!rdna4 && GetParam() != rocjitsu::IsaFamily::Rdna3)
+    GTEST_SKIP() << "measured on gfx1100 and gfx1201";
+  // Measured on gfx1100 and gfx1201: lane 1 of an ADD_TID buffer_load_b32 at OFFSET 1 reads
+  // three bytes from its swizzled start and the fourth from the next dword row, 4 * 8 bytes
+  // further on. gfx1201 does the same with 16-byte swizzle elements.
+  wf->set_exec(1u << 1);
+  auto decoder = Decoder::create(GetParam());
+  const auto sb = wf->sgpr_alloc().base, vb = wf->vgpr_alloc().base;
+  constexpr uint32_t base = 0x1000, stride = 16;
+  for (uint32_t addr = base; addr < base + 0x100; addr += 4)
+    memory.write32(addr, (addr & 0xff) | ((addr + 1) & 0xff) << 8 | ((addr + 2) & 0xff) << 16 |
+                             ((addr + 3) & 0xff) << 24);
+  for (uint32_t unit : {4u, 16u}) {
+    if (unit == 16 && !rdna4)
+      continue;
+    SCOPED_TRACE(testing::Message() << "unit=" << unit);
+    cu->write_sgpr(sb, 0);
+    cu->write_sgpr(sb + 4, base);
+    cu->write_sgpr(sb + 5, (stride << 16) | ((unit == 4 ? 1u : 3u) << 30));
+    cu->write_sgpr(sb + 6, 0x1000);
+    cu->write_sgpr(sb + 7, identity | (1u << 23) | (3u << 28) | (48u << 12));
+    cu->write_vgpr(vb, 1, 1);
+    cu->write_vgpr(vb + 8, 1, 0);
+    cu->l1_vector().invalidate_all();
+    l2.invalidate_all();
+    std::unique_ptr<Instruction> inst;
+    if (rdna4) {
+      const auto words = rdna4::build_vbuffer(rdna4::kBufferLoadB32Vbuffer,
+                                              {.soffset = 0, .vdata = 8, .rsrc = 4, .offen = 1});
+      inst.reset(decode_valid(*decoder, words.data()));
+    } else {
+      const auto words = rdna3::build_mubuf(rdna3::kBufferLoadB32Mubuf,
+                                            {.vdata = 8, .srsrc = 1, .offen = 1, .soffset = 0});
+      inst.reset(decode_valid(*decoder, words.data()));
+    }
+    ASSERT_NE(inst, nullptr);
+    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+    const uint32_t start = base + unit + 1;
+    ASSERT_EQ(inst->data_as<amdgpu::VectorMemState>()->per_lane_addr[1], start);
+    amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
+    ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
+    const uint32_t next_row = start - 1 + 4 * 8;
+    EXPECT_EQ(cu->read_vgpr(vb + 8, 1), (start & 0xff) | ((start + 1) & 0xff) << 8 |
+                                            ((start + 2) & 0xff) << 16 | (next_row & 0xff) << 24);
+  }
+}
+
+TEST_P(BufferFormatExecutionTest, RdnaAddTidSwizzleSplitsPayloadAtLaneAddressDwords) {
+  const bool rdna4 = GetParam() == rocjitsu::IsaFamily::Rdna4;
+  if (!rdna4 && GetParam() != rocjitsu::IsaFamily::Rdna3) {
+    GTEST_SKIP() << "measured on gfx1100 and gfx1201";
+  }
+  // Measured on gfx1100 and gfx1201: with an aligned base, 4-byte swizzle elements,
+  // stride 16, group size 8, VOFFSET 0 and SOFFSET 1, lane 0 of an ADD_TID
+  // buffer_load_b64 reads byte offsets 1, 2, 3, then 32, 33, 34, 35, then 64. Both
+  // GPUs split the payload at dword boundaries of the final lane address; splitting
+  // at boundaries of the address minus SOFFSET would read 1, 2, 3, 4, 33, 34, 35, 36.
+  wf->set_exec(1);
+  auto decoder = Decoder::create(GetParam());
+  const auto sb = wf->sgpr_alloc().base, vb = wf->vgpr_alloc().base;
+  constexpr uint32_t base = 0x1000, stride = 16, soffset = 1;
+  for (uint32_t addr = base; addr < base + 0x100; addr += 4) {
+    memory.write32(addr, (addr & 0xff) | ((addr + 1) & 0xff) << 8 | ((addr + 2) & 0xff) << 16 |
+                             ((addr + 3) & 0xff) << 24);
+  }
+  cu->write_sgpr(sb, soffset);
+  cu->write_sgpr(sb + 4, base);
+  cu->write_sgpr(sb + 5, (stride << 16) | (1u << 30));
+  cu->write_sgpr(sb + 6, 0x1000);
+  cu->write_sgpr(sb + 7, identity | (1u << 23) | (3u << 28) | (48u << 12));
+  cu->write_vgpr(vb, 0, 0);
+  cu->write_vgpr(vb + 8, 0, 0);
+  cu->write_vgpr(vb + 9, 0, 0);
+  cu->l1_vector().invalidate_all();
+  l2.invalidate_all();
+  std::unique_ptr<Instruction> inst;
+  if (rdna4) {
+    const auto words = rdna4::build_vbuffer(rdna4::kBufferLoadB64Vbuffer,
+                                            {.soffset = 0, .vdata = 8, .rsrc = 4, .offen = 1});
+    inst.reset(decode_valid(*decoder, words.data()));
+  } else {
+    const auto words = rdna3::build_mubuf(rdna3::kBufferLoadB64Mubuf,
+                                          {.vdata = 8, .srsrc = 1, .offen = 1, .soffset = 0});
+    inst.reset(decode_valid(*decoder, words.data()));
+  }
+  ASSERT_NE(inst, nullptr);
+  ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+  ASSERT_EQ(inst->data_as<amdgpu::VectorMemState>()->per_lane_addr[0], base + soffset);
+  amdgpu::GlobalMemPipeline pipeline(&cu->l1_vector(), &l2);
+  ASSERT_EQ(pipeline.issue(inst.release(), *wf), amdgpu::VmAccessOutcome::Complete);
+  const auto byte = [](uint32_t offset) { return (base + offset) & 0xffu; };
+  EXPECT_EQ(cu->read_vgpr(vb + 8, 0), byte(1) | byte(2) << 8 | byte(3) << 16 | byte(32) << 24);
+  EXPECT_EQ(cu->read_vgpr(vb + 9, 0), byte(33) | byte(34) << 8 | byte(35) << 16 | byte(64) << 24);
 }
 
 TEST_P(BufferFormatExecutionTest, UnsupportedDescriptorFailsBeforeIssuingMemory) {

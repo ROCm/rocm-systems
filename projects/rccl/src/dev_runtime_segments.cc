@@ -77,7 +77,9 @@ ncclResult_t ncclDevrValidateHandleLocationType(CUmemGenericAllocationHandle mem
   ncclResult_t ret = ncclSuccess;
   CUmemAllocationProp prop;
   CUCHECKGOTO(cuMemGetAllocationPropertiesFromHandle(&prop, memHandle), ret, exit);
-  if (prop.location.type != CU_MEM_LOCATION_TYPE_HOST_NUMA && prop.location.type != CU_MEM_LOCATION_TYPE_DEVICE) {
+  // Compare as int: below ROCm 7.12 HOST_NUMA can be hip_compat.h's 3, which stock hipMemLocationType lacks.
+  if (static_cast<int>(prop.location.type) != static_cast<int>(CU_MEM_LOCATION_TYPE_HOST_NUMA) &&
+      prop.location.type != CU_MEM_LOCATION_TYPE_DEVICE) {
     WARN("Segment %d has unsupported location type %d. Symmetric memory currently only supports "
          "CU_MEM_LOCATION_TYPE_HOST_NUMA and CU_MEM_LOCATION_TYPE_DEVICE.",
          segment, (int)prop.location.type);

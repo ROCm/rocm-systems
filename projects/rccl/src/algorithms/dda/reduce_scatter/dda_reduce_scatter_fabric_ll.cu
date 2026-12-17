@@ -71,11 +71,11 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
   const dim3 grid = geom.grid;
   const dim3 block = geom.block;
 
-  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
+  T** peers = reinterpret_cast<T**>(comm->ddaRegionLL.peersDev);
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
   // Bank 1 starts at ddaBankSize, matching the other LL tiers on this scratch.
-  const size_t bankSize = dda::common::ddaBankSize(comm->ddaScratchBytes);
+  const size_t bankSize = dda::common::ddaBankSize(comm->ddaRegionLL.bytes);
 
   INFO(NCCL_COLL, "DDA fabric ReduceScatter LL: nRanks=%d shardBytes=%zu nPk=%zu grid=%u block=%u bankSize=%zu%s",
        nRanks, bytes, nPk, grid.x, block.x, bankSize, geom.spread ? " (spread)" : "");
@@ -90,24 +90,24 @@ static ncclResult_t ncclReduceScatterDdaFabricLLTyped(const void* sendbuff, void
     CUDACHECK(cudaGetLastError());
     return ncclSuccess;
   }
+  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), recvcount, comm->rank, nRanks,
+                          epochDev, epochLen, bankSize, params);
+  };
+  // In place (recvbuff is sendbuff's self chunk), the kInPlace instance reads that chunk through recvbuff
+  // (reduce_scatter_dda_fabric_ll.h).
+  const bool inPlace = static_cast<const char*>(sendbuff) + (size_t)comm->rank * bytes == recvbuff;
   // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback.
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          recvcount, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  }
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
+    if (inPlace) {
+      launch(dda::common::ddaReduceScatterFabricLL<T, kN, true>);
+    } else {
+      launch(dda::common::ddaReduceScatterFabricLL<T, kN>);
+    }
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -123,7 +123,8 @@ bool ncclReduceScatterDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, 
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+  if (comm->ddaFabricMemHandler == nullptr || comm->ddaRegionLL.self == nullptr ||
+      comm->ddaRegionLL.peersDev == nullptr) {
     return false;
   }
   if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) {
@@ -144,14 +145,9 @@ bool ncclReduceScatterDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, 
   if (bytes % 16 != 0) {
     return false;
   }
-  // Slot holds kDdaLLRsMaxBytes of payload (stride = cap/8 packets).
-  if (bytes > dda::common::kDdaLLRsMaxBytes) {
-    return false;
-  }
-  // Bank 0 is [0, bankBytes). Bank 1 is [bankSize, bankSize + bankBytes).
-  const size_t bankBytes = dda::common::ddaLLRsBankBytes(comm->nRanks);
-  const size_t bankSize = dda::common::ddaBankSize(comm->ddaScratchBytes);
-  if (bankBytes > bankSize || bankSize + bankBytes > comm->ddaScratchBytes) {
+  // One packet carries 8B of payload, so each peer's chunk has to fit the slot the bank gives it.
+  const size_t bankSize = dda::common::ddaBankSize(comm->ddaRegionLL.bytes);
+  if ((bytes >> 3) > dda::common::ddaLLPeerSlotPkts(bankSize, comm->nRanks)) {
     return false;
   }
 

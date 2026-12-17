@@ -44,8 +44,6 @@
 #include <cassert>
 #include <chrono>
 #include <thread>
-#include <condition_variable>
-#include <mutex>
 #include <cstring>
 #include <optional>
 #include <regex>
@@ -61,6 +59,8 @@
 #define AT_SECURE 23
 #endif
 #endif
+
+#include <cinttypes>
 
 #include "core/inc/runtime.h"
 #include "core/inc/hsa_table_interface.h"
@@ -93,6 +93,7 @@ extern "C" void __sanitizer_purge_allocator(void);
 #include "core/util/memory.h"
 #include "core/util/os.h"
 #include "core/util/poll_backoff.h"
+#include "core/util/logging.h"
 #include "inc/hsa_ven_amd_aqlprofile.h"
 
 #ifndef HSA_VERSION_MAJOR
@@ -123,6 +124,50 @@ extern r_debug _amdgpu_r_debug;
 namespace rocr {
 extern void _loader_debug_state();
 namespace core {
+
+// ============================================================================
+// File-scope metrics for memory and IPC tracking (fixes thread-safety bug)
+// ============================================================================
+namespace {
+// IPC attachment metrics for leak detection
+struct IPCMetrics {
+  std::atomic<uint64_t> attach_count{0};  // Total attachments ever
+  std::atomic<uint64_t> active_count{0};  // Currently active attachments
+};
+static IPCMetrics g_ipc_metrics;
+
+// Records one successful IPC attachment. Called from every success path of
+// IPCAttach so that the live count matches the number of IPCDetach calls that
+// can follow.
+static void TrackIPCAttach(void* mapped_ptr, size_t len, uint32_t num_agents) {
+  uint64_t attach_num = g_ipc_metrics.attach_count.fetch_add(1, std::memory_order_relaxed) + 1;
+  uint64_t active = g_ipc_metrics.active_count.fetch_add(1, std::memory_order_relaxed) + 1;
+
+  LogDebug(rocr::LOG_IPC,
+           "IPCAttach: mapped=%p len=%zu num_agents=%u attach_id=%" PRIu64 " active=%" PRIu64,
+           mapped_ptr, len, num_agents, attach_num, active);
+
+  if (active > 100) {
+    LogWarning(rocr::LOG_IPC | rocr::LOG_HEALTH,
+               "High IPC attachment count: active=%" PRIu64 " total=%" PRIu64
+               " POTENTIAL_LEAK ptr=%p",
+               active, attach_num, mapped_ptr);
+  }
+}
+
+// Records one IPC detachment. Saturates at zero so that an unmatched detach
+// cannot wrap the live count and trip the leak warning.
+static void TrackIPCDetach(void* ptr) {
+  uint64_t active = g_ipc_metrics.active_count.load(std::memory_order_relaxed);
+  while (active != 0 && !g_ipc_metrics.active_count.compare_exchange_weak(
+                            active, active - 1, std::memory_order_relaxed)) {
+  }
+  uint64_t remaining = (active == 0) ? 0 : active - 1;
+
+  LogDebug(rocr::LOG_IPC, "IPCDetach: ptr=%p remaining_active=%" PRIu64, ptr, remaining);
+}
+}  // anonymous namespace
+
 bool g_use_interrupt_wait;
 bool g_use_mwaitx;
 bool g_use_yielding_poll;
@@ -133,7 +178,6 @@ hsa_status_t Runtime::Acquire() {
   std::lock_guard<std::mutex> boot(bootstrap_lock());
 
   if (runtime_singleton_ == NULL) {
-    memset(log_flags, 0, sizeof(log_flags));
     runtime_singleton_ = new Runtime();
   }
 
@@ -347,26 +391,55 @@ hsa_status_t Runtime::IterateAgent(hsa_status_t (*callback)(hsa_agent_t agent, v
 hsa_status_t Runtime::AllocateMemory(const MemoryRegion* region, size_t size,
                                      MemoryRegion::AllocateFlags alloc_flags, void** address,
                                      int agent_node_id) {
+  // agent_node_id is an optional override and is 0 ("unspecified") on every
+  // public allocation path. The driver resolves the node it actually asks KFD
+  // for from the owning region unless the override applies, so both values are
+  // reported rather than guessing which one the driver chose. See
+  // core/driver/kfd/amd_kfd_driver.cpp, AllocateMemory().
+  const uint32_t owner_node = region->owner()->node_id();
+
+  ROCR_TRACE_ENTER(rocr::LOG_MEM, "region=%p size=%zu flags=0x%x node=%u agent_node=%d",
+                   (const void*)region, size, alloc_flags, owner_node, agent_node_id);
+
   size_t size_requested = size;  // region->Allocate(...) may align-up size to granularity
   DriverMemoryHandle driver_handle{};
   hsa_status_t status = region->Allocate(size, alloc_flags, agent_node_id, &driver_handle);
   // Track the allocation result so that it could be freed properly.
   if (status == HSA_STATUS_SUCCESS) {
     *address = driver_handle.vaddr;
-    std::lock_guard<std::shared_mutex> lock(memory_lock_);
-    allocation_map_[*address] =
-        AllocationRegion(region, size, size_requested, alloc_flags, driver_handle);
+
+    {
+      std::lock_guard<std::shared_mutex> lock(memory_lock_);
+      allocation_map_[*address] =
+          AllocationRegion(region, size, size_requested, alloc_flags, driver_handle);
+    }
+
+    // Logging is deliberately outside memory_lock_. Emitting a line takes the
+    // logging file lock and flushes, and memory_lock_ is the writer lock that
+    // every allocate, free and pointer query in the process contends on.
+    LogDebug(rocr::LOG_MEM,
+             "AllocateMemory: ptr=%p size=%zu requested=%zu flags=0x%x node=%u agent_node=%d",
+             *address, size, size_requested, alloc_flags, owner_node, agent_node_id);
+  } else {
+    LogWarning(rocr::LOG_MEM,
+               "AllocateMemory failed: size=%zu flags=0x%x node=%u agent_node=%d status=%d",
+               size_requested, alloc_flags, owner_node, agent_node_id, status);
   }
 
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_MEM, status);
   return status;
 }
 
 hsa_status_t Runtime::FreeMemory(void* ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_MEM, "ptr=%p", ptr);
+
   if (ptr == nullptr) {
+    ROCR_TRACE_EXIT(rocr::LOG_MEM, " -> HSA_STATUS_SUCCESS (null ptr)");
     return HSA_STATUS_SUCCESS;
   }
 
   const MemoryRegion* region = nullptr;
+  size_t size = 0;
   std::unique_ptr<std::vector<AllocationRegion::notifier_t>> notifiers;
   MemoryRegion::AllocateFlags alloc_flags = core::MemoryRegion::AllocateNoFlags;
   DriverMemoryHandle driver_handle{};
@@ -381,6 +454,7 @@ hsa_status_t Runtime::FreeMemory(void* ptr) {
       return HSA_STATUS_ERROR_INVALID_ALLOCATION;
     }
     region = it->second.region;
+    size = it->second.size;
     alloc_flags = it->second.alloc_flags;
     driver_handle = it->second.driver_handle;
 
@@ -489,6 +563,9 @@ hsa_status_t Runtime::FreeMemory(void* ptr) {
     return HSA_STATUS_ERROR;
   }
 
+  LogDebug(rocr::LOG_MEM, "FreeMemory: ptr=%p size=%zu", ptr, size);
+
+  ROCR_TRACE_EXIT(rocr::LOG_MEM, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
 
@@ -749,7 +826,7 @@ hsa_status_t Runtime::GetPreferredEngine(core::Agent* dst_agent, core::Agent* sr
   const bool src_gpu = (src_agent->device_type() == core::Agent::DeviceType::kAmdGpuDevice);
   core::Agent* copy_agent = (src_gpu) ? src_agent : dst_agent;
 
-  return copy_agent->DmaPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
+  return copy_agent->QueryPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
 }
 
 hsa_status_t Runtime::FillMemory(void* ptr, uint32_t value, size_t count) {
@@ -1021,7 +1098,6 @@ hsa_status_t Runtime::InteropMap(uint32_t num_agents, Agent** agents, hsa_handle
 
   if (num_agents > tinyArraySize) {
     nodes = new HSAuint32[num_agents];
-    if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -1167,14 +1243,17 @@ hsa_status_t Runtime::VMemoryPtrInfo(const void* ptr, hsa_amd_pointer_info_t* in
         info->global_flags = regionFlags.ui32.CoarseGrain
             ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED
             : HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED;
-        info->global_flags |=
-            regionFlags.ui32.Uncached ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT : 0;
+        info->global_flags |= (regionFlags.ui32.Uncached || memRegion->kernarg())
+            ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT
+            : 0;
         info->global_flags |= regionFlags.ui32.ExtendedCoherent
             ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_EXTENDED_SCOPE_FINE_GRAINED
             : 0;
 
         if (regionFlags.ui32.ReadOnly)
           info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_READONLY;
+        if (regionFlags.ui32.ExecuteAccess)
+          info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_EXECUTABLE;
         if (regionFlags.ui32.HostAccess)
           info->alloc_flags |= HSA_AMD_POINTER_INFO_ALLOC_FLAG_HOST_ACCESS;
         if (regionFlags.ui32.AtomicAccessFull)
@@ -1379,8 +1458,14 @@ hsa_status_t Runtime::PtrInfo(const void* ptr, hsa_amd_pointer_info_t* info, voi
     retInfo.global_flags = thunkInfo.MemFlags.ui32.CoarseGrain
         ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED
         : HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED;
-    retInfo.global_flags |=
-        thunkInfo.MemFlags.ui32.Uncached ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT : 0;
+    // The device kernarg region is marked by the region, not by an Uncached thunk flag. Report it
+    // the same way the pool does, so a tool that skips KERNARG_INIT memory (e.g. rocprofiler's
+    // kernel replay snapshot) also skips these allocations.
+    const bool region_kernarg = record != nullptr && record->region != nullptr &&
+        static_cast<const AMD::MemoryRegion*>(record->region)->kernarg();
+    retInfo.global_flags |= (thunkInfo.MemFlags.ui32.Uncached || region_kernarg)
+        ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT
+        : 0;
     retInfo.global_flags |= thunkInfo.MemFlags.ui32.ExtendedCoherent
         ? HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_EXTENDED_SCOPE_FINE_GRAINED
         : 0;
@@ -1559,6 +1644,8 @@ void Runtime::AsyncIPCSockServerConnLoop(void*) {
 }
 
 hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* handle) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "ptr=%p len=%zu handle=%p", ptr, len, (const void*)handle);
+
   static_assert(sizeof(hsa_amd_ipc_memory_t) == sizeof(HsaSharedMemoryHandle),
                 "Thunk IPC mismatch.");
 
@@ -1726,6 +1813,10 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
   // TODO: fragment block discard for better memory performance causes memory violations
   // with DMABuf export even when synchronously called. Bypass for now.
 
+  // The handle contents are a capability token and are deliberately not logged.
+  LogDebug(rocr::LOG_IPC, "IPCCreate: ptr=%p len=%zu", ptr, len);
+
+  ROCR_TRACE_EXIT(rocr::LOG_IPC, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
 
@@ -1873,6 +1964,9 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
 
 hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, uint32_t num_agents,
                                 Agent** agents, void** mapped_ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "handle=%p len=%zu num_agents=%u", (const void*)handle, len,
+                   num_agents);
+
   static const int tinyArraySize = 8;
   void* importAddress;
   HSAuint64 importSize;
@@ -1969,7 +2063,13 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
 
     hsa_status_t err = importMemory(0, NULL, isDmabufSysMem);
     if (err != HSA_STATUS_SUCCESS) return err;
-    if (!isDmabufSysMem) return mapMemoryToNodes(0, NULL);
+    if (!isDmabufSysMem) {
+      // A success here is a third attach path and must be counted, or the live
+      // count permanently understates the attachments a detach can follow.
+      hsa_status_t map_err = mapMemoryToNodes(0, NULL);
+      if (map_err == HSA_STATUS_SUCCESS) TrackIPCAttach(*mapped_ptr, len, num_agents);
+      return map_err;
+    }
 
     // System memory DMA Buf import
     void* cpuPtr = nullptr;
@@ -2030,6 +2130,8 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     registerImport(bo, gpu_node_id, std::move(peerImports), intermediateAddr);
 
     *mapped_ptr = importAddress;
+    TrackIPCAttach(*mapped_ptr, len, num_agents);
+    ROCR_TRACE_EXIT_STATUS(rocr::LOG_IPC, HSA_STATUS_SUCCESS);
     return HSA_STATUS_SUCCESS;
   }
 
@@ -2038,7 +2140,6 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     nodes = new HSAuint32[num_agents];
   else
     nodes = (HSAuint32*)alloca(sizeof(HSAuint32) * num_agents);
-  if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -2048,12 +2149,23 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     agents[i]->GetInfo((hsa_agent_info_t)HSA_AMD_AGENT_INFO_DRIVER_NODE_ID, &nodes[i]);
 
   hsa_status_t err = importMemory(num_agents, nodes, false);
-  if (err != HSA_STATUS_SUCCESS) return err;
+  if (err != HSA_STATUS_SUCCESS) {
+    LogWarning(rocr::LOG_IPC, "IPCAttach failed: len=%zu num_agents=%u status=%d", len,
+                   num_agents, err);
+    return err;
+  }
 
-  return mapMemoryToNodes(num_agents, nodes);
+  err = mapMemoryToNodes(num_agents, nodes);
+  if (err == HSA_STATUS_SUCCESS) {
+    TrackIPCAttach(*mapped_ptr, len, num_agents);
+  }
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_IPC, err);
+  return err;
 }
 
 hsa_status_t Runtime::IPCDetach(void* ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "ptr=%p", ptr);
+
   bool ldrmImportCleaned = false;
   {  // Handle imported fragments.
     std::unique_lock<std::shared_mutex> lock(memory_lock_);
@@ -2096,113 +2208,12 @@ hsa_status_t Runtime::IPCDetach(void* ptr) {
     if (HSAKMT_CALL(hsaKmtDeregisterMemory(ptr)) != HSAKMT_STATUS_SUCCESS)
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
+
+  TrackIPCDetach(ptr);
+
+  ROCR_TRACE_EXIT(rocr::LOG_IPC, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
-
-namespace {
-// Nap ceiling (microseconds) for polling while interrupts are available: used by
-// the poll sentinel, and by AsyncEventsLoop when the sentinel thread cannot start.
-constexpr int kInterruptPollNapCeilingUs = 200;
-
-// Watches async signals that have no KFD event (IPC signals, DefaultSignals,
-// or interrupt signals created after the KFD events ran out) while the
-// async-events thread sleeps in the KFD wait on the interrupt-backed signals.
-// When one of them meets its condition it notifies the wake signal, the same
-// way SetAsyncSignalHandler() does, and the async-events thread then rescans
-// and runs the handler as usual. The entries are only read while armed; the
-// async-events thread disarms under the lock before it touches the list again.
-class PollSentinel {
- public:
-  struct Entry {
-    hsa_signal_t signal;
-    hsa_signal_condition_t cond;
-    hsa_signal_value_t value;
-  };
-
-  explicit PollSentinel(hsa_signal_t wake) : wake_(wake) {}
-
-  ~PollSentinel() {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      exit_ = true;
-    }
-    cv_.notify_one();
-    if (thread_.joinable()) thread_.join();
-  }
-
-  // False if the sentinel thread could not be started; the caller then polls.
-  bool Usable() const { return !failed_; }
-
-  bool Arm(std::vector<Entry>& entries) {
-    if (entries.empty()) return true;
-    if (!thread_.joinable()) {
-      try {
-        thread_ = std::thread([this] { Loop(); });
-      } catch (...) {
-        failed_ = true;
-        return false;
-      }
-    }
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      entries_.swap(entries);
-      armed_ = true;
-      ++generation_;
-    }
-    cv_.notify_one();
-    return true;
-  }
-
-  void Disarm() {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      armed_ = false;
-    }
-    cv_.notify_one();
-  }
-
- private:
-  void Loop() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    while (!exit_) {
-      cv_.wait(lock, [this] { return exit_ || armed_; });
-      // Each arming starts the nap at the floor again; the nap waits on the
-      // condition variable so Arm/Disarm cut it short.
-      uint64_t gen = generation_;
-      int nap_us = kPollNapFloorUs;
-      while (armed_ && !exit_) {
-        if (generation_ != gen) {
-          gen = generation_;
-          nap_us = kPollNapFloorUs;
-        }
-        // Held across the scan on purpose: after Disarm() returns, AsyncEventsLoop may
-        // Release() these signals, and Arm() swaps entries_ under the same lock.
-        for (const auto& e : entries_) {
-          if (CheckSignalCondition(hsa_signal_handle(e.signal)->LoadRelaxed(), e.cond, e.value)) {
-            armed_ = false;
-            hsa_signal_handle(wake_)->StoreReleaseAndNotify(1);
-            break;
-          }
-        }
-        if (!armed_) break;
-        cv_.wait_for(lock, std::chrono::microseconds(nap_us),
-                     [this, gen] { return exit_ || !armed_ || generation_ != gen; });
-        nap_us = NextPollNapUs(nap_us, kInterruptPollNapCeilingUs);
-      }
-    }
-  }
-
-  hsa_signal_t wake_;
-  std::mutex mutex_;
-  std::condition_variable cv_;
-  std::vector<Entry> entries_;
-  uint64_t generation_ = 0;
-  bool armed_ = false;
-  bool exit_ = false;
-  bool failed_ = false;
-  std::thread thread_;
-};
-}  // namespace
 
 void Runtime::AsyncEventsLoop(void* _eventsInfo) {
   AsyncEventsInfo* eventsInfo = reinterpret_cast<AsyncEventsInfo*>(_eventsInfo);
@@ -2215,10 +2226,6 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
   auto& event_age_map = eventsInfo->events.age_by_event_;
   uint32_t unique_evts = 0;
   auto hsa_signals = reinterpret_cast<hsa_signal_handle*>(&async_events_.signal_[0]);
-  // Signals of the current batch that have no KFD event.
-  std::vector<size_t> poll_only;
-  std::vector<PollSentinel::Entry> sentinel_entries;
-  PollSentinel sentinel(async_events_control_.wake);
 
   auto processEvent = [&](size_t index, hsa_signal_value_t value, bool wait_any) {
     // No error or timeout occured, process the handlers
@@ -2240,9 +2247,9 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
   // Prepares a list of events for a wait inside KFD
   auto PrepareInterrupt = [&](size_t idx) {
     HsaEvent* hsa_event = hsa_signals[idx]->EopEvent();
-    // A signal without a KFD event stays out of the KFD wait list; the caller
-    // collects it in poll_only.
+    // If any signal doesn't have an interrupt, then switch to polling
     if (hsa_event == nullptr) {
+      unique_evts = 0;
       return false;
     } else {
       if (hsa_events.size() <= unique_evts) {
@@ -2337,7 +2344,6 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
         }
         bool interrupt_wait = false;
         unique_evts = 0;
-        poll_only.clear();
 
         // Check remaining signals before sleeping.
         for (size_t i = index; i < async_events_.Size(); i++) {
@@ -2359,20 +2365,15 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
           // If the current signal isn't complete and polling is disabled, then prepare KFD wait for
           // an interrupt
           if (!finish && !polling) {
-            if (!PrepareInterrupt(i)) poll_only.push_back(i);
+            interrupt_wait = PrepareInterrupt(i);
+            // If the interrupt was disabled, then force polling
+            if (!interrupt_wait) {
+              polling = true;
+              finish = false;
+            }
           } else if (unique_evts > 0) {
             unique_evts = 0;
-          }
-        }
-        // Wait in KFD on the interrupt-backed signals while the poll sentinel
-        // watches the others. If the sentinel thread could not be started, poll
-        // all of them instead.
-        if (!finish && !polling) {
-          if (unique_evts > 0 && (poll_only.empty() || sentinel.Usable())) {
-            interrupt_wait = true;
-          } else if (unique_evts > 0 || !poll_only.empty()) {
-            polling = true;
-            unique_evts = 0;
+            interrupt_wait = false;
           }
         }
         // If nothing was complete and an interrupt wait was requested, then call KFD
@@ -2415,16 +2416,7 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
             }
 
             if (!finish) {
-              sentinel_entries.clear();
-              for (size_t p : poll_only)
-                sentinel_entries.push_back(
-                    {async_events_.signal_[p], async_events_.cond_[p], async_events_.value_[p]});
-              // If the sentinel cannot start, skip the KFD wait; the next pass
-              // sees Usable() == false and polls.
-              if (sentinel.Arm(sentinel_entries)) {
-                WaitForInterrupt();
-                sentinel.Disarm();
-              }
+              WaitForInterrupt();
             }
 
             for (size_t e = 0; e < async_events_.Size(); e++) {
@@ -2433,10 +2425,10 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
             }
             break;
           }
-        } else if (polling && !finish) {
-          // No interrupt-backed event is available for the pending signals --
-          // on the WSL/dxg thunk that is every signal, since it implements no
-          // KFD events at all.
+        } else if (polling && !finish && !g_use_interrupt_wait) {
+          // No interrupt-backed event is available for at least one pending
+          // signal (PrepareInterrupt forced polling) -- on the WSL/dxg thunk
+          // that is every signal, since it implements no KFD events at all.
           // Without a sleep this loop monopolizes a CPU core re-scanning the
           // signal values for the whole lifetime of the async-events thread,
           // idle or not; the two async-events threads cost ~2 cores in every
@@ -2447,12 +2439,9 @@ void Runtime::AsyncEventsLoop(void* _eventsInfo) {
           // observation latency while a long-lived idle wait costs almost no
           // CPU. The nap is re-initialized at the outer-loop boundary (see
           // poll_nap_us above), so the escalation only compounds within a
-          // single idle wait batch. With interrupts available this branch is only
-          // reached when the poll sentinel thread could not be started, and the
-          // nap is capped at kInterruptPollNapCeilingUs instead of spinning.
+          // single idle wait batch.
           os::uSleep(poll_nap_us);
-          poll_nap_us = NextPollNapUs(
-              poll_nap_us, g_use_interrupt_wait ? kInterruptPollNapCeilingUs : kPollNapCeilingUs);
+          poll_nap_us = NextPollNapUs(poll_nap_us, kPollNapCeilingUs);
         }
       }
     }
@@ -2597,16 +2586,6 @@ void Runtime::ConcurrentAsyncEvents::Clear() {
   asyncEventPool_.clear();
 }
 
-bool Runtime::ConcurrentAsyncEvents::GetEvent(AsyncEventItem& event) {
-  AsyncEventItem* item = event_queue_.dequeue();
-  if (item != nullptr) {
-    event = *item;
-    asyncEventPool_.free(item);
-    return true;
-  }
-  return false;
-}
-
 bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& all_events) {
   AsyncEventItem* item = nullptr;
   while (!event_queue_.empty()) {
@@ -2618,14 +2597,6 @@ bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& a
     asyncEventPool_.free(item);
   }
   return true;
-}
-
-void Runtime::ConcurrentAsyncEvents::AddEventsBack(const std::vector<AsyncEventItem>& events) {
-  for (const auto& event : events) {
-    AsyncEventItem* item = asyncEventPool_.alloc();
-    *item = event;
-    event_queue_.enqueue(item);
-  }
 }
 
 size_t Runtime::ConcurrentAsyncEvents::Size() { return event_queue_.size(); }
@@ -2954,7 +2925,6 @@ Runtime::Runtime()
   g_use_clflushopt = false;
   ::_amdgpu_r_debug = {11, nullptr, reinterpret_cast<uintptr_t>(&_loader_debug_state),
                        r_debug::RT_CONSISTENT, 0};
-  log_file = stderr;
 }
 
 hsa_status_t Runtime::Load() {
@@ -2970,6 +2940,21 @@ hsa_status_t Runtime::Load() {
   }
 
   flag_.Refresh();
+
+  // Initialize logging system after flags are parsed
+  rocr::log_init(flag_.log_level(), flag_.log_mask(), flag_.log_file());
+
+  LogInfo(rocr::LOG_INIT, "Runtime::Load() starting");
+
+  if (flag_.device_mem_no_host_access()) {
+    log_warning_n(1,
+                  "HSA_DEVICE_MEM_NO_HOST_ACCESS is set: CPU access to GPU device memory will "
+                  "fault\n");
+    if (rocr::Flag::IsEnvVarTruthy("HSA_USE_UDMABUF"))
+      log_warning_n(1,
+                    "HSA_USE_UDMABUF is ignored for device-local memory when "
+                    "HSA_DEVICE_MEM_NO_HOST_ACCESS is set\n");
+  }
 
   thunkLoader_ = new ThunkLoader();
   thunkLoader_->LoadThunkApiTable();
@@ -3051,10 +3036,15 @@ hsa_status_t Runtime::Load() {
   }
 #endif
 
+  LogInfo(rocr::LOG_INIT, "Runtime::Load() completed: %zu GPU agents, %zu CPU agents",
+              gpu_agents_.size(), cpu_agents_.size());
+
   return HSA_STATUS_SUCCESS;
 }
 
 void Runtime::Unload() {
+  LogInfo(rocr::LOG_INIT, "Runtime::Unload() starting");
+
   // Close IPC socket server. Capture thread handle under lock to avoid race
   // with IPCCreate which may be restarting the server concurrently.
   os::Thread thread_to_close = nullptr;
@@ -3140,6 +3130,11 @@ void Runtime::Unload() {
     delete thunkLoader_;
     thunkLoader_ = nullptr;
   }
+
+  LogInfo(rocr::LOG_INIT, "Runtime::Unload() completed");
+
+  // Shutdown logging system last
+  rocr::log_shutdown();
 }
 
 void Runtime::LoadExtensions() {
@@ -4610,15 +4605,23 @@ hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t siz
   core::DriverMemoryHandle driver_handle = {};
   auto agentOwner = region->owner();
 
-  /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import 
-  that follows must be done using the same GPU. Rocr chooses the first enabled GPU here
-  and passes it down instead of letting thunk fall back to the default gpu node 0 */
+  /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import
+  that follows must be done using the same GPU. Rocr chooses that GPU here and passes it
+  down instead of letting thunk fall back to the default gpu node 0 */
   core::Agent* agent_for_drm = agentOwner;
   core::Agent* drm_owner = nullptr;
   uint32_t alloc_node_id = 0;
   if (agentOwner->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
     if (gpu_agents().empty()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     agent_for_drm = gpu_agents()[0];
+    // The driver places GTT pages on the NUMA node of the GPU that allocates them, so
+    // prefer a GPU attached to the owning CPU agent's node.
+    for (auto gpu : gpu_agents()) {
+      if (gpu->GetNearestCpuAgent() == agentOwner) {
+        agent_for_drm = gpu;
+        break;
+      }
+    }
     drm_owner = agent_for_drm;
     alloc_node_id = agent_for_drm->node_id();
     alloc_flags |= MemoryRegion::AllocateGTTAccess;
@@ -4825,6 +4828,17 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
     if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return HSA_STATUS_ERROR;
 
     MemoryHandle* memHandle = mappedHandle->mem_handle;
+
+    // Map imported dma-bufs through the fd so the exporting device services CPU faults.
+    // A render-node offset from any other device SIGBUSes on first access.
+    if (memHandle->imported && !memHandle->is_fabric_handle) {
+      if (!rocr::os::MapMemory(va, size, PermissionsToMemProt(perms),
+                               memHandle->driver_handle.dmabuf_fd, mappedHandle->offset)) {
+        return HSA_STATUS_ERROR;
+      }
+      permissions = perms;
+      return HSA_STATUS_SUCCESS;
+    }
 
     // For imported handles, we don't have a region/drm_owner 
     // we can import into first enabled gpu agent for getting an mmap_offset
@@ -5208,7 +5222,7 @@ const core::MemoryRegion* Runtime::ResolveImportedRegion(const core::DmaBufInfo&
     /* Device VMM allocations come from the coarse-grained local pool. */
     for (const auto& region : owner->regions()) {
       const auto* amd_region = static_cast<const AMD::MemoryRegion*>(region.get());
-      if (amd_region->IsLocalMemory() && !region->fine_grain()) return region.get();
+      if (amd_region->IsGeneralCoarseLocal()) return region.get();
     }
     return nullptr;
   }
@@ -5346,13 +5360,49 @@ hsa_status_t Runtime::VMemoryGetHandleInfo(hsa_amd_vmem_alloc_handle_t allocHand
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t Runtime::EnableLogging(uint8_t* flags, void* file) {
-  memcpy(log_flags, flags, sizeof(log_flags));
 
-  if (file)
-    log_file = reinterpret_cast<FILE*>(file);
-  else
-    log_file = stderr;
+hsa_status_t Runtime::EnableLogging(uint8_t* flags, void* file) {
+  // Public API: hsa_amd_enable_logging(). This is the switch for every client
+  // of ROCR, and it overrides HSA_LOG_* because it runs after the load.
+  if (flags == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  // Check if any flag is set
+  bool any_flag_set = false;
+  for (size_t i = 0; i < 8; ++i) {
+    if (flags[i] != 0) {
+      any_flag_set = true;
+      break;
+    }
+  }
+
+  if (any_flag_set) {
+    // Map the public flags to the MEM/INFO/ERROR categories
+    uint64_t mask = 0;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_AQL)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_SDMA)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_INFO)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_MEM)) mask |= rocr::LOG_MEM;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_ERROR)) mask |= rocr::LOG_ERROR_CAT;
+
+    // The caller selects WHAT to log through the flags, so the level must admit
+    // every site in the selected categories. The least verbose level that does
+    // that is LOG_VERBOSE: sites in these categories run from LOG_ERROR up to
+    // LOG_VERBOSE (the entry/exit tracing macros and the signal pool traces),
+    // and any lower value here would accept the category and still emit
+    // nothing for them. Selectivity is the mask's job, not the level's.
+    //
+    // Stream, mask and level are set together under one lock (log_configure),
+    // not as three separate stores: a concurrent EnableLogging() call racing
+    // between them could otherwise leave logging on but writing to the wrong
+    // stream, or any other combination neither caller asked for.
+    rocr::log_configure(rocr::LOG_VERBOSE, mask, file ? reinterpret_cast<FILE*>(file) : stderr);
+  } else {
+    // Drop the caller's stream too, so a handle it closes after turning logging
+    // off cannot be written through. Same log_configure() call as the "on"
+    // branch, so this cannot interleave with a concurrent EnableLogging() call.
+    rocr::log_configure(rocr::LOG_NONE, rocr::g_log_state.log_mask.load(std::memory_order_relaxed),
+                        nullptr);
+  }
 
   return HSA_STATUS_SUCCESS;
 }

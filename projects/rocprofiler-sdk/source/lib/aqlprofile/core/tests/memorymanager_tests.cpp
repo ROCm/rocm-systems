@@ -115,24 +115,13 @@ TEST(CounterMemoryManagerTest, CopyEvents)
     ASSERT_GE(ev.size(), 2u);
 }
 
-TEST(TraceMemoryManagerTest, TraceControlBufAndATTParams)
+TEST(TraceMemoryManagerTest, TraceControlBuf)
 {
     aqlprofile_agent_handle_t agent = {.handle = 1};
     TraceMemoryManager        mgr(agent, dummy_alloc, dummy_dealloc, dummy_copy, nullptr);
     mgr.CreateTraceControlBuf(64);
     auto buf = mgr.GetTraceControlBuf<uint8_t>();
     ASSERT_NE(buf, nullptr);
-
-    hsa_ven_amd_aqlprofile_parameter_t params[2]{};
-    params[0].parameter_name = HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET;
-    params[0].value          = 42;
-    params[1].parameter_name = HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION;
-    params[1].value          = 0xF;
-
-    mgr.CopyATTParams(params, 2);
-    ASSERT_EQ(mgr.GetSimdMask(), 0xF);
-    const auto& att_params = mgr.GetATTParams();
-    ASSERT_EQ(att_params.size(), 2u);
 }
 
 TEST(TraceMemoryManagerTest, MultiSEDrainResetsAllSwapCountersOnCallbackError)
@@ -230,6 +219,13 @@ constexpr uint32_t att_agent_se_num = 4;
 constexpr uint32_t pm4_wait_reg_mem = 0x3C;
 constexpr uint32_t pm4_copy_data    = 0x40;
 
+// gfx9 SQ_THREAD_TRACE_MASK as START writes it, and its SIMD_EN field
+constexpr uint32_t pm4_set_uconfig_reg = 0x79;
+constexpr uint32_t gfx9_sqtt_mask      = 0x332;
+constexpr uint32_t gfx9_sqtt_simd_en   = 0xF00;
+// Differs from the default SE mask (0x1) and SIMD selection (0xF)
+constexpr uint32_t selected_simds = 0xA;
+
 aqlprofile_agent_handle_t
 register_att_agent(const char* gfxip)
 {
@@ -303,6 +299,18 @@ pm4_packets(const std::vector<uint8_t>& bytes)
         i += 1 + count;
     }
     return packets;
+}
+
+// SIMD_EN that a gfx9 START stream writes to SQ_THREAD_TRACE_MASK
+uint32_t
+start_simd_enable(const std::vector<uint8_t>& start)
+{
+    std::vector<uint32_t> values{};
+    for(const auto& [opcode, body] : pm4_packets(start))
+        if(opcode == pm4_set_uconfig_reg && body.at(0) == gfx9_sqtt_mask)
+            values.push_back((body.at(1) & gfx9_sqtt_simd_en) >> 8);
+    EXPECT_EQ(values.size(), 1u);
+    return values.empty() ? 0 : values.front();
 }
 }  // namespace
 
@@ -401,6 +409,216 @@ TEST(TraceMemoryManagerTest, GetBufferPacketsReturnsAllocationFailure)
     EXPECT_EQ(
         aqlprofile_att_get_buffer_packets(&header, &query, swaps.data(), &num_swaps, handle, 0, 0),
         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+}
+
+TEST(TraceMemoryManagerTest, GetBufferPacketsHeaderReportsSelectedSimds)
+{
+    aqlprofile_att_parameter_t parameters[] = {
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 1 << 20),
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION, selected_simds),
+        att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)};
+    auto profile = aqlprofile_att_profile_t{register_att_agent("gfx942"), parameters, 3};
+    auto capture = att_capture{};
+    auto handle  = aqlprofile_handle_t{};
+    auto packets = aqlprofile_att_control_aql_packets_t{};
+    ASSERT_EQ(aqlprofile_att_create_packets(
+                  &handle, &packets, profile, capture_alloc, dummy_dealloc, capture_copy, &capture),
+              HSA_STATUS_SUCCESS);
+    auto cleanup =
+        rocprofiler::common::scope_destructor{[&] { aqlprofile_att_delete_packets(handle); }};
+    ASSERT_EQ(capture.copies.size(), 2u);
+
+    auto header       = rocprof_trace_decoder_gfx9_header_t{.raw = 0};
+    auto query        = hsa_ext_amd_aql_pm4_packet_t{};
+    auto swap_packets = std::vector<hsa_ext_amd_aql_pm4_packet_t>(2);
+    auto swaps     = std::vector<hsa_ext_amd_aql_pm4_packet_t*>{&swap_packets[0], &swap_packets[1]};
+    auto num_swaps = uint64_t{swaps.size()};
+    ASSERT_EQ(aqlprofile_att_get_buffer_packets(
+                  &header.raw, &query, swaps.data(), &num_swaps, handle, 0, 0),
+              HSA_STATUS_SUCCESS);
+    EXPECT_EQ(start_simd_enable(capture.copies.front()), selected_simds);
+    EXPECT_EQ(header.DSIMDM, selected_simds);
+}
+
+TEST(TraceMemoryManagerTest, IterateDataHeaderReportsSelectedSimds)
+{
+    aqlprofile_att_parameter_t parameters[] = {
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 1 << 20),
+        att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION, selected_simds)};
+    auto profile = aqlprofile_att_profile_t{register_att_agent("gfx942"), parameters, 2};
+    auto capture = att_capture{};
+    auto handle  = aqlprofile_handle_t{};
+    auto packets = aqlprofile_att_control_aql_packets_t{};
+    ASSERT_EQ(aqlprofile_att_create_packets(
+                  &handle, &packets, profile, capture_alloc, dummy_dealloc, capture_copy, &capture),
+              HSA_STATUS_SUCCESS);
+    auto cleanup =
+        rocprofiler::common::scope_destructor{[&] { aqlprofile_att_delete_packets(handle); }};
+    ASSERT_EQ(capture.copies.size(), 2u);
+    auto mgr =
+        std::dynamic_pointer_cast<TraceMemoryManager>(MemoryManager::GetManager(handle.handle));
+    ASSERT_NE(mgr, nullptr);
+    auto* control = mgr->GetTraceControlBuf<pm4_builder::TraceControl>();
+    for(size_t se = 0; se < att_agent_se_num; ++se)
+        control[se] = {};
+
+    auto header   = rocprof_trace_decoder_gfx9_header_t{.raw = 0};
+    auto callback = [](uint32_t, void* data, uint64_t size, void* userdata) {
+        EXPECT_GE(size, sizeof(rocprof_trace_decoder_gfx9_header_t));
+        std::memcpy(userdata, data, sizeof(rocprof_trace_decoder_gfx9_header_t));
+        return HSA_STATUS_SUCCESS;
+    };
+    ASSERT_EQ(aqlprofile_att_iterate_data(handle, callback, &header), HSA_STATUS_SUCCESS);
+    EXPECT_EQ(start_simd_enable(capture.copies.front()), selected_simds);
+    EXPECT_EQ(header.DSIMDM, selected_simds);
+}
+
+namespace
+{
+struct reentrant_state_t
+{
+    aqlprofile_handle_t handle{};
+    uint32_t            depth         = 0;
+    uint32_t            calls         = 0;
+    hsa_status_t        nested_status = HSA_STATUS_ERROR;
+};
+
+hsa_status_t
+reentrant_callback(uint32_t, void*, uint64_t, void* userdata)
+{
+    auto& state = *static_cast<reentrant_state_t*>(userdata);
+    ++state.calls;
+    if(state.depth++ == 0)
+        state.nested_status =
+            aqlprofile_att_iterate_data(state.handle, reentrant_callback, userdata);
+    --state.depth;
+    return HSA_STATUS_SUCCESS;
+}
+}  // namespace
+
+TEST(TraceMemoryManagerTest, IterateDataCallbackCanReenter)
+{
+    auto info                 = aqlprofile_agent_info_v1_t{};
+    info.agent_gfxip          = "gfx900";
+    info.cu_num               = 64;
+    info.se_num               = 4;
+    info.xcc_num              = 1;
+    info.shader_arrays_per_se = 2;
+    auto agent                = aql_profile::RegisterAgent(&info);
+    auto mgr                  = std::make_shared<TraceMemoryManager>(
+        agent, dummy_alloc, dummy_dealloc, dummy_copy, nullptr);
+    mgr->CreateTraceControlBuf(info.se_num * sizeof(pm4_builder::TraceControl));
+    auto* control = mgr->GetTraceControlBuf<pm4_builder::TraceControl>();
+    for(size_t se = 0; se < info.se_num; ++se)
+    {
+        control[se]                      = {};
+        control[se].wptr                 = se == 0 ? 1 : 0;
+        mgr->config.target_cu_per_se[se] = se == 0 ? 0 : -1;
+        mgr->config.buffer_data[se]      = {mgr->AddSqttOutputBuf(256)};
+    }
+    mgr->config.capacity_per_se = 256;
+    mgr->buffer_swaps.assign(info.se_num, 0);
+    mgr->read_offsets.assign(info.se_num, 0);
+    MemoryManager::RegisterManager(mgr);
+    auto cleanup = rocprofiler::common::scope_destructor{
+        [&] { MemoryManager::DeleteManager(mgr->GetHandler()); }};
+
+    auto state   = reentrant_state_t{};
+    state.handle = {mgr->GetHandler()};
+    EXPECT_EQ(aqlprofile_att_iterate_data(state.handle, reentrant_callback, &state),
+              HSA_STATUS_SUCCESS);
+    EXPECT_EQ(state.nested_status, HSA_STATUS_SUCCESS);
+    EXPECT_EQ(state.calls, 2u);
+}
+
+TEST(TraceMemoryManagerTest, Gfx9FinishWaitRequiresSqgEvents)
+{
+    constexpr uint32_t pm4_event_write        = 0x46;
+    constexpr uint32_t thread_trace_finish    = 0x37;
+    constexpr uint32_t spi_config_cntl        = 0xC440;
+    constexpr uint32_t sqg_events             = (1u << 24) | (1u << 25);
+    constexpr uint32_t sqtt_status_finish     = 0x03FF0000;
+    constexpr uint32_t sqtt_status_busy       = 1u << 30;
+    constexpr uint32_t wait_reg_mem_not_equal = 4;
+    constexpr uint32_t wait_reg_mem_equal     = 3;
+
+    for(auto [gfxip, se_num] : {std::pair{"gfx900", 4u},
+                                std::pair{"gfx906", 4u},
+                                std::pair{"gfx908", 8u},
+                                std::pair{"gfx90a", 8u},
+                                std::pair{"gfx942", 4u},
+                                std::pair{"gfx950", 4u}})
+    {
+        SCOPED_TRACE(gfxip);
+        auto info                 = aqlprofile_agent_info_v1_t{};
+        info.agent_gfxip          = gfxip;
+        info.cu_num               = 16 * se_num;
+        info.se_num               = se_num;
+        info.xcc_num              = 1;
+        info.shader_arrays_per_se = 2;
+        auto capture              = att_capture{};
+        auto parameter =
+            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 1 << 20);
+        auto profile = aqlprofile_att_profile_t{aql_profile::RegisterAgent(&info), &parameter, 1};
+        auto handle  = aqlprofile_handle_t{};
+        auto packets = aqlprofile_att_control_aql_packets_t{};
+        ASSERT_EQ(
+            aqlprofile_att_create_packets(
+                &handle, &packets, profile, capture_alloc, dummy_dealloc, capture_copy, &capture),
+            HSA_STATUS_SUCCESS);
+        auto cleanup =
+            rocprofiler::common::scope_destructor{[&] { aqlprofile_att_delete_packets(handle); }};
+        ASSERT_EQ(capture.copies.size(), 2u);
+
+        auto spi_writes = [&](const std::vector<uint8_t>& bytes) {
+            std::vector<uint32_t> values{};
+            for(const auto& [opcode, body] : pm4_packets(bytes))
+                if(opcode == pm4_copy_data && (body.at(0) & 0xF) == 5 &&
+                   (body.at(3) & 0x3FFFF) == spi_config_cntl)
+                    values.push_back(body.at(1));
+            return values;
+        };
+        const auto start_spi = spi_writes(capture.copies.front());
+        ASSERT_EQ(start_spi.size(), 1u);
+        EXPECT_EQ(start_spi.front() & sqg_events, sqg_events);
+
+        size_t index        = 0;
+        size_t finish_event = 0;
+        size_t last_finish  = 0;
+        size_t spi_restore  = 0;
+        size_t first_busy   = 0;
+        size_t finish_waits = 0;
+        size_t busy_waits   = 0;
+        for(const auto& [opcode, body] : pm4_packets(capture.copies.back()))
+        {
+            ++index;
+            if(opcode == pm4_event_write && (body.at(0) & 0x3F) == thread_trace_finish)
+                finish_event = index;
+            if(opcode == pm4_wait_reg_mem && body.at(4) == sqtt_status_finish &&
+               (body.at(0) & 0x7) == wait_reg_mem_not_equal)
+            {
+                EXPECT_GT(finish_event, 0u);
+                last_finish = index;
+                ++finish_waits;
+            }
+            if(opcode == pm4_wait_reg_mem && body.at(4) == sqtt_status_busy &&
+               (body.at(0) & 0x7) == wait_reg_mem_equal)
+            {
+                if(first_busy == 0) first_busy = index;
+                ++busy_waits;
+            }
+            if(opcode == pm4_copy_data && (body.at(0) & 0xF) == 5 &&
+               (body.at(3) & 0x3FFFF) == spi_config_cntl)
+            {
+                EXPECT_EQ(body.at(1) & sqg_events, 0u);
+                spi_restore = index;
+            }
+        }
+        EXPECT_GT(finish_waits, 0u);
+        EXPECT_EQ(busy_waits, finish_waits);
+        EXPECT_GT(spi_restore, last_finish);
+        EXPECT_GT(first_busy, spi_restore);
+    }
 }
 
 TEST(CodeobjMemoryManagerTest, CmdBufferAlloc)

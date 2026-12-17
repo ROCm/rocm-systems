@@ -30,3 +30,7 @@ HTML_OUTPUT            = html
 GENERATE_XML           = YES
 XML_OUTPUT             = xml
 GENERATE_LATEX         = NO
+
+# The graphs need Graphviz, which the Read the Docs build doesn't install, and
+# breathe doesn't use them.
+HAVE_DOT               = NO
