@@ -468,4 +468,26 @@ private:
   std::optional<simdojo::PciBarAddressDecoder::Window> last_published_peer_bar_;
 };
 
+/// @brief Stop the threads serving @p hosts and wait for them to finish.
+/// @details The order is the point. A message store a client has left
+/// unanswered holds the library lock that its host's serving thread takes on
+/// every pass, so that thread cannot act on a stop request, and joining it
+/// would wait on the client. Each host's connection is therefore shut down
+/// between asking the threads to stop and joining them.
+/// @param[in] threads Pointers to the objects running @ref VfioDeviceHost::run,
+///            each offering request_stop() and join().
+/// @param[in] hosts Pointers to the hosts those threads serve.
+template <typename Threads, typename Hosts>
+void stop_serving(const Threads &threads, const Hosts &hosts) {
+  for (const auto &thread : threads) {
+    thread->request_stop();
+  }
+  for (const auto &host : hosts) {
+    host->force_disconnect();
+  }
+  for (const auto &thread : threads) {
+    thread->join();
+  }
+}
+
 } // namespace rocjitsu

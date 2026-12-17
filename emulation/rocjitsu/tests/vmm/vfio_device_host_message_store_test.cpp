@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -68,6 +69,10 @@ constexpr uint32_t kConfigRegion = 7;
 /// @brief Ordinary guest RAM, which a client shares with a descriptor.
 constexpr uint64_t kGuestRam = 0x100000;
 constexpr uint64_t kGuestRamLength = 0x1000;
+
+/// @brief Guest RAM the client shares before any store is sent.
+constexpr uint64_t kSharedRam = 0x200000;
+constexpr uint64_t kSharedRamLength = 0x1000;
 constexpr uint32_t kFlagReply = 0x1;
 constexpr uint32_t kFlagError = 0x20;
 constexpr uint32_t kDmaRegionRead = 1U << 0;
@@ -161,6 +166,17 @@ public:
   [[nodiscard]] testing::AssertionResult announce_file_io(uint64_t addr, uint64_t size, int fd) {
     const DmaMap map{.argsz = sizeof(DmaMap),
                      .flags = kDmaRegionRead | kDmaRegionWrite | kDmaRegionFileIo,
+                     .offset = 0,
+                     .addr = addr,
+                     .size = size};
+    return command_with_fd(kCmdDmaMap, std::as_bytes(std::span(&map, 1)), fd);
+  }
+
+  /// @brief Share [@p addr, @p addr + @p size) as guest RAM backed by @p fd,
+  /// which the server maps. @p fd stays the caller's to close.
+  [[nodiscard]] testing::AssertionResult share_ram(uint64_t addr, uint64_t size, int fd) {
+    const DmaMap map{.argsz = sizeof(DmaMap),
+                     .flags = kDmaRegionRead | kDmaRegionWrite,
                      .offset = 0,
                      .addr = addr,
                      .size = size};
@@ -659,6 +675,65 @@ TEST_F(VfioDeviceHostMessageStore, NothingBehindACrossedMapIsDispatched) {
   EXPECT_EQ(logged.find("vfu: msg"), std::string::npos) << logged;
 }
 
+/// @brief The same host, with a client that also shares writable guest RAM.
+class VfioDeviceHostMessageStoreWithRam : public VfioDeviceHostMessageStore {
+protected:
+  void announce_windows() override {
+    VfioDeviceHostMessageStore::announce_windows();
+    ram_fd_ = ::memfd_create("rj-vfu-shared-ram", 0);
+    ASSERT_GE(ram_fd_, 0) << std::strerror(errno);
+    ASSERT_EQ(::ftruncate(ram_fd_, static_cast<off_t>(kSharedRamLength)), 0)
+        << std::strerror(errno);
+    ASSERT_TRUE(client_.share_ram(kSharedRam, kSharedRamLength, ram_fd_));
+  }
+
+  void TearDown() override {
+    VfioDeviceHostMessageStore::TearDown();
+    if (ram_fd_ >= 0) {
+      (void)::close(ram_fd_);
+    }
+  }
+
+  /// @brief The first word of the shared RAM, as the client's file holds it.
+  [[nodiscard]] uint32_t ram_word() const {
+    uint32_t word = 0;
+    EXPECT_EQ(::pread(ram_fd_, &word, sizeof(word), 0), static_cast<ssize_t>(sizeof(word)));
+    return word;
+  }
+
+  int ram_fd_ = -1;
+};
+
+// Ending the connection takes the serving thread a moment: it has to read the
+// end-of-file first. A device that could still borrow a lease in that moment
+// would write the RAM of a guest that has already lost the device, through a
+// mapped window that never asks whether the session is still good.
+TEST_F(VfioDeviceHostMessageStoreWithRam, NoLeaseIsGrantedOnceTheSessionIsRetired) {
+  const std::shared_ptr<simdojo::PciTransportSession> session = host_->target_session_snapshot();
+  ASSERT_NE(session, nullptr);
+  const uint32_t before = 0x11111111;
+  {
+    const auto lease = session->borrow();
+    ASSERT_TRUE(lease);
+    ASSERT_EQ(lease.write(kSharedRam, std::as_bytes(std::span(&before, 1))),
+              simdojo::DmaAccessOutcome::Complete);
+  }
+  ASSERT_EQ(ram_word(), before);
+
+  client_.bury_reply_under_commands();
+  const uint32_t value = 1;
+  ASSERT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
+            simdojo::DmaAccessOutcome::Faulted);
+
+  const uint32_t after = 0x22222222;
+  const auto lease = session->borrow();
+  EXPECT_FALSE(lease);
+  if (lease) {
+    (void)lease.write(kSharedRam, std::as_bytes(std::span(&after, 1)));
+  }
+  EXPECT_EQ(ram_word(), before);
+}
+
 /// @brief The same host, with the peer BAR announced read-only.
 class VfioDeviceHostMessageStoreReadOnly : public VfioDeviceHostMessageStore {
 protected:
@@ -715,20 +790,30 @@ TEST_F(VfioDeviceHostMessageStore,
   ASSERT_TRUE(wait_for([this] { return client_.asked() == 1; }));
   EXPECT_FALSE(store_returned.load(std::memory_order_acquire));
 
-  server_.request_stop();
-  // Mirrors run_vfio_server_impl()'s shutdown order: unblock a message store
-  // before joining the serving thread, which takes the same library lock on
-  // every iteration and would otherwise wait behind it too.
-  std::atomic<bool> join_returned{false};
-  std::jthread joiner([this, &join_returned] {
-    if (server_.joinable()) {
-      server_.join();
-    }
-    join_returned.store(true, std::memory_order_release);
+  // A serving thread still inside its poll sees a stop request without taking
+  // the library lock. Wait several poll intervals, so that it has come round
+  // and is queued behind the lock the unanswered store holds: only then does
+  // stopping it depend on the store being interrupted.
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+  // The server's own stop sequence, so that this fails if that sequence stops
+  // interrupting the store before it joins the serving thread.
+  std::atomic<bool> stopped{false};
+  std::jthread stopper([this, &stopped] {
+    const std::array<std::jthread *, 1> threads{&server_};
+    const std::array<VfioDeviceHost *, 1> hosts{&*host_};
+    rocjitsu::stop_serving(threads, hosts);
+    stopped.store(true, std::memory_order_release);
   });
-  host_->force_disconnect();
-  EXPECT_TRUE(wait_for([&join_returned] { return join_returned.load(std::memory_order_acquire); }))
-      << "joining the serving thread did not return while a message store was outstanding";
+  const bool stopped_in_time =
+      wait_for([&stopped] { return stopped.load(std::memory_order_acquire); });
+  EXPECT_TRUE(stopped_in_time)
+      << "stopping the serving thread waited on a store the client never answered";
+  if (!stopped_in_time) {
+    // Let the threads above finish so the failure is reported, not hung on.
+    host_->force_disconnect();
+  }
+  stopper.join();
   EXPECT_EQ(served_, VfioDeviceHost::ServeResult::Stopped);
 
   std::atomic<bool> detach_returned{false};

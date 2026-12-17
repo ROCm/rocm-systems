@@ -133,10 +133,15 @@ libvfio-user reports the client's error number the same way as its own. So it
 treats every store the client does not report performed alike: the store is a
 fault, the server discards whatever the client had queued, and it ends the
 connection. That includes a plain refusal, such as QEMU's `EFAULT` for a write
-the target device rejects. The server logs `a 4-byte store to ... was not
-performed` followed by `ending the connection`, and QEMU logs `unexpected
-reply` or loses the device. Treat any run with the option on as able to end
-this way.
+the target device rejects. The server logs `store completion unknown for a
+4-byte store to ...` followed by `ending the connection: store completion
+unknown`, and QEMU logs `unexpected reply` or loses the device. Treat any run
+with the option on as able to end this way.
+
+Take "completion unknown" literally when recovering. The fault does not mean
+the store did not happen: the device may have accepted the request the
+doorbell announced. Check the device's own state before issuing that request
+again rather than replaying it.
 
 After the connection ends, restart rocjitsu before starting QEMU again. A GPU
 shares its VRAM BAR with the client by descriptor, and a function that does so

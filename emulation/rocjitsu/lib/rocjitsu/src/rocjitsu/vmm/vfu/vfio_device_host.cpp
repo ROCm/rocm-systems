@@ -184,8 +184,10 @@ MessageStore store_by_message(vfu_ctx_t *ctx, uint64_t guest_phys, void *data, s
   }
   if (vfu_sgl_write(ctx, sgl, 1, data, 0) != 0) {
     const int error = errno;
-    util::Logger::warn(std::format("vfu: a {}-byte store to {:#x} was not performed: {}", length,
-                                   guest_phys, std::strerror(error)));
+    // The client performs the store before it replies, so a missing or
+    // unusable reply says nothing about whether the device saw it.
+    util::Logger::warn(std::format("vfu: store completion unknown for a {}-byte store to {:#x}: {}",
+                                   length, guest_phys, std::strerror(error)));
     return MessageStore::Failed;
   }
   return MessageStore::Delivered;
@@ -494,12 +496,19 @@ void VfioDeviceHost::force_disconnect() noexcept {
 
 void VfioDeviceHost::retire_session_locked() {
   session_retired_ = true;
+  // Refuse fresh leases now, as request_reset() does. The serving thread
+  // retires the session only once it reads the end-of-file below, and until
+  // then a device could still borrow one and write guest memory through a
+  // mapped window, which never comes back here to be refused.
+  if (client_session_ != nullptr) {
+    (void)client_session_->begin_revoke();
+  }
   const int fd = connected_fd_.load(std::memory_order_acquire);
   if (fd < 0) {
     return;
   }
-  util::Logger::warn("vfu: ending the connection: after a store that was not performed its "
-                     "messages can no longer be told apart");
+  util::Logger::warn("vfu: ending the connection: store completion unknown, and its messages "
+                     "can no longer be told apart");
   // Shutting the socket down stops anything more arriving, but what the
   // client already sent stays readable, and the next read would take the
   // middle of a message for a header. Discard it, so the library finds an
