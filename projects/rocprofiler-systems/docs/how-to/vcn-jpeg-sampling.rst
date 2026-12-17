@@ -6,12 +6,12 @@
 VCN and JPEG activity sampling and tracing
 ********************************************
 
-`ROCm Systems Profiler <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems>`_ supports
-sampling of VCN and JPEG engines activities. It allows you to gather key performance metrics for
-VCN utilization and understand engine usage through visualization. This information can be used
-to optimize media and video workloads. Additionally, it supports tracing of `rocDecode
-<https://rocm.docs.amd.com/projects/rocDecode/en/latest/>`_ APIs, `rocJPEG
-<https://rocm.docs.amd.com/projects/rocJPEG/en/latest/>`_ APIs, and the
+`ROCm Systems Profiler <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems>`_
+supports sampling of VCN and JPEG engines activities. It allows you to gather key
+performance metrics for VCN utilization and understand engine usage through visualization.
+This information can be used to optimize media and video workloads. Additionally, it
+supports tracing of `rocDecode <https://rocm.docs.amd.com/projects/rocDecode/en/latest/>`_
+APIs, `rocJPEG <https://rocm.docs.amd.com/projects/rocJPEG/en/latest/>`_ APIs, and the
 Video Acceleration APIs (VA-APIs). Tracing these APIs provides insights into how different
 components of the video encoding and decoding workloads interact with the VCN engine.
 
@@ -122,25 +122,48 @@ Edit ``.rocprofsys.cfg`` with the following settings:
 
 .. code-block:: shell
 
-  rocprof-sys-sample -PTHD -- ./videodecodebatch -i /opt/rocm/share/rocdecode/video/
+  rocprof-sys-sample -- ./videodecodebatch -i /opt/rocm/share/rocdecode/video/
 
 .. note::
 
-   If the ``rocdecode-dev`` package is installed, then the sample videos will be located in ``/opt/rocm/share/rocdecode/video``, by default.
+   If the ``rocdecode-dev`` package is installed, then the sample videos will be located
+   in ``/opt/rocm/share/rocdecode/video``, by default.
 
-At the end of the run, an output summary lists the generated files, including the ``.pftrace`` file::
+At the end of the run, an output summary lists the generated files. The default output
+format is a rocpd database (``rocpd-<pid>-0.db``)::
 
   Output Summary
     Output dir: /home/demo/rocprofsys-videodecodebatch-output/2025-04-25_15.52
 
   Process tree
   ● [964294] videodecodebatch  main
-    └─ perfetto     2.79 MB  /home/demo/rocprofsys-videodecodebatch-output/2025-04-25_15.52/perfetto-trace-964294.pftrace
+    └─ rocpd        2.95 MB  /home/demo/rocprofsys-videodecodebatch-output/2025-04-25_15.52/rocpd-964294-0.db
 
+  rocpd → sqlite3 / ROCm Optiq
 
-To view the generated ``.pftrace`` file in the browser, open the
+To also write a Perfetto trace (``.pftrace``), use the ``--output-format`` option.
+For example, ``--output-format rocpd pftrace`` to generate both rocpd and Perfetto trace
+outputs.
+
+Viewing the rocpd output
+-------------------------
+
+To view the rocpd database (``.db`` file) in
+`ROCm Optiq <https://rocm.docs.amd.com/projects/roc-optiq/en/latest/what-is-optiq.html>`_,
+open the Optiq UI, click ``Open trace file``, and select the ``.db`` file. The VCN and
+JPEG activity metrics are stored with the other sampled GPU metrics, and the rocDecode,
+rocJPEG and VA-API calls are stored with the other traced API calls, so they can be viewed
+on the same timeline. The database is a SQLite3 file, so you can also query it directly
+with ``sqlite3``.
+
+Viewing the Perfetto output
+----------------------------
+
+If you ran the profiler with ``--output-format pftrace``, you can view the generated
+``.pftrace`` file in the browser. Open the
 `Perfetto UI page <https://ui.perfetto.dev/>`_. Then, click on
-``Open trace file`` and select the ``.pftrace`` file. In the browser, a similar visualization is generated.
+``Open trace file`` and select the ``.pftrace`` file. In the browser, a similar
+visualization is generated.
 
 .. image:: ../data/rocprof-sys-vcn-activity.png
    :alt: Visualization of a performance graph in Perfetto with VCN Activity tracks
@@ -152,7 +175,7 @@ To view the generated ``.pftrace`` file in the browser, open the
 
 .. code-block:: shell
 
-  rocprof-sys-sample -v 2 -PTHD -- ./jpegdecodeperf -i /opt/rocm/share/rocjpeg/image/
+  rocprof-sys-sample -- ./jpegdecodeperf -i /opt/rocm/share/rocjpeg/image/
 
 .. note::
 
