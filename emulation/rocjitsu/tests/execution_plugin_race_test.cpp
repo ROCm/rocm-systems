@@ -6889,7 +6889,7 @@ TEST_P(WorkgroupTraceTest, FollowsIssueOrderAndFiltersDispatchAndWorkgroup) {
         wave->set_lds_size(256);
         for (uint32_t lane : {0u, wave_size - 1}) {
           cu.write_vgpr(wave->vgpr_alloc().base, lane, 0);
-          cu.write_vgpr(wave->vgpr_alloc().base + 1, lane, 1);
+          cu.write_vgpr(wave->vgpr_alloc().base + 1, lane, wave == first ? 1 : 3);
           cu.write_vgpr(wave->vgpr_alloc().base + 2, lane, 2);
         }
       }
@@ -6916,6 +6916,8 @@ TEST_P(WorkgroupTraceTest, FollowsIssueOrderAndFiltersDispatchAndWorkgroup) {
                                : cdna4::build_sopp(cdna4::kSWaitcntSopp);
       const auto barrier = wave32 ? rdna3_5::build_sopp(rdna3_5::kSBarrierSopp)
                                   : cdna4::build_sopp(cdna4::kSBarrierSopp);
+      const auto read = wave32 ? rdna3_5::build_ds(rdna3_5::kDsLoadB32Ds, {.vdst = 3})
+                               : cdna4::build_ds(cdna4::kDsReadB32Ds, {.vdst = 3});
       ASSERT_NO_FATAL_FAILURE(issue(*first, two_stores, true));
       ASSERT_NO_FATAL_FAILURE(issue(*second, store, true));
       for (auto *wave : waves) {
@@ -6925,6 +6927,7 @@ TEST_P(WorkgroupTraceTest, FollowsIssueOrderAndFiltersDispatchAndWorkgroup) {
         ASSERT_NO_FATAL_FAILURE(issue(*wave, barrier, false));
       }
       report_workgroup_barrier(group, waves);
+      ASSERT_NO_FATAL_FAILURE(issue(*first, read, true));
       for (auto *wave : waves) {
         wave->halt();
       }
@@ -6940,7 +6943,7 @@ TEST_P(WorkgroupTraceTest, FollowsIssueOrderAndFiltersDispatchAndWorkgroup) {
     }
     size_t next = 0;
     const auto round = std::format("bit={} id=0 generation=0", kWorkgroupBarrierBit);
-    const std::array<std::string, 10> expected{
+    const std::array<std::string, 11> expected{
         std::format("wave=0 pc=0x1000 exec={:#018x} event=lds access=write ranges=[0,4),[16,20)",
                     exec),
         std::format("wave=1 pc=0x2000 exec={:#018x} event=lds access=write ranges=[0,4)", exec),
@@ -6951,7 +6954,8 @@ TEST_P(WorkgroupTraceTest, FollowsIssueOrderAndFiltersDispatchAndWorkgroup) {
         std::format("wave=0 event=barrier_signal {}", round),
         std::format("wave=1 event=barrier_signal {}", round),
         std::format("wave=0 event=barrier_pass {}", round),
-        std::format("wave=1 event=barrier_pass {}", round)};
+        std::format("wave=1 event=barrier_pass {}", round),
+        std::format("wave=0 pc=0x1010 exec={:#018x} event=lds access=read ranges=[0,4)", exec)};
     for (const auto &record : expected) {
       const size_t found = report.find(record, next);
       ASSERT_NE(found, std::string::npos) << record << '\n' << report;
