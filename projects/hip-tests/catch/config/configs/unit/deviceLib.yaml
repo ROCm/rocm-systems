@@ -101,9 +101,6 @@ deviceLib:
     tags: [memory]
   Unit_deviceAllocationAfterDeviceReset:
     <<: *level_default
-    disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - AIRUNTIME-263 segfaults inside amdhip64 on Windows gfx110X PAL; gfx1201 (amd_windows) fails: {Unknown expression after the reported line} -> {Unknown expression after the reported line}; needs to be re-triaged"
     tags: [memory]
   Unit_AtomicFunctions_Inc:
     <<: *level_default
