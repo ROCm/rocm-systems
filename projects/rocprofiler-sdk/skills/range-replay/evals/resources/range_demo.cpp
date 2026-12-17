@@ -39,61 +39,71 @@
 #include <cstdlib>
 #include <vector>
 
-#define HIP_CHECK(call)                                                        \
-  do {                                                                         \
-    hipError_t err = (call);                                                   \
-    if (err != hipSuccess) {                                                   \
-      std::fprintf(stderr, "%s failed: %s\n", #call, hipGetErrorString(err));  \
-      std::exit(1);                                                            \
-    }                                                                          \
-  } while (0)
+#define HIP_CHECK(call)                                                                            \
+    do                                                                                             \
+    {                                                                                              \
+        hipError_t err = (call);                                                                   \
+        if(err != hipSuccess)                                                                      \
+        {                                                                                          \
+            std::fprintf(stderr, "%s failed: %s\n", #call, hipGetErrorString(err));                \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while(0)
 
-__global__ void saxpy(float alpha, const float* x, float* y, int n) {
-  const int stride = blockDim.x * gridDim.x;
-  for (int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
-    y[i] = alpha * x[i] + y[i];
+__global__ void
+saxpy(float alpha, const float* x, float* y, int n)
+{
+    const int stride = blockDim.x * gridDim.x;
+    for(int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
+        y[i] = alpha * x[i] + y[i];
 }
 
-__global__ void vecAdd(const float* a, const float* b, float* c, int n) {
-  const int stride = blockDim.x * gridDim.x;
-  for (int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
-    c[i] = a[i] + b[i];
+__global__ void
+vecAdd(const float* a, const float* b, float* c, int n)
+{
+    const int stride = blockDim.x * gridDim.x;
+    for(int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
+        c[i] = a[i] + b[i];
 }
 
-static void phase(const float* x, float* y, float* z, int n) {
-  saxpy<<<512, 512>>>(2.0f, x, y, n);
-  vecAdd<<<1024, 1024>>>(x, y, z, n);
+static void
+phase(const float* x, float* y, float* z, int n)
+{
+    saxpy<<<512, 512>>>(2.0f, x, y, n);
+    vecAdd<<<1024, 1024>>>(x, y, z, n);
 }
 
-int main() {
-  const int n = 1 << 20;
-  const size_t bytes = n * sizeof(float);
-  std::vector<float> host_x(n, 1.0f), host_y(n, 2.0f), host_z(n, 0.0f);
-  float *x = nullptr, *y = nullptr, *z = nullptr;
+int
+main()
+{
+    const int          n     = 1 << 20;
+    const size_t       bytes = n * sizeof(float);
+    std::vector<float> host_x(n, 1.0f), host_y(n, 2.0f), host_z(n, 0.0f);
+    float *            x = nullptr, *y = nullptr, *z = nullptr;
 
-  HIP_CHECK(hipMalloc(&x, bytes));
-  HIP_CHECK(hipMalloc(&y, bytes));
-  HIP_CHECK(hipMalloc(&z, bytes));
-  HIP_CHECK(hipMemcpy(x, host_x.data(), bytes, hipMemcpyHostToDevice));
-  HIP_CHECK(hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMalloc(&x, bytes));
+    HIP_CHECK(hipMalloc(&y, bytes));
+    HIP_CHECK(hipMalloc(&z, bytes));
+    HIP_CHECK(hipMemcpy(x, host_x.data(), bytes, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice));
 
-  phase(x, y, z, n);
-  HIP_CHECK(hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice));
-  HIP_CHECK(hipDeviceSynchronize());
+    phase(x, y, z, n);
+    HIP_CHECK(hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice));
+    HIP_CHECK(hipDeviceSynchronize());
 
-  rocprofiler_status_t status = ROCPROFILER_STATUS_SUCCESS;
-  ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(1, status);
+    rocprofiler_status_t status = ROCPROFILER_STATUS_SUCCESS;
+    ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(1, status);
 
-  phase(x, y, z, n);
+    phase(x, y, z, n);
 
-  HIP_CHECK(hipDeviceSynchronize());
-  rocprofiler_range_replay_end();
+    HIP_CHECK(hipDeviceSynchronize());
+    rocprofiler_range_replay_end();
 
-  HIP_CHECK(hipMemcpy(host_z.data(), z, bytes, hipMemcpyDeviceToHost));
-  std::printf("z[0] = %.1f (expected 5.0)\n", host_z[0]);
+    HIP_CHECK(hipMemcpy(host_z.data(), z, bytes, hipMemcpyDeviceToHost));
+    std::printf("z[0] = %.1f (expected 5.0)\n", host_z[0]);
 
-  HIP_CHECK(hipFree(x));
-  HIP_CHECK(hipFree(y));
-  HIP_CHECK(hipFree(z));
-  return 0;
+    HIP_CHECK(hipFree(x));
+    HIP_CHECK(hipFree(y));
+    HIP_CHECK(hipFree(z));
+    return 0;
 }

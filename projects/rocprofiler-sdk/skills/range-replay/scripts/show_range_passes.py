@@ -173,8 +173,8 @@ def render(by_pass: dict[int, list[dict]], findings: list[str]) -> str:
         {
             name
             for launches in by_pass.values()
-            for l in launches
-            for name in l["counters"]
+            for launch in launches
+            for name in launch["counters"]
         }
     )
     lines.append("| Pass | # | Kernel | " + " | ".join(names) + " |")
