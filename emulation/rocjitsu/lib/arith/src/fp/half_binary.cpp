@@ -1880,6 +1880,8 @@ int rj_internal_arith_v_pk_max_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask
 }
 
 // MI350X (gfx950) legacy FP16 selection uses first-NaN priority, matching the RDNA3 model.
+// Unpacked V_MIN/MAX_F16 stays numeric-only until VOP2 DPP16 mode-3 guards are wired; VOP3P-only
+// V_PK_MIN/MAX_F16 accumulates per-half TRAPSTS input causes via the _gfx10 policy.
 int rj_internal_arith_v_min_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, const uint32_t *b,
@@ -1912,28 +1914,32 @@ int rj_internal_arith_v_pk_min_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
-  return rj_internal_arith_v_pk_min_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+  return rj_internal_arith_v_pk_min_f16_w32_gfx10(flags, exec_mask, instruction_flags, d, a, b,
+                                                  trapsts);
 }
 
 int rj_internal_arith_v_pk_min_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
-  return rj_internal_arith_v_pk_min_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+  return rj_internal_arith_v_pk_min_f16_w64_gfx10(flags, exec_mask, instruction_flags, d, a, b,
+                                                  trapsts);
 }
 
 int rj_internal_arith_v_pk_max_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
-  return rj_internal_arith_v_pk_max_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+  return rj_internal_arith_v_pk_max_f16_w32_gfx10(flags, exec_mask, instruction_flags, d, a, b,
+                                                  trapsts);
 }
 
 int rj_internal_arith_v_pk_max_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
-  return rj_internal_arith_v_pk_max_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+  return rj_internal_arith_v_pk_max_f16_w64_gfx10(flags, exec_mask, instruction_flags, d, a, b,
+                                                  trapsts);
 }
 
 namespace {

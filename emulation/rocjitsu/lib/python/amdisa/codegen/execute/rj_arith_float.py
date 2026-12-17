@@ -4767,7 +4767,7 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
     lines = (
         inherited_half_qualification_guard(arch)
         if (older_selection or arch in OLDER_SELECTION_ARCHS) and not reports
-        else []
+        else (cdna4_qualification_guard() if arch == 'cdna3' else [])
     )
     wave32, wave64 = wave_api(func, 32), wave_api(func, 64)
     if half:
