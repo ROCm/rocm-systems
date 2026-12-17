@@ -3,7 +3,6 @@
 # GFX_ARCH selects the wheel extra (gfx942, gfx950, gfx1250). Default is gfx950.
 FROM ubuntu:24.04
 
-ARG COMPUTE=
 ARG ROCM_VERSION=latest
 ARG GFX_ARCH=gfx950
 ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:<tag>
@@ -83,17 +82,8 @@ RUN git clone --filter=blob:none https://github.com/sgl-project/sglang.git /opt/
     cd /opt/sglang && \
     /rocm-venv/bin/pip install -c /tmp/keep.txt -e "python[srt_hip]"
 
-# Pip compute Python deps when COMPUTE=working-tree. CMake the checkout at /app.
-RUN git config --global --add safe.directory /app
-COPY requirements.txt /tmp/rocprofiler-compute-requirements.txt
-RUN mkdir -p /results /models && \
-    if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
-        echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
-        exit 1; \
-    elif [ "${COMPUTE}" = "working-tree" ]; then \
-        /rocm-venv/bin/pip install --upgrade pip && \
-        /rocm-venv/bin/pip install -r /tmp/rocprofiler-compute-requirements.txt; \
-    fi
+RUN git config --global --add safe.directory /app && \
+    mkdir -p /results /models
 
 WORKDIR /opt/sglang-benchmarks
 CMD ["/bin/bash"]

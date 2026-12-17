@@ -2,7 +2,6 @@
 # Tarball index: https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/
 FROM ubuntu:24.04
 
-ARG COMPUTE=
 ARG ROCM_VERSION=latest
 ARG GFX_ARCH=gfx950
 ARG TARBALL_NAME=<tarball_name>
@@ -53,17 +52,8 @@ ENV VIRTUAL_ENV=/rocm-venv \
     TRITON_CACHE_DIR=/root/.cache/triton \
     FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
 
-# Pip compute Python deps when COMPUTE=working-tree. CMake the checkout at /app.
-RUN git config --global --add safe.directory /app
-COPY requirements.txt /tmp/rocprofiler-compute-requirements.txt
-RUN mkdir -p /results /models && \
-    if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
-        echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
-        exit 1; \
-    elif [ "${COMPUTE}" = "working-tree" ]; then \
-        /rocm-venv/bin/pip install --upgrade pip && \
-        /rocm-venv/bin/pip install -r /tmp/rocprofiler-compute-requirements.txt; \
-    fi
+RUN git config --global --add safe.directory /app && \
+    mkdir -p /results /models
 
 WORKDIR /opt/vllm-benchmarks
 CMD ["/bin/bash"]

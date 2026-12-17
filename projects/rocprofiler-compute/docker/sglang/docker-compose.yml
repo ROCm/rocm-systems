@@ -4,8 +4,6 @@ services:
       context: ../..
       dockerfile: "docker/sglang/Dockerfile.${IMAGE:-source}"
       args:
-        # Empty: no pip. working-tree: pip deps. CMake /app/projects/rocprofiler-compute.
-        COMPUTE: ${COMPUTE:-}
         ROCM_VERSION: ${ROCM_VERSION}
         GFX_ARCH: ${GFX_ARCH:-gfx950}
         SGLANG_BASE_IMAGE: ${SGLANG_BASE_IMAGE}
