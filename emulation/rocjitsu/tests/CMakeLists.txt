@@ -2020,6 +2020,7 @@ add_executable(
     ds_gws_test.cpp
     buffer_lds_transfer_test.cpp
     flat_lds_transfer_test.cpp
+    rdna35_arithmetic/replay_test.cpp
     rdna35_memory_test.cpp
     scalar_buffer_store_test.cpp
     lds_test.cpp

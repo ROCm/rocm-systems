@@ -1,10 +1,10 @@
 # Coverage per architecture
 
-Approximate coverage of distinct library operations used by Rocjitsu, with
+Approximate coverage of distinct library operations used by rocjitsu, with
 default modifiers and FP mode (not the entire GPU ISA). GPU mnemonics that map
 to the same operation count once: FMA, FMAC, FMAMK and FMAAK share one FMA entry.
-These tables cover the matrix, FP, DOT and math families;
-conversion and graphics operations are not included in these percentages.
+The RDNA3 and RDNA4 percentages below cover matrix, FP, DOT and math operations.
+The [RDNA 3.5 inventory](#rdna-35-instruction-coverage) counts all applicable ISA mnemonics.
 
 ## RDNA3
 
@@ -29,6 +29,76 @@ Bit-exact coverage excludes loose fallbacks. FP status measures bit-exact
 execution with reporting, counting only instructions that can produce FP status;
 N/A means none in that family do. Support for nondefault modifiers and FP modes
 varies by instruction.
+
+## RDNA 3.5 instruction coverage
+
+The [gfx1151 capture](../../tests/rdna35_arithmetic/gfx1151_cases.h) covers
+**713 of 713 applicable instructions (100%)** in all three bit-exact modes.
+The unit of coverage is a distinct ISA mnemonic. The fixture includes one form per
+XML `InstructionEncoding` row at capture time for each supported wave width.
+This counts individual VOPD slots, literal source positions and DPP forms,
+including instructions that share a library entry point.
+
+| Instruction family | Mnemonics | Wave32 forms | Wave64 forms |
+|---|---:|---:|---:|
+| Scalar floating point | 58 | 202 | 202 |
+| Other scalar register operations | 145 | 411 | 411 |
+| Vector register operations, including interpolation | 481 | 3,788 | 3,788 |
+| Dual issue (VOPD) | 17 | 62 | — |
+| Matrix (WMMA) | 6 | 6 | 6 |
+| DS swizzle and permutes | 3 | 3 | 3 |
+| Image LOD and ray intersections | 3 | 6 | 6 |
+| **Total** | **713** | **4,478** | **4,416** |
+
+The RDNA 3.5 XML lists 1,208 mnemonics. Of its 60 additions to RDNA 3,
+58 are scalar floating-point operations and two are address-translation
+probes. The [replay notes](../../tests/rdna35_arithmetic/README.md) describe
+the scope and the classes of instructions excluded from the fixture.
+The VM handles 35 scalar moves and EXEC updates directly. The other
+678 instructions call rj-arith, including the numeric parts of the three
+image operations.
+
+The oracle was a Radeon 8060S (`gfx1151`). rocjitsu uses the same
+`Rdna3_5` handlers for `gfx1150`, which was not measured separately.
+Best-effort (mode 1) and strict numeric (mode 2) must produce the captured
+register results and leave TRAPSTS unchanged. Strict execution with FP
+status (mode 3) must also reproduce the seven captured sticky bits,
+including their preservation on instructions that raise no causes.
+The counts measure instruction and encoding coverage. Inputs, MODE settings
+and instruction pairings are sampled. The fixture leaves instruction CLAMP and OMOD
+clear and uses default FP arithmetic sign and half selectors. It exercises
+ABS/NEG on DPP moves and conditional selects. Nondefault FP arithmetic
+modifiers follow the shared RDNA3 model unless a separate gfx1151 test
+covers them.
+
+### RDNA 3.5 operand and graphics rules
+
+- A narrow read of the shared or private aperture base or limit takes the
+  low bits of the address. A 64-bit read takes the full address.
+- Vector moves on B16 and B32, relative moves and conditional selects honor the
+  encoded source sign modifiers. VOP3 with DPP16 takes its sign controls
+  from VOP3. The short form takes them from DPP16.
+- The direct `_gfx1150` MULLIT and dual DX9 multiply entries implement
+  the same bit-exact rules as the shared entries used by the VM. MULLIT
+  preserves TRAPSTS. DX9 multiply can report INVALID even when a zero
+  operand forces a zero result.
+- `IMAGE_GET_LOD` uses derivatives from a quad, including inactive helper
+  lanes. The normalized footprint uses the level-zero extent. Corner
+  sampling spans the intervals between texels. The selected mip respects
+  residency and sampler limits. The raw result uses signed 8.8 fixed-point
+  units and remains available with an empty resident mip range. LOD queries
+  return FP32 on all 105 bound texture formats without decoding texels.
+- Both ray intersection instructions use round-toward-zero arithmetic with
+  FP32 subnormals flushed. Triangle edge coverage uses the sign before
+  multiplication by the dominant direction. Box16 and Box32 grow the ray
+  interval in units of the rounded distance, accounting for spacing changes
+  at powers of two. These instructions and the LOD query leave TRAPSTS
+  unchanged.
+
+rocjitsu also exposes box sort selectors 1 and 2. The public RDNA 3.5 ISA
+reserves these descriptor bits. Additional gfx1151 probes show that the
+interval difference and midpoint sum use the same rounding and flushing as
+the intersection. A NaN key ties with positive infinity.
 
 ## FP arithmetic and DOT counts
 
@@ -75,7 +145,7 @@ TRIG_PREOP_F64.
 
 FP64 ADD/MUL/FMA, TRUNC/CEIL/RNDNE/FLOOR, FRACT, FREXP_MANT and FREXP_EXP, the FP16/FP32
 FRACT forms, the FP16/FP32/FP64 and normalized/packed/byte conversions, PACK_B32_F16 and
-VINTERP accept `bit_exact_strict` on RDNA3 and RDNA4 since the gfx1100 and gfx1201 captures match their
+VINTERP accept `bit_exact_strict` on RDNA3, RDNA 3.5 and RDNA4. Gfx1100, gfx1151 and gfx1201 match the
 single numeric model. The CDNA3 (`_gfx942`) and CDNA4
 (`_gfx950`) FP64 ADD/MUL/FMA/FMAC and TRUNC/CEIL/RNDNE/FLOOR/FRACT/FREXP_MANT (plus CDNA4
 `FREXP_EXP_I32_F64`), conversion
@@ -89,24 +159,18 @@ uses the unsuffixed conversion APIs rather than gfx10. The two routes differ in
 destination handling: the unsuffixed `rj_internal_arith_v_cvt_f16_f32_w32` preserves the
 upper destination half (mode 2 takes `0xdeadbeef` to `0xdead3c00` for `1.0f`),
 while the `_gfx10` entry zero-extends it (`0x00003c00`). Callers must use the
-entry that matches their target. This is not a new hardware qualification of RDNA3.5. The gfx1250 conversion APIs
-and gfx10 FP64 FMA qualification remain separate changes. The RDNA1–4 conversion and
+entry that matches their target. Native gfx1151 results confirm the upper-half write policy. The RDNA1–4 conversion and
 PACK_B32_F16 `bit_exact_strict_with_fp_status` contract is described in
 [RDNA conversion and pack status](#rdna-conversion-and-pack-status).
 
 RDNA3.5 (gfx1150/gfx1151) arithmetic, rounding, transcendentals, division helpers,
 packed FP16 binary operations, DX9 multiply/FMA, MULLIT, and VOPD dual FP32 slots
-share RDNA3's unsuffixed exact entry points (mode 2). Comparison, conversion,
-VINTERP, mixed/native-half/packed FMA, DOT, and SALU qualification are a separate
-change; this reroute alone does not qualify every RDNA3.5 FP instruction.
-RDNA3 and its gfx115x VALU proxy share the explicit VOPD models for
+use the pre-GFX12 arithmetic models in both strict modes.
+RDNA3 and RDNA3.5 share the explicit VOPD models for
 ADD/SUB/SUBREV/MUL/FMAC/FMAAK/FMAMK and MIN/MAX. Gfx1201 implements the corresponding MIN_NUM/MAX_NUM slots.
 Each slot sees the pair's incoming Wave32 EXEC, including lane 31, and their
 causes accumulate into the architecture's seeded status word. VOPD DX9 MUL and
-DOT2ACC have separate contracts. The gfx1100 captures are proxies for gfx115x.
-The old emitters' 42 unreachable RDNA3.5 SDWA branches disappear
-as a consequence of selecting the shared emitters; no separate SDWA cleanup is
-included beyond that routing consequence.
+DOT2ACC have separate contracts. The gfx1151 tests cover each legal slot.
 
 FP16 ADD/SUB/SUBREV/MUL, MULLIT and the RDNA4 V_S_EXP_F16/V_S_LOG_F16 carry their hardware
 rules (first-source NaN priority, FP16 rounding before OMOD, the RDNA3 signaling-NaN and OMOD
@@ -124,10 +188,12 @@ pre-gfx12 causes; gfx1201 OMOD suppresses only result UNDERFLOW and INEXACT.
 
 The ordinary RDNA FP16 ADD/SUB/SUBREV/MUL/FMA/FMAC/FMAAK/FMAMK and
 PK_ADD/PK_MUL/PK_FMA/PK_FMAC
-entries use the `_gfx11` pre-gfx12 model (gfx1010, gfx1036, gfx1100; gfx115x
-VALU proxy) or the `_gfx1201` model. The evaluated controls include guest
-rounding, denormals, FP16_OVFL, source and destination half selection, packed
-source negation, CLAMP, and ordinary OMOD. Both packed results contribute causes.
+entries use the `_gfx11` pre-gfx12 model or the `_gfx1201` model. The
+gfx1010, gfx1036, gfx1100 and gfx1201 tests cover guest rounding, denormals,
+FP16_OVFL, source and destination half selection, packed source negation,
+CLAMP and ordinary OMOD. The gfx1151 replay varies the guest MODE fields.
+RDNA 3.5 inherits the half selection, negation, CLAMP and OMOD rules for
+these instructions from RDNA3. Both packed results contribute causes.
 Flushing a nonzero tiny result raises UNDERFLOW and INEXACT even if gradual
 output would have been exact. Separate routed and CDNA entry points retain
 their encoding-specific contracts.
@@ -149,7 +215,7 @@ RDNA3/4 mixed FMA, MULLIT, TRIG_PREOP, floating-point interpolation, integer-to-
 FP32-to-I32, and non-SDWA packed-RTZ FP16 conversions. The RDNA4 scalar
 packed-RTZ conversion preserves status as well.
 
-Gfx1010, gfx1036, gfx1100 and gfx1201 captures exercised initially clear and
+Gfx1010, gfx1036, gfx1100, gfx1151 and gfx1201 captures exercised initially clear and
 partially seeded status with an ADD positive control. Separate gfx1010/gfx1030
 LDS interpolation captures cover both wave sizes, three seeds, and source
 and destination modifiers. The gfx1030 FP32 P1/P2 stages raise exceptions and
@@ -333,8 +399,8 @@ Gfx1150 floating predicates retain their `_gfx1150` wrappers. DPP masks constrai
 scoreboard dependencies. Mode 2 forwards to the shared RDNA3 scalar/AVX2/AVX-512 comparator. Mode 3
 uses the pre-GFX12 profile: with DX10_CLAMP clear it raises INVALID for signaling NaNs (any NaN under
 CLAMP) and INPUT_DENORM on lanes active on entry; DX10_CLAMP set suppresses both. Mode 2 never
-reports, so callers needing INVALID from an active sNaN must select mode 3. RDNA3 equivalence is
-assumed for gfx1150/gfx1151; validation against gfx1100 captures is not native RDNA3.5 qualification.
+reports, so callers needing INVALID from an active sNaN must select mode 3. The gfx1151 replay covers
+all 96 floating CMP and CMPX predicates in both wave widths with instruction CLAMP clear.
 
 Gfx942 and gfx950 support all 16 FP16/FP32/FP64 CMP and CMPX predicates with strict FP status via
 the `_gfx950` comparison entry points (MI300X `gfx942` captures cover VOPC `_e32` across all 48
@@ -387,7 +453,7 @@ mode (gfx1010/gfx1030 give `0x7c00` for U16 65535 with `div:2` at MODE 0 and `0x
 FP16_OVFL), so both strict modes accept them; the encoded OMOD suppresses their causes. The
 `_gfx1250` conversion and PACK exports keep their previous qualification and do not report RDNA4
 causes.
-Replay against gfx1100 does not qualify RDNA3.5 natively.
+The gfx1151 replay checks conversion and pack results and TRAPSTS in both wave widths.
 
 ## Scalar floating point
 
@@ -409,8 +475,8 @@ NaN quieting and round-before-OMOD remain profile-specific bindings. They do not
 gain new empirical qualification or FP-status reporting; active explicit strict
 decoded requests are rejected. Loose and Best Effort remain supported.
 Gfx1010/gfx1030 FMA/FMAC and literal FMAMK/FMAAK instead use the ordinary RDNA
-`_gfx11` FP16 model and accept modes 2 and 3. Gfx1150 shares the unsuffixed
-RDNA 3 exact-capable path (mode 2) on the basis of ISA identity with gfx1100 captures.
+`_gfx11` FP16 model and accept modes 2 and 3. RDNA 3.5 also accepts both strict modes.
+Native gfx1151 captures cover ordinary, literal and DPP encodings.
 
 Gfx90a separately rounded MAD/MAC uses its own rj-arith model, described below;
 it is not folded into native FMA. Packed/mixed half arithmetic is also migrated.
@@ -432,7 +498,7 @@ independent.
 
 ## Older-profile integer dot products
 
-Rocjitsu routes the integer DOT2/DOT4/DOT8 forms present on gfx908, gfx90a,
+rocjitsu routes the integer DOT2/DOT4/DOT8 forms present on gfx908, gfx90a,
 gfx1030 and gfx1150 through the existing scalar, AVX2 and AVX-512-v4 backends.
 This includes the old-destination DOTC forms where present, half selectors,
 signedness and saturation. Gfx1010 has no such integer-dot instructions.
@@ -462,10 +528,10 @@ have no remaining production users and are removed.
 ## gfx1150 floating dots
 
 FP16/BF16 DOT2 with FP32 or true16 output and the FP16 DOT2ACC inherit the unsuffixed gfx1100
-arithmetic in both waves, including Loose, mode 2 and mode 3 (status register unchanged), on the
-basis of ISA identity with gfx1100 captures. Guest rounding/denormal controls remain ignored; FP16
-overflow, inline replication, modifiers, selected C/D halves and DPP continue through the shared
-adapters. Native gfx1150 qualification of these forms is still outstanding.
+arithmetic in both waves. On gfx1151 both strict modes produce the captured
+results and preserve TRAPSTS. Guest rounding and denormal controls are ignored.
+The shared adapters handle FP16 overflow, inline replication, modifiers, selected
+C/D halves and DPP.
 
 The old true16-dot emitter loses its last production users and is deleted.
 Its semantic classes now route directly to the shared library binding, along
@@ -476,27 +542,28 @@ with the migrated HostF32 packed and accumulating forms on CDNA1/2 and RDNA2.
 The three packed U64 forms (ADD_NC, SUB_NC, LSHL_ADD) use scalar, AVX2 and
 AVX-512 paths for all semantics. ADD/SUB include independent half-element
 negation and mathematical U64 saturation. LSHL_ADD retains the inherited
-active count range0..4, checked before writes by Rocjitsu; no expanded hardware
+active count range0..4, checked before writes by rocjitsu; no expanded hardware
 claim is made for other counts. Scalar carriers replicate the appropriate
 U64 data or U32 count. Existing decoder and simulator coverage is retained.
 ## gfx1150 scalar floating point
 
 The RDNA 3.5 ISA, [section 6.8, SALU Floating Point](https://docs.amd.com/api/khub/documents/UVVZM22UN7tMUeiW_4ShTQ/content),
 describes the scalar instructions and their relationship to VALU operations.
-The paired scalar/VALU regression for signaling NaNs and subnormals under
-matching MODE settings remains a separate test follow-up.
+The [paired regression](../../tests/scalar_f16_constant_test.cpp) compares
+all 58 scalar instructions with one active vector lane, including signaling
+NaNs and subnormals under matching MODE settings. Narrow scalar writes
+zero-extend. True16 vector writes preserve the unselected half.
 
-All 58 `_gfx1150` scalar FP wrappers used by Rocjitsu (30 arithmetic, selection,
-FMA, rounding and conversion forms and 28 comparisons) support Loose, strict
-bit-exact numeric mode (mode 2) and strict FP-status mode (mode 3).
+All 58 `_gfx1150` scalar FP wrappers used by rocjitsu (30 arithmetic, selection,
+FMA, rounding and conversion forms and 28 comparisons) support Loose and all three bit-exact modes.
 Numerics follow the inherited software model, including guest rounding,
 IEEE-dependent NaN quieting and legacy MIN/MAX selection. MODE.DX10_CLAMP gates
 every cause: with `RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF` set the wrappers use the gfx1201
 cause model and OR new causes into the status word; with the clamp set they report
 nothing. So with DX10_CLAMP set, `rj_internal_arith_s_cmp_u_f32` reports INVALID for a
 signaling NaN and `rj_internal_arith_s_cmp_u_f32_gfx1150` suppresses it; with the clamp off
-the gfx1150 predicate reports it too. Mode 3 requires status storage. No RDNA 3.5
-capture qualifies the cause model. Scalar operations have one SGPR value per operand,
+the gfx1150 predicate reports it too. Mode 3 requires status storage. The cause model
+matches the gfx1151 captures. Scalar operations have one SGPR value per operand,
 so there is no lane-vector SIMD backend to select.
 
 ### gfx908 floating comparisons
@@ -518,8 +585,8 @@ model.
 
 gfx908/gfx90a ADD/SUB/SUBREV/MUL/LDEXP use the shared CDNA half-arithmetic backends. gfx908/gfx90a
 SDWA scales before rounding; ordinary forms round before OMOD. These targets introduce no
-FP-status reporting for these operations. gfx1150 shares RDNA 3's unsuffixed exact-capable FP16
-arithmetic and LDEXP entry points (mode 2).
+FP-status reporting for these operations. RDNA3.5 supports FP16 arithmetic and LDEXP
+in both strict modes.
 
 gfx1010/gfx1030 ADD/SUB/SUBREV/MUL use explicit model variants. Loose and BestEffort retain
 their numeric paths: gfx1010 keeps encoded-result tininess and quiets input signaling NaNs, and
@@ -535,8 +602,7 @@ strict modes and TRAPSTS causes, for `bit_exact_best_effort`, `bit_exact_strict`
 All these migrations include VOP2/VOP3, DPP/SDWA, selected halves, destination
 preservation and aliases where supported. Scalar, AVX2 and AVX-512 numeric
 paths are shared. Loose may use fewer intermediate roundings. Strict modes
-remain unsupported for the older CDNA models in this section;
-gfx1150 mode 2 uses the RDNA3 model under the equivalence assumption above. Operand staging
+remain unsupported for the older CDNA models in this section. Operand staging
 and destination-byte placement remain in the VM; retired VM classifiers and
 SDWA arithmetic adapters are removed, while helpers with remaining users stay.
 
@@ -594,8 +660,8 @@ The VM preserves ignored VOP3 OPSEL and normalized SDWA source halves.
 RDNA1–4 ADD, MUL and FMA provide strict values and FP exception causes. The
 FP64 arithmetic core retains guard and sticky bits for guest-directed rounding
 and evaluates tininess at unbounded exponent precision. Both wave widths and
-all three host implementations were compared against gfx1010, gfx1036, gfx1100
-and gfx1201. gfx115x uses the gfx1100 proxy. Loose and best-effort retain their
+all three host implementations were compared against gfx1010, gfx1036, gfx1100,
+gfx1151 and gfx1201. Loose and best-effort retain their
 existing architecture-specific numeric paths. LDEXP qualifies independently.
 
 ## gfx1251 packed FP64
@@ -627,9 +693,9 @@ controls do not affect this inherited model.
 
 All six gfx1150 dense WMMA forms, in Wave32 and Wave64, use the existing gfx11 library operations:
 FP16/BF16 factors with FP32 or packed output, and IU8/IU4 factors with INT32 output. Loose uses
-the existing faster arithmetic. The gfx1150 binding preserves its operand-tuple remapping. This
-reuses the inherited gfx11 model; it is not a new gfx1150 hardware qualification. Existing scalar,
-AVX2 and applicable AVX-512 paths are shared. Integer gfx11 WMMA also uses the shared AVX-512 VNNI
+the existing faster arithmetic. Native gfx1151 tests cover tuple remapping,
+16-lane replication of A and B, signedness, saturation and the selected output
+half. Scalar, AVX2 and applicable AVX-512 paths are shared. Integer gfx11 WMMA also uses the shared AVX-512 VNNI
 kernel at the Zen4 CPU level, in both wave sizes and with staged saturation.
 
 ## gfx1251 FP64 WMMA
@@ -658,19 +724,18 @@ accumulates both slots' causes into the incoming EXCP_FLAG_USER.
 
 ## Ordinary FP32 DX9-zero multiplication and FMA
 
-Gfx1010/gfx1036 legacy multiply and gfx1100/gfx1201 DX9-zero multiply
+Gfx1010/gfx1036 legacy multiply and gfx1100/gfx1151/gfx1201 DX9-zero multiply
 return zero for zero times infinity or signaling NaN. The signaling NaN
 raises INVALID. A preserved subnormal opposite zero raises INPUT_DENORM.
 Range, OMOD, CLAMP and pre-gfx12 DX10 gates follow ordinary MUL. Captured
 legacy FMA/FMAC on gfx1036, DX9 FMA/FMAC on gfx1100 and DX9 FMA on
 gfx1201 preserve the seven FP exception bits. They use the existing
-status-preserving FMA ABI, including gfx115x under the gfx1100 VALU proxy.
+status-preserving FMA ABI. Native gfx1151 DX9 FMA and FMAC also preserve TRAPSTS.
 
 ## Ordinary FP32 binary arithmetic and DPP
 
-Ordinary FP32 ADD/SUB/SUBREV/MUL on gfx1010, gfx1036 and gfx1100 use the
-pre-gfx12 status model. DX10_CLAMP suppresses their causes. Gfx115x VALU
-uses gfx1100 as a proxy. Gfx1201 ADD and MUL use their RDNA4 status model.
+Ordinary FP32 ADD/SUB/SUBREV/MUL on gfx1010, gfx1036, gfx1100 and gfx1151
+use the pre-gfx12 status model. DX10_CLAMP suppresses their causes. Gfx1201 ADD and MUL use their RDNA4 status model.
 For measured ADD/SUB/SUBREV/MUL DPP8 and DPP16 encodings, rj-arith routes source A and
 uses the effective destination mask for every cause and write. Source A can
 be read from a lane whose destination is excluded. Native captures cover both
@@ -689,14 +754,16 @@ gfx1010/gfx1030, use the existing FP32 FMA implementation. These bindings suppor
 Loose and Best Effort using scalar, AVX2 and AVX-512-v4 arithmetic. Reusing the model does not establish new hardware
 qualification. Other gfx1010/gfx1030 FMA, FMAC and FMAMK/FMAAK forms use the
 `_gfx10` pre-gfx12 model of ordinary FP32 arithmetic and accept modes 2 and 3. Separately rounded MAC/MAD remain a separate
-migration; gfx1150 FP32 FMA shares RDNA 3's unsuffixed exact entry point (mode 2).
+migration. Ordinary RDNA3.5 FP32 FMA and FMAC use the pre-GFX12
+reporting entry point, including VOP3 FMAC with the old destination as the
+addend. Both strict modes accept these forms.
 
 ## Older Legacy/DX9 arithmetic
 
 Legacy FP32 MUL on gfx908/gfx90a/gfx1010/gfx1030 shares the inherited multiply model: guest
 denormal preparation, positive-zero products and unconditional NaN quieting. Both wave APIs
 support Loose, Best Effort, with scalar, AVX2 and AVX-512 paths; strict exact modes are
-unsupported. gfx1150 DX9 MUL and DX9 FMA/FMAC share RDNA 3's unsuffixed DX9 entry points (mode 2).
+unsupported. RDNA3.5 DX9 MUL and DX9 FMA/FMAC use the shared DX9 entries in both strict modes.
 Legal SDWA MUL forms retain their selected destination placement.
 
 ## Older FP32 power-of-two scaling
@@ -709,8 +776,7 @@ without FP status; explicit exact modes remain unqualified. gfx1010/gfx1030
 FP16/FP32/FP64 LDEXP keep that gfx942 model only for Loose; `bit_exact_best_effort`,
 `bit_exact_strict` and `bit_exact_strict_with_fp_status` use RDNA3's unsuffixed entries.
 `bit_exact_strict_with_fp_status` reports TRAPSTS causes with DX10_CLAMP clear and no OMOD
-or CLAMP. gfx1150 shares RDNA 3's unsuffixed
-FP32 LDEXP entry point (mode 2).
+or CLAMP. RDNA3.5 also uses the shared FP32 LDEXP entry in both strict modes.
 The integer exponent does not receive floating-point source modifiers.
 
 ## Older native math
@@ -718,8 +784,8 @@ The integer exponent does not receive floating-point source modifiers.
 Gfx908/gfx90a FP32 RCP, RCP_IFLAG, RSQ and SQRT use rj-arith's inherited scalar and SIMD models.
 FP32 EXP/LOG/SIN/COS also use these models on gfx908/gfx90a, as do CDNA1/2 EXP_LEGACY/LOG_LEGACY.
 Explicit empirical semantics remain unqualified. Gfx1010/gfx1030 FP32 SQRT uses the RDNA status
-classifier with the GFX10 SDWA output policy. gfx1150 shares RDNA 3's unsuffixed exact-capable
-FP16/FP32/FP64 math and division entry points (mode 2). The VM retains operand access,
+classifier with the GFX10 SDWA output policy. RDNA3.5 uses the shared FP16/FP32/FP64 math and division
+entries in both strict modes. The VM retains operand access,
 destination placement and trap delivery.
 
 The gfx942/gfx950 FP32 and FP16 native math APIs also own SDWA output controls
@@ -796,12 +862,12 @@ inactive source with FI=0 and BC=0 preserves the old destination. With BC=1 it s
 +0 before source modifiers. Destination values, sticky flags and MODE were checked on
 gfx1010, gfx1036, gfx1100 and gfx1201, including VOP3-DPP on gfx1100 and gfx1201.
 
-RDNA3.5 uses the gfx1100 numerical and status model for `V_SQRT_F32` under the family
-equivalence assumption. Native gfx115x status was not measured.
+Native gfx1151 `V_SQRT_F32` results and TRAPSTS agree with the gfx1100 model,
+including DPP8 and DPP16.
 
 RDNA1/2 FP32 RCP_IFLAG uses the GFX10 export and preserves the GFX10 SDWA
-numeric path. RDNA3.5 RCP_IFLAG uses the gfx1100 numeric and status model
-under the family equivalence assumption. The direct ABI and decoded E32 and
+numeric path. Native gfx1151 RCP_IFLAG agrees with the gfx1100 value and
+status model. The direct ABI and decoded E32 and
 mul:2 forms have native result/status witnesses on gfx1010, gfx1036, gfx1100
 and gfx1201. The captured GFX10/11 instructions raise INT_DIV0 for signed
 zeros and subnormals when DX10_CLAMP, CLAMP and encoded OMOD are clear.
@@ -814,8 +880,7 @@ zero, which can itself raise INT_DIV0. Empty EXEC preserves destination and stat
 ### RDNA SQRT_F16 and SQRT_F64
 
 The scalar and vector TRANS numerical cores match native gfx1010, gfx1036,
-gfx1100 and gfx1201 results at both wave widths. RDNA3.5 uses the gfx1100
-model. FP16 results preserve the unselected half, including on GFX10 SDWA
+gfx1100, gfx1151 and gfx1201 results at both wave widths. FP16 results preserve the unselected half, including on GFX10 SDWA
 and GFX11/12 true16 forms. Mode 3 requires a status pointer. CDNA SQRT
 retains its previous numerical, error and status policies.
 
@@ -837,7 +902,9 @@ check both words of the result, including cross-register aliases. At MODE
 0xf0, RCP of the largest finite F64 returns 0x0004000000000001 and raises
 UNDERFLOW and INEXACT. GFX10/11 DX10 or encoded OMOD suppresses all causes.
 GFX12 OMOD suppresses UNDERFLOW and INEXACT while preserving range overflow.
-CLAMP suppresses all causes on the observed chips. RDNA3.5 follows gfx1100.
+CLAMP suppresses all causes. RDNA 3.5 inherits the CLAMP and OMOD rules
+from gfx1100. The gfx1151 replay varies DX10_CLAMP with both instruction
+modifiers clear.
 GFX10 decoded Loose and BestEffort retain the inherited host model for RCP,
 RSQ and SQRT. Strict and strict with status use the TRANS core.
 
@@ -856,7 +923,7 @@ GFX12 share the same per-input classifier for these four operations.
 Mode 3 requires a writable status pointer for an active calculation.
 Direct and encoded value and status witnesses cover gfx1010, gfx1036,
 gfx1100 and gfx1201, including both wave widths and both sticky seeds for
-the encoded forms. RDNA3.5 follows the gfx1100 model. CDNA
+the encoded forms. Encoded gfx1151 results agree with the gfx1100 model. CDNA
 keeps its inherited numerical, status and error contracts.
 
 ## RDNA1 (`gfx1010`) FP32 MAC/MAD
@@ -947,7 +1014,7 @@ classification. The integer exponent and remaining FIXUP operands stay in their
 destination lane and are read only in lanes that write; memory-wait prediction
 uses the same lanes, so a lane that DPP16 skips with BOUND_CTRL clear neither
 reads B or C nor writes D. The gfx11 route is shared with gfx115x. Native W32/W64
-captures cover gfx1010, gfx1036, gfx1100 and gfx1201.
+captures cover gfx1010, gfx1036, gfx1100, gfx1151 and gfx1201.
 
 GFX10 SDWA LDEXP_F16 uses the register adapter for source byte selection and
 sign extension and for destination placement (PRESERVE, PAD or SEXT).
@@ -964,15 +1031,16 @@ SIN can additionally raise UNDERFLOW. The GFX10/11 and GFX12 paths share
 the integer numeric kernels and classify their published results. DX10 and
 encoded OMOD mute every cause before GFX12. GFX12 OMOD preserves INVALID
 and INPUT_DENORM. CLAMP mutes all causes. Hardware coverage includes
-gfx1010, gfx1036, gfx1100 and gfx1201 at both widths. RDNA3.5 shares the
-gfx1100 arithmetic model.
+gfx1010, gfx1036, gfx1100 and gfx1201 at both widths. The gfx1151
+[exception digests](tests/math/trig_test.cpp) use default instruction modifiers.
 
 ### RDNA TRIG_PREOP_F64
 
 The FP64 operand contributes its 11 exponent bits from the high word. The
 integer operand contributes its low five selector bits. All 65,536 combinations,
 including infinity and NaN encodings, preserve the status word on gfx1010,
-gfx1036, gfx1100 and gfx1201 with both wave widths. The captured table has
+gfx1036, gfx1100 and gfx1201 with both wave widths. The gfx1151 replay
+samples both widths and all four encodings. The captured table has
 1,184 bits and a second bank for exponents from 1968. On GFX10 the permissive
 modes retain the inherited lookup and its guest-rounding policy. The strict
 modes use the RDNA lookup and its fixed output-scaling policy. RDNA3.5 shares the gfx1100 model.

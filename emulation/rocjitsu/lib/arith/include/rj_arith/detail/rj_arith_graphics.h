@@ -15,9 +15,9 @@
 extern "C" {
 #endif
 
-// Resolved numeric sampler controls for IMAGE_GET_LOD. Memory addressing,
-// descriptor decoding, unbound-resource handling and destination DMASK belong
-// to the caller. Mip bounds are view-relative; resident_min_lod is absolute.
+// IMAGE_GET_LOD uses absolute resource mip levels for first_level, last_level and resident_min_lod.
+// Sampler limits min_lod and max_lod are relative to first_level. The caller handles
+// memory addressing, descriptor decoding, unbound resources and destination DMASK.
 typedef struct rj_internal_arith_image_lod_controls {
   uint32_t extents[3], dimensions, max_anisotropy;
   double bias, min_lod, max_lod, resident_min_lod;
@@ -30,8 +30,8 @@ typedef struct rj_internal_arith_image_lod_controls {
 // source/destination VGPR overlap. Decoded input/control records must not overlap D. Extents must
 // be positive; dimensions=1..3, anisotropy=0 (isotropic) or a power of two <=16,
 // first_level<=last_level, mip_filter=0..2. Other control fields have their decoded ISA ranges. No
-// guest FP controls/status apply. Loose inherit rocjitsu's model; bit_exact_strict and
-// bit_exact_strict_with_fp_status reject.
+// guest FP controls or status apply. The unsuffixed and _gfx10 entries use
+// the inherited LOD model and reject both strict modes.
 int rj_internal_arith_image_get_lod_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const rj_internal_arith_image_gradients *quad_inputs,
@@ -48,6 +48,17 @@ int rj_internal_arith_image_get_lod_w64_gfx10(uint64_t flags, uint64_t exec_mask
                                               uint64_t instruction_flags, uint32_t *const *d,
                                               const rj_internal_arith_image_gradients *quad_inputs,
                                               const rj_internal_arith_image_lod_controls *controls);
+
+// RDNA 3.5 uses the extents of mip level zero and subtracts first_level after
+// footprint quantization. Both strict modes are supported and preserve status.
+int rj_internal_arith_image_get_lod_w32_gfx1150(
+    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const rj_internal_arith_image_gradients *quad_inputs,
+    const rj_internal_arith_image_lod_controls *controls);
+int rj_internal_arith_image_get_lod_w64_gfx1150(
+    uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const rj_internal_arith_image_gradients *quad_inputs,
+    const rj_internal_arith_image_lod_controls *controls);
 
 // Prefetched ray/node operands for IMAGE_BVH_INTERSECT_RAY. Node types are
 // tags 0..3 (triangles), 4 (FP16 boxes), 5 (FP32 boxes), 6/7 (not intersected).
@@ -68,9 +79,9 @@ typedef struct rj_internal_arith_bvh_controls {
 // words. FETCH_MASK identifies successful fetches; other active lanes return four invalid words.
 // EXEC selects destination writes. D uses four VGPRs and may overlap inputs; all operands are
 // captured before writes. Controls are the decoded resource fields; grow is 0..255, sort is 0..3
-// and other fields are 0/1. Loose inherit rocjitsu's gfx11 model. bit_exact_strict and
-// bit_exact_strict_with_fp_status are unsupported; guest FP controls do not apply and no FP status
-// is reported.
+// and other fields are 0/1. The unsuffixed entries use the inherited gfx11 model and reject
+// strict modes. For RDNA 3.5, the _gfx1150 entries implement the gfx1151 intersection rules
+// in all bit-exact modes. No guest FP controls or status apply. Host controls must be default.
 int rj_internal_arith_image_bvh_intersect_ray_w32(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const void *nodes, uint32_t node_stride,
@@ -83,6 +94,15 @@ int rj_internal_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_
                                                   uint64_t fetch_mask,
                                                   const rj_internal_arith_bvh_ray *rays,
                                                   const rj_internal_arith_bvh_controls *controls);
+
+int rj_internal_arith_image_bvh_intersect_ray_w32_gfx1150(
+    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const void *nodes, uint32_t node_stride, uint32_t fetch_mask,
+    const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls);
+int rj_internal_arith_image_bvh_intersect_ray_w64_gfx1150(
+    uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const void *nodes, uint32_t node_stride, uint64_t fetch_mask,
+    const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls);
 
 // gfx10 interpolation after LDS fetching: A contains the selected coefficient, B the coordinate,
 // and C the origin/previous accumulator. Each is one VGPR. MOV consumes only A and copies bits
@@ -397,8 +417,7 @@ int rj_internal_arith_v_cubema_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              const uint32_t *c);
 
 // Plain gfx10 MULLIT preserves status, including when the product rounds or overflows.
-// gfx1010, gfx1030 and gfx1036 use the pre-GFX12 model; gfx115x uses the gfx1100 proxy.
-// DPP descriptors on these suffixed ABI entries retain the inherited loose policy.
+// gfx1010, gfx1030 and gfx1036 use the pre-GFX12 model, with DPP limited to loose semantics.
 int rj_internal_arith_v_mullit_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
@@ -409,15 +428,17 @@ int rj_internal_arith_v_mullit_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                              const uint32_t *a, const uint32_t *b,
                                              const uint32_t *c, uint32_t *excp_flag_user);
 
+// RDNA 3.5 uses the unsuffixed MULLIT entry. The gfx1151 tests cover guest rounding,
+// DPP8/DPP16 and unchanged TRAPSTS with default sign, CLAMP and OMOD fields.
 int rj_internal_arith_v_mullit_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b,
-                                               const uint32_t *c, uint32_t *excp_flag_user);
+                                               const uint32_t *c, uint32_t *trapsts);
 
 int rj_internal_arith_v_mullit_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b,
-                                               const uint32_t *c, uint32_t *excp_flag_user);
+                                               const uint32_t *c, uint32_t *trapsts);
 
 #ifdef __cplusplus
 } // extern "C"
