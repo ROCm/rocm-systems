@@ -21325,10 +21325,12 @@ TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
   };
   for (auto form : forms) {
     const int src_frac = form.source == 0 ? 23 : form.source == 1 ? 10 : 7;
+    const int variant_count = form.source == 0 && !form.stochastic ? 6 : 5;
     for (int lanes : {32, 64}) {
       for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrict,
                              ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-        for (int variant = 0; variant < 5; ++variant) {
+        for (int variant = 0; variant < variant_count; ++variant) {
+          const bool independent_modifiers = variant == 5;
           ArithmeticPolicy policy{};
           policy.semantics = semantics;
           BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, lanes, policy);
@@ -21353,14 +21355,20 @@ TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
             input[a + 1][lane] = values[0][(lane + 2) % 4];
             input[b][lane] = form.stochastic ? (lane & 1 ? ~0U : 0U) : values[0][(lane + 1) % 4];
             input[c][lane] = scales[lane % 4];
+            if (independent_modifiers) {
+              // Unit scale and both signs of B expose a decoder reuse of A's ABS or NEG bit.
+              input[a][lane] = 0x3f800000U;
+              input[b][lane] = lane & 1 ? 0xbf800000U : 0x3f800000U;
+              input[c][lane] = 0x3f800000U;
+            }
             for (int reg = 0; reg < 8; ++reg) {
               fixture.cu->write_vgpr(fixture.base() + reg, lane, input[reg][lane]);
             }
           }
           bool ternary = form.stochastic || form.source == 0;
           uint8_t selector = uint8_t(((variant & 3) << 2) | (variant & 3));
-          const uint8_t abs = variant == 4 ? 0 : 7;
-          constexpr uint8_t neg = 7;
+          const uint8_t abs = independent_modifiers ? 1 : variant == 4 ? 0 : 7;
+          const uint8_t neg = independent_modifiers ? 2 : 7;
           auto words = cdna4::build_vop3(form.opcode, {.vdst = uint8_t(destination),
                                                        .abs = abs,
                                                        .op_sel = selector,

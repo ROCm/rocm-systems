@@ -14712,6 +14712,16 @@ class CodeGenerator:
                                         f'amdgpu::SRC_SDWA) {{ {statement} }}'
                                     )
                                 ctor_body_parts.append(statement)
+                    if (
+                        self.isa_spec.arch_name == 'cdna4'
+                        and enc.enc_name.upper() == 'ENC_VOP3'
+                        and inst.name == 'V_BITOP3_B16'
+                    ):
+                        # CDNA4 BITOP3_B16 writes the low half regardless of OPSEL.
+                        ctor_body_parts.append(
+                            'vdst.set_register_byte_mask(0x3);'
+                            'vdst.set_preserve_unwritten_bytes();'
+                        )
                     # Select the lane inline format after literal/DPP/SDWA
                     # fixups. CDNA5 BF16 retains the FP32 carrier so OPSEL can
                     # select its upper half; earlier numeric BF16 uses BF16.

@@ -7666,6 +7666,22 @@ TEST(MemoryWaitFootprintTest, DualFmacHazardsMatchObservedVectorAccesses) {
   check_vector_footprints(rocjitsu::IsaFamily::Cdna5, 32, 512, cases);
 }
 
+TEST(MemoryWaitFootprintTest, Gfx950PermlaneSwapChecksOnlyActivePairs) {
+  const auto swap16_e32 =
+      cdna4::build_vop1(cdna4::kVPermlane16SwapB32Vop1, {.src0 = 260, .vdst = 1});
+  const auto swap32_e32 =
+      cdna4::build_vop1(cdna4::kVPermlane32SwapB32Vop1, {.src0 = 260, .vdst = 1});
+  const auto swap16_e64 =
+      cdna4::build_vop3(cdna4::kVPermlane16SwapB32Vop3, {.vdst = 1, .src0 = 260});
+  const auto swap32_e64 =
+      cdna4::build_vop3(cdna4::kVPermlane32SwapB32Vop3, {.vdst = 1, .src0 = 260});
+  check_vector_footprints(rocjitsu::IsaFamily::Cdna4, 64, 8,
+                          {{swap16_e32.begin(), swap16_e32.end()},
+                           {swap32_e32.begin(), swap32_e32.end()},
+                           {swap16_e64.begin(), swap16_e64.end()},
+                           {swap32_e64.begin(), swap32_e64.end()}});
+}
+
 TEST(MemoryWaitFootprintTest, ValuPermutationsCheckConsumedLanesBeforeExecution) {
   struct Case {
     std::vector<uint32_t> words;

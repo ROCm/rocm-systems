@@ -187,6 +187,23 @@ TEST(Vop3TernaryIntDecoded, CdnaMadI16AndU16PreserveUnselectedDestination) {
   }
 }
 
+TEST(Vop3TernaryIntDecoded, Cdna4Bitop3B16AlwaysWritesLowHalf) {
+  auto decoder = Decoder::create(IsaFamily::Cdna4);
+  ASSERT_NE(decoder, nullptr);
+  for (uint8_t opsel : {0, 8}) {
+    SCOPED_TRACE(opsel);
+    const auto words = cdna4::build_vop3(
+        cdna4::kVBitop3B16Vop3,
+        {.vdst = kDstVgpr, .op_sel = opsel, .src0 = 257, .src1 = 258, .src2 = 259});
+    std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    const Operand *destination = instruction->dst_operand(0);
+    ASSERT_NE(destination, nullptr);
+    EXPECT_EQ(destination->register_byte_mask(), 0x3);
+    EXPECT_TRUE(destination->preserve_unwritten_bytes());
+  }
+}
+
 TEST(Vop3TernaryIntDecoded, Gfx10MadSelectsSourceAndDestinationHalves) {
   constexpr uint32_t seed = 0x9abcdeffu;
   for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
