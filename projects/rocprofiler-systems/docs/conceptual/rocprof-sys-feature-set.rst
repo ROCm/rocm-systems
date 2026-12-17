@@ -39,13 +39,14 @@ Parallelism API support
 
 * HIP
 * HSA
-* Pthreads
-* MPI
-* RCCL
-* UCX (Unified Communication X)
-* OpenSHMEM (SHMEM)
 * Kokkos-Tools (KokkosP)
 * OpenMP-Tools (OMPT)
+* OpenSHMEM (SHMEM)
+* MPI
+* Pthreads
+* RCCL
+* rocSHMEM
+* UCX (Unified Communication X)
 
 .. _rocprof-sys-feature-gpu-metrics:
 
@@ -59,18 +60,16 @@ GPU metrics
 * HSA operation tracing
 * rocDecode API tracing
 * rocJPEG API tracing
-* rocSHMEM API tracing
 * System-level sampling (via AMD-SMI)
 
+  * JPEG activity
   * Memory usage
+  * PCIe metrics (link width, link speed, bandwidth)
   * Power usage
   * Temperature
   * Utilization
   * VCN activity
-  * JPEG activity
   * XGMI interconnect metrics (link width, link speed, read/write data)
-  * PCIe metrics (link width, link speed, bandwidth)
-  * SDMA usage
 
   .. note::
 
