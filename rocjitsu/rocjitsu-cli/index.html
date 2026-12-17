@@ -668,15 +668,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#memory-sharing-same-va-architecture" class="md-nav__link">
+  <a href="#memory-sharing" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Memory Sharing (Same-VA Architecture)
+        Memory Sharing
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Memory Sharing (Same-VA Architecture)">
+    <nav class="md-nav" aria-label="Memory Sharing">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -691,10 +691,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#proactive-mapping" class="md-nav__link">
+  <a href="#gpu-access" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Proactive Mapping
+        GPU Access
       
     </span>
   </a>
@@ -829,41 +829,13 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#fd-management" class="md-nav__link">
+  <a href="#descriptor-ownership" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Fd Management
+        Descriptor ownership
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="Fd Management">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#fd-reservation-dmtcp-pattern" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Fd Reservation (DMTCP Pattern)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#fd-protection" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Fd Protection
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -2380,15 +2352,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#memory-sharing-same-va-architecture" class="md-nav__link">
+  <a href="#memory-sharing" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Memory Sharing (Same-VA Architecture)
+        Memory Sharing
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Memory Sharing (Same-VA Architecture)">
+    <nav class="md-nav" aria-label="Memory Sharing">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -2403,10 +2375,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#proactive-mapping" class="md-nav__link">
+  <a href="#gpu-access" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Proactive Mapping
+        GPU Access
       
     </span>
   </a>
@@ -2541,41 +2513,13 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#fd-management" class="md-nav__link">
+  <a href="#descriptor-ownership" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Fd Management
+        Descriptor ownership
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="Fd Management">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#fd-reservation-dmtcp-pattern" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Fd Reservation (DMTCP Pattern)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#fd-protection" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Fd Protection
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -3033,17 +2977,52 @@ destroys the topology root (VirtualMachine), which destroys the driver.</p>
 </table>
 <h2 id="rpc-protocol">RPC Protocol<a class="headerlink" href="#rpc-protocol" title="Permanent link">&para;</a></h2>
 <h3 id="message-format">Message Format<a class="headerlink" href="#message-format" title="Permanent link">&para;</a></h3>
-<p>All messages use a fixed 16-byte header followed by an opcode-specific payload:</p>
-<div class="highlight"><pre><span></span><code> 0                   1                   2                   3
- 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|    opcode     |   reserved    |          request_id           |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                        payload_bytes                          |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                           result                              |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-</code></pre></div>
+<p>All messages use a fixed 16-byte header followed by an opcode-specific payload.</p>
+<table>
+<thead>
+<tr>
+<th>Byte offset</th>
+<th>Type</th>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>uint16_t</code></td>
+<td><code>opcode</code></td>
+<td>Operation number</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>uint16_t</code></td>
+<td><code>reserved</code></td>
+<td>Must be zero</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>uint32_t</code></td>
+<td><code>request_id</code></td>
+<td>ID echoed by the response</td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>uint32_t</code></td>
+<td><code>payload_bytes</code></td>
+<td>Number of bytes following the header</td>
+</tr>
+<tr>
+<td>12</td>
+<td><code>int32_t</code></td>
+<td><code>result</code></td>
+<td>Zero in requests, return code in responses</td>
+</tr>
+</tbody>
+</table>
+<p>Fields use native byte order. For an allocation decision, set <code>opcode</code> to 9
+(<code>RPC_ACCEPT_ALLOCATION</code>) or 10 (<code>RPC_ABORT_ALLOCATION</code>), copy the full
+<code>request_id</code> from the offer and set the other fields to zero.</p>
 <h3 id="opcodes">Opcodes<a class="headerlink" href="#opcodes" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -3058,7 +3037,7 @@ destroys the topology root (VirtualMachine), which destroys the driver.</p>
 <tr>
 <td><code>RPC_HANDSHAKE</code></td>
 <td>C-&gt;D-&gt;C</td>
-<td><code>RpcHandshakeResponse</code> + topology path</td>
+<td><code>RpcHandshakeResponse</code>, KFD and DRM paths, then additional GPU records</td>
 <td>No</td>
 </tr>
 <tr>
@@ -3074,6 +3053,12 @@ destroys the topology root (VirtualMachine), which destroys the driver.</p>
 <td>Optional</td>
 </tr>
 <tr>
+<td><code>RPC_HOST_VMA_REPLACED</code></td>
+<td>C-&gt;D-&gt;C</td>
+<td><code>RpcHostVmaReplacedRequest</code></td>
+<td>No</td>
+</tr>
+<tr>
 <td><code>RPC_MUNMAP</code></td>
 <td>C-&gt;D-&gt;C</td>
 <td><code>RpcMunmapRequest</code></td>
@@ -3084,6 +3069,30 @@ destroys the topology root (VirtualMachine), which destroys the driver.</p>
 <td>C-&gt;D-&gt;C</td>
 <td><code>RpcIoctlRequest</code> + raw args + inlined arrays</td>
 <td>Optional</td>
+</tr>
+<tr>
+<td><code>RPC_ACCEPT_ALLOCATION</code></td>
+<td>D-&gt;C</td>
+<td>Allocation, IPC import or dma-buf export arguments</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>RPC_ACCEPT_ALLOCATION</code></td>
+<td>C-&gt;D-&gt;C</td>
+<td>Accept the backing, then acknowledge</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>RPC_CHECK_ALLOCATION</code></td>
+<td>C-&gt;D-&gt;C</td>
+<td>One <code>uint64_t</code> handle</td>
+<td>No</td>
+</tr>
+<tr>
+<td><code>RPC_ABORT_ALLOCATION</code></td>
+<td>C-&gt;D-&gt;C</td>
+<td>Reject the backing, then acknowledge</td>
+<td>No</td>
 </tr>
 <tr>
 <td><code>RPC_GEM_VA</code></td>
@@ -3104,20 +3113,70 @@ client saves and restores original pointers across the RPC round-trip.</p>
 <code>sendmsg()</code>/<code>recvmsg()</code> with <code>SCM_RIGHTS</code> ancillary data.
 This is the standard Unix mechanism for cross-process file descriptor
 sharing (same pattern as QEMU vhost-user and CRIU).</p>
-<p>Backing descriptor lifetimes depend on the RPC operation.</p>
+<p>Backing descriptors have different lifetimes depending on the reply.</p>
 <ul>
-<li><code>RPC_IOCTL</code> (<code>ALLOC_MEMORY</code> and <code>IPC_IMPORT_HANDLE</code> responses): the client
-  stores the allocation or import descriptor until free or driver cleanup.</li>
-<li><code>RPC_MMAP</code> responses: temporary aliases of allocation, doorbell, or event-page
+<li><code>RPC_ACCEPT_ALLOCATION</code> replies to <code>ALLOC_MEMORY</code>, <code>IPC_IMPORT_HANDLE</code> and
+  <code>EXPORT_DMABUF</code> carry the ioctl arguments and a provisional descriptor. Under
+  protocol 10 the next request on the connection must be <code>RPC_ACCEPT_ALLOCATION</code>
+  or <code>RPC_ABORT_ALLOCATION</code>. Send only the header with the original request ID.
+  Read the matching acknowledgement before sending another request.</li>
+<li>For an allocation or import, the acknowledgement has no payload. Acceptance
+  claims the GPU range. The client keeps the descriptor until free or driver
+  cleanup. Rejection or disconnect before acceptance releases the allocation and
+  preserves the previous access policy.
+  The IPC import offer appends a <code>uint64_t</code> reservation size to the ioctl
+  arguments. An external file may since have grown. Before an anonymous
+  fixed mapping reuses a cached backing, opcode 11 (<code>RPC_CHECK_ALLOCATION</code>)
+  checks for a sibling free. Its empty reply has result 1 for a live
+  handle or 0 for an absent or provisional handle.</li>
+<li>For a dma-buf export, successful acceptance commits the sharing policy. The
+  acknowledgement header is followed by one <code>uint32_t</code> of mapping flags for
+  later PRIME imports. Rejection or a negative acceptance result has no payload.
+  Discard the provisional descriptor on failure.</li>
+<li>The 16-byte <code>RPC_MMAP</code> response contains the daemon address and
+  a 64-bit <code>first_new_page</code>. Zero requires no check or decision.
+  The low 63 bits of a nonzero value are a one-based page index.
+  Bit 63 means the backing already permits device or shared writes.
+  For this fixed mapping at the explicit allocation address, check
+  pages from that index which have never been mapped at the
+  reservation. On a conflict, preserve the CPU bytes and return
+  <code>EAGAIN</code>. Send the same decision as for initialization but never
+  copy to the backing. Queues with existing grants can proceed.
+  With bit 63 clear, a nonzero value reserves pages from that index
+  in an unshared, explicitly addressed, host-visible backing. Only
+  a fixed view at the allocation address can initialize it. Preserve
+  each resident page in full, even if the requested view ends partway
+  through a page. USERPTR promotion also preserves full pages and
+  requires uniform, readable CPU permissions across the range. Before
+  exposing those offsets elsewhere, including by growing or cloning
+  a shared alias, check the reservation for resident private bytes.
+  If present, abort with <code>EAGAIN</code> and map those pages at the
+  allocation address first.
+  An alias can have writes even after unmap. If a later fixed view
+  finds private CPU bytes at offsets that another view has exposed,
+  abort with <code>EAGAIN</code>. Save and release the conflicting CPU pages
+  before retrying. FMM mappings at their original offset already
+  replaced the reservation and cannot supply initial bytes again.
+  While initialization is possible, a sibling gets <code>EAGAIN</code> until
+  the allocating session accepts a full-length fixed <code>RPC_MMAP</code>
+  at the allocation address. Previews and local FMM or <code>mremap</code>
+  coverage cannot complete that step. If the allocating session
+  closes first, the sibling gets <code>ESTALE</code>. Free the
+  allocation and create a new one in the surviving session.
+  Competing render views, device grants, event adoption, sharing and
+  free return <code>EAGAIN</code> until completion. Send <code>RPC_ACCEPT_ALLOCATION</code>
+  after successful mapping or <code>RPC_ABORT_ALLOCATION</code> on failure, with
+  the mmap request ID and no payload. Wait for the matching empty
+  acknowledgement. An abort permits a retry. Only acceptance of a fixed
+  view at the reservation advances the prefix. Losing the connection with an offer
+  outstanding leaves the previous prefix in force. Optional reply
+  descriptors are temporary aliases of allocation, doorbell or event-page
   backing. <code>RemoteDriver::mmap</code> closes the received alias on every exit, including
   size-check and mapping failures. If the reply has no descriptor, it borrows
   the stored allocation or import descriptor and leaves that descriptor open.</li>
 <li><code>RPC_GEM_VA</code> MAP requests: the client sends the PRIME-imported backing to the
   daemon. The daemon retains its mapping until UNMAP or process close, after its
   GPU page-table entries have been removed.</li>
-<li>Successful KFD dma-buf export replies include the allocation's mapping flags
-  after the ioctl arguments, so a later PRIME import preserves the GPU cache
-  policy even if the KFD allocation is freed first.</li>
 <li>KFD <code>GET_DMABUF_INFO</code> and <code>IMPORT_DMABUF</code> requests each carry one backing
   descriptor. The query reports the original VRAM or GTT placement and zero
   bytes of graphics metadata. Tagged VRAM reports the original exporting GPU
@@ -3130,36 +3189,54 @@ sharing (same pattern as QEMU vhost-user and CRIU).</p>
   and IPC re-export, and keeps the backing until free or process close.</li>
 </ul>
 <h3 id="thread-safety">Thread Safety<a class="headerlink" href="#thread-safety" title="Permanent link">&para;</a></h3>
-<p>ROCR is heavily multithreaded. The <code>rpc_mutex_</code> in <code>RemoteDriver</code> serializes
-all send+recv pairs. <code>WAIT_EVENTS</code> uses client-side polling with <code>ppoll</code> on
-a shutdown <code>eventfd</code> between daemon timeout=0 polls, avoiding mutex starvation.</p>
-<h2 id="memory-sharing-same-va-architecture">Memory Sharing (Same-VA Architecture)<a class="headerlink" href="#memory-sharing-same-va-architecture" title="Permanent link">&para;</a></h2>
-<p>Both client and daemon map shared backing at the <strong>same virtual address</strong> using
-<code>map_memory_backing</code> with <code>MAP_FIXED</code>. GPU VAs are in the GPUVM aperture (<code>0x1000000000</code> - <code>0x3FFFFFFFFFFF</code>),
-which doesn't collide with either process's normal address space.</p>
-<p>This means <code>reinterpret_cast&lt;void*&gt;(gpu_va)</code> works in both processes ---
-AQL packets, kernarg pointers, signal handles, ring buffers, and rptr/wptr
-all resolve correctly without VA translation.</p>
+<p>The client serializes each request and reply with <code>rpc_mutex_</code>. For
+<code>WAIT_EVENTS</code>, it sends zero-timeout polls to the daemon and releases
+the mutex between polls. It waits up to 5 ms on the <code>wait_closed_</code>
+condition variable. <code>request_close</code> wakes all pollers.</p>
+<h2 id="memory-sharing">Memory Sharing<a class="headerlink" href="#memory-sharing" title="Permanent link">&para;</a></h2>
+<p>The socket client and daemon share backing storage. The daemon creates an
+internal CPU view at an address chosen by the host. The client's CPU address,
+the daemon's CPU address and the GPU virtual address can differ. The simulated
+GPU resolves addresses in AQL packets, kernel arguments and queues through
+the process's GPU page tables.</p>
 <h3 id="allocation-flow">Allocation Flow<a class="headerlink" href="#allocation-flow" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code>Client                                     Daemon
-------                                     ------
-1. ROCR: fmm_allocate()
-   mmap(MAP_PRIVATE|MAP_NORESERVE)
+<p>A socket allocation that returns backing uses the following sequence.</p>
+<div class="highlight"><pre><span></span><code>Client                                      Daemon
+------                                      ------
+Reserve the client address range
+ALLOC_MEMORY(request_id)              ---&gt;  Create backing and an internal CPU view
+                                      &lt;---  RPC_ACCEPT_ALLOCATION + fd (SCM_RIGHTS)
+Copy resident USERPTR pages and remap if needed
+RPC_ACCEPT_ALLOCATION(same request_id) ---&gt;  Commit allocation
+                                      &lt;---  Acknowledge acceptance
+For a promoted USERPTR
+RPC_HOST_VMA_REPLACED                 ---&gt;  Update policy at the original CPU address
+                                      &lt;---  Acknowledge replacement
+Publish handle and register range
 
-2. ROCR: hsaKmtAllocMemory()
-   RemoteDriver::send_ioctl(ALLOC)  ----&gt;  alloc_memory_ioctl()
-                                            create_memory_backing via rocjitsu-memory
-                                            MAP_FIXED backing at VA (proactive)
-                                    &lt;----  response + backing fd (SCM_RIGHTS)
-   [store fd until free or driver cleanup]
-   [USERPTR: mincore+copy, MAP_FIXED]
+For an ordinary CPU mapping
+mmap(drm_fd, MAP_FIXED, offset)        ---&gt;  Look up the existing view
+                                      &lt;---  First new page + optional temporary fd
+Try to map the backing
+If first_new_page is nonzero, send one decision with the mmap request ID
+  On success, RPC_ACCEPT_ALLOCATION      ---&gt;  Retain the initialized view
+  On failure, RPC_ABORT_ALLOCATION       ---&gt;  Allow a retry
+                                      &lt;---  Empty acknowledgement
+On successful fixed replacement
+RPC_HOST_VMA_REPLACED                 ---&gt;  Update policy for the replaced CPU range
+                                      &lt;---  Acknowledge replacement
+Close any temporary fd
 
-3. ROCR: fmm_map_to_cpu()
-   mmap(drm_fd, MAP_FIXED, offset)
-   interposer routes DRM fd     ----&gt;     mmap() -&gt; already mapped, return
-                                    &lt;----  response + temporary backing fd (SCM_RIGHTS)
-   [map backing; close reply fd on every exit]
+MAP_MEMORY_TO_GPU                     ---&gt;  Install GPU mappings on requested devices
 </code></pre></div>
+<p>After the acceptance acknowledgement for a promoted USERPTR, send
+<code>RPC_HOST_VMA_REPLACED</code> with the original CPU address, allocation length
+and <code>preserve_userptr_handle</code> set to the accepted handle. The GPU address
+may be different.</p>
+<p>If preparation fails, the client sends <code>RPC_ABORT_ALLOCATION</code> with the
+original request ID and waits for the acknowledgement. A disconnect before
+acceptance also discards the pending allocation. No other request may
+intervene on that connection.</p>
 <p>The private helper sizes ordinary memfds when its inherited hard file limit
 allows. Larger allocations use System V shared RAM retained by Unix socket
 tokens, which travel through the same <code>SCM_RIGHTS</code> path. The mapping and metadata
@@ -3167,10 +3244,11 @@ adapters support both representations; tokens require those adapters and do not
 support <code>pread</code>/<code>pwrite</code>. The PCI <code>VramStore</code> uses separate file-backed storage.
 See <a href="../memory-backing/">memory backing</a> for keeper-lifetime and credential
 constraints, the same-UID trust assumption, and shared-memory budgets.</p>
-<h3 id="proactive-mapping">Proactive Mapping<a class="headerlink" href="#proactive-mapping" title="Permanent link">&para;</a></h3>
-<p>The daemon MAP_FIXED maps all allocations at ALLOC_MEMORY time, not at
-mmap time. This prevents a race where the CP thread dereferences kernarg
-pointers before the client's fmm_map_to_cpu RPC arrives.</p>
+<h3 id="gpu-access">GPU Access<a class="headerlink" href="#gpu-access" title="Permanent link">&para;</a></h3>
+<p>The daemon reserves the address range while the client prepares the backing.
+Acceptance makes the handle available and commits the automatic address
+cursor. CPU mappings alone do not grant GPU access. Before submitting work
+that uses the allocation, the client must map it with <code>MAP_MEMORY_TO_GPU</code>.</p>
 <h3 id="userptr-sharing">USERPTR Sharing<a class="headerlink" href="#userptr-sharing" title="Permanent link">&para;</a></h3>
 <p>For USERPTR allocations (ring buffer, rptr/wptr), the client receives the
 daemon's backing descriptor, copies committed pages via mincore, then MAP_FIXED
@@ -3292,18 +3370,62 @@ the signal through ROCr's <code>hsa_signal_load_scacquire</code> or
 <code>hsa_signal_wait_*</code> call and one load callback for each sample. With <code>spin</code>
 it records each wait's entry and exit and no extra loads. An active
 rocprofiler-sdk tool makes ROCr skip loaded tools, so waits already forward.</p>
-<h2 id="fd-management">Fd Management<a class="headerlink" href="#fd-management" title="Permanent link">&para;</a></h2>
-<h3 id="fd-reservation-dmtcp-pattern">Fd Reservation (DMTCP Pattern)<a class="headerlink" href="#fd-reservation-dmtcp-pattern" title="Permanent link">&para;</a></h3>
-<p>The driver reserves a contiguous fd range (4000-4255) for internal backing descriptors.
-<code>claim_fd(real_fd)</code> moves a real fd into this range via <code>dup2</code>. The
-interposer's <code>close()</code> checks <code>owns_reserved_fd(fd)</code> to protect internal
-fds from ROCR's normal fd lifecycle.</p>
-<h3 id="fd-protection">Fd Protection<a class="headerlink" href="#fd-protection" title="Permanent link">&para;</a></h3>
-<p>ROCR opens and closes many fds during init (topology files, /proc, DRM
-render nodes). Without protection, a transient file's fd number could
-collide with an allocation backing descriptor. The <code>owned_fds_</code> set in
-<code>SimulatedKfd</code> tracks internal backing descriptors, including socket tokens,
-and the interposer suppresses close() on protected fds.</p>
+<h2 id="descriptor-ownership">Descriptor ownership<a class="headerlink" href="#descriptor-ownership" title="Permanent link">&para;</a></h2>
+<p>Allocate a backing into a vacant slot and register its owner with
+<code>PrivateKfdFd</code> before publishing it. A preferred high slot may be
+unavailable. The interposer protects live private descriptors from
+application closes regardless of their number.</p>
+<p>An idle private backing can move when an application redirects its
+descriptor with <code>dup2</code> or <code>dup3</code>. Protect the number while a host call
+uses it. For a managed backing, <code>SimulatedKfd::replace_backing_fd</code> holds
+the allocation lock through relocation. Update every index and cached
+descriptor before releasing that lock, including the imported buffer
+records and the GPU's canonical doorbell descriptor. A failed redirect
+leaves the original owner and indexes intact.</p>
+<p>When the caller has exhausted its file descriptors, a Linux worker can
+read procfs, validate and install a fixed mapping or send a keeper
+request through a separate file table. This fallback requires
+<code>close_range(CLOSE_RANGE_UNSHARE)</code>. Linux can flush copies of unrelated
+files when it drops them. Check the files the kernel may copy and
+return <code>EMFILE</code> on FUSE, network or unrecognized filesystems.
+This check uses <code>statmount</code> by descriptor where available. Otherwise
+it accepts vacant slots, kernel-generated names for anonymous files,
+the usual null and zero devices, and private <code>/proc/self/fdinfo</code>
+readers used to identify eventfds. Unknown mounts can prevent the
+fallback even on local storage. The check assumes the standard Linux
+mount layout. It never queries a filesystem server with <code>fstatfs</code>.
+During capture, interposed opens, receives and new redirects cannot
+install files. Check the possible sources of earlier fixed redirects
+before the targets. If a native open or receive is already in flight
+or a pending source cannot be classified, return <code>EBUSY</code>. Raw
+syscalls and libc internals outside these hooks can bypass the check.
+Keep a spare descriptor or serialize those changes if a flush could
+block. Parsing and heap allocation for procfs reads stay on the caller.
+A rewritten maps file can be prepared privately and delivered read-only
+even if only a standard slot is free.</p>
+<p>When a read-only PRIME export outlives the GEM handle and the table
+cannot hold both the pin and the upgrade, retain the file in the
+worker's table and reopen it in the caller's vacated slot. Preserve
+the exported GPU and cache policy. For a System V segment, either
+token pins the object. Confirm the keeper grants write access to that
+same segment at import and retain the original pin if only one slot
+fits. The daemon verifies the grant independently when it receives
+the token. The kernel still checks IPC permissions on every attach.
+Direct mappings keep the public descriptor's original access.
+The keeper can relay a public export through one private socket when
+only standard slots remain for the delivered file.</p>
+<p>If both procfs readers are unavailable due to descriptor contention
+or exhaustion, Linux 5.14 and later can test write access with
+<code>MADV_POPULATE_WRITE</code>. This can fault in one host page or break
+copy-on-write. Only a successful call confirms access, and only
+through the end of that page. Failure leaves permission unknown.</p>
+<p>The loaded image reserves 32 MiB of virtual address space for
+16 worker stacks so that concurrent
+mappings cannot replace a stack in a hole in a GPU reservation. The
+caller releases the resident stack pages after joining the worker.
+One slot is reserved for VM permission and identity queries. They
+serialize when they need this slot. Other operations return <code>EAGAIN</code>
+if all 15 general slots are busy.</p>
 <h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
 <h3 id="kernel-617-shmem-bug">Kernel 6.17 shmem Bug<a class="headerlink" href="#kernel-617-shmem-bug" title="Permanent link">&para;</a></h3>
 <p>MAP_SHARED at GPUVM addresses can trigger SIGBUS on kernel 6.17 due to a
