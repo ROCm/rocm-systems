@@ -75,9 +75,14 @@ constexpr size_t kSiteWireBytes = 68;
 constexpr size_t kBarrierWireBytes = 60;
 constexpr size_t kBoundaryWireBytes = 36;
 // Manifest prefix (144), entry fields including the name length (92), address
-// quota (4), and site and boundary counts (4 each). Barrier count and variable
-// records are accounted for separately.
-constexpr size_t kFixedPayloadBytes = 144 + 92 + 4 + 4 + 4;
+// quota (4), and site, barrier, and boundary counts (4 each).
+constexpr size_t kFixedPayloadBytes = 144 + 92 + 4 + 4 + 4 + 4;
+// The extended table's release word also carries the proof-version tags and
+// operand evidence. Older readers reject unknown bits as an invalid release.
+constexpr uint32_t kCheckedPublication = 1u << 31;
+constexpr uint32_t kPublicationAddendProven = 1u << 30;
+constexpr uint32_t kCheckedPublicationOutcomes = 1u << 29;
+constexpr uint32_t kPublicationOutcomesUsable = 1u << 28;
 
 void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u32(site.id);
@@ -171,6 +176,23 @@ bool decode_boundary(wire::Decoder &decoder, BoundaryFacts &boundary) {
 
 } // namespace
 
+uint64_t wire::manifest_bytes(const Manifest &manifest) {
+  const uint64_t transfers =
+      std::ranges::count_if(manifest.sites, requires_transfer_wait, &SiteFacts::origin);
+  const uint64_t publication_bytes =
+      manifest.publication
+          ? sizeof(uint64_t) + sizeof(uint32_t) +
+                (manifest.publication->version ? 3 * sizeof(uint32_t) : 0) +
+                uint64_t{manifest.publication->possible_stores.size()} * sizeof(uint64_t)
+          : 0;
+  return kEnvelopeBytes + kFixedPayloadBytes + manifest.entry.name.size() +
+         uint64_t{manifest.sites.size()} * kSiteWireBytes + transfers * sizeof(uint64_t) +
+         uint64_t{manifest.barriers.size()} * kBarrierWireBytes +
+         uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
+         flat_exclusion_table_bytes(manifest.flat_exclusions.size()) + selection_bytes(manifest) +
+         publication_bytes;
+}
+
 bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape, uint32_t maximum) {
   if (shape == std::array<uint32_t, 3>{})
     return true;
@@ -204,7 +226,7 @@ std::optional<FlatPolicy> saved_flat_policy(const Digest &options) {
 }
 
 Digest profile_options_digest(ScopeKind scope, FlatPolicy policy) {
-  if (scope == ScopeKind::NativeLdsNoSynchronization ||
+  if (scope == ScopeKind::DevicePublication || scope == ScopeKind::NativeLdsNoSynchronization ||
       scope == ScopeKind::NativeLdsWorkgroupBarrier ||
       scope == ScopeKind::NativeLdsWorkgroupBarrierLoop) {
     return mvp_options_digest(policy);
@@ -232,16 +254,50 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     return diagnostic.emit() << "image, site or name budget exceeded";
   }
 
-  const auto transfers =
-      std::ranges::count_if(manifest.sites, requires_transfer_wait, &SiteFacts::origin);
-  const uint64_t encoded_bytes = transfers * sizeof(uint64_t) + kEnvelopeBytes +
-                                 kFixedPayloadBytes + manifest.entry.name.size() +
-                                 uint64_t{manifest.sites.size()} * kSiteWireBytes +
-                                 (4 + manifest.barriers.size() * kBarrierWireBytes) +
-                                 uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
-                                 wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()) +
-                                 wire::selection_bytes(manifest);
-  if (encoded_bytes > limits.metadata_bytes) {
+  if ((manifest.scope == ScopeKind::DevicePublication) != manifest.publication.has_value())
+    return diagnostic.emit() << "publication scope and site disagree";
+  const bool cdna = publication_uses_cdna_recipe(manifest.target);
+  const bool rdna3 = manifest.target == 1100;
+  const uint32_t publication_before = rdna3 ? 16 : cdna ? 24 : (manifest.target == 1201 ? 12 : 40);
+  const uint32_t store_bytes = (cdna || rdna3) ? 8 : 12;
+  const uint32_t publication_after = rdna3 ? 28 : cdna ? 20 : (manifest.target == 1201 ? 28 : 36);
+  if (manifest.publication) {
+    const auto &pub = *manifest.publication;
+    if (!supports_publication(manifest.target, manifest.wave_size) ||
+        ((rdna3 || cdna || manifest.target == 1201) && !pub.version) ||
+        pub.possible_stores.size() > limits.sites || pub.atomic_offset % 4 ||
+        !manifest.flat_exclusions.empty() || pub.atomic_offset < publication_before ||
+        pub.atomic_offset - publication_before < manifest.entry.original_entry_offset ||
+        !util::is_range_in_bounds(pub.atomic_offset, publication_after,
+                                  manifest.original_text_bytes))
+      return diagnostic.emit() << "invalid publication qualification";
+    std::optional<uint64_t> previous;
+    for (uint64_t store : pub.possible_stores) {
+      if ((previous && store < *previous + store_bytes) ||
+          store < manifest.entry.original_entry_offset || store % 4 ||
+          !util::is_range_in_bounds(store, store_bytes, manifest.original_text_bytes) ||
+          (store < pub.atomic_offset + publication_after &&
+           store + store_bytes > pub.atomic_offset - publication_before))
+        return diagnostic.emit() << "invalid possible token modifier";
+      previous = store;
+    }
+    if ((pub.release != PublicationRelease::Device && pub.release != PublicationRelease::Unknown &&
+         pub.release != PublicationRelease::Absent) ||
+        (!pub.version && pub.release != PublicationRelease::Device))
+      return diagnostic.emit() << "invalid publication release evidence";
+    if (pub.version > kPublicationOutcomeProofVersion ||
+        (pub.version < kPublicationProofVersion && pub.addend_proven) ||
+        (pub.version < kPublicationOutcomeProofVersion && pub.outcomes_usable))
+      return diagnostic.emit() << "invalid publication proof version or operand evidence";
+    if ((!pub.version && pub.store_extent) || (!pub.store_extent && pub.store_base_argument) ||
+        (pub.store_extent &&
+         ((pub.version >= kPublicationProofVersion && pub.store_extent < sizeof(uint32_t)) ||
+          pub.possible_stores.empty() || pub.store_base_argument % 8 ||
+          !util::is_range_in_bounds(pub.store_base_argument, 8,
+                                    manifest.entry.original_kernarg_bytes))))
+      return diagnostic.emit() << "invalid publication store bounds";
+  }
+  if (wire::manifest_bytes(manifest) > limits.metadata_bytes) {
     return diagnostic.emit() << "static facts exceed metadata budget";
   }
 
@@ -282,7 +338,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       !supports_code_object_version(manifest.code_object_abi) ||
       (manifest.scope != ScopeKind::NativeLdsNoSynchronization &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrier &&
-       manifest.scope != ScopeKind::NativeLdsWorkgroupBarrierLoop && !trace) ||
+       manifest.scope != ScopeKind::NativeLdsWorkgroupBarrierLoop &&
+       manifest.scope != ScopeKind::DevicePublication && !trace) ||
       (trace && !supports_execution_trace(*target, manifest.wave_size)) ||
       (trace ? manifest.options != profile_options_digest(manifest.scope)
              : (!admits_b96 && manifest.options != kPriorWidths))) {
@@ -315,6 +372,12 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
                entry.workgroup_id_scalar >= entry.prepared_sgprs)))) {
     return diagnostic.emit() << "invalid entry ABI or resources";
   }
+  if (manifest.publication &&
+      !admits_publication_workgroup(entry.maximum_workgroup_size, entry.required_workgroup_size,
+                                    manifest.wave_size))
+    return diagnostic.emit() << "device publication requires metadata permitting a "
+                             << publication_workgroup_shape(manifest.wave_size)[0]
+                             << "x1x1 workgroup";
 
   if (!util::is_range_in_bounds(entry.original_descriptor_offset, 64, manifest.original.bytes) ||
       !util::is_range_in_bounds(entry.prepared_descriptor_offset, 64, manifest.prepared.bytes) ||
@@ -424,6 +487,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   uint64_t previous_original_end = 0;
   for (size_t index = 0; index < manifest.sites.size(); ++index) {
     const SiteFacts &site = manifest.sites[index];
+    if (manifest.publication && site.origin != AccessOrigin::Native)
+      return diagnostic.emit() << "device publication requires native LDS sites";
     const LdsRangeRecipe &ranges = site.lds_ranges;
     bool valid_ranges = ranges.offset0 == 0 && ranges.offset1 == 0;
     if (is_dual(ranges.shape)) {
@@ -584,6 +649,14 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         if (pc < barrier.original_wait + 4 && pc + size > barrier.original_drain)
           return diagnostic.emit() << "sampled-out site overlaps a barrier";
     }
+    if (manifest.publication) {
+      const auto &pub = *manifest.publication;
+      const auto end = std::ranges::lower_bound(pub.possible_stores, pc + size);
+      if ((pc < pub.atomic_offset + publication_after &&
+           pc + size > pub.atomic_offset - publication_before) ||
+          (end != pub.possible_stores.begin() && *std::prev(end) + store_bytes > pc))
+        return diagnostic.emit() << "LDS instruction overlaps a publication instruction";
+    }
     if (pc < eligible_end)
       return diagnostic.emit() << "overlapping or unsorted eligible sites";
     eligible_end = pc + size;
@@ -648,6 +721,29 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
   payload.u32(static_cast<uint32_t>(manifest.boundaries.size()));
   for (const BoundaryFacts &boundary : manifest.boundaries) {
     encode_boundary(payload, boundary);
+  }
+  if (manifest.publication) {
+    payload.u64(manifest.publication->atomic_offset);
+    const PublicationFacts &pub = *manifest.publication;
+    payload.u32(static_cast<uint32_t>(pub.possible_stores.size()) | (pub.version ? 1u << 31 : 0));
+    if (pub.version) {
+      uint32_t qualification = static_cast<uint32_t>(pub.release);
+      if (pub.version >= kPublicationProofVersion) {
+        qualification |= kCheckedPublication;
+        if (pub.addend_proven)
+          qualification |= kPublicationAddendProven;
+      }
+      if (pub.version == kPublicationOutcomeProofVersion) {
+        qualification |= kCheckedPublicationOutcomes;
+        if (pub.outcomes_usable)
+          qualification |= kPublicationOutcomesUsable;
+      }
+      payload.u32(qualification);
+      payload.u32(pub.store_base_argument);
+      payload.u32(pub.store_extent);
+    }
+    for (uint64_t pc : manifest.publication->possible_stores)
+      payload.u64(pc);
   }
   if (manifest.cell_selection != CellSelection{}) {
     payload.u32(UINT32_MAX - 2);
@@ -767,6 +863,43 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
       return diagnostic.emit() << "truncated boundary mapping";
     }
   }
+  if (manifest.scope == ScopeKind::DevicePublication) {
+    auto &publication = manifest.publication.emplace();
+    uint32_t stores = 0;
+    if (!decoder.u64(publication.atomic_offset) || !decoder.u32(stores))
+      return diagnostic.emit() << "truncated publication table";
+    publication.version = stores >> 31;
+    stores &= 0x7fffffff;
+    if (publication.version) {
+      uint32_t release = 0;
+      if (!decoder.u32(release) || !decoder.u32(publication.store_base_argument) ||
+          !decoder.u32(publication.store_extent))
+        return diagnostic.emit() << "invalid publication proof profile";
+      if (release & kCheckedPublication) {
+        publication.version = kPublicationProofVersion;
+        publication.addend_proven = (release & kPublicationAddendProven) != 0;
+        release &= ~(kCheckedPublication | kPublicationAddendProven);
+        if (release & kCheckedPublicationOutcomes) {
+          publication.version = kPublicationOutcomeProofVersion;
+          publication.outcomes_usable = (release & kPublicationOutcomesUsable) != 0;
+          release &= ~(kCheckedPublicationOutcomes | kPublicationOutcomesUsable);
+        }
+        if (!release)
+          return diagnostic.emit() << "invalid checked publication release evidence";
+      }
+      if (release > static_cast<uint32_t>(PublicationRelease::Absent))
+        return diagnostic.emit() << "invalid publication release evidence";
+      // Legacy zero only described the four NOPs. Earlier waits were unchecked.
+      publication.release =
+          release == 0 ? PublicationRelease::Unknown : static_cast<PublicationRelease>(release);
+    }
+    if (stores > limits.sites || stores > decoder.remaining() / 8)
+      return diagnostic.emit() << "invalid publication table";
+    publication.possible_stores.resize(stores);
+    for (uint64_t &pc : publication.possible_stores)
+      if (!decoder.u64(pc))
+        return diagnostic.emit() << "truncated possible token modifier";
+  }
   if (decoder.remaining()) {
     uint32_t excluded = 0;
     if (!saved_flat_policy(manifest.options) || !decoder.u32(excluded) || !excluded)
@@ -848,8 +981,12 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
                      : "multi-workgroup profile requires at most 16 groups and original "
                        "workgroup-X input");
   }
-  const uint64_t row_stride = report_row_bytes(manifest.sites.size(), !manifest.barriers.empty(),
-                                               manifest.address_groups_per_site);
+  if (manifest.publication &&
+      (workgroups != 1 || dimensions.workgroup != publication_workgroup_shape(manifest.wave_size)))
+    return diagnostic.emit() << "device publication requires one complete two-wave workgroup";
+  const uint64_t row_stride =
+      report_row_bytes(manifest.sites.size(), !manifest.barriers.empty(),
+                       manifest.address_groups_per_site, manifest.publication.has_value());
   const uint32_t waves_per_group =
       (dimensions.workgroup[0] + manifest.wave_size - 1) / manifest.wave_size;
   if (!manifest.barriers.empty() && waves_per_group < 2) {
@@ -905,7 +1042,8 @@ FailureOr<TransportImage> initialize_transport(const Manifest &manifest,
   if (layout.failed()) {
     return Result::failure();
   }
-  if (serial == 0 || report_address == 0 || (report_address % 64) != 0 ||
+  if (serial == 0 || (manifest.publication && serial != 1) || report_address == 0 ||
+      (report_address % 64) != 0 ||
       layout.value().report_bytes > std::numeric_limits<uint64_t>::max() - report_address) {
     return diagnostic.emit() << "invalid serial or report address extent";
   }

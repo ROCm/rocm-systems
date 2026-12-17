@@ -1008,9 +1008,23 @@ The prologue is **not idempotent**: a second run would load through the guest ke
 
 ### The kernarg wrapper contract
 
-The offsets the prologue bakes in come from `make_kernarg_extension_layout(desc.kernarg_size, {kDbiEntryPayloadLayout})`: a byte-for-byte copy of the guest's kernarg image, then the guest's own kernarg pointer, then the 8-byte DBI payload. Copying the prefix is what keeps CP kernarg preloads and source kernarg offsets valid.
+The instrumentor writes a `.rocjitsu.kernarg` record for the kernel under variant
+`kDbiKernargVariantName` (`"dbi"`) with one payload named
+`kDbiEntryPayloadName` (`"dbi-log-buffer"`). A `CallerSuppliedWrapper` runtime
+passes that record's `original_kernarg_size` and payload size and alignment to
+`make_kernarg_extension_layout`. The prologue uses the same original extent and
+payload layout for its load offsets. The instrumentor resolves the original
+extent from the kernel's named AMDHSA metadata before writing the record and
+building the prologue, whether the source descriptor's `kernarg_size` is zero
+or nonzero. A nonzero descriptor size must agree with the metadata; zero
+leaves the extent unspecified. For a metadata extent of 176 bytes, the saved
+original pointer is at byte 176 and the 8-byte DBI payload is at byte 184.
+The wrapper copies the original argument bytes at the start to preserve source
+kernarg offsets.
 
-On the success path the instrumentor writes a `.rocjitsu.kernarg` record under variant `kDbiKernargVariantName` (`"dbi"`) with one payload named `kDbiEntryPayloadName` (`"dbi-log-buffer"`), so a runtime can build a conforming wrapper without reproducing the prologue's arithmetic. Records are keyed by `(kernel_name, variant_name)`, which discriminates within one serialized payload rather than across sections: the loader-side reader stops at the first section of this name, so the instrumentor refuses an object that already carries one.
+Records are keyed by `(kernel_name, variant_name)` within one serialized
+payload. The loader-side reader stops at the first section of this name, so
+the instrumentor refuses an object that already carries one.
 
 With `CallerSuppliedWrapper`, the instrumentor grows descriptor `kernarg_size`
 to the shared wrapper layout and updates the corresponding metadata through the

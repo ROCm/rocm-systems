@@ -2079,7 +2079,7 @@ unsigned contiguous_ds_lanes(uint64_t cpu_flags, const uint64_t *addresses, uint
   if (count < kMinimumDsRun) {
     return 1;
   }
-  const unsigned prefix = rj_array_strided_prefix_u64(cpu_flags, addresses, count, stride);
+  const unsigned prefix = rj_internal_array_strided_prefix_u64(cpu_flags, addresses, count, stride);
   return prefix < kMinimumDsRun ? 1 : std::bit_floor(prefix);
 }
 
@@ -2102,7 +2102,8 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
   const int count = static_cast<int>(addresses.size());
   if (addresses.back() == first + bytes - bytes_per_lane && first >= base && first < end &&
       bytes <= end - first && may_start_ds_run(addresses.data(), bytes_per_lane) &&
-      rj_array_strided_prefix_u64(cpu_flags, addresses.data(), count, bytes_per_lane) == count) {
+      rj_internal_array_strided_prefix_u64(cpu_flags, addresses.data(), count, bytes_per_lane) ==
+          count) {
     if (dst) {
       std::memcpy(dst, data_.get() + first, bytes);
     } else {

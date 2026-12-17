@@ -86,6 +86,7 @@ add_test(
     COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result --args $<TARGET_FILE:state_mt>
 )
 set_tests_properties(state_mt_test PROPERTIES LABELS "stress;internal")
+hipfile_set_sanitizer_test_environment(state_mt_test)
 
 hipfile_add_test_executable(
     NAME batch_mt
@@ -101,14 +102,7 @@ add_test(
     COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result --args $<TARGET_FILE:batch_mt>
 )
 set_tests_properties(batch_mt_test PROPERTIES LABELS "stress;internal")
-
-# Under the thread sanitizer, the ROCm runtime needs suppressions
-if(HIPFILE_USE_THREAD_SANITIZER)
-    set_property(
-        TEST state_mt_test batch_mt_test
-        APPEND PROPERTY ENVIRONMENT "TSAN_OPTIONS=suppressions=${HIPFILE_TSAN_SUPPRESSIONS_FILE}"
-    )
-endif()
+hipfile_set_sanitizer_test_environment(batch_mt_test)
 
 hipfile_add_test_executable(
     NAME hipfile-fastpath-gate
@@ -166,6 +160,9 @@ set_tests_properties(hipfileread_cpu_visibility_fallback_test PROPERTIES
     ENVIRONMENT "HIPFILE_FORCE_COMPAT_MODE=true"
     SKIP_REGULAR_EXPRESSION "VRAM is not CPU-accessible"
 )
+hipfile_set_sanitizer_test_environment(
+    hipfileread_cpu_visibility_fastpath_test hipfileread_cpu_visibility_fallback_test
+)
 
 hipfile_add_test_executable(
     NAME async_mt
@@ -181,3 +178,4 @@ add_test(
     COMMAND gdb --batch --quiet -ex run -ex "thread apply all bt full" --return-child-result --args $<TARGET_FILE:async_mt>
 )
 set_tests_properties(async_mt_test PROPERTIES LABELS "stress;internal")
+hipfile_set_sanitizer_test_environment(async_mt_test)

@@ -1218,7 +1218,9 @@ int RemoteDriver::send_ioctl_locked(unsigned long request, void *arg,
   // instead; see PassthroughFdTraits.
   util::UniqueHandle target_mem_fd;
   util::UniqueHandle target_proc_fd;
-  if (request == AMDKFD_IOC_DBG_TRAP) {
+  if (const auto *dmabuf_fd = ioctl_dmabuf_input_fd(request, arg)) {
+    send_fds[num_send_fds++] = static_cast<int>(*dmabuf_fd);
+  } else if (request == AMDKFD_IOC_DBG_TRAP) {
     auto *dbg = static_cast<kfd_ioctl_dbg_trap_args *>(arg);
     if (dbg->op == KFD_IOC_DBG_TRAP_ENABLE && static_cast<int>(dbg->enable.dbg_fd) >= 0) {
       if (::fcntl(static_cast<int>(dbg->enable.dbg_fd), F_GETFD) < 0) {
