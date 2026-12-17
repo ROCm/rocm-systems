@@ -311,8 +311,8 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Eligible_NeedsScratchPeersAndEpoch) {
   for (int missing = 0; missing < 5; ++missing) {
     mock_.setFabricResourcesPresent(true);
     comm().ddaFabricMemHandler = missing == 4 ? nullptr : comm().ddaFabricMemHandler;
-    comm().ddaScratch = missing == 0 ? nullptr : comm().ddaScratch;
-    comm().ddaPeerPtrsDev = missing == 1 ? nullptr : comm().ddaPeerPtrsDev;
+    comm().ddaRegionLL128.self = missing == 0 ? nullptr : comm().ddaRegionLL128.self;
+    comm().ddaRegionLL128.peersDev = missing == 1 ? nullptr : comm().ddaRegionLL128.peersDev;
     comm().ddaLLEpochDev = missing == 2 ? nullptr : comm().ddaLLEpochDev;
     comm().ddaLLEpochLen = missing == 3 ? 0 : comm().ddaLLEpochLen;
     EXPECT_FALSE(Eligible(16)) << "missing resource " << missing;
@@ -362,15 +362,17 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Eligible_UpToBroadcastLL128Threshold) {
 }
 
 TEST_F(DdaBroadcastFabricLL128Microtest, Eligible_SlicesMustFitBankAfterTokenRegion) {
-  // 256-word slices; 8 rank tokens pad to one slice, so a 528-word bank leaves one (two if unpadded).
+  // 256-word slices, one 16-word line per rank token; 8 rank tokens pad to one slice, so a 640-word bank leaves one
+  // (two if unpadded).
   SetArch("gfx1250");
-  comm().ddaScratchBytes = 2 * 528 * 8;
+  comm().ddaRegionLL128.bytes = 2 * 640 * 8;
   EXPECT_TRUE(Eligible(kGfx1250Slice));
   EXPECT_FALSE(Eligible(kGfx1250Slice + 16));
-  // 144 rank tokens pad to two slices: none left in a 528-word bank, one in a 768-word bank.
+  // 144 rank tokens fill nine slices: none left in a 2544-word bank, one in a 2560-word bank.
   comm().nRanks = 144;
+  comm().ddaRegionLL128.bytes = 2 * 2544 * 8;
   EXPECT_FALSE(Eligible(16));
-  comm().ddaScratchBytes = 2 * 768 * 8;
+  comm().ddaRegionLL128.bytes = 2 * 2560 * 8;
   EXPECT_TRUE(Eligible(kGfx1250Slice));
   EXPECT_FALSE(Eligible(kGfx1250Slice + 16));
 }
@@ -379,9 +381,12 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Eligible_TokenRegionKeepsDataSliceAndLi
   for (const char* arch : {"gfx1250", "gfx950"}) {
     SetArch(arch);
     const size_t sliceBytes = ddaLL128BcArch(mock_.get()).sliceWords * sizeof(uint64_t);
+    const size_t lineBytes = (size_t)ddaLL128BcArch(mock_.get()).lineBytes;
     for (int nRanks = 2; nRanks <= 144; ++nRanks) {
-      const size_t offset = dda::common::ddaLL128BcTokenWords(nRanks, sliceBytes / sizeof(uint64_t)) * sizeof(uint64_t);
-      EXPECT_GE(offset, 16u * nRanks) << arch << " nRanks " << nRanks;
+      const size_t offset =
+        dda::common::ddaLL128BcTokenWords(nRanks, lineBytes / sizeof(uint64_t), sliceBytes / sizeof(uint64_t)) *
+        sizeof(uint64_t);
+      EXPECT_GE(offset, lineBytes * nRanks) << arch << " nRanks " << nRanks;
       EXPECT_EQ(offset % 128, 0u) << arch << " nRanks " << nRanks;
       EXPECT_EQ(offset % sliceBytes, 0u) << arch << " nRanks " << nRanks;
     }
@@ -442,7 +447,7 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Launch_AlignedKernelFrom16ByteOwnBuffer
 }
 
 TEST_F(DdaBroadcastFabricLL128Microtest, Launch_PassesBuffersBytesRanksEpochAndBank) {
-  comm().ddaScratchBytes = 4096 + 40;
+  comm().ddaRegionLL128.bytes = 4096 + 40;
   ASSERT_EQ(Run(/*root=*/2, 8, kSendbuff, kRecvbuff, ncclFloat16), ncclSuccess);
   ASSERT_EQ(g_ddaLaunches.size(), 1u);
   const DdaLaunch& launch = g_ddaLaunches[0];
@@ -456,7 +461,7 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Launch_PassesBuffersBytesRanksEpochAndB
   EXPECT_EQ(launch.sharedMemBytes, 0u);
   EXPECT_EQ(launch.flags, 0u);
   ASSERT_EQ(launch.args.size(), 11u);
-  EXPECT_EQ(launch.Arg<char* const*>(0), comm().ddaPeerPtrsDev);
+  EXPECT_EQ(launch.Arg<char* const*>(0), comm().ddaRegionLL128.peersDev);
   EXPECT_EQ(launch.Arg<char*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const char*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 16u);
@@ -467,6 +472,32 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Launch_PassesBuffersBytesRanksEpochAndB
   EXPECT_EQ(launch.Arg<int>(8), comm().ddaLLEpochLen);
   EXPECT_EQ(launch.Arg<size_t>(9), 2048u);
   EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(10).flag, comm().abortFlagDev);
+}
+
+// Two-shot stages through the LL128 region: its peer table and its bank, not the Simple region's.
+TEST_F(DdaBroadcastFabricLL128Microtest, Launch_TwoShotPassesLL128RegionPeersAndBank) {
+  comm().ddaScratchBytes = 64u << 20;
+  comm().ddaRegionLL128.bytes = (8u << 20) + 40;  // bank 4 MiB; the Simple region's would be 32 MiB
+  ASSERT_NE(comm().ddaRegionLL128.peersDev, comm().ddaPeerPtrsDev);
+  const size_t bytes = 10 * kGfx1250Group;
+  ASSERT_GE(bytes, kDdaLL128BcTwoShotMin);
+  const DdaLaunch launch = RunOne(kOtherRoot, bytes);
+  const size_t slices = dda::common::ddaLL128Slices(bytes);
+  EXPECT_EQ(launch.kernel, KernelPtr(&dda::common::ddaBroadcastFabricLL128TwoShot<0>));
+  ASSERT_EQ(launch.args.size(), 14u);
+  EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaRegionLL128.peersDev);
+  EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
+  EXPECT_EQ(launch.Arg<const int8_t*>(2), kSendbuff);
+  EXPECT_EQ(launch.Arg<size_t>(3), bytes);
+  EXPECT_EQ(launch.Arg<int>(4), kRank);
+  EXPECT_EQ(launch.Arg<int>(5), 8);
+  EXPECT_EQ(launch.Arg<int>(6), kOtherRoot);
+  EXPECT_EQ(launch.Arg<uint32_t*>(7), comm().ddaLLEpochDev);
+  EXPECT_EQ(launch.Arg<int>(8), comm().ddaLLEpochLen);
+  EXPECT_EQ(launch.Arg<size_t>(9), slices);
+  EXPECT_EQ(launch.Arg<size_t>(10), ddaLL128BcTwoShotChunkSlices(slices, 8));
+  EXPECT_EQ(launch.Arg<size_t>(11), size_t{4} << 20);
+  EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(12).flag, comm().abortFlagDev);
 }
 
 TEST_F(DdaBroadcastFabricLL128Microtest, Launch_LaunchErrorIsReported) {
