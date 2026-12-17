@@ -641,6 +641,8 @@ class KernelBlitManager : public DmaBlitManager {
   enum CopyStreamMode : uint32_t {
     CopyStreamStore = 2 * sizeof(uint64_t) + 1,
     CopyStreamLoadStore = 2 * sizeof(uint64_t) + 2,
+    //! Cached 16-byte copy that issues four loads before their stores.
+    CopyPipelined = 2 * sizeof(uint64_t) + 3,
   };
 
  protected:
