@@ -65,6 +65,7 @@ def make_membw_panel(*, include_panel: bool = True) -> SimpleNamespace:
     runs = {
         "fixture": SimpleNamespace(
             pc_sampling=pd.DataFrame(),
+            mem_chart_html_path=None,
             dfs={3013: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
         )
@@ -94,6 +95,7 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
     runs = {
         "fixture": SimpleNamespace(
             pc_sampling=pd.DataFrame(),
+            mem_chart_html_path=None,
             dfs={401: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
             roofline_peaks=pd.DataFrame([{"peak": 1.0}]),
@@ -422,6 +424,7 @@ def test_show_all_membw_analysis_panel_gate(
     runs = {
         "fixture": SimpleNamespace(
             pc_sampling=pd.DataFrame(),
+            mem_chart_html_path=None,
             dfs={3013: metric_dataframe} if membw_analysis else {},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
         )
@@ -504,6 +507,7 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     runs = {
         "fixture": SimpleNamespace(
             pc_sampling=pd.DataFrame(),
+            mem_chart_html_path=None,
             dfs={301: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx1250"}]),
         )
@@ -654,6 +658,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     runs = {
         "fixture": SimpleNamespace(
             pc_sampling=pd.DataFrame(),
+            mem_chart_html_path=None,
             dfs={301: df},
             sys_info=pd.DataFrame([{"gpu_arch": gpu_arch}]),
         )

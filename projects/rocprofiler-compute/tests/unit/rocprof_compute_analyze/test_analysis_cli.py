@@ -106,7 +106,9 @@ def operator_preprocessing(tmp_path, monkeypatch):
     cli = cli_analysis.__new__(cli_analysis)
     cli._profiling_config = {"trace_ml_api": ["torch", "triton"]}
     cli._runs = {str(workload_path): workload}
-    cli._arch_configs = {"gfx950": SimpleNamespace(dfs_expressions={})}
+    cli._arch_configs = {
+        "gfx950": SimpleNamespace(dfs_expressions={}, panel_configs={})
+    }
     cli._OmniAnalyze_Base__args = args
     boundary = SimpleNamespace(
         cli=cli,
@@ -165,7 +167,9 @@ def cli_with_two_operator_workloads(args, simple_model_forest_with_relu_and_addm
     }
     for workload in inst._runs.values():
         workload.sys_info = pd.DataFrame([{"gpu_arch": "gfx950"}])
-    inst._arch_configs = {"gfx950": SimpleNamespace(dfs_expressions={})}
+    inst._arch_configs = {
+        "gfx950": SimpleNamespace(dfs_expressions={}, panel_configs={})
+    }
     inst._OmniAnalyze_Base__args = args
     return inst
 
@@ -257,7 +261,9 @@ def test_pre_processing_membw_auto_run(membw_collected, expect_called, monkeypat
         membw_result=None,
     )
     inst._runs = {"/tmp/test": workload}
-    inst._arch_configs = {"gfx950": SimpleNamespace(dfs_expressions={})}
+    inst._arch_configs = {
+        "gfx950": SimpleNamespace(dfs_expressions={}, panel_configs={})
+    }
 
     args = argparse.Namespace(
         path=[["/tmp/test"]],
