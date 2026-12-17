@@ -1667,6 +1667,64 @@ TEST(GpuUnit, PidNamespaceLookupsReportUnreadableFdsWhereStatxIsRefused) {
   EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
 }
 
+// Where statx() is refused, an fd whose link readlinkat() cannot read is not
+// stat'ed: ENOENT, as for an fd closed since its directory was read, leaves the
+// process out as one without /dev/kfd open, and EACCES fails its read with
+// NO_PERM, as where statx() is allowed. fstatat() would instead stat whatever
+// file took that fd's number meanwhile, and can wait on that file's file system.
+TEST(GpuUnit, PidNamespaceCallsStatNoFdWhoseLinkCannotBeReadWhereStatxIsRefused) {
+  const auto files = FindGpuFiles();
+  if (!files) {
+    GTEST_SKIP() << "No character devices to stand for /dev/kfd and render nodes";
+  }
+  ScopedAmdsmiInit smi_init;
+  MockPidNamespace ns(*files);
+  // No read is reused, so each call below reads the process.
+  ScopedLocalReadsReuseMs reuse_period(0);
+  constexpr uint32_t kPid = 4338;
+  ns.AddProcess(kPid, true, Node::kThisGpu, kKfdGpuId);
+  // Found with nothing refused, so below it is found only if its fds are stat'ed.
+  uint32_t num_found = 0;
+  ASSERT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_found), AMDSMI_STATUS_SUCCESS);
+  ASSERT_EQ(num_found, 1U);
+  struct Case {
+    int err;                 // of readlinkat()
+    amdsmi_status_t gpus;    // of the lookup of the process's GPUs
+    amdsmi_status_t by_pid;  // of the lookup of the process
+  };
+  for (const Case& c : {Case{ENOENT, AMDSMI_STATUS_SUCCESS, AMDSMI_STATUS_NOT_FOUND},
+                        Case{EACCES, AMDSMI_STATUS_NO_PERM, AMDSMI_STATUS_NO_PERM}}) {
+    WaitOutProcessListCache();
+    const amdsmi_status_t status = RunWithCallsRefused(
+        [&] {
+          return RefuseStatCalls(EPERM, Refused::kStatx) && RefuseCalls({__NR_readlinkat}, c.err);
+        },
+        [&] {
+          uint32_t num_items = 0;
+          EXPECT_EQ(amdsmi_get_gpu_compute_process_info(nullptr, &num_items),
+                    AMDSMI_STATUS_SUCCESS);
+          EXPECT_EQ(num_items, 0U);
+          uint32_t num_processes = 8;
+          amdsmi_proc_info_t list[8] = {};
+          EXPECT_EQ(amdsmi_get_gpu_process_list(ns.handle(), &num_processes, list),
+                    AMDSMI_STATUS_SUCCESS);
+          EXPECT_EQ(num_processes, 0U);
+          uint32_t gpu_count = 1;
+          EXPECT_EQ(amdsmi_get_gpu_compute_process_gpus(kPid, nullptr, &gpu_count), c.gpus);
+          if (c.gpus == AMDSMI_STATUS_SUCCESS) {
+            EXPECT_EQ(gpu_count, 0U);
+          }
+          amdsmi_process_info_t info{};
+          EXPECT_EQ(amdsmi_get_gpu_compute_process_info_by_pid(kPid, &info), c.by_pid);
+          return AMDSMI_STATUS_SUCCESS;
+        });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << "readlinkat() refused with " << strerror(c.err);
+  }
+}
+
 // A /proc that cannot be opened as a directory fails the lists. ENOENT, as
 // where the directory is gone since /proc/devices was read, fails them with
 // NOT_SUPPORTED rather than give the empty list of KFD not loaded; another
