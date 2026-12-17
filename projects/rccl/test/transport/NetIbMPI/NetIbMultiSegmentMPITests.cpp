@@ -13,8 +13,11 @@
 
 #include "NetIbMPITestBase.hpp"
 #include "NetIbMultiSegmentHelpers.hpp"
+#include "HostApiHelpers.hpp"
 #include "MPIHelpers.hpp"
+#include "MultiSegmentTestSupport.hpp"
 
+#include "transport/net_ib_multiseg/ib_multiseg_mseg.h"
 #include "transport/rccl_mseg.h"
 
 #include <algorithm>
@@ -40,14 +43,14 @@ bool MultiSegmentRegisterOn() { return ncclParamMultiSegmentRegister() != 0; }
 
 // Opt-in CI strictness: when set, a net other than IB-MSEG or a missing DMA-BUF, VMM or dma-buf export API fails the
 // test instead of skipping.
-constexpr const char* kRequireDmaBufEnvVar = "UT_NET_IB_MSEG_REQUIRE_DMABUF";
-bool RequireDmaBuf() {
-    const char* v = getenv(kRequireDmaBufEnvVar);
-    return v && atoi(v) != 0;
-}
-void FailIfDmaBufRequired(const char* what) {
-    if (RequireDmaBuf()) ADD_FAILURE() << what << " with " << kRequireDmaBufEnvVar << "=1";
-}
+const RCCLTestHelpers::MsegPrereq kDmaBufPrereq{"UT_NET_IB_MSEG_REQUIRE_DMABUF"};
+void FailIfDmaBufRequired(const char* what) { kDmaBufPrereq.FailIfRequired(what); }
+
+using RCCLHostApiHelpers::FillSentinel;
+using RCCLTestHelpers::FillSegPattern;
+using RCCLTestHelpers::kSegPatternSentinel;
+using RCCLTestHelpers::VerifySegPattern;
+using RCCLTestHelpers::VerifySentinelAround;
 } // namespace
 
 // Register an nSeg window and honor skip/fail from the bool helper. Also sets
@@ -82,7 +85,7 @@ void FailIfDmaBufRequired(const char* what) {
 
 class NetIbMultiSegmentMPITest : public NetIbMPITest {
 protected:
-    std::vector<std::unique_ptr<MultiSegmentVmmBuffer>> owned_;
+    RCCLTestHelpers::OwnedVmmPool pool_;
 
     void SetUp() override {
         NetIbMPITest::SetUp();
@@ -96,34 +99,20 @@ protected:
     }
 
     void TearDown() override {
-        for (auto& b : owned_) FreeMultiSegmentVmm(*b);
-        owned_.clear();
+        pool_.Release();
         NetIbMPITest::TearDown();
     }
 
-    MultiSegmentVmmBuffer* AllocSym(int nSeg, size_t segBytes = kSegBytes) {
-        if (nSeg <= 0) return nullptr;
-        return AllocLayout(std::vector<size_t>(nSeg, segBytes));
-    }
-
-    MultiSegmentVmmBuffer* AllocLayout(const std::vector<size_t>& segBytes) {
-        int dev = 0;
-        if (hipGetDevice(&dev) != hipSuccess) return nullptr;
-        auto b = std::make_unique<MultiSegmentVmmBuffer>();
-        if (!AllocSegmentedVmm(dev, segBytes, b.get())) return nullptr;
-        owned_.push_back(std::move(b));
-        return owned_.back().get();
-    }
+    MultiSegmentVmmBuffer* AllocSym(int nSeg, size_t segBytes = kSegBytes) { return pool_.AllocUniform(nSeg, segBytes); }
+    MultiSegmentVmmBuffer* AllocLayout(const std::vector<size_t>& segBytes) { return pool_.AllocLayout(segBytes); }
 
     bool SyncSkip(bool want) {
         return MPIHelpers::anyRankTrue(want);
     }
 
-    // SyncSkip for a DMA-BUF or VMM prerequisite: a failure instead of a skip under kRequireDmaBufEnvVar.
+    // SyncSkip for a DMA-BUF or VMM prerequisite: a failure instead of a skip under the require knob.
     bool MissingPrereq(bool missing) {
-        const bool any = SyncSkip(missing);
-        if (any) FailIfDmaBufRequired("a DMA-BUF or VMM prerequisite is missing on at least one rank");
-        return any;
+        return kDmaBufPrereq.Skip(missing, "a DMA-BUF or VMM prerequisite is missing on at least one rank");
     }
 
     bool PtrSupported(int mask) {
@@ -140,90 +129,59 @@ protected:
         return v && atoi(v) == 0;
     }
 
-    static void FillDevice(void* dptr, size_t size, uint8_t seed) {
-        if (size == 0) return;
-        std::vector<uint8_t> h(size);
-        for (size_t i = 0; i < size; i++) h[i] = static_cast<uint8_t>(seed + (i & 0xFF));
-        ASSERT_EQ(hipMemcpy(dptr, h.data(), size, hipMemcpyHostToDevice), hipSuccess);
-    }
-
-    static bool VerifyDevice(void* dptr, size_t size, uint8_t seed) {
-        if (size == 0) return true;
-        std::vector<uint8_t> h(size, 0);
-        if (hipMemcpy(h.data(), dptr, size, hipMemcpyDeviceToHost) != hipSuccess) return false;
-        for (size_t i = 0; i < size; i++)
-            if (h[i] != static_cast<uint8_t>(seed + (i & 0xFF))) return false;
-        return true;
-    }
-
-    static void FillDeviceConstant(void* dptr, size_t size, uint8_t value) {
-        if (size == 0) return;
-        ASSERT_EQ(hipMemset(dptr, value, size), hipSuccess);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-    }
-
-    static bool VerifyDeviceConstant(void* dptr, size_t size, uint8_t value) {
-        if (size == 0) return true;
-        std::vector<uint8_t> h(size, 0);
-        if (hipMemcpy(h.data(), dptr, size, hipMemcpyDeviceToHost) != hipSuccess) return false;
-        for (uint8_t byte : h)
-            if (byte != value) return false;
-        return true;
-    }
-
-    // One-directional transfer (rank1 -> rank0) with independent source and
-    // destination registration-relative offsets. This is the general form
-    // required by DeepEP-style per-peer window layouts.
-    void SendRecvChunkAtOffsets(ConnectionPair& pair, void* sBuf, void* rBuf,
-                                size_t srcOff, size_t dstOff, size_t size,
-                                int tag, uint8_t seed) {
+    // One-directional transfer (rank1 -> rank0) of buf[srcOff, +size) into buf[dstOff, +size), with independent
+    // offsets as DeepEP-style per-peer window layouts need. Rank 0's whole window starts as sentinel, so a slice
+    // landing outside the destination fails too, and the sender's counters must show the segmented builder ran.
+    void SendRecvChunkAtOffsets(ConnectionPair& pair, const MultiSegmentVmmBuffer* buf, size_t srcOff, size_t dstOff,
+                                size_t size, int tag, uint8_t seed) {
         const int rank = MPIEnvironment::world_rank;
+        uint8_t* base = static_cast<uint8_t*>(buf->ptr);
+        if (rank == 0) FillSentinel(base, buf->totalSize, kSegPatternSentinel);
+        else FillSegPattern(base + srcOff, size, seed);
+        rcclIbSegStats before = {};
+        if (rank != 0) EXPECT_EQ(ncclSuccess, rcclIbSendCommSegStats(pair.sendComm, &before));
+        MPI_Barrier(MPI_COMM_WORLD);
+
         void* req = nullptr;
+        int sz = 0;
         if (rank == 0) {
-            void* buf = static_cast<uint8_t*>(rBuf) + dstOff;
-            PostSingleRecv(pair.recvComm, buf, size, tag, recvMh_, &req);
-            int sz = 0;
+            PostSingleRecv(pair.recvComm, base + dstOff, size, tag, recvMh_, &req);
             EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
             EXPECT_EQ(sz, static_cast<int>(size))
                 << "reported recv size srcOff=" << srcOff << " dstOff=" << dstOff;
         } else {
-            FillDevice(static_cast<uint8_t*>(sBuf) + srcOff, size, seed);
-            void* buf = static_cast<uint8_t*>(sBuf) + srcOff;
-            PostSendWithRetry(pair.sendComm, buf, size, tag, sendMh_, &req);
-            int sz = 0;
+            PostSendWithRetry(pair.sendComm, base + srcOff, size, tag, sendMh_, &req);
             EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
+            ExpectSegmentedPost(pair.sendComm, before, buf, srcOff, dstOff, size);
         }
         MPI_Barrier(MPI_COMM_WORLD);
-        if (rank == 0)
-            EXPECT_TRUE(VerifyDevice(static_cast<uint8_t*>(rBuf) + dstOff, size, seed))
-                << "data mismatch srcOff=" << srcOff << " dstOff=" << dstOff
-                << " size=" << size;
-        MPI_Barrier(MPI_COMM_WORLD);
-    }
-
-    // Common same-offset form used by the original test matrix.
-    void SendRecvChunk(ConnectionPair& pair, void* sBuf, void* rBuf,
-                       size_t off, size_t size, int tag, uint8_t seed) {
-        SendRecvChunkAtOffsets(pair, sBuf, rBuf, off, off, size, tag, seed);
-    }
-
-    void SendRecvChunkAtOffsetsChecked(ConnectionPair& pair, void* sBuf, void* rBuf,
-                                       size_t totalSize, size_t srcOff, size_t dstOff,
-                                       size_t size, int tag, uint8_t seed, uint8_t sentinel) {
-        const int rank = MPIEnvironment::world_rank;
-        if (rank == 0) FillDeviceConstant(rBuf, totalSize, sentinel);
-        MPI_Barrier(MPI_COMM_WORLD);
-
-        SendRecvChunkAtOffsets(pair, sBuf, rBuf, srcOff, dstOff, size, tag, seed);
-
         if (rank == 0) {
-            EXPECT_TRUE(VerifyDeviceConstant(rBuf, dstOff, sentinel))
-                << "bytes before destination were overwritten";
-            EXPECT_TRUE(VerifyDeviceConstant(static_cast<uint8_t*>(rBuf) + dstOff + size,
-                                             totalSize - dstOff - size, sentinel))
-                << "bytes after destination were overwritten";
+            EXPECT_TRUE(VerifySegPattern(base + dstOff, size, seed))
+                << "srcOff=" << srcOff << " dstOff=" << dstOff << " size=" << size;
+            EXPECT_TRUE(VerifySentinelAround(base, buf->totalSize, dstOff, size, kSegPatternSentinel))
+                << "srcOff=" << srcOff << " dstOff=" << dstOff << " size=" << size;
         }
         MPI_Barrier(MPI_COMM_WORLD);
+    }
+
+    // Same offset on both sides.
+    void SendRecvChunk(ConnectionPair& pair, const MultiSegmentVmmBuffer* buf, size_t off, size_t size, int tag,
+                       uint8_t seed) {
+        SendRecvChunkAtOffsets(pair, buf, off, off, size, tag, seed);
+    }
+
+    // A multi-segment window goes through the segmented builder, and only a transfer that reaches a segment past
+    // the first on either side may count as one that did.
+    static void ExpectSegmentedPost(void* sendComm, const rcclIbSegStats& before, const MultiSegmentVmmBuffer* buf,
+                                    size_t srcOff, size_t dstOff, size_t size) {
+        if (buf->nSegments <= 1 || size == 0) return;
+        rcclIbSegStats after = {};
+        ASSERT_EQ(ncclSuccess, rcclIbSendCommSegStats(sendComm, &after));
+        EXPECT_GT(after.posts, before.posts) << "the segmented builder did not post this send";
+        EXPECT_GE(after.wrs - before.wrs, after.posts - before.posts);
+        EXPECT_EQ(after.laterSegPosts > before.laterSegPosts,
+                  RCCLTestHelpers::ReachesLaterSegment(*buf, srcOff, *buf, dstOff, size))
+            << "srcOff=" << srcOff << " dstOff=" << dstOff << " size=" << size;
     }
 
     // Allocate, connect, and register an nSeg window. Returns false on skip
@@ -337,7 +295,7 @@ TEST_F(NetIbMultiSegmentMPITest, PerSegmentRegistrationAndTransfer) {
     SETUP_REGISTERED_OR_SKIP(kNumSegments, pair, guard, mh, comm);
     NetMHandleGuard mhGuard(mh, NetMHandleDeleter(net_, comm));
     for (int s = 0; s < kNumSegments; s++)
-        SendRecvChunk(pair, lastBuf_->ptr, lastBuf_->ptr, (size_t)s * lastBuf_->segSize, lastBuf_->segSize,
+        SendRecvChunk(pair, lastBuf_, (size_t)s * lastBuf_->segSize, lastBuf_->segSize,
                       /*tag=*/100 + s, /*seed=*/static_cast<uint8_t>(0xA0 + s));
 }
 
@@ -351,7 +309,7 @@ TEST_F(NetIbMultiSegmentMPITest, IntraSegmentOffsetSelection) {
     for (int s = 0; s < kNumSegments; s++) {
         size_t segBase = (size_t)s * lastBuf_->segSize;
         for (size_t sub : {size_t{0}, lastBuf_->segSize / 2, lastBuf_->segSize - chunk})
-            SendRecvChunk(pair, lastBuf_->ptr, lastBuf_->ptr, segBase + sub, chunk, tag++,
+            SendRecvChunk(pair, lastBuf_, segBase + sub, chunk, tag++,
                           static_cast<uint8_t>(0x10 + s));
     }
 }
@@ -366,8 +324,7 @@ TEST_F(NetIbMultiSegmentMPITest, DeepEP_AsymmetricOffsetTransfer) {
     const size_t srcOff = lastBuf_->segSize + 4096; // sender segment 1
     const size_t dstOff = 64 * 1024;                // receiver segment 0
     const size_t size   = 128 * 1024;
-    SendRecvChunkAtOffsets(pair, lastBuf_->ptr, lastBuf_->ptr,
-                           srcOff, dstOff, size, /*tag=*/350, /*seed=*/0xD3);
+    SendRecvChunkAtOffsets(pair, lastBuf_, srcOff, dstOff, size, /*tag=*/350, /*seed=*/0xD3);
 }
 
 // A single transfer that straddles a segment boundary succeeds because the
@@ -380,7 +337,7 @@ TEST_F(NetIbMultiSegmentMPITest, CrossBoundaryTransferSucceeds) {
     // 64 KiB before + 64 KiB after the seg0/seg1 boundary.
     const size_t off  = lastBuf_->segSize - 65536;
     const size_t size = 131072;
-    SendRecvChunk(pair, lastBuf_->ptr, lastBuf_->ptr, off, size, /*tag=*/400, /*seed=*/0xC3);
+    SendRecvChunk(pair, lastBuf_, off, size, /*tag=*/400, /*seed=*/0xC3);
 }
 
 // GDR flush flag over a segmented send: once each boundary-crossing receive completes,
@@ -404,7 +361,7 @@ TEST_F(NetIbMultiSegmentMPITest, GdrFlushFlag_SegmentedSendWritesFlag) {
     for (int s = 1; s < kNumSegments; s++) {
         const uint64_t id = s - 1;
         if (rank == 0) IbMsegSetGpuFlushFlagHint(pair.recvComm, 1);
-        SendRecvChunk(pair, lastBuf_->ptr, lastBuf_->ptr, (size_t)s * lastBuf_->segSize - size / 2, size,
+        SendRecvChunk(pair, lastBuf_, (size_t)s * lastBuf_->segSize - size / 2, size,
                       /*tag=*/450 + s, /*seed=*/static_cast<uint8_t>(0x50 + s));
         if (rank != 0) continue;
         const int first = (int)((id * count) % nQps);
@@ -433,23 +390,10 @@ TEST_F(NetIbMultiSegmentMPITest, DeepEP_MultiNodeAsymmetricCrossBoundaryStress) 
     NetMHandleGuard mhGuard(mh, NetMHandleDeleter(net_, comm));
 
     const size_t seg = lastBuf_->segSize;
-    const size_t total = lastBuf_->totalSize;
-    const std::vector<size_t> edgeWidths = {
-        size_t{1}, size_t{63}, size_t{4095}, size_t{65535}, size_t{131071}
-    };
-
     for (int i = 0; i < kIterations; ++i) {
-        const int srcBoundary = 1 + (i % (kWideSegments - 1));
-        const int dstBoundary = 1 + ((i * 5 + 1) % (kWideSegments - 1));
-        const size_t left = edgeWidths[static_cast<size_t>(i) % edgeWidths.size()];
-        const size_t right = edgeWidths[static_cast<size_t>(i + 2) % edgeWidths.size()];
-        const size_t srcOff = static_cast<size_t>(srcBoundary) * seg - left;
-        const size_t dstOff = static_cast<size_t>(dstBoundary) * seg - left;
-        const size_t size = left + right;
-
-        SendRecvChunkAtOffsetsChecked(pair, lastBuf_->ptr, lastBuf_->ptr, total,
-                                      srcOff, dstOff, size, /*tag=*/800 + i,
-                                      static_cast<uint8_t>(0x20 + i), /*sentinel=*/0xE5);
+        const auto c = RCCLTestHelpers::BoundaryStress(i, kWideSegments, seg, /*dstMul=*/5, /*dstAdd=*/1, /*rightShift=*/2);
+        SendRecvChunkAtOffsets(pair, lastBuf_, c.srcOff, c.dstOff, c.size, /*tag=*/800 + i,
+                               static_cast<uint8_t>(0x20 + i));
     }
 }
 
@@ -459,7 +403,7 @@ TEST_F(NetIbMultiSegmentMPITest, WholeBufferSingleTransfer) {
     ConnectionPair pair; NetConnectionGuard guard(net_); void* mh = nullptr; void* comm = nullptr;
     SETUP_REGISTERED_OR_SKIP(kNumSegments, pair, guard, mh, comm);
     NetMHandleGuard mhGuard(mh, NetMHandleDeleter(net_, comm));
-    SendRecvChunk(pair, lastBuf_->ptr, lastBuf_->ptr, 0, lastBuf_->totalSize, /*tag=*/500, /*seed=*/0x5E);
+    SendRecvChunk(pair, lastBuf_, 0, lastBuf_->totalSize, /*tag=*/500, /*seed=*/0x5E);
 }
 
 // NEGATIVE: a buffer with more than RCCL_IB_REG_SEG_DEFAULT physical segments is
@@ -546,7 +490,7 @@ TEST_F(NetIbMultiSegmentMPITest, SingleSegmentThroughMultiSegPath) {
     ConnectionPair pair; NetConnectionGuard guard(net_); void* mh = nullptr; void* comm = nullptr;
     SETUP_REGISTERED_OR_SKIP(1, pair, guard, mh, comm);
     NetMHandleGuard mhGuard(mh, NetMHandleDeleter(net_, comm));
-    SendRecvChunk(pair, lastBuf_->ptr, lastBuf_->ptr, 0, 65536, /*tag=*/300, /*seed=*/0x77);
+    SendRecvChunk(pair, lastBuf_, 0, 65536, /*tag=*/300, /*seed=*/0x77);
 }
 
 // iflush after a recv into a non-zero segment reads that segment's first byte.
@@ -583,10 +527,10 @@ TEST_F(NetIbMultiSegmentMPITest, MultiSegmentFlushSelectsSegmentMr) {
             EXPECT_EQ(WaitForCompletion(freq, &fsz, kDefaultTimeoutMs), ncclSuccess)
                 << "flush RDMA read did not complete";
         }
-        EXPECT_TRUE(VerifyDevice(rbuf, chunk, 0xC0)) << "data mismatch after flush";
+        EXPECT_TRUE(VerifySegPattern(rbuf, chunk, 0xC0)) << "data mismatch after flush";
     } else {
         void* sbuf = static_cast<uint8_t*>(lastBuf_->ptr) + off;
-        FillDevice(sbuf, chunk, 0xC0);
+        FillSegPattern(sbuf, chunk, 0xC0);
         void* req = nullptr;
         PostSendWithRetry(pair.sendComm, sbuf, chunk, tag, mh, &req);
         int sz = 0;
@@ -627,11 +571,11 @@ TEST_F(NetIbMultiSegmentMPITest, MultiSegmentFlushTouchesEverySegment) {
             EXPECT_EQ(WaitForCompletion(freq, &fsz, kDefaultTimeoutMs), ncclSuccess)
                 << "whole-buffer flush RDMA read did not complete";
         }
-        EXPECT_TRUE(VerifyDevice(rbuf, total, 0xA5))
+        EXPECT_TRUE(VerifySegPattern(rbuf, total, 0xA5))
             << "whole-buffer payload mismatch after flush";
     } else {
         void* sbuf = lastBuf_->ptr;
-        FillDevice(sbuf, total, 0xA5);
+        FillSegPattern(sbuf, total, 0xA5);
         void* req = nullptr;
         PostSendWithRetry(pair.sendComm, sbuf, total, tag, mh, &req);
         int sz = 0;
@@ -687,13 +631,13 @@ TEST_F(NetIbMultiSegmentMPITest, MultiRecvFlushTouchesEveryHandle) {
                 int flushSize = 0;
                 EXPECT_EQ(WaitForCompletion(flushReq, &flushSize, kDefaultTimeoutMs), ncclSuccess);
             }
-            EXPECT_TRUE(VerifyDevice(bufs[0], chunk, 0x62));
-            EXPECT_TRUE(VerifyDevice(bufs[1], chunk, 0x63));
+            EXPECT_TRUE(VerifySegPattern(bufs[0], chunk, 0x62));
+            EXPECT_TRUE(VerifySegPattern(bufs[1], chunk, 0x63));
         }
     } else {
         void* reqs[2] = {};
-        FillDevice(bufs[0], chunk, 0x62);
-        FillDevice(bufs[1], chunk, 0x63);
+        FillSegPattern(bufs[0], chunk, 0x62);
+        FillSegPattern(bufs[1], chunk, 0x63);
         PostSendWithRetry(pair.sendComm, bufs[0], chunk, tags[0], handles[0], &reqs[0]);
         PostSendWithRetry(pair.sendComm, bufs[1], chunk, tags[1], handles[1], &reqs[1]);
         for (int i = 0; i < 2; i++) {
@@ -757,11 +701,11 @@ TEST_F(NetIbMultiSegmentMPITest, MultiRecvMixesSingleAndMultiSegmentHandles) {
                         << "order " << order;
                 }
                 for (int i = 0; i < 2; i++)
-                    EXPECT_TRUE(VerifyDevice(bufs[i], chunk, seeds[i])) << "order " << order << " entry " << i;
+                    EXPECT_TRUE(VerifySegPattern(bufs[i], chunk, seeds[i])) << "order " << order << " entry " << i;
             }
         } else {
             void* reqs[2] = {};
-            for (int i = 0; i < 2; i++) FillDevice(bufs[i], chunk, seeds[i]);
+            for (int i = 0; i < 2; i++) FillSegPattern(bufs[i], chunk, seeds[i]);
             for (int i = 0; i < 2; i++)
                 PostSendWithRetry(pair.sendComm, bufs[i], chunk, tags[i], handles[i], &reqs[i]);
             for (int i = 0; i < 2; i++) {
@@ -827,9 +771,9 @@ TEST_F(NetIbMultiSegmentMPITest, HostAndDeviceSingleSegmentRegression) {
                 PostSingleRecv(pair.recvComm, dptr, size, tag, mh, &req);
                 int sz = 0;
                 EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
-                EXPECT_TRUE(VerifyDevice(dptr, size, 0x3C));
+                EXPECT_TRUE(VerifySegPattern(dptr, size, 0x3C));
             } else {
-                FillDevice(dptr, size, 0x3C);
+                FillSegPattern(dptr, size, 0x3C);
                 PostSendWithRetry(pair.sendComm, dptr, size, tag, mh, &req);
                 int sz = 0;
                 EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
@@ -892,7 +836,7 @@ TEST_F(NetIbMultiSegmentMPITest, SendQueueFatChainOversubscribe) {
     MPI_Barrier(MPI_COMM_WORLD);
 
     if (rank != 0) {
-        FillDevice(src, xfer, 0x51);
+        FillSegPattern(src, xfer, 0x51);
         bool keepPosting = true;
         for (int g = 0; g < kGroups && keepPosting; g++) {
             for (int r = 0; r < kRecvs && keepPosting; r++) {
@@ -982,14 +926,15 @@ TEST_F(NetIbMultiSegmentMPITest, ConcurrentPairsMoveEverySegmentBoundary) {
         int sz = 0;
         // No ASSERTs here: a rank returning early would hang the final allRanksTrue.
         if (receiver) {
-            FillDeviceConstant(buf->ptr, buf->totalSize, 0xEE);
+            FillSentinel(buf->ptr, buf->totalSize, kSegPatternSentinel);
             PostSingleRecv(pair.recvComm, p, chunk, 700 + s, mh, &req);
             EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
             EXPECT_EQ(sz, static_cast<int>(chunk)) << "reported size at boundary " << s;
-            EXPECT_TRUE(VerifyDevice(p, chunk, seed)) << "boundary " << s << " from rank " << peer;
-            EXPECT_TRUE(VerifyDeviceConstant(buf->ptr, off, 0xEE)) << "bytes before boundary " << s;
+            EXPECT_TRUE(VerifySegPattern(p, chunk, seed)) << "boundary " << s << " from rank " << peer;
+            EXPECT_TRUE(RCCLTestHelpers::VerifySentinelAround(buf->ptr, off, 0, 0, kSegPatternSentinel))
+                << "bytes before boundary " << s;
         } else {
-            FillDevice(p, chunk, seed);
+            FillSegPattern(p, chunk, seed);
             PostSendWithRetry(pair.sendComm, p, chunk, 700 + s, mh, &req);
             EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
         }

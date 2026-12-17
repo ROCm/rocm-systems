@@ -1089,20 +1089,33 @@ refill_mtype(const GpuVmAccess &access, uint64_t address, GpuVmAccessState &stat
 
 } // namespace
 
-std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address, VmMtypeCache &cache) const {
-  if (access_state_ == nullptr) {
-    return std::nullopt;
-  }
+const VmMtypeSnapshot *GpuVmAccess::cached_snapshot(uint64_t address,
+                                                    const VmMtypeCache &cache) const {
   // A hit uses copied policy only. Retirement invalidates the snapshot's state
   // before releasing any frontend storage; misses remain under its lease.
-  const std::size_t index = VmMtypeCache::snapshot_index(address);
-  if (cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity &&
+  if (access_state_ && cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity &&
       access_state_->valid.load(std::memory_order_acquire)) {
-    const auto &snapshot = (*cache.snapshots_)[index];
+    const auto &snapshot = (*cache.snapshots_)[VmMtypeCache::snapshot_index(address)];
     if (snapshot.unchanged(address)) {
-      return snapshot.mtype;
+      return &snapshot;
     }
   }
+  return nullptr;
+}
+
+std::optional<Mtype> GpuVmAccess::cached_mtype(uint64_t address, const VmMtypeCache &cache) const {
+  const auto *snapshot = cached_snapshot(address, cache);
+  return snapshot ? snapshot->mtype : std::nullopt;
+}
+
+std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address, VmMtypeCache &cache) const {
+  if (!access_state_) {
+    return std::nullopt;
+  }
+  if (const auto *snapshot = cached_snapshot(address, cache)) {
+    return snapshot->mtype;
+  }
+  const std::size_t index = VmMtypeCache::snapshot_index(address);
   return refill_mtype(*this, address, *access_state_, index, cache.cache_identity_,
                       cache.snapshots_);
 }
@@ -1626,10 +1639,24 @@ VmAccessOutcome GpuVmAccess::write(uint64_t address, std::span<const std::byte> 
                             allow_deferred, maintenance, ingress, {});
 }
 
-AtomicLoadResult GpuVmAccess::atomic_load(uint64_t address, uint32_t width) const {
+bool GpuVmAccess::check_atomic_load_operand(uint64_t address, std::size_t width) const {
   if ((width != sizeof(uint16_t) && width != sizeof(uint32_t) && width != sizeof(uint64_t)) ||
       (address & (width - 1)) != 0) {
     report_terminal_fault(address, VmAccessKind::Atomic, VmAccessOutcome::Malformed);
+    return false;
+  }
+  return true;
+}
+
+VmAccessOutcome GpuVmAccess::probe_atomic_load(uint64_t address, std::size_t width) const {
+  if (!check_atomic_load_operand(address, width)) {
+    return VmAccessOutcome::Malformed;
+  }
+  return probe(address, width, VmAccessKind::Atomic);
+}
+
+AtomicLoadResult GpuVmAccess::atomic_load(uint64_t address, uint32_t width) const {
+  if (!check_atomic_load_operand(address, width)) {
     return {.outcome = VmAccessOutcome::Malformed, .value = 0};
   }
   if (access_state_ == nullptr) {

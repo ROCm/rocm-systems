@@ -136,7 +136,8 @@ int main(int argc, char **argv) {
     } else {
       std::cout << "null";
     }
-    std::cout << ",\"rows\":[";
+    std::cout << ",\"address_groups_per_site\":" << manifest->address_groups_per_site
+              << ",\"report_bytes\":" << execution.report.size() << ",\"rows\":[";
     for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
       if (wave != 0) {
         std::cout << ',';
@@ -168,12 +169,26 @@ int main(int argc, char **argv) {
                 << ",\"counter_exhausted\":"
                 << *wire::read_u32(execution.report, row + wire::kRowCounterExhausted)
                 << ",\"final_phase\":"
-                << *wire::read_u32(execution.report, row + wire::kRowFinalPhase)
-                << ",\"completions\":[";
+                << *wire::read_u32(execution.report, row + wire::kRowFinalPhase);
+      if (manifest->publication) {
+        const auto rec =
+            std::span(execution.report)
+                .subspan(row + layout.value().row_stride - kPublicationBytes, kPublicationBytes);
+        std::cout << ",\"publication\":[" << *wire::read_u32(rec, wire::kPublicationCommit) << ','
+                  << *wire::read_u32(rec, wire::kPublicationMask) << ','
+                  << *wire::read_u64(rec, wire::kPublicationAddress) << ','
+                  << *wire::read_u32(rec, wire::kPublicationOld) << ','
+                  << *wire::read_u32(rec, wire::kPublicationNew) << ','
+                  << *wire::read_u32(rec, wire::kPublicationSequence) << ','
+                  << *wire::read_u32(rec, wire::kPublicationOccurrence) << ']';
+      }
+      std::cout << ",\"completions\":[";
       bool first_completion = true;
       if (!manifest->barriers.empty()) {
         for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
-          const size_t offset = row + sync_offset(manifest->sites.size()) + slot * kSyncRecordBytes;
+          const size_t offset =
+              row + sync_offset(manifest->sites.size(), manifest->address_groups_per_site) +
+              slot * kSyncRecordBytes;
           if (wire::read_u32(execution.report, offset + wire::kSyncCommit) == 0) {
             continue;
           }
@@ -197,7 +212,8 @@ int main(int argc, char **argv) {
       std::cout << ']' << ",\"records\":[";
       bool first_record = true;
       for (const SiteFacts &site : manifest->sites) {
-        for (uint32_t address_group = 0; address_group < kAddressGroupsPerSite; ++address_group) {
+        for (uint32_t address_group = 0; address_group < manifest->address_groups_per_site;
+             ++address_group) {
           const size_t record =
               row + kRowHeaderBytes + (site.first_slot + address_group) * kAccessRecordBytes;
           const uint32_t commit = *wire::read_u32(execution.report, record + wire::kRecordCommit);

@@ -960,7 +960,7 @@ amdsmi_status_t amdsmi_get_gpu_vram_info(amdsmi_processor_handle processor_handl
   snprintf(info->vram_vendor, sizeof(info->vram_vendor), "FAKE");
   info->vram_size = V(kVRAM_TOTAL_GIB, p->gpu) * 1024 / g_cfg.parts;  // MB
   info->vram_bit_width = 8192;
-  info->vram_max_bandwidth = 5300;
+  info->vram_max_bandwidth = sentinel(__func__, p) ? UINT64_MAX : 5300;
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -972,7 +972,16 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   // amd-smi reports every metric the firmware does not provide as all bits set.
   memset(static_cast<void*>(pgpu_metrics), 0xFF, sizeof(*pgpu_metrics));
   pgpu_metrics->apu_metrics = nullptr;  // not an APU
-  if (sentinel(__func__, p)) return AMDSMI_STATUS_SUCCESS;
+  if (sentinel(__func__, p)) {
+    // amd-smi copies these from the driver's 32-bit fields.
+    pgpu_metrics->gfx_activity_acc = UINT32_MAX;
+    pgpu_metrics->mem_activity_acc = UINT32_MAX;
+    pgpu_metrics->accumulation_counter = UINT32_MAX;
+    pgpu_metrics->pcie_nak_sent_count_acc = UINT32_MAX;
+    pgpu_metrics->pcie_nak_rcvd_count_acc = UINT32_MAX;
+    pgpu_metrics->pcie_lc_perf_other_end_recovery = UINT32_MAX;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   amdsmi_gpu_metrics_t& m = *pgpu_metrics;
   const uint64_t t = now_ms();
   const uint64_t acc = counter_ms();
@@ -988,6 +997,7 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   m.current_uclk = V(kMEM_CLK_MHZ, p->gpu);
   m.gfx_activity_acc = acc * V(kGFX_ACTIVITY_PCT, p->gpu);
   m.mem_activity_acc = acc * V(kUMC_ACTIVITY_PCT, p->gpu);
+  m.accumulation_counter = acc;
   m.firmware_timestamp = t * 100000;  // 10 ns units
   m.system_clock_counter = t * 1000000;
   m.pcie_link_width = 16;
@@ -1010,9 +1020,12 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   m.vcn_activity[0] = V(kVCN_ACTIVITY_PCT, p->gpu);  // one decoder, the others not available
   m.num_partition = static_cast<uint16_t>(g_cfg.parts);
   m.vram_max_bandwidth = 5300;
-  m.pcie_nak_sent_count_acc = p->gpu;
-  m.pcie_nak_rcvd_count_acc = p->gpu;
-  m.pcie_lc_perf_other_end_recovery = p->gpu;
+  // PCIe errors grow with time, as the accumulators above: every 10 ms GPU g counts g + 1 NAKs
+  // sent, twice as many received and three times as many link recoveries.
+  const uint32_t naks = static_cast<uint32_t>(acc / 10 * (p->gpu + 1));
+  m.pcie_nak_sent_count_acc = naks;
+  m.pcie_nak_rcvd_count_acc = 2 * naks;
+  m.pcie_lc_perf_other_end_recovery = 3 * naks;
   m.pcie_replay_count_acc = 0;
   m.pcie_replay_rover_count_acc = 0;
   m.pcie_l0_to_recov_count_acc = 0;
@@ -1034,6 +1047,7 @@ amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
   info->pcie_metric.pcie_nak_sent_count = p->gpu;
   info->pcie_metric.pcie_nak_received_count = p->gpu;
   info->pcie_metric.pcie_lc_perf_other_end_recovery_count = p->gpu;
+  if (sentinel(__func__, p)) info->pcie_metric.pcie_replay_count = UINT64_MAX;
   return AMDSMI_STATUS_SUCCESS;
 }
 

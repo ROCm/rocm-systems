@@ -164,6 +164,25 @@ static void file_io(void *ptr, size_t size) {
   REQUIRE(!fclose(file));
 }
 
+// A live descriptor keeps the old backing visible after its HSA allocation
+// is freed. A new request of the same size must get independent storage.
+static void exported_pool_lifetime(void) {
+  void *ptr;
+  int fd;
+  uint64_t offset;
+  CHECK(hsa_amd_memory_pool_allocate(device.pool, device.granule, 0, &ptr));
+  CHECK(hsa_amd_memory_fill(ptr, 10, 1));
+  CHECK(hsa_amd_portable_export_dmabuf(ptr, device.granule, &fd, &offset));
+  REQUIRE(!offset);
+  CHECK(hsa_amd_memory_pool_free(ptr));
+  CHECK(hsa_amd_memory_pool_allocate(device.pool, device.granule, 0, &ptr));
+  CHECK(hsa_amd_memory_fill(ptr, 42, 1));
+  child("graphics", fd);
+  CHECK(hsa_amd_portable_close_dmabuf(fd));
+  check_word(ptr, 42);
+  CHECK(hsa_amd_memory_pool_free(ptr));
+}
+
 static bool share_pool(void) {
   size_t bytes = device.granule;
   void *ptr;
@@ -445,6 +464,7 @@ int main(int argc, char **argv) {
   } else {
     REQUIRE(argc == 1);
     unavailable_semaphore();
+    exported_pool_lifetime();
     bool pcie = share_pool();
     share_backing(device, pcie);
     share_backing(host, pcie);

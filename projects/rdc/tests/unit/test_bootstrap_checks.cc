@@ -46,6 +46,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include "rdc/rdc.h"
+#include "rdc/rdc_private.h"
 #include "rdc_lib/RdcLogger.h"
 
 namespace {
@@ -279,6 +280,50 @@ TEST(GetRocmPathTest, ConcurrentCallsAgree) {
   ASSERT_EQ(unsetenv("ROCM_PATH"), 0);
 }
 
+// A NULL argument returned RDC_ST_INVALID_HANDLER, which names a bad handle. The arguments
+// are checked first, so a NULL handle and a NULL argument give RDC_ST_BAD_PARAMETER too.
+TEST(NullArgumentTest, IsABadParameterNotABadHandle) {
+  uint32_t gpus[RDC_MAX_NUM_DEVICES];
+  rdc_gpu_group_t groups[RDC_MAX_NUM_GROUPS];
+  rdc_field_grp_t field_groups[RDC_MAX_NUM_FIELD_GROUPS];
+  rdc_field_t fields[] = {RDC_FI_GPU_TEMP};
+  rdc_field_grp_t field_group = 0;
+  rdc_field_value value;
+  uint64_t since = 0;
+  rdc_group_info_t group_info;
+  uint32_t count = 0;
+
+  EXPECT_EQ(rdc_device_get_all(nullptr, gpus, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_device_get_attributes(nullptr, 0, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_device_get_component_version(nullptr, RDC_AMDSMI_COMPONENT, nullptr),
+            RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_field_create(nullptr, 1, nullptr, "f", &field_group), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_field_create(nullptr, 1, fields, nullptr, &field_group),
+            RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_field_create(nullptr, 1, fields, "f", nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_gpu_get_info(nullptr, 0, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_get_all_ids(nullptr, groups, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_field_get_all_ids(nullptr, field_groups, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_field_get_latest_value(nullptr, 0, RDC_FI_GPU_TEMP, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_field_get_value_since(nullptr, 0, RDC_FI_GPU_TEMP, 0, nullptr, &value),
+            RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_field_get_value_since(nullptr, 0, RDC_FI_GPU_TEMP, 0, &since, nullptr),
+            RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_get_num_partition(nullptr, 0, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_instance_profile_get(nullptr, 0, RDC_ACCELERATOR_XCC, nullptr),
+            RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(get_mixed_component_version(nullptr, RDCD_COMPONENT, nullptr), RDC_ST_BAD_PARAMETER);
+  // These two crashed through rdcd: the client wrote through the NULL results.
+  EXPECT_EQ(rdc_device_topology_get(nullptr, 0, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_link_status_get(nullptr, nullptr), RDC_ST_BAD_PARAMETER);
+  // These three wrote through a NULL list once there was a GPU or a group to list.
+  EXPECT_EQ(rdc_device_get_all(nullptr, nullptr, &count), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_get_all_ids(nullptr, nullptr, &count), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_field_get_all_ids(nullptr, nullptr, &count), RDC_ST_BAD_PARAMETER);
+  // A NULL handle alone is still a bad handle.
+  EXPECT_EQ(rdc_group_gpu_get_info(nullptr, 0, &group_info), RDC_ST_INVALID_HANDLER);
+}
+
 // RDC_LOG lines from 8 threads at once must each come out whole. The logger writes to
 // std::cout, so fd 1 goes to a file during the test.
 TEST(RdcLogTest, ConcurrentLinesDoNotInterleave) {
@@ -378,6 +423,15 @@ TEST(FieldWatchTest, RefusesAMaxKeepAgeThatIsNotAFiniteNumberOfSecondsOrMore) {
 TEST(PolicyRegisterTest, RefusesANullCallback) {
   EXPECT_EXIT(_exit(rdc_policy_register(kNotAHandle, 1, nullptr) == RDC_ST_BAD_PARAMETER ? 0 : 1),
               ::testing::ExitedWithCode(0), "");
+}
+
+// rdc_policy_get() wrote through a NULL policies array once the group had a policy. A NULL
+// argument is checked before the handle, so a NULL handle with it is a bad parameter too.
+TEST(PolicyGetTest, RefusesNullOutputs) {
+  rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS];
+  uint32_t count = 0;
+  EXPECT_EQ(rdc_policy_get(nullptr, 1, &count, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_policy_get(nullptr, 1, nullptr, policies), RDC_ST_BAD_PARAMETER);
 }
 
 }  // namespace

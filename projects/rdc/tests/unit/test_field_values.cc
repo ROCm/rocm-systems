@@ -41,6 +41,7 @@ THE SOFTWARE.
 #include <exception>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -93,14 +94,31 @@ constexpr int64_t kHzPerMHz = 1000000;
 // a test has no reason to point the fake at a file (with_armed_fake sets RDC_FAKE_ARM
 // itself). A misspelled knob fails the test instead of being ignored.
 constexpr const char* kKnobs[] = {
-    "RDC_FAKE_COUNTER_RESET", "RDC_FAKE_CPER_AFID",   "RDC_FAKE_CPER_BYTES",
-    "RDC_FAKE_CPER_COUNT",    "RDC_FAKE_CPER_LENGTH", "RDC_FAKE_DELAY_MS",
-    "RDC_FAKE_EVENTS",        "RDC_FAKE_EVENT_MASKS", "RDC_FAKE_EVENT_WAIT_MS",
-    "RDC_FAKE_FAIL",          "RDC_FAKE_FAIL_ONCE",   "RDC_FAKE_GFXCLK_HOLES",
-    "RDC_FAKE_GFXCLKS",       "RDC_FAKE_GPUS",        "RDC_FAKE_HIVES",
-    "RDC_FAKE_LONG_STRINGS",  "RDC_FAKE_NUM_FREQ",    "RDC_FAKE_PARTITIONS",
-    "RDC_FAKE_POISON",        "RDC_FAKE_PROCS",       "RDC_FAKE_PROCS_GROW",
-    "RDC_FAKE_SENTINEL",      "RDC_FAKE_UNFILLED",    "RDC_FAKE_VERSION_BUILD_NULL",
+    "RDC_FAKE_COUNTER_RESET",
+    "RDC_FAKE_CPER_AFID",
+    "RDC_FAKE_CPER_BYTES",
+    "RDC_FAKE_CPER_COUNT",
+    "RDC_FAKE_CPER_LENGTH",
+    "RDC_FAKE_DELAY_MS",
+    "RDC_FAKE_EVENTS",
+    "RDC_FAKE_EVENT_MASKS",
+    "RDC_FAKE_EVENT_WAIT_MS",
+    "RDC_FAKE_FAIL",
+    "RDC_FAKE_FAIL_ONCE",
+    "RDC_FAKE_GFXCLK_HOLES",
+    "RDC_FAKE_GFXCLKS",
+    "RDC_FAKE_GPUS",
+    "RDC_FAKE_HIVES",
+    "RDC_FAKE_LISTED",
+    "RDC_FAKE_LONG_STRINGS",
+    "RDC_FAKE_NUM_FREQ",
+    "RDC_FAKE_PARTITIONS",
+    "RDC_FAKE_POISON",
+    "RDC_FAKE_PROCS",
+    "RDC_FAKE_PROCS_GROW",
+    "RDC_FAKE_SENTINEL",
+    "RDC_FAKE_UNFILLED",
+    "RDC_FAKE_VERSION_BUILD_NULL",
 };
 
 bool is_knob(const std::string& name) {
@@ -366,6 +384,61 @@ TEST(FieldValues, APartitionPastThePartitionCountHasNoClock) {
         ASSERT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_GPU_CLOCK, &value), RDC_ST_OK);
         EXPECT_EQ(value.value.l_int, Gpu0::GFX_CLK_MHZ * kHzPerMHz);
       });
+}
+
+// amd-smi reports a value it cannot read as the largest value of the field: UINT32_MAX for
+// the fields it copies from the driver's 32-bit ones, such as the activity accumulators.
+// RDC reported 4294967295, or -1 for the 64-bit ones.
+TEST(FieldValues, AValueThatAmdSmiCannotReadHasNone) {
+  with_fake({{"RDC_FAKE_SENTINEL",
+              "amdsmi_get_gpu_metrics_info@1,amdsmi_get_gpu_vram_info@1,amdsmi_get_pcie_info@1"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (rdc_field_t field :
+                   {RDC_FI_GFX_ACTIVITY_ACC, RDC_FI_MEM_ACTIVITY_ACC, RDC_FI_ACCUMULATION_COUNTER,
+                    RDC_FI_PCIE_NAK_SENT_COUNT_ACC, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC,
+                    RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, RDC_FI_GPU_MEMORY_MAX_BANDWIDTH,
+                    RDC_HEALTH_PCIE_REPLAY_COUNT}) {
+                SCOPED_TRACE("field " + std::to_string(field));
+                rdc_field_value value = dirty_value();
+                EXPECT_EQ(fetcher.fetch_smi_field(0, field, &value), RDC_ST_OK);
+                value = dirty_value();
+                EXPECT_NE(fetcher.fetch_smi_field(1, field, &value), RDC_ST_OK);
+                EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+                EXPECT_EQ(value.value.l_int, 0);
+              }
+            });
+}
+
+// The current memory bandwidth is activity times the maximum bandwidth: with a maximum that
+// amd-smi cannot read (UINT64_MAX), RDC reported activity times 2^64 - 1.
+TEST(FieldValues, ACurrentBandwidthWithoutAMaximumHasNone) {
+  with_fake(
+      {{"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_vram_info@1"}}, [](RdcMetricFetcherImpl& fetcher) {
+        rdc_field_value value = dirty_value();
+        EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_MEMORY_CUR_BANDWIDTH, &value), RDC_ST_OK);
+        value = dirty_value();
+        EXPECT_NE(fetcher.fetch_smi_field(1, RDC_FI_GPU_MEMORY_CUR_BANDWIDTH, &value), RDC_ST_OK);
+        EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+        EXPECT_EQ(value.value.l_int, 0);
+      });
+}
+
+// RDC_HEALTH_PCIE_REPLAY_COUNT is the field of the PCIe health component. A GPU that does not
+// report a replay count, such as an AMD Instinct MI210, gets UINT64_MAX from amd-smi, which RDC
+// returned as -1 with RDC_ST_OK. The read now fails and the value's status says the GPU does
+// not support the field, which a health watch can tell apart from a failed read.
+TEST(FieldValues, APcieReplayCountThatAmdSmiCannotReadIsNotSupported) {
+  with_fake({{"RDC_FAKE_SENTINEL", "amdsmi_get_pcie_info@1"}}, [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_PCIE_REPLAY_COUNT, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, RDC_ST_OK);
+    EXPECT_EQ(value.type, INTEGER);
+    EXPECT_GE(value.value.l_int, 0);
+    value = dirty_value();
+    EXPECT_EQ(fetcher.fetch_smi_field(1, RDC_HEALTH_PCIE_REPLAY_COUNT, &value), RDC_ST_SMI_ERROR);
+    EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+    EXPECT_EQ(value.value.l_int, 0);
+  });
 }
 
 // With as many valid clocks as partitions, each partition reads a valid clock, not
@@ -748,6 +821,26 @@ TEST(FieldStatus, TheBulkFetchLeavesAPartitionsClockAndActivityToItsOwnRead) {
       });
 }
 
+// Nor are a partition's PCIe counts, which its own read does not report.
+TEST(FieldStatus, TheBulkFetchLeavesAPartitionsPcieCountsToItsOwnRead) {
+  with_fake({{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "2"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              rdc_gpu_field_t fields[] = {{partition(0, 1), RDC_FI_PCIE_NAK_SENT_COUNT_ACC},
+                                          {partition(0, 1), RDC_FI_PCIE_NAK_RCVD_COUNT_ACC},
+                                          {partition(0, 1), RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY},
+                                          {0, RDC_FI_PCIE_NAK_SENT_COUNT_ACC}};
+              std::vector<rdc_gpu_field_value_t> results;
+              ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields, 4, results), RDC_ST_OK);
+              EXPECT_EQ(gpus_of(results), std::vector<uint32_t>{0});
+              for (int i = 0; i < 3; ++i) {
+                rdc_field_value value = dirty_value();
+                EXPECT_NE(fetcher.fetch_smi_field(fields[i].gpu_index, fields[i].field_id, &value),
+                          RDC_ST_OK)
+                    << "field " << fields[i].field_id;
+              }
+            });
+}
+
 // When the partition count cannot be read, a GPU counts as one partition (as for its
 // clocks): fetch_smi_field() reads nothing for the partitions past it, whatever the
 // field.
@@ -834,6 +927,47 @@ int calls(const std::string& log, const std::string& api) {
     if (line.compare(0, api.size() + 1, api + " ") == 0) ++count;
   }
   return count;
+}
+
+// A bulk fetch reads a GPU's three PCIe counts from one gpu_metrics read, where a fetch of
+// each reads it once per count. It leaves out the counts amd-smi cannot read (UINT32_MAX,
+// GPU 1 here), which fetch_smi_field() reports as not supported. In one read, the fake's
+// counts of NAKs sent, NAKs received and link recoveries are as 1 to 2 to 3, in 32 bits.
+TEST(FieldStatus, TheBulkFetchReadsAGpusPcieCountsFromOneMetricsRead) {
+  const std::string log = log_path("bulk_pcie");
+  unlink(log.c_str());
+  with_logged_fake(
+      log, {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_metrics_info@1"}},
+      [&log](RdcMetricFetcherImpl& fetcher) {
+        std::vector<rdc_gpu_field_t> fields;
+        for (uint32_t gpu : {0u, 1u}) {
+          for (rdc_field_t field : {RDC_FI_PCIE_NAK_SENT_COUNT_ACC, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC,
+                                    RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY}) {
+            fields.push_back({gpu, field});
+          }
+        }
+        std::vector<rdc_gpu_field_value_t> results;
+        // The fake's counts grow every 10 ms from its start.
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const int before = calls(log, "amdsmi_get_gpu_metrics_info");
+        ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields.data(), static_cast<uint32_t>(fields.size()),
+                                                results),
+                  RDC_ST_OK);
+        EXPECT_EQ(calls(log, "amdsmi_get_gpu_metrics_info") - before, 2);  // one per GPU
+        std::map<rdc_field_t, int64_t> gpu0;
+        for (const auto& v : results) {
+          EXPECT_EQ(v.gpu_index, 0u) << "field " << v.field_value.field_id;
+          EXPECT_EQ(v.field_value.status, RDC_ST_OK);
+          gpu0[v.field_value.field_id] = v.field_value.value.l_int;
+        }
+        ASSERT_EQ(gpu0.size(), 3u);
+        const uint32_t sent = static_cast<uint32_t>(gpu0[RDC_FI_PCIE_NAK_SENT_COUNT_ACC]);
+        ASSERT_GT(sent, 0u);
+        EXPECT_EQ(gpu0[RDC_FI_PCIE_NAK_RCVD_COUNT_ACC], static_cast<int64_t>(uint32_t{2} * sent));
+        EXPECT_EQ(gpu0[RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY],
+                  static_cast<int64_t>(uint32_t{3} * sent));
+      });
+  unlink(log.c_str());
 }
 
 // A counter that fails to start is destroyed: the watch keeps no handle of it.

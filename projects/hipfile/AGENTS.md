@@ -61,7 +61,7 @@ working there:
   ([`cmake/HipFileCompilerOptions.cmake`](cmake/HipFileCompilerOptions.cmake))
   does, rather than globally.
 - **The `AIS_*` CMake options are deprecated** aliases for the `HIPFILE_*`
-  ones ([`cmake/HipFileDeprecatedAISOptions.cmake`](cmake/HipFileDeprecatedAISOptions.cmake)).
+  ones ([`cmake/HipFileDeprecatedOptions.cmake`](cmake/HipFileDeprecatedOptions.cmake)).
   Don't add new `AIS_*` options or new uses of the old names. The
   `AIS_TESTING` compile definition is separate, and is still the name the
   code uses.
@@ -80,7 +80,7 @@ The same team writes two sister projects:
   conventions (its `.clang-format` and warning-suppression header came from
   here), but it's newer and its code and checks are stricter: dependencies
   passed in rather than looked up globally, Clang thread safety annotations,
-  `-Wunsafe-buffer-usage` on, a coverage target, and more linters. It's the
+  a coverage target, and more linters. It's the
   model for most of the **Advisory** rules here.
 - **rocm-ernic**, in its own repository
   ([ROCm/rocm-ernic](https://github.com/ROCm/rocm-ernic)).
@@ -165,7 +165,9 @@ Notes:
     fastpath and once with only fallback in `HIPFILE_CAPABLE_DIR`. The
     `hipfileread-cpu-visibility` tests are skipped on GPUs whose VRAM the CPU
     can't map, and `-DHIPFILE_ALLOW_SKIP_FASTPATH_TESTS=ON` also skips its
-    fastpath run where fastpath is unavailable. The stress tests can pass for
+    fastpath run where fastpath is unavailable. A build with
+    `-DHIPFILE_USE_SANITIZERS=ON` runs them without `gdb`, since
+    LeakSanitizer can't run under ptrace. The stress tests can pass for
     a while after a bug lands, so a failure may not come from the change
     you're looking at.
 
@@ -260,12 +262,13 @@ Notes:
   change what callers can rely on or have to do**, so both need a
   [changelog](#changelog) entry. Fixing a typo or rewording without changing
   the meaning doesn't.
-- **The version is set in three places**: `HIPFILE_LIBRARY_MAJOR`,
-  `_MINOR`, and `_PATCH` in the top-level `CMakeLists.txt` (which
-  `docs/conf.py` reads, so keep each a plain `set()` of a number);
-  `HIPFILE_VERSION_MAJOR`, `_MINOR`, and `_PATCH` in `hipfile.h` (which the
-  Python bindings report as `hipfile.__version__`); and `version` in
-  [`python/pyproject.toml`](python/pyproject.toml). Keep them in step.
+- **The library's version is set only by the `HIPFILE_VERSION_MAJOR`,
+  `_MINOR`, and `_PATCH` macros in `hipfile.h`.** The top-level
+  `CMakeLists.txt` and `docs/conf.py` read them, so keep each a plain
+  `#define` of a number. The Python bindings report them as
+  `hipfile.__version__`. The Python package's own version, `version` in
+  [`python/pyproject.toml`](python/pyproject.toml), is set separately, with
+  a `.devN` suffix; keep the rest of it in step with the header.
 - **The examples in [`examples/`](examples/) show how consumers use the
   API.** The build compiles them as C++20 with the full warning set, but
   they're installed with `CMakeLists.install.cmake` files that build them as
@@ -358,13 +361,22 @@ async-monitor locks. Batch operations run on an internal thread pool
 - **Use `PassKey<T>`** ([`src/amd_detail/passkey.h`](src/amd_detail/passkey.h))
   to limit who can construct a class, as the registered file and buffer
   classes do, rather than making a whole class a friend.
-- **Advisory: don't do arithmetic on raw pointers.** Clang's
+- **Don't do arithmetic on raw pointers.** Clang's
   `-Wunsafe-buffer-usage` flags pointer arithmetic, indexing through a raw
   pointer, the C library's memory and string functions, and building a
-  `std::span` from a pointer and a separate length. The
-  `HIPFILE_WARN_UNSAFE_BUFFER_OPS` option turns it on; it's off by default
-  until the existing warnings are fixed. Build with it on and keep the files
-  you touch from adding to the count. HIP kernel code is exempt.
+  `std::span` from a pointer and a separate length. Use the bounded
+  equivalents: compare strings as `std::string_view`s, not with `strcmp()`;
+  use `std::ranges::copy()`, `fill()`, and `equal()`, not `memcpy()`,
+  `memset()`, and `memcmp()`; and index through a container, or a
+  `std::span` built from an array, which takes its size from the array's
+  type. A pointer and length that arrive from C (the public API, libmount,
+  `argv`) become a view once, where they enter, through the helpers in
+  [`shared/hipfile-span.h`](shared/hipfile-span.h), rather than suppressing
+  the warning where they're used. Every Clang build turns the warning on,
+  so CI's Clang jobs, which build with `-DHIPFILE_WERROR=ON`, fail on a new
+  one. Clang versions disagree on some cases, so check with upstream Clang
+  as well as `amdclang++`. HIP kernel code and the examples, which are
+  C++17, are exempt.
 - **Advisory: avoid `reinterpret_cast`.** If a conversion is
   unavoidable, such as a pointer to an integer address, put it in one small,
   named helper rather than repeating it.
@@ -446,16 +458,18 @@ for, so security takes priority over speed and convenience.
 - **Fully initialize structures handed to the kernel or the HIP runtime**
   (`T x{}`), and don't let uninitialized memory reach a file or a caller.
 - **Keep the hardening flags.** Don't remove or weaken `_FORTIFY_SOURCE`, the
-  stack protector, `-fstack-clash-protection`,
+  standard library hardening (`_GLIBCXX_ASSERTIONS` and
+  `_LIBCPP_HARDENING_MODE`), the stack protector, `-fstack-clash-protection`,
   `-ftrivial-auto-var-init=pattern`, or the `-z noexecstack` link option
   ([`cmake/`](cmake/)). Ask before changing any compile or link options (see
   [Project direction](#project-direction)).
 - **Fix security scan findings.** CodeQL
   ([hipfile-codeql.yml](../../.github/workflows/hipfile-codeql.yml), plus
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
-  findings get fixed, not dismissed. The exception is findings caused by how
-  a test framework works, such as the unused static functions that
-  GoogleTest's `INSTANTIATE_TEST_SUITE_P` defines.
+  findings get fixed, not dismissed. The exception is findings that can't be
+  fixed in the code, such as the unused static functions that GoogleTest's
+  `INSTANTIATE_TEST_SUITE_P` defines, or `ais-stats` running the program it's
+  given.
   [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
   one query in one directory at a time, before CI uploads the results. Add
   an entry there, with the reason, only for a finding that can't be fixed in
@@ -557,21 +571,20 @@ warnings have their own suppression mechanism, described under
   for the files you touched. When a check reports nothing, delete its line
   for good.
 - **include-what-you-use (IWYU)**: configure with `-DHIPFILE_USE_IWYU=ON`
-  (Clang only) in a separate build directory, since it leaves out the
-  warning flags, and build; IWYU prints the `#include` lines it suggests
-  adding or removing for each file. Unlike the other checks, it doesn't have
-  to report nothing, since some of its suggestions are wrong. Make the
-  suggestions that are right for the files you touch, and ignore the ones
-  that are wrong. Fix a suggestion that names a library's internal header,
-  rather than its public one, with a mapping in a `cmake/iwyu-*.imp` file,
-  as [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's
-  own failures, so to check that IWYU ran cleanly, build through
+  (Clang only) in a separate build directory, and build; IWYU prints the
+  `#include` lines it suggests adding or removing for each file. Unlike the
+  other checks, it doesn't have to report nothing, since some of its
+  suggestions are wrong. Make the suggestions that are right for the files
+  you touch, and ignore the ones that are wrong. Fix a suggestion that
+  names a library's internal header, rather than its public one, with a
+  mapping in a `cmake/iwyu-*.imp` file, as
+  [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's own
+  failures, so to check that IWYU ran cleanly, build through
   [`util/iwyu-wrapper.sh`](util/iwyu-wrapper.sh) and check the result with
   [`util/check-iwyu.sh`](util/check-iwyu.sh) (the wrapper's comments show
-  how). CI:
-  [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml), which fails
-  only when IWYU itself fails, and lists its suggestions without acting on
-  them.
+  how). CI: [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml),
+  which fails only when IWYU itself fails, and lists its suggestions without
+  acting on them.
 - **Sanitizer-clean**: the unit tests must run without a report from any
   sanitizer, and any change that involves pointers, memory, or concurrency
   must be tested this way. The sanitizers work with Clang (`amdclang++` or
@@ -590,27 +603,39 @@ warnings have their own suppression mechanism, described under
   ThreadSanitizer suppressions in
   [`cmake/tsan-suppressions.supp`](cmake/tsan-suppressions.supp) cover only
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
-  sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
+  sanitizer flags or runtime options anywhere but `HipFileSanitizers.cmake`.
+  Tests get the runtime options, suppressions included, through the
+  environment: `hipfile_gtest_discover_tests()` sets them on the GoogleTest
+  cases, and a test registered with `add_test()` that runs a hipFile program
+  needs a call to `hipfile_set_sanitizer_test_environment()`. They're added
+  ahead of any options already in the environment, so you can override them
+  with `ASAN_OPTIONS`, `TSAN_OPTIONS`, and the rest. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
   with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
-  under ThreadSanitizer with both, and the `state_mt` stress test with
+  under AddressSanitizer and ThreadSanitizer with both, and the `state_mt`
+  stress test under ThreadSanitizer with
   `amdclang++` on an AIS runner, since it needs a GPU.
-- **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
-  uninitialized memory, which the sanitizers don't look for. Run it on the
-  unit tests in a GCC build without the sanitizers (valgrind can't run a
-  program built with them), and check that a change adds no reports:
+- **Valgrind-clean.** Valgrind's memcheck finds reads of uninitialized
+  memory, which the sanitizers don't look for. Run it on the unit tests in a
+  GCC build without the sanitizers (valgrind can't run a program built with
+  them); it must report nothing:
 
   ```bash
   ctest --test-dir <gcc-build-dir> -L unit -T memcheck --output-on-failure \
+    --parallel "$(nproc)" \
     --overwrite "MemoryCheckCommand=$(command -v valgrind)" \
     --overwrite "MemoryCheckCommandOptions=--leak-check=full --track-origins=yes --num-callers=40 --error-exitcode=1"
   ```
 
-  The reports go to `Testing/Temporary/MemoryChecker.*.log` in the build
+  It's slow, since every test loads the HIP runtime under valgrind. The
+  reports go to `Testing/Temporary/MemoryChecker.*.log` in the build
   directory, not to ctest's output. Don't run valgrind on an optimized Clang
   build: with `-ftrivial-auto-var-init=pattern`, Clang at `-O1` and above can
   emit x87 instructions that valgrind emulates with too few bits, which
-  produces bogus results. Nothing in CI runs valgrind.
+  produces bogus results. CI:
+  [hipfile-valgrind.yml](../../.github/workflows/hipfile-valgrind.yml),
+  with `g++` in a `RelWithDebInfo` build. It runs nightly, not on pull
+  requests, so check a change yourself before handing it back.
 - **Lifetime safety, when a change could leave something dangling.** Clang's
   `-Wlifetime-safety` looks for use-after-free, use-after-scope, and
   dangling references, but reports too many false positives to leave on.
@@ -646,22 +671,27 @@ Shell scripts are bash, not POSIX sh: start them with `#!/usr/bin/env bash`
 
   CI: [hipfile-shellcheck.yml](../../.github/workflows/hipfile-shellcheck.yml),
   when a `.sh` file or the workflow file changes.
-- **The shell embedded in the hipFile workflows must be shellcheck-clean
-  too.** Every `run:` block in `.github/workflows/hipfile-*.yml` is a bash
-  script, and the shellcheck workflow doesn't look at them. Check them with
-  [actionlint](https://github.com/rhysd/actionlint), which runs shellcheck on
-  each `run:` block, from the top of the monorepo:
+- **actionlint** on the hipFile workflows, with
+  [`.actionlint.yaml`](.actionlint.yaml).
+  [actionlint](https://github.com/rhysd/actionlint) finds mistakes that keep
+  GitHub from running a workflow, such as a duplicate step ID or a reference
+  to a job or step that doesn't exist. GitHub doesn't report these as
+  failures on a PR; the workflow's checks just never appear. actionlint also
+  runs shellcheck on every `run:` block in `.github/workflows/hipfile-*.yml`,
+  which the shellcheck workflow doesn't look at. Run it from the top of the
+  monorepo, with shellcheck on `PATH`:
 
   ```bash
-  actionlint .github/workflows/hipfile-*.yml
+  actionlint -config-file projects/hipfile/.actionlint.yaml \
+    .github/workflows/hipfile-*.yml
   ```
 
-  **Advisory** for existing workflows, which have many findings
-  (mostly unquoted variables); a `run:` block you add or change must be
-  clean. actionlint also flags the self-hosted `AIS` runner label, which is
-  spurious. Neither tool sees the scripts passed to `bash -c` inside
-  `docker exec`, so hold those to the same standard by hand. Nothing in CI
-  runs actionlint.
+  The configuration declares the self-hosted `AIS` runner label. Neither
+  tool sees the scripts passed to `bash -c` inside `docker exec`, so hold
+  those to the same standard by hand. CI:
+  [hipfile-actionlint.yml](../../.github/workflows/hipfile-actionlint.yml),
+  which sets the actionlint and ShellCheck versions it uses, when a hipFile
+  workflow or `.actionlint.yaml` changes.
 
 ### CMake
 
@@ -791,8 +821,8 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   of ROCm projects bundled with it, rather than fetching it from GitHub,
   which warns when GitHub rate-limits the request. CI:
   [hipfile-sphinx.yml](../../.github/workflows/hipfile-sphinx.yml), when
-  anything in `docs`, `hipfile.h`, the top-level `CMakeLists.txt` (which
-  holds the version), or the workflow file changes.
+  anything in `docs`, `hipfile.h` (which holds the version), or the
+  workflow file changes.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),

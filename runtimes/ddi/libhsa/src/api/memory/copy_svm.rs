@@ -68,8 +68,15 @@ pub unsafe extern "C" fn hsa_amd_memory_fill(
             if host.address % align_of::<u32>() != 0 {
                 return INVALID_ALLOCATION;
             }
-            // SAFETY: The registry lock retains this writable, aligned
-            // mapping and any readback permission through publication.
+            let retained = description
+                .as_ref()
+                .filter(|memory| size >= BULK_HOST_BYTES && memory.pointer_type == POINTER_TYPE_HSA)
+                .and_then(|memory| HostBorrows::acquire(runtime, [Some(memory.agent_base), None]));
+            if retained.is_some() {
+                drop(guard);
+            }
+            // SAFETY: The borrow or registry lock retains this writable,
+            // aligned mapping and readback permission through publication.
             unsafe {
                 std::slice::from_raw_parts_mut(host.address as *mut MaybeUninit<u32>, count)
                     .fill(MaybeUninit::new(value));

@@ -33,6 +33,9 @@ pub use copy::{
 pub(crate) struct GpuResources {
     /// Bounded SDMA contexts shared across clones of the activated device.
     copy_pool: copy::CopyResourcePool,
+    /// One private AQL queue for synchronous executable publication.
+    #[cfg(any(target_os = "linux", test))]
+    publication: std::sync::Mutex<Option<code_cache::Publisher>>,
 }
 
 /// Returns whether a topology cache is a non-instruction GPU compute-unit

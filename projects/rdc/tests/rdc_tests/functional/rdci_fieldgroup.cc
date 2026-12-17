@@ -98,18 +98,18 @@ void TestRdciFieldgroup::Run(void) {
   ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
 
   result = rdc_group_field_create(rdc_handle, fsize, &field_ids[0], NULL, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_field_create(rdc_handle, (RDC_MAX_FIELD_IDS_PER_FIELD_GROUP + 1),
                                   &field_ids[0], "FIELD_GRP", NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_field_create(rdc_handle, fsize, &field_ids[0], "FIELD_GRP", &field_group_id);
   ASSERT_EQ(result, RDC_ST_OK);
 
   rdc_field_grp_t group_id_list[RDC_MAX_NUM_FIELD_GROUPS];
   result = rdc_group_field_get_all_ids(rdc_handle, group_id_list, 0);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_field_get_all_ids(rdc_handle, group_id_list, &count);
   ASSERT_EQ(result, RDC_ST_OK);

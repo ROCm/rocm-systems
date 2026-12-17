@@ -1,5 +1,17 @@
 # Changelog for rocSHMEM
-## Unreleased - rocSHMEM 3.9.0 for ROCm 10.3
+## Unreleased - rocSHMEM 3.10.0 for ROCm 10.4
+
+
+### Changed
+* **Breaking (device bitcode only):** the `extern "C"` wrappers in `librocshmem_device_<arch>.bc` for alltoall,
+  broadcast and sum/min/max/prod reduce no longer take a team argument. The non-ctx forms
+  (`rocshmem_<TYPE>_{alltoall,broadcast}_{wg,wave}`, `rocshmem_{alltoallmem,broadcastmem}_{wg,wave}` and
+  `rocshmem_<TYPE>_<op>_reduce_wg`) now always use `ROCSHMEM_CTX_DEFAULT` and `ROCSHMEM_TEAM_WORLD`, so JIT
+  consumers such as Triton, which cannot reference device globals or pass structs, can call them directly.
+  The reduce wrappers previously took an `int team` that had to be `0`. The explicit
+  `rocshmem_ctx_*` wrappers and the C++ API in `rocshmem.hpp` are unchanged.
+
+## rocSHMEM 3.9.0 for ROCm 10.3
 
 ### Fixed
 * Fixed `rocshmem_tile_broadcast` (and `_wave`, `_wg` variants) on the IPC and GDA backends: the root PE's destination buffer was not written when `dst != src`, leaving it uninitialised while non-root PEs received the correct data via `tile_get`. The root PE now performs a local tile copy at the appropriate scope when `dst_data != src_data`, matching the nvshmem reference behaviour.

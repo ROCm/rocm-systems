@@ -170,7 +170,10 @@ CONSAN_KERNEL:
   consan_barrier
 #ifndef CONSAN_RECORD_DISJOINT
   VECTOR_ADD v1, 16, v1
-#ifndef CONSAN_RECORD_SAME_LANE
+#if defined(CONSAN_RECORD_LANE_FOUR)
+  // Lanes zero and four share a bank at quota four but not at quota eight.
+  VECTOR_ADD v7, 4, v7
+#elif !defined(CONSAN_RECORD_SAME_LANE)
   VECTOR_ADD v7, 1, v7
 #endif
 #endif
@@ -180,13 +183,19 @@ CONSAN_KERNEL:
   s_cbranch_scc0 .Lrecord_trip
 #else
   v_lshlrev_b32 v1, 2, v0
+#ifdef CONSAN_RECORD_FULL_WAVE
+  v_cmp_gt_u32 MASK_VCC, CONSAN_WAVE_SIZE, v0
+#else
   v_cmp_gt_u32 MASK_VCC, 5, v0
+#endif
   MASK_AND_SAVE MASK_SAVE, MASK_VCC
   DS_STORE v1, v2
   MASK_MOVE MASK_EXEC, MASK_SAVE
   v_cmp_eq_u32 MASK_VCC, CONSAN_WAVE_SIZE, v0
   MASK_AND_SAVE MASK_SAVE, MASK_VCC
-#ifdef CONSAN_RECORD_DISJOINT
+#ifdef CONSAN_RECORD_FULL_WAVE
+  v_mov_b32 v1, ((CONSAN_WAVE_SIZE-1)*4)
+#elif defined(CONSAN_RECORD_DISJOINT)
   v_mov_b32 v1, 20
 #elif defined(CONSAN_RECORD_FIFTH)
   v_mov_b32 v1, 16

@@ -49,8 +49,12 @@ rj_configure_target(rocjitsu_statistics WARNINGS HIDDEN)
 # Small host-policy owner, usable by analysis without the simulator objects.
 add_library(rocjitsu_host_cpu STATIC src/rocjitsu/base/host_cpu.cpp)
 target_include_directories(rocjitsu_host_cpu PUBLIC ${ROCJITSU_SRC_DIR})
-target_link_libraries(rocjitsu_host_cpu PUBLIC rj_cpu util)
+target_link_libraries(rocjitsu_host_cpu PUBLIC rj_cpu)
 rj_configure_target(rocjitsu_host_cpu WARNINGS HIDDEN)
+
+# Core headers use caller-owned arrays with out-of-line host operations.
+add_library(rocjitsu_host_arrays INTERFACE)
+target_link_libraries(rocjitsu_host_arrays INTERFACE rj_array rocjitsu_host_cpu)
 
 option(
     RJ_BUILD_CONSAN_COMPILER
@@ -98,7 +102,12 @@ endforeach()
 # requirement; the simulation library is deliberately absent from the link.
 target_link_libraries(
     rocjitsu_analysis_internal
-    PUBLIC util Threads::Threads simdojo_headers rocjitsu_kernel_descriptor_scan
+    PUBLIC
+        util
+        Threads::Threads
+        simdojo_headers
+        rocjitsu_kernel_descriptor_scan
+        rocjitsu_host_arrays
 )
 set_target_properties(
     rocjitsu_analysis_internal
@@ -110,6 +119,10 @@ set_target_properties(
 add_library(
     rocjitsu_waitcheck_internal
     STATIC
+    src/rocjitsu/code/analysis/waitcheck.cpp
+    src/rocjitsu/code/analysis/waitcheck/counter_parity.cpp
+    src/rocjitsu/code/analysis/waitcheck/gpr_index.cpp
+    src/rocjitsu/code/analysis/waitcheck/path_replay.cpp
     $<TARGET_OBJECTS:rocjitsu_wait_counter_policy>
     $<TARGET_OBJECTS:rocjitsu_waitcheck_target>
     $<TARGET_OBJECTS:rocjitsu_waitcheck_state>
@@ -117,12 +130,44 @@ add_library(
 )
 target_link_libraries(
     rocjitsu_waitcheck_internal
-    PUBLIC rocjitsu_analysis_internal
+    PUBLIC rocjitsu_analysis_internal rocjitsu_amdhsa_metadata
 )
 set_target_properties(
     rocjitsu_waitcheck_internal
     PROPERTIES POSITION_INDEPENDENT_CODE ON
 )
+
+rj_configure_target(rocjitsu_waitcheck_internal PRIVATE_INCLUDES WARNINGS HIDDEN)
+
+rj_add_object_library(rocjitsu_waitcheck_api src/rocjitsu/code/analysis/rj_waitcheck.cpp)
+target_link_libraries(
+    rocjitsu_waitcheck_api
+    PRIVATE rocjitsu_waitcheck_internal
+)
+
+add_library(rocjitsu_waitcheck SHARED $<TARGET_OBJECTS:rocjitsu_waitcheck_api>)
+target_link_libraries(
+    rocjitsu_waitcheck
+    PRIVATE rocjitsu_waitcheck_internal rocjitsu_amdgpu_isa_model_registry
+)
+set_target_properties(rocjitsu_waitcheck PROPERTIES VERSION 1.0.0 SOVERSION 1)
+rj_configure_target(rocjitsu_waitcheck PRIVATE_INCLUDES WARNINGS HIDDEN)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_waitcheck_map
+        ${ROCJITSU_SRC_DIR}/rocjitsu/code/analysis/rocjitsu_waitcheck.map
+    )
+    set_property(
+        TARGET rocjitsu_waitcheck
+        APPEND
+        PROPERTY LINK_DEPENDS ${_waitcheck_map}
+    )
+    target_link_options(
+        rocjitsu_waitcheck
+        PRIVATE
+            "LINKER:--exclude-libs,ALL"
+            "LINKER:--version-script=${_waitcheck_map}"
+    )
+endif()
 
 # Private base archive for code-object translation frontends. Architecture
 # models and decoder factories are supplied by each frontend, so this target
@@ -147,6 +192,8 @@ target_link_libraries(
         rocjitsu_kernel_descriptor_scan
         rocjitsu_kernarg_extension
         rocjitsu_amdhsa_metadata
+        ZLIB::ZLIB
+        zstd::libzstd
 )
 set_target_properties(
     rocjitsu_dbt_internal
@@ -204,6 +251,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         rocjitsu_gfx1250_b0_to_a0
         PRIVATE
             rocjitsu_cdna5_model_registry
+            ZLIB::ZLIB
+            zstd::libzstd
             rocjitsu_kernel_descriptor_scan
             rocjitsu_kernarg_extension
             rocjitsu_amdhsa_metadata

@@ -4,7 +4,7 @@
 #include "rocjitsu/vm/plugins/instruction_mix/plugin.h"
 
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <algorithm>
 #include <array>

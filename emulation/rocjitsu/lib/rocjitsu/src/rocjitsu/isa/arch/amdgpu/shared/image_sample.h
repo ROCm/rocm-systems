@@ -8,8 +8,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/image_footprint.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_sampler.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/graphics/image_cube.h"
-#include "rocjitsu/vm/graphics/image_filter.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_cube.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_filter.h"
 #include "util/data_types.h"
 
 #include <algorithm>
@@ -178,7 +178,7 @@ inline void execute_gfx10_image_get_lod(Wavefront &wf, uint32_t resource_reg, ui
       }
     }
   }
-  rj_arith_image_gradients inputs[16]{};
+  rj_internal_arith_image_gradients inputs[16]{};
   for (uint32_t quad = 0; quad < wf.wf_size(); quad += 4) {
     if (!(wf.exec() & (uint64_t{15} << quad))) {
       continue;
@@ -198,26 +198,26 @@ inline void execute_gfx10_image_get_lod(Wavefront &wf, uint32_t resource_reg, ui
   uint32_t *destinations[] = {result[0], result[1]};
   const double minimum = double(std::max(sampler.min_lod_fixed8, resource.min_lod)) / 256;
   const double maximum = std::max(minimum, double(sampler.max_lod_fixed8) / 256);
-  const rj_arith_image_lod_controls control{{extents[0], extents[1], extents[2]},
-                                            axes,
-                                            max_anisotropy,
-                                            double(sampler.lod_bias_fixed8) / 256,
-                                            minimum,
-                                            maximum,
-                                            0,
-                                            resource.base_level,
-                                            resource.last_level,
-                                            static_cast<uint32_t>(sampler.mip_filter),
-                                            sampler.perf_mip,
-                                            resource.perf_mod};
+  const rj_internal_arith_image_lod_controls control{{extents[0], extents[1], extents[2]},
+                                                     axes,
+                                                     max_anisotropy,
+                                                     double(sampler.lod_bias_fixed8) / 256,
+                                                     minimum,
+                                                     maximum,
+                                                     0,
+                                                     resource.base_level,
+                                                     resource.last_level,
+                                                     static_cast<uint32_t>(sampler.mip_filter),
+                                                     sampler.perf_mip,
+                                                     resource.perf_mod};
   if (bound) {
     const uint64_t flags = wf.cu().arithmetic_flags();
-    const int status =
-        wf.wf_size() == 32
-            ? rj_arith_image_get_lod_w32_gfx10(flags, uint32_t(wf.exec()), 0, destinations, inputs,
-                                               &control)
-            : rj_arith_image_get_lod_w64_gfx10(flags, wf.exec(), 0, destinations, inputs, &control);
-    if (status != RJ_ARITH_SUCCESS) {
+    const int status = wf.wf_size() == 32
+                           ? rj_internal_arith_image_get_lod_w32_gfx10(
+                                 flags, uint32_t(wf.exec()), 0, destinations, inputs, &control)
+                           : rj_internal_arith_image_get_lod_w64_gfx10(
+                                 flags, wf.exec(), 0, destinations, inputs, &control);
+    if (status != RJ_INTERNAL_ARITH_SUCCESS) {
       wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       return;
     }
