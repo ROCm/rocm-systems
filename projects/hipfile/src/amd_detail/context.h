@@ -7,11 +7,11 @@
 
 #include "hipfile-warnings.h"
 #include "stats.h"
+#ifdef AIS_TESTING
+#include "thread-safety.h"
+#endif
 
 #include <stdexcept>
-#ifdef AIS_TESTING
-#include <mutex>
-#endif
 #include <concepts>
 
 #define HIPFILE_CONTEXT_DEFAULT_IMPL(T, Impl)                                                                \
@@ -40,14 +40,14 @@ template <typename T> struct Context {
     Context &operator=(Context &&)      = delete;
     ~Context()                          = delete;
 #ifdef AIS_TESTING
-    inline static T         *replacement = nullptr;
-    inline static std::mutex m;
+    inline static Mutex m;
+    inline static T    *replacement HIPFILE_GUARDED_BY(m) = nullptr;
 
     /// @brief Get the context
     /// @return A pointer to the context
-    static T *get()
+    static T *get() HIPFILE_REQUIRES(!m)
     {
-        std::lock_guard<std::mutex> lock{m};
+        ScopedLock<Mutex> lock{m};
         if (replacement)
             return replacement;
         HIPFILE_WARN_NO_EXIT_DTOR_OFF
@@ -59,18 +59,18 @@ template <typename T> struct Context {
 private:
     /// @brief Set a context to temporarily override the default
     /// @param _replacement A pointer to the replacement context
-    static void override(T *_replacement)
+    static void override(T *_replacement) HIPFILE_REQUIRES(!m)
     {
-        std::lock_guard<std::mutex> lock{m};
+        ScopedLock<Mutex> lock{m};
         if (replacement) {
             throw std::runtime_error("A replacement is already set.");
         }
         replacement = _replacement;
     }
     /// @brief Restore the default context
-    static void restore()
+    static void restore() HIPFILE_REQUIRES(!m)
     {
-        std::lock_guard<std::mutex> lock{m};
+        ScopedLock<Mutex> lock{m};
         if (!replacement) {
             throw std::runtime_error("No context is available to restore.");
         }

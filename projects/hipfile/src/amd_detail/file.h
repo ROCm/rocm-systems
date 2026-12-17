@@ -219,17 +219,17 @@ public:
     virtual ~FileMap();
 
     /// @brief Registers a file. Files must be registered before they can be used with hipFile IO APIs
-    /// @attention A unique_lock on DriverState::state_mutex must be held
+    /// @attention DriverState::state_mutex must be held exclusively
     /// @param uf An unregistered file
     virtual hipFileHandle_t registerFile(UnregisteredFile &&uf);
 
     /// @brief Deregisters the file associated with the provided file handle
-    /// @attention A unique_lock on DriverState::state_mutex must be held
+    /// @attention DriverState::state_mutex must be held exclusively
     /// @param fh The handle of the file to deregister
     virtual void deregisterFile(hipFileHandle_t fh);
 
     /// @brief Look up a file given a hipFileHandle_t
-    /// @attention A shared_lock on DriverState::state_mutex must be held
+    /// @attention DriverState::state_mutex must be held, at least shared
     /// @param fh The file handle to lookup the file with
     /// @return If file handle is valid, return a shared pointer to the file, otherwise throw NotRegistered.
     virtual std::shared_ptr<IFile> getFile(hipFileHandle_t fh);

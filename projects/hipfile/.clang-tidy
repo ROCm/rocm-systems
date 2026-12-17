@@ -221,7 +221,7 @@ CheckOptions:
   cppcoreguidelines-avoid-non-const-global-variables.AllowInternalLinkage: true
   # A lock guard is only declared for what its constructor and destructor
   # do, so const would say nothing about it
-  misc-const-correctness.AllowedTypes: '::std::scoped_lock;::std::lock_guard'
+  misc-const-correctness.AllowedTypes: '::std::scoped_lock;::std::lock_guard;::hipFile::ScopedLock;::hipFile::SharedLock'
   # A class whose data members are all public is a struct, a set of values
   # with no invariant to protect, even with a constructor, so only mixed
   # and protected data are reported, as the cppcoreguidelines alias of

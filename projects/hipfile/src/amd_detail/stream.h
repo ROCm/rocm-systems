@@ -4,10 +4,11 @@
  */
 #pragma once
 
+#include "thread-safety.h"
+
 #include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -27,28 +28,42 @@ struct ReservedStreamPriority : public std::invalid_argument {
 
 class IStream {
 public:
+    IStream()          = default;
     virtual ~IStream() = default;
 
-    virtual hipStream_t                  getHipStream() const = 0;
-    virtual hipDevice_t                  getHipDevice() const = 0;
-    virtual std::unique_lock<std::mutex> getLock()            = 0;
+    IStream(const IStream &)            = delete;
+    IStream &operator=(const IStream &) = delete;
+    IStream(IStream &&)                 = delete;
+    IStream &operator=(IStream &&)      = delete;
 
-    virtual bool      canUseStreamWaitValue() const = 0;
-    virtual uint64_t *signalSlot() const            = 0;
+    virtual hipStream_t getHipStream() const = 0;
+    virtual hipDevice_t getHipDevice() const = 0;
 
-    // The caller must hold getLock() for these, except on a default stream, whose flags never change.
+    /// @brief The stream's lock, which guards whether it's retired and its signal targets and slot
+    Mutex &getMutex() const HIPFILE_RETURN_CAPABILITY(mutex)
+    {
+        return mutex;
+    }
+
+    virtual bool canUseStreamWaitValue() const = 0;
+
+    // Set by the constructor and never changed, so they need no lock.
     virtual bool fixedBufferOffset() const = 0;
     virtual bool fixedFileOffset() const   = 0;
     virtual bool fixedIOSize() const       = 0;
     virtual bool pageAligned() const       = 0;
 
-    // The caller must hold getLock() for these.
-    virtual bool     isRetired() const     = 0;
-    virtual uint64_t nextSignalTarget()    = 0;
-    virtual uint64_t releaseSignalTarget() = 0;
-    virtual void     ensureSignalSlot()    = 0; // Allocates the signal slot once, on first gated use.
+    // ensureSignalSlot() allocates the signal slot once, on first gated use.
+    virtual uint64_t *signalSlot() const HIPFILE_REQUIRES(mutex)    = 0;
+    virtual bool      isRetired() const HIPFILE_REQUIRES(mutex)     = 0;
+    virtual uint64_t  nextSignalTarget() HIPFILE_REQUIRES(mutex)    = 0;
+    virtual uint64_t  releaseSignalTarget() HIPFILE_REQUIRES(mutex) = 0;
+    virtual void      ensureSignalSlot() HIPFILE_REQUIRES(mutex)    = 0;
 
-    virtual void drainAndRelease() = 0; // Takes the lock; must not be called with it held.
+    virtual void drainAndRelease() HIPFILE_REQUIRES(!mutex) = 0;
+
+private:
+    mutable Mutex mutex;
 };
 
 struct SignalSlotDeleter {
@@ -63,24 +78,23 @@ class Stream : public IStream {
 public:
     virtual ~Stream() override = default;
 
-    hipStream_t                  getHipStream() const override;
-    hipDevice_t                  getHipDevice() const override;
-    std::unique_lock<std::mutex> getLock() override;
+    hipStream_t getHipStream() const override;
+    hipDevice_t getHipDevice() const override;
 
-    bool      canUseStreamWaitValue() const override;
-    uint64_t *signalSlot() const override;
+    bool canUseStreamWaitValue() const override;
 
     bool fixedBufferOffset() const override;
     bool fixedFileOffset() const override;
     bool fixedIOSize() const override;
     bool pageAligned() const override;
 
-    bool     isRetired() const override;
-    uint64_t nextSignalTarget() override;
-    uint64_t releaseSignalTarget() override;
-    void     ensureSignalSlot() override;
+    uint64_t *signalSlot() const override HIPFILE_REQUIRES(getMutex());
+    bool      isRetired() const override HIPFILE_REQUIRES(getMutex());
+    uint64_t  nextSignalTarget() override HIPFILE_REQUIRES(getMutex());
+    uint64_t  releaseSignalTarget() override HIPFILE_REQUIRES(getMutex());
+    void      ensureSignalSlot() override HIPFILE_REQUIRES(getMutex());
 
-    void drainAndRelease() override;
+    void drainAndRelease() override HIPFILE_REQUIRES(!getMutex());
 
     // blocking_only forces the blocking offload path (no wait-value gating, no signal slot), used for
     // transient streams that are never registered.
@@ -94,17 +108,20 @@ private:
 
     void setFlags(uint32_t flags);
 
+    // Set by the constructor and never changed
     hipStream_t hip_stream;
     hipDevice_t device_id;
     bool        can_use_stream_wait_value;
-    std::mutex  mutex; // Guards the flags after construction, retired, and signal_counter.
     bool        fixed_buf_offset{false};
     bool        fixed_file_offset{false};
     bool        fixed_io_size{false};
     bool        page_aligned{false};
-    bool        retired{false};
-    uint64_t    signal_counter{0}; // Targets reserved; each is bumped into signal_slot exactly once.
-    SignalSlot  signal_slot;       // Device signal memory; freed by drainAndRelease or the dtor.
+
+    bool retired HIPFILE_GUARDED_BY(getMutex()){false};
+    // Targets reserved; each is bumped into signal_slot exactly once.
+    uint64_t signal_counter HIPFILE_GUARDED_BY(getMutex()){0};
+    // Device signal memory; freed by drainAndRelease or the dtor.
+    SignalSlot signal_slot HIPFILE_GUARDED_BY(getMutex());
 };
 
 class StreamMap {
@@ -149,6 +166,7 @@ public:
     static std::shared_ptr<IStream> makeTransientStream(hipStream_t hip_stream);
 
 private:
+    /// Stream lookup table. Protected by DriverState::state_mutex
     std::unordered_map<hipStream_t, std::shared_ptr<IStream>> from_ptr;
 };
 

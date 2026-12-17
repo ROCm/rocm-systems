@@ -11,12 +11,11 @@ HIPFILE_WARN_TSAN_FENCE_OFF
 HIPFILE_WARN_TSAN_FENCE_ON
 
 #include "thread-pool.h"
+#include "thread-safety.h"
 
 #include <algorithm>
-#include <condition_variable>
 #include <cstdint>
 #include <exception>
-#include <mutex>
 #include <utility>
 
 namespace hipFile {
@@ -35,13 +34,13 @@ namespace {
             wait();
         }
 
-        void run(std::function<void()> task) override
+        void run(std::function<void()> task) override HIPFILE_REQUIRES(!state.mutex)
         {
             uint64_t task_generation = 0;
             auto     task_state      = &state;
 
             {
-                std::lock_guard<std::mutex> lock{task_state->mutex};
+                ScopedLock<Mutex> lock{task_state->mutex};
 
                 task_generation = task_state->generation;
                 task_state->outstanding++;
@@ -54,7 +53,7 @@ namespace {
                     local_work.swap(work);
 
                     {
-                        std::lock_guard<std::mutex> lock{task_state->mutex};
+                        ScopedLock<Mutex> lock{task_state->mutex};
                         if (task_generation != task_state->generation) {
                             return;
                         }
@@ -69,26 +68,28 @@ namespace {
             }
         }
 
-        void cancel() override
+        void cancel() override HIPFILE_REQUIRES(!state.mutex)
         {
-            std::lock_guard<std::mutex> lock{state.mutex};
+            ScopedLock<Mutex> lock{state.mutex};
 
             state.generation++;
         }
 
-        void wait() override
+        void wait() override HIPFILE_REQUIRES(!state.mutex)
         {
-            std::unique_lock<std::mutex> lock{state.mutex};
+            ScopedLock<Mutex> lock{state.mutex};
 
-            state.cv.wait(lock, [this]() { return state.outstanding == 0; });
+            while (state.outstanding != 0) {
+                state.cv.wait(state.mutex);
+            }
         }
 
     private:
         struct State {
-            std::mutex              mutex;
-            std::condition_variable cv;
-            uint64_t                generation  = 0;
-            size_t                  outstanding = 0;
+            Mutex             mutex;
+            ConditionVariable cv;
+            uint64_t          generation HIPFILE_GUARDED_BY(mutex)  = 0;
+            size_t            outstanding HIPFILE_GUARDED_BY(mutex) = 0;
         };
 
         class Completion {
@@ -115,7 +116,7 @@ namespace {
         static void finish(State *state)
         {
             {
-                std::lock_guard<std::mutex> lock{state->mutex};
+                ScopedLock<Mutex> lock{state->mutex};
 
                 state->outstanding--;
                 state->cv.notify_all();

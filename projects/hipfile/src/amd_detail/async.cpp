@@ -11,6 +11,7 @@
 #include "hipfile.h"
 #include "io.h"
 #include "stream.h"
+#include "thread-safety.h"
 #include "util.h"
 
 #include <algorithm>
@@ -151,7 +152,7 @@ enqueueAsync(std::shared_ptr<Backend> backend, IoType io_type, std::shared_ptr<I
     {
         // Held across the HIP calls below so each op's dispatch and wait reach the stream in target order.
         // Host functions never take it.
-        auto stream_lock = stream->getLock();
+        ScopedLock<Mutex> stream_lock{stream->getMutex()};
         if (stream->isRetired()) {
             throw std::invalid_argument("Stream is being deregistered");
         }

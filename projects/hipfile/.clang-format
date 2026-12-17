@@ -16,6 +16,14 @@ AllowShortIfStatementsOnASingleLine: Never
 
 AlwaysBreakAfterReturnType: TopLevelDefinitions
 
+# The thread safety macros that follow a variable's name (see
+# src/amd_detail/thread-safety.h). Without this, clang-format takes the
+# macro for the name, and aligns the declarations around it.
+AttributeMacros:
+  - HIPFILE_ACQUIRED_AFTER
+  - HIPFILE_GUARDED_BY
+  - HIPFILE_PT_GUARDED_BY
+
 BraceWrapping:
   BeforeCatch: true
   BeforeElse:  true

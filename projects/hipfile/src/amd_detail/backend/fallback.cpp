@@ -16,6 +16,7 @@
 #include "stats.h"
 #include "sys.h"
 #include "stream.h"
+#include "thread-safety.h"
 #include "util.h"
 
 #include <algorithm>
@@ -61,14 +62,14 @@ BounceStreamPool::~BounceStreamPool()
 void
 BounceStreamPool::clear()
 {
-    std::lock_guard<std::mutex> lock(mtx);
+    ScopedLock<Mutex> lock{mtx};
     stream_rings.clear();
 }
 
 std::shared_ptr<BounceStream>
 BounceStreamPool::getStream(int device_id)
 {
-    std::lock_guard<std::mutex> lock(mtx);
+    ScopedLock<Mutex> lock{mtx};
 
     auto [it, inserted] = stream_rings.try_emplace(device_id, StreamRing{});
 

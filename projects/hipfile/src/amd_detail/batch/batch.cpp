@@ -11,16 +11,16 @@
 #include "hipfile-private.h"
 #include "state.h"
 #include "thread-pool.h"
+#include "thread-safety.h"
 #include "util.h"
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <ctime>
 #include <format>
 #include <memory>
-#include <mutex>
-#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -223,7 +223,7 @@ BatchOperation::transitionTo(Next next)
 void
 BatchOperation::markPending()
 {
-    std::lock_guard<std::mutex> lock{state_mutex};
+    ScopedLock<Mutex> lock{state_mutex};
 
     transitionTo(Pending{});
 }
@@ -231,7 +231,7 @@ BatchOperation::markPending()
 bool
 BatchOperation::tryCancel()
 {
-    std::lock_guard<std::mutex> lock{state_mutex};
+    ScopedLock<Mutex> lock{state_mutex};
 
     try {
         transitionTo(Canceled{});
@@ -245,7 +245,7 @@ BatchOperation::tryCancel()
 hipFileIOEvents_t
 BatchOperation::event() const
 {
-    std::lock_guard<std::mutex> lock{state_mutex};
+    ScopedLock<Mutex> lock{state_mutex};
     return std::visit(
         [this](const auto &current) -> hipFileIOEvents_t {
             return {io_params->cookie, current.toPublic(), static_cast<size_t>(current.ret())};
@@ -257,7 +257,7 @@ void
 BatchOperation::run() noexcept
 try {
     {
-        std::lock_guard<std::mutex> lock{state_mutex};
+        ScopedLock<Mutex> lock{state_mutex};
         if (std::holds_alternative<Canceled>(state)) {
             return;
         }
@@ -285,7 +285,7 @@ try {
         result = -hipFileHipDriverError;
     }
 
-    std::lock_guard<std::mutex> lock{state_mutex};
+    ScopedLock<Mutex> lock{state_mutex};
     if (result >= 0) {
         transitionTo(Complete{result});
     }
@@ -300,7 +300,7 @@ catch (...) {
 void
 BatchOperation::recordInternalError()
 {
-    std::lock_guard<std::mutex> lock{state_mutex};
+    ScopedLock<Mutex> lock{state_mutex};
 
     transitionTo(Failed{-hipFileInternalError});
 }
@@ -332,7 +332,7 @@ BatchContext::submitOperations(BatchOperations pending_ops)
         throw std::invalid_argument("ops must not be empty");
     }
     {
-        std::lock_guard<std::mutex> context_lock{context_mutex};
+        ScopedLock<Mutex> context_lock{context_mutex};
 
         if (finished) {
             throw InvalidBatchHandle();
@@ -358,7 +358,7 @@ BatchContext::submitOperations(BatchOperations pending_ops)
                 task_group->run([self, op]() {
                     op->run();
                     {
-                        std::lock_guard<std::mutex> _lock{self->context_mutex};
+                        ScopedLock<Mutex> _lock{self->context_mutex};
 
                         // A cancel may have moved this operation to completed_ops
                         // already. Cancellation only stops queued work that has not
@@ -410,35 +410,30 @@ BatchContext::getStatus(unsigned min_nr, std::span<hipFileIOEvents_t> events, Ba
         throw std::invalid_argument("Minimum event count exceeds batch capacity");
     }
 
-    std::unique_lock<std::mutex> ulock{context_mutex};
+    ScopedLock<Mutex> lock{context_mutex};
+
+    while (completed_ops.size() < min_nr && !submitted_ops.empty()) {
+        if (!deadline.has_value()) {
+            status_cv.wait(context_mutex);
+        }
+        else if (status_cv.waitUntil(context_mutex, *deadline) == std::cv_status::timeout) {
+            break;
+        }
+    }
 
     // completed_ops never holds more than the batch capacity, so the count fits in an unsigned
-    auto collect_completed_events = [this, events]() {
-        const auto copied = std::min(events.size(), completed_ops.size());
-        for (size_t i = 0; i < copied; i++) {
-            events[i] = completed_ops[i]->event();
-        }
-        completed_ops.erase(completed_ops.begin(),
-                            completed_ops.begin() + static_cast<std::ptrdiff_t>(copied));
-        return static_cast<unsigned>(copied);
-    };
-
-    auto ready = [min_nr, this]() { return completed_ops.size() >= min_nr || submitted_ops.empty(); };
-
-    if (deadline.has_value()) {
-        status_cv.wait_until(ulock, *deadline, ready);
+    const auto copied = std::min(events.size(), completed_ops.size());
+    for (size_t i = 0; i < copied; i++) {
+        events[i] = completed_ops[i]->event();
     }
-    else {
-        status_cv.wait(ulock, ready);
-    }
-
-    return collect_completed_events();
+    completed_ops.erase(completed_ops.begin(), completed_ops.begin() + static_cast<std::ptrdiff_t>(copied));
+    return static_cast<unsigned>(copied);
 }
 
 void
 BatchContext::cancelOperations()
 {
-    std::lock_guard<std::mutex> lock{context_mutex};
+    ScopedLock<Mutex> lock{context_mutex};
 
     task_group->cancel();
     completeCanceledOperations();
@@ -449,7 +444,7 @@ void
 BatchContext::cancelOperationsAndWait()
 {
     {
-        std::lock_guard<std::mutex> lock{context_mutex};
+        ScopedLock<Mutex> lock{context_mutex};
 
         finished = true;
         task_group->cancel();
@@ -457,7 +452,7 @@ BatchContext::cancelOperationsAndWait()
     }
     task_group->wait();
     {
-        std::lock_guard<std::mutex> lock{context_mutex};
+        ScopedLock<Mutex> lock{context_mutex};
         status_cv.notify_all();
     }
 }
@@ -486,7 +481,7 @@ BatchContextMap::clear()
     std::vector<std::shared_ptr<IBatchContext>> contexts;
 
     {
-        std::unique_lock<std::shared_mutex> ulock{batch_mutex};
+        ScopedLock<SharedMutex> ulock{batch_mutex};
         contexts.reserve(active_contexts.size());
         for (auto &context : active_contexts) {
             contexts.push_back(std::move(context.second));
@@ -508,7 +503,7 @@ BatchContextMap::createContext(unsigned capacity)
     // Should not need to worry about duplicate keys unless the application
     // somehow deallocates this handle...
 
-    std::unique_lock<std::shared_mutex> ulock{batch_mutex};
+    ScopedLock<SharedMutex> ulock{batch_mutex};
     active_contexts[handle] = std::move(context);
     return handle;
 }
@@ -519,7 +514,7 @@ BatchContextMap::destroyContext(hipFileBatchHandle_t handle)
     std::shared_ptr<IBatchContext> context;
 
     {
-        std::unique_lock<std::shared_mutex> ulock{batch_mutex};
+        ScopedLock<SharedMutex> ulock{batch_mutex};
 
         auto iter = active_contexts.find(handle);
         if (iter == active_contexts.end()) {
@@ -538,7 +533,7 @@ BatchContextMap::get(hipFileBatchHandle_t handle)
 {
     // NOTE: This mutex only protects the map, so we'll
     //       also need to protect the data
-    std::shared_lock<std::shared_mutex> slock{batch_mutex};
+    SharedLock slock{batch_mutex};
 
     auto context = active_contexts.find(handle);
     if (context == active_contexts.end()) {
