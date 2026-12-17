@@ -9516,6 +9516,140 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymmetricAcceptsSumOrAvg) {
       });
 }
 
+namespace {
+constexpr int kRsSymmetric = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
+
+// One rank, so totalBytes is recvcount * sizeof(type).
+int SelectRsSymAlgo(ncclComm* comm, ncclDataType_t type, ncclRedOp_t op, size_t totalBytes) {
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, totalBytes / ncclTypeSize(type), type, op,
+                                                  /*query=*/false, &decision));
+  return decision.algo;
+}
+
+// A table whose only RS symk bounds are the ones under test.
+void InitRsSymTable(rcclArchThresholds* t, size_t symMin, size_t symMinNoDda = 0) {
+  *t = rcclArchThresholds{};
+  t->symMinR2[ncclFuncReduceScatter] = symMin;
+  t->symMinR2NoDda[ncclFuncReduceScatter] = symMinNoDda;
+  t->symMaxR2[ncclFuncReduceScatter] = kThreshUnlimited;
+}
+}  // namespace
+
+// fp8 Sum leaves symk under the gfx1250 DPX table; fp8 Avg keeps it, since its ring path pre-scales in fp8.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Gfx1250DpxKeepsFp8SumOffSymmetric) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_Gfx1250DpxKeepsFp8SumOffSymmetric",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds spx{};
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&spx, 0);
+        InitRsSymTable(&dpx, 0);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_SPX] = &spx;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        const size_t bytes = 64u << 20;
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, bytes));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e5m2, ncclSum, bytes));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclAvg, bytes));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, bytes));
+        comm->archThresholds = &spx;  // the SPX table keeps fp8 on symk
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, bytes));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// symMinR2 bounds the calls the DDA tiers can take (ungrouped Sum); Avg and grouped calls use symMinR2NoDda, and a
+// table that leaves it 0 applies symMinR2 to them too.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2NoDdaBoundsAvgAndGroupedCalls) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SymMinR2NoDdaBoundsAvgAndGroupedCalls",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds spx{};
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&spx, 32u << 20);
+        InitRsSymTable(&dpx, 32u << 20, 2u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_SPX] = &spx;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 64u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 1u << 20));
+        ncclGroupDepth = 1;  // DDA is off inside a group
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 1u << 20));
+        ncclGroupDepth = 0;
+        comm->archThresholds = &spx;  // symMinR2NoDda left 0: symMinR2 bounds Avg too
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// An explicit RCCL_SYM_K_MIN_BYTES overrides the table bound for every op, Avg included.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SymKMinBytesEnvOverridesSymMinR2NoDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SymKMinBytesEnvOverridesSymMinR2NoDda",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 32 * kMiB);
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 0, 2u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 64u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// RCCL_IGNORE_ARCH_TABLE=1 nulls the table, so neither DPX rule applies and forced sweeps still reach symk fp8.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_IgnoreArchTableKeepsFp8OnSymmetric) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_IgnoreArchTableKeepsFp8OnSymmetric",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        g_loadParam = ForceParam("RCCL_IGNORE_ARCH_TABLE", 1);
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 32u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, 64u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// gfx942/gfx950 resolve the same table for every partition; the fp8 Sum rule must not apply there.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SharedTableArchKeepsSymmetricRules) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SharedTableArchKeepsSymmetricRules",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds shared{};
+        InitRsSymTable(&shared, 32u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_SPX] = &shared;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &shared;
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->archThresholds = &shared;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, 64u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
 // fp8 Sum/Avg widening (RCCL_FP8_WIDEN_REDUCESCATTER) replaces only the ring fallback, and only on an ungrouped call
 // when every rank is blocking and the comm has at least comm->fp8RsWidenMinRanks ranks (RCCL_FP8_RS_WIDEN_MIN_RANKS,
 // default 0 = off, agreed across ranks at init).
