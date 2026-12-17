@@ -1,208 +1,93 @@
 #!/usr/bin/env python3
-"""Lay out packet-dump JSON the way the golden dumps are committed.
+"""Copy packet dumps into another dump tree, laid out the way golden/ is committed.
 
-PM4 command buffers get one packet per line, other dword arrays get rows of 16
-dwords, and objects or arrays of plain values go on one line, so diffs show
-whole packets. The JSON data is unchanged.
+PM4 command buffers get one packet per line, other dword arrays rows of 16 dwords,
+and objects and arrays of plain values one line each, so diffs show whole packets.
+The JSON data is unchanged. Only files whose contents change are written, each one
+atomically.
 
-Examples:
-    python3 format_dumps.py
-    python3 format_dumps.py --check build/bin/packet-dumps
+Example:
+    python3 format_dumps.py build/bin/packet-dumps golden
 """
 
 import argparse
 import json
 import os
-import stat
 import sys
-import tempfile
-from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Iterator, List, Optional
 
-HARNESS_DIRECTORY = Path(__file__).resolve().parent
-INDENT = "  "
 DWORDS_PER_ROW = 16
-PM4_TYPE_3 = 3
-PM4_NOP = 0x10
-PM4_NOP_PAD_COUNT = 0x3FFF
 
 
-class FormatError(Exception):
-    """An error that stops a dump from being formatted."""
-
-
-class RawNumber(str):
-    """A JSON number, kept exactly as written."""
-
-
-def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Lay out packet dumps the way the golden dumps are committed."
-    )
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="list the dumps that would change instead of rewriting them",
-    )
-    parser.add_argument(
-        "root",
-        nargs="?",
-        type=Path,
-        default=HARNESS_DIRECTORY / "golden",
-        help="root of the dump tree (default: %(default)s)",
-    )
-    return parser.parse_args(argv)
-
-
-def reject_constant(name: str) -> Any:
-    raise ValueError(f"{name} is not valid JSON")
-
-
-def load_json(source: bytes) -> Any:
-    return json.loads(
-        source.decode("utf-8"),
-        object_pairs_hook=OrderedDict,
-        parse_int=RawNumber,
-        parse_float=RawNumber,
-        parse_constant=reject_constant,
-    )
-
-
-def dword_rows(dwords: List[str]) -> Iterator[List[str]]:
+def rows(dwords):
     for offset in range(0, len(dwords), DWORDS_PER_ROW):
         yield dwords[offset : offset + DWORDS_PER_ROW]
 
 
-def pm4_packet_rows(dwords: List[str]) -> Iterator[List[str]]:
+def pm4_packets(dwords):
     offset = 0
     while offset < len(dwords):
-        try:
-            header = int(dwords[offset], 16)
-        except ValueError:
-            break
-        count = (header >> 16) & 0x3FFF
-        opcode = (header >> 8) & 0xFF
-        if header >> 30 != PM4_TYPE_3:
-            break
-        size = 1 if opcode == PM4_NOP and count == PM4_NOP_PAD_COUNT else count + 2
-        if size > len(dwords) - offset:
+        header = int(dwords[offset], 16)
+        count, opcode = (header >> 16) & 0x3FFF, (header >> 8) & 0xFF
+        size = 1 if opcode == 0x10 and count == 0x3FFF else count + 2
+        if header >> 30 != 3 or size > len(dwords) - offset:
             break
         yield dwords[offset : offset + size]
         offset += size
-    yield from dword_rows(dwords[offset:])
+    yield from rows(dwords[offset:])
 
 
-def encode_scalar(value: Any) -> str:
-    if isinstance(value, RawNumber):
-        return str(value)
-    return json.dumps(value, ensure_ascii=False)
-
-
-def is_plain(value: Any) -> bool:
+def is_plain(value):
     return not isinstance(value, (dict, list))
 
 
-def one_line(values: List[Any]) -> str:
-    return ", ".join(encode_scalar(value) for value in values)
+def one_line(values):
+    return ", ".join(json.dumps(value) for value in values)
 
 
-def format_value(
-    value: Any, depth: int = 0, key: Optional[str] = None, parent: Optional[str] = None
-) -> str:
-    inner = INDENT * (depth + 1)
-    closing = "\n" + INDENT * depth
+def format_value(value, depth=0, key=None, parent=None):
+    inner, closing = "  " * (depth + 1), "\n" + "  " * depth
     if isinstance(value, dict):
-        if all(is_plain(child) for child in value.values()):
-            entries = [
-                f"{encode_scalar(k)}: {encode_scalar(v)}" for k, v in value.items()
-            ]
+        if all(map(is_plain, value.values())):
+            entries = [f"{json.dumps(k)}: {json.dumps(v)}" for k, v in value.items()]
             return "{" + ", ".join(entries) + "}"
         entries = [
-            f"{inner}{encode_scalar(k)}: {format_value(v, depth + 1, k, key)}"
+            f"{inner}{json.dumps(k)}: {format_value(v, depth + 1, k, key)}"
             for k, v in value.items()
         ]
         return "{\n" + ",\n".join(entries) + closing + "}"
-
-    if isinstance(value, list):
-        if not all(is_plain(child) for child in value):
-            entries = [
-                inner + format_value(child, depth + 1, None, key) for child in value
-            ]
-            return "[\n" + ",\n".join(entries) + closing + "]"
-        rows = [value]
-        if key == "uint32_t":
-            rows = list(
-                pm4_packet_rows(value) if parent == "pm4_ib" else dword_rows(value)
-            )
-        if len(rows) <= 1:
-            return "[" + one_line(value) + "]"
-        entries = [inner + one_line(row) for row in rows]
+    if not isinstance(value, list):
+        return json.dumps(value)
+    if not all(map(is_plain, value)):
+        entries = [inner + format_value(v, depth + 1, None, key) for v in value]
         return "[\n" + ",\n".join(entries) + closing + "]"
-
-    return encode_scalar(value)
-
-
-def formatted_contents(source: bytes) -> bytes:
-    try:
-        document = load_json(source)
-    except json.JSONDecodeError as error:
-        raise FormatError(
-            f"invalid JSON at line {error.lineno}, column {error.colno}: {error.msg}"
-        ) from error
-    except (UnicodeError, ValueError) as error:
-        raise FormatError(f"invalid JSON: {error}") from error
-
-    formatted = (format_value(document) + "\n").encode("utf-8")
-    if load_json(formatted) != document:
-        raise FormatError("formatting changed the data")
-    return formatted
+    lines = [value]
+    if key == "uint32_t":
+        lines = list(pm4_packets(value) if parent == "pm4_ib" else rows(value))
+    if len(lines) <= 1:
+        return "[" + one_line(value) + "]"
+    return "[\n" + ",\n".join(inner + one_line(line) for line in lines) + closing + "]"
 
 
-def replace_file(path: Path, contents: bytes) -> None:
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(contents)
-        os.chmod(temporary_name, stat.S_IMODE(path.stat().st_mode))
-        os.replace(temporary_name, str(path))
-    except BaseException:
-        os.unlink(temporary_name)
-        raise
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("source", type=Path, help="dump tree to read")
+    parser.add_argument("destination", type=Path, help="dump tree to write")
+    args = parser.parse_args()
 
-
-def main(argv: Optional[List[str]] = None) -> int:
-    args = parse_args(argv)
-    program = Path(sys.argv[0]).name
-    root = args.root.expanduser()
-    paths = sorted(path for path in root.rglob("*.json") if path.is_file())
-    if not paths:
-        print(f"{program}: error: no JSON files found in {root}", file=sys.stderr)
-        return 2
-
-    changed = 0
-    for path in paths:
-        relative_path = path.relative_to(root).as_posix()
-        try:
-            source = path.read_bytes()
-            formatted = formatted_contents(source)
-            if formatted == source:
-                continue
-            changed += 1
-            if args.check:
-                print(f"{relative_path}: would be reformatted")
-            else:
-                replace_file(path, formatted)
-        except (FormatError, OSError) as error:
-            print(f"{program}: error: {relative_path}: {error}", file=sys.stderr)
-            return 2
-
-    verb = "would reformat" if args.check else "reformatted"
-    print(f"{program}: {verb} {changed} of {len(paths)} dumps")
-    return 1 if args.check and changed else 0
+    for path in sorted(args.source.rglob("*.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        contents = format_value(document) + "\n"
+        if json.loads(contents) != document:
+            sys.exit(f"{path}: formatting changed the data")
+        target = args.destination / path.relative_to(args.source)
+        if target.is_file() and target.read_text(encoding="utf-8") == contents:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+        temporary.write_text(contents, encoding="utf-8")
+        temporary.replace(target)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
