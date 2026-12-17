@@ -252,6 +252,9 @@ contract:
   Contract_PeerCopy_HipMemcpy3DPeerAsync_SelfDevice3DAsync_CopiesExtentAfterSync:
     <<: *level_0
     tags: [peer_copy, P0]
+  Contract_PeerCopy_HipMemcpy3DPeerAsync_StreamCapture_IsRecordedNotExecuted:
+    <<: *level_0
+    tags: [peer_copy, graph, P0]
   Contract_PeerCopy_HipMemcpyPeer_InvalidDevice_IsRejected:
     <<: *level_0
     tags: [peer_copy, P0]
