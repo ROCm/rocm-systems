@@ -146,7 +146,9 @@ public:
   int open() override;
 
   /// @brief Complete the handshake before taking the descriptor lock.
+  /// @return Zero on success or a negative errno on failure.
   [[nodiscard]] int open_connection();
+  [[nodiscard]] int open_connection(DeferredSignals &signals);
 
   /// @brief Allocate a pollable descriptor after the handshake. The
   /// interposer serializes this with replacement and close.
@@ -160,6 +162,12 @@ public:
   /// @retval -errno Daemon close or RPC transport failed. The socket is still
   /// released; the daemon owns any retryable pending process close.
   int close() override;
+  // Restore the caller's signal mask only inside the protected RPC wait.
+  int close(DeferredSignals &signals);
+  /// Wake outstanding waiters when the last caller exits before close completes.
+  void abandon_close() { request_close(true); }
+  /// Retire a detached range. The daemon reaps any leftovers on disconnect.
+  void retire_gem_va(uint64_t drm_file_id, uint64_t va_address, uint64_t map_size);
 
   /// @brief Forward a KFD ioctl to the daemon via RPC_IOCTL.
   /// @param request The AMDKFD_IOC_* ioctl number.
@@ -221,6 +229,7 @@ public:
 
   struct HostRemap {
     uint64_t source, target, old_size, new_size;
+    bool relocate = false; // A move even without growth. MAYMOVE alone cannot move a shrink.
   };
 
   /// @brief Order a bare client VMA change and its SVM cleanup with KFD ioctls.
@@ -236,7 +245,7 @@ private:
   void disconnect_locked();
   void stop_disconnect_monitor();
   void watch_disconnect();
-  void request_close();
+  void request_close(bool abandon = false);
   int send_ioctl(unsigned long request, void *arg,
                  const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver = {},
                  ExportedBuffer *exported_buffer = nullptr);
@@ -246,9 +255,9 @@ private:
   int send_mmap(void *addr, size_t length, int prot, int flags, off_t offset,
                 PrivateKfdFd &backing_out, int &allocation_error, uint64_t &first_new_page,
                 bool growth = false);
-  int send_gem_va(uint32_t operation, const WithBackingFd *with_backing_fd, uint64_t drm_file_id,
-                  uint64_t va_address, uint64_t offset_in_bo, uint64_t map_size,
-                  uint32_t alloc_flags);
+  int send_gem_va_locked(uint32_t operation, const WithBackingFd *with_backing_fd,
+                         uint64_t drm_file_id, uint64_t va_address, uint64_t offset_in_bo,
+                         uint64_t map_size, uint32_t alloc_flags);
   /// @pre The caller holds rpc_mutex_.
   int send_host_vma_replaced_locked(uint64_t address, uint64_t length,
                                     uint64_t preserve_userptr_handle = 0);
@@ -292,6 +301,7 @@ private:
   /// with -EPROTO rather than returning bogus results from a poisoned stream.
   std::atomic<bool> protocol_failed_{false};
   std::mutex wait_mutex_;
+  bool retiring_va_ = false; ///< The unmap worker owns rpc_mutex_. Guarded by wait_mutex_.
   std::condition_variable wait_closed_; ///< Wake WAIT_EVENTS pollers on close.
   const std::function<void()> on_disconnect_;
   /// Joined before closing the connection. Never consumes RPC bytes.
@@ -318,6 +328,8 @@ private:
     std::vector<std::pair<size_t, size_t>> exposed_pages;
     // Subset mapped at the corresponding original CPU address.
     std::vector<std::pair<size_t, size_t>> replaced_pages;
+    // No result was returned to the thread publishing a host change.
+    enum { Known, VerifySource, UnknownDestination } aliases = Known;
   };
   std::unordered_map<uint64_t, Backing> handle_backings_;
 
@@ -328,6 +340,8 @@ private:
     uint64_t handle;
   };
   std::vector<LiveView> live_views_;
+  bool interrupted_views_ = false;
+  int check_interrupted_views(const HostRemap &remap);
   void forget_allocation(uint64_t handle);
   int check_growth(const HostRemap &remap);
   void expose_view(LiveView view);
