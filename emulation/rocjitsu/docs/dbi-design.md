@@ -505,6 +505,42 @@ the orchestrator. Trampolines live inside `.text` as a local code cave (the same
 layout DBT uses) rather than a separate section, so cave offsets are plain
 `.text`-relative bytes in `[text_size, text_size + cave_bytes)`.
 
+#### ELF layout assumptions
+
+Rewriting `.text` relies on a fixed set of layout assumptions.
+`RewritableCodeObject::verify()` checks them once, on the original object.
+Every tool that rewrites `.text` (DBI `patch()` and `patch_entries()`, checked
+edits, fault injection, ConSan and DBT) refuses an object that breaks one before
+any analysis, and `CodeObjectPatcher` plans or replaces `.text` only when it was
+built from a verified object. `ElfAssumption` in `code_object_patcher.h` names
+each assumption and the code that relies on it:
+
+- **One executable `.text`.** Exactly one section is named `.text`, exactly one
+  allocated section is executable, and they are the same section; it may be
+  empty. Growth moves every other allocated section above `.text` as data.
+- **Well-formed tables.** Header, relocation and symbol tables lie in the image,
+  every relocation section names a valid target, and no target-less `RELA`
+  section holds `R_AMDGPU_NONE`, which ROCr rejects there.
+- **Loader writes in data.** Every record of a target-less `RELA` section writes
+  all of its bytes inside one allocated, non-executable section. The passes that
+  remap code pointers and collect edit references find these records through
+  sections.
+- **No pointer at the old `.text` end.** No `R_AMDGPU_RELATIVE64` addend, and no
+  symbol value plus addend, is the old `.text` end or lies between it and the
+  first byte that moves.
+- **Moved LOADs follow `.text`.** Every nonempty LOAD at or above the old
+  `.text` end stores its bytes after `.text` in the file, so growth moves it.
+- **No absolute symbols.** No target-less record names an `SHN_ABS` symbol,
+  whose value growth cannot move.
+- **Repairable descriptors.** Every `*.kd` symbol in moved storage is a 64-byte
+  global object, so the patcher recognizes the descriptor and repairs its entry
+  offset.
+
+These assumptions narrow what rocjitsu rewrites. Some hand-built layouts that
+earlier versions accepted are refused, such as a second executable section below
+`.text`, a loader write no section covers, or a LOAD above `.text` whose bytes
+come first in the file.
+
 #### Text growth safety
 
 Before any byte moves, `CodeObjectPatcher::plan_text_growth()` decides what
@@ -514,9 +550,8 @@ Addresses outside `.text` (RELATIVE64 addends, translated PC-relative targets,
 relocation write addresses) move by range, not by owning section:
 
 - below the old `.text` end, an address stays;
-- at the old end, above it and below the first moved byte, past the end of the
-  last LOAD, or inside a LOAD above `.text` that growth leaves in place, it is
-  refused;
+- at the old end, above it and below the first moved byte, or past the end of
+  the last LOAD, it is refused;
 - otherwise it moves by the delta.
 
 A write address names one byte, so the first byte of moved storage moves even
@@ -524,19 +559,17 @@ when it is also the old `.text` end, and the end of the last LOAD is refused.
 A pointer may be one past an end, so the end of the last LOAD is accepted and
 the old `.text` end is refused.
 
-Relocation write addresses are addresses only in target-less relocation
-sections and in sections that target loaded storage; offsets into
-non-allocated metadata are section-relative and stay. Wherever a write address
-is an address, a RELATIVE64 addend at or above the old `.text` end follows the
-same rule, whether or not a section covers the write address: the loader
-applies a target-less record anywhere inside a LOAD. An `R_AMDGPU_NONE` record
-outside a target-less `RELA` section is never applied, so its write address
-moves when the plan can move it and otherwise stays; it never refuses growth.
-When the caller supplies a code offset map, RELATIVE64 addends into `.text`
-and symbols defined in `.text` are remapped through it, and the passes that do
-so find these records only where a section covers the write address. A record
-naming code whose write address moves while no section covers it would keep an
-old code address, so growth refuses it.
+For `ET_DYN` images, relocation write addresses are addresses only in
+target-less relocation sections and in sections that target loaded storage;
+offsets into non-allocated metadata are section-relative and stay. Wherever a
+write address is an address, a RELATIVE64 addend at or above the old `.text` end
+follows the same rule. In other images, relocation offsets and addends are
+section-relative and stay. An `R_AMDGPU_NONE` record outside a target-less
+`RELA` section is never applied, so its write address moves when the plan can
+move it and otherwise stays; it never refuses growth. When the caller supplies a
+code offset map, RELATIVE64 addends into `.text` and symbols defined in `.text`
+are remapped through it. Those passes find records through sections, which
+reaches every loader write because each lies in a data section.
 
 The checked anchor batch validates edits against the original image. Appending
 code can create new relocation-write or mapping overlaps, so `replace_text()`
@@ -563,11 +596,12 @@ also validates the loader-visible effects of text growth:
   allocation calculated from the first LOAD's base and the last LOAD's end.
   This includes alignment padding outside `.text`, not just appended instructions.
 
-The final mapping check includes segments that neither grow nor move. For
-example, a data segment stored before `.text` in the file can map at the original
-text end. The source ranges are disjoint, but the appended trampoline then
-occupies the data segment's address. A loader copy from that segment would
-overwrite the trampoline even though the original anchor passed admission.
+The final mapping check also covers segments that neither grow nor move. A
+LOAD at or above the old `.text` end whose bytes come before `.text` in the file
+would stay in place while appended code and moved storage take over its
+addresses; for example, a loader copy from such a segment at the old text end
+would overwrite the appended trampoline. Admission refuses that layout (moved
+LOADs follow `.text`), so it never reaches the final check.
 
 The final overlap check permits touching memory ranges, empty memory mappings,
 and overlaps with matching file backing. Segments moved clear of the appended
