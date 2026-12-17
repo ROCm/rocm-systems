@@ -5,7 +5,7 @@ services:
       dockerfile: "docker/sglang/Dockerfile.${IMAGE:-source}"
       args:
         ROCM_VERSION: ${ROCM_VERSION}
-        GFX_ARCH: ${GFX_ARCH:-gfx950}
+        GFX_ARCH: ${GFX_ARCH}
         SGLANG_BASE_IMAGE: ${SGLANG_BASE_IMAGE}
         SGLANG_GIT_REF: ${SGLANG_GIT_REF}
         AITER_COMMIT: ${AITER_COMMIT}

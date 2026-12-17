@@ -1,10 +1,9 @@
 # ROCm SGLang validation image. SGLang is built from git on TheRock wheels.
 # Not an AMD-certified SGLang product. Index: https://nightly.repo.amd.com/rocm/whl-next/
-# GFX_ARCH selects the wheel extra (gfx942, gfx950, gfx1250). Default is gfx950.
 FROM ubuntu:24.04
 
 ARG ROCM_VERSION=latest
-ARG GFX_ARCH=gfx950
+ARG GFX_ARCH=<gfx_arch>
 ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:<tag>
 ARG SGLANG_GIT_REF=37b34bee50ed714fae7cd419b68051ba65c4c335
 ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
