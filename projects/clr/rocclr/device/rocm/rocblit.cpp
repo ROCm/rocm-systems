@@ -3044,6 +3044,16 @@ bool KernelBlitManager::shaderCopyBuffer(address dst, address src, const amd::Co
   }
   globalWorkSize = amd::alignUp(globalWorkSize, localWorkSize);
 
+  // One 16-byte load in flight per work-item leaves the copy latency bound where memory latency
+  // is large relative to the in-flight budget. Four loads before their stores cover that without
+  // more waves, so the copy keeps one workgroup per CU. Local copies only, since the host
+  // staging paths share this function.
+  constexpr uint32_t kPipelinedPasses = 4;
+  if (localCopy && (copy_mode == aligned_size) && aligned &&
+      (size[0] >= kPipelinedPasses * globalWorkSize)) {
+    copy_mode = CopyPipelined;
+  }
+
   // Program kernels arguments for the blit operation
   // Program source origin
   setArgument(kernels_[kBlitType], 0, sizeof(src), reinterpret_cast<void*>(src), srcOrigin[0],
