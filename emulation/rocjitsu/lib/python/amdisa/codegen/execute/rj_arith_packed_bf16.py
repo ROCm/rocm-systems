@@ -26,20 +26,20 @@ def gen_packed_bf16(ctx: ExecuteContext) -> str | None:
     ):
         return None
     low, high = ctx.opsel_exprs
-    terms = ['(inst_.clamp ? RJ_ARITH_PK_CLAMP : 0u)']
+    terms = ['(inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0u)']
     for i, letter in enumerate('ABC'[:count]):
         hi = f'({high} & {1 << i})' if i < 2 else ctx.op_sel_hi_2_expr
         terms += [
-            f'(({low} & {1 << i}) ? RJ_ARITH_PK_LO_{letter}_HIGH : 0u)',
-            f'({hi} ? 0u : RJ_ARITH_PK_HI_{letter}_LOW)',
-            f'((inst_.neg & {1 << i}) ? RJ_ARITH_PK_NEG_LO_{letter} : 0u)',
-            f'((inst_.neg_hi & {1 << i}) ? RJ_ARITH_PK_NEG_HI_{letter} : 0u)',
+            f'(({low} & {1 << i}) ? RJ_INTERNAL_ARITH_PK_LO_{letter}_HIGH : 0u)',
+            f'({hi} ? 0u : RJ_INTERNAL_ARITH_PK_HI_{letter}_LOW)',
+            f'((inst_.neg & {1 << i}) ? RJ_INTERNAL_ARITH_PK_NEG_LO_{letter} : 0u)',
+            f'((inst_.neg_hi & {1 << i}) ? RJ_INTERNAL_ARITH_PK_NEG_HI_{letter} : 0u)',
         ]
     third = '&' + ctx.src_ops[2] if ternary else 'nullptr'
     return '\n'.join(
         [
             '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
-            f'  amdgpu::arith::execute_packed_bf16<{str(ternary).lower()}>(wf, rj_arith_{ctx.inst.name.lower()}_w32,',
+            f'  amdgpu::arith::execute_packed_bf16<{str(ternary).lower()}>(wf, rj_internal_arith_{ctx.inst.name.lower()}_w32,',
             f'      modifiers, {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {ctx.src_ops[1]}, {third});',
         ]
     )

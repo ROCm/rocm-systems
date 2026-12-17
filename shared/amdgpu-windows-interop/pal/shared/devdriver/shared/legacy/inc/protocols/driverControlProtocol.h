@@ -38,7 +38,7 @@
 *|  10.0   | Add ability to set clock mode on all adapters.                                                           |
 *|  9.0    | Added a feature that allows tools to indicate when they will be ignoring a specific driver.              |
 *|  8.0    | Added a new version of the step driver response that contains the current driver status.                 |
-*|  7.0    | Corrected a back-compat issue related to the new device clock query code.                                |
+*|  7.0    | Corrected a backward compatibility issue related to the new device clock query code.                    |
 *|  6.0    | Added ability to query device clock frequencies for a given clock mode.                                  |
 *|  5.0    | Cleaned up the driver facing interface.                                                                  |
 *|  4.0    | Added HaltedOnPostDeviceInit state.                                                                      |

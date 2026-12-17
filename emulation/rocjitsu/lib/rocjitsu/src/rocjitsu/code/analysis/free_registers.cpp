@@ -15,8 +15,8 @@ std::optional<uint16_t> search_words(const RegisterSet &unavailable, RegClass cl
   const auto words = unavailable.class_words(cls);
   if (bound <= words.size() * 64) {
     const int64_t found =
-        rj_array_find_zero_run_u64(cpu_flags, words.data(), static_cast<int>(bound),
-                                   static_cast<int>(first), count, base_alignment);
+        rj_internal_array_find_zero_run_u64(cpu_flags, words.data(), static_cast<int>(bound),
+                                            static_cast<int>(first), count, base_alignment);
     return found < 0 ? std::nullopt : std::optional<uint16_t>(static_cast<uint16_t>(found));
   }
   // Widened to size_t before the bound test so a run ending at the top of the

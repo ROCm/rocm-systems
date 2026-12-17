@@ -7,7 +7,7 @@
 # Python module name. Nothing imports this script.
 # pylint: disable=invalid-name
 
-"""Remove the CodeQL results that come from how a test framework works.
+"""Remove the CodeQL results for findings that can't be fixed in the code.
 
 hipFile's CodeQL workflow writes its results to SARIF files instead of
 uploading them, runs this script on them, and then uploads what's left. Each
@@ -33,6 +33,13 @@ EXCLUSIONS = (
     # functions and the variable as dead code.
     ("cpp/unused-static-function", "projects/hipfile/test/"),
     ("cpp/unused-static-variable", "projects/hipfile/test/"),
+    # ais-stats runs the program named on its command line, so execvp() gets
+    # its arguments from argv by design. It isn't setuid, so the program runs
+    # with the privileges of the user who started ais-stats.
+    (
+        "cpp/uncontrolled-process-operation",
+        "projects/hipfile/tools/ais-stats/ais-stats.cpp",
+    ),
 )
 
 
@@ -98,8 +105,8 @@ def filter_sarif(filename):
 def main(argv=None):
     """Filter each SARIF file named on the command line."""
     parser = argparse.ArgumentParser(
-        description="Remove the CodeQL results that come from how a test "
-        "framework works, editing each SARIF file in place."
+        description="Remove the CodeQL results for findings that can't be "
+        "fixed in the code, editing each SARIF file in place."
     )
     parser.add_argument("sarif", nargs="+", help="SARIF file to filter")
     args = parser.parse_args(argv)

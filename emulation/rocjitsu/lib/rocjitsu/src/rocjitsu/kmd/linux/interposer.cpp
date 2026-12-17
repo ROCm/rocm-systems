@@ -2859,6 +2859,7 @@ public:
     bool handle_closed = false; ///< Close invalidates the handle; jobs retain its backing.
     uint64_t mmap_offset = 0;
     uint32_t alloc_flags = 0;
+    uint32_t export_gpu_id = 0;        ///< Set for VRAM created on this DRM file.
     std::shared_ptr<GemObject> object; ///< Shared with every handle to this backing.
     void *cpu_ptr = nullptr;
     bool sealed_ram = false;
@@ -2906,7 +2907,9 @@ public:
   /// @brief Allocate shared BO backing and an offset in the GEM mmap namespace.
   int create_gem(const DrmFileToken &file, const drm_amdgpu_gem_create_in &request,
                  uint32_t *handle) {
-    if (!file || !drm_file_simulated(file)) {
+    auto *driver = drm_file_simulated(file);
+    const auto *gpu = driver ? driver->gpu_info_for_render_minor(file->render_minor) : nullptr;
+    if (!gpu) {
       return -ENODEV;
     }
     constexpr uint64_t domains =
@@ -2949,6 +2952,7 @@ public:
     entry.mmap_offset = next_gem_mmap_offset_;
     entry.alloc_flags = (request.domains & AMDGPU_GEM_DOMAIN_VRAM) ? KFD_IOC_ALLOC_MEM_FLAGS_VRAM
                                                                    : KFD_IOC_ALLOC_MEM_FLAGS_GTT;
+    entry.export_gpu_id = (request.domains & AMDGPU_GEM_DOMAIN_VRAM) ? gpu->gpu_id : 0;
     entry.object = std::move(object);
     gem_entries_.emplace(candidate, std::move(entry));
     next_gem_mmap_offset_ += size;
@@ -3704,7 +3708,8 @@ public:
     if (exported < 0) {
       return error ? -error : -EBADF;
     }
-    if (rocjitsu::retain_memory_backing_export_policy(exported, entry.alloc_flags) != 0) {
+    if (rocjitsu::retain_memory_backing_export_policy(exported, entry.alloc_flags,
+                                                      entry.export_gpu_id) != 0) {
       error = errno;
       real().close(exported);
       return -error;

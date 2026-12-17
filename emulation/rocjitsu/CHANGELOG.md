@@ -6,6 +6,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `lds-banks` execution plugin: reports the LDS bank-conflict cycles of each DS
+  instruction on gfx950 and gfx1250, by kernel and PC, from bank models measured
+  on hardware
+
 ### Changed
 - Simulator and DBT guest configs now require a top-level `"config_version": 1`.
   Unversioned files are rejected, including separate simulator files referenced

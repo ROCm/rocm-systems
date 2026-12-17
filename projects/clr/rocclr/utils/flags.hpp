@@ -217,8 +217,6 @@ release(bool, DEBUG_CLR_ENABLE_ABCE, false,                                   \
         "Use ABCE Blit Manager for copy path")                                \
 release(bool, DEBUG_CLR_ABCE_DEVICE_RING, true,                               \
         "Place ABCE SDMA rings in device memory on PCIe-attached GPUs")       \
-release(uint, ROC_P2P_SDMA_SIZE, 1024,                                        \
-        "The minimum size in KB for P2P transfer with SDMA")                  \
 release(uint, ROC_AQL_QUEUE_SIZE, 16384,                                      \
         "AQL queue size in AQL packets")                                      \
 release(uint, ROC_SIGNAL_POOL_SIZE, 64,                                       \
@@ -315,6 +313,9 @@ release(bool, DEBUG_CLR_DEV_SIGNALS, true,                                    \
         "Place queue signals in device memory when ROCr reports a "           \
         "signal-capable device pool, the device has a large BAR, and no "     \
         "profiler tool is attached")                                          \
+release(bool, DEBUG_CLR_SIGNAL_HINTS, true,                                   \
+        "Set signal hints on completion signals when the CP firmware "        \
+        "supports them (0 = disable regardless of firmware caps)")            \
 release(bool, DEBUG_CLR_GRAPH_FAST_LAUNCH, true,                             \
         "Graph launches on several streams: end markers that complete a "    \
         "signal without interrupt for the other queues, fork waits without "  \

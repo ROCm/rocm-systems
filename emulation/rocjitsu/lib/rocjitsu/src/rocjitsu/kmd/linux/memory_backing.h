@@ -121,17 +121,20 @@ int reopen_memory_backing(int fd, int access_mode);
 /// @details The policy follows native memfds and keeper tokens across descriptor
 /// transfers and outlives the original KFD allocation. A second, different
 /// policy for the same backing fails instead of replacing the first export's.
-int set_memory_backing_alloc_flags(int fd, uint32_t flags);
+/// A nonzero gpu_id identifies the original VRAM exporter. A flags-only
+/// caller preserves an owner already retained on the backing.
+int set_memory_backing_alloc_flags(int fd, uint32_t flags, uint32_t gpu_id = 0);
 
 /// @brief Retain export flags and replace a native descriptor when xattrs are unsupported.
 /// @details On success, a replacement closes the old descriptor and preserves
 /// its access mode and close-on-exec setting. The caller owns the resulting fd.
-int retain_memory_backing_export_policy(int &fd, uint32_t flags);
+int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id = 0);
 
 /// @brief Read retained export flags; return 1 if present, 0 if absent, or -1 on error.
 /// @details An absent policy is valid for ordinary imported files. Malformed
 /// rocjitsu metadata fails rather than silently choosing a default PTE policy.
-int get_memory_backing_alloc_flags(int fd, uint32_t *flags);
+/// If requested, gpu_id receives zero for a legacy flags-only policy.
+int get_memory_backing_alloc_flags(int fd, uint32_t *flags, uint32_t *gpu_id = nullptr);
 
 /// @brief Verify that existing backing covers a requested mapping, without growing a file.
 int check_memory_backing_size(int fd, size_t size);
