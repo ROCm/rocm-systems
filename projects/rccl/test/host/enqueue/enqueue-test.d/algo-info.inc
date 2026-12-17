@@ -502,3 +502,271 @@ TEST_F(EnqueueMicrotest, GetAlgoInfo_SingleRankZeroCost_StaysZeroWithoutATuner) 
   EXPECT_EQ(NCCL_PROTO_SIMPLE, task.protocol);
   EXPECT_FLOAT_EQ(0.0f, sim.estimatedTime);
 }
+
+// Per-call algorithm and protocol selection.
+struct AlgoSelectionResult {
+  ncclResult_t result;
+  int algorithm;
+  int protocol;
+  int protoHookCalls;
+  int costQueries;
+  int nMaxChannels;
+};
+
+using AlgoInfoEntry = ncclResult_t (*)(struct ncclComm*, struct ncclTaskColl*, int, int, int, ncclSimInfo_t*);
+
+constexpr size_t kFourMiBFloats = size_t(1) << 20;  // floats
+constexpr size_t kOneMiBFloats = size_t(1) << 18;  // floats, below the pivot rings' cutoff
+constexpr size_t kOneKiBFloats = 256;              // 1 KiB, inside gfx950's Tree/LL window
+constexpr int kRemoteFlushChannels = 8;
+
+// Costs one task on a fresh single-node comm of arch gcn, where (cheapAlgo, cheapProto) is the cheapest cell.
+static AlgoSelectionResult RunAlgoSelection(const char* gcn, ncclFunc_t func, size_t count, rcclTuningMask algMask,
+                                            int force, int cheapAlgo, int cheapProto, AlgoInfoEntry entry = getAlgoInfo,
+                                            void (*prepare)(ncclComm*) = nullptr) {
+  AlgoInfoComm cc;
+  SetSingleGpuArch(&cc.base.topo(), gcn);
+  if (prepare) prepare(cc.get());
+  ScriptCellTime(cheapAlgo, cheapProto, 1.0f, 5.0f);
+  g_topoGetAlgoTimeCalls = 0;
+  g_rcclUpdateCollectiveProtocolCalls = 0;
+  ncclTaskColl task = CostTask(func);
+  task.count = count;
+  task.algMask = algMask;
+  task.forceAlgSelection = force;
+  ncclResult_t result = entry(cc.get(), &task, /*collNetSupport=*/0, /*nvlsSupport=*/0, /*numPipeOps=*/1, nullptr);
+  return {result,
+          static_cast<int>(task.algorithm),
+          static_cast<int>(task.protocol),
+          g_rcclUpdateCollectiveProtocolCalls,
+          g_topoGetAlgoTimeCalls,
+          static_cast<int>(task.nMaxChannels)};
+}
+
+static void ThirtyTwoChannels(ncclComm* comm) {
+  comm->nChannels = 32;
+}
+static void UsePivotRings(ncclComm* comm) {
+  comm->nChannels = 32;
+  comm->topo->pivotA2ANumBiRings = 3;
+}
+static void UseDefinedTree(ncclComm* comm) {
+  comm->nChannels = 32;
+  comm->topo->treeDefined = 1;
+}
+
+// Fake of the gfx120x protocol table at these sizes: whatever was chosen becomes SIMPLE.
+static void RewriteProtocolToSimple() {
+  g_rcclUpdateCollectiveProtocol = [](struct ncclComm*, size_t const&, struct ncclTaskColl* task) {
+    task->protocol = NCCL_PROTO_SIMPLE;
+  };
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedTreeMaskGfx1201AllReduce) {
+  // Ring is cheaper, but the per-call mask only allows Tree.
+  const auto gfx1201TreePick =
+    RunAlgoSelection("gfx1201", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  ASSERT_EQ(ncclSuccess, gfx1201TreePick.result);
+  ASSERT_LT(0, gfx1201TreePick.costQueries);
+  EXPECT_EQ(NCCL_ALGO_TREE, gfx1201TreePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, gfx1201TreePick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedTreeSimpleOnGfx1200AndGfx950) {
+  const auto gfx1200TreePick =
+    RunAlgoSelection("gfx1200", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  const auto gfx950TreeSimplePick =
+    RunAlgoSelection("gfx950", ncclFuncAllReduce, kOneKiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  ASSERT_EQ(ncclSuccess, gfx1200TreePick.result);
+  ASSERT_EQ(ncclSuccess, gfx950TreeSimplePick.result);
+  EXPECT_EQ(NCCL_ALGO_TREE, gfx1200TreePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, gfx1200TreePick.protocol);
+  EXPECT_EQ(NCCL_ALGO_TREE, gfx950TreeSimplePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, gfx950TreeSimplePick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedTreeLlProtoHookGfx1201) {
+  RewriteProtocolToSimple();
+  const auto treeLlHookPick =
+    RunAlgoSelection("gfx1201", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_LL), 1,
+                     NCCL_ALGO_TREE, NCCL_PROTO_LL);
+  ASSERT_EQ(ncclSuccess, treeLlHookPick.result);
+  ASSERT_EQ(1, treeLlHookPick.protoHookCalls);
+  EXPECT_EQ(NCCL_ALGO_TREE, treeLlHookPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_LL, treeLlHookPick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedRingLlProtoHookAllReduce) {
+  // The remote-flush channel count belongs to the reverted hook pick, so it must go with it.
+  RewriteProtocolToSimple();
+  g_rcclUpdateRemoteFlushAlgoProtoChannels = kRemoteFlushChannels;
+  const auto ringLlAllReducePick =
+    RunAlgoSelection("gfx1201", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_LL), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_LL, getAlgoInfo, ThirtyTwoChannels);
+  ASSERT_EQ(ncclSuccess, ringLlAllReducePick.result);
+  ASSERT_EQ(1, ringLlAllReducePick.protoHookCalls);
+  EXPECT_EQ(NCCL_ALGO_RING, ringLlAllReducePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_LL, ringLlAllReducePick.protocol);
+  EXPECT_EQ(32, ringLlAllReducePick.nMaxChannels);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedRingLlProtoHookAllGather) {
+  RewriteProtocolToSimple();
+  const auto ringLlAllGatherPick =
+    RunAlgoSelection("gfx1201", ncclFuncAllGather, size_t(1) << 19, GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_LL), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_LL);
+  ASSERT_EQ(ncclSuccess, ringLlAllGatherPick.result);
+  ASSERT_EQ(1, ringLlAllGatherPick.protoHookCalls);
+  EXPECT_EQ(NCCL_ALGO_RING, ringLlAllGatherPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_LL, ringLlAllGatherPick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedRingSimpleGfx950AllReduce) {
+  // The gfx950 heuristic favors Tree/LL at this size.
+  const auto gfx950RingSimplePick =
+    RunAlgoSelection("gfx950", ncclFuncAllReduce, kOneKiBFloats, GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_TREE, NCCL_PROTO_LL);
+  ASSERT_EQ(ncclSuccess, gfx950RingSimplePick.result);
+  ASSERT_LT(0, gfx950RingSimplePick.costQueries);
+  EXPECT_EQ(NCCL_ALGO_RING, gfx950RingSimplePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, gfx950RingSimplePick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedSymkNoWindowAllReduce) {
+  // The task reached general costing (no symmetric window), so no named kernel can run.
+  const auto symkForcedPick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET),
+                     1, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);
+  const auto symkExportPick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET),
+                     1, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE, ncclGetAlgoInfo);
+  EXPECT_EQ(ncclInvalidArgument, symkForcedPick.result);
+  EXPECT_EQ(ncclInvalidArgument, symkExportPick.result);
+  EXPECT_EQ(0, symkForcedPick.costQueries);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedMaskPivotRingAllReduce) {
+  // Isolate topology overrides from the gfx950 and gfx120x heuristics.
+  const auto pivotTreeSimplePick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE, getAlgoInfo, UsePivotRings);
+  const auto pivotRingSimplePick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kOneMiBFloats, GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, getAlgoInfo, UsePivotRings);
+  const auto treeDefinedRingPick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, getAlgoInfo, UseDefinedTree);
+  ASSERT_EQ(ncclSuccess, pivotTreeSimplePick.result);
+  ASSERT_EQ(ncclSuccess, pivotRingSimplePick.result);
+  ASSERT_EQ(ncclSuccess, treeDefinedRingPick.result);
+  EXPECT_EQ(NCCL_ALGO_TREE, pivotTreeSimplePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, pivotTreeSimplePick.protocol);
+  EXPECT_EQ(NCCL_ALGO_RING, pivotRingSimplePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, pivotRingSimplePick.protocol);
+  EXPECT_EQ(NCCL_ALGO_RING, treeDefinedRingPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, treeDefinedRingPick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_AutomaticSelectionKeepsPlatformDefaults) {
+  const auto autoPick = RunAlgoSelection("gfx1200", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask(), 1,
+                                         NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);
+  const auto unsatisfiedFallbackPick =
+    RunAlgoSelection("gfx1200", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_NVLS, NCCL_PROTO_SIMPLE), 0,
+                     NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);
+  const auto gfx950AutoPick = RunAlgoSelection("gfx950", ncclFuncAllReduce, kOneKiBFloats, rcclTuningMask(), 1,
+                                               NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  const auto pivotAutoPick = RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask(), 1,
+                                              NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE, getAlgoInfo, UsePivotRings);
+  const auto treeDefinedAutoPick = RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask(), 1,
+                                                    NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, getAlgoInfo, UseDefinedTree);
+  ASSERT_EQ(ncclSuccess, autoPick.result);
+  ASSERT_EQ(ncclSuccess, unsatisfiedFallbackPick.result);
+  ASSERT_EQ(ncclSuccess, gfx950AutoPick.result);
+  ASSERT_EQ(ncclSuccess, pivotAutoPick.result);
+  ASSERT_EQ(ncclSuccess, treeDefinedAutoPick.result);
+  EXPECT_EQ(NCCL_ALGO_RING, autoPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, autoPick.protocol);
+  EXPECT_EQ(NCCL_ALGO_RING, unsatisfiedFallbackPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, unsatisfiedFallbackPick.protocol);
+  EXPECT_EQ(NCCL_ALGO_TREE, gfx950AutoPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_LL, gfx950AutoPick.protocol);
+  EXPECT_EQ(NCCL_ALGO_RING, pivotAutoPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, pivotAutoPick.protocol);
+  EXPECT_EQ(NCCL_ALGO_TREE, treeDefinedAutoPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, treeDefinedAutoPick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_EnvForcedFlagIgnoresPerCallMask) {
+  // NCCL_ALGO is cached in a function-local static, so only its forced[] half is modeled: the per-call TREE
+  // mask is ignored and the Navi override still applies.
+  const auto envForcedPick =
+    RunAlgoSelection("gfx1201", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE, getAlgoInfo,
+                     [](ncclComm* comm) { comm->tuningContext.forced[ncclFuncAllReduce] = 1; });
+  ASSERT_EQ(ncclSuccess, envForcedPick.result);
+  EXPECT_EQ(NCCL_ALGO_RING, envForcedPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, envForcedPick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedRingMaskNaviStaysRing) {
+  const auto ringMaskPick =
+    RunAlgoSelection("gfx1201", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);
+  ASSERT_EQ(ncclSuccess, ringMaskPick.result);
+  EXPECT_EQ(NCCL_ALGO_RING, ringMaskPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, ringMaskPick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedTreeMaskNonNaviKeepsTree) {
+  const auto gfx942TreePick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  ASSERT_EQ(ncclSuccess, gfx942TreePick.result);
+  EXPECT_EQ(NCCL_ALGO_TREE, gfx942TreePick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, gfx942TreePick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_EmptyMaskProtoHookKeepsSimple) {
+  RewriteProtocolToSimple();
+  g_rcclUpdateRemoteFlushAlgoProtoChannels = kRemoteFlushChannels;
+  const auto emptyMaskHookPick = RunAlgoSelection("gfx1201", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask(), 1,
+                                                  NCCL_ALGO_TREE, NCCL_PROTO_LL, getAlgoInfo, ThirtyTwoChannels);
+  ASSERT_EQ(ncclSuccess, emptyMaskHookPick.result);
+  EXPECT_EQ(NCCL_ALGO_RING, emptyMaskHookPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, emptyMaskHookPick.protocol);
+  EXPECT_EQ(1, emptyMaskHookPick.protoHookCalls);
+  EXPECT_EQ(kRemoteFlushChannels, emptyMaskHookPick.nMaxChannels);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedNvlsMaskStillRejected) {
+  const auto nvlsForcedPick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, GeneralBit(NCCL_ALGO_NVLS, NCCL_PROTO_SIMPLE), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  ASSERT_LT(0, nvlsForcedPick.costQueries);
+  EXPECT_EQ(ncclInvalidArgument, nvlsForcedPick.result);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_SoftSymkNoWindowFallsBack) {
+  const auto softSymkPick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET),
+                     0, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE);
+  const auto softSymkExportPick =
+    RunAlgoSelection("gfx942", ncclFuncAllReduce, kFourMiBFloats, rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET),
+                     0, NCCL_ALGO_TREE, NCCL_PROTO_SIMPLE, ncclGetAlgoInfo);
+  EXPECT_EQ(ncclSuccess, softSymkPick.result);
+  EXPECT_EQ(ncclSuccess, softSymkExportPick.result);
+  EXPECT_EQ(NCCL_ALGO_TREE, softSymkPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, softSymkPick.protocol);
+}
+
+TEST_F(EnqueueMicrotest, AlgSelection_ForcedTreeLlGfx950KeepsTreeLl) {
+  const auto gfx950TreeLlPick =
+    RunAlgoSelection("gfx950", ncclFuncAllReduce, kOneKiBFloats, GeneralBit(NCCL_ALGO_TREE, NCCL_PROTO_LL), 1,
+                     NCCL_ALGO_RING, NCCL_PROTO_SIMPLE);
+  ASSERT_EQ(ncclSuccess, gfx950TreeLlPick.result);
+  EXPECT_EQ(NCCL_ALGO_TREE, gfx950TreeLlPick.algorithm);
+  EXPECT_EQ(NCCL_PROTO_LL, gfx950TreeLlPick.protocol);
+}

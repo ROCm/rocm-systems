@@ -1,0 +1,1 @@
+* Fixed RCCL tuning overrides that could silently replace a per-call `algSelection` with a different algorithm or protocol. A forced symmetric-only selection now returns `ncclInvalidArgument` when the collective reaches general kernel selection.
