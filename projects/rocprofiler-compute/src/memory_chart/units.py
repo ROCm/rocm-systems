@@ -10,7 +10,7 @@ on a chart has a unit with no rule here.
 
 import math
 from dataclasses import dataclass
-from typing import Any, Dict, Literal, Optional, Union
+from typing import Any, Dict, Literal, Mapping, Optional, Union
 
 from rocprof_compute_soc.metric_views.loader import MetricIdMap
 from utils.utils_common import metric_ids_by_name
@@ -51,6 +51,11 @@ _DISPLAY_UNITS: dict[str, DisplayUnit] = {
 def display_unit(unit: Optional[str]) -> Optional[DisplayUnit]:
     """The display rule for *unit*, or None if it has none."""
     return _DISPLAY_UNITS.get(unit)
+
+
+def unit_of(units: Mapping[str, str], metric_id: str) -> DisplayUnit:
+    """How the chart displays a metric, given the config units by metric id."""
+    return display_unit(units.get(metric_id)) or PLAIN
 
 
 def panel_units(panel_config: Dict[str, Any], id_map: MetricIdMap) -> Dict[str, str]:
