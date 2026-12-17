@@ -4751,6 +4751,17 @@ add_dependencies(
     rocjitsu_shared
     rocjitsu_test_bin
 )
+file(
+    RELATIVE_PATH
+    _rj_interposer_keeper_install_path
+    "${CMAKE_INSTALL_FULL_LIBDIR}"
+    "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu/rocjitsu-memory"
+)
+rj_add_test_path(
+    interposer_dup_test
+    RJ_INTERPOSER_KEEPER_INSTALL_PATH
+    "${_rj_interposer_keeper_install_path}"
+)
 if(RJ_INSTALL_TESTS)
     rj_install_test_target(interposer_dup_test)
 endif()
@@ -5259,6 +5270,7 @@ rj_add_interposer_test_suite(
     InterposerFreshForkTest
     ChildAndGrandchildInitializeIndependentBackends
     ChildFopenPreservesLibcModeSemantics
+    RelativePreloadPinsHelperAcrossChdirAndFork
 )
 
 # TSan cannot start backend threads after a multithreaded fork. Keep the

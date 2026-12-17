@@ -326,12 +326,15 @@ std::filesystem::path resolve_module_directory() {
   }
   // The interposer prepares its keeper from an ELF constructor. That can run
   // before this translation unit's dynamic initializers, but still precedes
-  // application code and any working-directory change. Resolve its spelling
-  // directly after InterposerContext has initialized the libc pass-throughs.
+  // application code and any working-directory change. Resolve and retain its
+  // spelling directly after InterposerContext has initialized the libc
+  // pass-throughs. A child forked before its first GPU access then inherits the
+  // original directory instead of reinterpreting a relative loader path.
 #if defined(RJ_DISABLE_INTERPOSER)
   return kModuleDirectory;
 #else
-  return capture_module_directory();
+  static const std::filesystem::path module_directory = capture_module_directory();
+  return module_directory;
 #endif
 }
 
