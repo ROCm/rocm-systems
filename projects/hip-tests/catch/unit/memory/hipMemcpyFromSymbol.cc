@@ -161,11 +161,18 @@ HIP_TEST_CASE(Unit_hipMemcpyToFromSymbol_DefaultKind) {
     hipGraphExec_t graph_exec{nullptr};
     HIP_CHECK(hipStreamCreate(&stream));
     HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
-    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(devSymbol), set, sizeof(int) * size, 0,
-                                     hipMemcpyDefault, stream));
-    HIP_CHECK(hipMemcpyFromSymbolAsync(result, HIP_SYMBOL(devSymbol), sizeof(int) * size, 0,
-                                       hipMemcpyDefault, stream));
+    // End the capture before asserting on these. hipStreamCaptureModeGlobal makes a
+    // leaked capture poison unrelated allocations process-wide, so a HIP_CHECK that
+    // throws out of the capture would take later test cases down with it.
+    const hipError_t to_err = hipMemcpyToSymbolAsync(HIP_SYMBOL(devSymbol), set,
+                                                     sizeof(int) * size, 0,
+                                                     hipMemcpyDefault, stream);
+    const hipError_t from_err = hipMemcpyFromSymbolAsync(result, HIP_SYMBOL(devSymbol),
+                                                         sizeof(int) * size, 0,
+                                                         hipMemcpyDefault, stream);
     HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    HIP_CHECK(to_err);
+    HIP_CHECK(from_err);
     HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
     HIP_CHECK(hipGraphLaunch(graph_exec, stream));
     HIP_CHECK(hipStreamSynchronize(stream));
