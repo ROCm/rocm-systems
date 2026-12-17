@@ -2345,73 +2345,29 @@ TEST(InstrumentorReplacement, SubvectorLoopPayloadsRemainPcDependent) {
   }
 }
 
-TEST(InstrumentorReplacement, RelocatableSymbolEndpointsKeepSectionRelativeCoordinates) {
+// A relocatable object is refused because only linked shared objects are rewritten.
+TEST(InstrumentorReplacement, RefusesARelocatableObject) {
   constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
   const util::FailureOr<uint32_t> maybe_nop = build_s_nop(0, arch);
   ASSERT_TRUE(maybe_nop.succeeded());
   const uint32_t nop = maybe_nop.value();
   const util::FailureOr<uint32_t> endpgm = build_s_endpgm(arch);
   ASSERT_TRUE(endpgm.succeeded());
-  for (const bool end_reference : {false, true}) {
-    SCOPED_TRACE(end_reference);
-    for (const uint64_t endpoint : {8u, 12u, 16u}) {
-      SCOPED_TRACE(endpoint);
-      std::vector<uint8_t> image =
-          test::make_gfx1200_kernel_elf({nop, nop, 0xbe8000ffu, 0x12345678u, endpgm.value()}, 0);
-      const AmdGpuCodeObject original(image.data(), image.size());
-      const Section &original_text = *original.text_sections().front();
-      std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
-      const std::vector<Elf64_Shdr>::iterator symbols =
-          std::ranges::find(sections, SHT_SYMTAB, &Elf64_Shdr::sh_type);
-      ASSERT_NE(symbols, sections.end());
-      Elf64_Ehdr header = {};
-      std::memcpy(&header, image.data(), sizeof(header));
-      header.e_type = ET_REL;
-      header.e_phoff = 0;
-      header.e_phnum = 0;
-      // Remove linked addresses with the program headers. Text growth must not
-      // shift inherited linked data addresses without their LOAD alignment.
-      for (Elf64_Shdr &section : sections) {
-        if ((section.sh_flags & SHF_ALLOC) != 0) {
-          section.sh_addr = 0;
-        }
-      }
-      // An ET_REL symbol remains section-relative even when sh_addr is nonzero.
-      sections[*original_text.sectionHeaderIndex()].sh_addr = 8;
-      const Elf64_Sym symbol = {
-          .st_name = 0,
-          .st_info = elf_symbol_info(kElfSymbolBindGlobal, kElfSymbolTypeNone),
-          .st_other = 0,
-          .st_shndx = static_cast<uint16_t>(*original_text.sectionHeaderIndex()),
-          .st_value = end_reference ? 0 : endpoint,
-          .st_size = end_reference ? endpoint : 0};
-      std::memcpy(image.data() + symbols->sh_offset + sizeof(Elf64_Sym), &symbol, sizeof(symbol));
-      std::memcpy(image.data(), &header, sizeof(header));
-      std::memcpy(image.data() + header.e_shoff, sections.data(),
-                  sections.size() * sizeof(Elf64_Shdr));
-      const std::vector<uint8_t> pristine = image;
-      const AmdGpuCodeObject source(image.data(), image.size());
-      ASSERT_TRUE(source.is_valid());
-      Instrumentor instrumentor(source, arch);
-      instrumentor.add_point(replacement_point(8, {0xbe8000ffu, 0x12345678u}, {nop, nop}));
-      const InstrumentedCodeObject result = instrumentor.patch();
-      if (endpoint == 12) {
-        expect_no_output(result);
-        ASSERT_TRUE(result.edit_error);
-        EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-        EXPECT_EQ(result.edit_error->offset, endpoint);
-      } else {
-        ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-        ASSERT_EQ(result.sites.size(), 1u);
-        expect_pure_replacements(source, result,
-                                 {{.offset = 8,
-                                   .expected = instruction_bytes({0xbe8000ffu, 0x12345678u}),
-                                   .replacement = instruction_bytes({nop, nop})}},
-                                 arch);
-      }
-      EXPECT_TRUE(test::source_image_matches(source, pristine));
-    }
-  }
+  std::vector<uint8_t> image =
+      test::make_gfx1200_kernel_elf({nop, nop, 0xbe8000ffu, 0x12345678u, endpgm.value()}, 0);
+  Elf64_Ehdr header = {};
+  std::memcpy(&header, image.data(), sizeof(header));
+  header.e_type = ET_REL;
+  std::memcpy(image.data(), &header, sizeof(header));
+  const std::vector<uint8_t> pristine = image;
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  Instrumentor instrumentor(source, arch);
+  instrumentor.add_point(replacement_point(8, {0xbe8000ffu, 0x12345678u}, {nop, nop}));
+  const InstrumentedCodeObject result = instrumentor.patch();
+  expect_no_output(result);
+  test_support::expect_elf_assumption_refusal(result.edit_error, ElfAssumption::LinkedSharedObject);
+  EXPECT_TRUE(test::source_image_matches(source, pristine));
 }
 
 // A loader write that ends at the .text boundary stays in the data section before it, so both

@@ -820,10 +820,13 @@ TEST(MakeTrampolinePlan, FillsCanonicalBodyAndCopiesSiteFields) {
 // 0.
 // Build a minimal gfx950 ELF whose .text holds @p words verbatim. Lets a test
 // embed a real multi-word instruction (e.g. an 8-byte SOP1 + literal) rather
-// than only s_nop fillers.
+// than only s_nop fillers. The object is linked (ET_DYN) without program
+// headers. Each allocated section's address is its file offset plus
+// kVaddrBase, so file offsets and addresses differ.
 std::vector<uint8_t>
 make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
                                 uint32_t machine_flags = EF_AMDGPU_MACH_AMDGCN_GFX950) {
+  constexpr uint64_t kVaddrBase = 0x1000;
   const uint64_t text_offset = 0x100;
   const uint64_t text_size = words.size() * sizeof(uint32_t);
   const uint64_t rodata_size = 4;
@@ -844,7 +847,7 @@ make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
-  ehdr.e_type = ET_REL;
+  ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
   ehdr.e_shoff = shoff;
@@ -865,6 +868,7 @@ make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
   shdrs[1].sh_name = text_name;
   shdrs[1].sh_type = SHT_PROGBITS;
   shdrs[1].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[1].sh_addr = kVaddrBase + text_offset;
   shdrs[1].sh_offset = text_offset;
   shdrs[1].sh_size = text_size;
   shdrs[1].sh_addralign = sizeof(uint32_t);
@@ -872,6 +876,7 @@ make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
   shdrs[2].sh_name = rodata_name;
   shdrs[2].sh_type = SHT_PROGBITS;
   shdrs[2].sh_flags = SHF_ALLOC;
+  shdrs[2].sh_addr = kVaddrBase + rodata_offset;
   shdrs[2].sh_offset = rodata_offset;
   shdrs[2].sh_size = rodata_size;
   shdrs[2].sh_addralign = sizeof(uint32_t);
@@ -917,7 +922,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
-  ehdr.e_type = ET_REL;
+  ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
   ehdr.e_shoff = shoff;
@@ -939,6 +944,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   shdrs[1].sh_name = text_name;
   shdrs[1].sh_type = SHT_PROGBITS;
   shdrs[1].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[1].sh_addr = text1_offset;
   shdrs[1].sh_offset = text1_offset;
   shdrs[1].sh_size = text1_size;
   shdrs[1].sh_addralign = sizeof(uint32_t);
@@ -946,6 +952,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   shdrs[2].sh_name = text_name; // also named ".text"
   shdrs[2].sh_type = SHT_PROGBITS;
   shdrs[2].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[2].sh_addr = text2_offset;
   shdrs[2].sh_offset = text2_offset;
   shdrs[2].sh_size = text2_size;
   shdrs[2].sh_addralign = sizeof(uint32_t);
@@ -953,6 +960,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   shdrs[3].sh_name = rodata_name;
   shdrs[3].sh_type = SHT_PROGBITS;
   shdrs[3].sh_flags = SHF_ALLOC;
+  shdrs[3].sh_addr = rodata_offset;
   shdrs[3].sh_offset = rodata_offset;
   shdrs[3].sh_size = rodata_size;
   shdrs[3].sh_addralign = sizeof(uint32_t);

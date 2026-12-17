@@ -1446,6 +1446,9 @@ struct MovedStorage {
   }
   Elf64_Ehdr header{};
   std::memcpy(&header, image.data(), sizeof(header));
+  if (header.e_type != ET_DYN) {
+    return ElfAssumption::LinkedSharedObject;
+  }
   if (header.e_shentsize != sizeof(Elf64_Shdr) ||
       (header.e_phnum != 0 && header.e_phentsize != sizeof(Elf64_Phdr))) {
     return ElfAssumption::WellFormedTables;
@@ -1574,6 +1577,8 @@ std::string_view elf_assumption_message(ElfAssumption assumption) {
     return "a loader relocation names an absolute symbol";
   case ElfAssumption::RepairableMovedDescriptors:
     return "a kernel descriptor in storage that text growth moves is not one the patcher repairs";
+  case ElfAssumption::LinkedSharedObject:
+    return "the code object is not a linked shared object (ET_DYN)";
   }
   return "the code object does not satisfy an ELF layout assumption";
 }

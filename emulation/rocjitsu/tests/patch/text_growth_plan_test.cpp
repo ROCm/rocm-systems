@@ -1278,6 +1278,15 @@ TEST(ElfAssumptions, HoldForTheDefaultLayout) {
   EXPECT_EQ(broken_assumption(make_relocation_elf(records)), std::nullopt);
 }
 
+// ROCr loads only linked shared objects; a relocatable object still awaits the linker's writes.
+TEST(ElfAssumptions, RequireALinkedSharedObject) {
+  std::vector<uint8_t> image = make_storage_elf();
+  Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  header.e_type = ET_REL;
+  test_support::write_elf_struct_for_test(image, 0, header);
+  EXPECT_EQ(broken_assumption(image), ElfAssumption::LinkedSharedObject);
+}
+
 // The checks assume a code object the loader accepted; verify() refuses any other.
 TEST(ElfAssumptions, RefuseAnInvalidObject) {
   std::vector<uint8_t> image = make_storage_elf();

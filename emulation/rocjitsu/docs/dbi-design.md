@@ -535,11 +535,14 @@ each assumption and the code that relies on it:
 - **Repairable descriptors.** Every `*.kd` symbol in moved storage is a 64-byte
   global object, so the patcher recognizes the descriptor and repairs its entry
   offset.
+- **Linked shared object.** The code object is `ET_DYN`, the only kind ROCr
+  loads. In a relocatable object the linker still writes descriptor entries and
+  PC-relative literals from relocation records the rewrite does not update.
 
 These assumptions narrow what rocjitsu rewrites. Some hand-built layouts that
 earlier versions accepted are refused, such as a second executable section below
-`.text`, a loader write no section covers, or a LOAD above `.text` whose bytes
-come first in the file.
+`.text`, a loader write no section covers, a LOAD above `.text` whose bytes
+come first in the file, or a relocatable (`ET_REL`) object.
 
 #### Text growth safety
 
@@ -563,8 +566,7 @@ For `ET_DYN` images, relocation write addresses are addresses only in
 target-less relocation sections and in sections that target loaded storage;
 offsets into non-allocated metadata are section-relative and stay. Wherever a
 write address is an address, a RELATIVE64 addend at or above the old `.text` end
-follows the same rule. In other images, relocation offsets and addends are
-section-relative and stay. An `R_AMDGPU_NONE` record outside a target-less
+follows the same rule. An `R_AMDGPU_NONE` record outside a target-less
 `RELA` section is never applied, so its write address moves when the plan can
 move it and otherwise stays; it never refuses growth. When the caller supplies a
 code offset map, RELATIVE64 addends into `.text` and symbols defined in `.text`

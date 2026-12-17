@@ -1222,43 +1222,24 @@ TEST(CheckedTextEdits, RejectsRelativeReferenceBeforePartialRelocationTail) {
 
 // Replace the descriptor symbol with a text label. These probe-free edits do not
 // need a descriptor; keeping its old name would make this label look like one.
-std::vector<uint8_t> with_text_symbol(uint64_t start, uint64_t size, bool relocatable) {
+std::vector<uint8_t> with_text_symbol(uint64_t start, uint64_t size) {
   std::vector<uint8_t> image = make_mixed_width_kernel_elf();
   const AmdGpuCodeObject original(image.data(), image.size());
   const Section &text = *original.text_sections().front();
-  std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
-  const std::vector<Elf64_Shdr>::iterator symbols =
+  const std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
+  const std::vector<Elf64_Shdr>::const_iterator symbols =
       std::ranges::find(sections, SHT_SYMTAB, &Elf64_Shdr::sh_type);
   EXPECT_NE(symbols, sections.end());
   if (symbols == sections.end()) {
     return {};
   }
-  Elf64_Ehdr header = {};
-  std::memcpy(&header, image.data(), sizeof(header));
-  if (relocatable) {
-    header.e_type = ET_REL;
-    header.e_phoff = 0;
-    header.e_phnum = 0;
-    // Drop linked addresses along with the load segments. Otherwise growing
-    // .text shifts .rodata without a segment alignment to preserve its layout.
-    for (Elf64_Shdr &section : sections) {
-      if ((section.sh_flags & SHF_ALLOC) != 0) {
-        section.sh_addr = 0;
-      }
-    }
-    // A nonzero section address makes erroneous subtraction observable: the
-    // interior label at section offset 12 must not be normalized to offset 4.
-    sections[*text.sectionHeaderIndex()].sh_addr = 8;
-  }
   const Elf64_Sym symbol = {.st_name = 0,
                             .st_info = elf_symbol_info(kElfSymbolBindGlobal, kElfSymbolTypeNone),
                             .st_other = 0,
                             .st_shndx = static_cast<uint16_t>(*text.sectionHeaderIndex()),
-                            .st_value = relocatable ? start : text.vaddr() + start,
+                            .st_value = text.vaddr() + start,
                             .st_size = size};
   std::memcpy(image.data() + symbols->sh_offset + sizeof(Elf64_Sym), &symbol, sizeof(symbol));
-  std::memcpy(image.data(), &header, sizeof(header));
-  std::memcpy(image.data() + header.e_shoff, sections.data(), sections.size() * sizeof(Elf64_Shdr));
   return image;
 }
 
@@ -1342,69 +1323,59 @@ TEST(CheckedTextEdits, AllowsSupportedSymbolReferencesBeforePartialRelocationTai
   }
 }
 
+// A relocation section that names its target section is not dynamic. Its RELATIVE64 references
+// follow the same allocation policy as a dynamic section's.
 TEST(CheckedTextEdits, NonDynamicRelativeReferencesFollowSharedAllocationPolicy) {
-  constexpr Elf_Half kEtExec = 2;
-  for (const Elf_Half elf_type : {ET_REL, kEtExec}) {
-    SCOPED_TRACE(elf_type);
-    for (const bool nonallocated_metadata : {false, true}) {
-      SCOPED_TRACE(nonallocated_metadata);
-      std::vector<uint8_t> image =
-          with_relative64_reference(make_mixed_width_kernel_elf(), 12, nonallocated_metadata);
-      const AmdGpuCodeObject original(image.data(), image.size());
-      ASSERT_TRUE(original.is_valid());
-      std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
-      Elf64_Shdr &relocs = sections.back();
-      Elf64_Rela relocation = {};
-      std::memcpy(&relocation, image.data() + relocs.sh_offset, sizeof(relocation));
-      if (!nonallocated_metadata) {
-        const std::vector<Elf64_Shdr>::const_iterator data =
-            std::ranges::find_if(sections, [&](const Elf64_Shdr &section) {
-              return (section.sh_flags & SHF_ALLOC) != 0 &&
-                     relocation.r_offset >= section.sh_addr &&
-                     relocation.r_offset - section.sh_addr < section.sh_size;
-            });
-        ASSERT_NE(data, sections.end());
-        relocs.sh_info = static_cast<uint32_t>(data - sections.begin());
-      }
-      // ET_REL places are relative to sh_info; ET_EXEC keeps the virtual place.
-      if (elf_type == ET_REL) {
-        relocation.r_offset = 0;
-      }
-      Elf64_Ehdr header = {};
-      std::memcpy(&header, image.data(), sizeof(header));
-      header.e_type = elf_type;
-      std::memcpy(image.data(), &header, sizeof(header));
-      std::memcpy(image.data() + header.e_shoff, sections.data(),
-                  sections.size() * sizeof(Elf64_Shdr));
-      std::memcpy(image.data() + relocs.sh_offset, &relocation, sizeof(relocation));
-
-      const AmdGpuCodeObject object(image.data(), image.size());
-      ASSERT_TRUE(object.is_valid());
-      const CodeObjectPatcher patcher(object);
-      ASSERT_FALSE(patcher.has_relocations_within_text());
-      ASSERT_FALSE(patcher.has_unsupported_relocation_to_text());
-      TextEditError error;
-      Instrumentor facts(object, source_architecture(object));
-      const InstructionBoundaries *context = facts.instruction_boundaries(error);
-      ASSERT_NE(context, nullptr) << error.message;
-      const std::vector<uint8_t> original_image = image;
-      const std::vector<ReplacementEdit> edits = make_mixed_width_nop_edits();
-      const FailureOr<InstrumentedCodeObject> result = apply_replacements(object, edits, error);
-      if (nonallocated_metadata) {
-        ASSERT_TRUE(result.succeeded()) << error.message;
-        EXPECT_TRUE(matches_checked_output(object, edits, result.value().elf_bytes));
-      } else {
-        EXPECT_TRUE(result.failed());
-        EXPECT_EQ(error.code, TextEditErrorCode::UnsupportedReferences) << error.message;
-        EXPECT_EQ(error.offset, 12u);
-      }
-      EXPECT_TRUE(test::source_image_matches(object, original_image));
-      // An interior reference does not prohibit unrelated edits to the same source.
-      const std::span<const ReplacementEdit> first(edits.data(), 1);
-      const FailureOr<InstrumentedCodeObject> unrelated = apply_replacements(object, first, error);
-      ASSERT_TRUE(unrelated.succeeded()) << error.message;
-      EXPECT_TRUE(matches_checked_output(object, first, unrelated.value().elf_bytes));
+  for (const bool nonallocated_metadata : {false, true}) {
+    SCOPED_TRACE(nonallocated_metadata);
+    std::vector<uint8_t> image =
+        with_relative64_reference(make_mixed_width_kernel_elf(), 12, nonallocated_metadata);
+    const AmdGpuCodeObject original(image.data(), image.size());
+    ASSERT_TRUE(original.is_valid());
+    std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
+    Elf64_Shdr &relocs = sections.back();
+    // Nonallocated metadata already names .shstrtab as its target.
+    if (!nonallocated_metadata) {
+      const Elf64_Rela relocation =
+          test_support::read_elf_struct_for_test<Elf64_Rela>(image, relocs.sh_offset);
+      const std::vector<Elf64_Shdr>::const_iterator data =
+          std::ranges::find_if(sections, [&](const Elf64_Shdr &section) {
+            return (section.sh_flags & SHF_ALLOC) != 0 && relocation.r_offset >= section.sh_addr &&
+                   relocation.r_offset - section.sh_addr < section.sh_size;
+          });
+      ASSERT_NE(data, sections.end());
+      relocs.sh_info = static_cast<uint32_t>(data - sections.begin());
     }
+    const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+    std::memcpy(image.data() + header.e_shoff, sections.data(),
+                sections.size() * sizeof(Elf64_Shdr));
+
+    const AmdGpuCodeObject object(image.data(), image.size());
+    ASSERT_TRUE(object.is_valid());
+    const CodeObjectPatcher patcher(object);
+    ASSERT_FALSE(patcher.has_relocations_within_text());
+    ASSERT_FALSE(patcher.has_unsupported_relocation_to_text());
+    TextEditError error;
+    Instrumentor facts(object, source_architecture(object));
+    const InstructionBoundaries *context = facts.instruction_boundaries(error);
+    ASSERT_NE(context, nullptr) << error.message;
+    const std::vector<uint8_t> original_image = image;
+    const std::vector<ReplacementEdit> edits = make_mixed_width_nop_edits();
+    const FailureOr<InstrumentedCodeObject> result = apply_replacements(object, edits, error);
+    if (nonallocated_metadata) {
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      EXPECT_TRUE(matches_checked_output(object, edits, result.value().elf_bytes));
+    } else {
+      EXPECT_TRUE(result.failed());
+      EXPECT_EQ(error.code, TextEditErrorCode::UnsupportedReferences) << error.message;
+      EXPECT_EQ(error.offset, 12u);
+    }
+    EXPECT_TRUE(test::source_image_matches(object, original_image));
+    // An interior reference does not prohibit unrelated edits to the same source.
+    const std::span<const ReplacementEdit> first(edits.data(), 1);
+    const FailureOr<InstrumentedCodeObject> unrelated = apply_replacements(object, first, error);
+    ASSERT_TRUE(unrelated.succeeded()) << error.message;
+    EXPECT_TRUE(matches_checked_output(object, first, unrelated.value().elf_bytes));
   }
 }
 
@@ -2290,24 +2261,32 @@ TEST(CheckedTextEdits, InstrumentorChecksSymbolStartAndEndReferences) {
     for (const uint64_t endpoint : {8u, 12u, 16u}) {
       SCOPED_TRACE(endpoint);
       const std::vector<uint8_t> image =
-          with_text_symbol(end_reference ? 0 : endpoint, end_reference ? endpoint : 0, false);
+          with_text_symbol(end_reference ? 0 : endpoint, end_reference ? endpoint : 0);
       expect_reference_result(image, 8,
                               endpoint == 12 ? std::optional<uint64_t>(12) : std::nullopt);
     }
   }
 }
 
-TEST(CheckedTextEdits, RelocatableSymbolsKeepSectionOffsetsWithNonzeroSectionAddress) {
-  for (const bool end_reference : {false, true}) {
-    SCOPED_TRACE(end_reference);
-    for (const uint64_t endpoint : {8u, 12u, 16u}) {
-      SCOPED_TRACE(endpoint);
-      const std::vector<uint8_t> image =
-          with_text_symbol(end_reference ? 0 : endpoint, end_reference ? endpoint : 0, true);
-      expect_reference_result(image, 8,
-                              endpoint == 12 ? std::optional<uint64_t>(12) : std::nullopt);
-    }
-  }
+// A relocatable object is refused because only linked shared objects are rewritten.
+TEST(CheckedTextEdits, InstrumentorRefusesARelocatableObject) {
+  std::vector<uint8_t> image = make_mixed_width_kernel_elf();
+  Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  header.e_type = ET_REL;
+  test_support::write_elf_struct_for_test(image, 0, header);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  Instrumentor instrumentor(object, kArch);
+  instrumentor.add_point_by_offset(8);
+  const Instrumentor::ValidationResult validated = instrumentor.validate_points();
+  EXPECT_TRUE(validated.sites.empty());
+  test_support::expect_elf_assumption_refusal(validated.edit_error,
+                                              ElfAssumption::LinkedSharedObject);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  EXPECT_TRUE(result.elf_bytes.empty());
+  EXPECT_TRUE(result.sites.empty());
+  test_support::expect_elf_assumption_refusal(result.edit_error, ElfAssumption::LinkedSharedObject);
+  EXPECT_TRUE(test::source_image_matches(object, image));
 }
 
 TEST(CheckedTextEdits, InstrumentorChecksDescriptorEntryInsideAnchor) {
