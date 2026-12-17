@@ -1322,6 +1322,7 @@ std::string Bf16Family(const void* kernel) {
     AddBf16Families<4>(m);
     AddBf16Families<8>(m);
     m[KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16>)] = "LL peer-parallel";
+    m[KernelPtr(&dda::common::ddaAllReduceFlatLLPeerPar<bf16, true>)] = "LL peer-parallel";
     return m;
   }();
   const auto it = families.find(kernel);

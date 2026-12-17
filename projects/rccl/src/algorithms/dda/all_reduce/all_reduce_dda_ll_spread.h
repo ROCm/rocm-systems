@@ -324,7 +324,10 @@ __launch_bounds__(kDdaLLSpreadThreads)
 
 // LL one-shot with its (peer, packet) items spread over a block's threads, for comms with many peers. Each packet folds
 // ranks 0..n-1 in rank order, bitwise the LL one-shot's result, on the LL one-shot's scratch layout, slots and epoch.
-template <typename T>
+//
+// kInPlace: sendbuff == recvbuff. It reads its input through recvbuff and never dereferences sendbuff, so
+// __restrict__ on both holds.
+template <typename T, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(kDdaLLSpreadThreads)
 #endif
@@ -345,7 +348,7 @@ __launch_bounds__(kDdaLLSpreadThreads)
   const size_t peerUnits = (size_t)(nRanks - 1) * len;
   const uint32_t len32 = len > 0 ? (uint32_t)len : 1u;
   const size_t passPkts = ddaLLSpreadPassPkts(nRanks);
-  const uint32_t* in = reinterpret_cast<const uint32_t*>(sendbuff);
+  const uint32_t* in = reinterpret_cast<const uint32_t*>(kInPlace ? recvbuff : sendbuff);
   uint32_t* out = reinterpret_cast<uint32_t*>(recvbuff);
   const size_t tid = threadIdx.x;
   const size_t nthr = blockDim.x;

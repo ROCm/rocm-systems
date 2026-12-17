@@ -448,9 +448,19 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
     INFO(NCCL_COLL, "DDA fabric AllReduce LL peer-parallel one-shot: nRanks=%d bytes=%zu nPk=%zu grid=%u block=%u",
          nRanks, bytes, nPk, grid.x, block.x);
     const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-    hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatLLPeerPar<T>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          count, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
+    // Every instance takes the same arguments; only kInPlace differs.
+    auto launch = [&](auto kernel) {
+      hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                            static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), count, comm->rank, nRanks,
+                            epochDev, epochLen, bankSize, params);
+    };
+    // In place, the kInPlace instance reads its input through recvbuff (all_reduce_dda_ll_spread.h).
+    const bool inPlace = sendbuff == recvbuff;
+    if (inPlace) {
+      launch(dda::common::ddaAllReduceFlatLLPeerPar<T, true>);
+    } else {
+      launch(dda::common::ddaAllReduceFlatLLPeerPar<T>);
+    }
     CUDACHECK(cudaGetLastError());
     return ncclSuccess;
   }
