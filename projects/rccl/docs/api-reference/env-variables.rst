@@ -1868,7 +1868,8 @@ threshold table introduced for gfx1250.
           where messages above about 270 MiB take the non-DDA path. Rounded up to
           4 KiB. Must match on every rank.
       - | ``603979776`` (576 MiB, default)
-        | ``0``: No LL128 region; every DDA LL128 tier is skipped.
+        | ``0``: No LL128 region; every DDA LL128 tier is skipped. For
+          ``ncclAllReduce`` the DDA LL tier then launches no LL128 kernel either.
 
     * - | ``RCCL_DDA_THRESHOLD``
         | Upper bound in bytes for the DDA VMM/Simple tier per collective.
