@@ -4040,10 +4040,16 @@ pub fn amdsmi_get_gpu_available_counters(
 /// This function retrieves information about GPU compute processes. In a PID namespace other than
 /// the host's, such as that of a container that does not share the host's, it lists the processes
 /// of that namespace that have `/dev/kfd` open, by their PIDs there, with `vram_usage`,
-/// `sdma_usage`, `cu_occupancy` and `evicted_time` not available, and leaves out those whose open
-/// files the caller may not read. Where it cannot read the namespace's processes at all, it
-/// returns an error. Where `statx()` is refused, it also leaves out a process whose `/dev/kfd` fd
-/// links outside `/dev/`.
+/// `sdma_usage`, `cu_occupancy` and `evicted_time` not available. A program that cannot read
+/// `/proc/self/ns/pid` counts as in another PID namespace. It leaves out the processes whose open
+/// files the caller may not read, such as another user's when the caller lacks `CAP_SYS_PTRACE`.
+/// Where it cannot read the namespace's processes at all, it returns an error rather than list
+/// none: [`AmdsmiStatusT::AmdsmiStatusNotSupported`] without `/proc` or its devices file, or where
+/// a seccomp profile refuses it a call it needs: the read of directory entries, or both `statx()`
+/// and `fstatat()` for a process with an fd that links under `/dev/`;
+/// [`AmdsmiStatusT::AmdsmiStatusNoPerm`] where the caller may not open `/proc/devices` or list
+/// `/proc`; otherwise another error for the read that failed. Where `statx()` is refused, a
+/// process whose `/dev/kfd` fd links outside `/dev/` is not found.
 ///
 /// # Arguments
 ///
@@ -4054,7 +4060,9 @@ pub fn amdsmi_get_gpu_available_counters(
 ///
 /// * `AmdsmiResult<(Vec<AmdsmiProcessInfoT>, u32)>` - Returns `Ok((Vec<AmdsmiProcessInfoT>, u32))` containing a list of [`AmdsmiProcessInfoT`] and the number of items if successful, or an error if it fails.
 ///   A statistic that cannot be read is all-ones (`u64::MAX` for `vram_usage` and `sdma_usage`,
-///   `u32::MAX` for `cu_occupancy` and `evicted_time`), which means not available.
+///   `u32::MAX` for `cu_occupancy` and `evicted_time`), which means not available. A process that
+///   exits during the read keeps its `process_id`, with zero usage and a `cu_occupancy` that is not
+///   available.
 ///
 /// # Example
 ///
@@ -4127,8 +4135,10 @@ pub fn amdsmi_get_gpu_compute_process_info() -> AmdsmiResult<(Vec<AmdsmiProcessI
 /// This function retrieves information about a specific GPU compute process identified by its PID.
 /// A statistic with all bits set is not available. In a PID namespace other than the host's, `pid`
 /// is a process of that namespace, which is found only if it has `/dev/kfd` open, and its
-/// `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available. Where `statx()`
-/// is refused, a process whose `/dev/kfd` fd links outside `/dev/` is not found.
+/// `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available. Where the
+/// namespace's processes cannot be read at all, the call returns an error, as
+/// [`amdsmi_get_gpu_compute_process_info`] does. Where `statx()` is refused, a process whose
+/// `/dev/kfd` fd links outside `/dev/` is not found.
 ///
 /// # Arguments
 ///
@@ -4164,7 +4174,10 @@ pub fn amdsmi_get_gpu_compute_process_info() -> AmdsmiResult<(Vec<AmdsmiProcessI
 ///
 /// # Errors
 ///
-/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_info_by_pid` call fails.
+/// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_info_by_pid` call fails,
+/// including [`AmdsmiStatusT::AmdsmiStatusNotFound`] if `pid` has no KFD process or it exited during
+/// the read, and [`AmdsmiStatusT::AmdsmiStatusNoPerm`] if, in a PID namespace other than the host's,
+/// the caller may not read the open files of `pid`.
 pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<AmdsmiProcessInfoT> {
     let mut proc_info = MaybeUninit::<AmdsmiProcessInfoT>::uninit();
     call_unsafe!(amdsmi_wrapper::amdsmi_get_gpu_compute_process_info_by_pid(
@@ -4225,7 +4238,9 @@ pub fn amdsmi_get_gpu_compute_process_info_by_pid(pid: u32) -> AmdsmiResult<Amds
 /// # Errors
 ///
 /// This function will return the error in [`AmdsmiStatusT`] if the underlying `amdsmi_wrapper::amdsmi_get_gpu_compute_process_gpus` call fails,
-/// including [`AmdsmiStatusT::AmdsmiStatusInsufficientSize`] when the process keeps adding GPUs through three attempts.
+/// including [`AmdsmiStatusT::AmdsmiStatusInsufficientSize`] when the process keeps adding GPUs through three attempts,
+/// and [`AmdsmiStatusT::AmdsmiStatusNoPerm`] if, in a PID namespace other than the host's, the
+/// caller may not read the open files of `pid`.
 pub fn amdsmi_get_gpu_compute_process_gpus(pid: u32) -> AmdsmiResult<Vec<u32>> {
     // As in amdsmi_get_gpu_compute_process_info(), count again when the process
     // starts using another GPU between the count and the read.
@@ -6243,9 +6258,13 @@ pub fn amdsmi_get_gpu_total_ecc_count(
 /// for the specified processor. In a PID namespace other than the host's, such as that of a
 /// container that does not share the host's, the list holds the processes of that namespace that
 /// have `/dev/kfd` open, by their PIDs there, on the GPUs [`amdsmi_get_gpu_compute_process_gpus`]
-/// reports for them (that function reuses a read for up to half a second); their `cu_occupancy`,
-/// `evicted_time` and `sdma_usage` are not available. Where `statx()` is refused, it leaves out a
-/// process whose `/dev/kfd` fd links outside `/dev/`.
+/// reports for them (that function reuses a read for up to half a second). It leaves out the
+/// processes whose open files the caller may not read, such as another user's when the caller
+/// lacks `CAP_SYS_PTRACE`, and returns an error where it cannot read the namespace's processes at
+/// all (see [`amdsmi_get_gpu_compute_process_info`]). Where `statx()` is refused, it also leaves
+/// out a process whose `/dev/kfd` fd links outside `/dev/`. Their `name`, `container_name`,
+/// `memory_usage` and `engine_usage` come from their own files, and their `cu_occupancy`,
+/// `evicted_time` and `sdma_usage` are not available.
 ///
 /// # Arguments
 ///
