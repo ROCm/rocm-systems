@@ -64,6 +64,14 @@ const GuestRegionMap::Window *GuestRegionMap::containing(uint64_t guest_phys) co
   return &candidate;
 }
 
+bool GuestRegionMap::overlaps(uint64_t guest_phys, uint64_t length) const {
+  if (length == 0) {
+    return false;
+  }
+  const auto next = regions_.lower_bound(guest_phys);
+  return (next != regions_.end() && next->first - guest_phys < length) || containing(guest_phys);
+}
+
 std::size_t GuestRegionMap::bytes_until_end(uint64_t guest_phys) const {
   const Window *window = containing(guest_phys);
   if (window == nullptr) {

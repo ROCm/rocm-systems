@@ -15,6 +15,7 @@
 #include "rocjitsu/vm/amdgpu/pci/scratch_pci_device.h"
 #include "rocjitsu/vm/amdgpu/sdma_packet_processor.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
+#include "rocjitsu/vm/soc.h"
 #include "rocjitsu/vmm/vfu/vfio_device_host.h"
 #include "rocjitsu/vmm/vfu/vfio_target_grants.h"
 #include "simdojo/sim/simulation.h"
@@ -1552,7 +1553,6 @@ class Gfx950SnoopedPeer : public testing::TestWithParam<rocjitsu::config::System
 TEST_P(Gfx950SnoopedPeer, UsesOnlyALiveInfinityFabricRouteAndRechecksTheLeaf) {
   using rocjitsu::amdgpu::DeviceCacheCoherence;
   using rocjitsu::amdgpu::GfxPageTableTranslator;
-  using rocjitsu::amdgpu::GfxVmConfig;
   using rocjitsu::amdgpu::GpuVm;
   using rocjitsu::amdgpu::VmAccessOutcome;
   using rocjitsu::amdgpu::VmTransferToken;
@@ -2363,6 +2363,220 @@ private:
   rocjitsu::GpuPciDevice &gpu_;
   std::future<bool> engine_;
 };
+
+TEST(VfioDeviceHost, GpuAccessesUseTheCurrentEnabledLocalDoorbellBar) {
+  using rocjitsu::GpuPciDevice;
+  using simdojo::DmaAccessOutcome;
+  rocjitsu::config::KfdDeviceConfig config;
+  config.gfx_target_version = 90500;
+  config.device_id = 0x75a0;
+  config.local_mem_size = 16 * 1024 * 1024;
+  simdojo::SimulationEngine engine({.num_threads = 1});
+  auto bus = std::make_unique<simdojo::CompositeComponent>("pci");
+  auto gpu = std::make_unique<GpuPciDevice>("gpu", rocjitsu::gpu_pci_spec_from_config(config, {}),
+                                            nullptr);
+  ASSERT_TRUE(gpu->usable());
+  auto &device = *gpu;
+  bus->add_child(std::move(gpu));
+  engine.topology().set_root(std::move(bus));
+  ASSERT_TRUE(engine.create().succeeded());
+  rocjitsu::test::ScopedTempDirectory runtime;
+  ASSERT_TRUE(initialize_runtime_directory(runtime, "rj-v-"));
+  const std::string socket = runtime.path() + "/v.sock";
+  rocjitsu::VfioDeviceHost host(socket, device);
+  ASSERT_TRUE(host.build());
+  std::jthread serving([&](std::stop_token stop) { (void)host.run(stop); });
+  rocjitsu::test::VfioUserClient client;
+  ASSERT_TRUE(client.connect(socket));
+  const auto configure = [&](uint64_t address, bool enabled) {
+    const auto low = std::bit_cast<std::array<std::byte, 4>>(static_cast<uint32_t>(address) | 0xcu);
+    const auto high = std::bit_cast<std::array<std::byte, 4>>(static_cast<uint32_t>(address >> 32));
+    const auto command =
+        std::bit_cast<std::array<std::byte, 2>>(static_cast<uint16_t>(enabled ? 2 : 0));
+    return client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 0x18, low) &&
+           client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 0x1c, high) &&
+           client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 4, command) &&
+           finish_protocol_request(client);
+  };
+  constexpr uint64_t kBase = 0xc0c0000000;
+  constexpr uint64_t kOffset = 0x4800;
+  constexpr uint64_t kAddress = kBase + kOffset;
+  const auto data = std::bit_cast<std::array<std::byte, 8>>(uint64_t{0x12345678'98765432});
+  const std::array<std::byte, 8> zeros{};
+  std::array<std::byte, 8> observed{};
+  ASSERT_TRUE(configure(kBase, false));
+  EXPECT_EQ(host.write_outcome(kAddress, data), DmaAccessOutcome::Faulted);
+  ASSERT_TRUE(configure(kBase, true));
+  EXPECT_EQ(host.write_outcome(kAddress + 1, data), DmaAccessOutcome::Faulted);
+  EXPECT_EQ(host.write_outcome(kAddress, std::span(data).first(4)), DmaAccessOutcome::Complete);
+  // The PCI function is the sole event source. A store to its shadow alone
+  // would leave the engine quiescent here.
+  ASSERT_TRUE(engine.step());
+  EXPECT_EQ(host.write_outcome(kAddress, data), DmaAccessOutcome::Complete);
+  ASSERT_TRUE(engine.step());
+  ASSERT_TRUE(client.region_read(GpuPciDevice::kDoorbellBar, kOffset, observed));
+  EXPECT_EQ(observed, data);
+  observed = {};
+  EXPECT_EQ(host.read_outcome(kAddress, observed), DmaAccessOutcome::Complete);
+  EXPECT_EQ(observed, data);
+  EXPECT_EQ(host.compare_exchange(kAddress, 8, 0, 42).outcome, DmaAccessOutcome::Faulted);
+
+  // An ordinary IOVA still targets its DMA mapping even when the guest
+  // assigns a colliding bus address to the doorbell BAR.
+  ScopedFd ram(::memfd_create("rj-doorbell-overlap", 0));
+  ASSERT_GE(ram.get(), 0);
+  ASSERT_EQ(::ftruncate(ram.get(), 4096), 0);
+  ASSERT_TRUE(client.dma_map(kBase + 0x4000, 4096, ram.get(), 0));
+  ASSERT_TRUE(finish_protocol_request(client));
+  ASSERT_EQ(host.write_outcome(kAddress, zeros), DmaAccessOutcome::Complete);
+  ASSERT_TRUE(client.region_read(GpuPciDevice::kDoorbellBar, kOffset, observed));
+  EXPECT_EQ(observed, data);
+  ASSERT_TRUE(client.dma_unmap(kBase + 0x4000, 4096));
+  ASSERT_TRUE(finish_protocol_request(client));
+
+  // A descriptorless read-only map that lacks a peer route is still a
+  // client-owned interval. BAR programming cannot grant write permission.
+  ASSERT_TRUE(client.dma_map(kBase + 0x4000, 4096, -1, 0, false));
+  ASSERT_TRUE(finish_protocol_request(client));
+  EXPECT_EQ(host.write_outcome(kAddress, zeros), DmaAccessOutcome::Faulted);
+  ASSERT_TRUE(client.region_read(GpuPciDevice::kDoorbellBar, kOffset, observed));
+  EXPECT_EQ(observed, data);
+  ASSERT_TRUE(client.dma_unmap(kBase + 0x4000, 4096));
+  ASSERT_TRUE(finish_protocol_request(client));
+  EXPECT_EQ(host.write_outcome(kAddress, data), DmaAccessOutcome::Complete);
+
+  ASSERT_TRUE(configure(kBase + 0x100000000, true));
+  EXPECT_EQ(host.write_outcome(kAddress, zeros), DmaAccessOutcome::Faulted);
+  ASSERT_TRUE(client.region_read(GpuPciDevice::kDoorbellBar, kOffset, observed));
+  EXPECT_EQ(observed, data);
+  EXPECT_EQ(host.write_outcome(kAddress + 0x100000000, zeros), DmaAccessOutcome::Complete);
+  ASSERT_TRUE(client.region_read(GpuPciDevice::kDoorbellBar, kOffset, observed));
+  EXPECT_EQ(observed, zeros);
+}
+
+TEST(VfioDeviceHost, GpuAccessesItsOwnVramAndRegisterApertures) {
+  using rocjitsu::GpuPciDevice;
+  using simdojo::DmaAccessOutcome;
+  rocjitsu::config::KfdDeviceConfig config;
+  config.gfx_target_version = 120500;
+  config.device_id = kTestId.device;
+  config.local_mem_size = 16 * 1024 * 1024;
+  rocjitsu::SoC soc("soc", nullptr, rocjitsu::IsaFamily::Cdna5);
+  GpuPciDevice gpu("gpu", rocjitsu::gpu_pci_spec_from_config(config, {}), nullptr, &soc);
+  ASSERT_TRUE(gpu.usable());
+  auto runtime = make_runtime_directory("rj-v-");
+  const std::string socket = runtime.path() + "/v.sock";
+  rocjitsu::VfioDeviceHost host(socket, gpu);
+  ASSERT_TRUE(host.build());
+  std::jthread serving([&](std::stop_token stop) { (void)host.run(stop); });
+  rocjitsu::test::VfioUserClient client;
+  ASSERT_TRUE(client.connect(socket));
+  constexpr uint64_t kVram = 0x38'0000'0000;
+  constexpr uint32_t kRegisters = 0xc0000000;
+  const auto vram_low = std::bit_cast<std::array<std::byte, 4>>(static_cast<uint32_t>(kVram) | 0xc);
+  const auto vram_high =
+      std::bit_cast<std::array<std::byte, 4>>(static_cast<uint32_t>(kVram >> 32));
+  const auto reg_base = std::bit_cast<std::array<std::byte, 4>>(kRegisters);
+  constexpr uint32_t kMsix = 0xa0000000;
+  const auto msix_base = std::bit_cast<std::array<std::byte, 4>>(kMsix);
+  const auto enable = std::bit_cast<std::array<std::byte, 2>>(uint16_t{2});
+  ASSERT_TRUE(client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 0x10, vram_low));
+  ASSERT_TRUE(client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 0x14, vram_high));
+  ASSERT_TRUE(client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 0x24, reg_base));
+  ASSERT_TRUE(client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 0x20, msix_base));
+  ASSERT_TRUE(client.region_write(VFU_PCI_DEV_CFG_REGION_IDX, 0x04, enable));
+  ASSERT_TRUE(finish_protocol_request(client));
+
+  std::array<std::byte, 64> wave_data{};
+  for (std::size_t i = 0; i < wave_data.size(); ++i) {
+    wave_data[i] = static_cast<std::byte>(i + 1);
+  }
+  ASSERT_EQ(host.write_outcome(kVram + 0x123, wave_data), DmaAccessOutcome::Complete);
+  std::array<std::byte, 8> lane{};
+  ASSERT_EQ(gpu.bar_access(GpuPciDevice::kVramBar, lane, 0x123, false), 8);
+  EXPECT_TRUE(std::ranges::equal(lane, std::span(wave_data).first(lane.size())));
+  std::array<std::byte, 64> readback{};
+  ASSERT_EQ(host.read_outcome(kVram + 0x123, readback), DmaAccessOutcome::Complete);
+  EXPECT_EQ(readback, wave_data);
+  constexpr uint64_t word = kVram + 0x80;
+  const auto epoch = [&] { return soc.cache_coherence()->current_local_line_epoch(0x80); };
+  const auto before = epoch();
+  ASSERT_EQ(host.atomic_store(word, 8, 0x123456789abcdef0), DmaAccessOutcome::Complete);
+  const auto stored = epoch();
+  EXPECT_NE(stored, before);
+  const auto load = host.atomic_load(word, 2);
+  ASSERT_EQ(load.outcome, DmaAccessOutcome::Complete);
+  EXPECT_EQ(load.value, 0xdef0u);
+  EXPECT_EQ(epoch(), stored);
+  const auto miss = host.compare_exchange(word, 8, 1, 2);
+  ASSERT_EQ(miss.outcome, DmaAccessOutcome::Complete);
+  EXPECT_FALSE(miss.exchanged);
+  EXPECT_EQ(miss.observed, 0x123456789abcdef0u);
+  EXPECT_EQ(epoch(), stored);
+  const auto hit = host.compare_exchange(word, 8, miss.observed, 2);
+  ASSERT_EQ(hit.outcome, DmaAccessOutcome::Complete);
+  EXPECT_TRUE(hit.exchanged);
+  EXPECT_NE(epoch(), stored);
+  ASSERT_EQ(gpu.bar_access(GpuPciDevice::kVramBar, lane, 0x80, false), 8);
+  EXPECT_EQ(std::bit_cast<uint64_t>(lane), 2u);
+  EXPECT_EQ(host.atomic_load(word + 1, 4).outcome, DmaAccessOutcome::Malformed);
+  EXPECT_EQ(host.atomic_store(kRegisters, 4, 3), DmaAccessOutcome::Faulted);
+  // Refuse an access straddling the base before changing any aperture bytes.
+  EXPECT_EQ(host.write_outcome(kVram - 1, wave_data), DmaAccessOutcome::Faulted);
+  ASSERT_EQ(host.read_outcome(kVram, readback), DmaAccessOutcome::Complete);
+  EXPECT_EQ(readback, (std::array<std::byte, 64>{}));
+
+  // The VMM owns its live vector table and PBA. Ordinary bytes of the
+  // trapped aperture still reach the device.
+  EXPECT_EQ(host.read_outcome(kMsix + GpuPciDevice::kMsixTableOffset, lane),
+            DmaAccessOutcome::Faulted);
+  EXPECT_EQ(host.write_outcome(kMsix + GpuPciDevice::kMsixPendingOffset, lane),
+            DmaAccessOutcome::Faulted);
+  EXPECT_EQ(host.write_outcome(kMsix + 0x100, lane), DmaAccessOutcome::Complete);
+  std::array<std::byte, 8> msix_read{};
+  ASSERT_TRUE(client.region_read(GpuPciDevice::kMsixBar, 0x100, msix_read));
+  EXPECT_EQ(msix_read, lane);
+
+  const auto version = std::bit_cast<std::array<std::byte, 4>>(uint32_t{4});
+  const auto reset = std::bit_cast<std::array<std::byte, 4>>(uint32_t{3});
+  const auto mode2 = std::bit_cast<std::array<std::byte, 4>>(uint32_t{2});
+  std::array<std::byte, 4> response{};
+  ASSERT_EQ(host.write_outcome(kRegisters + kSmuMessage, version), DmaAccessOutcome::Complete);
+  ASSERT_EQ(host.read_outcome(kRegisters + kSmuResponse, response), DmaAccessOutcome::Complete);
+  EXPECT_EQ(std::bit_cast<uint32_t>(response), 1u);
+
+  // Pause the serving thread to keep the first invalidation posted. A
+  // second write to the same engine must wait until the first ACK is visible.
+  serving.request_stop();
+  serving.join();
+  constexpr uint64_t kRequest = kRegisters + (0x1260 + 0x1657) * 4;
+  constexpr uint64_t kAck = kRegisters + (0x1260 + 0x1669) * 4;
+  const auto vmids = std::bit_cast<std::array<std::byte, 4>>(uint32_t{2});
+  ASSERT_EQ(host.write_outcome(kRequest, vmids), DmaAccessOutcome::Complete);
+  EXPECT_EQ(host.write_outcome(kRequest, vmids), DmaAccessOutcome::Unavailable);
+  ASSERT_EQ(host.read_outcome(kAck, response), DmaAccessOutcome::Complete);
+  EXPECT_EQ(std::bit_cast<uint32_t>(response) & 2u, 0u);
+  serving = std::jthread([&](std::stop_token stop) { (void)host.run(stop); });
+  // Client readback also orders the earlier GPU command before its reply.
+  ASSERT_TRUE(client.region_read(GpuPciDevice::kRegisterBar, kAck - kRegisters, response));
+  EXPECT_EQ(std::bit_cast<uint32_t>(response) & 2u, 2u);
+
+  ASSERT_EQ(host.write_outcome(kRegisters + kSmuArg0, mode2), DmaAccessOutcome::Complete);
+  ASSERT_EQ(host.write_outcome(kRegisters + kSmuMessage, reset), DmaAccessOutcome::Complete);
+  // Poll from the GPU side. The serving thread must finish the posted reset
+  // even when the guest sends no further VFIO-user requests.
+  response = {};
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  do {
+    const auto result = host.read_outcome(kRegisters + kSmuResponse, response);
+    if (result == DmaAccessOutcome::Complete && std::bit_cast<uint32_t>(response) == 1u) {
+      break;
+    }
+    ASSERT_TRUE(result == DmaAccessOutcome::Complete || result == DmaAccessOutcome::Unavailable);
+    std::this_thread::yield();
+  } while (std::chrono::steady_clock::now() < deadline);
+  EXPECT_EQ(std::bit_cast<uint32_t>(response), 1u);
+}
 
 TEST(VfioDeviceHostLifecycle, BarCompletionLetsAnEngineDeliverItsLastInterrupt) {
   rocjitsu::config::KfdDeviceConfig config;
