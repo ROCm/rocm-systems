@@ -1734,7 +1734,8 @@ protected:
     for (const auto &[page, physical] :
          {std::pair{0u, kRingPhysical}, std::pair{1u, kReadPointerPhysical},
           std::pair{2u, kApiStatusPhysical}, std::pair{3u, kRingFencePhysical}}) {
-      store_vram_qword(kPageTable + page * sizeof(uint64_t), physical | 0x63);
+      const uint64_t flags = page == 0 ? (uint64_t{3} << 57) | 0x73 : 0x63;
+      store_vram_qword(kPageTable + page * sizeof(uint64_t), physical | flags);
     }
     write_register_at(gc(0x860), 1);
   }
@@ -1863,6 +1864,36 @@ TEST_F(GpuDeviceGfx950, DisablingContextRevokesTranslationWhileQueueRetainsTheGa
   write_register_at(gc(0x860), 1);
   EXPECT_TRUE(vm.lookup(gart)->ready);
   EXPECT_TRUE(vm.release_queue(gart));
+}
+
+TEST_F(GpuDeviceGfx950, Sdma4RetiresBothKernelRingsWithHighAddressFirstWriteback) {
+  enable_gart();
+  const auto ring = soc_.gpu_vm().translate(soc_.gpu_vm().gart_address_space(), kRingGpu, 4,
+                                            rocjitsu::amdgpu::VmAccessKind::Execute);
+  ASSERT_TRUE(ring);
+  EXPECT_EQ(ring.translation.gfx_pte_mtype, rocjitsu::amdgpu::GfxPteMtype::UC);
+  for (uint32_t engine : {0u, 1u}) {
+    const auto reg = [engine](uint32_t offset) { return (0x1260 + engine * 0x600 + offset) * 4; };
+    const uint32_t doorbell = 0x800 + engine * 8;
+    const uint32_t payload = 0x1234abcd + engine;
+    write_register_at(reg(0x81), static_cast<uint32_t>(kRingGpu >> 8));
+    write_register_at(reg(0x82), static_cast<uint32_t>(kRingGpu >> 40));
+    write_register_at(reg(0x88), static_cast<uint32_t>(kReadPointerGpu >> 32));
+    write_register_at(reg(0x89), static_cast<uint32_t>(kReadPointerGpu));
+    write_register_at(reg(0x92), 0x10000000);
+    write_register_at(reg(0xab), doorbell);
+    write_register_at(reg(0x80), (10u << 1) | 1u);
+    store_qword(kReadPointerPhysical, 0);
+    store_dword(kRingPhysical, 2); // WRITE_LINEAR
+    store_qword(kRingPhysical + 4, kApiStatusGpu);
+    store_dword(kRingPhysical + 12, 0);
+    store_dword(kRingPhysical + 16, payload);
+    ring_doorbell(doorbell, 20);
+    ASSERT_TRUE(device_.synchronize_sdma_queue_for_test(engine));
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 20u);
+    EXPECT_EQ(transport_.dword_at(kApiStatusPhysical), payload);
+    write_register_at(reg(0x80), 0);
+  }
 }
 
 TEST_F(GpuDeviceGfx950, UsesOss4RingAddressAndBusEncoding) {

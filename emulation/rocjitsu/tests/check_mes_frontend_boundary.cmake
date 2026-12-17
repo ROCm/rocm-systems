@@ -49,8 +49,9 @@ foreach(SOURCE_FILE IN LISTS MES_FRONTEND_SOURCES)
             "SdmaQueueRunner"
             "SdmaQueueBackend"
             "CommandProcessorQueueBackend"
-            "register_gfx12_address_space"
-            "replace_gfx12_address_space_root"
+            "register_gfx_address_space"
+            "register_unrouted_gfx_address_space"
+            "replace_gfx_address_space_root"
             "pending_mes_frames_"
             "pending_compute_runs_"
     )
