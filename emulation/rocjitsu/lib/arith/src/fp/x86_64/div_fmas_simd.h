@@ -122,7 +122,7 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
   using F = IeeeFormat<Width>;
   using V = typename Ops::V;
   using U = DivisionVector128<Ops>;
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   auto zero = Ops::set(0), one = Ops::set(1), signbit = Ops::set(F::sign),
        inf = Ops::set(F::infinity), hidden = Ops::set(uint64_t(1) << F::fraction),
        fracmask = Ops::sub(hidden, one);
@@ -188,7 +188,7 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
   exponent = Ops::add(Ops::sub(exponent, Ops::set(126)), adjustment);
   auto highest = division_vector_top<Ops>(sum);
   auto shift = Ops::sub(highest, Ops::set(F::fraction));
-  bool omod = (mode & RJ_ARITH_ALU_OMOD_MASK) != 0 && !gradual_before_omod;
+  bool omod = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) != 0 && !gradual_before_omod;
   if (!omod) {
     auto tiny_shift = Ops::sub(Ops::set(uint64_t(1 - F::bias - F::fraction)), exponent);
     shift = Ops::select(Ops::gt(tiny_shift, shift), tiny_shift, shift);
@@ -240,7 +240,7 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
   // A flushing output also flushes a value that reaches the smallest normal only on the
   // subnormal grid. Only the binade below the smallest normal can; lower ones stay subnormal and
   // are flushed below.
-  if (!omod && !gradual_before_omod && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+  if (!omod && !gradual_before_omod && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
       Ops::any(Ops::eq(Ops::add(highest, exponent), Ops::set(uint64_t(-F::bias))))) {
     result = Ops::select(division_vector_tiny<Width, Ops>(sum, highest, exponent, rounding, sign),
                          sign, result);
@@ -248,23 +248,24 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
 
   // Reuse the scalar division_round classifier's discarded bits and tininess
   // threshold. Reporting is optional; numeric arithmetic is shared unchanged.
-  if (causes && !(mode & RJ_ARITH_ALU_CLAMP)) {
+  if (causes && !(mode & RJ_INTERNAL_ARITH_ALU_CLAMP)) {
     auto finite = Ops::both(Ops::ugt(inf, am), Ops::both(Ops::ugt(inf, bm), Ops::ugt(inf, cm)));
     auto participating =
         Ops::both(active, Ops::both(finite, Ops::inverse(Ops::eq(Ops::bor(sum.lo, sum.hi), zero))));
     auto overflow = Ops::either(Ops::gt(Ops::add(highest, exponent), Ops::set(F::bias)),
                                 Ops::gt(result_exponent, Ops::set(F::bias)));
     if (Ops::any(Ops::both(participating, overflow))) {
-      *causes |= RJ_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
+      *causes |=
+          RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
     }
     if (!omod) {
       auto inexact = Ops::both(positive, Ops::either(guard, sticky));
       if (Ops::any(Ops::both(participating, inexact))) {
-        *causes |= RJ_ARITH_EXCEPTION_INEXACT;
+        *causes |= RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
       }
       auto tiny = division_vector_tiny<Width, Ops>(sum, highest, exponent, rounding, sign);
       if (Ops::any(Ops::both(participating, Ops::both(inexact, tiny)))) {
-        *causes |= RJ_ARITH_EXCEPTION_UNDERFLOW;
+        *causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW;
       }
     } else if (((mode >> 6) & 3) != 3) {
       auto magnitude = Ops::band(result, Ops::set(F::sign - 1));
@@ -273,7 +274,7 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
           Ops::gt(Ops::add(Ops::shr(magnitude, Ops::set(F::fraction)), Ops::set((mode >> 6) & 3)),
                   Ops::set(2 * F::bias)));
       if (Ops::any(Ops::both(participating, scaled_overflow))) {
-        *causes |= RJ_ARITH_EXCEPTION_OVERFLOW;
+        *causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
       }
     }
   }
@@ -288,7 +289,7 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
   result = Ops::select(invalid, Ops::set(F::sign | F::infinity | F::quiet), result);
   result = Ops::select(Ops::ugt(bm, inf), Ops::bor(b, Ops::set(quiet_nan ? F::quiet : 0)), result);
   result = Ops::select(Ops::ugt(am, inf), Ops::bor(a, Ops::set(quiet_nan ? F::quiet : 0)), result);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     result = Ops::select(Ops::eq(Ops::band(result, inf), zero), Ops::band(result, signbit), result);
   }
   unsigned output_scale = (mode >> 6) & 3;
@@ -306,13 +307,13 @@ inline typename Ops::V division_vector_fmas(typename Ops::V a, typename Ops::V b
     result = Ops::select(Ops::eq(e, inf), result, scaled);
     result = Ops::select(Ops::eq(e, zero), zero, result);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     const auto unclamped = result;
     auto negative = Ops::inverse(Ops::eq(Ops::band(result, signbit), zero));
     result = Ops::select(Ops::either(negative, Ops::ugt(result, inf)), zero, result);
     auto one_value = Ops::set(uint64_t(F::bias) << F::fraction);
     result = Ops::select(Ops::ugt(result, one_value), one_value, result);
-    if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
       result = Ops::select(Ops::ugt(Ops::band(unclamped, Ops::set(F::sign - 1)), inf), unclamped,
                            result);
     }
@@ -338,10 +339,10 @@ inline void division_vector_run(uint32_t exec_mask, uint32_t mode, uint32_t *con
         inputs[i] =
             Ops::bor(inputs[i], Ops::shl(Ops::load_words(sources[i][1] + lane), Ops::set(32)));
       }
-      if (mode & (RJ_ARITH_ALU_ABS_A << i)) {
+      if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
         inputs[i] = Ops::band(inputs[i], Ops::set(~uint64_t(F::sign)));
       }
-      if (mode & (RJ_ARITH_ALU_NEG_A << i)) {
+      if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
         inputs[i] = Ops::bxor(inputs[i], Ops::set(F::sign));
       }
     }

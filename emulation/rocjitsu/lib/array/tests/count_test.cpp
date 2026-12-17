@@ -17,8 +17,8 @@
 TEST(Count, ValuesAndTails) {
   for (uint64_t cpu : array_test::levels()) {
     std::minstd_rand rng;
-    SCOPED_TRACE(rj_cpu_name(cpu));
-    EXPECT_EQ(rj_array_count_bits_u64(cpu, nullptr, 0), 0);
+    SCOPED_TRACE(rj_internal_cpu_name(cpu));
+    EXPECT_EQ(rj_internal_array_count_bits_u64(cpu, nullptr, 0), 0);
     for (int n = 1; n <= 70; ++n) {
       SCOPED_TRACE(n);
       std::vector<uint64_t> words(n + 1);
@@ -31,14 +31,14 @@ TEST(Count, ValuesAndTails) {
         expected += std::popcount(words[i]);
       }
       // Offset by one word: only natural alignment is promised.
-      EXPECT_EQ(rj_array_count_bits_u64(cpu, words.data() + 1, n), expected);
+      EXPECT_EQ(rj_internal_array_count_bits_u64(cpu, words.data() + 1, n), expected);
       std::fill(words.begin(), words.end(), UINT64_MAX);
-      EXPECT_EQ(rj_array_count_bits_u64(cpu, words.data() + 1, n), uint64_t(n) * 64);
+      EXPECT_EQ(rj_internal_array_count_bits_u64(cpu, words.data() + 1, n), uint64_t(n) * 64);
       std::fill(words.begin(), words.end(), 0);
-      EXPECT_EQ(rj_array_count_bits_u64(cpu, words.data() + 1, n), 0);
+      EXPECT_EQ(rj_internal_array_count_bits_u64(cpu, words.data() + 1, n), 0);
       for (int i = 1; i <= n; ++i) {
         words[i] = uint64_t{1} << (i % 64);
-        EXPECT_EQ(rj_array_count_bits_u64(cpu, words.data() + 1, n), 1);
+        EXPECT_EQ(rj_internal_array_count_bits_u64(cpu, words.data() + 1, n), 1);
         words[i] = 0;
       }
     }
@@ -59,7 +59,7 @@ TEST(Count, NoReadBeyondLogicalEnd) {
       for (int i = 0; i < n; ++i) {
         a[i] = UINT64_MAX;
       }
-      EXPECT_EQ(rj_array_count_bits_u64(cpu, a, n), uint64_t(n) * 64);
+      EXPECT_EQ(rj_internal_array_count_bits_u64(cpu, a, n), uint64_t(n) * 64);
     }
   }
   EXPECT_EQ(munmap(mapping, page * 2), 0);
@@ -95,16 +95,16 @@ TEST(Count, RequestedBackendsActuallyExecute) {
     for (int &n : calls) {
       n = 0;
     }
-    EXPECT_EQ(rj_array_count_bits_u64(cpu, words, 34), 0);
-    uint64_t expected = RJ_CPU_BASELINE;
+    EXPECT_EQ(rj_internal_array_count_bits_u64(cpu, words, 34), 0);
+    uint64_t expected = RJ_INTERNAL_CPU_BASELINE;
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-    if (cpu >= RJ_CPU_X86_64_V3) {
-      expected = RJ_CPU_X86_64_V3;
+    if (cpu >= RJ_INTERNAL_CPU_X86_64_V3) {
+      expected = RJ_INTERNAL_CPU_X86_64_V3;
     }
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_ZEN4)
-    if (cpu >= RJ_CPU_X86_64_ZEN4) {
-      expected = RJ_CPU_X86_64_ZEN4;
+    if (cpu >= RJ_INTERNAL_CPU_X86_64_ZEN4) {
+      expected = RJ_INTERNAL_CPU_X86_64_ZEN4;
     }
 #endif
     for (int tier = 0; tier < 4; ++tier) {

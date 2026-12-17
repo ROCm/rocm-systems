@@ -75,10 +75,29 @@ configs retain their XGMI links, hive ID, and XGMI SDMA count for
 compatibility. An explicit manifest suppresses that XGMI discovery metadata
 even when its local ScaleUp or Infinity Fabric routes execute through the
 VM-owned `PeerMemoryFabric`. Those routes model local effects behind the stock
-driver's UC PCIe peer BAR mappings; they do not establish native XGMI
-discovery or cacheable peer access. Converting a legacy config to a manifest
-therefore changes what ROCr discovers. Legacy single-GPU drivers also keep the
-old render-node routing: they claim any render minor even when their config
+driver's uncached PCIe peer BAR mappings.
+
+Explicit manifests omit KFD peer links by default. libhsakmt adds every
+GPU link to the target list for `hsaKmtMapMemoryToGPU`, even when the
+link disables general peer DMA. Leaving the links out keeps an ordinary
+cacheable VRAM allocation mapped only to its owner.
+
+For clients that need an SDMA engine recommendation, such as Iris with
+XIO, set `"advertise_sdma_peer_links": true` inside `system`. This applies
+in functional daemon mode when each local GPU has ordinary SDMA engines
+and every pair has a direct, unambiguous Infinity Fabric route. KFD then
+reports noncoherent PCIe peer links recommending engine 1, or engine 0
+when it is the only engine. The link flags disable general peer DMA and
+atomics, so ROCr omits these links when reporting peer access to HIP.
+
+With discovery enabled, the first multi-GPU map of a fresh, writable,
+uncached, daemon-backed VRAM allocation can share its backing directly.
+This lets libhsakmt map a device-side queue buffer to its discovered
+peers. For local cacheable VRAM, use `hsaKmtMapMemoryToGPUNodes` with the
+owner alone. A default map can fail because a peer needs an explicitly
+shared allocation.
+
+Legacy single-GPU drivers claim any render minor even when their config
 advertises a different one. Manifest drivers select only their configured
 render minors. The daemon handshake carries this policy to remote clients, so
 an unmatched manifest render node can never be claimed as a synthetic GPU.
@@ -433,7 +452,7 @@ and VOP3 floating-point comparisons.
 | `bit_exact_strict` | 2 | Forbidden | No |
 | `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 
-These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
+These names map directly to the corresponding `RJ_INTERNAL_ARITH_SEMANTICS_*` constants.
 Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.

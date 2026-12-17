@@ -36,11 +36,11 @@ static inline int ncclTuningFuncIndex(ncclFunc_t func) {
 #define NCCL_TUNING_MASK_ALL rcclTuningMask::range(0, NCCL_TUNING_COUNT)
 static_assert(NCCL_TUNING_COUNT <= rcclTuningMask::kBits, "Tuning masks cannot represent every tuning entry");
 
-static inline constexpr rcclTuningMask rcclTuningMaskFromSymk(ncclSymkKernelMask kernels) {
+__host__ static inline constexpr rcclTuningMask rcclTuningMaskFromSymk(ncclSymkKernelMask kernels) {
   return rcclTuningMask::fromWord(kernels, NCCL_TUNING_SYM_KERNEL_ID_OFFSET);
 }
 // Only the symmetric kernel ids of t: general and CE tuning ids are dropped.
-static inline constexpr ncclSymkKernelMask rcclSymkMaskFromTuning(rcclTuningMask t) {
+__host__ static inline constexpr ncclSymkKernelMask rcclSymkMaskFromTuning(rcclTuningMask t) {
   return (t & NCCL_TUNING_MASK_SYM_KERNELS).word(NCCL_TUNING_SYM_KERNEL_ID_OFFSET);
 }
 

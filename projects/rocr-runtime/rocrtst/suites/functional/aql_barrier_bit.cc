@@ -290,7 +290,7 @@ void AqlBarrierBitTest::BarrierBitSet(void) {
   }
 
   // Dispatch the set kernel, setting the barrier bit to 1
-  dispatch_packet.header |= 1 == HSA_PACKET_HEADER_BARRIER;
+  dispatch_packet.header |= 1 << HSA_PACKET_HEADER_BARRIER;
 
   set_kernel_file_name("signal_operations_kernels.hsaco");
   set_kernel_name("signal_st_rlx_kernel");

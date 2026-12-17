@@ -7,7 +7,6 @@
 /// @brief Control-flow, counter and register state for a single waitcheck analysis.
 
 #include "rocjitsu/code/analysis/control_flow.h"
-#include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/waitcheck.h"
 #include "rocjitsu/code/analysis/waitcheck/byte_interval.h"
 #include "rocjitsu/code/analysis/waitcheck/state.h"
@@ -24,6 +23,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -35,6 +35,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -47,6 +48,12 @@ namespace rocjitsu::waitcheck_detail {
 
 inline constexpr size_t kBoundaryLookaheadLimit = 256;
 inline constexpr size_t kParityLookaheadLimit = 200000;
+
+/// Registers an instruction may write or read at issue, including possible aliases.
+struct WaitDefUse {
+  RegisterSet defs;
+  RegisterSet uses;
+};
 
 struct CounterParityRequirement {
   PendingEvent event;
@@ -72,7 +79,7 @@ struct CounterParityAlternatives {
 struct PendingWaitGroup {
   PendingState state_before;
   std::array<std::optional<uint32_t>, kCounterCount> emitted_counts;
-  std::string section_name;
+  std::string_view section_name;
   uint64_t section_offset = 0;
   uint64_t file_offset = 0;
   std::string instructions;
@@ -119,6 +126,7 @@ struct CfgInstructionView {
   bool invalidates_scc = false;
   bool invalidates_exec = false;
   bool invalidates_vcc_condition = false;
+  bool preserves_scalar_facts = false;
   VgprMsbState vgpr_msb;
   bool enters_resolved_callee = false;
   std::optional<bool> vector_skip = false;
@@ -126,6 +134,8 @@ struct CfgInstructionView {
   bool valu_issues_with_empty_exec = false;
   bool scalar_destination_pending = false;
   std::optional<uint16_t> scratch_relative_sgpr;
+  size_t scalar_defs_begin = 0;
+  size_t scalar_defs_count = 0;
 };
 
 struct PathQueryStart {
@@ -135,6 +145,7 @@ struct PathQueryStart {
 
 struct CfgBlockView {
   const BasicBlock *block = nullptr;
+  size_t first_position = 0;
   std::vector<CfgInstructionView> instructions;
   std::vector<size_t> predecessors;
   std::vector<size_t> successors;
@@ -150,7 +161,39 @@ struct ScalarValueConstraint {
   std::optional<uint32_t> unsigned_max;
 };
 
-using ScalarConstraints = std::map<uint16_t, ScalarValueConstraint>;
+// Branches copy the small set of live scalar facts. Keep it contiguous and
+// sorted by register, so paths with identical facts have the same key.
+class ScalarConstraints {
+  using Entry = std::pair<uint16_t, ScalarValueConstraint>;
+  std::vector<Entry> entries_;
+
+public:
+  [[nodiscard]] auto begin() const { return entries_.begin(); }
+  [[nodiscard]] auto end() const { return entries_.end(); }
+  void clear() { entries_.clear(); }
+
+  [[nodiscard]] auto find(uint16_t reg) const {
+    const auto it = std::ranges::lower_bound(entries_, reg, {}, &Entry::first);
+    return it != end() && it->first == reg ? it : end();
+  }
+
+  bool erase(uint16_t reg) {
+    const auto it = find(reg);
+    if (it == end()) {
+      return false;
+    }
+    entries_.erase(it);
+    return true;
+  }
+
+  ScalarValueConstraint &operator[](uint16_t reg) {
+    auto it = std::ranges::lower_bound(entries_, reg, {}, &Entry::first);
+    if (it == entries_.end() || it->first != reg) {
+      it = entries_.emplace(it, reg, ScalarValueConstraint{});
+    }
+    return it->second;
+  }
+};
 
 struct SccPredicate {
   enum class Kind : uint8_t { EqImm, GeUnsignedImm, LeUnsignedImm, Constant };
@@ -197,13 +240,12 @@ public:
   rj_code_target_id_t target() const { return target_; }
 
   void analyze_stream(std::span<const uint32_t> words, rocjitsu::IsaFamily arch,
-                      std::string section_name, uint64_t file_offset_base);
+                      std::string_view section_name, uint64_t file_offset_base);
 
-  void analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
-                   const std::string &section_name, uint64_t file_offset_base,
-                   rocjitsu::IsaFamily arch, uint32_t wavefront_size, uint64_t text_size,
-                   bool executable_after_text, std::span<const uint64_t> entry_offsets = {},
-                   bool non_entry_function = false,
+  void analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks, std::string_view section_name,
+                   uint64_t file_offset_base, rocjitsu::IsaFamily arch, uint32_t wavefront_size,
+                   uint64_t text_size, bool executable_after_text,
+                   std::span<const uint64_t> entry_offsets = {}, bool non_entry_function = false,
                    std::span<const uint64_t> abi_function_entries = {});
   void set_kernel_context(const WaitcheckKernelInfo *kernel) { current_kernel_ = kernel; }
 
@@ -265,7 +307,15 @@ private:
                                std::span<const size_t> reverse_postorder,
                                std::span<const PendingState> inputs, rocjitsu::IsaFamily arch,
                                uint64_t text_offset);
+  void ensure_cfg_path_filter() {
+    if (deferred_path_filter_) {
+      std::exchange(deferred_path_filter_, {})();
+    }
+  }
   void clear_cfg_path_filter();
+  [[nodiscard]] std::span<const uint16_t> path_scalar_defs(const CfgInstructionView &view) const {
+    return std::span(path_scalar_defs_).subspan(view.scalar_defs_begin, view.scalar_defs_count);
+  }
   [[nodiscard]] bool cfg_block_dominates(size_t dominator, size_t node) const;
   void record_diagnostic(WaitcheckDiagnostic diag);
   using ResolvedCfgWait = std::pair<size_t, const Instruction *>;
@@ -289,7 +339,7 @@ private:
   [[nodiscard]] static bool has_counter_parity_candidate(const PendingState &state,
                                                          WaitCounterKind counter);
   [[nodiscard]] static bool counter_may_retire_event(WaitCounterKind emitted_counter,
-                                                     const PendingEvent &event);
+                                                     WaitCounterKind pending_counter);
   [[nodiscard]] static std::optional<uint32_t>
   implied_counter_requirement(const PendingState &state, const PendingEvent &event,
                               WaitCounterKind emitted_counter, rocjitsu::IsaFamily arch);
@@ -308,7 +358,7 @@ private:
                                             WaitCounterKind counter, uint32_t emitted_count,
                                             rocjitsu::IsaFamily arch) const;
   void collect_counter_parity_requirements(
-      const PendingWaitGroup &group, const Instruction &consumer, const InstDefUse &du,
+      const PendingWaitGroup &group, const Instruction &consumer, const WaitDefUse &du,
       uint64_t consumer_section_offset, uint64_t consumer_file_offset, rocjitsu::IsaFamily arch,
       std::array<std::optional<CounterParityRequirement>, kCounterCount> &requirements,
       std::optional<WaitCounterKind> drained = {}, bool forward_search = false,
@@ -332,7 +382,7 @@ private:
   };
   [[nodiscard]] std::optional<CounterParityRequirement>
   partial_forwarding_requirement(const Instruction &consumer, uint64_t section_offset,
-                                 uint64_t file_offset, const std::string &section_name,
+                                 uint64_t file_offset, std::string_view section_name,
                                  rocjitsu::IsaFamily arch, size_t consumer_block,
                                  const PendingWaitGroup *wait = nullptr);
   std::optional<CounterParityRequirement>
@@ -376,6 +426,11 @@ private:
   bool excludes_load_overwrite_dependencies(const PendingWaitGroup &group,
                                             const CounterParityRequirement &overwrite,
                                             rocjitsu::IsaFamily arch);
+  // Path proofs are shared only within this CFG. Parity reports may span kernels.
+  [[nodiscard]] bool has_shared_cfg_contexts(uint64_t section_offset) const {
+    const auto start = path_query_starts_.find(section_offset);
+    return start != path_query_starts_.end() && start->second.contexts > 1;
+  }
   [[nodiscard]] bool has_shared_wait_contexts(uint64_t field_offset) const;
   void record_indeterminate_wait_group(const PendingWaitGroup &group);
   void audit_counter_parity_group(PendingWaitGroup &group, const Instruction &consumer,
@@ -383,7 +438,7 @@ private:
                                   rocjitsu::IsaFamily arch);
   void update_counter_parity_group(std::optional<PendingWaitGroup> &pending_group,
                                    const PendingState &state, const Instruction &inst,
-                                   const std::string &section_name, uint64_t section_offset,
+                                   std::string_view section_name, uint64_t section_offset,
                                    uint64_t file_offset, rocjitsu::IsaFamily arch);
   void finish_counter_parity_block(std::optional<PendingWaitGroup> &pending_group,
                                    rocjitsu::IsaFamily arch);
@@ -396,9 +451,9 @@ private:
   [[nodiscard]] bool has_loop_carried_events(WaitCounterKind counter, const PendingState &at_wait,
                                              uint64_t wait_offset, rocjitsu::IsaFamily arch);
   [[nodiscard]] PendingState analyze_block(BasicBlock &block, const PendingState &input,
-                                           const std::string &section_name,
-                                           uint64_t file_offset_base, rocjitsu::IsaFamily arch,
-                                           bool emit_diagnostics, size_t block_index = 0);
+                                           std::string_view section_name, uint64_t file_offset_base,
+                                           rocjitsu::IsaFamily arch, bool emit_diagnostics,
+                                           size_t block_index = 0);
   [[nodiscard]] static bool expert_waits_enabled(const PendingState &state) {
     return !state.expert_scheduling.known || state.expert_scheduling.enabled;
   }
@@ -437,28 +492,26 @@ private:
   void add_source_use(RegisterSet &uses, RegisterRef ref, const Operand &op,
                       const Instruction &inst, const VgprMsbState &banks, rocjitsu::IsaFamily arch,
                       bool guaranteed_vmem_sources = false) const;
-  static void add_def(InstDefUse &du, RegisterRef ref, const Operand &op, const VgprMsbState &state,
-                      rocjitsu::IsaFamily arch);
   [[nodiscard]] static bool is_vop3_carry_in(std::string_view mnemonic) {
     return mnemonic == "v_add_co_ci_u32" || mnemonic == "v_sub_co_ci_u32" ||
            mnemonic == "v_subrev_co_ci_u32";
   }
 
-  [[nodiscard]] bool add_adjusted_source_use(InstDefUse &du, const Instruction &inst,
+  [[nodiscard]] bool add_adjusted_source_use(WaitDefUse &du, const Instruction &inst,
                                              const Operand &op, int operand_index,
                                              uint32_t wavefront_size) const;
   [[nodiscard]] static bool is_cdna4_mubuf_lds_load(const Instruction &inst,
                                                     rocjitsu::IsaFamily arch);
-  void update_scalar_offsets(PendingState &state, const Instruction &inst, const InstDefUse &du,
+  void update_scalar_offsets(PendingState &state, const Instruction &inst, const WaitDefUse &du,
                              rocjitsu::IsaFamily arch) const;
   [[nodiscard]] static std::optional<uint16_t>
   resolve_scratch_relative_sgpr(const Instruction &inst, const Instruction &previous,
                                 rocjitsu::IsaFamily arch);
   [[nodiscard]] auto legacy_alias_ends() const;
   [[nodiscard]] bool smem_writes_fixed_scratch(const Instruction &inst) const;
-  void expand_legacy_sgpr_aliases(const Instruction &inst, InstDefUse &du,
-                                  const ScalarOffsetValues &m0) const;
-  void relative_def_use(InstDefUse &du, const Instruction &inst, const ScalarOffsetValues &m0,
+  void expand_legacy_sgpr_aliases(const Instruction &inst, WaitDefUse &du,
+                                  const ScalarOffsetValues &m0, WaitcheckAccessKind access) const;
+  void relative_def_use(WaitDefUse &du, const Instruction &inst, const ScalarOffsetValues &m0,
                         const VgprMsbState &banks, rocjitsu::IsaFamily arch) const;
   [[nodiscard]] bool discards_direct_valu(const Instruction &inst, const VgprMsbState &banks,
                                           rocjitsu::IsaFamily arch) const;
@@ -468,7 +521,14 @@ private:
                                    const PendingEvent *live = nullptr) const;
   [[nodiscard]] std::vector<ClassifiedEvent>
   effective_events(const Instruction &inst, const VgprMsbState &banks, rocjitsu::IsaFamily arch,
-                   const PendingEvent *live = nullptr) const;
+                   const PendingEvent *live = nullptr, bool include_expert = true) const;
+  // Expert-only counters cannot force queue admission. Apply the mode
+  // during classification so disabled VALU facets need no storage.
+  [[nodiscard]] std::vector<ClassifiedEvent> issued_events(const Instruction &inst,
+                                                           const PendingState &state,
+                                                           rocjitsu::IsaFamily arch) const {
+    return effective_events(inst, state.vgpr_msb, arch, nullptr, expert_waits_enabled(state));
+  }
   [[nodiscard]] static ScalarOffsetValues guaranteed_block_mask(const ScalarOffsetValues &m0);
 
   // GFX9 indexed operands.
@@ -476,20 +536,22 @@ private:
   indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
                       const std::vector<std::vector<size_t>> &successors,
                       const std::vector<size_t> &roots, rocjitsu::IsaFamily arch) const;
-  static void update_gpr_index(PendingState &state, const Instruction &inst, const InstDefUse &du,
+  static void update_gpr_index(PendingState &state, const Instruction &inst, const WaitDefUse &du,
                                rocjitsu::IsaFamily arch);
   [[nodiscard]] static bool uncertain_indexed_access(const Instruction &inst, RegisterRef reg,
                                                      WaitcheckAccessKind access,
                                                      const GprIndexState &index);
-  [[nodiscard]] bool add_indexed_access(InstDefUse &du, const Instruction &inst, RegisterRef reg,
+  [[nodiscard]] bool add_indexed_access(WaitDefUse &du, const Instruction &inst, RegisterRef reg,
                                         const Operand &op, const GprIndexState &index, bool writes,
                                         rocjitsu::IsaFamily arch) const;
 
-  [[nodiscard]] InstDefUse
+  enum class SourceAccess { All, GuaranteedVmem, Unused };
+
+  [[nodiscard]] WaitDefUse
   inst_def_use_for_waitcheck(const Instruction &inst, const VgprMsbState &state,
                              rocjitsu::IsaFamily arch, uint32_t wavefront_size,
                              const ScalarOffsetValues &m0 = {}, const GprIndexState &index = {},
-                             bool guaranteed_vmem_sources = false) const;
+                             SourceAccess sources = SourceAccess::All) const;
   static void clear_matching_barrier_scc_write(PendingState &state, const Instruction &inst);
   [[nodiscard]] static bool is_nonflat_vmem_op(std::string_view mnemonic) {
     return mnemonic.starts_with("global_") || mnemonic.starts_with("buffer_") ||
@@ -523,8 +585,11 @@ private:
 
   [[nodiscard]] static bool tensor_store_reads_lds_only(const PendingState &state,
                                                         const Instruction &inst);
-  [[nodiscard]] static bool is_lds_transfer_consumer(const PendingEvent &event,
-                                                     const Instruction &inst);
+  [[nodiscard]] IntervalRelation async_lds_access_relation(const PendingEvent &event,
+                                                           const Instruction &inst,
+                                                           uint32_t lds_bytes) const;
+  [[nodiscard]] bool is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst,
+                                              bool exec_empty) const;
   [[nodiscard]] static bool is_memory_ordering_consumer(std::string_view mnemonic);
   [[nodiscard]] static bool is_va_vdst_expiring_instruction(const Instruction &inst);
   [[nodiscard]] static bool is_program_end(std::string_view mnemonic) {
@@ -553,20 +618,20 @@ private:
                                                   rocjitsu::IsaFamily arch) const;
   [[nodiscard]] static bool reads_exec_implicitly(const Instruction &inst);
   [[nodiscard]] static uint8_t mask_access_halves(RegClass cls, const Instruction &inst,
-                                                  const InstDefUse &du, WaitcheckAccessKind access,
+                                                  const WaitDefUse &du, WaitcheckAccessKind access,
                                                   rocjitsu::IsaFamily arch, uint32_t wave_size,
                                                   const ScalarOffsetValues &m0 = {});
-  [[nodiscard]] static bool only_defines_vcc_hi(const Instruction &inst, const InstDefUse &du,
+  [[nodiscard]] static bool only_defines_vcc_hi(const Instruction &inst, const WaitDefUse &du,
                                                 rocjitsu::IsaFamily arch);
   [[nodiscard]] std::optional<RegisterRef>
   first_dependency_intersection(const PendingEvent &event, const Instruction &inst,
-                                const InstDefUse &du, WaitcheckAccessKind access,
+                                const WaitDefUse &du, WaitcheckAccessKind access,
                                 rocjitsu::IsaFamily arch, const ScalarOffsetValues &m0,
                                 const VgprMsbState &banks) const;
-  [[nodiscard]] bool allocation_dependent_result(const Instruction &inst, const InstDefUse &du,
+  [[nodiscard]] bool allocation_dependent_result(const Instruction &inst, const WaitDefUse &du,
                                                  const VgprMsbState &banks) const;
   void apply_implicit_xcnt_ordering(PendingState &state, const Instruction &inst,
-                                    const InstDefUse &du,
+                                    const WaitDefUse &du,
                                     std::span<const ClassifiedEvent> current_events,
                                     rocjitsu::IsaFamily arch);
   [[nodiscard]] static std::string reg_name(RegisterRef ref);
@@ -595,16 +660,16 @@ private:
                                       uint32_t required_wait, uint64_t section_offset,
                                       uint64_t file_offset);
   void check_va_vdst_hazard(const VaVdstHazardState &state, const Instruction &inst,
-                            const InstDefUse &du, uint64_t section_offset, uint64_t file_offset);
+                            const WaitDefUse &du, uint64_t section_offset, uint64_t file_offset);
   uint8_t trans_operand_bytes(const Instruction &inst, RegisterRef word, bool read,
                               const VgprMsbState &banks, rocjitsu::IsaFamily arch) const;
   [[nodiscard]] std::optional<CounterParityRequirement>
   trans_result_requirement(const PendingState &state, const Instruction &consumer,
-                           const InstDefUse &du, rocjitsu::IsaFamily arch, uint64_t section_offset,
+                           const WaitDefUse &du, rocjitsu::IsaFamily arch, uint64_t section_offset,
                            uint64_t file_offset, const PendingWaitGroup *omitted = nullptr);
   static bool export_issues_without_active_lanes(const Instruction &inst);
   void advance_trans_result_hazards(PendingState &state, const Instruction &inst,
-                                    const InstDefUse &du, rocjitsu::IsaFamily arch) const;
+                                    const WaitDefUse &du, rocjitsu::IsaFamily arch) const;
   void update_trans_exec_mask(PendingState &state, const Instruction &inst, const RegisterSet &defs,
                               bool writes_exec, bool rdna3_wave32, uint32_t allocated_sgprs) const;
   static void age_va_vdst_hazards(VaVdstHazardState &state, bool trans_seen);
@@ -612,9 +677,9 @@ private:
 
   static void set_va_vdst_hazard_for_regs(VaVdstHazardState &state, const RegisterSet &regs,
                                           bool trans_seen, const SgprHazardProducer &producer);
-  static void update_va_vdst_hazards(VaVdstHazardState &state, const Instruction &inst,
-                                     const InstDefUse &du, const std::string &section_name,
-                                     uint64_t section_offset, uint64_t file_offset);
+  void update_va_vdst_hazards(VaVdstHazardState &state, const Instruction &inst,
+                              const WaitDefUse &du, std::string_view section_name,
+                              uint64_t section_offset, uint64_t file_offset);
   using Reachability = std::vector<uint8_t>;
   using SharedReachability = std::shared_ptr<const Reachability>;
   template <typename Cache>
@@ -638,23 +703,38 @@ private:
   // These counts belong to the replay prefix, independent of the dataflow
   // event supplied at the consumer. In particular, a later core VALU cannot
   // help a VA_VDST wait that precedes it.
-  struct PathProgress {
+  struct PathCounters {
     uint32_t age = 0;
-    uint8_t store_age = 0;
+    uint16_t store_age = 0;
     uint8_t core = 0;
     uint8_t inherited_window = 0;
-    std::optional<uint8_t> core_scalar_result;
+    uint8_t younger_source_primaries = 0;
+    uint8_t gfx10_younger_ds = 0;
     bool expert_enabled = false;
     bool source_implies_nonempty_exec = false;
     bool crossed_exec_expansion = false;
     bool trans_slot_ready = false;
     bool trans_exec_covered = false;
-    std::bitset<128> trans_saved_exec_covered;
-    uint8_t younger_source_primaries = 0;
-    uint8_t gfx10_younger_ds = 0;
     bool gfx10_ds_source_active = false;
+    std::bitset<128> trans_saved_exec_covered;
     std::bitset<128> saved_source_exec;
-    bool operator==(const PathProgress &) const = default;
+    bool operator==(const PathCounters &) const = default;
+  };
+  struct PathProgress : PathCounters {
+    std::optional<uint8_t> core_scalar_result;
+    bool operator==(const PathProgress &other) const {
+      if (core_scalar_result != other.core_scalar_result) {
+        return false;
+      }
+      const PathCounters &a = *this;
+      const PathCounters &b = other;
+      // Dense, padding-free counters can be compared in vector-sized chunks.
+      if constexpr (sizeof(PathCounters) == 48 &&
+                    std::has_unique_object_representations_v<PathCounters>) {
+        return std::memcmp(&a, &b, sizeof(PathCounters)) == 0;
+      }
+      return a == b;
+    }
   };
   void apply_path_pre_dependency_waits(const Instruction &inst, const PendingEvent &event,
                                        rocjitsu::IsaFamily arch, bool &pending,
@@ -675,8 +755,6 @@ private:
   apply_scc_branch_constraint(ScalarConstraints &constraints,
                               const std::optional<SccPredicate> &predicate,
                               bool branch_condition_true);
-  [[nodiscard]] static std::string constraints_key(const ScalarConstraints &constraints,
-                                                   const std::optional<SccPredicate> &predicate);
   [[nodiscard]] static std::optional<RegClass> mask_branch_class(std::string_view mnemonic);
   struct Wave32Lanes {
     // Any participating lane must be in this set. An unknown literal mask
@@ -704,14 +782,7 @@ private:
       }
     }
 
-    void append_key(std::string &key, char tag) const {
-      key.push_back(tag);
-      key += std::to_string(possible);
-      if (source) {
-        key.push_back(inverted ? '~' : '=');
-        key += std::to_string(*source);
-      }
-    }
+    void append_key(std::string &key, char tag) const;
   };
 
   // Until a branch samples SCC, the result of S_AND_B32 may be unknown.
@@ -731,19 +802,23 @@ private:
     bool vcc_subset_exec = false;
     bool active_exec_overlaps_vcc = false;
     bool scc_is_exec = false;
-    std::optional<ExecIntersection> intersection;
+    std::vector<ExecIntersection> intersections;
     std::bitset<128> saved_nonzero_exec;
     std::bitset<128> saved_nonzero_if_exec_empty;
     Wave32Lanes exec_lanes{};
     Wave32Lanes issue_lanes{};
     bool unchanged_issue_exec = false;
     uint64_t scalar_pending_counters = 0;
-    std::set<uint16_t> scalar_pending_sgprs;
+    // Sorted and unique. A path can copy these short destination lists often.
+    std::vector<uint16_t> scalar_pending_sgprs;
     bool scalar_pending_exec = false;
     bool scalar_pending_vcc = false;
     bool scalar_pending_scc = false;
     bool scalar_pending_unknown = false;
     uint64_t pending_scc_write_counters = 0;
+    bool has_pending_sgpr(uint16_t reg) const {
+      return std::ranges::binary_search(scalar_pending_sgprs, reg);
+    }
     bool operator==(const PathMasks &) const = default;
   };
   [[nodiscard]] static bool path_operand_has_pending_scalar_result(const Operand *op,
@@ -757,6 +832,13 @@ private:
     std::optional<uint16_t> nonzero_if_empty = std::nullopt;
     bool restores_exec = false;
   };
+
+  // These instructions can change EXEC or the registers holding a saved mask.
+  [[nodiscard]] static bool is_unknown_mask_transfer(std::string_view name) {
+    return name.starts_with("s_call") || name.starts_with("s_swappc") ||
+           name.starts_with("s_setpc") || name.starts_with("s_set_pc") ||
+           name.starts_with("s_rfe") || name.starts_with("s_movrel");
+  }
 
   // Track a mask that must be nonzero whenever EXEC_LO is empty. No
   // specific lane, full-wave dispatch or value of the other mask is assumed.
@@ -809,10 +891,14 @@ private:
     return {covers_empty ? index(dst) : std::nullopt};
   }
 
+  bool guarded_tensor_drain(uint64_t producer, uint64_t consumer,
+                            std::span<const size_t> consumers);
+  bool prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer) const;
+  std::unordered_map<uint64_t, bool> tensor_drain_cache_;
   void update_path_masks(PathMasks &masks, const CfgInstructionView &view,
-                         const ScalarConstraints &facts, uint32_t wave_size, bool track_exec_source,
+                         const ScalarConstraints &facts, bool track_exec_source,
                          bool writes_only_sgpr, bool track_saved_exec, bool track_rdna1_ds_result,
-                         std::span<const uint16_t> scalar_defs, uint32_t allocated_sgprs) const;
+                         uint32_t allocated_sgprs) const;
   static void update_trans_overwrite_mask(PathProgress &progress, const CfgInstructionView &view,
                                           const PathMasks &masks,
                                           std::span<const uint16_t> scalar_defs,
@@ -873,10 +959,10 @@ private:
   struct LaneFacts {
     static constexpr unsigned exec = 128;
     std::array<std::optional<bool>, exec + 1> bits{};
-    unsigned younger_flat = 0; // Guaranteed later GFX11 DS FIFO credits.
+    unsigned younger_issues = 0; // Guaranteed DS credits or issued vector instructions.
     bool operator==(const LaneFacts &) const = default;
     void join(const LaneFacts &other) {
-      younger_flat = std::min(younger_flat, other.younger_flat);
+      younger_issues = std::min(younger_issues, other.younger_issues);
       for (size_t i = 0; i != bits.size(); ++i) {
         if (bits[i] != other.bits[i]) {
           bits[i].reset();
@@ -885,7 +971,7 @@ private:
     }
   };
   std::optional<unsigned> lane_mask_register(const Operand &operand) const;
-  void update_lane_facts(LaneFacts &state, const Instruction &inst, const InstDefUse &du);
+  void update_lane_facts(LaneFacts &state, const Instruction &inst, const WaitDefUse &du);
   struct LanePosition {
     size_t block;
     size_t index;
@@ -898,42 +984,58 @@ private:
   static std::optional<bool> exec_branch_nonzero(const BasicBlock &pred, uint64_t dest);
   bool gfx11_flat_credit(const Instruction &inst) const;
 
-  // Last location a pending result could reach in each CFG block. Starting
-  // from issue lets all consumers of a shared helper reuse one bounded walk.
-  using FlatPendingRanges = std::unordered_map<size_t, uint64_t>;
-  std::optional<FlatPendingRanges> gfx11_pending_flat(uint64_t producer, rocjitsu::IsaFamily arch);
-  bool gfx11_flat_wait_covers(const PendingEvent &event, uint64_t offset, rocjitsu::IsaFamily arch);
+  // Starting from issue lets all consumers reuse one bounded walk.
+  struct Gfx11PendingResults {
+    // FLAT is pending through the last recorded location in each block.
+    std::unordered_map<size_t, uint64_t> last_flat;
+    // A change of EXEC can invalidate a gap inferred from a masked read.
+    // Record individual locations, including all contexts sharing the code.
+    std::unordered_set<uint64_t> masked_trans;
+  };
+  std::optional<Gfx11PendingResults> gfx11_pending_results(const PendingEvent &event,
+                                                           rocjitsu::IsaFamily arch);
+  bool gfx11_result_retired(const PendingEvent &event, uint64_t offset, rocjitsu::IsaFamily arch);
   bool scratch_access_excludes_flat_result(const PendingEvent &event, const Instruction &consumer,
                                            rocjitsu::IsaFamily arch);
   template <typename Visitor>
-  void visit_dependencies(const PendingState &state, const Instruction &inst, const InstDefUse &du,
+  void visit_dependencies(const PendingState &state, const Instruction &inst, const WaitDefUse &du,
                           std::span<const ClassifiedEvent> current_events, rocjitsu::IsaFamily arch,
                           Visitor &&visit) {
     const bool single_access = arch == rocjitsu::IsaFamily::Cdna5 && is_vmem_atomic(inst);
-    for (size_t counter_idx = 0; counter_idx < state.pending.size(); ++counter_idx) {
-      const auto &events = state.pending[counter_idx];
-      for (size_t i = 0; i < events.size(); ++i) {
-        const PendingEvent &event = events[i];
-        // Ordinary VALU-to-VALU and TRANS-to-TRANS hazards are interlocked.
-        // A CDNA5 TRANS needs one independent slot before an ordinary VALU may
-        // use its result or overwrite its source.
-        if ((event.counter == WaitCounterKind::VaVdst &&
-             (((inst.flags() & VALU) &&
-               (!is_short_cdna5_trans_event(event, arch) || inst.is_transcendental())) ||
-              dsdir_wait_va_vdst(inst))) ||
+    const RegisterSet accessed = du.uses | du.defs;
+    for (const auto &events : state.pending.all()) {
+      if (events.empty()) {
+        continue;
+      }
+      // VA_VDST protects only vector sources and results.
+      // Ordinary VALU-to-VALU and TRANS-to-TRANS hazards are interlocked.
+      // Only a short CDNA5 TRANS can conflict with an ordinary VALU. Its
+      // summary age never exceeds the age of any pending TRANS request.
+      const bool va_vdst = events.front().counter == WaitCounterKind::VaVdst;
+      const bool trans_only = va_vdst && (inst.flags() & VALU);
+      if ((trans_only &&
+           (arch != rocjitsu::IsaFamily::Cdna5 || inst.is_transcendental() ||
+            !counter_has_event_kind(state, WaitCounterKind::VaVdst, WaitEventKind::ValuTrans))) ||
+          (va_vdst && (accessed.vector_only().none() || dsdir_wait_va_vdst(inst)))) {
+        continue;
+      }
+      for (const PendingEvent &event : events) {
+        if ((trans_only && !is_short_cdna5_trans_event(event, arch)) ||
             !checks_scalar_source(event.kind, inst)) {
           continue;
         }
+        const auto &operands = event.operands();
         std::optional<RegisterRef> reg;
         WaitcheckAccessKind access = WaitcheckAccessKind::Use;
         // An earlier value or a later synchronous write does not make a pending
         // physical destination ready. Keep both RAW and WAW dependencies until
         // an explicit wait or a qualified ordering rule retires the event.
-        if (event.check_uses) {
+        const bool check_regs = event.regs.may_overlap(accessed);
+        if (check_regs && event.check_uses) {
           reg = first_dependency_intersection(event, inst, du, WaitcheckAccessKind::Use, arch,
                                               state.m0, state.vgpr_msb);
         }
-        if (!reg && event.check_defs) {
+        if (check_regs && !reg && event.check_defs) {
           reg = first_dependency_intersection(event, inst, du, WaitcheckAccessKind::Def, arch,
                                               state.m0, state.vgpr_msb);
           access = WaitcheckAccessKind::Def;
@@ -944,7 +1046,7 @@ private:
         if (reg && access == WaitcheckAccessKind::Def && event.counter == WaitCounterKind::X &&
             is_xcnt_vmem_event(event) &&
             (!state.vgpr_msb.known || source_allocation_may_change_ ||
-             has_multiple_vgpr_allocations() || event.guaranteed_replay_sources ||
+             has_multiple_vgpr_allocations() || operands.guaranteed_replay_sources ||
              inst.mnemonic().ends_with("_load_block")) &&
             !inst.mnemonic().starts_with("flat_") &&
             std::ranges::any_of(current_events, [](const ClassifiedEvent &e) {
@@ -952,12 +1054,15 @@ private:
             })) {
           reg.reset();
         }
+        if (reg) {
+          ensure_cfg_path_filter();
+        }
         if (reg && guarded_lane_operand(event, inst, *reg, access, arch)) {
           // A tuple can overlap a routed source, an ordinary source and the
           // destination in different lanes. Proving the first one disjoint
           // does not discharge the other physical operands of this event.
           const auto count = dependency_required_count(state, event, arch).value();
-          event.regs.for_each([&](RegisterRef part) {
+          event.regs.get().for_each([&](RegisterRef part) {
             if (part.cls != RegClass::VGPR) {
               return;
             }
@@ -968,8 +1073,8 @@ private:
                              ordered_waw(event, current_events, arch)) {
                 continue;
               }
-              if (event.partial_reg == part &&
-                  !(event.partial_reg_mask &
+              if (operands.partial_reg == part &&
+                  !(operands.partial_reg_mask &
                     instruction_register_mask(inst, part, kind, state.vgpr_msb, arch))) {
                 continue;
               }
@@ -986,13 +1091,14 @@ private:
             relative_load_disjoint_on_incoming_edges(event, inst, arch)) {
           continue;
         }
-        if (!reg && event.special_reg) {
-          if (event.check_uses && instruction_uses_special(inst, *event.special_reg)) {
-            reg = event.special_reg;
+        if (!reg && operands.special_reg) {
+          if (event.check_uses && instruction_uses_special(inst, *operands.special_reg)) {
+            reg = operands.special_reg;
             access = WaitcheckAccessKind::Use;
-          } else if (event.check_defs && (du.defs.contains(*event.special_reg) ||
-                                          instruction_defines_special(inst, *event.special_reg))) {
-            reg = event.special_reg;
+          } else if (event.check_defs &&
+                     (du.defs.contains(*operands.special_reg) ||
+                      instruction_defines_special(inst, *operands.special_reg))) {
+            reg = operands.special_reg;
             access = WaitcheckAccessKind::Def;
           }
         }
@@ -1005,9 +1111,12 @@ private:
           access = WaitcheckAccessKind::MemoryOrder;
         }
         if (!reg && event.check_memory_order) {
+          if (event.counter == WaitCounterKind::Async) {
+            ensure_cfg_path_filter();
+          }
           const bool is_consumer =
               event.counter == WaitCounterKind::Async || event.counter == WaitCounterKind::Tensor
-                  ? is_lds_transfer_consumer(event, inst)
+                  ? is_lds_transfer_consumer(event, inst, state.exec_empty)
                   : is_memory_ordering_consumer(inst.mnemonic());
           if (is_consumer) {
             reg = RegisterRef{RegClass::PC, 0, 1};
@@ -1051,10 +1160,8 @@ private:
       return;
     }
 
-    for (size_t counter_idx = 0; counter_idx < state.pending.size(); ++counter_idx) {
-      const auto &events = state.pending[counter_idx];
-      for (size_t i = 0; i < events.size(); ++i) {
-        const PendingEvent &event = events[i];
+    for (const auto &events : state.pending.all()) {
+      for (const PendingEvent &event : events) {
         if (!event.check_exec_defs || !checks_scalar_source(event.kind, inst)) {
           continue;
         }
@@ -1104,15 +1211,14 @@ private:
     }
   };
   std::optional<LdsDmaLane> lds_dma_lane_;
-  void check_lds_dma(const PendingState &state, const Instruction &inst, const InstDefUse &du,
+  void check_lds_dma(const PendingState &state, const Instruction &inst, const WaitDefUse &du,
                      uint64_t section_offset, uint64_t file_offset, rocjitsu::IsaFamily arch);
-  void check_dependencies(const PendingState &state, const Instruction &inst, const InstDefUse &du,
+  void check_dependencies(const PendingState &state, const Instruction &inst, const WaitDefUse &du,
                           std::span<const ClassifiedEvent> current_events, uint64_t section_offset,
                           uint64_t file_offset, rocjitsu::IsaFamily arch);
   [[nodiscard]] static RegisterSet
-  registers_for_event(const Instruction &inst, const InstDefUse &du, ClassifiedEvent classification,
+  registers_for_event(const Instruction &inst, const WaitDefUse &du, ClassifiedEvent classification,
                       const VgprMsbState &state, rocjitsu::IsaFamily arch);
-  [[nodiscard]] static RegisterSet vector_registers(const RegisterSet &all);
   [[nodiscard]] static RegisterSet store_data_registers(const Instruction &inst,
                                                         const VgprMsbState &state,
                                                         rocjitsu::IsaFamily arch);
@@ -1128,9 +1234,9 @@ private:
   [[nodiscard]] static bool has_sgpr_def(const RegisterSet &defs);
   [[nodiscard]] static bool instruction_uses_vcc_implicit(const Instruction &inst);
   [[nodiscard]] static bool instruction_defines_vcc_implicit(const Instruction &inst,
-                                                             const InstDefUse &du);
+                                                             const WaitDefUse &du);
   [[nodiscard]] static bool instruction_uses_vcc(const Instruction &inst);
-  [[nodiscard]] static bool instruction_defines_vcc(const Instruction &inst, const InstDefUse &du) {
+  [[nodiscard]] static bool instruction_defines_vcc(const Instruction &inst, const WaitDefUse &du) {
     return du.defs.contains({RegClass::VCC, 0, 1}) || instruction_defines_vcc_explicit(inst) ||
            instruction_defines_vcc_implicit(inst, du);
   }
@@ -1149,8 +1255,8 @@ private:
                               uint64_t file_offset);
   void check_vcc_hazard_use(const SgprHazardState &state, const Instruction &inst, bool is_valu,
                             uint64_t section_offset, uint64_t file_offset);
-  void update_sgpr_hazards(SgprHazardState &state, const Instruction &inst, const InstDefUse &du,
-                           const std::string &section_name, uint64_t section_offset,
+  void update_sgpr_hazards(SgprHazardState &state, const Instruction &inst, const WaitDefUse &du,
+                           std::string_view section_name, uint64_t section_offset,
                            uint64_t file_offset, bool emit_diagnostics);
   static std::optional<int> vopd_source_begin(const Instruction &inst, RegisterRef dst,
                                               std::string_view op, int arity);
@@ -1172,7 +1278,7 @@ private:
   using ScratchMaskFacts = std::bitset<129>;
   static constexpr size_t scratch_exec_bit = 128;
   static ScratchMaskFacts transfer_scratch_masks(const Instruction &inst, ScratchMaskFacts facts,
-                                                 const InstDefUse &du);
+                                                 const WaitDefUse &du);
   bool cdna5_prologue_word(const Instruction &use, RegisterRef high, bool address);
   struct ScratchCallEffect {
     ScratchMaskFacts clobber;
@@ -1190,15 +1296,38 @@ private:
                                 const std::unordered_set<const BasicBlock *> &region);
   bool cdna5_multiple_scratch_addresses(const Instruction &use, RegisterRef high);
   bool cdna5_flat_uses_scratch(const Instruction &inst, const PendingState &state);
+  using PrivateWords = std::unordered_map<uint16_t, uint64_t>;
+  bool update_private_words(PrivateWords &words, PendingState &state, const Instruction &inst,
+                            const WaitDefUse &du) const;
+  bool track_private_words_ = false;
+  ProducerText producer_text(const Instruction &inst, bool lds_offsets = false) const;
   void add_event(PendingState &state, ClassifiedEvent classification, const Instruction &inst,
-                 const InstDefUse &du, std::string section_name, uint64_t section_offset,
-                 uint64_t file_offset, std::string instruction, rocjitsu::IsaFamily arch,
-                 bool record_stats);
+                 const WaitDefUse &du, std::string_view section_name, uint64_t section_offset,
+                 uint64_t file_offset, const ProducerText &text, rocjitsu::IsaFamily arch,
+                 bool record_stats, bool private_store);
   static void materialize_event(std::vector<PendingEvent> &pending, PendingEvent event);
+  struct InstructionEffects {
+    const Instruction *instruction;
+    VgprMsbState banks;
+    bool expert;
+    std::vector<ClassifiedEvent> events;
+    WaitDefUse registers;
+
+    InstructionEffects(const Analyzer &analyzer, const PendingState &state, const Instruction &inst,
+                       rocjitsu::IsaFamily arch, bool inspect_sources = true)
+        : instruction(&inst), banks(state.vgpr_msb), expert(expert_waits_enabled(state)),
+          events(analyzer.issued_events(inst, state, arch)),
+          registers(analyzer.inst_def_use_for_waitcheck(
+              inst, banks, arch, analyzer.wavefront_size_, state.m0, state.gpr_index,
+              inspect_sources || !events.empty() ? SourceAccess::All : SourceAccess::Unused)) {}
+  };
+  std::vector<std::optional<InstructionEffects>> staged_effects_;
   void analyze_instruction(PendingState &state, const Instruction &inst,
-                           const std::string &section_name, uint64_t section_offset,
+                           std::string_view section_name, uint64_t section_offset,
                            uint64_t file_offset, rocjitsu::IsaFamily arch, bool emit_diagnostics,
-                           const DependencyObserver *observe = nullptr);
+                           const DependencyObserver *observe = nullptr,
+                           const InstructionEffects *effects = nullptr,
+                           PrivateWords *words = nullptr);
   void set_analysis_error(std::string_view section_name, uint64_t section_offset,
                           std::string_view error);
   struct SharedParity {
@@ -1212,6 +1341,7 @@ private:
   };
   std::map<std::tuple<uint64_t, WaitCounterKind, uint32_t>, SharedParity> shared_parity_;
   bool defer_shared_parity_finalization_ = false;
+  std::string after_wait_section_;
   WaitcheckReport &report_;
   WaitcheckOptions options_;
   std::unique_ptr<Decoder> decoder_;
@@ -1240,7 +1370,7 @@ private:
   bool cfg_has_unknown_successor_ = false;
   bool rdna1_saved_exec_enabled_ = false;
   std::unordered_map<const Instruction *, const Instruction *> nonnull_pc_guards_;
-  std::unordered_map<const Instruction *, std::vector<uint16_t>> path_scalar_defs_;
+  std::vector<uint16_t> path_scalar_defs_;
   std::unordered_map<const Instruction *, MaskedSccPredicate> masked_predicates_;
   std::optional<MaskedSccPredicate> repeated_masked_predicate_;
   bool indexed_masked_predicates_ = false;
@@ -1287,9 +1417,20 @@ private:
   bool has_scalar_aperture_ = false;
   bool check_aperture_guards_ = false;
   std::unordered_set<const BasicBlock *> private_proof_roots_;
+  // One completed, conflict-free continuation of a strict parity check.
+  struct StrictWaitTail {
+    PendingState at_exit;
+    size_t block;
+    WaitCounterKind counter;
+    bool prefetch_companion;
+    size_t steps;
+  };
+  std::unique_ptr<StrictWaitTail> strict_wait_tail_;
+  // Borrows the converged graph only during the CFG diagnostic pass.
+  std::function<void()> deferred_path_filter_;
   std::vector<CfgBlockView> cfg_views_;
   std::map<std::tuple<uint64_t, size_t, uint64_t>, bool> copy_lane_cache_;
-  std::unordered_map<uint64_t, std::optional<FlatPendingRanges>> flat_pending_cache_;
+  std::unordered_map<uint64_t, std::optional<Gfx11PendingResults>> gfx11_pending_cache_;
   std::optional<size_t> current_cfg_view_index_;
   std::span<const PendingState> cfg_inputs_;
   std::span<const PendingState> cfg_outputs_;
@@ -1302,6 +1443,16 @@ private:
                       bool, uint8_t, bool, uint16_t, bool, std::optional<unsigned>>,
            std::optional<bool>>
       feasible_path_cache_;
+  // Keep the latest bound per producer only while diagnosing this block.
+  struct PendingRange {
+    decltype(feasible_path_cache_)::key_type query;
+    PendingEvent event;
+    bool trans_valu_consumer;
+    size_t end;
+  };
+  std::unordered_map<uint64_t, PendingRange> pending_ranges_;
+  struct ReplayPrefix;
+  std::shared_ptr<const ReplayPrefix> replay_prefix_;
   std::map<std::vector<size_t>, SharedReachability> reverse_reachability_cache_;
   std::map<std::vector<size_t>, SharedReachability> forward_reachability_cache_;
   size_t reachability_cache_bytes_ = 0;

@@ -50,7 +50,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
     0,                   // [5] SendRecv        -- not used
     0,                   // [6] Send            -- not used
     0,                   // [7] Recv            -- not used
-    16ULL*1024*1024,     // [8] AlltoAll        -- LL128 above the 128K LL ceiling; DDA VMM above 16M
+    64ULL*1024*1024,     // [8] AlltoAll        -- LL128 above the 128K LL ceiling; beats the TDM push from 16M to 64M
   },
   // ddaVmmMax: DDA VMM (fabric simple) tier ceiling per collective.
   // Messages above this fall to Ring/CE (or sym kernel for R2).
@@ -63,7 +63,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
     0,                   // [5] SendRecv        -- not used
     0,                   // [6] Send            -- not used
     0,                   // [7] Recv            -- not used
-    256ULL*1024*1024,    // [8] AlltoAll        -- TDM push above the 16M LL128 ceiling; Direct p2p above 256M
+    256ULL*1024*1024,    // [8] AlltoAll        -- TDM push above the 64M LL128 ceiling; Direct p2p above 256M
   },
   // ddaVmmMaxR2: DDA VMM cap when recv buffer is registered (R2 mode).
   // DDA is gated on !symEligible (AR: !symkRequested) on every arch, including
@@ -557,6 +557,16 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaA2aLL128MaxBlocks = 72,
   .ddaA2aLL128MaxBlocksMinBytes = 256ULL*1024,
   .ddaA2aLL128MaxBlocksMaxBytes = 16ULL*1024*1024,
+  // Hierarchical AllGather on unregistered buffers, ahead of LL128, from 32 MiB of total receive on comms of up to
+  // 16 ranks and from 16 MiB on larger comms; up to 1 GiB on comms of fewer than 4 nodes, up to 512 MiB on 4 or
+  // more nodes. Other messages fall through to the other tiers.
+  .ddaAgHierMinBytes = 32ULL*1024*1024,
+  .ddaAgHierMaxBytes = 1024ULL*1024*1024,
+  .ddaAgHierSmallCommMaxRanks = 16,
+  .ddaAgHierLargeCommMinBytes = 16ULL*1024*1024,
+  .ddaAgHierManyNodes = 4,
+  .ddaAgHierManyNodesMaxBytes = 512ULL*1024*1024,
+  .ddaAgHierScratchBytes = 512ULL*1024*1024,
 
   .ddaLL128BcTwoShotThreads = 256,  // two-shot broadcast: 256 threads
   // ReduceScatter LL128 block size, LL128 kernel crossover, and the LL cap on large comms.

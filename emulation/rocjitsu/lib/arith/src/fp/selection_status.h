@@ -9,19 +9,22 @@
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
-template <int Width>
-auto selection_operand(const uint32_t *const *source, int lane, uint64_t modifiers, int operand) {
+template <int Width, typename Source>
+auto selection_operand(Source source, int lane, uint64_t modifiers, int operand) {
   using F = IeeeFormat<Width>;
-  typename F::Bits raw = source[0][lane];
-  if constexpr (Width == 16) {
-    raw = uint16_t(raw >> ((modifiers & (RJ_ARITH_ALU_HIGH_A << operand)) ? 16 : 0));
-  } else if constexpr (Width == 64) {
-    raw |= uint64_t(source[1][lane]) << 32;
+  typename F::Bits raw;
+  if constexpr (Width == 64) {
+    raw = source[0][lane] | (uint64_t(source[1][lane]) << 32);
+  } else {
+    raw = source[lane];
   }
-  if (modifiers & (RJ_ARITH_ALU_ABS_A << operand)) {
+  if constexpr (Width == 16) {
+    raw = uint16_t(raw >> ((modifiers & (RJ_INTERNAL_ARITH_ALU_HIGH_A << operand)) ? 16 : 0));
+  }
+  if (modifiers & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
     raw &= F::sign - 1;
   }
-  return raw ^ (modifiers & (RJ_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
+  return raw ^ (modifiers & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
 }
 
 // For OMOD on GFX12, the numeric min/max can cross the overflow threshold
@@ -47,17 +50,17 @@ bool selection_overflows(typename IeeeFormat<Width>::Bits a, typename IeeeFormat
   return select_a ? large_a : large_b;
 }
 
-template <int Width, bool Legacy, bool Maximum, bool PropagateNaN, typename Mask, typename Numeric>
-int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
-                          const uint32_t *const *a, const uint32_t *const *b, uint32_t *status,
-                          Numeric numeric) {
+template <int Width, bool Legacy, bool Maximum, bool PropagateNaN, typename Mask, typename Dest,
+          typename Source, typename Numeric>
+int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, Dest d, Source a, Source b,
+                          uint32_t *status, Numeric numeric) {
   const bool dpp = modifiers >> 32;
-  const bool sdwa = modifiers & RJ_ARITH_ALU_SDWA;
+  const bool sdwa = modifiers & RJ_INTERNAL_ARITH_ALU_SDWA;
   const bool qualified = (!dpp || Width != 64) && (!sdwa || (Legacy && Width != 64));
   // GFX10 selection applies the ordinary result controls to the selected words.
   // SDWA byte extraction and destination placement belong to the caller.
   if (sdwa && !dpp && qualified && is_exact(flags)) {
-    modifiers &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+    modifiers &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA);
   }
   if (!reports_fp_status(flags)) {
     return numeric(flags, exec, modifiers, d, a, b, nullptr);
@@ -66,18 +69,19 @@ int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_
   if constexpr (Width < 64) {
     if (dpp) {
       if (sdwa || !valid_dpp(modifiers)) {
-        return RJ_ARITH_ERROR_INVALID_FLAGS;
+        return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
       }
       if (int error = numeric(value_flags, Mask{0}, uint32_t(modifiers), nullptr, nullptr, nullptr,
                               nullptr)) {
         return error;
       }
       if (exec && !status) {
-        return RJ_ARITH_ERROR_INVALID_FLAGS;
+        return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
       }
-      if (!exec || ((modifiers & RJ_ARITH_DPP16) && (!(modifiers & RJ_ARITH_DPP_ROW_MASK) ||
-                                                     !(modifiers & RJ_ARITH_DPP_BANK_MASK)))) {
-        return RJ_ARITH_SUCCESS;
+      if (!exec || ((modifiers & RJ_INTERNAL_ARITH_DPP16) &&
+                    (!(modifiers & RJ_INTERNAL_ARITH_DPP_ROW_MASK) ||
+                     !(modifiers & RJ_INTERNAL_ARITH_DPP_BANK_MASK)))) {
+        return RJ_INTERNAL_ARITH_SUCCESS;
       }
       uint32_t permuted[sizeof(Mask) * 8];
       Mask writes = 0;
@@ -87,14 +91,14 @@ int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_
           continue;
         }
         const auto half_mode = dpp_half_wave_instruction_flags(modifiers, half);
-        if (half_mode & RJ_ARITH_DPP8) {
-          dpp8_source(flags, lanes, half_mode, permuted + half * 32, a[0] + half * 32);
+        if (half_mode & RJ_INTERNAL_ARITH_DPP8) {
+          dpp8_source(flags, lanes, half_mode, permuted + half * 32, a + half * 32);
         } else {
-          lanes = dpp16_source(flags, lanes, half_mode, permuted + half * 32, a[0] + half * 32);
+          lanes = dpp16_source(flags, lanes, half_mode, permuted + half * 32, a + half * 32);
         }
         writes |= Mask{lanes} << (half * 32);
       }
-      const uint32_t *source[] = {permuted};
+      const uint32_t *source = permuted;
       return rdna_binary_selection<Width, Legacy, Maximum, PropagateNaN>(
           flags, writes, uint32_t(modifiers), d, source, b, status, numeric);
     }
@@ -104,25 +108,26 @@ int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_
     return error;
   }
   if (!qualified) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (exec && !status) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  const unsigned scale = (modifiers & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
+  const unsigned scale =
+      (modifiers & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) >> RJ_INTERNAL_ARITH_ALU_OMOD_SHIFT;
   uint32_t causes = 0;
-  if (!(modifiers & RJ_ARITH_ALU_CLAMP) &&
-      (!Legacy || (!scale && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)))) {
+  if (!(modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+      (!Legacy || (!scale && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)))) {
     for (Mask active = exec; active; active &= active - 1) {
       const int lane = __builtin_ctzll(active);
       const auto x = selection_operand<Width>(a, lane, modifiers, 0);
       const auto y = selection_operand<Width>(b, lane, modifiers, 1);
       const auto cx = classify_input<Width>(x), cy = classify_input<Width>(y);
-      causes |= pair_causes(cx, cy, 1, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      causes |= pair_causes(cx, cy, 1, flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
       if constexpr (!Legacy) {
         if (scale && scale < 3 &&
             selection_overflows<Width, Maximum, PropagateNaN>(x, y, cx, cy, scale)) {
-          causes |= RJ_ARITH_EXCEPTION_OVERFLOW;
+          causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
         }
       }
     }

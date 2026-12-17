@@ -28,27 +28,33 @@ template <int Width, int Operands, typename Call> void check_selection_omod(Call
                                               : 0x7ff0000000000000ULL;
   constexpr uint64_t sign_bit = uint64_t(1) << (Width - 1);
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t rounding :
-         {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
-      for (uint64_t saturation : {uint64_t(0), RJ_ARITH_FP16_OVFL}) {
+    for (uint64_t rounding : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                              RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
+      for (uint64_t saturation : {uint64_t(0), RJ_INTERNAL_ARITH_FP16_OVFL}) {
         for (bool negative : {false, true}) {
-          for (uint32_t mode : {RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4}) {
+          for (uint32_t mode : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4}) {
             Registers<8, 32> r;
             uint64_t bits = (negative ? sign_bit : 0) | (infinity - 1);
             for (int reg : {0, 2, 4}) {
               write_fp(r.v + reg, 0, Width, bits);
             }
-            uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                             RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding | saturation;
+            uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding | saturation;
             int result;
             if constexpr (Operands == 3) {
-              result = call(flags, 1, mode, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr);
+              result = call(flags, 1, mode, r.template operand < Width == 64 ? 2 : 1 > (6),
+                            r.template operand < Width == 64 ? 2 : 1 > (0),
+                            r.template operand < Width == 64 ? 2 : 1 > (2),
+                            r.template operand < Width == 64 ? 2 : 1 > (4), nullptr);
             } else {
-              result = call(flags, 1, mode, r.v + 6, r.v, r.v + 2, nullptr);
+              result = call(flags, 1, mode, r.template operand < Width == 64 ? 2 : 1 > (6),
+                            r.template operand < Width == 64 ? 2 : 1 > (0),
+                            r.template operand < Width == 64 ? 2 : 1 > (2), nullptr);
             }
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            bool to_infinity = rounding == 0 || rounding == (negative ? RJ_ARITH_FP_ROUND_DOWN
-                                                                      : RJ_ARITH_FP_ROUND_UP);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
+            bool to_infinity =
+                rounding == 0 || rounding == (negative ? RJ_INTERNAL_ARITH_FP_ROUND_DOWN
+                                                       : RJ_INTERNAL_ARITH_FP_ROUND_UP);
             if constexpr (Width == 16) {
               to_infinity &= !saturation;
             }
@@ -69,23 +75,28 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
                            : Width == 32 ? 0x7f800001ULL
                                          : 0x7ff0000000000001ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t rounding :
-         {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
-      for (uint32_t instruction_flags :
-           {RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4, RJ_ARITH_ALU_OMOD_HALF}) {
+    for (uint64_t rounding : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                              RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
+      for (uint32_t instruction_flags : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                                         RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
         Registers<8, 32> r;
         for (int reg : {0, 2, 4}) {
           write_fp(r.v + reg, 0, Width, nan);
         }
-        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding;
+        uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                         RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding;
         int result;
         if constexpr (Operands == 3) {
-          result = call(flags, 1, instruction_flags, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr);
+          result = call(flags, 1, instruction_flags, r.template operand < Width == 64 ? 2 : 1 > (6),
+                        r.template operand < Width == 64 ? 2 : 1 > (0),
+                        r.template operand < Width == 64 ? 2 : 1 > (2),
+                        r.template operand < Width == 64 ? 2 : 1 > (4), nullptr);
         } else {
-          result = call(flags, 1, instruction_flags, r.v + 6, r.v, r.v + 2, nullptr);
+          result = call(flags, 1, instruction_flags, r.template operand < Width == 64 ? 2 : 1 > (6),
+                        r.template operand < Width == 64 ? 2 : 1 > (0),
+                        r.template operand < Width == 64 ? 2 : 1 > (2), nullptr);
         }
-        ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+        ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(read_fp(r.v + 6, 0, Width), nan)
             << cpu << '/' << rounding << '/' << instruction_flags;
       }
@@ -123,34 +134,35 @@ void check_selection(Call call, Reference reference) {
   // A null bank exercises early validation with all operand pointers null.
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, Bank *bank, int aliasing_offset,
                     uint32_t *fp_status) {
-    auto d = bank ? bank->v + aliasing_offset : nullptr;
-    auto a = bank ? bank->v : nullptr;
-    auto b = bank ? bank->v + 2 : nullptr;
+    auto d = bank ? bank->template operand < Width == 64 ? 2 : 1 > (aliasing_offset) : nullptr;
+    auto a = bank ? bank->template operand < Width == 64 ? 2 : 1 > (0) : nullptr;
+    auto b = bank ? bank->template operand < Width == 64 ? 2 : 1 > (2) : nullptr;
     if constexpr (Operands == 2) {
       return call(flags, exec_mask, mode, d, a, b, fp_status);
     } else {
-      return call(flags, exec_mask, mode, d, a, b, bank ? bank->v + 4 : nullptr, fp_status);
+      return call(flags, exec_mask, mode, d, a, b,
+                  bank ? bank->template operand < Width == 64 ? 2 : 1 > (4) : nullptr, fp_status);
     }
   };
   expect_invalid_fp_requests([&](uint64_t flags, uint64_t mode) {
     Bank result = input;
-    uint32_t fp_status = 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+    uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
     int error = invoke(flags, ~Mask(0), mode, &result, 6, &fp_status);
     result.expect_preserved(input, 0, 0);
-    EXPECT_EQ(fp_status, 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0);
+    EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
     EXPECT_EQ(invoke(flags, ~Mask(0), mode, nullptr, 6, &fp_status), error);
     return error;
   });
 
-  std::vector<uint64_t> modes = {0, RJ_ARITH_ALU_NEG_A,
-                                 Packed ? RJ_ARITH_PK_CLAMP : RJ_ARITH_ALU_CLAMP};
+  std::vector<uint64_t> modes = {0, RJ_INTERNAL_ARITH_ALU_NEG_A,
+                                 Packed ? RJ_INTERNAL_ARITH_PK_CLAMP : RJ_INTERNAL_ARITH_ALU_CLAMP};
   if constexpr (Width == 16 && !Packed) {
-    modes.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
+    modes.push_back(RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D);
   }
   if constexpr (Width != 64 && !Packed) {
-    modes.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT));
-    modes.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) | RJ_ARITH_DPP_FI |
-                    RJ_ARITH_ALU_NEG_A);
+    modes.push_back(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT));
+    modes.push_back(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+                    RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A);
   }
   std::vector<int> aliasing_offsets = {6, 0, 2};
   if constexpr (Operands == 3) {
@@ -175,34 +187,35 @@ void check_selection(Call call, Reference reference) {
                 invoke(cpu | semantics, exec_mask, mode, &result, aliasing_offset, &fp_status);
             const bool ordinary_report =
                 ReportsOrdinary && (Operands == 2 || !(mode >> 32)) &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             if (ordinary_report) {
               EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
             } else {
               EXPECT_EQ(fp_status, 0x80000000U);
             }
             if (!ordinary_report &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               continue;
             }
-            ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < Lanes; ++lane) {
               if (!((exec_mask >> lane) & 1)) {
                 continue;
               }
               for (int half = 0; half < (Packed ? 2 : 1); ++half) {
-                int a_half = Packed ? half : Width == 16 && (mode & RJ_ARITH_ALU_HIGH_A);
-                int b_half = Packed ? half : Width == 16 && (mode & RJ_ARITH_ALU_HIGH_B);
-                int c_half = Width == 16 && (mode & RJ_ARITH_ALU_HIGH_C);
-                int d_half = Packed ? half : Width == 16 && (mode & RJ_ARITH_ALU_HIGH_D);
+                int a_half = Packed ? half : Width == 16 && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A);
+                int b_half = Packed ? half : Width == 16 && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B);
+                int c_half = Width == 16 && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_C);
+                int d_half = Packed ? half : Width == 16 && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D);
                 // DPP8 reverses groups of eight; inactive sources become zero unless FI is set.
-                int source_lane =
-                    !Packed && (mode & RJ_ARITH_DPP8) ? (lane & ~7) + 7 - (lane & 7) : lane;
+                int source_lane = !Packed && (mode & RJ_INTERNAL_ARITH_DPP8)
+                                      ? (lane & ~7) + 7 - (lane & 7)
+                                      : lane;
                 uint64_t a = read_fp(input.v, source_lane, Width, a_half);
-                if (!Packed && (mode & RJ_ARITH_DPP8) && !(mode & RJ_ARITH_DPP_FI) &&
-                    !((exec_mask >> source_lane) & 1)) {
+                if (!Packed && (mode & RJ_INTERNAL_ARITH_DPP8) &&
+                    !(mode & RJ_INTERNAL_ARITH_DPP_FI) && !((exec_mask >> source_lane) & 1)) {
                   a = 0;
                 }
                 uint64_t b = read_fp(input.v + 2, lane, Width, b_half);
@@ -217,7 +230,7 @@ void check_selection(Call call, Reference reference) {
                   double z = modified_fp(fp_value(c, Width), source_mode, 2);
                   value = reference(x, y, z);
                 }
-                if (mode & (Packed ? RJ_ARITH_PK_CLAMP : RJ_ARITH_ALU_CLAMP)) {
+                if (mode & (Packed ? RJ_INTERNAL_ARITH_PK_CLAMP : RJ_INTERNAL_ARITH_ALU_CLAMP)) {
                   value = !(value > 0) ? 0 : std::min(value, 1.0);
                 }
                 write_fp(expected.v + aliasing_offset, lane, Width, fp_bits(value, Width), d_half);
