@@ -80,6 +80,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 // static assert for rocprofiler_packet ABI compatibility
@@ -132,8 +133,12 @@ public:
     void                        retain(hsa_signal_t signal);
     void                        release(hsa_signal_t signal);
     void                        forget(hsa_signal_t signal);
+    void                        disable(hsa_agent_t agent);
     void                        track(hsa_signal_t signal, hsa_signal_t pending, hsa_agent_t agent);
-    void                        store(hsa_signal_t signal, hsa_signal_t pending, query_type _query);
+    void                        store(hsa_signal_t                             signal,
+                                      hsa_signal_t                             pending,
+                                      hsa_status_t                             status,
+                                      const hsa_amd_profiling_dispatch_time_t& time);
     std::optional<hsa_status_t> query(hsa_agent_t                        agent,
                                       hsa_signal_t                       signal,
                                       hsa_amd_profiling_dispatch_time_t* time,
@@ -170,12 +175,18 @@ private:
 
     shard&       get_shard(hsa_signal_t signal);
     const shard& get_shard(hsa_signal_t signal) const;
+    bool         is_disabled(hsa_agent_t agent) const;
 
-    std::atomic<bool>              m_populated = {false};
-    std::array<shard, shard_count> m_shards    = {};
+    std::atomic<bool>                                  m_populated           = {false};
+    std::atomic<bool>                                  m_has_disabled_agents = {false};
+    common::Synchronized<std::unordered_set<uint64_t>> m_disabled_agents     = {};
+    std::array<shard, shard_count>                     m_shards              = {};
 };
 
 alignas(64) auto dispatch_time_has_dispatches = std::atomic<bool>{false};
+// Installed HSA wrappers can run during SDK static-object teardown. Keep their mutex-bearing cache
+// alive for the process lifetime; HSA session shutdown clears its contents and policy flags.
+alignas(64) auto dispatch_time_cache_instance = std::atomic<dispatch_time_cache*>{nullptr};
 
 hsa_signal_t
 plain_signal(hsa_signal_t signal)
@@ -218,6 +229,23 @@ bool
 dispatch_time_cache::is_populated() const
 {
     return m_populated.load(std::memory_order_acquire);
+}
+
+bool
+dispatch_time_cache::is_disabled(hsa_agent_t agent) const
+{
+    if(!m_has_disabled_agents.load(std::memory_order_acquire)) return false;
+    return m_disabled_agents.rlock(
+        [agent](const auto& disabled) { return disabled.count(agent.handle) > 0; });
+}
+
+void
+dispatch_time_cache::disable(hsa_agent_t agent)
+{
+    m_disabled_agents.wlock([this, agent](auto& disabled) {
+        disabled.emplace(agent.handle);
+        m_has_disabled_agents.store(true, std::memory_order_release);
+    });
 }
 
 void
@@ -284,6 +312,7 @@ dispatch_time_cache::forget(hsa_signal_t signal)
 void
 dispatch_time_cache::track(hsa_signal_t signal, hsa_signal_t pending, hsa_agent_t agent)
 {
+    if(is_disabled(agent)) return;
     signal  = plain_signal(signal);
     pending = plain_signal(pending);
     get_shard(signal).data.wlock([this, signal, pending, agent](map_type& data) {
@@ -296,7 +325,10 @@ dispatch_time_cache::track(hsa_signal_t signal, hsa_signal_t pending, hsa_agent_
 }
 
 void
-dispatch_time_cache::store(hsa_signal_t signal, hsa_signal_t pending, query_type _query)
+dispatch_time_cache::store(hsa_signal_t                             signal,
+                           hsa_signal_t                             pending,
+                           hsa_status_t                             status,
+                           const hsa_amd_profiling_dispatch_time_t& time)
 {
     if(!dispatch_time_has_dispatches.load(std::memory_order_acquire)) return;
     signal  = plain_signal(signal);
@@ -308,7 +340,8 @@ dispatch_time_cache::store(hsa_signal_t signal, hsa_signal_t pending, query_type
             return;
 
         auto& value          = *itr->second.dispatch;
-        value.status         = _query(value.agent, pending, &value.time);
+        value.status         = status;
+        value.time           = time;
         value.pending_signal = {};
     });
 }
@@ -320,6 +353,7 @@ dispatch_time_cache::query(hsa_agent_t                        agent,
                            query_type                         runtime_query) const
 {
     if(!time || !dispatch_time_has_dispatches.load(std::memory_order_acquire)) return std::nullopt;
+    if(is_disabled(agent)) return std::nullopt;
     signal = plain_signal(signal);
     return get_shard(signal).data.rlock([=](const map_type& data) -> std::optional<hsa_status_t> {
         auto itr = data.find(signal);
@@ -342,6 +376,10 @@ dispatch_time_cache::clear()
     auto locks = lock_lifetimes();
     for(auto& value : m_shards)
         value.data.wlock([](map_type& data) { data.clear(); });
+    m_disabled_agents.wlock([this](auto& disabled) {
+        disabled.clear();
+        m_has_disabled_agents.store(false, std::memory_order_seq_cst);
+    });
     dispatch_time_has_dispatches.store(false, std::memory_order_seq_cst);
     m_populated.store(false, std::memory_order_seq_cst);
     // Re-check after clearing flags so an entry inserted concurrently into an already-cleared
@@ -385,8 +423,18 @@ dispatch_time_cache::clear_pending()
 dispatch_time_cache*
 get_dispatch_time_cache()
 {
-    static auto*& value = common::static_object<dispatch_time_cache>::construct();
-    return value;
+    static auto* const cache = []() {
+        auto* instance = new dispatch_time_cache{};
+        dispatch_time_cache_instance.store(instance, std::memory_order_release);
+        return instance;
+    }();
+    return cache;
+}
+
+dispatch_time_cache*
+get_existing_dispatch_time_cache()
+{
+    return dispatch_time_cache_instance.load(std::memory_order_acquire);
 }
 
 template <size_t TableIdx, size_t OpIdx>
@@ -466,6 +514,51 @@ auto get_signal_create_impl(RetT (*)(Args...))
 {
     return &signal_create_impl<TableIdx, OpIdx, Args...>;
 }
+
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x09
+hsa_status_t
+counted_queue_acquire_impl(hsa_agent_t              agent,
+                           hsa_queue_type_t         type,
+                           hsa_amd_queue_priority_t priority,
+                           void (*callback)(hsa_status_t, hsa_queue_t*, void*),
+                           void*         data,
+                           uint64_t      flags,
+                           hsa_queue_t** queue)
+{
+    auto& next   = get_next_dispatch<ROCPROFILER_HSA_TABLE_ID_AmdExt,
+                                   ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_counted_queue_acquire>();
+    auto  status = next(agent, type, priority, callback, data, flags, queue);
+    // Counted submissions bypass WriteInterceptor, so the cache cannot observe signal reuse.
+    // Keep this agent on ROCr's native query path until hsa_shut_down resets the session.
+    if(status == HSA_STATUS_SUCCESS) disable_dispatch_time_cache_for_agent(agent);
+    return status;
+}
+#endif
+
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x17
+hsa_status_t
+signal_batch_create_impl(uint32_t                  count,
+                         const hsa_signal_value_t* initial_values,
+                         uint32_t                  num_consumers,
+                         const hsa_agent_t*        consumers,
+                         uint64_t                  attributes,
+                         hsa_amd_memory_pool_t     pool,
+                         hsa_amd_signal_batch_t*   batch,
+                         hsa_signal_t*             signals)
+{
+    auto& next = get_next_dispatch<ROCPROFILER_HSA_TABLE_ID_AmdExt,
+                                   ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_signal_batch_create>();
+    auto  status =
+        next(count, initial_values, num_consumers, consumers, attributes, pool, batch, signals);
+    if(status == HSA_STATUS_SUCCESS)
+    {
+        // Do not return a recycled handle until an older destroy wrapper has removed its entry.
+        for(uint32_t i = 0; i < count; ++i)
+            create_dispatch_time(signals[i]);
+    }
+    return status;
+}
+#endif
 
 template <size_t TableIdx, size_t OpIdx, typename TableT, typename FuncT>
 void
@@ -558,11 +651,14 @@ AsyncSignalHandler(hsa_signal_value_t /*signal_v*/, void* data)
 
     for(auto& packet : queue_info_session.packet_data)
     {
-        auto dispatch_time = kernel_dispatch::get_dispatch_time(queue_info_session, packet);
+        auto runtime_result = kernel_dispatch::dispatch_time_query_result{};
+        auto dispatch_time =
+            kernel_dispatch::get_dispatch_time(queue_info_session, packet, &runtime_result);
         if(packet.orig_completion_signal != null_hsa_signal)
             store_dispatch_time(packet.orig_completion_signal,
                                 packet.kernel_packet.kernel_dispatch.completion_signal,
-                                get_amd_ext_table()->hsa_amd_profiling_get_dispatch_time_fn);
+                                runtime_result.status,
+                                runtime_result.time);
         kernel_dispatch::dispatch_complete(queue_info_session, packet, dispatch_time);
 
         // Calls our internal callbacks to callers who need to be notified post
@@ -1995,9 +2091,18 @@ track_dispatch_time(hsa_signal_t signal, hsa_signal_t pending, hsa_agent_t agent
 }
 
 void
-store_dispatch_time(hsa_signal_t signal, hsa_signal_t pending, dispatch_time_query_t runtime_query)
+store_dispatch_time(hsa_signal_t                             signal,
+                    hsa_signal_t                             pending,
+                    hsa_status_t                             status,
+                    const hsa_amd_profiling_dispatch_time_t& time)
 {
-    if(auto* cache = get_dispatch_time_cache()) cache->store(signal, pending, runtime_query);
+    if(auto* cache = get_dispatch_time_cache()) cache->store(signal, pending, status, time);
+}
+
+void
+disable_dispatch_time_cache_for_agent(hsa_agent_t agent)
+{
+    if(auto* cache = get_dispatch_time_cache()) cache->disable(agent);
 }
 
 std::optional<hsa_status_t>
@@ -2352,7 +2457,7 @@ queue_init()
 void
 queue_fini()
 {
-    if(auto* cache = common::static_object<dispatch_time_cache>::get()) cache->clear_pending();
+    if(auto* cache = get_existing_dispatch_time_cache()) cache->clear_pending();
     signal_pool_fini();
 }
 
@@ -2384,12 +2489,34 @@ dispatch_time_init(HsaApiTable* table, uint64_t tbl_instance)
     wrap_table_func<ROCPROFILER_HSA_TABLE_ID_AmdExt,
                     ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_ipc_signal_attach>(
         table->amd_ext_, tbl_instance, ipc_signal_attach_impl);
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x09
+    constexpr auto counted_queue_acquire_size =
+        offsetof(hsa_amd_ext_table_t, hsa_amd_counted_queue_acquire_fn) +
+        sizeof(table->amd_ext_->hsa_amd_counted_queue_acquire_fn);
+    if(table->amd_ext_->version.major_id == HSA_AMD_EXT_API_TABLE_MAJOR_VERSION &&
+       table->amd_ext_->version.minor_id >= counted_queue_acquire_size &&
+       table->amd_ext_->hsa_amd_counted_queue_acquire_fn)
+        wrap_table_func<ROCPROFILER_HSA_TABLE_ID_AmdExt,
+                        ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_counted_queue_acquire>(
+            table->amd_ext_, tbl_instance, counted_queue_acquire_impl);
+#endif
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x17
+    constexpr auto signal_batch_create_size =
+        offsetof(hsa_amd_ext_table_t, hsa_amd_signal_batch_create_fn) +
+        sizeof(table->amd_ext_->hsa_amd_signal_batch_create_fn);
+    if(table->amd_ext_->version.major_id == HSA_AMD_EXT_API_TABLE_MAJOR_VERSION &&
+       table->amd_ext_->version.minor_id >= signal_batch_create_size &&
+       table->amd_ext_->hsa_amd_signal_batch_create_fn)
+        wrap_table_func<ROCPROFILER_HSA_TABLE_ID_AmdExt,
+                        ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_signal_batch_create>(
+            table->amd_ext_, tbl_instance, signal_batch_create_impl);
+#endif
 }
 
 void
 dispatch_time_reset()
 {
-    if(auto* cache = common::static_object<dispatch_time_cache>::get())
+    if(auto* cache = get_existing_dispatch_time_cache())
     {
         cache->clear();
     }

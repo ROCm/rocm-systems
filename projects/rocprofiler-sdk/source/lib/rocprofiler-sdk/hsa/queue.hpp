@@ -78,7 +78,13 @@ void
 track_dispatch_time(hsa_signal_t signal, hsa_signal_t pending, hsa_agent_t agent);
 
 void
-store_dispatch_time(hsa_signal_t signal, hsa_signal_t pending, dispatch_time_query_t runtime_query);
+store_dispatch_time(hsa_signal_t                             signal,
+                    hsa_signal_t                             pending,
+                    hsa_status_t                             status,
+                    const hsa_amd_profiling_dispatch_time_t& time);
+
+void
+disable_dispatch_time_cache_for_agent(hsa_agent_t agent);
 
 std::optional<hsa_status_t>
 query_dispatch_time(hsa_agent_t                        agent,
@@ -290,6 +296,10 @@ queue_init();
  * @brief Wraps dispatch-time queries and signal lifetime APIs so that a caller's completion
  * signal reports the kernel's dispatch time. Installed for non-inline queue interception,
  * before the HSA API tracing wrappers.
+ *
+ * Counted queues bypass packet interception. After one is acquired, caching is disabled for its
+ * agent until the final HSA shutdown so signal reuse cannot return an older intercepted dispatch.
+ * Queries on intercepted queues for that agent then use ROCr's native barrier timing.
  */
 void
 dispatch_time_init(HsaApiTable* table, uint64_t tbl_instance);
