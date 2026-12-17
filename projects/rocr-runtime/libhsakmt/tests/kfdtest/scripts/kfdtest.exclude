@@ -39,14 +39,16 @@ FILTER[core]=\
 # Full-reset tests (amdgpu_gpu_recover, kfd/hang_hws) are named *FullReset* and
 # are left out of the multi-test profiles: the kfdtest process cannot survive
 # a second full reset, so run each one in its own invocation (see README.txt).
+# Tests named *_Reload* need amdgpu reloaded with non-default module parameters
+# and are left out of every profile; run them by hand (see README.txt).
 FILTER[reset]=\
-"KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*"
+"KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*:*_Reload*"
 
 FILTER[reset_hws]=\
-"KFDReset*-*_NoCwsr*:*FullReset*"
+"KFDReset*-*_NoCwsr*:*FullReset*:*_Reload*"
 
 FILTER[reset_nocwsr]=\
-"KFDReset*_NoCwsr*-*_HwsOnly*:*FullReset*"
+"KFDReset*_NoCwsr*-*_HwsOnly*:*FullReset*:*_Reload*"
 
 FILTER[ras]=\
 "KFDRASTest.*"
