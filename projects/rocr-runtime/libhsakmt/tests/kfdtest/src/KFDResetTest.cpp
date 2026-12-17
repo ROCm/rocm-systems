@@ -1333,6 +1333,13 @@ void KFDResetTest::ExpectReset(ResetScope scope) {
             m_Kmsg->Allow("^amdgpu [0-9a-f:.]+: Failed to evict queue \\d+$");
             m_Kmsg->Allow("^amdgpu [0-9a-f:.]+: Failed to evict queues of pasid "
                           "0x[0-9a-f]+$");
+            // remove_all_kfd_queues_mes(), from halt_cpsch() when the reset stops
+            // the scheduler: one queue, or all queues of a process when the
+            // firmware supports remove-all
+            m_Kmsg->Allow("^amdgpu [0-9a-f:.]+: remove_all_kfd_queues_mes: Failed to remove "
+                          "queue \\d+ for dev \\d+$");
+            m_Kmsg->Allow("^amdgpu [0-9a-f:.]+: remove_all_kfd_queues_mes: Failed to remove "
+                          "queues of pasid 0x[0-9a-f]+ for dev \\d+$");
         }
         m_Kmsg->Require("GPU reset\\(\\d+\\) succeeded");
         m_Kmsg->Forbid("GPU reset\\(\\d+\\) failed");
