@@ -42,22 +42,16 @@ inline SubmitPlan PlanSubmit(uint64_t write, uint64_t read, uint64_t qsize, uint
   uint64_t submitted_count = non_marker;
 
   if (submitted_count >= qsize) {
-    // Submit what fits, reserving a slot for the retry barrier (saturating: free_slots
-    // may be 0).
-    uint64_t reserve = pending_retry_point ? 0 : 1;
-    submitted_count = (free_slots > reserve) ? (free_slots - reserve) : 0;
-  } else if (free_slots < submitted_count + (pending_retry_point ? 0 : 1)) {
+    // Submit what fits, always reserving one slot so a replacement retry barrier can be
+    // placed once a pending barrier completes (saturating: free_slots may be 0).
+    submitted_count = (free_slots > 1) ? (free_slots - 1) : 0;
+  } else if (free_slots < submitted_count + 1) {
     // Out of space: prefer all-or-nothing, but when draining overflow submit what fits.
-    // The minimum footprint to make progress is a data packet plus a retry barrier (2)
-    // when none is pending, or just a data packet (1) when a retry is already pending
-    // (no new barrier needed). Require strictly more free slots than that footprint so at
-    // least one data packet is actually drained beyond the reserved barrier slot.
-    if (overflow_nonempty && free_slots > (pending_retry_point ? 1 : 2)) {
-      // Reserve one slot for the new retry barrier unless a retry is already pending.
-      submitted_count = free_slots - (pending_retry_point ? 0 : 1);
-    } else {
-      submitted_count = 0;
-    }
+    // Always reserve one slot for a retry barrier (even if one is already pending, so
+    // packets written after it cannot fill the ring and block the replacement barrier).
+    // Require strictly more than 2 free slots so at least one data packet is drained
+    // beyond the reserved barrier slot.
+    submitted_count = (overflow_nonempty && free_slots > 2) ? (free_slots - 1) : 0;
   }
 
   // packets[] has exactly non_marker non-marker entries; never copy more than that.
