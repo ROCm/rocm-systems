@@ -1120,48 +1120,22 @@ build_text_placement_index(uint64_t old_text_size, uint64_t new_text_size,
   return false;
 }
 
-/// @brief Whether the record with @p relocation_info names a symbol defined in section
-/// @p section_index, read through the symbol table @p relocs links to.
-[[nodiscard]] bool relocation_symbol_is_defined_in(std::span<const uint8_t> image,
-                                                   std::span<const Elf64_Shdr> shdrs,
-                                                   const Elf64_Shdr &relocs,
-                                                   uint64_t relocation_info, size_t section_index) {
-  const uint32_t symbol_index = elf_reloc_sym(relocation_info);
-  if (symbol_index == 0 || relocs.sh_link >= shdrs.size()) {
-    return false;
-  }
-  const Elf64_Shdr &symtab = shdrs[relocs.sh_link];
-  if (symtab.sh_entsize != sizeof(Elf64_Sym) ||
-      !image_contains_range(image.size(), symtab.sh_offset, symtab.sh_size) ||
-      symbol_index >= symtab.sh_size / sizeof(Elf64_Sym)) {
-    return false;
-  }
-  Elf64_Sym symbol{};
-  std::memcpy(&symbol, image.data() + symtab.sh_offset + symbol_index * sizeof(Elf64_Sym),
-              sizeof(symbol));
-  return symbol.st_shndx == section_index;
-}
-
 /// @brief Rewrite the relocation fields that name addresses past the growing `.text`, as @p plan
 /// moves them, in every relocation whose write address is an address: the write address, and an
 /// `R_AMDGPU_RELATIVE64` addend at or above the old `.text` end.
 ///
 /// @details The loader computes a relative relocation as load bias plus addend, so an addend naming
 /// moved storage must move with it. Without that, a C++ object's vptr slot is written with the
-/// pre-growth vtable address. The loader applies a target-less record wherever its write address
-/// lies in a LOAD, so the addend is checked whether or not a section covers that address. Addends
-/// into `.text` name code, which relocate_relative_text_addends() moves through the block placement
-/// map instead, as relocate_text_symbols() moves the `.text` symbols other records name. Both find
-/// these records through sections, so when @p remaps_code_references, a record that names code (a
-/// RELATIVE64 addend in `.text`, or a symbol defined in section @p text_index) is refused when its
-/// write address moves but no section covers it: the loader would write an old code address. A
-/// record the loader ignores makes no write, so the plan moves its write address when it can and
-/// leaves it otherwise. Runs before any byte moves and writes nothing unless the plan can carry
-/// every other address.
+/// pre-growth vtable address. Addends into `.text` name code, which
+/// relocate_relative_text_addends() moves through the block placement map instead, as
+/// relocate_text_symbols() moves the `.text` symbols other records name. Both find these records
+/// through sections and see every loader write, because each lies in an allocated data section
+/// (ElfAssumption::LoaderWritesInData). A record the loader ignores makes no write, so the plan
+/// moves its write address when it can and leaves it otherwise. Runs before any byte moves and
+/// writes nothing unless the plan can carry every other address.
 [[nodiscard]] bool relocate_addresses_past_text(std::vector<uint8_t> &image, const Elf64_Ehdr &ehdr,
                                                 std::span<const Elf64_Shdr> shdrs,
-                                                size_t text_index, const TextGrowthPlan &plan,
-                                                bool remaps_code_references) {
+                                                const TextGrowthPlan &plan) {
   struct Rewrite {
     uint64_t file_offset = 0;
     Elf64_Rela record = {};
@@ -1206,18 +1180,6 @@ build_text_placement_index(uint64_t old_text_size, uint64_t new_text_size,
               RocrNoneRelocationAction::Ignored) {
             continue;
           }
-          return false;
-        }
-        const bool addend_in_text = elf_reloc_type(record.r_info) == R_AMDGPU_RELATIVE64 &&
-                                    record.r_addend >= 0 &&
-                                    static_cast<uint64_t>(record.r_addend) >= plan.text_vaddr() &&
-                                    static_cast<uint64_t>(record.r_addend) < plan.text_end_vaddr();
-        const bool names_code =
-            has_addends && (addend_in_text || relocation_symbol_is_defined_in(
-                                                  image, shdrs, relocs, record.r_info, text_index));
-        // The code-reference passes skip a write address no section covers.
-        if (remaps_code_references && names_code && place.value() != record.r_offset &&
-            !elf_relocation_place_is_allocated(ehdr, shdrs, relocs, record.r_offset)) {
           return false;
         }
         record.r_offset = place.value();
@@ -1983,21 +1945,6 @@ bool TextGrowthPlan::segment_moves(size_t index) const {
   return index < segment_moves_.size() && segment_moves_[index];
 }
 
-bool TextGrowthPlan::in_load_left_in_place(uint64_t vaddr, bool include_end) const {
-  for (size_t i = 0; i < segments_.size(); ++i) {
-    const Elf64_Phdr &segment = segments_[i];
-    if (segment.p_type != PT_LOAD || segment_moves(i) || segment.p_memsz == 0 ||
-        segment.p_vaddr < text_end_vaddr_ || vaddr < segment.p_vaddr) {
-      continue;
-    }
-    const uint64_t offset = vaddr - segment.p_vaddr;
-    if (offset < segment.p_memsz || (include_end && offset == segment.p_memsz)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 FailureOr<uint64_t> TextGrowthPlan::relocated(uint64_t vaddr, TextGrowthRefusal &refusal) const {
   if (growth_ == 0 || vaddr < text_end_vaddr_) {
     return vaddr;
@@ -2007,9 +1954,10 @@ FailureOr<uint64_t> TextGrowthPlan::relocated(uint64_t vaddr, TextGrowthRefusal 
     return Result::failure();
   }
   // The old end may name the end of .text or the start of what follows it; appended code takes
-  // that address over either way.
-  if (vaddr == text_end_vaddr_ || !moved_vaddr_ || vaddr < *moved_vaddr_ ||
-      in_load_left_in_place(vaddr, true)) {
+  // that address over either way. Every LOAD above .text moves
+  // (ElfAssumption::MovedLoadsFollowText), so the moved range has no holes of storage that stays in
+  // place.
+  if (vaddr == text_end_vaddr_ || !moved_vaddr_ || vaddr < *moved_vaddr_) {
     refusal = TextGrowthRefusal::Hole;
     return Result::failure();
   }
@@ -2025,7 +1973,7 @@ FailureOr<uint64_t> TextGrowthPlan::relocated_place(uint64_t vaddr,
     refusal = TextGrowthRefusal::PastLoadEnd;
     return Result::failure();
   }
-  if (!moved_vaddr_ || vaddr < *moved_vaddr_ || in_load_left_in_place(vaddr, false)) {
+  if (!moved_vaddr_ || vaddr < *moved_vaddr_) {
     refusal = TextGrowthRefusal::Hole;
     return Result::failure();
   }
@@ -2237,8 +2185,7 @@ bool CodeObjectPatcher::replace_text(
     const std::vector<Elf64_Phdr> original_segments = phdrs;
     const size_t original_image_size = image_.size();
     // Relocation records still hold their original addresses here; they move with their section.
-    if (!relocate_addresses_past_text(image_, header, shdrs, *text_index, plan,
-                                      !text_placements->target_by_source.empty())) {
+    if (!relocate_addresses_past_text(image_, header, shdrs, plan)) {
       return false;
     }
     const std::vector<uint8_t> inserted(plan.file_delta(), 0);
