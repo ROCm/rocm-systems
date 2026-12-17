@@ -157,6 +157,38 @@ TEST_F(EnqueueMicrotest, CeCollTaskAppend_AllGather_QueuesNoSetup) {
   EXPECT_FALSE(scene.JoinedSymRegister());
 }
 
+// ROCM-36597: a per-call algSelection names kernel rows only, never a Copy Engine method, so as in NCCL it
+// keeps the call off CE. Without one, this AllGather takes the CE path that CTA policy ZERO opens for an
+// available CE; with one it is appended as a kernel collective, where getAlgoInfo applies the selection.
+// An env-forced function (NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL) ignores the selection, so CE stays open.
+TEST_F(EnqueueMicrotest, TaskAppend_PerCallSelection_KeepsTheCallOffTheCopyEngine) {
+  struct {
+    const char* name;
+    bool selected;
+    bool envForced;
+    bool ce;
+  } const cases[] = {{"no selection", false, false, true},
+                     {"RING_SIMPLE", true, false, false},
+                     {"RING_SIMPLE on an env-forced function", true, true, true}};
+  for (const auto& c : cases) {
+    CeAppendScene scene;
+    ncclComm* comm = scene.cc.get();
+    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    comm->tuningContext.forced[ncclFuncAllGather] = c.envForced;
+    g_ceAvailableValue = true;
+    const bool selected = c.selected;
+    ScopedHook mask(g_collConfigGetAlgMask, [selected](const ncclCollConfig_t*, ncclFunc_t, rcclTuningMask* out) {
+      *out = selected ? rcclTuningMask::bit(NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_SIMPLE) : rcclTuningMask();
+      return ncclSuccess;
+    });
+    ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
+    info.coll = ncclFuncAllGather;
+    ASSERT_EQ(ncclSuccess, taskAppend(comm, &info)) << c.name;
+    EXPECT_EQ(c.ce, !ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)) << c.name;
+    EXPECT_EQ(c.ce ? 0 : 1, comm->planner.nTasksColl) << c.name;
+  }
+}
+
 // ===========================================================================
 // rawTaskAppend / ncclCeInitJob (the NCCL_ENQUEUE_REARCH_ENABLE=1 path), then argument validation arms.
 // ===========================================================================
