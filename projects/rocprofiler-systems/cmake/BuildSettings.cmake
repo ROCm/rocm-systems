@@ -38,6 +38,9 @@ if(ROCPROFSYS_USE_CCACHE)
     endif()
 endif()
 
+rocprofiler_systems_add_option(
+    ROCPROFSYS_BUILD_DEVELOPER "Extra build flags for development like -Werror" OFF
+)
 rocprofiler_systems_add_option(ROCPROFSYS_BUILD_RELEASE
     "Build with minimal debug line info" OFF
 )
@@ -292,13 +295,15 @@ endif()
 # ----------------------------------------------------------------------------------------#
 # developer build flags
 #
-add_target_flag_if_avail(
-    rocprofiler-systems-compile-options "-Werror" "-Wdouble-promotion" "-Wshadow"
-    "-Wextra" "-Wpedantic" "-Wstack-usage=524288" # 512 KB
-    "/showIncludes"
-)
-if(ROCPROFSYS_BUILD_NUMBER GREATER 2)
-    add_target_flag_if_avail(rocprofiler-systems-compile-options "-gsplit-dwarf")
+if(ROCPROFSYS_BUILD_DEVELOPER)
+    add_target_flag_if_avail(
+        rocprofiler-systems-compile-options "-Werror" "-Wdouble-promotion" "-Wshadow"
+        "-Wextra" "-Wpedantic" "-Wstack-usage=524288" # 512 KB
+        "/showIncludes"
+    )
+    if(ROCPROFSYS_BUILD_NUMBER GREATER 2)
+        add_target_flag_if_avail(rocprofiler-systems-compile-options "-gsplit-dwarf")
+    endif()
 endif()
 
 if(ROCPROFSYS_BUILD_LINKER)
@@ -445,7 +450,7 @@ endif()
 
 # sanitizer instrumentation inflates stack frames and triggers false positives
 # in GCC's -Wmaybe-uninitialized and -Wstack-usage diagnostics
-if(ROCPROFSYS_USE_SANITIZER)
+if(ROCPROFSYS_USE_SANITIZER AND ROCPROFSYS_BUILD_DEVELOPER)
     add_target_flag_if_avail(rocprofiler-systems-compile-options
                              "-Wno-error=maybe-uninitialized"
                              "-Wno-error=stack-usage="

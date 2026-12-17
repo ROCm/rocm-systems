@@ -28,10 +28,6 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   sample.
 - As before, the GPU perf-counter source is created once, in the profiling SDK `tool_init`,
   and is not recreated when the profiler re-attaches.
-- Compiler warnings are errors in every build. `-Werror`, `-Wextra`, `-Wpedantic`,
-  `-Wshadow`, `-Wdouble-promotion` and `-Wstack-usage=524288` are always passed when the
-  compiler supports them. Previously they were added only when the
-  `ROCPROFSYS_BUILD_DEVELOPER` CMake option was `ON`.
 
 ### Removed
 
@@ -41,7 +37,7 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `Unknown setting 'ROCPROFSYS_CI'`; remove that line from the file.
 - The CI timeout watchdog and its `ROCPROFSYS_CI_TIMEOUT`, `ROCPROFSYS_CI_TIMEOUT_COUNT`
   and `ROCPROFSYS_CI_TIMEOUT_OVERRIDE` environment variables.
-- The `ROCPROFSYS_BUILD_CI` and `ROCPROFSYS_BUILD_DEVELOPER` CMake options. CMake no
+- The `ROCPROFSYS_BUILD_CI` CMake option. CMake no
   longer reads the `ROCPROFSYS_CI` environment variable to choose option defaults, so
   `ROCPROFSYS_BUILD_TESTING` and `ROCPROFSYS_BUILD_EXAMPLES` must be enabled explicitly.
 
