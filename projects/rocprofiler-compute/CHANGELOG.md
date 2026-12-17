@@ -56,7 +56,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Analyze warns when a workload comes from a different ROCm Compute Profiler version. Analyzing such a workload is not supported.
 
-* For stochastic PC sampling, `active_thread_percent` counts each sample once for each wave on its compute unit. It now shows what an average wave sees, so its values change.
+* For stochastic PC sampling, `active_thread_percent` is now a weighted average, where the weight of a sample is its wave occupancy. It shows what an average wave sees, so its values change.
 
 ### Removed
 

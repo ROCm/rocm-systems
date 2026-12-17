@@ -1194,7 +1194,8 @@ Analyze mode has these debug options:
   the current working directory. It has one row for each sampled instruction
   with a ``Hardware instruction type`` (see :ref:`pc-sampling-per-kernel-csv`).
   Next to it, the file shows the instruction type that the compiler assigns to
-  the instruction.
+  the instruction. Use it to check how accurate the compiler instruction types
+  are against what the hardware reports.
 
 * ``--debug-table-decimal <digits>``: Print the analyze tables with ``<digits>``
   decimals instead of 2. The memory chart sets the decimals of each unit itself.

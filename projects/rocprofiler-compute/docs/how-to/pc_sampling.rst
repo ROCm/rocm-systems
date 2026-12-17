@@ -90,9 +90,9 @@ Two columns describe how well each kernel used the machine:
   wave. A low value means there were too few waves to hide latency. Shown for
   ``stochastic`` only, because ``host_trap`` records carry no wave count.
 
-Both are averaged over the kernel's samples. With ``stochastic`` sampling, a
-sample counts in ``active_thread_percent`` once for each wave on its compute
-unit (CU), so the value shows what an average wave sees.
+Both are averaged over the kernel's samples. With ``stochastic`` sampling,
+``active_thread_percent`` is a weighted average, where the weight of a sample
+is its wave occupancy. So the value shows what an average wave sees.
 
 .. _pc-sampling-hotspot-hole-active:
 

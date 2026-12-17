@@ -144,9 +144,9 @@ the most time and is the one to look at first.
 `matrix_active_percent` counts MFMA issues, not busy cycles, so it is much
 lower than the counter-based `MFMA Util` metric. Do not compare the two.
 
-With stochastic sampling, `active_thread_percent` counts each sample once for
-each wave on its compute unit. Before ROCm 10.4, it was a plain average over
-the samples.
+With stochastic sampling, `active_thread_percent` is a weighted average, where
+the weight of a sample is its wave occupancy. Before ROCm 10.4, it was a plain
+average over the samples.
 
 For the hot instructions of that kernel, export the annotated disassembly
 (step 5) and open the kernel's ISA CSV.
