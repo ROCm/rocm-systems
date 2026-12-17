@@ -443,13 +443,13 @@ public:
   }
 
   void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) {
-    if (!observes_memory_routing_) {
+    if (!has_memory_routing_observers()) {
       return;
     }
     dispatch_wave_hot_hook(&wf, [&](bool cached) {
       for (size_t index = 0; index != plugins_.size(); ++index) {
         auto &entry = plugins_[index];
-        if (entry.observes_memory_routing && plugin_observes_hot_hooks(index, &wf, cached)) {
+        if (entry.observes_routed_memory() && plugin_observes_hot_hooks(index, &wf, cached)) {
           if (auto *observer =
                   dynamic_cast<AmdgpuLdsDestinationWriteObserver *>(entry.plugin.get())) {
             observer->onAmdgpuLdsDestinationWritten(inst, wf);
