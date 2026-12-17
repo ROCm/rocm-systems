@@ -34,7 +34,7 @@ uint32_t narrow_reference(uint32_t raw, uint32_t seed, bool sr, bool saturate, b
   if (gfx950 && !sr) {
     int exp = int(magnitude >> 23) - 127 + 15;
     uint32_t sig = (magnitude & 0x7fffffU) | ((magnitude >> 23) ? 0x800000U : 0U);
-    bool flush = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
+    bool flush = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
     unsigned rnd = unsigned((flags >> 24) & 3U);
     uint32_t kept, guard, sticky;
     if (exp <= 0) {
@@ -116,33 +116,36 @@ template <int Lanes, int Op, bool Gfx950 = false, typename Call> void check(Call
       input.v[Op == 2 ? 2 : 4][lane] = seeds[lane % 4];
     }
   }
-  uint64_t mode = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
-                  RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
-                  RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK | (Op == 2 ? RJ_ARITH_ALU_HIGH_D : 0);
-  uint64_t guest_flags =
-      Op == 1 ? (RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (Gfx950 ? RJ_ARITH_FP_ROUND_MASK : 0)) : 0;
+  uint64_t mode = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+                  RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                  RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C |
+                  RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
+                  (Op == 2 ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0);
+  uint64_t guest_flags = Op == 1 ? (RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                    (Gfx950 ? RJ_INTERNAL_ARITH_FP_ROUND_MASK : 0))
+                                 : 0;
   check_conversion<Lanes, Op == 3 ? 3 : 2, 1, 1, true>(
       call, input,
       [](uint64_t a, uint32_t b, uint32_t c, uint32_t old, uint64_t flags, uint32_t mode) {
         if constexpr (Op == 1 || Op == 2) {
-          if (mode & RJ_ARITH_ALU_ABS_A) {
+          if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
             a &= 0x7fffffffU;
           }
-          if (mode & RJ_ARITH_ALU_NEG_A) {
+          if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
             a ^= 0x80000000U;
           }
           if constexpr (Op == 1) {
-            if (mode & RJ_ARITH_ALU_ABS_B) {
+            if (mode & RJ_INTERNAL_ARITH_ALU_ABS_B) {
               b &= 0x7fffffffU;
             }
-            if (mode & RJ_ARITH_ALU_NEG_B) {
+            if (mode & RJ_INTERNAL_ARITH_ALU_NEG_B) {
               b ^= 0x80000000U;
             }
           }
         }
-        bool saturate = flags & RJ_ARITH_FP16_OVFL;
+        bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
         if constexpr (Op == 2) {
-          int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+          int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
           return (old & ~(0xffffU << shift)) |
                  (narrow_reference(uint32_t(a), b, true, saturate, Gfx950, flags) << shift);
         }
@@ -152,7 +155,8 @@ template <int Lanes, int Op, bool Gfx950 = false, typename Call> void check(Call
         }
         auto rounded = [&](uint32_t raw) {
           const uint32_t half = narrow_reference(raw, 0, false, saturate, Gfx950, flags);
-          if (!Gfx950 && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (half & 0x7c00u) == 0) {
+          if (!Gfx950 && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+              (half & 0x7c00u) == 0) {
             return half & 0x8000u;
           }
           return half;
@@ -163,32 +167,40 @@ template <int Lanes, int Op, bool Gfx950 = false, typename Call> void check(Call
 }
 } // namespace
 
-TEST(ConversionF16PackW32, Arithmetic) { check<32, 1>(rj_arith_v_cvt_pk_f16_f32_w32); }
+TEST(ConversionF16PackW32, Arithmetic) { check<32, 1>(rj_internal_arith_v_cvt_pk_f16_f32_w32); }
 
-TEST(ConversionF16PackW64, Arithmetic) { check<64, 1>(rj_arith_v_cvt_pk_f16_f32_w64); }
+TEST(ConversionF16PackW64, Arithmetic) { check<64, 1>(rj_internal_arith_v_cvt_pk_f16_f32_w64); }
 
-TEST(ConversionF16StochasticW32, Arithmetic) { check<32, 2>(rj_arith_v_cvt_sr_f16_f32_w32); }
+TEST(ConversionF16StochasticW32, Arithmetic) {
+  check<32, 2>(rj_internal_arith_v_cvt_sr_f16_f32_w32);
+}
 
-TEST(ConversionF16StochasticW64, Arithmetic) { check<64, 2>(rj_arith_v_cvt_sr_f16_f32_w64); }
+TEST(ConversionF16StochasticW64, Arithmetic) {
+  check<64, 2>(rj_internal_arith_v_cvt_sr_f16_f32_w64);
+}
 
-TEST(ConversionF16StochasticPackW32, Arithmetic) { check<32, 3>(rj_arith_v_cvt_sr_pk_f16_f32_w32); }
+TEST(ConversionF16StochasticPackW32, Arithmetic) {
+  check<32, 3>(rj_internal_arith_v_cvt_sr_pk_f16_f32_w32);
+}
 
-TEST(ConversionF16StochasticPackW64, Arithmetic) { check<64, 3>(rj_arith_v_cvt_sr_pk_f16_f32_w64); }
+TEST(ConversionF16StochasticPackW64, Arithmetic) {
+  check<64, 3>(rj_internal_arith_v_cvt_sr_pk_f16_f32_w64);
+}
 
 TEST(ConversionF16PackW32Gfx950, Arithmetic) {
-  check<32, 1, true>(rj_arith_v_cvt_pk_f16_f32_w32_gfx950);
+  check<32, 1, true>(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950);
 }
 
 TEST(ConversionF16PackW64Gfx950, Arithmetic) {
-  check<64, 1, true>(rj_arith_v_cvt_pk_f16_f32_w64_gfx950);
+  check<64, 1, true>(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950);
 }
 
 TEST(ConversionF16StochasticW32Gfx950, Arithmetic) {
-  check<32, 2, true>(rj_arith_v_cvt_sr_f16_f32_w32_gfx950);
+  check<32, 2, true>(rj_internal_arith_v_cvt_sr_f16_f32_w32_gfx950);
 }
 
 TEST(ConversionF16StochasticW64Gfx950, Arithmetic) {
-  check<64, 2, true>(rj_arith_v_cvt_sr_f16_f32_w64_gfx950);
+  check<64, 2, true>(rj_internal_arith_v_cvt_sr_f16_f32_w64_gfx950);
 }
 
 TEST(ConversionF16PackGfx950, GuestRoundingModesAndFpStatusRejection) {
@@ -204,20 +216,21 @@ TEST(ConversionF16PackGfx950, GuestRoundingModesAndFpStatusRejection) {
         uint32_t *dp32 = d32, *dp64 = d64;
         const uint32_t *ap = a, *bp = b;
         const uint64_t flags = cpu | sem | (round << 24);
-        if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-          EXPECT_EQ(rj_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, &dp32, &ap, &bp),
-                    RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-          EXPECT_EQ(rj_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, &dp64, &ap, &bp),
-                    RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-          EXPECT_EQ(rj_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 0U, 0, nullptr, nullptr, nullptr),
-                    RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, dp32, ap, bp),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+          EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, dp64, ap, bp),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+          EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 0U, 0, nullptr, nullptr,
+                                                                  nullptr),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           EXPECT_EQ(d32[0], 0xdeadbeefU);
           EXPECT_EQ(d64[0], 0xdeadbeefU);
         } else {
-          ASSERT_EQ(rj_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, &dp32, &ap, &bp),
-                    RJ_ARITH_SUCCESS);
-          ASSERT_EQ(rj_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, &dp64, &ap, &bp),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, dp32, ap, bp),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, dp64, ap, bp),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(d32[0], expected_by_round[round]);
           EXPECT_EQ(d64[0], expected_by_round[round]);
         }

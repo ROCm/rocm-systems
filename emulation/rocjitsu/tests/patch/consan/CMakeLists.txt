@@ -652,6 +652,16 @@ if(TARGET consan_hsa_runner)
             list(APPEND _geometry_options --workgroups ${ARGV8})
             string(APPEND _name ".groups${ARGV8}")
         endif()
+        if(ARGC GREATER 9)
+            list(
+                APPEND _geometry_options
+                --code-object-version
+                ${ARGV9}
+                --readelf
+                ${ROCM_PATH}/lib/llvm/bin/llvm-readelf
+            )
+            string(APPEND _name ".code-object-v${ARGV9}")
+        endif()
         set(_case ${scenario})
         set(_entry_options)
         set(_signal_options)
@@ -846,6 +856,9 @@ if(TARGET consan_hsa_runner)
                         barrier_site_none ${_threads} production analysis
                     )
                 endif()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} ${_kind}
+                    disjoint ${_threads} production analysis 1 6
+                )
                 if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
                     foreach(_bits IN ITEMS 4 6 8 16)
                         foreach(
@@ -881,7 +894,34 @@ if(TARGET consan_hsa_runner)
                         endforeach()
                     endforeach()
                 endif()
+                set(_publication_scenarios
+                    publication
+                    publication_no_release
+                    publication_wrong_token
+                )
+                if(NOT _gpu STREQUAL "gfx1100")
+                    list(
+                        APPEND _publication_scenarios
+                        publication_earlier_ds_wait
+                    )
+                endif()
+                if(_gpu STREQUAL "gfx1201" AND _wave_size EQUAL 64)
+                    list(APPEND _publication_scenarios publication_upper_exec)
+                endif()
+                foreach(_scenario IN LISTS _publication_scenarios)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production analysis
+                    )
+                endforeach()
                 if(_gpu STREQUAL "gfx1250")
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        publication_sampled_out 64 production analysis
+                    )
+                    foreach(_scenario IN LISTS _pipeline_cases)
+                        consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                            ${_scenario} 96 production analysis
+                        )
+                    endforeach()
                     foreach(_scenario IN LISTS _tensor_cases)
                         if(
                             _scenario STREQUAL "tensor_load_b32_extent"

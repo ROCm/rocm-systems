@@ -32,7 +32,7 @@ void mfma_reduce_scalar(uint64_t instruction_flags, uint32_t *const *d, const fl
         auto out = mfma_output<M, Batch>(row, col, batch);
         float acc = as_float(c[out.reg][out.lane]);
         if constexpr (Model == MfmaF32Model::Gfx90a) {
-          if (fp_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+          if (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
             acc = mfma_flush_f32(acc);
           }
         }
@@ -57,7 +57,7 @@ void mfma_reduce_scalar(uint64_t instruction_flags, uint32_t *const *d, const fl
           }
         }
         if constexpr (Model == MfmaF32Model::Gfx90a) {
-          if (fp_flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+          if (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
             acc = mfma_flush_f32(acc);
           }
         }

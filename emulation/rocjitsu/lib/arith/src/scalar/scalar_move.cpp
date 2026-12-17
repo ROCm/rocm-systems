@@ -15,7 +15,7 @@ namespace {
 // Validate flags and optionally write a to D; write=false preserves D.
 template <typename T> int move(uint64_t flags, uint64_t mode, T *d, T a, bool write) {
   if (mode >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, uint32_t(mode))) {
     return error;
@@ -23,7 +23,7 @@ template <typename T> int move(uint64_t flags, uint64_t mode, T *d, T a, bool wr
   if (write) {
     *d = a;
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Sign-extend the instruction's 16-bit immediate into a 32-bit scalar word.
@@ -34,7 +34,8 @@ uint32_t signed_immediate(uint16_t immediate) {
 
 // Copy the selected source value.
 // Return errors before changing outputs.
-int rj_arith_s_mov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a) {
+int rj_internal_arith_s_mov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                uint32_t a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -43,7 +44,8 @@ int rj_arith_s_mov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, 
 
 // Copy the selected source value.
 // Return errors before changing outputs.
-int rj_arith_s_mov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a) {
+int rj_internal_arith_s_mov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                uint64_t a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -52,8 +54,8 @@ int rj_arith_s_mov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, 
 
 // Copy the source when SCC is set.
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
-int rj_arith_s_cmov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                        uint32_t input_scc) {
+int rj_internal_arith_s_cmov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                 uint32_t a, uint32_t input_scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -62,8 +64,8 @@ int rj_arith_s_cmov_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
 
 // Copy the source when SCC is set.
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
-int rj_arith_s_cmov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
-                        uint32_t input_scc) {
+int rj_internal_arith_s_cmov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                 uint64_t a, uint32_t input_scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -72,8 +74,8 @@ int rj_arith_s_cmov_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
 
 // Copy a sign-extended immediate.
 // Return errors before changing outputs.
-int rj_arith_s_movk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
-                        uint16_t immediate) {
+int rj_internal_arith_s_movk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                 uint16_t immediate) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -82,8 +84,8 @@ int rj_arith_s_movk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
 
 // Copy a sign-extended immediate when SCC is set.
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
-int rj_arith_s_cmovk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
-                         uint16_t immediate, uint32_t input_scc) {
+int rj_internal_arith_s_cmovk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                  uint16_t immediate, uint32_t input_scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -92,24 +94,28 @@ int rj_arith_s_cmovk_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d
 
 // Export the following instruction address, sign-extended from 48 bits on gfx11.
 // Return errors before changing outputs.
-int rj_arith_s_getpc_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t pc) {
+int rj_internal_arith_s_getpc_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                  uint64_t pc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   const uint64_t next = (pc + 4) & 0x0000ffffffffffffULL;
-  return rj_arith_s_mov_b64(flags, instruction_flags, d, (next ^ (1ULL << 47)) - (1ULL << 47));
+  return rj_internal_arith_s_mov_b64(flags, instruction_flags, d,
+                                     (next ^ (1ULL << 47)) - (1ULL << 47));
 }
 
 // Export the following instruction address, zero-extended from 48 bits on gfx12.
 // Return errors before changing outputs.
-int rj_arith_s_getpc_b64_gfx12(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
-                               uint64_t pc) {
-  return rj_arith_s_mov_b64(flags, instruction_flags, d, (pc + 4) & 0x0000ffffffffffffULL);
+int rj_internal_arith_s_getpc_b64_gfx12(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                        uint64_t pc) {
+  return rj_internal_arith_s_mov_b64(flags, instruction_flags, d, (pc + 4) & 0x0000ffffffffffffULL);
 }
 
 // Export the following instruction address, sign-extended from 57 bits on gfx1250.
 // Return errors before changing outputs.
-int rj_arith_s_get_pc_i64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t pc) {
+int rj_internal_arith_s_get_pc_i64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                   uint64_t pc) {
   const uint64_t next = (pc + 4) & 0x01ffffffffffffffULL;
-  return rj_arith_s_mov_b64(flags, instruction_flags, d, (next ^ (1ULL << 56)) - (1ULL << 56));
+  return rj_internal_arith_s_mov_b64(flags, instruction_flags, d,
+                                     (next ^ (1ULL << 56)) - (1ULL << 56));
 }
