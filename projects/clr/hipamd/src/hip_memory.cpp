@@ -2480,6 +2480,10 @@ hipError_t ihipMemcpyParam3D(const HIP_MEMCPY3D* pCopy, hipStream_t stream, bool
 }
 
 hipError_t ihipMemcpyParam2D(const hip_Memcpy2D* pCopy, hipStream_t stream, bool isAsync = false) {
+  if (pCopy == nullptr) {
+    return hipErrorInvalidValue;
+  }
+
   HIP_MEMCPY3D desc = hip::getDrvMemcpy3DDesc(*pCopy);
 
   return ihipMemcpyParam3D(&desc, stream, isAsync);
@@ -5270,6 +5274,9 @@ hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned
 
 hipError_t hipMemcpyParam2DAsync(const hip_Memcpy2D* pCopy, hipStream_t stream) {
   HIP_INIT_API(hipMemcpyParam2DAsync, pCopy);
+  if (pCopy == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
   STREAM_CAPTURE(hipMemcpyParam2DAsync, stream, pCopy);
   HIP_RETURN(ihipMemcpyParam2D(pCopy, stream, true));
 }
@@ -5498,6 +5505,10 @@ hipError_t hipFreeHost(void* ptr) {
 
 hipError_t hipDrvMemcpy2DUnaligned(const hip_Memcpy2D* pCopy) {
   HIP_INIT_API(hipDrvMemcpy2DUnaligned, pCopy);
+
+  if (pCopy == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
 
   HIP_MEMCPY3D desc = hip::getDrvMemcpy3DDesc(*pCopy);
 
