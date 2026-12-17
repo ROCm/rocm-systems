@@ -198,6 +198,84 @@ protected:
 class FaultMutationCliFamily : public FaultMutationCli,
                                public ::testing::WithParamInterface<test::DropTargetRow> {};
 
+TEST_F(FaultMutationCli, PhysicalDropChecksOptInBeforePreviewAndEmission) {
+  const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+      test::kDropRows[2], {test::kSignal, test::kWait, 0xbfb00000u});
+  write(input_, image);
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--physical", "--list"}),
+            0);
+  EXPECT_NE(stdout_.find("ordinal=0 exact=0"), std::string::npos);
+  EXPECT_NE(stdout_.find("ordinal=1 exact=4"), std::string::npos);
+  EXPECT_NE(stdout_.find("peer=0 requires=--allow-destructive"), std::string::npos);
+  expect_rejected(args({"--physical", "--exact", "0"}));
+  expect_rejected(args({"--physical", "--allow-destructive", "--exact", "8", "--ordinal", "0"}));
+  expect_rejected(args({"--allow-destructive", "--exact", "0"}));
+  expect_rejected(
+      args({"--physical", "--allow-destructive", "--exact", "0", "--companion-exact", "4"}));
+  expect_rejected(args({"--physical", "--kind", "LdsWrongAddress", "--address-vgpr", "2"}));
+  expect_rejected(args({"--physical", "--allow-destructive", "--target", "gfx1250"}));
+  std::vector<std::string> preview{
+      "--input",   input_.string(), "--kernel", "test_kernel", "--physical",
+      "--dry-run", "--ordinal",     "0",        "--exact",     "4"};
+  expect_rejected(preview);
+  EXPECT_NE(stderr_.find("destructive opt-in"), std::string::npos);
+  preview.push_back("--allow-destructive");
+  ASSERT_EQ(invoke(preview), 0) << stderr_;
+  EXPECT_NE(stdout_.find("exact=4 planned=1 members=1"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(output_));
+  ASSERT_EQ(invoke(args({"--physical", "--allow-destructive", "--exact", "4", "--ordinal", "0"})),
+            0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("physical=true exact=4 logical_mutations=1 members=1"), std::string::npos);
+  EXPECT_NE(stderr_.find("may hang"), std::string::npos);
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error, DropProfile::Physical);
+  ASSERT_TRUE(inventory.succeeded());
+  const FailureOr<DropBarrierSelection> selected = select_physical_drop(
+      inventory.value(), {.exact = std::nullopt, .ordinal = 1, .allow_destructive = true}, error);
+  ASSERT_TRUE(selected.succeeded());
+  const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, selected.value(), error);
+  ASSERT_TRUE(result.succeeded());
+  EXPECT_EQ(read(output_), result.value().image);
+  EXPECT_EQ(read(input_), image);
+}
+
+TEST_F(FaultMutationCli, PhysicalClusterPreviewRequiresOptInAndReportsDispatchAssumption) {
+  for (const test::DropTargetRow &row : test::kDropRows) {
+    if (row.arch != IsaFamily::Cdna5) {
+      continue;
+    }
+    SCOPED_TRACE(row.name);
+    const std::vector<uint8_t> image =
+        test::make_barrier_elf_for_target(row, {0xbe804ec3u, 0xbf94fffdu, 0xbfb00000u});
+    write(input_, image);
+    std::vector<std::string> preview{"--input",    input_.string(), "--kernel", "test_kernel",
+                                     "--physical", "--dry-run",     "--exact",  "4"};
+    expect_rejected(preview);
+    EXPECT_NE(stderr_.find("destructive opt-in"), std::string::npos);
+    preview.push_back("--allow-destructive");
+    ASSERT_EQ(invoke(preview), 0) << stderr_;
+    EXPECT_NE(stderr_.find("may hang"), std::string::npos);
+    EXPECT_NE(stderr_.find("clustered dispatch with multiple workgroups per cluster"),
+              std::string::npos);
+    EXPECT_NE(stdout_.find("exact=4 planned=1 members=1"), std::string::npos);
+    EXPECT_FALSE(std::filesystem::exists(output_));
+    EXPECT_EQ(read(input_), image);
+  }
+}
+
+TEST_F(FaultMutationCli, PhysicalStandaloneWaitDoesNotChangeLogicalDrop) {
+  write(input_, test::make_barrier_elf_for_target(test::kDropRows[2],
+                                                  {0xbf940000u, 0xbf940000u, 0xbfb00000u}));
+  expect_rejected(args({"--exact", "4"}));
+  expect_rejected(args({"--physical", "--ordinal", "2"}));
+  ASSERT_EQ(invoke(args({"--physical", "--ordinal", "0", "--exact", "4"})), 0) << stderr_;
+  EXPECT_NE(stdout_.find("physical=true exact=4 logical_mutations=1 members=1"), std::string::npos);
+  EXPECT_TRUE(std::filesystem::exists(output_));
+}
+
 TEST_P(FaultMutationCliFamily, ListsSelectsAndEmitsExactLibraryBytes) {
   const test::DropTargetRow &row = GetParam();
   const std::vector<uint8_t> image =
@@ -577,6 +655,8 @@ TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
             std::string::npos);
   EXPECT_EQ(invoke({"--capabilities"}), 0);
   const std::string capabilities = stdout_;
+  EXPECT_NE(capabilities.find("physical=standalone-wait-0,destructive-pair-member"),
+            std::string::npos);
   EXPECT_NE(capabilities.find("ordered exact group of two"), std::string::npos);
   EXPECT_EQ(std::count(capabilities.begin(), capabilities.end(), '\n'),
             309 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
