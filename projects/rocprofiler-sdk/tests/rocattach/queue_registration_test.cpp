@@ -281,6 +281,9 @@ test_destroy_queue_notifications()
 }
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
+constexpr uint16_t kDeviceMemoryFlags =
+    HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF | HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR;
+
 struct descriptor_mock_state
 {
     std::vector<std::string> calls               = {};
@@ -388,6 +391,7 @@ make_descriptor(const uint32_t* mask)
     desc.engine.compute.private_segment_size = HSA_AMD_PRIVATE_SEGMENT_SIZE_DEFAULT;
     desc.engine.compute.cu_mask_count        = 32;
     desc.engine.compute.cu_mask              = mask;
+    desc.flags                               = kDeviceMemoryFlags;
     return desc;
 }
 
@@ -432,7 +436,8 @@ test_descriptor_attributes_before_publish()
     if(status == HSA_STATUS_SUCCESS && desc.queue != nullptr && calls == expected &&
        observer.callback_seen && observer.attributes_ready && observer.output_still_private &&
        descriptor_state.observed_priority == HSA_AMD_QUEUE_PRIORITY_HIGH &&
-       descriptor_state.observed_mask_count == 32 && descriptor_state.observed_mask == mask)
+       descriptor_state.observed_mask_count == 32 && descriptor_state.observed_mask == mask &&
+       (desc.flags & kDeviceMemoryFlags) == 0)
         return true;
 
     std::cerr << "descriptor success: status=" << status << " queue=" << desc.queue
@@ -463,7 +468,8 @@ test_descriptor_failure_is_not_published()
 
     const auto expected = std::vector<std::string>{"create", "priority", "destroy"};
     if(status == HSA_STATUS_ERROR_INVALID_ARGUMENT && desc.queue == nullptr &&
-       descriptor_state.calls == expected && !observer.callback_seen && registry_empty)
+       descriptor_state.calls == expected && !observer.callback_seen && registry_empty &&
+       (desc.flags & kDeviceMemoryFlags) == kDeviceMemoryFlags)
         return true;
 
     std::cerr << "descriptor failure: status=" << status << " queue=" << desc.queue
@@ -487,7 +493,7 @@ test_reduced_cu_mask_is_published()
     remove_queue_cb(descriptor_queue_event);
 
     if(status == HSA_STATUS_SUCCESS && desc.queue != nullptr && observer.callback_seen &&
-       observer.attributes_ready)
+       observer.attributes_ready && (desc.flags & kDeviceMemoryFlags) == 0)
         return true;
 
     std::cerr << "reduced mask: status=" << status << " queue=" << desc.queue
