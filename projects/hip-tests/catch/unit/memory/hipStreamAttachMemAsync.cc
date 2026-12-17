@@ -168,6 +168,37 @@ HIP_TEST_CASE(Unit_hipStreamAttachMemAsync_Negative_Parameters) {
                     hipErrorInvalidValue);
   }
 
+  SECTION("attach single to legacy stream") {
+    HIP_CHECK_ERROR(hipStreamAttachMemAsync(hipStreamLegacy, managed.ptr(), 0, hipMemAttachSingle),
+                    hipErrorInvalidValue);
+  }
+
+#if HT_AMD
+  SECTION("dev_ptr is device memory") {
+    LinearAllocGuard<hipDeviceptr_t> device(LinearAllocs::hipMalloc, kPageSize);
+    HIP_CHECK_ERROR(hipStreamAttachMemAsync(stream.stream(), device.ptr(), 0),
+                    hipErrorInvalidValue);
+    HIP_CHECK_ERROR(hipStreamAttachMemAsync(stream.stream(), device.ptr(), kPageSize),
+                    hipErrorInvalidValue);
+  }
+
+  SECTION("stream is capturing") {
+    hipGraph_t graph = nullptr;
+    HIP_CHECK(hipStreamBeginCapture(stream.stream(), hipStreamCaptureModeGlobal));
+    HIP_CHECK_ERROR(hipStreamAttachMemAsync(stream.stream(), managed.ptr(), 0),
+                    hipErrorStreamCaptureUnsupported);
+    HIP_CHECK_ERROR(hipStreamEndCapture(stream.stream(), &graph), hipErrorStreamCaptureInvalidated);
+  }
+
+  SECTION("null stream while a blocking stream is capturing") {
+    hipGraph_t graph = nullptr;
+    HIP_CHECK(hipStreamBeginCapture(stream.stream(), hipStreamCaptureModeGlobal));
+    HIP_CHECK_ERROR(hipStreamAttachMemAsync(nullptr, managed.ptr(), 0, hipMemAttachGlobal),
+                    hipErrorStreamCaptureImplicit);
+    HIP_CHECK_ERROR(hipStreamEndCapture(stream.stream(), &graph), hipErrorStreamCaptureInvalidated);
+  }
+#endif
+
   LinearAllocGuard<hipDeviceptr_t> pageable(LinearAllocs::malloc, kPageSize);
 
   if (!DeviceAttributesSupport(0, hipDeviceAttributePageableMemoryAccess)) {
@@ -182,3 +213,30 @@ HIP_TEST_CASE(Unit_hipStreamAttachMemAsync_Negative_Parameters) {
     }
   }
 }
+
+#if HT_AMD
+// AMD devices don't restrict access to managed memory, so the association neither limits which
+// streams can access the memory nor changes where it resides.
+HIP_TEST_CASE(Unit_hipStreamAttachMemAsync_Positive_NoEffect) {
+  CHECK_MANAGED_MEMORY_SUPPORT
+
+  const unsigned int flags = GENERATE(hipMemAttachGlobal, hipMemAttachHost, hipMemAttachSingle);
+  StreamGuard attached(Streams::created);
+  StreamGuard other(Streams::created);
+  LinearAllocGuard<int> managed(LinearAllocs::hipMallocManaged, kPageSize);
+
+  int before = 0;
+  HIP_CHECK(hipMemRangeGetAttribute(&before, sizeof(before), hipMemRangeAttributePreferredLocation,
+                                    managed.ptr(), kPageSize));
+  HIP_CHECK(hipStreamAttachMemAsync(attached.stream(), managed.ptr(), 0, flags));
+  HIP_CHECK(hipStreamSynchronize(attached.stream()));
+  int after = 0;
+  HIP_CHECK(hipMemRangeGetAttribute(&after, sizeof(after), hipMemRangeAttributePreferredLocation,
+                                    managed.ptr(), kPageSize));
+  REQUIRE(after == before);
+
+  HipTest::launchKernel(Set, 1, 1, 0, other.stream(), managed.ptr(), 42);
+  HIP_CHECK(hipStreamSynchronize(other.stream()));
+  REQUIRE(*managed.ptr() == 42);
+}
+#endif

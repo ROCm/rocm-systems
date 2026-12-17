@@ -3333,7 +3333,6 @@ hipError_t hipDrvGetErrorString(hipError_t hipError, const char** errorString);
  *  @{
  *  This section describes the stream management functions of HIP runtime API.
  *  The following Stream APIs are not (yet) supported in HIP:
- *  - hipStreamAttachMemAsync is a nop
  *  - hipDeviceGetStreamPriorityRange returns #hipSuccess
  */
 
@@ -4758,10 +4757,17 @@ hipError_t hipMemRangeGetAttributes(void** data, size_t* data_sizes,
  * @param [in] flags      - must be one of hipMemAttachGlobal, hipMemAttachHost or
  *                          hipMemAttachSingle (defaults to hipMemAttachSingle)
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * For managed memory, @p length must be zero or the size of the allocation. For other memory,
+ * @p length must be non-zero and the device of @p stream must support
+ * #hipDeviceAttributePageableMemoryAccess. hipMemAttachSingle can't be used with the null stream.
+ * The API isn't supported during stream capture.
  *
- * @warning This API is under development. Currently it is a no-operation (NOP)
- *          function on AMD GPUs and returns #hipSuccess.
+ * @note AMD GPUs don't restrict access to managed memory, so a successful call is a no-op. The
+ *       host and every device can access the memory regardless of the association, and the
+ *       association doesn't change where the memory resides.
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorStreamCaptureUnsupported,
+ *          #hipErrorStreamCaptureImplicit
  */
 hipError_t hipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr, size_t length __dparm(0),
                                    unsigned int flags __dparm(hipMemAttachSingle));

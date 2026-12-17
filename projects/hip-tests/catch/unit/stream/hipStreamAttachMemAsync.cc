@@ -4,10 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-// TODO Enable it after hipStreamAttachMemAsync is feature complete on HIP
-
 #include <hip_test_common.hh>
 #include <memory>
+#include <utils.hh>
 
 __device__ __managed__ int var = 0;
 
@@ -29,12 +28,13 @@ HIP_TEST_CASE(Unit_hipStreamAttachMemAsync_Negative) {
     REQUIRE(stream != nullptr);
   }
 
-  SECTION("Invalid Resource Handle") {
-    int definitelyNotAManagedVariable = 0;
-    HIP_CHECK_ERROR(
-        hipStreamAttachMemAsync(stream, reinterpret_cast<hipDeviceptr_t*>(&definitelyNotAManagedVariable),
-                                sizeof(int), hipMemAttachSingle),
-        hipErrorInvalidValue);
+  if (!DeviceAttributesSupport(0, hipDeviceAttributePageableMemoryAccess)) {
+    SECTION("Invalid Resource Handle") {
+      int definitelyNotAManagedVariable = 0;
+      HIP_CHECK_ERROR(hipStreamAttachMemAsync(
+                          stream, reinterpret_cast<hipDeviceptr_t*>(&definitelyNotAManagedVariable),
+                          sizeof(int), hipMemAttachSingle), hipErrorInvalidValue);
+    }
   }
 
   SECTION("Invalid devptr") {
