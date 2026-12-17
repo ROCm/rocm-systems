@@ -3,13 +3,14 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 // Test hooks: product code reads these instead of hardcoded paths, so a unit test can point it at a
-// fake. Product code only gets the getters here. The setters are declared in the tests' own
-// test_fixture_utils.h, so product code cannot call them, and every hook is hidden so no shared
-// library exports one. Only the paths tests have needed so far are hooked; add one here when a new
-// test needs another.
+// fake. Product code only gets the getters here, plus RecordRasFeaturesOpen() below. The setters
+// are declared in the tests' own test_fixture_utils.h, so product code cannot call them, and every
+// hook is hidden so no shared library exports one. Only the paths tests have needed so far are
+// hooked; add one here when a new test needs another.
 #define AMDSMI_TEST_HOOK __attribute__((visibility("hidden")))
 
 namespace amd::smi::test_hooks {
@@ -28,5 +29,16 @@ AMDSMI_TEST_HOOK const std::string& KfdNodesPathRoot();
 // "/tmp", with no trailing "/". Real discovery writes them, so a test redirects them to keep from
 // leaving files that a later real run on the same host would read.
 AMDSMI_TEST_HOOK const std::string& AppTmpDir();
+
+// Counts opens of "ras/features" in this process, by smi_amdgpu_get_enabled_blocks() and by ROCm
+// SMI (rocm_smi::Device::openSysfsFileStream()). A refused open counts as attempted only. A test
+// compares the counts before and after a call; unlike an inotify watch, other processes do not
+// change them.
+struct RasFeaturesOpens {
+  uint32_t attempted;
+  uint32_t succeeded;
+};
+AMDSMI_TEST_HOOK void RecordRasFeaturesOpen(bool opened);
+AMDSMI_TEST_HOOK RasFeaturesOpens RasFeaturesOpenCounts();
 
 }  // namespace amd::smi::test_hooks

@@ -507,6 +507,7 @@ amdsmi_status_t smi_amdgpu_get_enabled_blocks(amd::smi::AMDSmiGPUDevice* device,
   std::ifstream f(fullpath.c_str());
   std::string tmp_str;
 
+  amd::smi::test_hooks::RecordRasFeaturesOpen(!f.fail());
   if (f.fail()) {
     return AMDSMI_STATUS_NOT_SUPPORTED;
   }
