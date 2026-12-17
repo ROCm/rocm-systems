@@ -459,20 +459,11 @@ emplace_client(Tp&                                 data,
     return client;
 }
 
-// set when a ROCP_TOOL_LIBRARIES library could not be loaded. It is never reset: the clients are
-// found once per process (get_clients) and rocprofiler-register requires the same tool library on
-// every attach, so a later attach cannot load a different set of libraries.
-bool&
-get_tool_library_load_failed()
-{
-    static auto _v = false;
-    return _v;
-}
-
 client_library_vec_t
 find_clients()
 {
-    auto data = client_library_vec_t{};
+    auto data                     = client_library_vec_t{};
+    auto tool_library_load_failed = false;
 
     // configure functions of ROCP_TOOL_LIBRARIES libraries which are not used because another
     // library in the list could not be loaded
@@ -576,7 +567,7 @@ find_clients()
                 const auto* _err = dlerror();
                 ROCP_ERROR << "[ROCP_TOOL_LIBRARIES] error dlopening '" << itr
                            << "': " << ((_err) ? _err : "unknown error");
-                get_tool_library_load_failed() = true;
+                tool_library_load_failed = true;
                 continue;
             }
 
@@ -585,7 +576,7 @@ find_clients()
 
         // A library which could not be loaded fails the whole list: none of the libraries are
         // used as tools, but the application continues
-        if(get_tool_library_load_failed())
+        if(tool_library_load_failed)
         {
             ROCP_ERROR << "[ROCP_TOOL_LIBRARIES] no tool library in '"
                        << common::get_env("ROCP_TOOL_LIBRARIES", std::string{})
@@ -1472,14 +1463,6 @@ finalize()
 rocprofiler_status_t
 attach()
 {
-    if(get_clients() && get_tool_library_load_failed())
-    {
-        ROCP_ERROR << "attach failed because a ROCP_TOOL_LIBRARIES library could not be loaded "
-                      "when this process first configured rocprofiler-sdk. Restart the process "
-                      "to retry";
-        return ROCPROFILER_STATUS_ERROR;
-    }
-
     return invoke_client_attaches();
 }
 

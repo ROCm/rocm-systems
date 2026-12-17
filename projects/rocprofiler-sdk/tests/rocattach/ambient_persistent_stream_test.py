@@ -283,7 +283,9 @@ def _parent(args):
             "LD_PRELOAD": f"{args.fixture}:{env.get('LD_PRELOAD', '')}".rstrip(":"),
         }
     )
-    if args.startup_tool and not args.force_startup_tool:
+    if args.missing_startup_tool:
+        env["ROCP_TOOL_LIBRARIES"] = args.missing_startup_tool
+    elif args.startup_tool and not args.force_startup_tool:
         env["ROCP_TOOL_LIBRARIES"] = args.startup_tool
     child = subprocess.Popen(
         [
@@ -454,6 +456,7 @@ def main():
     parser.add_argument("--kernels", required=True)
     parser.add_argument("--tool", required=True)
     parser.add_argument("--startup-tool")
+    parser.add_argument("--missing-startup-tool")
     parser.add_argument("--rollback-tool")
     parser.add_argument("--declining-tool")
     parser.add_argument("--callback-success-tool")
@@ -464,6 +467,8 @@ def main():
     args = parser.parse_args()
     if args.force_startup_tool and not args.startup_tool:
         parser.error("--force-startup-tool requires --startup-tool")
+    if args.startup_tool and args.missing_startup_tool:
+        parser.error("--startup-tool and --missing-startup-tool are mutually exclusive")
     if not args.child and bool(args.rollback_tool) != bool(args.declining_tool):
         parser.error("--rollback-tool and --declining-tool must be specified together")
     if not args.child and bool(args.callback_success_tool) != bool(
