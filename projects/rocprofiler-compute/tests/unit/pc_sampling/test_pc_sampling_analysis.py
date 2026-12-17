@@ -187,7 +187,7 @@ def make_stochastic_process(
 
 
 def make_workload_pc_samples(
-    tool_data_records: List[dict], gpu_arch: str = "gfx90a"
+    tool_data_records: List[dict], gpu_arch: str = "gfx942"
 ) -> WorkloadPcSamples:
     """Wrap the SDK JSON records of several processes as the samples of a workload."""
     return WorkloadPcSamples(
@@ -211,7 +211,7 @@ def aggregate_records(
     records: pd.DataFrame,
     group_by: List[str],
     sys_info: Dict[str, str],
-    gpu_arch: str = "gfx90a",
+    gpu_arch: str = "gfx942",
 ) -> pd.DataFrame:
     """Add the metric columns to the samples of the SDK JSON and aggregate them."""
     (process_samples,) = add_sample_metrics(
