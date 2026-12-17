@@ -5651,6 +5651,12 @@ extern "C" {
     ) -> AmdsmiStatusT;
 }
 extern "C" {
+    pub fn amdsmi_get_gpu_process_info_self(
+        processor_handle: AmdsmiProcessorHandle,
+        info: *mut AmdsmiProcInfoT,
+    ) -> AmdsmiStatusT;
+}
+extern "C" {
     pub fn amdsmi_get_gpu_ptl_state(
         processor_handle: AmdsmiProcessorHandle,
         enabled: *mut bool,
