@@ -293,7 +293,7 @@ How `GFXCLK_*` and `LOW_UTIL*` differ from core PVIOL and TVIOL fields:
 | Field | Type | Description |
 |-------|------|-------------|
 | `reference_timestamp` | uint64 | CPU timestamp in microseconds (µs) |
-| `violation_timestamp` | uint64 | Violation time in raw 10-ns counts (bare metal Linux; multiply by 10 for nanoseconds) or milliseconds (host) |
+| `violation_timestamp` | uint64 | Violation time in raw counts (bare metal Linux), where each count represents 10 nanoseconds; multiply by 10 to convert to nanoseconds. In milliseconds on host. |
 | `acc_counter` | uint64 | Accumulation counter used for percentage calculations |
 
 :::{note}

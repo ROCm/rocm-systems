@@ -881,8 +881,9 @@ typedef struct {
  */
 typedef struct {
   uint64_t reference_timestamp;  //!< Represents CPU timestamp in microseconds (uS)
-  uint64_t violation_timestamp;  /**< Violation time in raw 10-ns counts {@linux_bm} (multiply by
-                                      10 for nanoseconds), in milliseconds (ms) {@host} */
+  uint64_t violation_timestamp;  /**< Violation time in raw counts {@linux_bm}, where each count
+                                     represents 10 nanoseconds; multiply by 10 to convert to
+                                     nanoseconds. In milliseconds (ms) {@host}. */
   uint64_t acc_counter;          //!< Current accumulated counter; Max uint64 means unsupported
   uint64_t acc_prochot_thrm;     /**< Current accumulated processor hot violation count; Max uint64
                                       means unsupported */
@@ -2559,8 +2560,9 @@ typedef struct {
   /*
    * v1.2 additions
    */
-  uint64_t firmware_timestamp; /**< Raw PMFW timestamp in 10-ns counts for all supported table
-                                   versions; multiply by 10 for nanoseconds. */
+  uint64_t firmware_timestamp; /**< PMFW timestamp in raw counts for all supported GPU metrics table
+                                   versions. Each count represents 10 nanoseconds; multiply by 10
+                                   to convert to nanoseconds. */
 
   /*
    * v1.3 additions
