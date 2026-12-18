@@ -482,6 +482,10 @@ The port fields sourced from ethtool (``active_fec``, the ``pause_*`` fields, an
 ``link_speed``) are populated through the shared transport layer described in
 [Vendor plugin architecture](#vendor-plugin-architecture).
 
+The port state is read on every call, over the ports found at `amdsmi_init()`.
+A port whose driver is unbound later keeps its identity and reads its state as
+N/A.
+
 **Active FEC bitmask values** (example mapping from `ethtool_fecparam`):
 
 :::{note}
