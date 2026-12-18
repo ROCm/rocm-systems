@@ -961,6 +961,8 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 50
     - architectures:
