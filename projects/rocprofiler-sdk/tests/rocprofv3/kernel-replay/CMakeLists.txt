@@ -143,7 +143,7 @@ if(TARGET kernel-replay-stream-app)
              ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_counter_collection.csv
              -x
              -k
-             "dispatch_id_constant_across_replay_passes or expected_logical_dispatch_count or stream_counter_groups or stream_csv_output or rocpd_counters_collection_averages_passes or rocpd_rows_carry_replay_pass"
+             "dispatch_id_constant_across_replay_passes or expected_logical_dispatch_count or test_common_counters_constant_across_passes or test_some_common_counter_usable or stream_counter_groups or stream_csv_output or rocpd_counters_collection_averages_passes or rocpd_rows_carry_replay_pass"
         TIMEOUT 120
         LABELS "kernel-replay"
         PYTHON_PATH
