@@ -346,6 +346,8 @@ typedef enum
                                               // counters enable command buffer
     AQLPROFILE_INFO_DISABLE_CMD = 7,          // get_info returns size/pointer for
                                               // counters disable command buffer
+    AQLPROFILE_INFO_COUNTER_BLOCK = 8,        // get_info returns, as uint32_t, the block
+                                              // whose counters events[0] is programmed on
 } aqlprofile_pmc_info_type_t;
 
 hsa_status_t

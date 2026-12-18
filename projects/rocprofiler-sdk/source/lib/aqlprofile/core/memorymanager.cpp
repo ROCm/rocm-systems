@@ -21,6 +21,7 @@
 // THE SOFTWARE.
 
 #include "lib/aqlprofile/core/memorymanager.hpp"
+#include "lib/aqlprofile/core/pm4_factory.h"
 #include <algorithm>
 #include "lib/common/static_object.hpp"
 
@@ -39,7 +40,9 @@ MemoryManager::get_managers()
 }
 
 void
-CounterMemoryManager::CopyEvents(const aqlprofile_pmc_event_t* _events, size_t count)
+CounterMemoryManager::CopyEvents(const aqlprofile_pmc_event_t*  _events,
+                                 size_t                         count,
+                                 const aql_profile::Pm4Factory* pm4_factory)
 {
     events.reserve(count + 4);
     int num_flag_metrics = 0;
@@ -52,12 +55,14 @@ CounterMemoryManager::CopyEvents(const aqlprofile_pmc_event_t* _events, size_t c
         bool bIsSq    = _events[i].block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ;
         bool bIsSQG   = _events[i].block_name == static_cast<int>(AQLPROFILE_BLOCK_NAME_SQG);
         bool bIsAccum = _events[i].flags.sq_flags.accum != 0;
+        bool bIsSp    = _events[i].block_name == static_cast<int>(AQLPROFILE_BLOCK_NAME_SP) ||
+                     (pm4_factory && pm4_factory->IsSqSpEvent(_events[i]));
 
         if(bIsAccum && bIsSq) events.back().bShouldBeLast = true;
 
         num_flag_metrics += bIsAccum && (bIsSq || bIsSQG);
-        num_sq_events += bIsSq && !bIsAccum;
-        num_sp_events += _events[i].block_name == static_cast<int>(AQLPROFILE_BLOCK_NAME_SP);
+        num_sq_events += bIsSq && !bIsAccum && !bIsSp;
+        num_sp_events += bIsSp;
     }
 
     if(!num_flag_metrics) return;

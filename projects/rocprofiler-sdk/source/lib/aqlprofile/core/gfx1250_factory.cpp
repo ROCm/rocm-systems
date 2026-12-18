@@ -62,6 +62,12 @@ public:
     virtual int GetAccumHiID() const override { return 1; };
     virtual int GetSQGAccumID() const override { return 13; };
 
+    bool IsSqSpEvent(const aqlprofile_pmc_event_t& event) const override
+    {
+        return event.block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ && event.flags.raw == 0 &&
+               event.event_id > SqcPerfSelDummyLast && event.event_id < SpPerfSelDummyLast;
+    }
+
 protected:
     void ConstructBuilders(const AgentInfo* agent_info);
     void ConstructTable(const AgentInfo* agent_info);

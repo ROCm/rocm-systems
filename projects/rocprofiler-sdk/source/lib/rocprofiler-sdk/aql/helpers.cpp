@@ -77,6 +77,19 @@ get_block_counters(rocprofiler_agent_id_t agent, const aqlprofile_pmc_event_t& e
     return max_block_counters;
 }
 
+hsa_ven_amd_aqlprofile_block_name_t
+get_counter_block(rocprofiler_agent_id_t agent, const aqlprofile_pmc_event_t& event)
+{
+    const auto* aql_agent = rocprofiler::agent::get_aql_agent(agent);
+    if(!aql_agent) return event.block_name;
+    auto query = aqlprofile_pmc_profile_t{.agent = *aql_agent, .events = &event, .event_count = 1};
+    uint32_t block = 0;
+    // An external AQLProfile without this query only programs events on their own block.
+    if(aqlprofile_get_pmc_info(&query, AQLPROFILE_INFO_COUNTER_BLOCK, &block) != HSA_STATUS_SUCCESS)
+        return event.block_name;
+    return static_cast<hsa_ven_amd_aqlprofile_block_name_t>(block);
+}
+
 rocprofiler_status_t
 set_dim_id_from_sample(rocprofiler_counter_instance_id_t& id,
                        aqlprofile_agent_handle_t          agent,
