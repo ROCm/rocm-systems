@@ -1,0 +1,1 @@
+* On gfx1250, AllGather with symmetric-registered buffers across trays keeps the symmetric TDM kernel under graph capture up to 32 MiB per rank when that is above the 1 GiB edge, so 64 rank comms keep it to 2 GiB.
