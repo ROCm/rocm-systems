@@ -1861,11 +1861,11 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP && !coordinator->SwapSupported())
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  // Swap ops alignment validation
+  // Swap ops alignment validation. Batch validation already rejects a
+  // misaligned native swap before anything is queued (NativeSwapAlignment);
+  // this is the backstop for any path that reaches the swap packet without it.
   if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP) {
-    const size_t kAlign = coordinator->IsGfx125Plus()
-        ? SDMA_PKT_COPY_LINEAR_SWAP_GFX1250::kAlignment_  // 32
-        : SDMA_PKT_COPY_LINEAR_SWAP::kAlignment_;         // 64
+    const size_t kAlign = coordinator->SwapAlignment();
     for (uint32_t d = 0; d < num_entries; ++d) {
       if ((reinterpret_cast<uintptr_t>(dst_list[d]) & (kAlign - 1)) != 0 ||
           (reinterpret_cast<uintptr_t>(src_list[d]) & (kAlign - 1)) != 0)
@@ -2609,6 +2609,21 @@ hsa_status_t GpuAgent::DmaCopySwap(
                          dep_signals, op.num_entries,
                          const_cast<const void* const*>(op.src_list),
                          op.dst_list, op.dst_agent_list, op.size_list);
+}
+
+BlitSdmaBase* GpuAgent::NativeSwapBlit() {
+  // The native route is exactly the complement of SwapUsesShaderBlit(), the routing decision
+  // DmaCopySwap and its plan use, so the up-front alignment check and dispatch cannot disagree
+  // about which route serves a swap. When it is native, the H2D blit is an SDMA blit (the probe
+  // SwapUsesShaderBlit checks), and swap support is a property of the agent's ISA, so it answers
+  // for every SDMA engine.
+  if (SwapUsesShaderBlit()) return nullptr;
+  return static_cast<BlitSdmaBase*>((*GetBlitObject(BlitHostToDev)).get());
+}
+
+size_t GpuAgent::NativeSwapAlignment() {
+  const BlitSdmaBase* const sdma_base = NativeSwapBlit();
+  return sdma_base ? sdma_base->SwapAlignment() : 0;
 }
 
 hsa_status_t GpuAgent::DmaCopyIndirect(
