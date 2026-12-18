@@ -3,6 +3,7 @@
 
 // Tests for exponent extraction and power-of-two scaling entry points.
 
+#include "common/registers.h"
 #include "fp/captured_gfx11_test.h"
 #include "fp/frexp_exp_test.h"
 #include "fp/ldexp_test.h"
@@ -210,6 +211,11 @@ TEST(FpLdexpF64W64Gfx11, Arithmetic) {
 // Selected gfx1201/model boundaries distinguish tininess before rounding from
 // classification of the rounded result. OMOD cannot rescue a tiny or overflowing intermediate.
 TEST(FpLdexp, RoundingAndOutputStages) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
   struct Case {
     int width;
@@ -239,9 +245,10 @@ TEST(FpLdexp, RoundingAndOutputStages) {
         Registers<5, 32> r;
         write_fp(r.v, 0, test.width, test.input);
         r.v[2][0] = uint32_t(test.exponent);
-        auto call = test.width == 16   ? rj_internal_arith_v_ldexp_f16_w32_gfx12
-                    : test.width == 32 ? rj_internal_arith_v_ldexp_f32_w32_gfx12
-                                       : rj_internal_arith_v_ldexp_f64_w32_gfx12;
+        auto call =
+            test.width == 16   ? register_case<CaseCall32, rj_internal_arith_v_ldexp_f16_w32_gfx12>
+            : test.width == 32 ? register_case<CaseCall32, rj_internal_arith_v_ldexp_f32_w32_gfx12>
+                               : register_case<CaseCall32, rj_internal_arith_v_ldexp_f64_w32_gfx12>;
         ASSERT_EQ(call(cpu | semantics | test.fp, 1, test.instruction_flags, r.v + 3, r.v, r.v + 2,
                        nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -261,7 +268,7 @@ TEST(FpFrexpF64, PairedSubnormal) {
       uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | flush;
       ASSERT_EQ(rj_internal_arith_v_frexp_mant_f64_w32_gfx12(flags, 1, 0, r.v + 2, r.v, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
-      ASSERT_EQ(rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx12(flags, 1, 0, r.v + 4, r.v, nullptr),
+      ASSERT_EQ(rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx12(flags, 1, 0, r.v[4], r.v, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 2, 0, 64), flush ? 0ULL : 0x3fe0000000000000ULL);
       EXPECT_EQ(r.v[4][0], flush ? 0U : uint32_t(-1073));
@@ -282,8 +289,8 @@ TEST(FpLdexpF32, Rdna3OmodGate) {
         r.v[0][0] = 0x3f800000U;
         r.v[1][0] = 0;
         ASSERT_EQ(rj_internal_arith_v_ldexp_f32_w32(cpu | semantics | fp, 1,
-                                                    RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2, r.v,
-                                                    r.v + 1, nullptr),
+                                                    RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[2], r.v[0],
+                                                    r.v[1], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][0],
                   fp == RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS ? 0x40000000U : 0x3f800000U);
@@ -331,6 +338,10 @@ const CapturedGfx11 ldexp_f64_lanes[] = {
 };
 
 TEST(FrexpExponent, SimdBoundaries) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
   for (int width : {32, 64}) {
     const uint64_t normal = width == 64 ? 0x0010000000000000ULL : 0x00800000ULL;
@@ -355,8 +366,9 @@ TEST(FrexpExponent, SimdBoundaries) {
             }
             write_fp(input.v, lane, width, bits);
           }
-          auto call = width == 64 ? rj_internal_arith_v_frexp_exp_i32_f64_w32
-                                  : rj_internal_arith_v_frexp_exp_i32_f32_w32;
+          auto call = width == 64
+                          ? register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i32_f64_w32>
+                          : register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i32_f32_w32>;
           for (int aliasing_offset : {0, 1, 3}) {
             SCOPED_TRACE(::testing::Message() << width << ':' << cpu << ':' << flush << ':'
                                               << scenario << ':' << aliasing_offset);
@@ -442,10 +454,8 @@ TEST(FpFrexpMantF64Gfx11, CapturedDenormals) {
 
 TEST(FpFrexpExpF64, CapturedExponentsBothArchitectures) {
   using namespace rocjitsu::arith::test;
-  using Entry =
-      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
-  for (Entry entry : {Entry(rj_internal_arith_v_frexp_exp_i32_f64_w32),
-                      Entry(rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx12)}) {
+  for (auto entry : {rj_internal_arith_v_frexp_exp_i32_f64_w32,
+                     rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx12}) {
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics : hardware_semantics()) {
         for (const FrexpExpF64Case &test : frexp_exp_f64_cases) {
@@ -453,7 +463,7 @@ TEST(FpFrexpExpF64, CapturedExponentsBothArchitectures) {
           Registers<4, 32> r;
           write_fp(r.v, 0, 64, test.input);
           r.v[2][0] = 0xa5a5a5a5U;
-          ASSERT_EQ(entry(cpu | semantics | test.guest_flags, 1, 0, r.v + 2, r.v, nullptr),
+          ASSERT_EQ(entry(cpu | semantics | test.guest_flags, 1, 0, r.v[2], r.v, nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[2][0], test.expected);
         }
@@ -499,13 +509,13 @@ TEST(FpLdexpF16, SimdMatchesInheritedRounding) {
             const uint32_t *x = a, *y = b;
             uint32_t *d = reference, status = 0x80;
             const uint32_t exec_mask = batch & 1 ? 0xa5555555U : 0xffffffffU;
-            ASSERT_EQ(call(flags, exec_mask, modifiers, &d, &x, &y, &status),
+            ASSERT_EQ(call(flags, exec_mask, modifiers, d, x, y, &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (uint64_t cpu : levels) {
               std::copy(a, a + 32, actual);
               d = actual;
               x = actual; // Selected input aliases D, with the other half preserved.
-              ASSERT_EQ(call(flags | cpu, exec_mask, modifiers, &d, &x, &y, &status),
+              ASSERT_EQ(call(flags | cpu, exec_mask, modifiers, d, x, y, &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               for (int lane = 0; lane < 32; ++lane) {
                 ASSERT_EQ(actual[lane], reference[lane])
@@ -534,8 +544,8 @@ TEST(FpLdexpF16Cdna, Qualification) {
     for (bool wave64 : {false, true}) {
       result[0] = 0xdeadbeef;
       const int error =
-          wave64 ? rj_internal_arith_v_ldexp_f16_w64_gfx942(semantics, 1, 0, &d, &a, &b, &status)
-                 : rj_internal_arith_v_ldexp_f16_w32_gfx942(semantics, 1, 0, &d, &a, &b, &status);
+          wave64 ? rj_internal_arith_v_ldexp_f16_w64_gfx942(semantics, 1, 0, d, a, b, &status)
+                 : rj_internal_arith_v_ldexp_f16_w32_gfx942(semantics, 1, 0, d, a, b, &status);
       EXPECT_EQ(error, expected);
       EXPECT_EQ(result[0], expected ? 0xdeadbeefU : 0xdead7e01U);
       EXPECT_EQ(status, 0x80U);
@@ -562,9 +572,9 @@ TEST(FpLdexpCdna, Qualification) {
                 : RJ_INTERNAL_ARITH_SUCCESS;
         const uint64_t flags = cpu | semantics;
         const int result = fp64 ? rj_internal_arith_v_ldexp_f64_w64_gfx942(flags, 1, 0, r.v + 4,
-                                                                           r.v, r.v + 2, &status)
-                                : rj_internal_arith_v_ldexp_f32_w64_gfx942(flags, 1, 0, r.v + 4,
-                                                                           r.v, r.v + 2, &status);
+                                                                           r.v, r.v[2], &status)
+                                : rj_internal_arith_v_ldexp_f32_w64_gfx942(flags, 1, 0, r.v[4],
+                                                                           r.v[0], r.v[2], &status);
         EXPECT_EQ(result, expected);
         EXPECT_EQ(status, 0x80U);
         if (expected != RJ_INTERNAL_ARITH_SUCCESS) {
@@ -624,7 +634,7 @@ template <int Lanes, bool Older, typename Call> void check_ldexp_cpu_agreement(C
             const uint32_t *source = expected;
             uint32_t *dest = expected;
             uint32_t status = 0x12345678U;
-            ASSERT_EQ(call(flags, exec_mask, mode, &dest, &source, &bp, &status),
+            ASSERT_EQ(call(flags, exec_mask, mode, dest, source, bp, &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (uint64_t cpu : cpus) {
               SCOPED_TRACE(::testing::Message() << Lanes << '/' << batch << '/' << cpu << '/'
@@ -632,7 +642,7 @@ template <int Lanes, bool Older, typename Call> void check_ldexp_cpu_agreement(C
               std::copy_n(a, Lanes, actual);
               source = actual;
               dest = actual;
-              ASSERT_EQ(call(flags | cpu, exec_mask, mode, &dest, &source, &bp, &status),
+              ASSERT_EQ(call(flags | cpu, exec_mask, mode, dest, source, bp, &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x12345678U);
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -661,10 +671,15 @@ TEST(FpLdexpF32, ScalarAndSimdAgree) {
 // use SIMD and neighboring exceptional lanes require individual repair.
 // Normal chunks precede a single exceptional lane. Aliasing exposes any repeated stores on restart.
 TEST(FpLdexp, SimdRangeAndRestart) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
   using namespace rocjitsu::arith::test;
   for (bool half : {false, true}) {
-    auto call =
-        half ? rj_internal_arith_v_ldexp_f16_w32_gfx12 : rj_internal_arith_v_ldexp_f64_w32_gfx12;
+    auto call = half ? register_case<CaseCall32, rj_internal_arith_v_ldexp_f16_w32_gfx12>
+                     : register_case<CaseCall32, rj_internal_arith_v_ldexp_f64_w32_gfx12>;
     for (unsigned exceptional : {5u, 8u, 16u, 24u}) {
       for (unsigned scenario = 0; scenario < 5; ++scenario) {
         Registers<5, 32> input{};
@@ -756,7 +771,7 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
             auto expected = input;
             uint32_t status = 0x10000;
             ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | fp, exec_mask, mode,
-                           expected.v + aliasing_offset, expected.v, expected.v + 2, &status),
+                           expected.v + aliasing_offset, expected.v, expected.v[2], &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (uint64_t cpu : supported_cpu_levels()) {
               SCOPED_TRACE(::testing::Message()
@@ -764,7 +779,7 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
                            << fp << '/' << mode << '/' << aliasing_offset);
               auto actual = input;
               ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | fp, exec_mask,
-                             mode, actual.v + aliasing_offset, actual.v, actual.v + 2, &status),
+                             mode, actual.v + aliasing_offset, actual.v, actual.v[2], &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x10000U);
               actual.expect_preserved(input, aliasing_offset, 2);
@@ -801,7 +816,7 @@ TEST(FrexpRdnaStatus, CapturedFp32Specials) {
         x[63] = sample[0];
         uint32_t causes = 0x100;
         ASSERT_EQ(fn(cpu | semantics | (legacy ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
-                     uint64_t(1) << 63, 0, &out, &a, &causes),
+                     uint64_t(1) << 63, 0, out, a, &causes),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(causes, 0x100u | sample[1]);
       }
@@ -812,10 +827,14 @@ TEST(FrexpRdnaStatus, CapturedFp32Specials) {
 // With IEEE clear, only Loose takes the inherited gfx908 quieting model; bit-exact modes keep
 // the RDNA signaling-NaN result. Mode 3 additionally raises INVALID with DX10_CLAMP clear.
 TEST(FrexpRdnaStatus, Gfx10MantissaQuietsSignalingNaNOnlyInLoose) {
-  using Op32 =
-      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
-  using Op64 =
-      int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t *);
+  using CaseCall64 = int (*)(uint64_t, uint64_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t *);
+  using Op32 = CaseCall32;
+  using Op64 = CaseCall64;
   struct Case {
     Op32 w32;
     Op64 w64;
@@ -823,20 +842,20 @@ TEST(FrexpRdnaStatus, Gfx10MantissaQuietsSignalingNaNOnlyInLoose) {
     uint32_t input[2], loose[2], exact[2];
   };
   const Case cases[] = {
-      {rj_internal_arith_v_frexp_mant_f16_w32_gfx10,
-       rj_internal_arith_v_frexp_mant_f16_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f16_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f16_w64_gfx10>,
        1,
        {0x5a5a7c01},
        {0x5a5a7e01},
        {0x5a5a7c01}},
-      {rj_internal_arith_v_frexp_mant_f32_w32_gfx10,
-       rj_internal_arith_v_frexp_mant_f32_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f32_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f32_w64_gfx10>,
        1,
        {0x7f800001},
        {0x7fc00001},
        {0x7f800001}},
-      {rj_internal_arith_v_frexp_mant_f64_w32_gfx10,
-       rj_internal_arith_v_frexp_mant_f64_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f64_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f64_w64_gfx10>,
        2,
        {0x00000001, 0x7ff00000},
        {0x00000001, 0x7ff80000},
@@ -898,7 +917,7 @@ TEST(FrexpRdnaStatus, HalfSelectionAndIntegerOutputControls) {
               control | RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D;
           const auto op = legacy ? rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx10
                                  : rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx12;
-          ASSERT_EQ(op(flags, UINT64_C(1) << 63, mode, &d, &a, &status), RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(op(flags, UINT64_C(1) << 63, mode, d, a, &status), RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(result[63], 0xffe9a5a5u);
           EXPECT_EQ(result[31], 0u);
           const bool report =
@@ -916,27 +935,33 @@ TEST(FrexpRdnaStatus, Cdna5KeepsNumericOnlyExponentEntries) {
 }
 
 TEST(FrexpRdnaStatus, ExplicitStatusRequiresStorageEvenForSilentControls) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t *);
+  using CaseCall64 = int (*)(uint64_t, uint64_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t *);
   uint32_t inputs[2][64]{}, result[2][64] = {{0x5a5aa5a5}, {0xa5a55a5a}};
   const uint32_t *a[] = {inputs[0], inputs[1]};
   uint32_t *d[] = {result[0], result[1]};
   {
-    using Op = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       uint32_t *);
-    const Op entries[] = {rj_internal_arith_v_frexp_exp_i16_f16_w32_gfx10,
-                          rj_internal_arith_v_frexp_exp_i16_f16_w32_gfx12,
-                          rj_internal_arith_v_frexp_exp_i32_f32_w32_gfx10,
-                          rj_internal_arith_v_frexp_exp_i32_f32_w32_gfx12,
-                          rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx10,
-                          rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx12,
-                          rj_internal_arith_v_frexp_mant_f16_w32_gfx10,
-                          rj_internal_arith_v_frexp_mant_f16_w32,
-                          rj_internal_arith_v_frexp_mant_f16_w32_gfx12,
-                          rj_internal_arith_v_frexp_mant_f32_w32_gfx10,
-                          rj_internal_arith_v_frexp_mant_f32_w32_gfx11,
-                          rj_internal_arith_v_frexp_mant_f32_w32_gfx12,
-                          rj_internal_arith_v_frexp_mant_f64_w32_gfx10,
-                          rj_internal_arith_v_frexp_mant_f64_w32,
-                          rj_internal_arith_v_frexp_mant_f64_w32_gfx12};
+    using Op = CaseCall32;
+    const Op entries[] = {
+        register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i16_f16_w32_gfx10>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i16_f16_w32_gfx12>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i32_f32_w32_gfx10>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i32_f32_w32_gfx12>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx10>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx12>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f16_w32_gfx10>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f16_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f16_w32_gfx12>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f32_w32_gfx10>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f32_w32_gfx11>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f32_w32_gfx12>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f64_w32_gfx10>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f64_w32>,
+        register_case<CaseCall32, rj_internal_arith_v_frexp_mant_f64_w32_gfx12>};
     for (Op entry : entries) {
       for (uint64_t control : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP),
                                uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2)}) {
@@ -953,23 +978,23 @@ TEST(FrexpRdnaStatus, ExplicitStatusRequiresStorageEvenForSilentControls) {
     }
   }
   {
-    using Op = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       uint32_t *);
-    const Op entries[] = {rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx10,
-                          rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx12,
-                          rj_internal_arith_v_frexp_exp_i32_f32_w64_gfx10,
-                          rj_internal_arith_v_frexp_exp_i32_f32_w64_gfx12,
-                          rj_internal_arith_v_frexp_exp_i32_f64_w64_gfx10,
-                          rj_internal_arith_v_frexp_exp_i32_f64_w64_gfx12,
-                          rj_internal_arith_v_frexp_mant_f16_w64_gfx10,
-                          rj_internal_arith_v_frexp_mant_f16_w64,
-                          rj_internal_arith_v_frexp_mant_f16_w64_gfx12,
-                          rj_internal_arith_v_frexp_mant_f32_w64_gfx10,
-                          rj_internal_arith_v_frexp_mant_f32_w64_gfx11,
-                          rj_internal_arith_v_frexp_mant_f32_w64_gfx12,
-                          rj_internal_arith_v_frexp_mant_f64_w64_gfx10,
-                          rj_internal_arith_v_frexp_mant_f64_w64,
-                          rj_internal_arith_v_frexp_mant_f64_w64_gfx12};
+    using Op = CaseCall64;
+    const Op entries[] = {
+        register_case<CaseCall64, rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx10>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx12>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_exp_i32_f32_w64_gfx10>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_exp_i32_f32_w64_gfx12>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_exp_i32_f64_w64_gfx10>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_exp_i32_f64_w64_gfx12>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f16_w64_gfx10>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f16_w64>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f16_w64_gfx12>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f32_w64_gfx10>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f32_w64_gfx11>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f32_w64_gfx12>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f64_w64_gfx10>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f64_w64>,
+        register_case<CaseCall64, rj_internal_arith_v_frexp_mant_f64_w64_gfx12>};
     for (Op entry : entries) {
       for (uint64_t control : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP),
                                uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2)}) {
@@ -1003,7 +1028,7 @@ TEST(FrexpRdnaStatus, Gfx10DppSelectedSignalingNaNAndInactiveSource) {
         uint32_t *d = words, causes = 0x40;
         ASSERT_EQ(rj_internal_arith_v_frexp_mant_f16_w64_gfx10(
                       cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | ieee,
-                      uint64_t{1} << 39, shr | control, &d, &a, &causes),
+                      uint64_t{1} << 39, shr | control, d, a, &causes),
                   RJ_INTERNAL_ARITH_SUCCESS);
         const uint32_t expected = control == RJ_INTERNAL_ARITH_DPP_FI
                                       ? (ieee ? 0x3e007f23 : 0x3e007d23)
@@ -1031,7 +1056,7 @@ TEST(FpLdexpF32, Gfx12ReportsOriginalOperandsOnAliasedWave64) {
       const uint32_t *ap = a, *bp = exponent;
       uint32_t *d = a, status = 0x80;
       ASSERT_EQ(rj_internal_arith_v_ldexp_f32_w64_gfx12(cpu | policy, (1ULL << 32) | (1ULL << 63),
-                                                        0, &d, &ap, &bp, &status),
+                                                        0, d, ap, bp, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(a[0], 0x7f800001u);
       EXPECT_EQ(a[32], 0u);
@@ -1063,7 +1088,7 @@ TEST(FpLdexpDpp, UpperRowReadsOriginalSourceAndReportsOverflow) {
                             RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_D;
       auto call = [&](uint64_t descriptor) {
         return rj_internal_arith_v_ldexp_f16_w64_gfx12(cpu | policy, UINT64_C(1) << 63, descriptor,
-                                                       &dest, &source, &exponent, &status);
+                                                       dest, source, exponent, &status);
       };
       ASSERT_EQ(call(mode | (UINT64_C(1) << 63)), RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       ASSERT_EQ(call(mode), RJ_INTERNAL_ARITH_SUCCESS);
@@ -1089,8 +1114,8 @@ TEST(FpLdexpSdwa, NormalizedGfx10HalfOperandsRetainRawOmodStatusGate) {
       const uint32_t *source = a, *exponent = b;
       uint64_t flags = cpu | policy | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
       ASSERT_EQ(rj_internal_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63,
-                                                        RJ_INTERNAL_ARITH_ALU_SDWA, &dest, &source,
-                                                        &exponent, &status),
+                                                        RJ_INTERNAL_ARITH_ALU_SDWA, dest, source,
+                                                        exponent, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(a[63], 0x7c00u);
       EXPECT_EQ(status, 0x68u);
@@ -1099,7 +1124,7 @@ TEST(FpLdexpSdwa, NormalizedGfx10HalfOperandsRetainRawOmodStatusGate) {
       ASSERT_EQ(rj_internal_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63,
                                                         RJ_INTERNAL_ARITH_ALU_SDWA |
                                                             RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
-                                                        &dest, &source, &exponent, &status),
+                                                        dest, source, exponent, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(a[63], 0x7c00u);
       EXPECT_EQ(status, 0x40u);
@@ -1111,10 +1136,16 @@ TEST(FpLdexpSdwa, NormalizedGfx10HalfOperandsRetainRawOmodStatusGate) {
 // Every bit-exact mode returns the RDNA3 result, including the routed FP16 DPP8 identity form;
 // only mode 3 adds INVALID with DX10_CLAMP clear.
 TEST(FpLdexpGfx10, QuietsSignalingNaNOnlyInLoose) {
-  using Op32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, uint32_t *);
-  using Op64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, uint32_t *);
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
+  using CaseCall64 =
+      int (*)(uint64_t, uint64_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
+  using Op32 = CaseCall32;
+  using Op64 = CaseCall64;
   struct Case {
     Op32 w32;
     Op64 w64;
@@ -1125,29 +1156,29 @@ TEST(FpLdexpGfx10, QuietsSignalingNaNOnlyInLoose) {
   constexpr uint64_t dpp8_identity =
       RJ_INTERNAL_ARITH_DPP8 | (0xfac688ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT);
   const Case cases[] = {
-      {rj_internal_arith_v_ldexp_f16_w32_gfx10,
-       rj_internal_arith_v_ldexp_f16_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_ldexp_f16_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_ldexp_f16_w64_gfx10>,
        0,
        1,
        {0x5a5a7c01},
        {0x5a5a7e01},
        {0x5a5a7c01}},
-      {rj_internal_arith_v_ldexp_f16_w32_gfx10,
-       rj_internal_arith_v_ldexp_f16_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_ldexp_f16_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_ldexp_f16_w64_gfx10>,
        dpp8_identity,
        1,
        {0x5a5a7c01},
        {0x5a5a7e01},
        {0x5a5a7c01}},
-      {rj_internal_arith_v_ldexp_f32_w32_gfx10,
-       rj_internal_arith_v_ldexp_f32_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_ldexp_f32_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_ldexp_f32_w64_gfx10>,
        0,
        1,
        {0x7f800001},
        {0x7fc00001},
        {0x7f800001}},
-      {rj_internal_arith_v_ldexp_f64_w32_gfx10,
-       rj_internal_arith_v_ldexp_f64_w64_gfx10,
+      {register_case<CaseCall32, rj_internal_arith_v_ldexp_f64_w32_gfx10>,
+       register_case<CaseCall64, rj_internal_arith_v_ldexp_f64_w64_gfx10>,
        0,
        2,
        {0x00000001, 0x7ff00000},

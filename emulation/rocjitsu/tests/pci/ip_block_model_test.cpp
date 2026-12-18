@@ -4,9 +4,11 @@
 #include "rocjitsu/vm/amdgpu/pci/ip_block_model.h"
 
 #include "rocjitsu/vm/amdgpu/pci/register_aperture.h"
+#include "rocjitsu/vm/amdgpu/pci/smu_block_model.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -24,6 +26,36 @@ TEST(RegisterAperture, RefusesAnOffsetWhoseRegisterWidthWraps) {
   EXPECT_FALSE(registers.define(kWrappingOffset, 0x12345678));
   EXPECT_EQ(registers.value(kWrappingOffset), 0);
   EXPECT_FALSE(registers.store(kWrappingOffset, 0x87654321));
+}
+
+TEST(IpBlockLayout, SmuClaimsAndResetsOnlyTheSelectedMailboxRegisters) {
+  rocjitsu::RegisterAperture registers("gpu", kApertureBytes);
+  const std::vector<uint64_t> segments = {0x100, 0x200};
+  constexpr rocjitsu::SmuMailboxLayout layout{
+      .segment = 1,
+      .message = 2,
+      .response = 8,
+      .arg0 = 12,
+      .arguments = 2,
+      .driver_reset = 3,
+      .ok = 1,
+      .rejected = 0xfd,
+      .failed = 0xff,
+      .handle_message = [](rocjitsu::IpRegisterWindow &, rocjitsu::PciMemoryAccess &,
+                           std::optional<uint64_t> &, uint32_t) -> uint32_t { return 1; }};
+  rocjitsu::SmuBlockModel smu({registers, segments, "smu"}, layout);
+  ASSERT_TRUE(smu.reset());
+  const auto claims = smu.claims();
+  for (uint32_t reg = 0; reg < 16; ++reg) {
+    const bool expected = reg == 2 || reg == 8 || reg == 12 || reg == 13;
+    const bool claimed = std::ranges::any_of(claims, [reg](const auto &claim) {
+      return claim.segment_index == 1 && reg >= claim.first_dword &&
+             reg - claim.first_dword < claim.count;
+    });
+    EXPECT_EQ(claimed, expected) << reg;
+    EXPECT_EQ(registers.modelled((segments[1] + reg) * 4), expected) << reg;
+  }
+  EXPECT_EQ(registers.value((segments[1] + layout.response) * 4), layout.ok);
 }
 
 // Blocks legitimately share register segments on this family -- GC and SDMA0

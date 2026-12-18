@@ -407,16 +407,25 @@ static bool IbCastGpuIsGfx1250() {
 // A positive RCCL_IB_MAX_MSG_SIZE explicitly sets the cap, overriding the
 // automatic gfx1250 and port limits. When unset or 0, the cap is the smallest
 // of the gfx1250 256 MiB limit and the non-zero port max_msg_sz values. The
-// result is raised to at least 1 MiB and rounded down to
+// result is raised to at least kMinCap (128 MiB; 1 MiB in host unit-test
+// builds, so tests can split with small buffers) and rounded down to
 // IB_WRITE_CHUNK_ALIGNMENT.
 static void IbCastInitMaxPostSendBytes() {
   constexpr uint32_t kGfx1250Cap = 256u * 1024u * 1024u;
+#ifdef RCCL_TEST_IB_CAST_SMALL_MIN_CAP
   constexpr uint32_t kMinCap = 1024u * 1024u;
+#else
+  constexpr uint32_t kMinCap = 128u * 1024u * 1024u;
+#endif
   const int64_t requested = rcclParamIbCastMaxMsgSize();
   IbCastMaxPostSendBytes = UINT32_MAX;
 
   if (requested > 0) {
     INFO(NCCL_ENV, "NET/IB: RCCL_IB_MAX_MSG_SIZE set by environment to %lld", (long long)requested);
+    if (requested < (int64_t)kMinCap) {
+      WARN("NET/IB: RCCL_IB_MAX_MSG_SIZE=%lld is below the IB-CAST minimum of %u bytes; using %u bytes",
+           (long long)requested, kMinCap, kMinCap);
+    }
     IbCastMaxPostSendBytes = (uint32_t)std::min(requested, (int64_t)UINT32_MAX);
   } else {
     if (IbCastGpuIsGfx1250()) {
@@ -427,7 +436,7 @@ static void IbCastInitMaxPostSendBytes() {
       if (portMax != 0 && portMax < IbCastMaxPostSendBytes) IbCastMaxPostSendBytes = portMax;
     }
   }
-  // The floor covers every source, so no data post splits below 1 MiB.
+  // The floor covers every source, so no data post splits below kMinCap.
   IbCastMaxPostSendBytes = std::max(IbCastMaxPostSendBytes, kMinCap);
   // Round down to the IB_WRITE_CHUNK_ALIGNMENT
   IbCastMaxPostSendBytes -= IbCastMaxPostSendBytes % IB_WRITE_CHUNK_ALIGNMENT;

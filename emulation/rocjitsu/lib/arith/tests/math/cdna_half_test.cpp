@@ -47,7 +47,7 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
             const uint64_t flags = cpu | semantics | fp;
             const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
             const int result =
-                call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &state);
+                call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0], &state);
             if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -56,8 +56,8 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
               EXPECT_EQ(call(flags, Mask(0), mode, nullptr, nullptr, nullptr), result);
               continue;
             }
-            ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v + aliasing_offset,
-                                        expected.v, nullptr));
+            ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v[aliasing_offset],
+                                        expected.v[0], nullptr));
             EXPECT_EQ(state, expected_state);
             for (int reg = 0; reg < 2; ++reg) {
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -146,7 +146,7 @@ TEST(CdnaHalfMath, SdwaOutput) {
           const uint32_t old = data.v[aliasing_offset][0];
           uint32_t status = 0x12345678U;
           ASSERT_EQ(
-              call(flags, 0x8000000000000001ULL, mode, data.v + aliasing_offset, data.v, &status),
+              call(flags, 0x8000000000000001ULL, mode, data.v[aliasing_offset], data.v[0], &status),
               0);
           for (int lane = 0; lane < 64; ++lane) {
             const uint32_t zeroed_half = old & (high ? 0x0000ffffU : 0xffff0000U);
@@ -195,7 +195,7 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
           uint32_t state = 0x80000000U, expected_state = state;
           const uint64_t flags = cpu | semantics | fp;
           const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
-          const int result = call(flags, exec_mask, mode, actual.v + 1, actual.v, &state);
+          const int result = call(flags, exec_mask, mode, actual.v[1], actual.v[0], &state);
           const bool active_omod = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
                                    (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                                    !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
@@ -215,7 +215,7 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
               active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
                   ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
                   : flags;
-          ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v + 1, expected.v,
+          ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v[1], expected.v[0],
                                       &expected_state));
           EXPECT_EQ(state, expected_state);
           for (int lane = 0; lane < Lanes; ++lane) {

@@ -51,6 +51,8 @@ void LibcPassthrough::resolve_once() {
   dup3 = util::lookup_symbol<decltype(dup3)>(handle, "dup3");
   fcntl = util::lookup_symbol<decltype(fcntl)>(handle, "fcntl");
   fopen = util::lookup_symbol<decltype(fopen)>(handle, "fopen");
+  fclose = util::lookup_symbol<decltype(fclose)>(handle, "fclose");
+  pclose = util::lookup_symbol<decltype(pclose)>(handle, "pclose");
   freopen = util::lookup_symbol<decltype(freopen)>(handle, "freopen");
   opendir = util::lookup_symbol<decltype(opendir)>(handle, "opendir");
   readdir = util::lookup_symbol<decltype(readdir)>(handle, "readdir");
@@ -121,6 +123,7 @@ void LibcPassthrough::resolve_once() {
   getsockname = util::lookup_symbol<decltype(getsockname)>(handle, "getsockname");
   sendmsg = util::lookup_symbol<decltype(sendmsg)>(handle, "sendmsg");
   recvmsg = util::lookup_symbol<decltype(recvmsg)>(handle, "recvmsg");
+  recvmmsg = util::lookup_symbol<decltype(recvmmsg)>(handle, "recvmmsg");
   shmget = util::lookup_symbol<decltype(shmget)>(handle, "shmget");
   shmat = util::lookup_symbol<decltype(shmat)>(handle, "shmat");
   shmdt = util::lookup_symbol<decltype(shmdt)>(handle, "shmdt");

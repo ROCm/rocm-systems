@@ -268,8 +268,8 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
           uint64_t flags = cpu | sem | (ovfl ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
-          const int err = rj_internal_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(
-              flags, 1ULL, 0, &dp, &ap, &bp, &sp);
+          const int err = rj_internal_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, dp,
+                                                                                 ap, bp, sp);
           if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(err, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             EXPECT_EQ(d[0], row.d_init);
@@ -303,8 +303,8 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
           uint64_t flags = cpu | sem | (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          const int err = rj_internal_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(
-              flags, 1ULL, 0, &dp, &ap, &bp, &sp);
+          const int err = rj_internal_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, dp,
+                                                                                 ap, bp, sp);
           if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(err, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             EXPECT_EQ(d[0], row.d_init);

@@ -1377,7 +1377,9 @@ The default output includes the following sections:
   partition mode (compute/memory), GFX utilization, fan speed, and VRAM usage.
 - **Process table**: Lists all running GPU processes with GPU ID, PID, process
   name, GTT memory, VRAM memory, total memory usage, compute unit occupancy
-  percentage, and SDMA usage.
+  percentage, and SDMA usage, then a `GPU <n>: [<status>] Unable to get the
+  process list` row for each GPU whose processes cannot be read. It shows
+  `No running processes found` when there is neither.
 
 ```{note}
 Process Name may require elevated permissions. If running without `sudo`,
@@ -1743,7 +1745,7 @@ GPU: 0
             GTT_MEM: 128.0 MB
             CPU_MEM: 0.0 B
             VRAM_MEM: 4.0 GB
-        MEM: 4.13 GB
+        MEM_USAGE: 4.13 GB
         USAGE:
             GFX: 52345678 ns
             ENC: 0 ns
@@ -1763,6 +1765,42 @@ amd-smi process --gpu 0
 amd-smi process --pid 12345
 amd-smi process --name python3
 ```
+
+In a container that does not share the host's PID namespace (for example, one
+started without `docker run --pid=host`), `amd-smi process` lists only the
+container's processes, by their PIDs in the container, and `--pid` takes such a
+PID. The driver reports `CU_OCCUPANCY`, `EVICTED_TIME` and `SDMA_USAGE` by host
+PID only, so they show `N/A` there. Other users' processes are listed only when
+`amd-smi` has the `CAP_SYS_PTRACE` capability, as in a privileged container.
+Share the host's PID namespace to see host processes and these values.
+
+If the processes of a GPU cannot be read, `amd-smi process` shows
+`[<status>] Unable to get the process list` for that GPU, where `<status>` names
+the library status, such as `AMDSMI_STATUS_RETRY`. It still lists the other
+GPUs' processes and exits with that status's code, or with 204 when GPUs fail
+with different statuses. Without `--sort-by-pid`, the command instead stops
+with an error and lists no processes when only one GPU is queried (with
+`--gpu`, or because it is the only one) or when the status is
+`AMDSMI_STATUS_NO_PERM`. With `--sort-by-pid`, a GPU whose list cannot be read
+is left out of the output, with no message on the terminal, and the command
+fails with the first such GPU's status only when no GPU's list can be read.
+Without `--sort-by-pid`, `amd-smi monitor --process` instead shows that text in
+the process row of each such GPU, keeps that GPU's other values and the other
+GPUs, and sets its exit code as `amd-smi process` does; with one GPU it carries
+on, where `amd-smi process` stops. With several GPUs and `--sort-by-pid`, it
+leaves such a GPU out as `amd-smi process` does, and where no GPU's list can be
+read, it shows that text as the table's only row and sets its exit code, where
+`amd-smi process` fails. Wherever it would show that text,
+`AMDSMI_STATUS_NO_PERM` stops it with an error.
+`amd-smi` with no subcommand shows `GPU <n>: [<status>] Unable to get the
+process list` as a row of its process table, after the other GPUs' processes,
+and still shows the GPU table, on `AMDSMI_STATUS_NO_PERM` too. It also prints
+`[<status>] Unable to get the process list for GPU <n>` to standard error and
+exits with that status's code, or with 204 when GPUs fail with different
+statuses, except for `AMDSMI_STATUS_NOT_SUPPORTED` (listing processes is not
+supported, as under WSL, without `/proc`, or where a seccomp profile refuses a
+call it needs), which only the table row shows. Its JSON and CSV output list no
+processes for such a GPU.
 
 Use the `--general` flag to display only pid, process name, and memory usage, or
 `--engine` flag to display engine usage:

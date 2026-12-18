@@ -218,7 +218,9 @@
         {"name": "Diagnostics.P2pDisabledReportsNoEdges", "description": "NCCL_RUN_DIAGNOSTICS with NCCL_P2P_DISABLE=1", "test_filter": "Diagnostics.P2pDisabledReportsNoEdges", "timeout": 240},
         {"name": "Diagnostics.ReportOnStdoutOnly", "description": "NCCL_RUN_DIAGNOSTICS report goes to stdout only", "test_filter": "Diagnostics.ReportOnStdoutOnly", "timeout": 240},
         {"name": "Diagnostics.SingleProcessPeerAccessNotice", "description": "NCCL_RUN_DIAGNOSTICS peer-access notice in one process", "test_filter": "Diagnostics.SingleProcessPeerAccessNotice", "timeout": 240},
-        {"name": "Diagnostics.ReportParserOnFixedCapture", "description": "Diagnostics report parser on a fixed capture (no multi-GPU requirement)", "test_filter": "Diagnostics.ReportParserOnFixedCapture", "timeout": 60}
+        {"name": "Diagnostics.ReportParserOnFixedCapture", "description": "Diagnostics report parser on a fixed capture (no multi-GPU requirement)", "test_filter": "Diagnostics.ReportParserOnFixedCapture", "timeout": 60},
+        {"name": "Nccl4pyVersion.BindingsMatchLibrary", "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl", "test_filter": "Nccl4pyVersion.BindingsMatchLibrary", "timeout": 60},
+        {"name": "Nccl4pyVersion.RecordsAtLeast_2_32_6", "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later", "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6", "timeout": 60}
       ]
     },
     "unit_tests_fixtures": {
@@ -250,7 +252,13 @@
         {"name": "NcclUtilityDeviceTest", "description": "nccl::utility device tests: loadConstLdg branches, testAbort, atomics, fences, lanes, rcp tables", "test_filter": "NcclUtilityDeviceTest.*"},
         {"name": "CoopApplicationBuildTest", "description": "nccl_device coop sync built without ROCM_VERSION, as in an application: thread/warp/lanes sync is not a block barrier", "test_filter": "CoopApplicationBuildTest.*"},
         {"name": "DdaCollCommon", "description": "DDA collective common helper tests", "test_filter": "DdaCollCommon.*"},
-        {"name": "ProfilerOverhead", "description": "No KernelPhase events from regular kernels and no KernelCh counters without a profiler plugin", "test_filter": "ProfilerOverhead.*", "timeout": 180}
+        {"name": "ProfilerOverhead", "description": "No KernelPhase events from regular kernels and no KernelCh counters without a profiler plugin", "test_filter": "ProfilerOverhead.*", "timeout": 180},
+        {"name": "FlowCreditTest", "description": "Flow LSA connection credits counted in FIFO steps: an 8-slice LL grant authorizes four 4-slice Simple sends; a Simple resume aligns its step and republishes credit (one GPU, self-loop window)", "test_filter": "FlowCreditTest.*"},
+        {"name": "FlowCreditSweepTest", "description": "Flow LSA credit scaling across nSlices 1/2/4/8 and LL/LL128/Simple: protocol handoff, resume alignment at every residue, batch edges, FIFO and LL flag wrap (one GPU)", "test_filter": "FlowCreditSweepTest/*"},
+        {"name": "FlowReducePolicyTest", "description": "Flow processor reductions through the FlowOps policy: ncclGenkFlowOps packed reduce over every Genk op and type, MinMax argument forwarding, caller policy used by Simple and LL (one GPU)", "test_filter": "FlowReducePolicyTest.*"},
+        {"name": "FlowSlotIndexTest", "description": "Flow FIFO slot and LL slice offsets follow step and llStep; the connection index selects FIFO and state while the rank selects the peer (one GPU)", "test_filter": "FlowSlotIndexTest.*"},
+        {"name": "GinFlowCreditTest", "description": "GIN Flow connection credit scaling, resume, batching and FIFO wrap over a fake GIN backend (one GPU)", "test_filter": "GinFlowCreditTest.*"},
+        {"name": "FlowE2ETest", "description": "Flow connections and processor on a real symmetric window across all visible GPUs (2-8, P2P): protocol and nSlices switches, broadcast and reduce chains, hang watchdog; skips on fewer than 2 GPUs", "test_filter": "FlowE2ETest.*", "timeout": 300}
       ]
     },
     "unit_tests_utility_host_only": {

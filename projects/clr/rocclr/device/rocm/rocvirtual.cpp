@@ -995,6 +995,17 @@ void VirtualGPU::RetiringSignalTracker::ProbeFence(size_t first_offset) {
 
 // ================================================================================================
 ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeSpare() {
+  // Before allocating a new batch, reuse a plain signal that ActiveSignal swapped out for an
+  // interrupt signal. It is armed (AcquireSlot armed the slot) and unused (swapped out before
+  // BeginUse). Without this nothing takes from signal_pool_ but the reverse swap, so a launch that
+  // records a start event adds one plain signal to signal_pool_ and takes one spare: signal_pool_
+  // grows by one signal per launch and a new batch of kSpareBatch (64) signals is allocated every
+  // 64 launches.
+  if (spare_signals_.empty() && !signal_pool_.empty()) {
+    ProfilingSignal* signal = signal_pool_.top();
+    signal_pool_.pop();
+    return signal;
+  }
   if (spare_signals_.empty()) {
     if (!CreateSignals(kSpareBatch, /*interrupt=*/false, spare_signals_)) {
       return nullptr;
@@ -2353,6 +2364,13 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
 //   AQL body NT → metadata 4x64B NT (staged) → sfence → AQL header → sfence → doorbell
 //   (body+header within each 64B NT copy share one WC buffer fill — no internal sfence)
 //
+// APU + system memory (2 sfences):
+//   AQL body WB (bytes 4-63, hdr skipped) → metadata direct writes →
+//   sfence (drains NT kernarg stores) → AQL header → ROCr doorbell sfence → doorbell
+//   WB stores are TSO-ordered; sfence is needed only to drain preceding NT kernarg stores.
+//   APU only: CPU and GPU share coherent DRAM, so WB stores reach the CP without NT.
+//   Discrete GPUs with system-memory rings still require NT stores (PCIe, no cache coherence).
+//
 // Legacy + system memory (3 sfences):
 //   AQL body NT → metadata direct writes → sfence(body→hdr) → metadata headers →
 //   sfence → AQL header → sfence → doorbell
@@ -2364,6 +2382,17 @@ void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
                                     rest, aql_loc);
     amd::nontemporalStoreFence();
     amd::nontemporalWriteAQL(aql_loc, packet, header, rest);
+  } else if (!device_mem_ring_buf_ && roc_device_.settings().apuSystem_) {
+    // APU WB-mapped ring: plain stores avoid the ~450 ns NT/WC-drain penalty on WB memory.
+    // Skip header word (bytes 4-63) to keep the slot INVALID until packet_store_release;
+    // zero-initialised callers leave header = HSA_PACKET_TYPE_VENDOR_SPECIFIC (valid to CP).
+    // sfence drains preceding NT kernarg stores before the valid header is published.
+    std::memcpy(reinterpret_cast<char*>(aql_loc) + 4,
+                reinterpret_cast<const char*>(packet) + 4, 60);
+    metadata_preloader_.SetMetadata(packet, header, slot_index, false, device_mem_ring_buf_,
+                                    rest, aql_loc);
+    amd::nontemporalStoreFence();
+    packet_store_release(reinterpret_cast<uint32_t*>(aql_loc), header, rest);
   } else {
     amd::nontemporalCopyAQL(aql_loc, packet);
     metadata_preloader_.SetMetadata(packet, header, slot_index, false, device_mem_ring_buf_,
@@ -2523,11 +2552,12 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
                            priority_);
     }
   }
-  // Optimization for native AQL path in Windows has problems with PM4 emulation,
-  // skipping the doorbell will not wake up the AQL worker thread
+  // Batch doorbells where each ring is a KMD submit (Windows, and WSL via librocdxg), not
+  // where it is an MMIO store (native Linux/KFD). Skipping does not work with PM4
+  // emulation: a skipped doorbell never wakes the AQL->PM4 worker thread.
   uint32_t skip_limit = DEBUG_CLR_DOORBELL_SKIP;
   bool ring_for_non_profiler_signal = attach_signal && (packet->completion_signal.handle != 0);
-  bool ring_doorbell = IS_LINUX || dev().IsPm4Emulation() || blocking ||
+  bool ring_doorbell = dev().IsDoorbellCheap() || dev().IsPm4Emulation() || blocking ||
                        (skippedDispatches_ >= skip_limit) || ring_for_non_profiler_signal;
   if (ring_doorbell) {
     ringQueueDoorbell(index);
@@ -4027,6 +4057,13 @@ void VirtualGPU::ReleaseAllHwQueues() {
 void VirtualGPU::ReleaseHwQueue() {
   // Dedicated queues and pinned graph queues keep their HW queue
   if (dedicated_queue_ || queue_pinned_) {
+    return;
+  }
+
+  // Skip a queue a thread is waiting on in CompleteCpuWait(), as try_lock() failed when that wait
+  // held the execution() lock. Otherwise IsQueueIdle() reads the pending signal (in device memory
+  // by default) while holding the lock the waiting thread needs next.
+  if (cpu_waits_in_progress_.load(std::memory_order_relaxed) > 0) {
     return;
   }
 
@@ -6721,6 +6758,12 @@ void VirtualGPU::submitMarker(amd::Marker& vcmd) {
 void VirtualGPU::CompleteCpuWait(amd::Command& cmd) {
   auto* signal = reinterpret_cast<ProfilingSignal*>(cmd.HwEvent());
   assert((signal != nullptr) && "Marker with CPU wait must have a HW event!");
+
+  // ReleaseHwQueue() skips this queue until the batch is complete. Counted here rather than in
+  // submitMarker(): without AMD_DIRECT_DISPATCH only submitMarker() runs
+  cpu_waits_in_progress_.fetch_add(1, std::memory_order_relaxed);
+  MAKE_SCOPE_GUARD(cpu_wait_mark,
+                   [this]() { cpu_waits_in_progress_.fetch_sub(1, std::memory_order_relaxed); });
 
   // Wait without the execution() lock. The marker holds a reference to the signal,
   // so the tracker can't reuse it in the meantime
