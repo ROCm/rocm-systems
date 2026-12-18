@@ -267,6 +267,92 @@ TEST(BcastLargeTier, MultiNodeWithRingDisabledStillSelectsScatterAllgather) {
             BcastLargeTier::ScatterAG);
 }
 
+// ------------------------------- flow ring -----------------------------------
+
+TEST(BcastUseFlow, OffWhenUnsetOrZero) {
+  EXPECT_FALSE(bcastUseFlow(1ull << 30, 8, 8, kUnset));
+  EXPECT_FALSE(bcastUseFlow(1ull << 30, 8, 8, 0));
+}
+
+TEST(BcastUseFlow, EngagesAtOrAboveMin) {
+  EXPECT_FALSE(bcastUseFlow((1u << 20) - 1, 8, 8, 1u << 20));
+  EXPECT_TRUE(bcastUseFlow(1u << 20, 8, 8, 1u << 20));
+}
+
+TEST(BcastUseFlow, RequiresTwoRanksAndLsaTeamCoveringTheWorld) {
+  EXPECT_FALSE(bcastUseFlow(1ull << 30, 1, 1, 1u << 20));
+  EXPECT_FALSE(bcastUseFlow(1ull << 30, 16, 8, 1u << 20));
+  EXPECT_TRUE(bcastUseFlow(1ull << 30, 48, 48, 1u << 20));
+}
+
+TEST(BcastFlowProvision, OnlyWhenEnabledAndOneLsaTeamCoversTheWorld) {
+  EXPECT_TRUE(bcastFlowProvision(1u << 20, 4, 1));
+  EXPECT_FALSE(bcastFlowProvision(kUnset, 4, 1));
+  EXPECT_FALSE(bcastFlowProvision(0, 4, 1));
+  // Two hosts whose LSA teams stay per host: the tier never engages, so no FIFO.
+  EXPECT_FALSE(bcastFlowProvision(1u << 20, 16, 2));
+  EXPECT_FALSE(bcastFlowProvision(1u << 20, 16, 0));
+  EXPECT_FALSE(bcastFlowProvision(1u << 20, 1, 1));
+}
+
+TEST(BcastLargeTier, FlowRingOutranksRingAndScatterAllgatherWhenEnabled) {
+  const size_t ringMin = 32u << 20, sagMin = kBroadcastScatterAgMinDefault;
+  EXPECT_EQ(bcastLargeTier(64u << 20, 16u << 20, 8, 8, ringMin, sagMin, 1u << 20), BcastLargeTier::FlowRing);
+  EXPECT_EQ(bcastLargeTier(4u << 20, 1u << 20, 8, 8, ringMin, sagMin, 1u << 20), BcastLargeTier::FlowRing);
+  // Below the flow cutover the existing precedence is untouched.
+  EXPECT_EQ(bcastLargeTier(4u << 20, 1u << 20, 8, 8, ringMin, sagMin, 8u << 20), BcastLargeTier::ScatterAG);
+  // Off by default, and refused when the LSA team does not cover the world.
+  EXPECT_EQ(bcastLargeTier(64u << 20, 16u << 20, 8, 8, ringMin, sagMin), BcastLargeTier::Ring);
+  EXPECT_EQ(bcastLargeTier(64u << 20, 16u << 20, 16, 8, ringMin, sagMin, 1u << 20), BcastLargeTier::ScatterAG);
+}
+
+TEST(BcastFlowCtas, DefaultAndClamp) {
+  EXPECT_EQ(bcastFlowCtas(kUnset), kBroadcastFlowCtasDefault);
+  EXPECT_EQ(bcastFlowCtas(0), kBroadcastFlowCtasDefault);
+  EXPECT_EQ(bcastFlowCtas(1), 1);
+  EXPECT_EQ(bcastFlowCtas(96), 96);
+  EXPECT_EQ(bcastFlowCtas(100000), kBroadcastFlowCtasMax);
+}
+
+TEST(BcastFlowChunkBytes, DefaultClampAndAlignment) {
+  EXPECT_EQ(bcastFlowChunkBytes(kUnset), kBroadcastFlowChunkBytesDefault);
+  EXPECT_EQ(bcastFlowChunkBytes(0), kBroadcastFlowChunkBytesDefault);
+  EXPECT_EQ(bcastFlowChunkBytes(1), kBroadcastFlowChunkBytesMin);
+  EXPECT_EQ(bcastFlowChunkBytes(1ull << 30), kBroadcastFlowChunkBytesMax);
+  EXPECT_EQ(bcastFlowChunkBytes(65536 + 7), (size_t)65536);
+  EXPECT_EQ(bcastFlowChunkBytes(65536 + 23) % 16, (size_t)0);
+}
+
+TEST(BcastFlowStepBytes, SplitsSmallMessagesOverEveryChannel) {
+  // 16 MiB over 128 channels: 128 KiB each instead of 32 slot-sized chunks.
+  EXPECT_EQ(bcastFlowStepBytes(16u << 20, 128, 512u << 10), (size_t)128 << 10);
+  EXPECT_EQ(bcastFlowStepBytes(16u << 20, 64, 512u << 10), (size_t)256 << 10);
+}
+
+TEST(BcastFlowStepBytes, CappedAtTheSlot) {
+  EXPECT_EQ(bcastFlowStepBytes(1ull << 30, 128, 512u << 10), (size_t)512 << 10);
+  EXPECT_EQ(bcastFlowStepBytes(64u << 20, 128, 128u << 10), (size_t)128 << 10);
+}
+
+TEST(BcastFlowStepBytes, AlignedAndAtLeastTheChunkMin) {
+  EXPECT_EQ(bcastFlowStepBytes(64u << 10, 128, 512u << 10), kBroadcastFlowChunkBytesMin);
+  EXPECT_EQ(bcastFlowStepBytes(0, 128, 512u << 10), kBroadcastFlowChunkBytesMin);
+  for (size_t m : {(size_t)1048588, (size_t)4194305, (size_t)50000017, (size_t)1 << 28}) {
+    for (int ctas : {1, 3, 64, 128, 256}) {
+      const size_t s = bcastFlowStepBytes(m, ctas, 256u << 10);
+      EXPECT_EQ(s % 16, (size_t)0) << m << " " << ctas;
+      EXPECT_LE(s, (size_t)256 << 10);
+      EXPECT_GE(s, kBroadcastFlowChunkBytesMin);
+      // ctas chunks of s bytes cover the message unless the slot caps the step.
+      if (s < ((size_t)256 << 10)) EXPECT_GE(s * (size_t)ctas, m) << m << " " << ctas;
+    }
+  }
+}
+
+TEST(BcastFlowStepBytes, ClampsDegenerateInputs) {
+  EXPECT_EQ(bcastFlowStepBytes(1u << 20, 0, 512u << 10), (size_t)512 << 10);
+}
+
 TEST(BcastArchRingMinDefault, Gfx1250HasNoRingDefault) {
   EXPECT_EQ(bcastArchRingMinDefault("gfx1250"), 0u);
   EXPECT_EQ(bcastArchRingMinDefault("gfx1250-strict"), 0u);

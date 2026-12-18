@@ -204,9 +204,13 @@ def _run_bcast_gin_sdma(
     force_ring_gin=False,
     sag_chunks=None,
     root=None,
+    extra_env=(),
+    threads=1,
 ):
     if BCAST_NP < 2:
         pytest.skip("need >= 2 ranks/GPUs for GIN-SDMA Broadcast")
+    if BCAST_NP % threads != 0:
+        pytest.skip("{} ranks do not split into -t {}".format(BCAST_NP, threads))
     return run_bcast_with_conn_gate_retry(
         lambda: launch_bcast_gin_sdma(
             request,
@@ -217,6 +221,8 @@ def _run_bcast_gin_sdma(
             force_ring_gin=force_ring_gin,
             sag_chunks=sag_chunks,
             root=root,
+            extra_env=extra_env,
+            threads=threads,
             **_bcast_launch_kwargs(),
         ),
         BCAST_CONN_RETRIES,
@@ -277,6 +283,39 @@ def test_BroadcastGinSdmaPipelinedScatterAllgather(request):
         debug,
         "pipelined SAG 256 MiB + 12 B",
         expect_tier="scatter-allgather-pipelined",
+    )
+
+
+@_bcast_skip
+@pytest.mark.parametrize("threads", [1, 2])
+def test_BroadcastGinSdmaFlowRing(request, threads):
+    """Opt-in flow-ring tier, 1 MiB + 12 B over two channels with 4 KiB slots.
+
+    That is 257 chunks of one 4 KiB step, striped 129/128 over the channels,
+    so each channel reuses its 8 FIFO slots within one launch, and the last
+    chunk is 12 bytes, which takes the scalar tail of the copy. With -t 2 only
+    host thread 0 creates the devComms, so this also checks that every thread
+    picks the flow-ring tier rather than hanging. Every root runs, so the ring
+    is cut at a different rank each time and roots on thread 1 are covered.
+    """
+    rc, out, debug = _run_bcast_gin_sdma(
+        request,
+        1 * MiB + 12,
+        "int32",
+        root="all",
+        extra_env=[
+            "NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES=1M",
+            "NCCL_GIN_ANVIL_BCAST_FLOW_CTAS=2",
+            "NCCL_GIN_ANVIL_BCAST_FLOW_CHUNK_BYTES=4K",
+        ],
+        threads=threads,
+    )
+    assert_bcast_ok(
+        rc,
+        out,
+        debug,
+        "flow-ring 1 MiB + 12 B, 2 channels, 4 KiB slots, -t {}".format(threads),
+        expect_tier="flow-ring",
     )
 
 
@@ -490,6 +529,27 @@ def test_BroadcastGinSdmaLaunchPassesRoot(monkeypatch):
     assert argvs[2][argvs[2].index("-r") + 1] == "2"
 
 
+def test_BroadcastGinSdmaLaunchSplitsRanksOverThreads(monkeypatch):
+    """threads=2 launches np/2 processes at -t 2; threads=1 passes no -t."""
+    from . import gin_sdma_harness as harness
+
+    cmds = []
+    monkeypatch.setattr(
+        harness, "launch_mpi_shell", lambda cmd, *_a: cmds.append(cmd) or (0, "")
+    )
+    monkeypatch.setattr(harness, "read_nccl_debug_logs", lambda _d: "")
+    kwargs = dict(_bcast_launch_kwargs(), np=4)
+    for threads in (1, 2):
+        harness.launch_bcast_gin_sdma(
+            _FakeRequest(), MiB, "int32", threads=threads, **kwargs
+        )
+    argvs = [shlex.split(c) for c in cmds]
+    assert argvs[0][argvs[0].index("-np") + 1] == "4"
+    assert "-t" not in argvs[0]
+    assert argvs[1][argvs[1].index("-np") + 1] == "2"
+    assert argvs[1][argvs[1].index("-t") + 1] == "2"
+
+
 def test_BroadcastGinSdmaPipelinedCaseRunsEveryRoot(monkeypatch):
     """The pipelined case must cover every root, not only the default root 0."""
     import sys
@@ -505,6 +565,25 @@ def test_BroadcastGinSdmaPipelinedCaseRunsEveryRoot(monkeypatch):
     monkeypatch.setattr(module, "launch_bcast_gin_sdma", fake_launch)
     test_BroadcastGinSdmaPipelinedScatterAllgather(_FakeRequest())
     assert seen.get("root") == "all"
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_BroadcastGinSdmaFlowRingCaseRunsEveryRoot(monkeypatch, threads):
+    """The flow-ring case must cover every root at each thread count."""
+    import sys
+
+    module = sys.modules[__name__]
+    seen = {}
+
+    def fake_launch(_request, _msg_bytes, _dtype, **kwargs):
+        seen.update(kwargs)
+        return 0, _clean_bcast_output("flow-ring"), "gin-anvil-sdma"
+
+    monkeypatch.setattr(module, "BCAST_NP", 4)
+    monkeypatch.setattr(module, "launch_bcast_gin_sdma", fake_launch)
+    test_BroadcastGinSdmaFlowRing(_FakeRequest(), threads)
+    assert seen.get("root") == "all"
+    assert seen.get("threads") == threads
 
 
 def _clean_bcast_output(tier):
