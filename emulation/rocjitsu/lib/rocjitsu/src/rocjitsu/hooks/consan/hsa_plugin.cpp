@@ -1475,6 +1475,8 @@ private:
     {
       std::lock_guard lock(mutex_);
       ++callbacks_;
+      statistics_.max_application_callback_packets =
+          std::max(statistics_.max_application_callback_packets, count);
     }
     const auto leave = [this](Runtime *) {
       std::lock_guard lock(mutex_);
@@ -1483,15 +1485,21 @@ private:
     };
     std::unique_ptr<Runtime, decltype(leave)> callback(this, leave);
 
-    // ROCr may stage an overflowing writer call for later. A second writer
-    // call in this callback could bypass that overflow. Keep the admitted
-    // prefix in one write and visit rejected packets for failure notification.
+    // A single write of an entire full ring can strand the last packet in
+    // ROCr's overflow buffer. Keep per-packet writes on the default path.
+    // With tracked completions enabled, batch the admitted prefix to keep
+    // later packets from bypassing a buffered gate on a qualified runtime.
     std::vector<hsa_kernel_dispatch_packet_t> batch;
-    batch.reserve(count);
+    batch.reserve(tracked_completions_ ? count : 1);
     const uint8_t *bytes = static_cast<const uint8_t *>(packets);
-    for (uint64_t index = 0; index < count; ++index)
+    for (uint64_t index = 0; index < count; ++index) {
       prepare_application_packet(queue, bytes + index * sizeof(hsa_kernel_dispatch_packet_t),
                                  batch);
+      if (!tracked_completions_ && !batch.empty()) {
+        writer(batch.data(), batch.size());
+        batch.clear();
+      }
+    }
     if (!batch.empty())
       writer(batch.data(), batch.size());
   }

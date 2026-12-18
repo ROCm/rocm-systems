@@ -109,6 +109,79 @@ struct Entry {
   uint32_t alignment = 0;
 };
 
+constexpr uint32_t kFullQueueSlots = 128;
+
+int run_full_queue(hsa_queue_t *queue, const Entry &entry, void *arguments, void *output,
+                   hsa_signal_t &barrier_done, rj_consan_statistics_fn statistics) {
+  if (queue->size != kFullQueueSlots ||
+      hsa_signal_create(1, 0, nullptr, &barrier_done) != HSA_STATUS_SUCCESS) {
+    std::cerr << "could not set up the full-ring callback\n";
+    return 20;
+  }
+  constexpr uint32_t seed = 7;
+  constexpr uint32_t guard = 0xdeadbeef;
+  std::memset(arguments, 0, 32);
+  std::memcpy(arguments, &seed, sizeof(seed));
+  std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, sizeof(output));
+  std::fill_n(static_cast<uint32_t *>(output), 4, guard);
+
+  const uint64_t first = hsa_queue_add_write_index_relaxed(queue, kFullQueueSlots);
+  if (first != 0 || hsa_queue_load_read_index_scacquire(queue) != first) {
+    std::cerr << "the full-ring case needs a fresh, empty queue\n";
+    return 20;
+  }
+  constexpr uint16_t header = (1u << HSA_PACKET_HEADER_BARRIER) |
+                              (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                              (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+  hsa_kernel_dispatch_packet_t dispatch = {};
+  dispatch.setup = 1;
+  dispatch.workgroup_size_x = dispatch.grid_size_x = 64;
+  dispatch.workgroup_size_y = dispatch.workgroup_size_z = 1;
+  dispatch.grid_size_y = dispatch.grid_size_z = 1;
+  dispatch.group_segment_size = entry.group_bytes;
+  dispatch.kernel_object = entry.kernel;
+  dispatch.kernarg_address = arguments;
+
+  auto *ring = static_cast<hsa_kernel_dispatch_packet_t *>(queue->base_address);
+  for (uint32_t index = 0; index < kFullQueueSlots - 1; ++index) {
+    aql::copy_packet_body(ring[index], dispatch);
+    aql::publish_packet_header(ring[index].header, header | HSA_PACKET_TYPE_KERNEL_DISPATCH);
+  }
+  hsa_barrier_and_packet_t barrier = {};
+  barrier.completion_signal = barrier_done;
+  aql::copy_packet_body(ring[kFullQueueSlots - 1], barrier);
+  aql::publish_packet_header(ring[kFullQueueSlots - 1].header,
+                             header | HSA_PACKET_TYPE_BARRIER_AND);
+
+  // Publish the entire occupied ring before ringing the only application
+  // doorbell. A second doorbell could hide stalled ROCr overflow retry.
+  hsa_signal_store_screlease(queue->doorbell_signal, kFullQueueSlots - 1);
+  hsa_signal_value_t completion = 1;
+  const std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (completion == 1 && std::chrono::steady_clock::now() < deadline) {
+    completion = hsa_signal_wait_scacquire(barrier_done, HSA_SIGNAL_CONDITION_LT, 1, 1000000,
+                                           HSA_WAIT_STATE_BLOCKED);
+  }
+  if (completion == 1) {
+    const rj_consan_statistics stats = statistics ? statistics() : rj_consan_statistics{};
+    std::cerr << "full-ring barrier timed out after one doorbell"
+              << " (callback packets=" << stats.max_application_callback_packets
+              << ", completed dispatches=" << stats.native_completed << ")\n";
+    ::_exit(24);
+  }
+  if (completion != 0)
+    return 21;
+
+  std::array<uint32_t, 4> actual = {};
+  std::memcpy(actual.data(), output, sizeof(actual));
+  std::cout << "{\"queue_slots\":" << queue->size << ",\"published_packets\":" << kFullQueueSlots
+            << ",\"doorbells\":1,\"barrier_completion\":" << completion << ",\"output\":["
+            << actual[0] << ',' << actual[1] << ',' << actual[2] << ',' << actual[3] << "]}\n";
+  const std::array<uint32_t, 4> expected = {seed, seed + 1, guard, guard};
+  return actual == expected ? 0 : 23;
+}
+
 int run(int argc, char **argv) {
   if ((argc < 3 || argc > 6) ||
       (std::string_view(argv[2]) != "baseline" && std::string_view(argv[2]) != "instrumented" &&
@@ -117,12 +190,19 @@ int run(int argc, char **argv) {
   }
   const bool instrumented = std::string_view(argv[2]) == "instrumented";
   const bool native_application = std::string_view(argv[2]) == "native-application";
+  bool full_queue = false;
   bool application_completion = false;
   uint32_t cluster_size = 0;
   uint32_t workgroups = 1;
   std::vector<std::string_view> images = {argv[1]};
   for (int index = 3; index < argc; ++index) {
     const std::string_view option(argv[index]);
+    if (option == "--full-queue") {
+      if (full_queue)
+        return 3;
+      full_queue = true;
+      continue;
+    }
     constexpr std::string_view second_prefix = "--second-image=";
     if (option.starts_with(second_prefix)) {
       if (images.size() != 1 || option.size() == second_prefix.size() || native_application)
@@ -153,6 +233,9 @@ int run(int argc, char **argv) {
       workgroups = parsed_count;
     }
   }
+  if (full_queue &&
+      (native_application || application_completion || cluster_size || images.size() != 1))
+    return 3;
   if (cluster_size && (!application_completion || workgroups % cluster_size != 0))
     return 3;
   if (hsa_init() != HSA_STATUS_SUCCESS) {
@@ -319,7 +402,16 @@ int run(int argc, char **argv) {
   const std::array<uint32_t, 4> order = {0, 1, 2, 0};
   const std::array<uint32_t, 4> seeds = {7, 23, 55, 39};
   constexpr uint32_t kGuard = 0xdeadbeef;
-  for (uint32_t ordinal = 0; result == 0 && ordinal < order.size() * images.size(); ++ordinal) {
+  if (full_queue && result == 0) {
+    result = run_full_queue(queue, image_entries[0][0], arguments, output, signal, statistics);
+    if (result == 0) {
+      completed = kFullQueueSlots - 1;
+      if (drain && drain() != 0)
+        result = 22;
+    }
+  }
+  for (uint32_t ordinal = 0; !full_queue && result == 0 && ordinal < order.size() * images.size();
+       ++ordinal) {
     const size_t image = ordinal % images.size();
     const size_t invocation = ordinal / images.size();
     const uint32_t index = order[invocation];
@@ -442,6 +534,12 @@ int run(int argc, char **argv) {
     result = 22;
   }
   const rj_consan_statistics stats = statistics ? statistics() : rj_consan_statistics{};
+  if (full_queue && instrumented && result == 0 &&
+      stats.max_application_callback_packets != kFullQueueSlots) {
+    std::cerr << "expected a single full 128-packet ROCr callback, got at most "
+              << stats.max_application_callback_packets << " packets\n";
+    result = 23;
+  }
   if (signal.handle && !require(hsa_signal_destroy(signal), "signal cleanup") && result == 0) {
     result = 22;
   }
@@ -495,7 +593,10 @@ int run(int argc, char **argv) {
             << ",\"forwarded\":" << stats.forwarded << ",\"copied\":" << stats.copied
             << ",\"written\":" << stats.written << ",\"reused\":" << stats.reused
             << ",\"native_submitted\":" << stats.native_submitted
-            << ",\"native_completed\":" << stats.native_completed << "}\n";
+            << ",\"native_completed\":" << stats.native_completed;
+  if (full_queue)
+    std::cout << ",\"max_application_callback_packets\":" << stats.max_application_callback_packets;
+  std::cout << "}\n";
   return result;
 }
 } // namespace

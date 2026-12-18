@@ -2815,6 +2815,27 @@ TEST_F(ConSanApplicationQueuePressure, ExpandedCallbackDrainsFullInputRing) {
   check_full_callback(false);
 }
 
+TEST_F(ConSanApplicationQueuePressure, DefaultFullCallbackWritesEachPacket) {
+  ASSERT_EQ(::unsetenv("RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS"), 0);
+  configure_native_image();
+  ASSERT_TRUE(bind());
+  ASSERT_TRUE(create_queue_and_signal());
+
+  const hsa_amd_ext_kernel_dispatch_packet_t dispatch = extended_packet();
+  const hsa_barrier_and_packet_t barrier = and_barrier(signal_, {}, true);
+  std::array<hsa_kernel_dispatch_packet_t, kRingCapacity> input = {};
+  input.fill(packet_bytes(&dispatch));
+  input.back() = packet_bytes(&barrier);
+  handler_(input.data(), input.size(), 0, handler_context_, pressure_writer);
+  EXPECT_EQ(write_counts_, std::vector<uint64_t>(kRingCapacity, 1));
+  EXPECT_EQ(statistics_().max_application_callback_packets, kRingCapacity);
+
+  run_ready_packets();
+  EXPECT_EQ(dispatches_retired_, kRingCapacity - 1);
+  EXPECT_EQ(load_signal(signal_), 0);
+  EXPECT_EQ(finish_(), 0);
+}
+
 TEST_F(ConSanApplicationHsaPlugin, StandardNativeDispatchRetainsTrackedCompletionOwnership) {
   configure_native_image();
   ASSERT_TRUE(bind());
