@@ -407,16 +407,25 @@ static bool IbCastGpuIsGfx1250() {
 // A positive RCCL_IB_MAX_MSG_SIZE explicitly sets the cap, overriding the
 // automatic gfx1250 and port limits. When unset or 0, the cap is the smallest
 // of the gfx1250 256 MiB limit and the non-zero port max_msg_sz values. The
-// result is raised to at least 1 MiB and rounded down to
+// result is raised to at least kMinCap (128 MiB; 1 MiB in host unit-test
+// builds, so tests can split with small buffers) and rounded down to
 // IB_WRITE_CHUNK_ALIGNMENT.
 static void IbCastInitMaxPostSendBytes() {
   constexpr uint32_t kGfx1250Cap = 256u * 1024u * 1024u;
+#ifdef RCCL_TEST_IB_CAST_SMALL_MIN_CAP
   constexpr uint32_t kMinCap = 1024u * 1024u;
+#else
+  constexpr uint32_t kMinCap = 128u * 1024u * 1024u;
+#endif
   const int64_t requested = rcclParamIbCastMaxMsgSize();
   IbCastMaxPostSendBytes = UINT32_MAX;
 
   if (requested > 0) {
     INFO(NCCL_ENV, "NET/IB: RCCL_IB_MAX_MSG_SIZE set by environment to %lld", (long long)requested);
+    if (requested < (int64_t)kMinCap) {
+      WARN("NET/IB: RCCL_IB_MAX_MSG_SIZE=%lld is below the IB-CAST minimum of %u bytes; using %u bytes",
+           (long long)requested, kMinCap, kMinCap);
+    }
     IbCastMaxPostSendBytes = (uint32_t)std::min(requested, (int64_t)UINT32_MAX);
   } else {
     if (IbCastGpuIsGfx1250()) {
@@ -427,7 +436,7 @@ static void IbCastInitMaxPostSendBytes() {
       if (portMax != 0 && portMax < IbCastMaxPostSendBytes) IbCastMaxPostSendBytes = portMax;
     }
   }
-  // The floor covers every source, so no data post splits below 1 MiB.
+  // The floor covers every source, so no data post splits below kMinCap.
   IbCastMaxPostSendBytes = std::max(IbCastMaxPostSendBytes, kMinCap);
   // Round down to the IB_WRITE_CHUNK_ALIGNMENT
   IbCastMaxPostSendBytes -= IbCastMaxPostSendBytes % IB_WRITE_CHUNK_ALIGNMENT;
@@ -606,6 +615,7 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
             IbCastDevs[IbCastNDevs].oooRqSize = oooRqSize;
             IbCastDevs[IbCastNDevs].udSupported = -1;
             IbCastDevs[IbCastNDevs].rdmaReadSupported = -1;
+            IbCastDevs[IbCastNDevs].atomicSupported = -1;
             IbCastDevs[IbCastNDevs].mrCache.capacity = 0;
             IbCastDevs[IbCastNDevs].mrCache.population = 0;
             IbCastDevs[IbCastNDevs].mrCache.slots = NULL;
@@ -630,10 +640,6 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
                  IbCastDevs[IbCastNDevs].oooRqSize,
                  IbCastAinicRoce ? IbCastDevs[IbCastNDevs].capsProvider.ionic.udmaCount : 0u);
 
-            IbCastAsyncThread = std::thread(IbCastAsyncThreadMain, IbCastDevs + IbCastNDevs);
-            ncclSetThreadName(IbCastAsyncThread.native_handle(), "NCCL IbAsync %2d", IbCastNDevs);
-            IbCastAsyncThread.detach();
-
             IbCastNDevs++;
             nPorts++;
           }
@@ -644,9 +650,10 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
         }
       }
 
-      if (devices && (ncclSuccess != wrap_ibv_free_device_list(devices))) {
-        ret = ncclInternalError;
-        goto fail;
+      if (devices) {
+        // wrap_ibv_free_device_list never fails; clear devices so the fail path cannot free it twice
+        wrap_ibv_free_device_list(devices);
+        devices = NULL;
       }
     }
     if (IbCastNDevs == 0) {
@@ -665,6 +672,12 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
     }
     // sort devices to ensure a consistent order across nodes
     if (ncclParamIbCastDevicePciOrder()) qsort(IbCastDevs, IbCastNDevs, sizeof(struct ncclIbDev), IbCastCompareDevs);
+    // Start the async-event threads only once IbCastDevs[] has its final, stable device order.
+    for (int d = 0; d < IbCastNDevs; d++) {
+      IbCastAsyncThread = std::thread(IbCastAsyncThreadMain, IbCastDevs + d);
+      ncclSetThreadName(IbCastAsyncThread.native_handle(), "NCCL IbAsync %2d", d);
+      IbCastAsyncThread.detach();
+    }
     // Once sorted, get the realPort ID, the plane index, and create the virtual devices.
     // Doing it after sorting ensures that devices will have consistent realPort IDs and plane indexes accross ranks.
     char line[2048] = "";
@@ -788,15 +801,26 @@ exit:
         WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d):"
              " disabling out-of-order RQ", BY_ORDER);
       }
+      // An unset scheme resolves to BY_INDEX once the scheduler is on, so only an explicit
+      // SCHEME=BY_ORDER gets here with the scheduler still enabled.
+      if (castGlobalQpSchedParms.enable) {
+        WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d) but the QP "
+             "scheduler is enabled: unsupported combination; WRR/split-data are no-ops on BY_ORDER comms "
+             "(unset NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME or set it to %d)",
+             BY_ORDER, BY_INDEX);
+      }
+    } else if (castGlobalQpSchedParms.enable && ncclParamIbCastOooRq()) {
+      INFO(NCCL_INIT | NCCL_NET,
+           "NET/IB : out-of-order RQ uses ID-based matching (%d): the QP scheduler "
+           "skips RTT sampling, so QP weights do not adapt",
+           BY_ID);
     }
     IbCastReportMatchingScheme();
   }
   if (ret == ncclSuccess) IbCastInitMaxPostSendBytes();
   return ret;
 fail:
-  if (devices && (ncclSuccess != wrap_ibv_free_device_list(devices))) {
-    WARN("NET/IB : Unable to free device list");
-  }
+  if (devices) wrap_ibv_free_device_list(devices);
   goto exit;
 }
 

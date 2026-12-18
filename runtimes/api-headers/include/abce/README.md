@@ -132,7 +132,8 @@ has almost nothing left to fail on.
 The split is also what lets a client inspect or override the mapping decision. An
 `abce_plan_t` exposes the engine chosen for each frame plus the ranked legal alternatives, so a
 scheduler that knows something ABCE does not (queue depth, an in-flight copy on that engine) can
-rewrite `frame.engine` before submitting.
+rewrite `frame.engine` before submitting. The map phase ranks the alternatives only when
+`metadata.rank_engine_choices` is set.
 
 Most importantly, it is what makes copy work pre-capturable: the map phase is the "compile" step a
 HIP graph can run at instantiate time, and submit is the cheap replay step
@@ -244,6 +245,7 @@ completion signal for the entire batch rather than per copy.
 | `multicast_mode` | force the multicast packet or per-destination fan-out |
 | `timestamps` | optional start/end SDMA global-clock slots ([§7](#7-profiling)) |
 | `execution_descriptor` | optional 32-bit slot stamped with the engines used and transfer kind ([§7](#7-profiling)) |
+| `rank_engine_choices` | fill each frame's ranked legal alternatives (default false) |
 | `coherency` | per-batch HDP-flush / GCR triggers, further gated by platform caps |
 | `prefer_fused` | use fused wait/signal packets where supported (default true) |
 
@@ -699,6 +701,19 @@ cancel and a standalone `abce_ring_release()` read back their own region the sam
 that reaches the GPU's memory over xGMI needs neither.
 A read cannot pass earlier stores to the same device, so one covers every ring of the device; the
 signal can be in another GPU's memory, so it is read back on its own.
+
+A Windows native SDMA user queue (WDDM hardware queue, gfx12+ with HWS) writes a progress-fence
+packet into the last 32 bytes of every span it submits, as ROCr's `BlitSdma` reserves them
+(`HsaNodeProperties::NativeSDMAEpilogueBytes`). `abce_ring_config_t::submission_tail_bytes`
+(`abce_hsa_ring_options_t::submission_tail_bytes` for the HSA adapter) leaves that many zeroed bytes
+after the padded payload of every reservation and rounds each reservation to a multiple of it (and
+of 64 with `align64`, keeping a ring writer's lines whole), so a wrap pad, published as a span of
+its own, is never shorter. Without it the fence lands on the frame's last packet, normally its
+completion, and the copy never completes. It is 0 everywhere else.
+
+A Windows SDMA queue has no doorbell word: submission goes through the driver. Such a client keeps
+the mapped write and read pointers, leaves `abce_ring_config_t::doorbell` null and sets `publish`,
+which stores the write index and rings the queue its own way.
 
 A payload that would straddle the physical ring end is handled by reserving and publishing the
 wrap tail as a *separate* NOP region, then retrying the payload at offset zero. Keeping the

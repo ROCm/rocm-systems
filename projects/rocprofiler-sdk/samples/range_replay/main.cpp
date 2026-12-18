@@ -2,22 +2,22 @@
 //
 // Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
 
-// Application half of the range replay samples: a multi-dispatch range.
+// Application half of the optional macro-path range replay samples: a multi-dispatch range opened
+// with ROCPROFILER_REPLAY_RANGE_BEGIN / ROCPROFILER_REPLAY_RANGE_END (or, in unarmed mode, a bare
+// rocprofiler_range_replay_begin / rocprofiler_range_replay_end).
 //
-// Range replay is the one replay service the application drives, so unlike the kernel replay
-// samples this main has to call into the SDK. Packet replay calls rocprofiler_range_replay_begin
-// / _end around the dispatches. Host replay uses ROCPROFILER_REPLAY_RANGE_BEGIN / _END, so the
-// jump buffer lives for the whole range and each extra pass re-runs the dispatches. The tool
-// library is LD_PRELOADed. The executable does not link librocprofiler-sdk, because that link
-// makes HIP report hipErrorInvalidDeviceFunction on the first kernel launch on gfx942 (see
+// New applications should prefer the function-based ROCTx front-end demonstrated in roctx_main.cpp
+// (roctxRangePushA / roctxRangePop / roctxTrackHostMemory). This sample exercises the optional
+// #ifdef-guarded macro front-end.
+//
+// The tool library is LD_PRELOADed. The executable does not link librocprofiler-sdk, because that
+// link makes HIP report hipErrorInvalidDeviceFunction on the first kernel launch on gfx942 (see
 // samples/kernel_replay/CMakeLists.txt).
 //
-// RR_APP_MODE selects what the application does inside the range, so one application can serve
-// both the clients that expect a replay and the ones that expect a decline:
-//
-//   plain        (default) three dispatches on one stream -- a replayable range
-//   multi-queue  the same, plus a dispatch on a second stream, which the SDK declines
-//   host         the same as plain, opened with the scoped host-replay macros
+// RR_APP_MODE selects how the application opens the range:
+//   host      (default) the range is opened with ROCPROFILER_REPLAY_RANGE_BEGIN / _END
+//   unarmed   the range is opened with a bare begin(): no jump buffer is armed, so a tool that
+//             asks for replay is declined with HOST_JMP_NOT_SET and the range runs once
 
 #include "range.hpp"
 
@@ -27,7 +27,7 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <string>
+#include <cstring>
 
 #define HIP_CHECK(call)                                                                            \
     do                                                                                             \
@@ -46,69 +46,50 @@ namespace
 // Advance the accumulator. Each dispatch reads what its predecessor wrote, so the three dispatches
 // below are order-dependent and not idempotent: a pass that skipped a dispatch, ran them out of
 // order, or started from a state the SDK failed to rewind produces a different number.
-//
-// `add` differs per dispatch, so the three recorded dispatches share a kernel object but not their
-// kernargs -- which is what makes the replay stage a distinct kernarg slot for each of them.
 __global__ void
 step(int* acc, int add)
 {
     if(threadIdx.x == 0) *acc = (*acc * 3) + add;
 }
-
 }  // namespace
 
 int
 main()
 {
-    const auto* mode_env     = getenv("RR_APP_MODE");
-    const auto  mode         = std::string{mode_env != nullptr ? mode_env : "plain"};
-    const bool  second_queue = (mode == "multi-queue");
-    const bool  host_replay  = (mode == "host");
+    const auto* mode_env = getenv("RR_APP_MODE");
+    const auto* mode     = mode_env != nullptr ? mode_env : "host";
+    if(std::strcmp(mode, "host") != 0 && std::strcmp(mode, "unarmed") != 0)
+    {
+        fprintf(stderr, "[app] FAIL: unknown RR_APP_MODE '%s' (host or unarmed)\n", mode);
+        return EXIT_FAILURE;
+    }
+    const bool host_replay = std::strcmp(mode, "host") == 0;
 
-    int* acc     = nullptr;
-    int* scratch = nullptr;
+    int* acc = nullptr;
     HIP_CHECK(hipMalloc(&acc, sizeof(int)));
-    HIP_CHECK(hipMalloc(&scratch, sizeof(int)));
     HIP_CHECK(hipMemset(acc, 0, sizeof(int)));
-    HIP_CHECK(hipMemset(scratch, 0, sizeof(int)));
-
-    // The second stream is created before the range opens: HIP backs a stream with an HSA queue,
-    // and creating one inside the range would be a second thing for the SDK to object to. The
-    // sample wants exactly one decline reason in play.
-    hipStream_t other = nullptr;
-    if(second_queue) HIP_CHECK(hipStreamCreate(&other));
 
     // Everything the range depends on is allocated and settled before it opens: a device
-    // allocation inside a range is itself a decline reason.
+    // allocation left allocated or freed across a range is a decline reason.
     HIP_CHECK(hipDeviceSynchronize());
 
-    // The dispatches are the range. Host replay brackets them with the scoped macros, so the jump
-    // buffer stays live until END drains, leaves the pass, and restores the entry snapshot when
-    // another pass remains. Packet replay calls begin and end around the same dispatches.
     const auto launch = [&]() -> int {
         // 0 -> 1 -> 5 -> 18
         for(uint64_t add = 1; add <= kRangeDispatches; ++add)
         {
-            step<<<1, 1>>>(acc, static_cast<int>(add));
+            step<<<1, kRangeBlockX>>>(acc, static_cast<int>(add));
             HIP_CHECK(hipGetLastError());
         }
 
-        // A dispatch on a second queue inside the range. It writes `scratch`, not `acc`, so the
-        // accumulator chain -- and therefore the check at the end -- is the same in both modes.
-        if(second_queue)
-        {
-            step<<<1, 1, 0, other>>>(scratch, 1);
-            HIP_CHECK(hipGetLastError());
-        }
-
-        // The range's own work has to be complete before it closes: end re-executes from the
-        // range-entry snapshot, and the host has to have observed the live run first.
+        // The range's own work has to be complete before it closes: end() snapshots the state the
+        // application's run left behind, and the host has to have observed the live run first.
         HIP_CHECK(hipDeviceSynchronize());
         return EXIT_SUCCESS;
     };
 
     if(host_replay)
     {
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
         ROCPROFILER_REPLAY_RANGE_BEGIN(kRangeId)
         {
             const auto begin_status = rocp_begin_status_;
@@ -122,6 +103,10 @@ main()
             if(launch() != EXIT_SUCCESS) return EXIT_FAILURE;
         }
         ROCPROFILER_REPLAY_RANGE_END()
+#else
+        fprintf(stderr, "[app] FAIL: built with ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO\n");
+        return EXIT_FAILURE;
+#endif
     }
     else
     {
@@ -145,22 +130,10 @@ main()
 
     int acc_h = 0;
     HIP_CHECK(hipMemcpy(&acc_h, acc, sizeof(int), hipMemcpyDeviceToHost));
-    if(other != nullptr) HIP_CHECK(hipStreamDestroy(other));
     HIP_CHECK(hipFree(acc));
-    HIP_CHECK(hipFree(scratch));
 
-    printf("[app] mode=%s acc=%d\n", mode.c_str(), acc_h);
+    printf("[app] mode=%s acc=%d\n", mode, acc_h);
 
-    // The application must see exactly the value its own execution of the range produced, whether
-    // the range was replayed or declined: the replay window has to be transparent to the
-    // application that opened it. The executor restores the range-exit state after the last pass,
-    // so this is a check on that restore and on the window not corrupting device memory along the
-    // way -- a replay that left a pass's state behind, or wrote outside the regions it captured,
-    // shows up here.
-    //
-    // It is deliberately not a check on the passes being repeatable: the exit restore runs last
-    // and would hide a broken between-pass rewind. That is what divergence checking is for, and
-    // why the basic sample runs with ROCPROF_RANGE_REPLAY_VERIFY=1.
     if(acc_h != kExpectedResult)
     {
         fprintf(stderr,

@@ -25,8 +25,6 @@
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/hsa/rocprofiler_packet.hpp"
 
-#include <hsa/hsa_ext_amd.h>
-
 #include <cstdint>
 
 namespace rocprofiler
@@ -37,21 +35,15 @@ namespace range_replay
 // registry, but it follows the convention of the services that were migrated off it: hsa/queue.cpp
 // calls this explicitly at one point, and range replay owns what happens there.
 //
-// Records a submission into the range open on the calling thread, or, when a range is open on
-// another thread, lets that range see a foreign dispatch on its agent. Must be called before the
-// packets are transformed, while their kernarg blocks still hold this launch's arguments, and
-// ahead of any path that forwards them to the ring without instrumentation, so a graph launch
-// inside a range is still seen and declines it.
+// Counts a submission into the range open on the calling thread, or, when a range is open on
+// another thread, lets a host-replay range see a foreign dispatch. Must be called ahead of any path
+// that forwards the packets to the ring without instrumentation.
 //
-// A no-op when no range is open anywhere, and while this thread is re-submitting a range's
-// recording, since those packets are the recording rather than new work. queue is nullable on that
-// path: the hook returns before it dereferences the queue, so tests can exercise it without an HSA
-// runtime.
+// A no-op when no range is open anywhere. queue is nullable on that path: the hook returns before
+// it dereferences the queue, so tests can exercise it without an HSA runtime.
 void
-submission_hook(const hsa::Queue*                     queue,
-                const hsa::rocprofiler_packet*        packets,
-                uint64_t                              pkt_count,
-                bool                                  graph_launch_active,
-                hsa_amd_queue_intercept_packet_writer writer);
+submission_hook(const hsa::Queue*              queue,
+                const hsa::rocprofiler_packet* packets,
+                uint64_t                       pkt_count);
 }  // namespace range_replay
 }  // namespace rocprofiler

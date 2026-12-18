@@ -4,10 +4,31 @@
 //! HSA virtual address reservations, handles, mappings, and access policy.
 
 use super::*;
+use rocddi::memory::device::VirtualMemoryOptions;
+
+/// Validate the full-width ABI flags before translating them to native options.
+/// Allocation properties never grant access to an individual mapping.
+pub(crate) fn vmem_options(
+    memory_type: u32,
+    flags: u64,
+) -> Result<(u32, VirtualMemoryOptions), Status> {
+    if !matches!(memory_type, MEMORY_TYPE_NONE | MEMORY_TYPE_PINNED) {
+        return Err(INVALID_ARGUMENT);
+    }
+    let flags = checked_allocation_flags(flags)?;
+    Ok((
+        flags,
+        VirtualMemoryOptions {
+            pinned: memory_type == MEMORY_TYPE_PINNED,
+            uncached: flags & ALLOC_UNCACHED != 0,
+            executable: flags & ALLOC_EXECUTABLE != 0,
+        },
+    ))
+}
 
 /// Finds a reservation containing the complete virtual address range.
 pub(crate) fn vmem_reservation_base(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     address: usize,
     size: usize,
 ) -> Option<usize> {
@@ -21,7 +42,7 @@ pub(crate) fn vmem_reservation_base(
 
 /// Collects all mappings intersecting the requested virtual address range.
 pub(crate) fn vmem_mapping_bases(
-    runtime: &HsaState,
+    runtime: &HsaSession,
     address: usize,
     size: usize,
 ) -> Result<Vec<usize>, Status> {
@@ -38,37 +59,41 @@ pub(crate) fn vmem_mapping_bases(
         bases.push(cursor);
         cursor = cursor.checked_add(mapping.size).ok_or(INVALID_ALLOCATION)?;
     }
+    // Each base names a live mapping. Ending inside the final mapping
+    // makes the requested size invalid for both unmap and set_access.
     if cursor == end {
         Ok(bases)
     } else {
-        Err(INVALID_ALLOCATION)
+        Err(INVALID_ARGUMENT)
     }
 }
 
 /// Replaces access permissions for the specified mappings and agents.
 pub(crate) fn replace_vmem_access(
-    runtime: &mut HsaState,
+    runtime: &mut HsaSession,
     mapping_base: usize,
     descriptor: HsaAmdMemoryAccessDesc,
 ) -> Status {
     let agent = descriptor.agent_handle.handle;
-    let agent_is_cpu = runtime.is_cpu_agent(descriptor.agent_handle);
-    let existing_permission = runtime
-        .memory_state
-        .vmem_mappings
-        .get(&mapping_base)
-        .and_then(|mapping| mapping.access.get(&agent))
-        .map(|access| access.permissions);
-    if existing_permission == Some(descriptor.permissions) {
-        return SUCCESS;
-    }
+    let agent_is_cpu = runtime.agents.is_cpu_agent(descriptor.agent_handle);
     let Some(mapping) = runtime.memory_state.vmem_mappings.get_mut(&mapping_base) else {
         return INVALID_ALLOCATION;
     };
-    if descriptor.permissions != ACCESS_PERMISSION_NONE
-        && existing_permission.is_none()
-        && mapping.access.try_reserve(1).is_err()
+    // Never reuse or change protection on a host view left by a failed
+    // replacement. Finish retiring it before accepting any CPU request.
+    if agent_is_cpu
+        && mapping.host_mapping.is_some()
+        && mapping.host_permissions() == ACCESS_PERMISSION_NONE
     {
+        if let Err(error) = mapping.revoke_host() {
+            return map_error(error);
+        }
+    }
+    let existing = mapping.access.get(&agent);
+    if existing.is_some_and(|access| access.reported_permissions() == Ok(descriptor.permissions)) {
+        return SUCCESS;
+    }
+    if existing.is_none() && mapping.access.try_reserve(1).is_err() {
         return OUT_OF_RESOURCES;
     }
     if agent_is_cpu {
@@ -77,11 +102,8 @@ pub(crate) fn replace_vmem_access(
         let old_permissions = mapping.host_permissions();
         let permissions = mapping.host_permissions_after(agent, descriptor.permissions);
         if permissions == ACCESS_PERMISSION_NONE {
-            if let Some(host_mapping) = &mut mapping.host_mapping {
-                if let Err(error) = host_mapping.free() {
-                    return map_error(error);
-                }
-                mapping.host_mapping = None;
+            if let Err(error) = mapping.revoke_host() {
+                return map_error(error);
             }
         } else if let Some(host_mapping) = &mut mapping.host_mapping {
             if permissions != old_permissions {
@@ -89,19 +111,21 @@ pub(crate) fn replace_vmem_access(
                     return INVALID_ARGUMENT;
                 };
                 if let Err(error) = host_mapping.set_permissions(access) {
+                    withdraw_host_grants(&mut mapping.access);
                     return map_error(error);
                 }
             }
         } else {
             let Some(gpu_index) = runtime
+                .agents
                 .gpus
                 .iter()
                 .position(|gpu| gpu.info().fabric_handles_supported)
-                .or_else(|| (!runtime.gpus.is_empty()).then_some(0))
+                .or_else(|| (!runtime.agents.gpus.is_empty()).then_some(0))
             else {
                 return NOT_SUPPORTED;
             };
-            let gpu = &runtime.gpus[gpu_index];
+            let gpu = &runtime.agents.gpus[gpu_index];
             let Some(handle) = runtime.memory_state.vmem_handles.get_mut(&mapping.handle) else {
                 return INVALID_ALLOCATION;
             };
@@ -138,7 +162,7 @@ pub(crate) fn replace_vmem_access(
             );
         }
         if descriptor.permissions == ACCESS_PERMISSION_NONE {
-            mapping.access.remove(&agent);
+            mapping.access.insert(agent, VmemAccess::none());
         } else {
             mapping.access.insert(
                 agent,
@@ -150,33 +174,22 @@ pub(crate) fn replace_vmem_access(
         }
         return SUCCESS;
     }
-    let old_access = runtime
-        .memory_state
-        .vmem_mappings
-        .get_mut(&mapping_base)
-        .and_then(|mapping| mapping.access.remove(&agent));
-    if let Some(mut access) = old_access {
-        if let Err(error) = access.free() {
-            if let Some(mapping) = runtime.memory_state.vmem_mappings.get_mut(&mapping_base) {
-                mapping.access.insert(agent, access);
-            }
+    if let Some(access) = mapping.access.get_mut(&agent) {
+        if let Err(error) = access.revoke_device_with(VirtualDeviceMapping::free) {
             return map_error(error);
         }
     }
     if descriptor.permissions == ACCESS_PERMISSION_NONE {
+        mapping.access.insert(agent, VmemAccess::none());
         return SUCCESS;
     }
-
-    let Some(mapping) = runtime.memory_state.vmem_mappings.get(&mapping_base) else {
-        return INVALID_ALLOCATION;
-    };
     let gpu_index = {
-        let Some(index) = runtime.gpu_index(descriptor.agent_handle) else {
+        let Some(index) = runtime.agents.gpu_index(descriptor.agent_handle) else {
             return INVALID_AGENT;
         };
         index
     };
-    let Some(gpu) = runtime.gpus.get(gpu_index) else {
+    let Some(gpu) = runtime.agents.gpus.get(gpu_index) else {
         return NOT_SUPPORTED;
     };
     let Some(handle) = runtime.memory_state.vmem_handles.get_mut(&mapping.handle) else {
@@ -210,9 +223,6 @@ pub(crate) fn replace_vmem_access(
     ) {
         Ok(mapping) => VmemAccessOwner::Device(mapping),
         Err(error) => return map_error(error),
-    };
-    let Some(mapping) = runtime.memory_state.vmem_mappings.get_mut(&mapping_base) else {
-        return ERROR;
     };
     mapping.access.insert(
         agent,

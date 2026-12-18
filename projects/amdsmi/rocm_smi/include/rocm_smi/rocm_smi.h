@@ -541,7 +541,29 @@ typedef enum {
                                                    //!< temperature
   RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_D_VR,  //!< OAM X 0.4V HBM D voltage regulator
                                                    //!< temperature
-  RSMI_TEMP_TYPE_GPUBOARD_NODE_LAST = RSMI_TEMP_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_D_VR,
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1,              //!< IBC 1 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2,              //!< IBC 2 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3,              //!< IBC 3 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_POL,         //!< VDD 1.8V voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL,   //!< VDD 1.8V HBM B voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL,   //!< VDD 1.8V HBM D voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE,           //!< 54V Fuse temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0,  //!< PCB Temp Sensor 0 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1,  //!< PCB Temp Sensor 1 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2,  //!< PCB Temp Sensor 2 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3,  //!< PCB Temp Sensor 3 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4,  //!< PCB Temp Sensor 4 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5,  //!< PCB Temp Sensor 5 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6,  //!< PCB Temp Sensor 6 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7,  //!< PCB Temp Sensor 7 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8,  //!< PCB Temp Sensor 8 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9,  //!< PCB Temp Sensor 9 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0,  //!< GPU Thermal Sensor 0 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1,  //!< GPU Thermal Sensor 1 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2,  //!< GPU Thermal Sensor 2 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3,  //!< GPU Thermal Sensor 3 temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA,                  //!< FPGA temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_LAST = RSMI_TEMP_TYPE_GPUBOARD_NODE_FPGA,
 
   // GPU Board VR (Voltage Regulator) temperature
   RSMI_TEMP_TYPE_GPUBOARD_VR_FIRST = 150,
@@ -574,7 +596,17 @@ typedef enum {
   RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C,  //!< VDDIO 0.65V UCIEAM C voltage regulator
                                                //!< temperature
   RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075,           //!< VDDAN 0.75V voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_LAST = RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075,
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X0,     //!< VDDCR X0 voltage regulator temperature, a separate rail
+                                        //!< from VDDCR_VDD0
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_X1,     //!< VDDCR X1 voltage regulator temperature, a separate rail
+                                        //!< from VDDCR_VDD1
+  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B,  //!< VDDIO HBM B voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D,  //!< VDDIO HBM D voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_B,  //!< VDDCR HBM B voltage regulator temperature, a separate
+                                        //!< rail from VDDCR_11_HBM_B
+  RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D,  //!< VDDCR HBM D voltage regulator temperature, a separate
+                                        //!< rail from VDDCR_11_HBM_D
+  RSMI_TEMP_TYPE_GPUBOARD_LAST = RSMI_TEMP_TYPE_GPUBOARD_VDDCR_HBM_D,
 
   // Baseboard System temperature
   RSMI_TEMP_TYPE_BASEBOARD_FIRST = 200,
@@ -595,15 +627,20 @@ typedef enum {
                                                     //!< temperature
   RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_6_7_1V2_VR,  //!< Retimer 4-5-6-7 1.2V voltage regulator
                                                     //!< temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_0V9_VR,  //!< Retimer 0-1 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_0V9_VR,  //!< Retimer 4-5 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_2_3_0V9_VR,  //!< Retimer 2-3 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_6_7_0V9_VR,  //!< Retimer 6-7 0.9V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_2_3_3V3_VR,  //!< OAM 0-1-2-3 3.3V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_6_7_3V3_VR,  //!< OAM 4-5-6-7 3.3V voltage regulator temperature
-  RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC,             //!< IBC HSC temperature
-  RSMI_TEMP_TYPE_BASEBOARD_IBC,                 //!< IBC temperature
-  RSMI_TEMP_TYPE_BASEBOARD_LAST = RSMI_TEMP_TYPE_BASEBOARD_IBC,
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_0_1_0V9_VR,   //!< Retimer 0-1 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_0V9_VR,   //!< Retimer 4-5 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_2_3_0V9_VR,   //!< Retimer 2-3 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_RETIMER_6_7_0V9_VR,   //!< Retimer 6-7 0.9V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_OAM_0_1_2_3_3V3_VR,   //!< OAM 0-1-2-3 3.3V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_OAM_4_5_6_7_3V3_VR,   //!< OAM 4-5-6-7 3.3V voltage regulator temperature
+  RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC,              //!< IBC HSC temperature
+  RSMI_TEMP_TYPE_BASEBOARD_IBC,                  //!< IBC temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX,  //!< AMC Thermal FPGA DX temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1,  //!< AMC Thermal Sensor 1 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2,  //!< AMC Thermal Sensor 2 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3,  //!< AMC Thermal Sensor 3 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4,  //!< AMC Thermal Sensor 4 temperature
+  RSMI_TEMP_TYPE_BASEBOARD_LAST = RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4,
 
   RSMI_TEMP_TYPE_LAST = RSMI_TEMP_TYPE_BASEBOARD_LAST,  //!< Last of per GPU temperature types
 
@@ -663,6 +700,67 @@ typedef struct {
   bool is_configured;
   uint32_t reserved[4];
 } rsmi_ampp_profile_t;
+
+//! The types/struct below mirror amdsmi_hawk_insertion_priority_t,
+//! amdsmi_power_stabilization_param_id_t, and
+//! amdsmi_power_stabilization_info_t (amd_smi/amdsmi.h) byte-for-byte so
+//! amd_smi.cc can translate between them with a single
+//! sizeof/offsetof-guarded reinterpret_cast.
+
+/**
+ * @brief HAWK dummy-compute insertion priority
+ */
+typedef enum {
+  RSMI_HAWK_INSERTION_PRIORITY_OPPORTUNISTIC = 0,  //!< Insert only when otherwise idle
+  RSMI_HAWK_INSERTION_PRIORITY_GUARANTEED = 1,     //!< Always insert to hold the Power Floor
+  RSMI_HAWK_INSERTION_PRIORITY_DYNAMIC = 2,        //!< Firmware chooses based on conditions
+  RSMI_HAWK_INSERTION_PRIORITY_LAST =
+      RSMI_HAWK_INSERTION_PRIORITY_DYNAMIC  //!< Highest valid priority value
+} rsmi_hawk_insertion_priority_t;
+
+/**
+ * @brief Identifies a single Power Stabilization parameter for
+ * rsmi_dev_power_stabilization_param_set(). Every parameter, including the
+ * two ramp rates below, is a plain int64_t.
+ */
+typedef enum {
+  RSMI_POWER_STABILIZATION_PARAM_ENABLE = 0,          //!< Enable/disable Power Stabilization (0/1)
+  RSMI_POWER_STABILIZATION_PARAM_POWER_FLOOR,         //!< Power Floor, % of power limit (0-100;
+                                                      //!< 0 disables Power Stabilization)
+  RSMI_POWER_STABILIZATION_PARAM_DELAY,               //!< Insertion delay, milliseconds
+  RSMI_POWER_STABILIZATION_PARAM_INSERTION_PRIORITY,  //!< ::rsmi_hawk_insertion_priority_t value
+  RSMI_POWER_STABILIZATION_PARAM_RAMP_ENABLE,         //!< Enable/disable Ramp Management (0/1)
+  RSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE,    //!< Max ramp-up rate, tenths of
+                                                           //!< %PL/sec (1000 disables ramp-up
+                                                           //!< management)
+  RSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE,  //!< Max ramp-down rate, tenths of
+                                                           //!< %PL/sec (1000 disables ramp-down
+                                                           //!< management)
+  RSMI_POWER_STABILIZATION_PARAM_RAMP_MIN_TIME_AT_POWER_FLOOR,  //!< Minimum time at Power Floor,
+                                                                //!< seconds
+  RSMI_POWER_STABILIZATION_PARAM_RAMP_STOP_DELAY,               //!< Ramp stop delay, seconds
+  RSMI_POWER_STABILIZATION_PARAM_LAST =
+      RSMI_POWER_STABILIZATION_PARAM_RAMP_STOP_DELAY  //!< Sentinel for range validation
+} rsmi_power_stabilization_param_id_t;
+
+/**
+ * @brief Snapshot of all Power Stabilization and Ramp Management state for
+ * a device, as returned by rsmi_dev_power_stabilization_info_get().
+ */
+typedef struct {
+  bool host_control_enabled;                          //!< Read-only: true if host has control of
+                                                      //!< Power Stabilization
+  bool enabled;                                       //!< Power Stabilization enabled
+  uint32_t power_floor;                               //!< Power Floor, % of power limit (0-100)
+  uint32_t delay;                                     //!< Insertion delay, milliseconds
+  rsmi_hawk_insertion_priority_t insertion_priority;  //!< HAWK insertion priority
+  bool ramp_enabled;                                  //!< Ramp Management enabled
+  uint32_t ramp_max_ramp_up_rate;                     //!< Max ramp-up rate, tenths of %PL/sec
+  uint32_t ramp_max_ramp_down_rate;                   //!< Max ramp-down rate, tenths of %PL/sec
+  uint32_t ramp_min_time_at_power_floor;              //!< Minimum time at Power Floor, seconds
+  uint32_t ramp_stop_delay;                           //!< Ramp stop delay, seconds
+  uint64_t reserved[11];
+} rsmi_power_stabilization_info_t;
 
 /**
  * @brief NPM balancing mode
@@ -842,7 +940,9 @@ typedef enum {
   RSMI_PCIE_SLOT_PCIE = 0,
   RSMI_PCIE_SLOT_CEM = 1,
   RSMI_PCIE_SLOT_OAM = 2,
-  RSMI_PCIE_SLOT_UNKNOWN = 3  //!< An unknown
+  RSMI_PCIE_SLOT_UNKNOWN = 3,  //!< An unknown
+  // Added after UNKNOWN so that no existing value changes
+  RSMI_PCIE_SLOT_EAM = 4  //!< EAM (Enhanced Accelerator Module) form factor
 } rsmi_pcie_slot_type_t;
 /// \cond Ignore in docs.
 typedef rsmi_pcie_slot_type_t rsmi_pcie_slot_type;
@@ -925,6 +1025,17 @@ typedef enum _RSMI_IO_LINK_TYPE {
 //! The CPU node index which will be used in rsmi_topo_get_link_type
 //! to query the link type between GPU and CPU
 #define CPU_NODE_INDEX 0xFFFFFFFF
+
+/**
+ * @brief One GPU<->CPU link (any type -- XGMI, PCIe, etc), distinct from the
+ * single-slot NUMA-affinity CPU neighbor used elsewhere (@see CPU_NODE_INDEX).
+ */
+typedef struct {
+  uint32_t numa_node_id;   //!< the CPU neighbor's real Linux NUMA node id
+  RSMI_IO_LINK_TYPE type;  //!< the link's type (e.g. RSMI_IOLINK_TYPE_XGMI,
+                           //!< RSMI_IOLINK_TYPE_PCIEXPRESS)
+  uint64_t reserved[4];
+} rsmi_cpu_link_t;
 
 /**
  * @brief The utilization counter type
@@ -1866,6 +1977,8 @@ typedef struct {
  *  to modify how RSMI initializes.
  *
  *  @retval ::RSMI_STATUS_SUCCESS is returned upon successful call.
+ *  @retval ::RSMI_STATUS_DRIVER_NOT_LOADED ROCm/KFD is not present on this system.
+ *  @retval ::RSMI_STATUS_INIT_ERROR initialization failed for other reasons.
  */
 rsmi_status_t rsmi_init(uint64_t init_flags);
 
@@ -3295,6 +3408,55 @@ rsmi_status_t rsmi_dev_ampp_profile_activate(uint32_t dv_ind, const char* profil
  */
 rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profile_name,
                                               const rsmi_ampp_field_t* fields, uint32_t num_fields);
+
+/**
+ *  @brief Get Power Stabilization info
+ *
+ *  @param[in] dv_ind a device index
+ *  @param[out] info Pointer to receive the Power Stabilization info
+ *
+ *  @retval ::RSMI_STATUS_SUCCESS call was successful
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED Power Stabilization is not implemented
+ *  on this device, or the device is multi-VF
+ *  @retval ::RSMI_STATUS_INVALID_ARGS info is nullptr
+ */
+rsmi_status_t rsmi_dev_power_stabilization_info_get(uint32_t dv_ind,
+                                                    rsmi_power_stabilization_info_t* info);
+
+/**
+ *  @brief Set a single Power Stabilization parameter
+ *
+ *  @param[in] dv_ind a device index
+ *  @param[in] param_id parameter to set
+ *  @param[in] value new value to write
+ *
+ *  @retval ::RSMI_STATUS_SUCCESS call was successful
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED Power Stabilization is not implemented
+ *  on this device, the device is multi-VF, or the driver rejects the write
+ *  due to an unmet dependency (e.g. host_control_enabled is false)
+ *  @retval ::RSMI_STATUS_INVALID_ARGS param_id is invalid
+ */
+rsmi_status_t rsmi_dev_power_stabilization_param_set(uint32_t dv_ind,
+                                                     rsmi_power_stabilization_param_id_t param_id,
+                                                     int64_t value);
+
+/**
+ *  @brief Check whether Power Stabilization is supported on a device,
+ *  without reading any parameter value. Narrower than
+ *  rsmi_dev_power_stabilization_info_get(): validates the handle and the
+ *  sysfs directory's existence only, so a probe of this scope can't fail
+ *  due to an unrelated field's malformed sysfs content the way a full
+ *  info read could.
+ *
+ *  @param[in] dv_ind a device index
+ *
+ *  @retval ::RSMI_STATUS_SUCCESS the device index is valid and Power
+ *  Stabilization is supported
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED Power Stabilization is not implemented
+ *  on this device, or the device is multi-VF
+ *  @retval ::RSMI_STATUS_INVALID_ARGS dv_ind is out of range
+ */
+rsmi_status_t rsmi_dev_power_stabilization_check_support(uint32_t dv_ind);
 
 /**
  *  @brief Get the temperature metric value for the specified metric, from the
@@ -5119,6 +5281,30 @@ rsmi_status_t rsmi_minmax_bandwidth_get(uint32_t dv_ind_src, uint32_t dv_ind_dst
  */
 rsmi_status_t rsmi_topo_get_link_type(uint32_t dv_ind_src, uint32_t dv_ind_dst, uint64_t* hops,
                                       RSMI_IO_LINK_TYPE* type);
+
+/**
+ *  @brief Retrieve a device's directly-connected CPU link(s), of any type
+ *
+ *  @details Given a source device index @p dv_ind, this discovers every
+ *  CPU-destined io_link neighbor of that GPU (e.g. an XGMI-typed
+ *  GPU-to-CPU-socket connection, or a PCIe-typed one) and
+ *  writes up to @p *num_links of them to @p links. On return, @p *num_links
+ *  holds the number of links found (which may be more than fit in the
+ *  caller's buffer if @p links is too small). A GPU is physically wired to
+ *  exactly one CPU socket, so p2p_link-reported *reachability* to a second,
+ *  non-directly-connected CPU is intentionally not considered here.
+ *
+ *  @param[in] dv_ind the source device index
+ *
+ *  @param[inout] num_links in: capacity of @p links; out: number of links found
+ *
+ *  @param[out] links buffer of at least *num_links entries (as passed in)
+ *
+ *  @retval ::RSMI_STATUS_SUCCESS call was successful (including when zero
+ *  links are found -- that is a normal result, not an error)
+ *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
+ */
+rsmi_status_t rsmi_topo_get_cpu_links(uint32_t dv_ind, uint32_t* num_links, rsmi_cpu_link_t* links);
 
 /**
  *  @brief Return P2P availability status between 2 GPUs

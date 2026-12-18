@@ -23,6 +23,7 @@
 #include "allocator.h"
 #include "dev_runtime.h"
 #include "sym_kernels.h"
+#include "algorithms/gin/gin_all_gather.h"
 #include "algorithms/gin/gin_alltoall.h"
 #include "algorithms/gin/gin_all_reduce.h"
 #include "ce_coll.h"
@@ -177,9 +178,6 @@ struct ncclSharedResources {
 
   /* proxy related shared res */
   struct ncclProxyState* proxyState;
-
-  // GIN state
-  struct ncclGinState ginState;
 };
 
  /**
@@ -242,6 +240,7 @@ struct ncclTaskColl {
   ncclRedOp_t opHost;
   struct ncclDevRedOpFull opDev;
   int chunkSteps, sliceSteps;
+  int minChunkPayloadBytes;
   // Computed later:
   size_t trafficBytes;
 #ifdef ENABLE_WARP_SPEED
@@ -288,9 +287,9 @@ struct ncclTaskColl {
 
   // Profiler plugin
   int eActivationMask;
-  void* groupApiEventHandle;
-  void* collApiEventHandle;
-  void* eventHandle;
+  struct ncclProfilerEventRef groupApiEventHandle;
+  struct ncclProfilerEventRef collApiEventHandle;
+  struct ncclProfilerEventRef eventHandle;
   // 16-bit so MAXCHANNELS=256 (512 with ENABLE_WARP_SPEED) fits without wrap-to-zero.
   uint16_t nChannels;
   // Inclusive channel range this task ran on; mirrors devWork->channelLo/Hi.
@@ -306,7 +305,7 @@ struct ncclTaskColl {
   int nvlsCTAs;
   int cgaClusterSize;
   // Resolved algorithm selection, captured at append time for the same reason.
-  uint64_t algMask;    // set bit == algorithm allowed by the filter; 0 == automatic (no filter)
+  rcclTuningMask algMask; // Set bit == algorithm allowed by the filter; empty == automatic (no filter)
   int forceAlgSelection; // 1 (default) == error on unsatisfiable selection; 0 == fall back to automatic
   int CTAPolicy;  // resolved effective CTAPolicy for this task
   // Per-call profiler annotation (0 == untagged), resolved at task-append time and
@@ -329,9 +328,9 @@ struct ncclTaskBcast {
 
   // Profiler plugin
   int eActivationMask;
-  void* groupApiEventHandle;
-  void* collApiEventHandle;
-  void* eventHandle;
+  struct ncclProfilerEventRef groupApiEventHandle;
+  struct ncclProfilerEventRef collApiEventHandle;
+  struct ncclProfilerEventRef eventHandle;
   uint8_t nChannels;
   uint64_t profilerTag; // Per-call profiler annotation (0 == untagged)
 };
@@ -347,13 +346,15 @@ struct ncclTaskP2p {
   size_t bytes;
   uint64_t opCount;
   bool allowUB;
+  int maxCTAs;
+  int collOpCount; // Zero for explicit P2P; otherwise identifies the originating collective.
   cudaEvent_t launchCompletionEvent;
 
   // Profiler plugin
   int eActivationMask;
-  void* groupApiEventHandle;
-  void* p2pApiEventHandle;
-  void* eventHandle;
+  struct ncclProfilerEventRef groupApiEventHandle;
+  struct ncclProfilerEventRef p2pApiEventHandle;
+  struct ncclProfilerEventRef eventHandle;
   uint8_t nChannels;
   uint64_t profilerTag; // Per-call profiler annotation (0 == untagged)
   // Per-direction channels used by this task; read by the profiler to emit and
@@ -391,9 +392,9 @@ struct ncclTaskRma {
 
   // Profiler plugin
   int eActivationMask;
-  void* groupApiEventHandle;
-  void* rmaApiEventHandle;
-  void* eventHandle;
+  struct ncclProfilerEventRef groupApiEventHandle;
+  struct ncclProfilerEventRef rmaApiEventHandle;
+  struct ncclProfilerEventRef eventHandle;
   uint8_t nChannels;
 };
 
@@ -450,9 +451,9 @@ struct ncclKernelPlan {
   struct ncclIntruQueue<struct ncclProxyOp, &ncclProxyOp::enqNext> proxyOpQueue;
 
   // Profiler plugin
-  void* groupApiEventHandle;
-  void* kernelLaunchEventHandle;
-  void* groupEventHandle;
+  struct ncclProfilerEventRef groupApiEventHandle;
+  struct ncclProfilerEventRef kernelLaunchEventHandle;
+  struct ncclProfilerEventRef groupEventHandle;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -544,6 +545,9 @@ struct ncclKernelPlanner {
   struct Peer* peers /*[nRanks]*/;
   int nTasksColl, nTasksP2p, nTasksBcast, nTasksRma;
   int nTasksP2pSend, nTasksP2pRecv;
+  int p2pCollOpCount;
+  bool p2pCollNeedsIsolation;
+  struct ncclIntruQueue<struct ncclTaskP2p, &ncclTaskP2p::next> p2pCollTaskQueue;
   int nCollConfigLaunchCompletionEvents; // Original event-bearing collective requests in this group.
 
   struct {
@@ -610,12 +614,23 @@ struct ncclKernelPlanner {
 
 #define NCCL_MAGIC 0x0280028002800280 // Nickel atomic number is 28.
 
+#define RCCL_MAX_PEER_ACCESS_LIST 16
+
 struct ncclPeerInfo {
   int rank;
   int cudaDev;
   int nvmlDev;
   int gdrSupport;
   bool hasFineGrain;
+  // Whether this process can export a P2P buffer to another process (see ncclTopoCheckP2p).
+  bool hasIpcExport;
+  // Peer access (hipDeviceCanAccessPeer) of this rank's GPU to the other visible GPUs; a VM with passed-through GPUs
+  // has none. Bus IDs of the GPUs it can't reach, or, when peerAccessListsReachable (more of those than fit), of the
+  // ones it can; GPUs not listed then count as unreachable. -1: neither fits, treat every other GPU as unreachable.
+  int nPeerAccessBusIds;
+  bool peerAccessListsReachable;
+  int64_t peerAccessBusIds[RCCL_MAX_PEER_ACCESS_LIST];
+  uint32_t rasDiagGeneration; // Rank 0 identifies each requested init-time report in the peer allgather.
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -660,7 +675,32 @@ struct ncclPeerInfo {
   // none. Every rank of the comm adopts them (computeBuffSizes). Append later fields after these.
   int sharedLl128BuffSize;
   int sharedP2pLl128BuffSize;
+  // NCCL 2.32.6 additions, appended at the tail in upstream order.
+  int rmaRankStride;
+  bool cuMemHostSupport;
+  uint32_t cftUnicastCliqueId;
+  uint32_t cftMulticastCliqueId;
 };
+
+static inline bool rcclListsNoPeerAccess(const struct ncclPeerInfo* info, int64_t busId) {
+  if (info->nPeerAccessBusIds < 0) return true;
+  // Bounded: rcclP2pBlocked reads a peer's info before the version check rejects one from another build.
+  const int n = info->nPeerAccessBusIds < RCCL_MAX_PEER_ACCESS_LIST ? info->nPeerAccessBusIds : RCCL_MAX_PEER_ACCESS_LIST;
+  bool listed = false;
+  for (int i = 0; i < n && !listed; i++) listed = info->peerAccessBusIds[i] == busId;
+  return listed != info->peerAccessListsReachable;
+}
+
+// RCCL: whether either of two GPUs on one host reports no peer access to the other.
+static inline bool rcclNoPeerAccess(const struct ncclPeerInfo* a, const struct ncclPeerInfo* b) {
+  return a->busId != b->busId && (rcclListsNoPeerAccess(a, b->busId) || rcclListsNoPeerAccess(b, a->busId));
+}
+
+// RCCL: whether ncclTopoCheckP2p refuses P2P between two ranks of one host (same hostHash and shmDev) for peer access
+// or IPC export.
+static inline bool rcclP2pPairBlocked(const struct ncclPeerInfo* a, const struct ncclPeerInfo* b) {
+  return rcclNoPeerAccess(a, b) || (a->pidHash != b->pidHash && (!a->hasIpcExport || !b->hasIpcExport));
+}
 
 typedef enum ncclGroupTaskType {
   ncclGroupTaskTypeCollective = 0,
@@ -683,6 +723,8 @@ typedef enum ncclCheckMode {
   ncclCheckModeDebugGlobal = 2,
 } ncclCheckMode_t;
 
+struct rcclHostHier;
+
 struct ncclComm {
   uint64_t startMagic;
   struct ncclMemoryStack memPermanent, memScoped;
@@ -700,9 +742,16 @@ struct ncclComm {
   struct ncclProxyConnector* gproxyConn;
   struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next> legacyRegCleanupQueue;
   bool peerInfoValid;
+  bool rasRegistered; // Local RAS registration succeeded for this communicator.
+  // Init diagnostics state and steady_clock deadlines are protected by rasDiagInitMutex.
+  bool rasInitDiagReceived;
+  bool rasInitDiagFinished; // The response was sent, or rank 0 finished writing its report.
+  int64_t rasInitDiagDeliveryDeadline;
+  int64_t rasInitDiagDeadline; // steady_clock ticks, or zero when no wait is armed.
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank
+  int maxDevsPerNic; // Maximum number of physical devices in any merged network device
 
   ncclNet_t* ncclNet;
   void* netContext;
@@ -728,6 +777,9 @@ struct ncclComm {
   nccl_dda_detail::DdaIpcBarrierState* ddaIpcBarrierState; /* IPC path only */
   nccl_dda_detail::DdaFabricBarrierState* ddaFabricBarrierState; /* fabric path only */
   int ddaFabricMaxBlocks;
+  // Consecutive ranks per physical device for the hierarchical fabric AllGather (2 in DPX); 0 when the comm does not
+  // split into two or more equal per-device groups.
+  int ddaHierScaleIn;
   // True when ddaScratch is VMM (cuMem) backed (fabric path); selects the
   // matching deallocator at teardown.
   bool ddaScratchIsVmm;
@@ -810,6 +862,14 @@ struct ncclComm {
   // so running them concurrently on same communicator across two streams is unsafe
   void* hierarchicalTempBuffer;
 
+  // Host-hierarchical collectives (hier_host.h). hostHier is allocated when the
+  // host layout is first probed and holds the child comms once they are built.
+  struct rcclHostHier* hostHier;
+  int hostHierState; // rcclHostHierState
+  // Held by setCommAbortFlags while it uses the child comms, possibly on another thread, and while the children are
+  // unlinked before their release, so a child is never freed under it (rcclHostHierLock).
+  int hostHierLock;
+
   // Force PAT algorithm for this communicator
   bool forcePatEnable;
 
@@ -827,6 +887,9 @@ struct ncclComm {
 
   ncclCheckMode_t checkMode;
   bool dmaBufSupport;
+  // RCCL: multi-segment registration is on and the comm's net / RMA plugin registers one MR per physical segment.
+  bool rcclMultiSegNet;
+  bool rcclMultiSegRma;
   bool ccEnable;
 
   // Counter for tracking CUDA launches (P2P and collectives included)
@@ -848,6 +911,9 @@ struct ncclComm {
   int p2pChannelShiftSize;
   int p2pSchedGroupSize;
   int p2pMaxPeers;
+  // A2A NET peer envelope derived from the P2P channel schedule.
+  int p2pA2aMinPeers;
+  int p2pA2aMaxPeers;
 
   // Should this comm allocate LL buffers for network P2P connections?
   bool allocP2pNetLLBuffers;
@@ -899,6 +965,11 @@ struct ncclComm {
   uint32_t p2pNet;
   uint32_t useIntraNet;
   bool hasFineGrain;
+  // RCCL: ranks of one host that can't use P2P with each other (rcclP2pPairBlocked): their GPUs have no peer access,
+  // or they are in different processes and one can't export P2P buffers. p2pBlocked: some such pair. p2pAllBlocked:
+  // every pair of ranks on a host is one. Same for every rank; read through rcclP2pOffSomewhere / rcclP2pOff.
+  bool p2pBlocked;
+  bool p2pAllBlocked;
 
   // Device side of the communicator (for cudaFree's)
   struct ncclKernelComm* devComm; // actually = &ncclKernelCommAndChannels::comm
@@ -1014,6 +1085,16 @@ struct ncclComm {
 #endif
 
   ncclConfig_t config;
+  bool allRanksBlocking;
+  // [RCCL] fp8 widened ReduceScatter (rcclFp8WidenedReduceScatter in collectives.cc). The two limits come from
+  // RCCL_FP8_RS_WIDEN_MIN_RANKS and RCCL_FP8_RS_WIDEN_SCRATCH_MB, agreed across ranks at init so that every rank
+  // makes the same widen and chunking decisions. An opted-in comm allocates the scratch at init (see
+  // rcclFp8RsWidenScratch); fp8RsWidenScratchBytes is this rank's size, at least the agreed fp8RsWidenScratchMax.
+  int64_t fp8RsWidenMinRanks;    // 0: widening off
+  bool fp8RsWidenTwoLevel;       // two-level path allowed (see rcclFp8RsWidenTwoLevelAllowed), same on every rank
+  size_t fp8RsWidenScratchMax;  // bytes
+  void* fp8RsWidenScratch;
+  size_t fp8RsWidenScratchBytes;
   // initState is to more conveniently reclaim resources when errors happen.
   ncclResult_t initState;
   // flag to indicate if ncclCommFinalize() is called
@@ -1053,6 +1134,9 @@ struct ncclComm {
   struct ncclRmaState rmaState;
   struct ncclIntruQueue<struct ncclRmaCeInitTask, &ncclRmaCeInitTask::next> rmaCeInitTaskQueue;
 
+  // GIN state
+  struct ncclGinState ginState;
+
   // Debug check
   struct ncclIntruQueue<struct ncclArgsInfo, &ncclArgsInfo::next> argsInfoQueue;
 
@@ -1079,10 +1163,16 @@ struct ncclComm {
   ncclGinConnectionType_t globalGinSupport;
   bool globalRmaProxySupport;
   bool hostRmaSupport;
+
+  int rmaBaseStride;      // determined by NIC
+  uint32_t rmaBaseStride_rcp32; // idivRcp32(rmaBaseStride) for idivFast32 on the proxy hot path
+  int rmaUserCtxStride;   // determined by NVLD/user environment variable
+
   int childCount;
 
   struct ncclDevrState devrState; // The symmetric runtime state
   struct ncclSymkState symkState; // The symmetric kernels state (built on previous)
+  struct ncclGinAllGatherState ginAllGatherState; // GIN-SDMA allgather state (private devComm)
   struct ncclGinA2AState ginA2AState; // GIN-SDMA alltoall state (private devComm)
   struct ncclGinAllReduceState ginAllReduceState; // GIN-SDMA AllReduce state (private devComm)
 
@@ -1135,6 +1225,17 @@ struct ncclComm {
 
   uint64_t endMagic;
 };
+
+// RCCL: no ranks of a host use P2P with each other, as with NCCL_P2P_DISABLE. gfx110x/gfx120x then generate their
+// own rings and skip the P2P channel policy.
+inline bool rcclP2pOff(const struct ncclComm* comm) {
+  return ncclParamP2pDisable() || comm->p2pAllBlocked;
+}
+
+// RCCL: some ranks of a host don't use P2P with each other. gfx120x then uses Simple.
+inline bool rcclP2pOffSomewhere(const struct ncclComm* comm) {
+  return ncclParamP2pDisable() || comm->p2pBlocked;
+}
 
 inline bool ncclNvlsTransportEnabled(const struct ncclComm* comm) {
   return comm->nvlsSupport && !(comm->config.nvlsHostMode & ncclNvlsHostModeDisableTransport);
@@ -1199,6 +1300,14 @@ inline void ncclPersistentPlanRefsUnlock(struct ncclComm* comm) {
   COMPILER_ATOMIC_STORE(&comm->persistentPlanRefsLock, 0, std::memory_order_release);
 }
 
+inline void rcclHostHierLock(struct ncclComm* comm) {
+  while (COMPILER_ATOMIC_EXCHANGE(&comm->hostHierLock, 1, std::memory_order_acquire) != 0) {}
+}
+
+inline void rcclHostHierUnlock(struct ncclComm* comm) {
+  COMPILER_ATOMIC_STORE(&comm->hostHierLock, 0, std::memory_order_release);
+}
+
 inline ncclResult_t ncclCommOrphanPersistentPlans(struct ncclComm* comm) {
   ncclPersistentPlanRefsLock(comm);
   for (struct ncclPersistentPlanRef* ref = comm->persistentPlanRefs; ref != nullptr; ref = ref->next) {
@@ -1223,6 +1332,13 @@ inline void ncclCommDropPersistentPlanRefs(struct ncclComm* comm) {
     ncclPersistentPlanRefDrop(ref);
     ref = next;
   }
+}
+
+inline int ncclCommNMaxChannels(struct ncclComm* comm, int isCollNet, int isNvls) {
+  if (isCollNet && isNvls) return std::min(comm->nChannels, comm->nvlsChannels);
+  if (isCollNet /* &&!isNvls */) return comm->nChannels;
+  if (/* !isCollNet&& */ isNvls) return comm->nvlsChannels;
+  /*if ( !isCollNet&& !isNvls)*/ return comm->nChannels;
 }
 
 inline ncclResult_t ncclCommPollEventCallbacks(struct ncclComm* comm, bool waitSome) {
@@ -1317,6 +1433,8 @@ static inline hipEvent_t rcclTakeAddonStopEvent(struct ncclComm* comm) {
 
 ncclResult_t ncclCommEnsureReady(ncclComm_t comm);
 ncclResult_t ncclCommSetAsyncError(ncclComm_t comm, ncclResult_t nextState);
+ncclResult_t ncclComputeBuffSizes(struct ncclComm* comm);
+ncclResult_t ncclParseCommConfig(ncclComm_t comm, ncclConfig_t* config);
 
 // Process-wide NCCL_CTA_POLICY env override, or NCCL_CONFIG_UNDEF_INT when unset/invalid.
 int ncclGetEnvCtaPolicy();

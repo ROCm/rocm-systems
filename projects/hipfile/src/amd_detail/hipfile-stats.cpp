@@ -6,7 +6,12 @@
 #include "include_internal/hipfile-stats.h"
 #include "stats.h"
 
-#include <sstream>
+#include <cerrno>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <sys/types.h>
+#include <system_error>
 #include <unistd.h>
 
 using namespace hipFile;
@@ -22,7 +27,7 @@ hipFileStatsCreateContext(hipFileStatsContext_t **context, int targetPid)
         return hipFileStatsInvalidArgument;
     }
     try {
-        *context = reinterpret_cast<hipFileStatsContext_t *>(new StatsClient{targetPid});
+        *context = to_stats_context(new StatsClient{targetPid});
     }
     catch (const std::system_error &e) {
         *context = nullptr;
@@ -39,63 +44,72 @@ hipFileStatsCreateContext(hipFileStatsContext_t **context, int targetPid)
 
 void
 hipFileStatsCloseContext(hipFileStatsContext_t *context)
-{
+try {
     if (!context) {
         return;
     }
-    delete reinterpret_cast<IStatsClient *>(context);
+    delete from_stats_context(context);
+}
+catch (...) {
+    return;
 }
 
 hipFileStatsError_t
 hipFileStatsConnectToTargetProcess(hipFileStatsContext_t *context)
-{
+try {
     if (!context) {
         return hipFileStatsInvalidArgument;
     }
-    IStatsClient *client{reinterpret_cast<IStatsClient *>(context)};
+    IStatsClient *client{from_stats_context(context)};
     if (!client->connectServer()) {
         return hipFileStatsTargetProcessNotAccessible;
     }
     return hipFileStatsSuccess;
 }
+catch (...) {
+    return hipFileStatsTargetProcessNotAccessible;
+}
 
 hipFileStatsError_t
 hipFileStatsPollTargetProcess(const hipFileStatsContext_t *context, bool block)
-{
+try {
     if (!context) {
         return hipFileStatsInvalidArgument;
     }
-    const IStatsClient *client{reinterpret_cast<const IStatsClient *>(context)};
+    const IStatsClient *client{from_stats_context(context)};
     if (!client->pollProcess(block ? -1 : 0)) {
         return hipFileStatsTargetProcessNotAccessible;
     }
     return hipFileStatsSuccess;
 }
+catch (...) {
+    return hipFileStatsTargetProcessNotAccessible;
+}
 
 hipFileStatsError_t
 hipFileStatsGenerateReport(const hipFileStatsContext_t *context, int fd)
-{
+try {
     if (!context || fd < 0) {
         return hipFileStatsInvalidArgument;
     }
-    const IStatsClient *client{reinterpret_cast<const IStatsClient *>(context)};
-    std::ostringstream  stream;
-    if (!client->generateReport(stream)) {
+    const IStatsClient *client{from_stats_context(context)};
+    std::string         report;
+    if (!client->generateReport(report)) {
         return hipFileStatsReportGenerationFailed;
     }
-    std::string report{stream.str()};
-    const char *data{report.c_str()};
-    size_t      total_size{report.size()};
-    size_t      written{0};
-    while (written < total_size) {
-        ssize_t n{write(fd, data + written, total_size - written)};
+    std::string_view unwritten{report};
+    while (!unwritten.empty()) {
+        ssize_t n{write(fd, unwritten.data(), unwritten.size())};
         if (n <= 0) {
             if (errno == EINTR) {
                 continue;
             }
             return hipFileStatsReportGenerationFailed;
         }
-        written += static_cast<size_t>(n);
+        unwritten = unwritten.substr(static_cast<size_t>(n));
     }
     return hipFileStatsSuccess;
+}
+catch (...) {
+    return hipFileStatsReportGenerationFailed;
 }

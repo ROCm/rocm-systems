@@ -602,8 +602,8 @@ out:
     (void)ncclSocketClose(listenSock);
     free(listenSock);
   }
-  if (rankInfo) free(rankInfo);
-  if (rankAddressesRoot) free(rankAddressesRoot);
+  free(rankInfo);
+  free(rankAddressesRoot);
   free(rargs);
 
   TRACE(NCCL_BOOTSTRAP, "DONE");
@@ -630,8 +630,8 @@ ncclResult_t bootstrapCreateRoot(struct ncclBootstrapHandle* handle, bool idFrom
 exit:
   return ret;
 fail:
-  if (listenSock) free(listenSock);
-  if (args) free(args);
+  free(listenSock);
+  free(args);
   goto exit;
 }
 
@@ -673,13 +673,13 @@ ncclResult_t bcastGrowHandle(struct ncclBootstrapHandle* handle, struct ncclComm
     return ncclInvalidArgument;
   }
 
-  // Single rank parent already has the handle, no need to broadcast
-  if (parent->nRanks == 1) return ncclSuccess;
   if (isRoot) {
     NCCLCHECK(bootstrapSend(parent->bootstrap, 0, BOOTSTRAP_TAG_GROW_BOUNDARY, handle,
                             sizeof(struct ncclBootstrapHandle)));
-    NCCLCHECK(bootstrapSend(parent->bootstrap, parent->nRanks - 1, BOOTSTRAP_TAG_GROW_BOUNDARY, handle,
-                            sizeof(struct ncclBootstrapHandle)));
+    if (parent->nRanks > 1) {
+      NCCLCHECK(bootstrapSend(parent->bootstrap, parent->nRanks - 1, BOOTSTRAP_TAG_GROW_BOUNDARY, handle,
+                              sizeof(struct ncclBootstrapHandle)));
+    }
   } else {
     NCCLCHECK(bootstrapRecv(parent->bootstrap, -1, BOOTSTRAP_TAG_GROW_BOUNDARY, handle,
                             sizeof(struct ncclBootstrapHandle)));
@@ -1358,6 +1358,8 @@ ncclResult_t bootstrapInit(int nHandles, void* handles, struct ncclComm* comm, s
       // Just make sure that the address is clearly invalid...
       memset(rasRanks + rank, '\0', sizeof(*rasRanks));
       performRasAddRanks = false;
+    } else {
+      comm->rasRegistered = true;
     }
   }
 
@@ -1466,8 +1468,8 @@ ncclResult_t bootstrapSplit(uint64_t magic, struct ncclComm* comm, struct ncclCo
                                ncclSocketTypeBootstrap));
 
   if (ncclParamRasEnable() == 1) {
-    if (ncclRasCommInit(comm, nullptr) != ncclSuccess)
-      INFO(NCCL_INIT | NCCL_RAS, "Continuing in spite of a RAS initialization error");
+    comm->rasRegistered = ncclRasCommInit(comm, nullptr) == ncclSuccess;
+    if (!comm->rasRegistered) INFO(NCCL_INIT | NCCL_RAS, "Continuing in spite of a RAS initialization error");
   }
 
   // Get addr from next rank using the parent's connections

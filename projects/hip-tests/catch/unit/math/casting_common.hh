@@ -170,9 +170,11 @@ void CastIntRangeTest(kernel_sig<T, TArg> kernel, ref_sig<RT, RTArg> ref_func,
   const auto reduction_factor = GetTestReductionFactor();
   const auto inv_reduction_factor = 1 / reduction_factor;
   const auto max_batch_size = GetMaxAllowedDeviceMemoryUsage() / (sizeof(T) + sizeof(TArg));
-  LinearAllocGuard<TArg> values{LinearAllocs::hipHostMalloc, max_batch_size * sizeof(TArg)};
+  const auto capped_batch_size =
+      std::min<uint64_t>(max_batch_size, IntegerReducedRunMaxBatch(a, b, reduction_factor));
+  LinearAllocGuard<TArg> values{LinearAllocs::hipHostMalloc, capped_batch_size * sizeof(TArg)};
 
-  MathTest math_test(kernel, max_batch_size);
+  MathTest math_test(kernel, capped_batch_size);
 
   bool running = true;
   size_t inserted = 0u;
@@ -183,7 +185,7 @@ void CastIntRangeTest(kernel_sig<T, TArg> kernel, ref_sig<RT, RTArg> ref_func,
     } else {
       values.ptr()[inserted++] = static_cast<TArg>(std::floor(v));
       v += inv_reduction_factor;
-      if (inserted < max_batch_size) continue;
+      if (inserted < capped_batch_size) continue;
     }
 
     math_test.Run(validator_builder, grid_size, block_size, ref_func, inserted, values.ptr());
@@ -241,10 +243,12 @@ void CastBinaryIntRangeTest(kernel_sig<T1, T2, T2> kernel, ref_sig<T1, T2, T2> r
   const auto reduction_factor = GetTestReductionFactor();
   const auto inv_reduction_factor = 1 / reduction_factor;
   const auto max_batch_size = GetMaxAllowedDeviceMemoryUsage() / (sizeof(T1) + 2 * sizeof(T2));
-  LinearAllocGuard<T2> values1{LinearAllocs::hipHostMalloc, max_batch_size * sizeof(T2)};
-  LinearAllocGuard<T2> values2{LinearAllocs::hipHostMalloc, max_batch_size * sizeof(T2)};
+  const auto capped_batch_size =
+      std::min<uint64_t>(max_batch_size, IntegerReducedRunMaxBatch(a, b, reduction_factor));
+  LinearAllocGuard<T2> values1{LinearAllocs::hipHostMalloc, capped_batch_size * sizeof(T2)};
+  LinearAllocGuard<T2> values2{LinearAllocs::hipHostMalloc, capped_batch_size * sizeof(T2)};
 
-  MathTest math_test(kernel, max_batch_size);
+  MathTest math_test(kernel, capped_batch_size);
 
   bool running = true;
   size_t inserted = 0u;
@@ -257,7 +261,7 @@ void CastBinaryIntRangeTest(kernel_sig<T1, T2, T2> kernel, ref_sig<T1, T2, T2> r
       values1.ptr()[inserted] = t;
       values2.ptr()[inserted++] = b - t;
       v += inv_reduction_factor;
-      if (inserted < max_batch_size) continue;
+      if (inserted < capped_batch_size) continue;
     }
 
     math_test.Run(validator_builder, grid_size, block_size, ref_func, inserted, values1.ptr(),

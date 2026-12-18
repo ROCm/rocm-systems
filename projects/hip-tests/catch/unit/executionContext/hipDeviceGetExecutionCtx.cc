@@ -187,7 +187,9 @@ HIP_TEST_CASE(Unit_hipDeviceGetExecutionCtx_KernelLaunch_Functional) {
 
   unsigned int alignment = input.sm.smCoscheduledAlignment;
   unsigned int groupSize = (input.sm.smCount / 2 / alignment) * alignment;
-  REQUIRE(groupSize >= alignment);
+  if (groupSize < alignment) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSmCountTooSmall);
+  }
 
   hipDevSmResourceGroupParams params[1] = {};
   params[0].smCount = groupSize;

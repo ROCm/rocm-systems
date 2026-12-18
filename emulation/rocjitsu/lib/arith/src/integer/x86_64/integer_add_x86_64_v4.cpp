@@ -33,7 +33,7 @@ void integer_add_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const
     }
     if constexpr (Op == IntegerAdd::Add3) {
       result = _mm512_add_epi32(result, _mm512_loadu_si512(c + lane));
-    } else if (mode & RJ_ARITH_ALU_CLAMP) {
+    } else if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       if constexpr (Signed && Op == IntegerAdd::Add) {
         result = saturate_signed_sum(x, y, result);
       } else if constexpr (Signed) {

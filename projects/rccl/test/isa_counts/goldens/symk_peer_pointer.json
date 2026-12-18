@@ -1,0 +1,33 @@
+{
+  "entries": [
+    {
+      "name": "ll_probe_peer_loop",
+      "about": "A probe shaped like allgather_LL_body. Its LL peer loop must read no memory per peer and wait for nothing that holds back the LL stores: keep the bcast() peer-pointer lookup in kernarg/scalar data (lsaFlatBase + peer * stride4G for LSA peers, see core__funcs.h). loops, loop_vmem_stores and calls keep the probe from passing vacuously.",
+      "tu": {"source": "symk_peer_pointer_probe.cpp"},
+      "kernels": ["SymkPeerPointerProbe"],
+      "arches": ["gfx942", "gfx950", "gfx1250"],
+      "checks": {
+        "loops": {"min": 1},
+        "loop_vmem_stores": {"min": 8},
+        "calls": {"max": 0},
+        "loop_vmem_loads": {"max": 0},
+        "loop_store_drain_waits": {"max": 0}
+      }
+    },
+    {
+      "name": "ll_store_loops",
+      "about": "The production LL kernels. User data costs an LL store loop up to 3 vector loads, a peer-pointer lookup that reads memory 2 per peer (16 with the 8-way peer unroll), so 8 or more is the lookup. A store loop has min_loop_stores (the peer unroll) vector stores or more. store_loops keeps the check from passing vacuously.",
+      "tu": [
+        {"symk_gensrc": "all_gather"},
+        {"symk_gensrc": "all_reduce_sum_f32"}
+      ],
+      "kernels": ["ncclSymkDevKernel_AllGather_LL", "ncclSymkDevKernel_AllReduce_AGxLL_R_sum_f32"],
+      "arches": ["gfx942", "gfx950", "gfx1250"],
+      "params": {"min_loop_stores": 8},
+      "checks": {
+        "store_loops": {"min": 1},
+        "store_loop_max_vmem_loads": {"max": 7}
+      }
+    }
+  ]
+}

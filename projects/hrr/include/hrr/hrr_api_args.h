@@ -94,8 +94,24 @@
  * those events as the wrong API.
  * v13: a hipGraphLaunch or hipGraphLaunch_spt event carries pinned host
  * snapshot records after its fixed fields. A v12 reader would launch the
- * graph without restoring them. */
-#define HRR_VERSION ((uint16_t)13u)
+ * graph without restoring them.
+ * v14: hipMemcpyWithAttributesAsync, hipMemcpy3DWithAttributesAsync and
+ * hipArrayGetSparseProperties were appended to HipDispatchTable, shifting
+ * the compiler API IDs up by three. A v13 reader would decode those events
+ * as the wrong API.
+ * v15: four graph ID queries were appended to HipDispatchTable, shifting the
+ * compiler API IDs up by four. A v14 reader would decode those events as the
+ * wrong API.
+ * v16: hipDeviceGetExecAffinitySupport was appended to HipDispatchTable,
+ * shifting the compiler API IDs up by one. A v15 reader would decode
+ * those events as the wrong API.
+ * v17: hipArrayGetPlane was appended to HipDispatchTable, shifting the
+ * compiler API IDs up by one. A v16 reader would decode those events as
+ * the wrong API.
+ * v18: hipArrayGetMemoryRequirements and hipGraphNodeGetParams were appended
+ * to HipDispatchTable, shifting the compiler API IDs up by two. A v17 reader
+ * would decode those events as the wrong API. */
+#define HRR_VERSION ((uint16_t)18u)
 
 /* Written once at byte 0 of events.bin. */
 #pragma pack(push, 1)
@@ -5944,6 +5960,101 @@ static_assert(sizeof(hipExtMemcpyAttributes) <= 56, "hrr_args_hipExtMemcpyBatchA
 static_assert(sizeof(size_t) <= 8, "hrr_args_hipExtMemcpyBatchAsync::attrsIdxs_bytes too small for size_t");
 #endif
 
+/* hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size, hipMemcpyAttributes* attr, hipStream_t stream) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t dst;
+    uint64_t src;
+    uint64_t size;
+    uint64_t attr;
+    uint64_t stream;
+} hrr_args_hipMemcpyWithAttributesAsync;
+
+/* hipError_t hipMemcpy3DWithAttributesAsync(struct hipMemcpy3DBatchOp* op, unsigned long long flags, hipStream_t stream) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t op;
+    uint64_t flags;
+    uint64_t stream;
+} hrr_args_hipMemcpy3DWithAttributesAsync;
+
+/* hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties, hipArray_t array) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t sparseProperties;
+    uint64_t array;
+} hrr_args_hipArrayGetSparseProperties;
+
+/* hipError_t hipGraphNodeGetLocalId(hipGraphNode_t node, unsigned int* nodeId) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t node;
+    uint64_t nodeId;
+} hrr_args_hipGraphNodeGetLocalId;
+
+/* hipError_t hipGraphNodeGetToolsId(hipGraphNode_t node, unsigned long long* toolsId) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t node;
+    uint64_t toolsId;
+} hrr_args_hipGraphNodeGetToolsId;
+
+/* hipError_t hipGraphGetId(hipGraph_t graph, unsigned int* graphId) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t graph;
+    uint64_t graphId;
+} hrr_args_hipGraphGetId;
+
+/* hipError_t hipGraphExecGetId(hipGraphExec_t graphExec, unsigned int* graphId) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t graphExec;
+    uint64_t graphId;
+} hrr_args_hipGraphExecGetId;
+
+/* hipError_t hipDeviceGetExecAffinitySupport(int* pi, hipExecAffinityType type, hipDevice_t dev) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t pi;
+    int32_t type;
+    uint64_t dev;
+} hrr_args_hipDeviceGetExecAffinitySupport;
+
+/* hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned int planeIdx) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t pPlaneArray;
+    uint64_t hArray;
+    uint32_t planeIdx;
+} hrr_args_hipArrayGetPlane;
+
+/* hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements, hipArray_t array, hipDevice_t device) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t memoryRequirements;
+    uint64_t array;
+    uint64_t device;
+} hrr_args_hipArrayGetMemoryRequirements;
+
+/* hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodeParams) */
+typedef struct {
+    hrr_event_header hdr;
+    int32_t ret;
+    uint64_t node;
+    uint64_t nodeParams;
+} hrr_args_hipGraphNodeGetParams;
+
 /* ---- API id enumeration ---- */
 typedef enum hrr_api_id {
     HRR_API_HIPAPINAME = 0,
@@ -6496,16 +6607,27 @@ typedef enum hrr_api_id {
     HRR_API_HIPKERNELSETATTRIBUTEFORDEVICE = 547,
     HRR_API_HIPKERNELSETCACHECONFIG = 548,
     HRR_API_HIPEXTMEMCPYBATCHASYNC = 549,
-    HRR_API_HIPPOPCALLCONFIGURATION = 550,
-    HRR_API_HIPPUSHCALLCONFIGURATION = 551,
-    HRR_API_HIPREGISTERFATBINARY = 552,
-    HRR_API_HIPREGISTERFUNCTION = 553,
-    HRR_API_HIPREGISTERMANAGEDVAR = 554,
-    HRR_API_HIPREGISTERSURFACE = 555,
-    HRR_API_HIPREGISTERTEXTURE = 556,
-    HRR_API_HIPREGISTERVAR = 557,
-    HRR_API_HIPUNREGISTERFATBINARY = 558,
-    HRR_API_COUNT = 559
+    HRR_API_HIPMEMCPYWITHATTRIBUTESASYNC = 550,
+    HRR_API_HIPMEMCPY3DWITHATTRIBUTESASYNC = 551,
+    HRR_API_HIPARRAYGETSPARSEPROPERTIES = 552,
+    HRR_API_HIPGRAPHNODEGETLOCALID = 553,
+    HRR_API_HIPGRAPHNODEGETTOOLSID = 554,
+    HRR_API_HIPGRAPHGETID = 555,
+    HRR_API_HIPGRAPHEXECGETID = 556,
+    HRR_API_HIPDEVICEGETEXECAFFINITYSUPPORT = 557,
+    HRR_API_HIPARRAYGETPLANE = 558,
+    HRR_API_HIPARRAYGETMEMORYREQUIREMENTS = 559,
+    HRR_API_HIPGRAPHNODEGETPARAMS = 560,
+    HRR_API_HIPPOPCALLCONFIGURATION = 561,
+    HRR_API_HIPPUSHCALLCONFIGURATION = 562,
+    HRR_API_HIPREGISTERFATBINARY = 563,
+    HRR_API_HIPREGISTERFUNCTION = 564,
+    HRR_API_HIPREGISTERMANAGEDVAR = 565,
+    HRR_API_HIPREGISTERSURFACE = 566,
+    HRR_API_HIPREGISTERTEXTURE = 567,
+    HRR_API_HIPREGISTERVAR = 568,
+    HRR_API_HIPUNREGISTERFATBINARY = 569,
+    HRR_API_COUNT = 570
 } hrr_api_id_t;
 
 /* Array of API names indexed by hrr_api_id_t */
@@ -7061,6 +7183,17 @@ const char* const hrr_api_names[HRR_API_COUNT] = {
     "hipKernelSetAttributeForDevice",
     "hipKernelSetCacheConfig",
     "hipExtMemcpyBatchAsync",
+    "hipMemcpyWithAttributesAsync",
+    "hipMemcpy3DWithAttributesAsync",
+    "hipArrayGetSparseProperties",
+    "hipGraphNodeGetLocalId",
+    "hipGraphNodeGetToolsId",
+    "hipGraphGetId",
+    "hipGraphExecGetId",
+    "hipDeviceGetExecAffinitySupport",
+    "hipArrayGetPlane",
+    "hipArrayGetMemoryRequirements",
+    "hipGraphNodeGetParams",
     "__hipPopCallConfiguration",
     "__hipPushCallConfiguration",
     "__hipRegisterFatBinary",

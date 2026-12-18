@@ -22,11 +22,11 @@
 
 // A time-stepping solver run inside one host-replay range.
 //
-// Each time step mixes everything packet replay cannot re-execute: work on two streams joined by
-// events, an FFT / spectral filter / inverse FFT, a 5-point stencil, Jacobi sweeps, a
-// device-to-device copy, a memset, a device-to-host copy of a residual that the host reduces, and
-// host-computed boundary data copied back to the device for the next step. Optionally a HIP graph
-// launch (RR_HOST_GRAPH=1) and a scratch allocation made and freed inside every step
+// Each time step mixes work a recording of dispatch packets could not reproduce: work on two
+// streams joined by events, an FFT / spectral filter / inverse FFT, a 5-point stencil, Jacobi
+// sweeps, a device-to-device copy, a memset, a device-to-host copy of a residual that the host
+// reduces, and host-computed boundary data copied back to the device for the next step. Optionally
+// a HIP graph launch (RR_HOST_GRAPH=1) and a scratch allocation made and freed inside every step
 // (RR_HOST_SCRATCH=1).
 //
 // The range is opened with ROCPROFILER_REPLAY_RANGE_BEGIN / ROCPROFILER_REPLAY_RANGE_END, so each
@@ -313,7 +313,7 @@ time_step(const resources_t& r, int step)
     if(r.scratch) HIP_CHECK(hipFree(partials));
 
     // Host call: reduce the residual, advance host state, and compute the next boundary row from
-    // it. The device consumes this on the next step, which a packet recording cannot reproduce.
+    // it. The device consumes this on the next step, which a packet recording could not reproduce.
     auto resid = 0.0;
     for(int i = 0; i < kResidBlocks; ++i)
         resid += r.h_partials[i];

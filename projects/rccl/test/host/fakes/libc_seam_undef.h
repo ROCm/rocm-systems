@@ -17,6 +17,7 @@
 #undef atexit
 #undef ioctl
 #undef readlink
+#undef readlinkat
 #undef closedir
 #undef readdir
 #undef opendir
@@ -66,4 +67,5 @@
 #undef socket
 #undef close
 #undef read
+#undef lseek
 #undef write

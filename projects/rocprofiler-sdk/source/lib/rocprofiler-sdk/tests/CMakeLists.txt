@@ -26,10 +26,14 @@ set(rocprofiler_lib_sources
     agent.cpp
     agent_mapping.cpp
     parse_gfx_target_version_test.cpp
+    cu_bitmap_test.cpp
     buffer.cpp
+    code_object_vgpr_count.cpp
     contexts.cpp
     enum_string.cpp
     hsa.cpp
+    internal_threading.cpp
+    kernel_dispatch_pipe_id.cpp
     late_start.cpp
     naming.cpp
     queue_controller.cpp

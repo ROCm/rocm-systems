@@ -7,14 +7,13 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/mtype.h"
+#include "util/reader_shard.h"
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory_resource>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -98,11 +97,13 @@ public:
   [[nodiscard]] uint64_t generation() const { return generation_.load(std::memory_order_seq_cst); }
 
   [[nodiscard]] bool try_acquire(uint64_t expected_generation) const {
-    if (generation_.load(std::memory_order_seq_cst) != expected_generation)
+    if (generation_.load(std::memory_order_seq_cst) != expected_generation) {
       return false;
+    }
     reader_count().fetch_add(1, std::memory_order_seq_cst);
-    if (generation_.load(std::memory_order_seq_cst) == expected_generation)
+    if (generation_.load(std::memory_order_seq_cst) == expected_generation) {
       return true;
+    }
     release();
     return false;
   }
@@ -110,8 +111,9 @@ public:
   void release() const {
     auto &active = reader_count();
     if (active.fetch_sub(1, std::memory_order_seq_cst) == 1 &&
-        draining_.load(std::memory_order_seq_cst))
+        draining_.load(std::memory_order_seq_cst)) {
       active.notify_all();
+    }
   }
 
   /// @brief Exclude new cached readers and drain the previous generation.
@@ -147,11 +149,7 @@ private:
   mutable std::array<ReaderShard, kReaderShards> readers_;
 
   std::atomic<uint64_t> &reader_count() const {
-    // Thread identity gives inline calls in different shared libraries the
-    // same slot, without retaining thread-owned state in the cache object.
-    static thread_local const std::size_t shard =
-        std::hash<std::thread::id>{}(std::this_thread::get_id()) % kReaderShards;
-    return readers_[shard].count;
+    return readers_[util::reader_shard<kReaderShards>()].count;
   }
 };
 

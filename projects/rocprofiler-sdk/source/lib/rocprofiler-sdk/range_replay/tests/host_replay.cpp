@@ -21,8 +21,8 @@
 // THE SOFTWARE.
 
 // Host replay's GPU-free half: the jump buffer's arming, the public begin macro, the registry rules
-// that differ from packet replay, and the capture/restore of registered host memory. The device
-// snapshot and the pass loop proper need a GPU and are covered by tests/range-replay-host.
+// for host ranges, and the capture/restore of registered host memory. The device snapshot and the
+// pass loop proper need a GPU and are covered by tests/range-replay-host.
 
 #include "lib/rocprofiler-sdk/range_replay/host_replay.hpp"
 #include "lib/rocprofiler-sdk/code_object/code_object.hpp"
@@ -139,6 +139,7 @@ TEST(range_replay_host, begin_macro_calls_begin_once_and_reports_success_on_reen
     EXPECT_EQ(status, ROCPROFILER_STATUS_SUCCESS) << "a re-entry must not call begin again";
 }
 
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
 TEST(range_replay_host, scoped_range_macro_reenters_the_body_and_jumps_to_its_buffer)
 {
     // The range is the statements between the macros. The jump buffer is the one in that scope.
@@ -167,6 +168,19 @@ TEST(range_replay_host, first_entry_rejects_a_null_jump_buffer_without_arming)
     EXPECT_EQ(rocprofiler_range_replay_host_first_entry(1, nullptr),
               ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
     EXPECT_FALSE(range_replay::take_host_jmp_armed());
+}
+#endif
+
+TEST(range_replay_host, release_caller_jmp_restores_internal_jmp_target)
+{
+    sigjmp_buf local_env = {};
+    range_replay::arm_caller_jmp(&local_env);
+    ASSERT_TRUE(range_replay::take_host_jmp_armed());
+    EXPECT_EQ(range_replay::host_jmp_target(), static_cast<void*>(&local_env));
+
+    range_replay::release_caller_jmp();
+    EXPECT_NE(range_replay::host_jmp_target(), static_cast<void*>(&local_env));
+    EXPECT_NE(range_replay::host_jmp_target(), nullptr);
 }
 
 namespace
@@ -458,7 +472,6 @@ TEST(range_replay_host, dispatch_counting_stops_at_a_decline)
     record.count_dispatches(3);
     record.count_dispatches(2);
     EXPECT_EQ(record.observed_dispatch_count(), 5U);
-    EXPECT_EQ(record.dispatch_count(), 0U) << "host replay counts, it does not record";
 
     record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
     record.count_dispatches(4);
@@ -482,7 +495,8 @@ TEST(range_replay_host, a_jump_re_executes_the_range_over_restored_host_state)
     jump_sums   = {};
     jump_passes = 0;
 
-    auto regions = std::vector<range_replay::host_region_t>{};
+    static auto regions = std::vector<range_replay::host_region_t>{};
+    regions.clear();
     regions.emplace_back(range_replay::host::capture_region(jump_state.data(), sizeof(jump_state)));
 
     if(sigsetjmp(*static_cast<sigjmp_buf*>(range_replay::host_jmp_target()), 1) != 0)
@@ -504,6 +518,7 @@ TEST(range_replay_host, a_jump_re_executes_the_range_over_restored_host_state)
 
     EXPECT_EQ(jump_passes, 3);
     EXPECT_EQ(jump_sums, (std::array<int, 3>{20, 20, 20}));
+    regions.clear();
 }
 
 TEST(range_replay_host, pending_region_capture_failures_decline_without_throwing)
@@ -598,7 +613,14 @@ TEST(range_replay_host, allocation_change_after_initial_checks_declines_before_a
             map[item.first] = mt::alloc_info_t{sizeof(int), state.hsa_agent, 1};
         });
         state.tracked = mt::snap_allocation_identity(state.hsa_agent);
-        state.snapshot.blocks.push_back({item.first, std::vector<char>(sizeof(int), 0), true});
+        // A complete snapshot with no storage behind it: a restore that started would fail its
+        // copy.
+        namespace ms          = ::rocprofiler::kernel_replay::memory_snapshot;
+        state.snapshot.status = ms::capture_status::complete;
+        state.snapshot.regions.push_back(
+            ms::snapshot_region_t{sizeof(int), item.first, ms::liveness_kind::tracked_allocation});
+        state.snapshot.segments.emplace_back();
+        state.snapshot.extents.push_back(ms::snapshot_extent_t{sizeof(int), 0, 0, 0, 0});
         ctx.host.agents.emplace_back(std::move(state));
         ctx.host.regions.emplace_back(range_replay::host::capture_region(item.first, sizeof(int)));
     }

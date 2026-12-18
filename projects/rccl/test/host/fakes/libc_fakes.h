@@ -88,6 +88,7 @@ ssize_t DeliverReadStep(const MicroReadStep& step, void* buf, size_t count);
 // ---------------------------------------------------------------------------
 extern std::function<ssize_t(int, const void*, size_t)> g_write;
 extern std::function<ssize_t(int, void*, size_t)> g_read;
+extern std::function<off_t(int, off_t, int)> g_lseek;
 extern std::function<int(int)> g_close;
 extern std::function<int(int, int, int)> g_socket;
 extern std::function<int(int, const struct sockaddr*, socklen_t)> g_connect;
@@ -120,6 +121,7 @@ extern std::function<DIR*(const char*)> g_opendir;
 extern std::function<struct dirent*(DIR*)> g_readdir;
 extern std::function<int(DIR*)> g_closedir;
 extern std::function<ssize_t(const char*, char*, size_t)> g_readlink;
+extern std::function<ssize_t(int, const char*, char*, size_t)> g_readlinkat;
 extern std::function<int(int, unsigned long, void*)> g_ioctl;
 extern std::function<int(void (*)(void))> g_atexit;
 extern std::function<int(clockid_t, struct timespec*)> g_clockGettime;

@@ -120,12 +120,7 @@ public:
     static constexpr Register SQ_THREAD_TRACE_WPTR_ADDR =
         REG_32B_ADDR(GC, 0, regSQ_THREAD_TRACE_WPTR);
     static constexpr Register SQ_THREAD_TRACE_STATUS2_ADDR{};
-    static constexpr Register SQ_THREAD_TRACE_STATUS_OFFSET = []() {
-        Register reg = REG_32B_ADDR(GC, 0, regSQ_THREAD_TRACE_STATUS);
-        reg.offset -= UCONFIG_SPACE_START;
-        return reg;
-    }();
-    static const uint32_t TT_BUFF_ALIGN_SHIFT = 12;
+    static const uint32_t     TT_BUFF_ALIGN_SHIFT = 12;
 
     static const uint32_t SDMA_COUNTER_BLOCK_NUM_INSTANCES = SdmaCounterBlockMaxInstances;
     static const uint32_t UMC_COUNTER_BLOCK_NUM_INSTANCES  = UmcCounterBlockMaxInstances;
@@ -639,14 +634,11 @@ public:
         return rlc_spm_perfmon_segment_size_core1;
     }
 
-    // Enable Thread Trace for all VM Id's
-    // Enable all of the SIMD's of the compute unit
-    // Enable Compute Unit (CU) at index Zero to be used for fine-grained data
-    // Enable Shader Array (SH) at index Zero to be used for fine-grained data
-    //
-    // @note: Not enabling REG_STALL_EN, SPI_STALL_EN and SQ_STALL_EN bits. They
-    // are useful if we wish to program buffer throttling.
-    //
+    // Builds the SQ_THREAD_TRACE_MASK value.
+    //   simd:     bitmask of the SIMDs to trace. The gfx9 decoder header reports this same mask.
+    //   targetCu: the CU that gets detailed (fine-grained) tracing.
+    //   vmIdMask: which VMIDs to trace.
+    // The SQ, SPI and register stall bits are always set.
     static uint32_t sqtt_mask_value(uint32_t targetCu, uint32_t simd, uint32_t vmIdMask)
     {
         uint32_t sq_thread_trace_mask =

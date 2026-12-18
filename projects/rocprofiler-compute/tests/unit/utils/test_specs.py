@@ -297,18 +297,39 @@ def test_experimental_arch_without_flag_exits(monkeypatch, gpu_arch):
 
 
 @pytest.mark.misc
-def test_detect_arch_dash_variant_maps_to_base():
-    """A Name line with a dash-suffixed variant (e.g. gfx1250-strict) should
-    resolve to the base arch (gfx1250) because the regex stops at `-`."""
-    rocminfo_lines = ["  Name:  gfx1250-strict"]
+@pytest.mark.parametrize(
+    "agent_name, gpu_arch",
+    [("gfx942", "gfx942"), ("gfx1250", "gfx1250"), ("gfx1250-strict", "gfx1250")],
+)
+def test_detect_arch_reads_agent_name(agent_name, gpu_arch):
+    """The arch comes from the GPU agent Name line. gfx1250-strict maps to gfx1250."""
+    rocminfo_lines = [
+        "  Name:  AMD EPYC 9654 96-Core Processor",
+        f"  Name:  {agent_name}",
+        f"      Name:  amdgcn-amd-amdhsa--{agent_name}",
+    ]
     with patch.object(
         specs.mi_gpu_specs,
         "get_gpu_series_dict",
-        return_value={"gfx1250": "gfx1250_series"},
+        return_value={"gfx942": "mi300", "gfx1250": "gfx1250_series"},
     ):
-        result = _detect_arch(rocminfo_lines)
-    assert result is not None
-    assert result[0] == "gfx1250"
+        assert _detect_arch(rocminfo_lines) == (gpu_arch, 1)
+
+
+@pytest.mark.misc
+def test_detect_arch_keeps_other_suffixes(monkeypatch):
+    """A suffixed name other than gfx1250-strict is reported as it is."""
+    monkeypatch.setattr(specs, "console_error", sys.exit)
+    monkeypatch.setattr(
+        specs.mi_gpu_specs, "get_gpu_series_dict", lambda: {"gfx950": "mi350"}
+    )
+    with patch.object(specs, "console_warning") as console_warning:
+        with pytest.raises(SystemExit, match="Cannot find a supported arch"):
+            _detect_arch(["  Name:  gfx950-foo"])
+    console_warning.assert_called_once_with(
+        "Detected GPU architecture: gfx950-foo is currently NOT supported "
+        "by the profile mode."
+    )
 
 
 @pytest.mark.misc

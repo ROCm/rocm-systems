@@ -3,7 +3,7 @@
 
 #include "rocjitsu/isa/arch/risc_v/base_i.h"
 #include "rocjitsu/vm/risc_v/hart_state.h"
-#include "rocjitsu/vm/risc_v/memory.h"
+#include "simdojo/components/sparse_memory.h"
 
 namespace rocjitsu {
 namespace risc_v {
@@ -12,23 +12,27 @@ namespace {
 
 int64_t arithmetic_right_shift(int64_t val, uint32_t shamt) {
   // Portable arithmetic right shift via unsigned shift + sign extension.
-  if (shamt >= 64)
+  if (shamt >= 64) {
     return (val < 0) ? -1 : 0;
+  }
   uint64_t uval = static_cast<uint64_t>(val);
   uint64_t shifted = uval >> shamt;
   // Sign-extend if negative
-  if (val < 0 && shamt > 0)
+  if (val < 0 && shamt > 0) {
     shifted |= ~uint64_t{0} << (64 - shamt);
+  }
   return static_cast<int64_t>(shifted);
 }
 
 int32_t arithmetic_right_shift_32(int32_t val, uint32_t shamt) {
-  if (shamt >= 32)
+  if (shamt >= 32) {
     return (val < 0) ? -1 : 0;
+  }
   uint32_t uval = static_cast<uint32_t>(val);
   uint32_t shifted = uval >> shamt;
-  if (val < 0 && shamt > 0)
+  if (val < 0 && shamt > 0) {
     shifted |= ~uint32_t{0} << (32 - shamt);
+  }
   return static_cast<int32_t>(shifted);
 }
 
@@ -38,7 +42,7 @@ int32_t arithmetic_right_shift_32(int32_t val, uint32_t shamt) {
 
 LuiInst::LuiInst(uint32_t raw)
     : UType("lui", raw, make_exec_fn<LuiInst>()), rd(64, OperandType::OPR_GPR, inst_.rd),
-      imm_op(32, OperandType::OPR_IMM, imm()) {
+      imm_op(20, OperandType::OPR_IMM, inst_.imm31_12) {
   dst_operands_[0] = &rd;
   src_operands_[0] = &imm_op;
   num_src_ = 1;
@@ -52,7 +56,7 @@ void LuiInst::execute_impl(HartState &ctx) {
 
 AuipcInst::AuipcInst(uint32_t raw)
     : UType("auipc", raw, make_exec_fn<AuipcInst>()), rd(64, OperandType::OPR_GPR, inst_.rd),
-      imm_op(32, OperandType::OPR_IMM, imm()) {
+      imm_op(20, OperandType::OPR_IMM, inst_.imm31_12) {
   dst_operands_[0] = &rd;
   src_operands_[0] = &imm_op;
   num_src_ = 1;
@@ -114,8 +118,9 @@ BeqInst::BeqInst(uint32_t raw)
 
 void BeqInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  if (h->read_xreg(rs1_op.encoding_value_) == h->read_xreg(rs2_op.encoding_value_))
+  if (h->read_xreg(rs1_op.encoding_value_) == h->read_xreg(rs2_op.encoding_value_)) {
     h->next_pc = h->pc + static_cast<uint64_t>(imm());
+  }
 }
 
 BneInst::BneInst(uint32_t raw)
@@ -130,8 +135,9 @@ BneInst::BneInst(uint32_t raw)
 
 void BneInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  if (h->read_xreg(rs1_op.encoding_value_) != h->read_xreg(rs2_op.encoding_value_))
+  if (h->read_xreg(rs1_op.encoding_value_) != h->read_xreg(rs2_op.encoding_value_)) {
     h->next_pc = h->pc + static_cast<uint64_t>(imm());
+  }
 }
 
 BltInst::BltInst(uint32_t raw)
@@ -146,8 +152,9 @@ BltInst::BltInst(uint32_t raw)
 
 void BltInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  if (h->read_xreg(rs1_op.encoding_value_) < h->read_xreg(rs2_op.encoding_value_))
+  if (h->read_xreg(rs1_op.encoding_value_) < h->read_xreg(rs2_op.encoding_value_)) {
     h->next_pc = h->pc + static_cast<uint64_t>(imm());
+  }
 }
 
 BgeInst::BgeInst(uint32_t raw)
@@ -162,8 +169,9 @@ BgeInst::BgeInst(uint32_t raw)
 
 void BgeInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  if (h->read_xreg(rs1_op.encoding_value_) >= h->read_xreg(rs2_op.encoding_value_))
+  if (h->read_xreg(rs1_op.encoding_value_) >= h->read_xreg(rs2_op.encoding_value_)) {
     h->next_pc = h->pc + static_cast<uint64_t>(imm());
+  }
 }
 
 BltuInst::BltuInst(uint32_t raw)
@@ -179,8 +187,9 @@ BltuInst::BltuInst(uint32_t raw)
 void BltuInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
   if (static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_)) <
-      static_cast<uint64_t>(h->read_xreg(rs2_op.encoding_value_)))
+      static_cast<uint64_t>(h->read_xreg(rs2_op.encoding_value_))) {
     h->next_pc = h->pc + static_cast<uint64_t>(imm());
+  }
 }
 
 BgeuInst::BgeuInst(uint32_t raw)
@@ -196,8 +205,9 @@ BgeuInst::BgeuInst(uint32_t raw)
 void BgeuInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
   if (static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_)) >=
-      static_cast<uint64_t>(h->read_xreg(rs2_op.encoding_value_)))
+      static_cast<uint64_t>(h->read_xreg(rs2_op.encoding_value_))) {
     h->next_pc = h->pc + static_cast<uint64_t>(imm());
+  }
 }
 
 // I-type load instructions
@@ -214,9 +224,9 @@ LbInst::LbInst(uint32_t raw)
 
 void LbInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(static_cast<int8_t>(m->read8(addr))));
+  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(static_cast<int8_t>(memory.read8(addr))));
 }
 
 LhInst::LhInst(uint32_t raw)
@@ -231,9 +241,10 @@ LhInst::LhInst(uint32_t raw)
 
 void LhInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(static_cast<int16_t>(m->read16(addr))));
+  h->write_xreg(rd.encoding_value_,
+                static_cast<int64_t>(static_cast<int16_t>(memory.read16(addr))));
 }
 
 LwInst::LwInst(uint32_t raw)
@@ -248,9 +259,9 @@ LwInst::LwInst(uint32_t raw)
 
 void LwInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  h->write_xreg(rd.encoding_value_, sext32(static_cast<int32_t>(m->read32(addr))));
+  h->write_xreg(rd.encoding_value_, sext32(static_cast<int32_t>(memory.read32(addr))));
 }
 
 LdInst::LdInst(uint32_t raw)
@@ -265,9 +276,9 @@ LdInst::LdInst(uint32_t raw)
 
 void LdInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(m->read64(addr)));
+  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(memory.read64(addr)));
 }
 
 LbuInst::LbuInst(uint32_t raw)
@@ -282,9 +293,9 @@ LbuInst::LbuInst(uint32_t raw)
 
 void LbuInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(m->read8(addr)));
+  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(memory.read8(addr)));
 }
 
 LhuInst::LhuInst(uint32_t raw)
@@ -299,9 +310,9 @@ LhuInst::LhuInst(uint32_t raw)
 
 void LhuInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(m->read16(addr)));
+  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(memory.read16(addr)));
 }
 
 LwuInst::LwuInst(uint32_t raw)
@@ -316,9 +327,9 @@ LwuInst::LwuInst(uint32_t raw)
 
 void LwuInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(m->read32(addr)));
+  h->write_xreg(rd.encoding_value_, static_cast<int64_t>(memory.read32(addr)));
 }
 
 // S-type store instructions
@@ -335,9 +346,9 @@ SbInst::SbInst(uint32_t raw)
 
 void SbInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  m->write8(addr, static_cast<uint8_t>(h->read_xreg(rs2_op.encoding_value_)));
+  memory.write8(addr, static_cast<uint8_t>(h->read_xreg(rs2_op.encoding_value_)));
 }
 
 ShInst::ShInst(uint32_t raw)
@@ -352,9 +363,9 @@ ShInst::ShInst(uint32_t raw)
 
 void ShInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  m->write16(addr, static_cast<uint16_t>(h->read_xreg(rs2_op.encoding_value_)));
+  memory.write16(addr, static_cast<uint16_t>(h->read_xreg(rs2_op.encoding_value_)));
 }
 
 SwInst::SwInst(uint32_t raw)
@@ -369,9 +380,9 @@ SwInst::SwInst(uint32_t raw)
 
 void SwInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  m->write32(addr, static_cast<uint32_t>(h->read_xreg(rs2_op.encoding_value_)));
+  memory.write32(addr, static_cast<uint32_t>(h->read_xreg(rs2_op.encoding_value_)));
 }
 
 SdInst::SdInst(uint32_t raw)
@@ -386,9 +397,9 @@ SdInst::SdInst(uint32_t raw)
 
 void SdInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  auto *m = current_memory();
+  auto &memory = *ctx.memory;
   uint64_t addr = static_cast<uint64_t>(h->read_xreg(rs1_op.encoding_value_) + imm());
-  m->write64(addr, static_cast<uint64_t>(h->read_xreg(rs2_op.encoding_value_)));
+  memory.write64(addr, static_cast<uint64_t>(h->read_xreg(rs2_op.encoding_value_)));
 }
 
 // I-type ALU instructions
@@ -524,7 +535,8 @@ void SrliInst::execute_impl(HartState &ctx) {
 
 SraiInst::SraiInst(uint32_t raw)
     : IType("srai", raw, make_exec_fn<SraiInst>()), rd(64, OperandType::OPR_GPR, inst_.rd),
-      rs1(64, OperandType::OPR_GPR, inst_.rs1), imm_op(12, OperandType::OPR_IMM, imm()) {
+      rs1(64, OperandType::OPR_GPR, inst_.rs1),
+      imm_op(6, OperandType::OPR_IMM, inst_.imm11_0 & 0x3f) {
   dst_operands_[0] = &rd;
   src_operands_[0] = &rs1;
   src_operands_[1] = &imm_op;
@@ -534,7 +546,7 @@ SraiInst::SraiInst(uint32_t raw)
 
 void SraiInst::execute_impl(HartState &ctx) {
   auto *h = as_hart(ctx);
-  int shamt = imm() & 0x3f;
+  int shamt = imm_op.encoding_value_;
   h->write_xreg(rd.encoding_value_,
                 arithmetic_right_shift(h->read_xreg(rs1.encoding_value_), shamt));
 }

@@ -44,6 +44,7 @@ target_link_libraries(
 rj_add_object_library(rocjitsu_executable
     executable.cpp
 )
+target_link_libraries(rocjitsu_executable PUBLIC ZLIB::ZLIB zstd::libzstd)
 
 # CFG construction and dataflow share indirect-target discovery. Keep them in
 # one object group; neither depends on the DBT/DBI transformation layer.
@@ -52,16 +53,19 @@ rj_add_object_library(rocjitsu_analysis
     kernel_scope.cpp
     relocation_function_table.cpp
     scoped_cfg_edges.cpp
+    text_padding.cpp
     analysis/def_use_chain.cpp
     analysis/exec_state.cpp
     analysis/free_registers.cpp
     analysis/gfx1250_vgpr_msb.cpp
     analysis/indirect_branch_discovery.cpp
     analysis/instruction_boundaries.cpp
+    analysis/static_barriers.cpp
     analysis/liveness.cpp
 )
 
 rj_add_object_library(rocjitsu_code
+    kernel_descriptor_rsrc3.cpp
     rj_code.cpp
     builders/instruction_builder.cpp
     dbt/binary_translator.cpp
@@ -87,6 +91,12 @@ rj_add_object_library(rocjitsu_code
     dbt/waitcnt_translator.cpp
     patch/code_object_patcher.cpp
     patch/checked_text_edits.cpp
+    patch/fault_injection/drop_barrier.cpp
+    patch/fault_injection/fault_mutation_context.cpp
+    patch/fault_injection/lds_wrong_address.cpp
+    patch/fault_injection/ordinary_wrong_address.cpp
+    patch/fault_injection/ordinary_acquire.cpp
+    patch/fault_injection/atomic_wrong_address.cpp
     patch/entry_prologue.cpp
     patch/kernel_text_layout.cpp
     patch/log_buffer.cpp

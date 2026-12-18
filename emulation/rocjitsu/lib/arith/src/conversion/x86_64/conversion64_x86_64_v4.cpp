@@ -9,6 +9,7 @@
 #include "conversion/conversion64.h"
 #include "conversion/float_conversion.h"
 #include "conversion/x86_64/lanes.h"
+#include "conversion/x86_64/native.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
 
 #include <immintrin.h>
@@ -26,23 +27,23 @@ void conversion64_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
   constexpr bool to_double = from_integer || Op == Conversion64::FloatToDouble;
   if constexpr (to_double || Op == Conversion64::DoubleToFloat) {
     using V = conversion_simd::Lanes<64>;
-    uint32_t result[to_double ? 2 : 1][32];
     for (int lane = 0; lane < 32; lane += V::size()) {
       V raw = V::load_words(a[0] + lane);
       if constexpr (!to_double) {
         raw |= V::load_words(a[1] + lane) << 32;
       }
-      V bits = conversion_detail::convert64<Op>(raw, flags, mode, quiet_nan);
-      bits.store_words(result[0] + lane);
+      V bits;
       if constexpr (to_double) {
-        (bits >> 32).store_words(result[1] + lane);
+        bits = conversion_simd::to_double<Op>(raw, flags, mode, quiet_nan);
+      } else {
+        bits = conversion_simd::double_to_float(raw, flags, mode);
       }
-    }
-    // Snapshot the wave before stores: either destination may alias either source VGPR.
-    using W = conversion_simd::Lanes<32>;
-    for (int reg = 0; reg < (to_double ? 2 : 1); ++reg) {
-      for (int lane = 0; lane < 32; lane += W::size()) {
-        W(result[reg] + lane).store(d[reg] + lane, exec_mask >> lane);
+      // Consume both source words before either store. Whole-VGPR aliases
+      // cannot affect another lane group, so a wave-sized snapshot is unnecessary.
+      const auto lane_exec_mask = __mmask8(exec_mask >> lane);
+      _mm256_mask_storeu_epi32(d[0] + lane, lane_exec_mask, bits.low_words());
+      if constexpr (to_double) {
+        _mm256_mask_storeu_epi32(d[1] + lane, lane_exec_mask, (bits >> 32).low_words());
       }
     }
   } else {
@@ -53,8 +54,10 @@ void conversion64_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
       auto high = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[1] + lane));
       auto raw = _mm512_or_si512(_mm512_cvtepu32_epi64(low),
                                  _mm512_slli_epi64(_mm512_cvtepu32_epi64(high), 32));
-      raw = _mm512_and_si512(raw, _mm512_set1_epi64(mode & RJ_ARITH_ALU_ABS_A ? INT64_MAX : -1));
-      raw = _mm512_xor_si512(raw, _mm512_set1_epi64(mode & RJ_ARITH_ALU_NEG_A ? INT64_MIN : 0));
+      raw = _mm512_and_si512(
+          raw, _mm512_set1_epi64(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT64_MAX : -1));
+      raw = _mm512_xor_si512(raw,
+                             _mm512_set1_epi64(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT64_MIN : 0));
       auto value = _mm512_castsi512_pd(raw);
       __m256i output;
       if constexpr (Op == Conversion64::DoubleToUnsigned) {
