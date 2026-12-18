@@ -6,15 +6,17 @@
 // a user.
 //
 // A test describes the file with an UpstreamSource, gets the original with FetchUpstream(), and
-// compares the definitions it relies on, using the readers below. When upstream cannot be fetched
-// the test reports UNVERIFIED with the reason (ReportUnableToVerify) and passes, so an outage does
-// not fail unrelated changes. The original is fetched from `url`, then `fallback_url`, with the
-// first of curl, wget and python3 found on PATH, one attempt each and no retry. The environment
-// variable named by `local_file_env` supplies a local copy instead.
+// compares the definitions it relies on, using the readers below. When upstream cannot be fetched,
+// or returns something that is not the file, the test reports UNVERIFIED with the reason
+// (ReportUnableToVerify) and passes, so an outage does not fail unrelated changes. The original is
+// fetched from `url`, then `fallback_url`, with the first of curl, wget and python3 found on PATH,
+// one attempt each and no retry. The environment variable named by `local_file_env` supplies a
+// local copy instead.
 
 #ifndef TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_UTILS_H_
 #define TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_UTILS_H_
 
+#include <cstddef>
 #include <istream>
 #include <map>
 #include <string>
@@ -31,6 +33,11 @@ struct UpstreamSource {
   const char* last_verified_commit;       // upstream commit that last changed it when last compared
   const char* last_verified_commit_date;  // that commit's day, YYYY-MM-DD
   const char* last_verified_on;           // the day of that comparison, YYYY-MM-DD
+  // Text that identifies the original, such as its include guard. A fetch containing none of it is
+  // not the file (a proxy or login page) and counts as failed. List lines that identify the file,
+  // not the definitions a test compares, or a change upstream would read as a failed fetch.
+  const char* const* expected_text;
+  size_t expected_text_count;
 };
 
 struct FetchResult {

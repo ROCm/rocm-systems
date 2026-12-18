@@ -138,6 +138,13 @@ struct SampleLine {
 
 constexpr size_t kPayloadBufferSize = 256;  // larger than any message the tests build
 
+// Lines that identify kfd_ioctl.h, present in every kernel since it was added (v3.19). Only a fetch
+// with none of them is rejected, so renaming one upstream does not hide a change.
+constexpr const char* kKfdIoctlExpectedText[] = {
+    "#define KFD_IOCTL_H_INCLUDED",  // the include guard, near the top
+    "AMDKFD_COMMAND_END",            // the last ioctl number, near the bottom
+};
+
 // kfd_event_formats.h matched this upstream file for its KFD_EVENT_FMT_* macros, and rocm_smi's
 // kfd_ioctl.h for the SMI event enums and ioctl definitions. Update last_verified_commit and the
 // two dates when both copies are refreshed from upstream.
@@ -152,6 +159,8 @@ constexpr UpstreamSource kKfdIoctlUpstream = {
     "5b1541c7b0dae224bec29c626ca31a0c31b57d6b",
     "2026-08-12",
     "2026-12-02",
+    kKfdIoctlExpectedText,
+    std::size(kKfdIoctlExpectedText),
 };
 
 // Where the tests package installs the two local headers, relative to the test binary.
@@ -930,6 +939,22 @@ TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
       << KfdRefreshSteps(
              "Copy the changed enums (kfd_smi_event and the trigger enums) into "
              "rocm_smi/include/rocm_smi/kfd_ioctl.h.");
+}
+
+// What this checks, offline: rocm_smi's kfd_ioctl.h contains every line in kKfdIoctlExpectedText,
+// which the drift checks use to tell the kernel header from a proxy or login page. How a mismatch
+// shows: the test FAILS and names the missing line, so the list is updated when the copy is
+// refreshed.
+TEST(GpuUnit, KFD_EVENT_FMT__CommittedHeaderHasEveryExpectedText) {
+  const std::string library_path = LibraryKfdHeaderPath();
+  const std::string text = ReadTextFile(library_path);
+  ASSERT_FALSE(text.empty()) << library_path << " is missing or empty";
+  for (const char* expected : kKfdIoctlExpectedText) {
+    EXPECT_NE(text.find(expected), std::string::npos)
+        << library_path << " does not contain \"" << expected
+        << "\". If upstream renamed it, update kKfdIoctlExpectedText to a line that still "
+           "identifies kfd_ioctl.h.";
+  }
 }
 
 // What this checks: the definitions the library's SMI event ioctls are built from, in rocm_smi's

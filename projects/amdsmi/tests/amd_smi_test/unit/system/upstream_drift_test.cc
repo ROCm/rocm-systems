@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Checks the readers and the fetch override in test_upstream_drift_utils.h with inline text.
-// Nothing here uses the network: the fetch tests set the source's local-file variable, so
-// FetchUpstream() never downloads.
+// Nothing here uses the network: the fetch tests set the source's local-file variable, or put a
+// fake curl first on PATH, so FetchUpstream() never downloads.
 
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 
@@ -30,6 +31,9 @@ using amd::smi::testing::UpstreamSource;
 
 constexpr const char* kSha = "5b1541c7b0dae224bec29c626ca31a0c31b57d6b";
 
+// Lines that identify the sample file; the fetch tests' files contain the first.
+constexpr const char* kSampleExpectedText[] = {"#define SAMPLE", "SAMPLE_END"};
+
 // FetchUpstream() caches by `url`, so each test that fetches uses its own.
 UpstreamSource SourceFor(const char* url, const char* local_file_env) {
   return {"sample.h",
@@ -39,7 +43,9 @@ UpstreamSource SourceFor(const char* url, const char* local_file_env) {
           local_file_env,
           kSha,
           "2026-08-12",
-          "2026-12-02"};
+          "2026-12-02",
+          kSampleExpectedText,
+          std::size(kSampleExpectedText)};
 }
 
 // Sets an environment variable for one test.
@@ -67,6 +73,83 @@ class ScopedTempFile {
 
  private:
   std::filesystem::path path_;
+};
+
+// Puts a fake curl first on PATH for one test, so the fetch code's download path runs without the
+// network. The fake prints `reply` when the URL contains `match`, and `otherwise` for any other
+// URL. PATH is restored and the files are removed when the test ends.
+class ScopedFakeCurl {
+ public:
+  ScopedFakeCurl(const std::string& match, const std::string& reply, const std::string& otherwise) {
+    if (!MakeTempDir()) {
+      skip_reason_ = "cannot create a temporary directory for a fake curl";
+      return;
+    }
+    const std::string match_file = dir_ + "/match.txt";
+    const std::string otherwise_file = dir_ + "/otherwise.txt";
+    WriteFile(match_file, reply);
+    WriteFile(otherwise_file, otherwise);
+
+    // $* is every argument curl was given, including the URL.
+    std::string script = "#!/bin/sh\n";
+    script += "case \"$*\" in\n";
+    script += "  *" + match + "*) cat '" + match_file + "' ;;\n";
+    script += "  *) cat '" + otherwise_file + "' ;;\n";
+    script += "esac\n";
+    const std::string curl = dir_ + "/curl";
+    WriteExecutable(curl, script);
+    // Without this, the fetch would find the real curl on PATH and use the network.
+    if (access(curl.c_str(), X_OK) != 0) {
+      skip_reason_ = "cannot run a program from " + dir_ +
+                     " (mounted noexec?); set TMPDIR to a directory that allows it";
+      return;
+    }
+    PrependToPath(dir_);
+  }
+
+  ~ScopedFakeCurl() {
+    if (path_changed_) {
+      setenv("PATH", old_path_.c_str(), 1);
+    }
+    if (!dir_.empty()) {
+      std::filesystem::remove_all(dir_);
+    }
+  }
+
+  // Empty when the fake curl is first on PATH; otherwise why the test should skip.
+  const std::string& skip_reason() const { return skip_reason_; }
+
+ private:
+  bool MakeTempDir() {
+    std::string dir =
+        (std::filesystem::temp_directory_path() / "upstream_drift_curl_XXXXXX").string();
+    if (mkdtemp(&dir[0]) == nullptr) {
+      return false;
+    }
+    dir_ = dir;
+    return true;
+  }
+
+  static void WriteFile(const std::string& path, const std::string& text) {
+    std::ofstream(path) << text << "\n";
+  }
+
+  static void WriteExecutable(const std::string& path, const std::string& text) {
+    WriteFile(path, text);
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  }
+
+  void PrependToPath(const std::string& dir) {
+    const char* path = std::getenv("PATH");
+    old_path_ = path != nullptr ? path : "";
+    setenv("PATH", (dir + ":" + old_path_).c_str(), 1);
+    path_changed_ = true;
+  }
+
+  std::string dir_;
+  std::string old_path_;
+  bool path_changed_ = false;
+  std::string skip_reason_;
 };
 
 TEST(SystemUnit, UPSTREAM_DRIFT__ParseEnumReadsValuesAndImplicitSteps) {
@@ -179,6 +262,68 @@ TEST(SystemUnit, UPSTREAM_DRIFT__FetchReportsAMissingLocalFile) {
   const FetchResult& fetched = FetchUpstream(source);
   EXPECT_TRUE(fetched.text.empty());
   EXPECT_NE(fetched.unable_reason.find("AMDSMI_UPSTREAM_DRIFT_TEST_MISSING"), std::string::npos)
+      << fetched.unable_reason;
+}
+
+// A proxy or login page answers 200 with its own page; without the expected text it is not the
+// file.
+TEST(SystemUnit, UPSTREAM_DRIFT__FetchRejectsTextWithNoneOfTheExpectedText) {
+  const ScopedTempFile file("<html><body>Access to this site is blocked.</body></html>\n");
+  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_PROXY", file.path());
+  const UpstreamSource source =
+      SourceFor("https://example.invalid/proxy", "AMDSMI_UPSTREAM_DRIFT_TEST_PROXY");
+
+  const FetchResult& fetched = FetchUpstream(source);
+  EXPECT_TRUE(fetched.text.empty());
+  EXPECT_NE(fetched.unable_reason.find("contains none of \"#define SAMPLE\", \"SAMPLE_END\""),
+            std::string::npos)
+      << fetched.unable_reason;
+  EXPECT_NE(fetched.unable_reason.find("is not sample.h"), std::string::npos)
+      << fetched.unable_reason;
+}
+
+// One expected line is enough, so renaming another upstream still lets the file be compared.
+TEST(SystemUnit, UPSTREAM_DRIFT__FetchAcceptsTextWithAnyOfTheExpectedText) {
+  const ScopedTempFile file("#define SAMPLE 1\n#define SAMPLE_LAST 1\n");  // no SAMPLE_END
+  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_RENAMED", file.path());
+  const UpstreamSource source =
+      SourceFor("https://example.invalid/renamed", "AMDSMI_UPSTREAM_DRIFT_TEST_RENAMED");
+
+  const FetchResult& fetched = FetchUpstream(source);
+  EXPECT_TRUE(fetched.unable_reason.empty()) << fetched.unable_reason;
+  EXPECT_FALSE(fetched.text.empty());
+}
+
+// A download that is not the file falls back to the next source, as a failed download does.
+TEST(SystemUnit, UPSTREAM_DRIFT__FetchFallsBackWhenTheFirstDownloadIsNotTheFile) {
+  const ScopedFakeCurl curl("/proxied", "<html>blocked</html>", "#define SAMPLE 1");
+  if (!curl.skip_reason().empty()) GTEST_SKIP() << curl.skip_reason();
+  const UpstreamSource source =
+      SourceFor("https://example.invalid/proxied", "AMDSMI_UPSTREAM_DRIFT_TEST_UNSET");
+
+  const FetchResult& fetched = FetchUpstream(source);
+  EXPECT_TRUE(fetched.unable_reason.empty()) << fetched.unable_reason;
+  EXPECT_NE(fetched.text.find("#define SAMPLE 1"), std::string::npos) << fetched.text;
+  EXPECT_NE(fetched.upstream_commit.find("primary source failed: the download contains none of"),
+            std::string::npos)
+      << fetched.upstream_commit;
+}
+
+// When no source returns the file, the fetch fails and names each source's reason.
+TEST(SystemUnit, UPSTREAM_DRIFT__FetchFailsWhenNoDownloadIsTheFile) {
+  const ScopedFakeCurl curl("example.invalid", "<html>blocked</html>", "<html>blocked</html>");
+  if (!curl.skip_reason().empty()) GTEST_SKIP() << curl.skip_reason();
+  const UpstreamSource source =
+      SourceFor("https://example.invalid/proxied-both", "AMDSMI_UPSTREAM_DRIFT_TEST_UNSET");
+
+  const FetchResult& fetched = FetchUpstream(source);
+  EXPECT_TRUE(fetched.text.empty());
+  EXPECT_NE(fetched.unable_reason.find(
+                "https://example.invalid/proxied-both: the download contains none of"),
+            std::string::npos)
+      << fetched.unable_reason;
+  EXPECT_NE(fetched.unable_reason.find("https://example.invalid/fallback: the download contains"),
+            std::string::npos)
       << fetched.unable_reason;
 }
 

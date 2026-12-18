@@ -258,22 +258,43 @@ std::string LatestUpstreamCommit(const UpstreamSource& source) {
   return sha + " (" + date + ")";
 }
 
+// `fetched`, or a failed fetch when its text contains none of the source's expected text. `what`
+// names the text in the reason, such as "the download" or "file /path".
+FetchResult RequireExpectedText(FetchResult fetched, const UpstreamSource& source,
+                                const std::string& what) {
+  if (!fetched.unable_reason.empty() || source.expected_text_count == 0) {
+    return fetched;
+  }
+  std::string listed;
+  for (size_t i = 0; i < source.expected_text_count; ++i) {
+    if (fetched.text.find(source.expected_text[i]) != std::string::npos) {
+      return fetched;
+    }
+    listed += std::string(i == 0 ? "" : ", ") + "\"" + source.expected_text[i] + "\"";
+  }
+  return FetchFailed(what + " contains none of " + listed + ", so it is not " + source.file +
+                     " (a proxy or login page?)");
+}
+
 FetchResult Fetch(const UpstreamSource& source) {
   if (const char* local = std::getenv(source.local_file_env)) {
     std::string text = ReadTextFile(local);
     if (text.empty()) {
       return FetchFailed(std::string(source.local_file_env) + "=" + local + " is missing or empty");
     }
-    FetchResult result = Fetched(text, std::string("file ") + local);
-    result.upstream_commit = "not looked up (local file)";
+    FetchResult result = RequireExpectedText(Fetched(text, std::string("file ") + local), source,
+                                             std::string("file ") + local);
+    if (result.unable_reason.empty()) {
+      result.upstream_commit = "not looked up (local file)";
+    }
     return result;
   }
-  FetchResult result = FetchUrl(source.url);
+  FetchResult result = RequireExpectedText(FetchUrl(source.url), source, "the download");
   if (result.unable_reason.empty()) {
     result.upstream_commit = LatestUpstreamCommit(source);
     return result;
   }
-  FetchResult fallback = FetchUrl(source.fallback_url);
+  FetchResult fallback = RequireExpectedText(FetchUrl(source.fallback_url), source, "the download");
   if (fallback.unable_reason.empty()) {
     fallback.upstream_commit = "unknown (primary source failed: " + result.unable_reason + ")";
   } else {

@@ -314,11 +314,19 @@ also has a limit on how long it waits to connect. Both limits are defined in
 makes at most two downloads, so on a slow or unreachable network it adds at most twice the download
 limit to a run; a working link takes well under a second.
 
+A download can succeed and still not be the file: a proxy or login page answers 200 with its own
+page. Each source lists `expected_text`, lines that identify the file such as its include guard,
+and a fetch whose text contains none of them counts as failed, with that reason: the next source is
+tried, and if none is the file the test is `UNVERIFIED`. One line is enough, so a rename upstream
+does not hide a change. List lines that identify the file, never the definitions the test
+compares, and keep them in the committed copy (`KFD_EVENT_FMT__CommittedHeaderHasEveryExpectedText`
+checks this for `kfd_ioctl.h`).
+
 **To add one:**
 
-1. Describe the file with an `UpstreamSource`: its URLs, the offline variable and the last
-   verified upstream commit and dates. `history_feed_url` is kernel.org cgit's Atom feed and is
-   required today.
+1. Describe the file with an `UpstreamSource`: its URLs, the offline variable, the last verified
+   upstream commit and dates, and `expected_text`. `history_feed_url` is kernel.org cgit's Atom
+   feed and is required today.
 2. Get the original with `FetchUpstream()`. If `unable_reason` is not empty, call
    `ReportUnableToVerify()` and return.
 3. Compare the definitions the code relies on with `ParseEnum`, `ExtractDefine` and
