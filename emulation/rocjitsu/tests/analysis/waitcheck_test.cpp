@@ -8621,6 +8621,45 @@ TEST(WaitcheckTest, Gfx942ChecksConsumerInsideNeutralRun) {
   EXPECT_EQ(report.diagnostics.front().section_offset, 7u * sizeof(uint32_t));
 }
 
+TEST(WaitcheckTest, Gfx950ChecksSharedCalleeConsumerInsideNeutralRun) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna4;
+  for (bool waited : {false, true}) {
+    SCOPED_TRACE(waited);
+    std::vector<uint32_t> program{
+        0xbf880001u,
+        0xbf800000u,                                         // s_cbranch_execz +1; s_nop 0
+        build_s_call_b64(30, waited ? 5 : 4, kArch).value(), // First call: no pending load.
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7]
+    };
+    if (waited) {
+      append_gfx950_s_waitcnt_vmcnt_0(program);
+    }
+    program.push_back(build_s_call_b64(30, 1, kArch).value()); // Second call.
+    program.push_back(build_s_endpgm(kArch).value());
+    const uint64_t overwrite_offset = (program.size() + 1) * sizeof(uint32_t);
+    program.insert(program.end(), {
+                                      0xbf800000u, // s_nop 0
+                                      0x7e080280u, // v_mov_b32 v4, 0
+                                      0xbf800000u, // s_nop 0
+                                      build_s_setpc_b64(30, kArch).value(),
+                                  });
+    const std::vector<uint8_t> image =
+        waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const WaitcheckReport report = analyze_waitcnts(object, kArch);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (waited) {
+      EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+    } else {
+      ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+      EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+      EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::Def);
+      EXPECT_EQ(report.diagnostics.front().section_offset, overwrite_offset);
+    }
+  }
+}
+
 TEST(WaitcheckTest, UnrelatedScalarExecAndKeepsGuardedWaitProof) {
   std::vector<uint32_t> program{0xbe872a64}; // s_movrels_b32 s7,s100; dynamic scalar read
   for (uint32_t reg = 4; reg < 90; ++reg) {
