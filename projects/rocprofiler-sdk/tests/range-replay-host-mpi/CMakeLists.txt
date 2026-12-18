@@ -54,6 +54,7 @@ set(CMAKE_HIP_EXTENSIONS OFF)
 set(CMAKE_HIP_STANDARD_REQUIRED ON)
 
 find_package(rocprofiler-sdk REQUIRED COMPONENTS headers shared-library)
+find_package(rocprofiler-sdk-roctx REQUIRED)
 find_package(Threads REQUIRED)
 
 add_library(range-replay-host-mpi-client SHARED)
@@ -75,7 +76,7 @@ target_include_directories(range-replay-host-mpi-testapp
 target_link_libraries(
     range-replay-host-mpi-testapp
     PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
-            rocprofiler-sdk::rocprofiler-sdk-roctx-shared-library
+            rocprofiler-sdk-roctx::rocprofiler-sdk-roctx
             rocprofiler-sdk::tests-build-flags
             Threads::Threads
             ${CMAKE_DL_LIBS}
