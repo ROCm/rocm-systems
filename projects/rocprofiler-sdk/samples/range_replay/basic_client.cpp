@@ -30,7 +30,11 @@ std::atomic<int>      g_status{ROCPROFILER_RANGE_REPLAY_STATUS_LAST};
 std::atomic<uint64_t> g_divergence{0};
 std::atomic<bool>     g_agent_bound{false};
 
-uint64_t pass_count(uint64_t, rocprofiler_user_data_t) { return kPasses; }
+uint64_t
+pass_count(uint64_t, rocprofiler_user_data_t)
+{
+    return kPasses;
+}
 
 void
 range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_data_t*, void*)
@@ -44,10 +48,6 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
        record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
     {
         data->pass_count_cb = pass_count;
-        // Extra passes are host re-executions (sigsetjmp / siglongjmp) of the application's own
-        // code. The application has to open the range with the host-begin macro; main.cpp does
-        // that unless RR_APP_MODE=unarmed.
-        data->host_replay = 1;
         g_configs.fetch_add(1);
         return;
     }
@@ -114,9 +114,9 @@ tool_fini(void*)
     ok = ok && g_status.load() == ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED;
     ok = ok && g_dispatch_count.load() == kRangeDispatches;
     ok = ok && g_agent_bound.load();
-    // The CTest target runs with ROCPROF_RANGE_REPLAY_VERIFY=1, so this is the repeatability check:
-    // the SDK compares what the application's own execution left in device memory against what the
-    // final replayed pass left there.
+    // The CTest target runs with ROCPROFILER_RANGE_REPLAY_VERIFY=1, so this is the repeatability
+    // check: the SDK compares what the application's own execution left in device memory against
+    // what the final replayed pass left there.
     ok = ok && g_divergence.load() == 0;
 
     if(!ok)

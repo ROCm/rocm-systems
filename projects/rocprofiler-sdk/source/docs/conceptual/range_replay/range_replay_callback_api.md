@@ -48,8 +48,7 @@ rocprofiler_status_t rocprofiler_range_replay_end(void);
 **thread-scoped** and do not nest: `begin` on a thread that already has one open returns
 `ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT`, and `end` closes the range belonging to the calling
 thread. Only the dispatches submitted by the marking thread are counted. Extra passes need the range
-to be opened with `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` and the tool to set `host_replay`; see
-[Host range replay](range_replay_host.md).
+to be opened with `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`; see [Host range replay](range_replay_host.md).
 
 `begin` also fails if no context configured a range replay service
 (`ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND`) or if no such context is currently active
@@ -84,7 +83,6 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     uint64_t                          dispatch_count;
     rocprofiler_range_replay_status_t status;
     uint64_t                          divergence_count;
-    int                               host_replay;
 } rocprofiler_callback_tracing_range_replay_data_t;
 ```
 
@@ -100,7 +98,6 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
 | `dispatch_count` | `PASS`, `CLOSE` | dispatches the application's own execution of the range submitted |
 | `status` | `CLOSE` | `REPLAYED`, or why the range was declined |
 | `divergence_count` | `CLOSE` | snapshot regions that differed between pass 0 and the final pass |
-| `host_replay` | `CONFIG` | **tool writes.** Non-zero asks for host replay; zero (the default) runs the range once |
 
 `dispatch_count` at `CLOSE` reports the dispatches *observed* up to a decline. A declined range stops
 counting, but "how many dispatches were in the phase" is still the number the tool wants to see.
@@ -116,7 +113,7 @@ than the first SDK-driven pass.
 | `pass_count_cb` | Effect |
 |---|---|
 | left `NULL` | the range is observed but never re-executed (per-range opt-out) |
-| returns `N > 1` | with `host_replay`, the range is re-executed `N - 1` times after the live run. Without it the range runs once and closes `PACKET_REPLAY_UNSUPPORTED` |
+| returns `N > 1` | the range is re-executed `N - 1` times after the live run |
 | returns `0` | open-ended re-execution; requires `replay_continue_cb` |
 | returns `1` | opt-out, same as `NULL` |
 

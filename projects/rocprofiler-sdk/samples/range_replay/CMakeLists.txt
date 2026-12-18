@@ -74,7 +74,7 @@ endfunction()
 # behind against the state after the final replayed pass, so a between-pass rewind that
 # did not happen shows up as a non-zero divergence count at CLOSE.
 add_range_replay_sample(range-replay-basic basic_client.cpp ENVIRONMENT
-                        "ROCPROF_RANGE_REPLAY_VERIFY=1")
+                        "ROCPROFILER_RANGE_REPLAY_VERIFY=1")
 
 # A different hardware counter on every pass over the same range.
 add_range_replay_sample(range-replay-counters counters_client.cpp)

@@ -27,12 +27,11 @@ end *is* the program, and each extra pass runs it again:
 
 Both sides have to opt in.
 
-The tool sets `host_replay` on the CONFIG record, alongside `pass_count_cb`:
+The tool supplies `pass_count_cb` on the CONFIG record:
 
 ```cpp
 case ROCPROFILER_RANGE_REPLAY_CONFIG:
     data->pass_count_cb = my_pass_count;
-    data->host_replay   = 1;
     break;
 ```
 
@@ -73,9 +72,9 @@ if(sigsetjmp(*static_cast<sigjmp_buf*>(jmpbuf_fn()), 1) == 0)
 consumes the arming whether or not host replay is then used, so a buffer from an earlier range is
 never a jump target.
 
-| Tool sets `host_replay` | Application armed the jump | Result |
+| Tool asks for passes (> 1 or 0) | Application armed the jump | Result |
 |---|---|---|
-| no | either | one run, `PACKET_REPLAY_UNSUPPORTED` when the tool asked for more than one pass (`NO_PASS_COUNT` when it opted out) |
+| no | either | one run, `NO_PASS_COUNT` |
 | yes | yes | host replay |
 | yes | no | declined, `HOST_JMP_NOT_SET` (the range runs once) |
 
@@ -97,7 +96,7 @@ and registers it.
 
 No exit snapshot is taken or restored. The last pass re-ran the host code as well, so host and
 device state at the end are consistent with each other, and the application continues from them.
-For a deterministic range they are what pass 0 produced. With `ROCPROF_RANGE_REPLAY_VERIFY=1`, the
+For a deterministic range they are what pass 0 produced. With `ROCPROFILER_RANGE_REPLAY_VERIFY=1`, the
 device and registered-host digests at the end of the last pass are compared with the end of pass 0.
 Any difference is reported as `divergence_count` on CLOSE.
 
@@ -116,10 +115,7 @@ Any difference is reported as `divergence_count` on CLOSE.
 | Queue interposition (write-pointer virtualization) is in use | `UNSUPPORTED_QUEUE_PATH` |
 
 A range is not declined for using several queues or agents, a HIP graph launch, a long range, or a
-copy made by the range's own thread. The statuses `MULTI_QUEUE`, `MULTI_AGENT`, `GRAPH_LAUNCH`,
-`PROGRAM_TOO_LARGE`, `UNKNOWN_KERNARG_SIZE` and `STAGING_FAILED` belonged to the packet re-submit
-path that has been removed. They stay in the public enum so the numbering of the other statuses
-does not change, but the SDK no longer reports them.
+copy made by the range's own thread.
 
 A decline detected at the end of a re-executed pass stops the range there. CLOSE reports the reason,
 and the PASS callbacks already delivered stand.
@@ -130,9 +126,10 @@ Host replay fences the compute queues of every GPU, not only the ones the range 
 still running on another stream or another GPU at `begin` or at the end of a pass therefore holds
 the range in that fence until the kernel finishes or the fence times out. A fence waits at most
 `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS` milliseconds in total, over all of its queues and
-GPUs and including any wait for room in a full queue, and then declines the range with
-`CONCURRENT_DISPATCH`. The default is 60000 (60 seconds). The application keeps running, and the
-range runs once.
+GPUs (including any re-fence retries and any wait for room in a full queue), and then declines the
+range with `FENCE_TIMEOUT`. While a queue is pinned for fencing, a concurrent `hipStreamDestroy` on
+that queue blocks until the fence completes or hits the deadline. The default is 60000 (60 seconds).
+The application keeps running, and the range runs once.
 
 If other GPUs run kernels longer than the range can usefully wait, a lower value turns that stall
 into a quick decline, for example `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000`. A value
@@ -210,10 +207,9 @@ range's runtime. See [Performance](range_replay_performance.md).
   open-ended pass count stopped by `replay_continue_cb`, and a local counter stop. The checks are
   that every pass ends with the same device checksum and host state and that registered host state
   was rewound. They also check the PASS order, a divergence count of 0, and the exact counter record
-  count. Two negative variants check that a tool which does not set `host_replay` does not replay
-  the range, and that an unarmed application declines `HOST_JMP_NOT_SET`.
+  count. A negative variant checks that an unarmed application declines `HOST_JMP_NOT_SET`.
 - `test-range-replay-host-fence-timeout`, in the same directory, sets
   `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000` and opens a range while a kernel on another
-  stream spins on a flag in host memory. The range must decline with `CONCURRENT_DISPATCH` after
+  stream spins on a flag in host memory. The range must decline with `FENCE_TIMEOUT` after
   about a second and run once. Its body releases the kernel, and a second range opened after that
   must replay every pass from the restored state.

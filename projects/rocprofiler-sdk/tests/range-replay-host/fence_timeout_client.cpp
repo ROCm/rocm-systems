@@ -24,7 +24,7 @@
  * @file tests/range-replay-host/fence_timeout_client.cpp
  *
  * @brief LD_PRELOAD tool for fence_timeout.cpp. Asks for host replay of both of its ranges and
- * checks that the one opened while a kernel still ran declined with CONCURRENT_DISPATCH without a
+ * checks that the one opened while a kernel still ran declined with FENCE_TIMEOUT without a
  * replayed pass, and that the one opened after it replayed every pass.
  */
 
@@ -79,7 +79,11 @@ seen(uint64_t range_id)
     return nullptr;
 }
 
-uint64_t pass_count(uint64_t, rocprofiler_user_data_t) { return kPasses; }
+uint64_t
+pass_count(uint64_t, rocprofiler_user_data_t)
+{
+    return kPasses;
+}
 
 void
 range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_data_t*, void*)
@@ -102,10 +106,7 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
 
     switch(record.operation)
     {
-        case ROCPROFILER_RANGE_REPLAY_CONFIG:
-            p->pass_count_cb = pass_count;
-            p->host_replay   = 1;
-            break;
+        case ROCPROFILER_RANGE_REPLAY_CONFIG: p->pass_count_cb = pass_count; break;
         case ROCPROFILER_RANGE_REPLAY_CLOSE:
             range->closes.fetch_add(1);
             range->status.store(static_cast<int>(p->status));
@@ -174,7 +175,7 @@ void
 tool_fini(void*)
 {
     const bool blocked =
-        check_range("blocked", g_blocked, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH, 0);
+        check_range("blocked", g_blocked, ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT, 0);
     const bool replayed =
         check_range("replayed", g_replayed, ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED, kPasses - 1);
     fprintf(stderr, blocked && replayed ? "[rr-fence] PASS\n" : "[rr-fence] FAIL\n");

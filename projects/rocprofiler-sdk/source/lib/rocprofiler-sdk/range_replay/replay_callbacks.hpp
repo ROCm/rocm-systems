@@ -69,9 +69,6 @@ struct range_plan_t
     // True when the tool asked for more than the application's own execution. A range with
     // replay_requested == false still closes with a CLOSE status.
     bool replay_requested = false;
-    // Tool set host_replay during CONFIG. Extra passes re-enter the caller's frame via siglongjmp.
-    // Without it a range runs once and closes PACKET_REPLAY_UNSUPPORTED.
-    bool host_replay = false;
 };
 
 // Per-pass callback state, populated during PASS PHASE_ENTER and reused for PASS PHASE_EXIT so the

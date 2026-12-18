@@ -160,7 +160,7 @@ main()
     // leaves a different number here.
     //
     // That the passes agree with each other is what divergence checking reports, which is why the
-    // basic sample runs with ROCPROF_RANGE_REPLAY_VERIFY=1.
+    // basic sample runs with ROCPROFILER_RANGE_REPLAY_VERIFY=1.
     if(acc_h != kExpectedResult)
     {
         fprintf(stderr,
