@@ -228,8 +228,15 @@ cannot redirect that walk to a later session.
 Nonzero-VMID gfx950 and gfx1250 translations rewalk their page tables on
 each query. The functional model has no retained UTC/TLB entries for a hub
 invalidation to discard before its ACK. Any future translation cache must be
-a separate Simdojo hardware component reached by the versioned hub request;
-its selected VMID state must retire before the hub exposes completion.
+a separate Simdojo hardware component reached by the versioned hub request.
+Its selected VMID state must retire before the hub exposes completion.
+
+On gfx950 a process TLB flush can land in the middle of a large HIP copy.
+If the root is unchanged, the hub waits for the current synchronous SDMA
+access. The packet keeps its byte offset and walks the updated page tables
+for the rest of the copy. A packet that has prepared a deferred peer
+transfer still loses its snapshot on a flush, as do compute dispatches
+and packets pinned to an older root.
 
 The PCI function is a Simdojo component. Versioned IP block adapters own the
 register claims and control handshakes for the blocks the discovery table
