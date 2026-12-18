@@ -38,10 +38,13 @@ setFlag(Flag &flag)
 TEST(HipFileThreadSafety, WaitReturnsWhenNotified)
 {
     Flag flag;
-    auto setter = std::async(std::launch::async, [&flag] { setFlag(flag); });
 
+    // The setter starts while the mutex is held, so it can't set the flag until the wait releases the
+    // mutex, and the loop always waits at least once
+    std::future<void> setter;
     {
         ScopedLock<Mutex> lock{flag.mutex};
+        setter = std::async(std::launch::async, [&flag] { setFlag(flag); });
         while (!flag.set) {
             flag.changed.wait(flag.mutex);
         }
@@ -52,11 +55,14 @@ TEST(HipFileThreadSafety, WaitReturnsWhenNotified)
 TEST(HipFileThreadSafety, WaitUntilReturnsWhenNotified)
 {
     Flag       flag;
-    auto       setter   = std::async(std::launch::async, [&flag] { setFlag(flag); });
     const auto deadline = std::chrono::steady_clock::now() + 1min;
 
+    // As in WaitReturnsWhenNotified. Declared before the lock, so that if the assertion returns, the lock
+    // is released before the future's destructor waits for the setter.
+    std::future<void> setter;
     {
         ScopedLock<Mutex> lock{flag.mutex};
+        setter = std::async(std::launch::async, [&flag] { setFlag(flag); });
         while (!flag.set) {
             ASSERT_EQ(flag.changed.waitUntil(flag.mutex, deadline), std::cv_status::no_timeout);
         }
