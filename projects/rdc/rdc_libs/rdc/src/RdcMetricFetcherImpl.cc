@@ -484,6 +484,25 @@ static bool is_partition_of_split_gpu(uint32_t gpu_index) {
          }) > 1;
 }
 
+// The rounded mean of the busy percentages of a row of XCCs or decoders, without those that have
+// no reading (the maximum of their type). AMDSMI_STATUS_NO_DATA when none has one.
+template <typename T, size_t N>
+static amdsmi_status_t rounded_mean_busy(const T (&row)[N], int64_t* mean) {
+  uint64_t sum = 0;
+  uint64_t count = 0;
+  for (const T busy : row) {
+    if (!smi_not_available(busy)) {
+      sum += busy;
+      count++;
+    }
+  }
+  if (count == 0) {
+    return AMDSMI_STATUS_NO_DATA;
+  }
+  *mean = static_cast<int64_t>((sum + count / 2) / count);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
 // The GFX activity of a partition: the rounded mean busy percentage of the XCCs its own partition
 // metrics report. AMD SMI puts a partition's own XCCs in xcp_stats[0], and UINT32_MAX for an XCC
 // without a reading. AMDSMI_STATUS_NO_DATA when no XCC has one.
@@ -494,19 +513,20 @@ static amdsmi_status_t read_partition_gfx_activity(amdsmi_processor_handle proce
   if (status != AMDSMI_STATUS_SUCCESS) {
     return status;
   }
-  uint64_t sum = 0;
-  uint64_t count = 0;
-  for (const uint32_t busy : metrics.xcp_stats[0].gfx_busy_inst) {
-    if (!smi_not_available(busy)) {
-      sum += busy;
-      count++;
-    }
+  return rounded_mean_busy(metrics.xcp_stats[0].gfx_busy_inst, activity);
+}
+
+// The decoder activity of a partition, the same way: the rounded mean busy percentage of the
+// decoders (VCNs) in xcp_stats[0] of its own partition metrics, UINT16_MAX for one without a
+// reading.
+static amdsmi_status_t read_partition_decoder_activity(amdsmi_processor_handle processor_handle,
+                                                       int64_t* activity) {
+  amdsmi_gpu_metrics_t metrics = {};
+  const amdsmi_status_t status = amdsmi_get_gpu_partition_metrics_info(processor_handle, &metrics);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
   }
-  if (count == 0) {
-    return AMDSMI_STATUS_NO_DATA;
-  }
-  *activity = static_cast<int64_t>((sum + count / 2) / count);
-  return AMDSMI_STATUS_SUCCESS;
+  return rounded_mean_busy(metrics.xcp_stats[0].vcn_busy, activity);
 }
 
 rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
@@ -1557,6 +1577,28 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   // is the whole GPU.
   if (info.instance_index >= num_partitions) {
     return fail(AMDSMI_STATUS_NO_DATA);
+  }
+
+  // A partition's GFX and decoder activity come from its own partition metrics, read with its own
+  // handle, as its memory below. The whole GPU's gpu_metrics hold a row of them per partition only
+  // in gpu_metrics 1.8: from 1.9 on, AMD SMI puts every XCC and decoder of the GPU in xcp_stats[0]
+  // and nothing in the other rows, so that partition 0 read the whole GPU's activity and the others
+  // none. A partition without metrics of its own (not supported, as with a driver that has none)
+  // still reads its row of the whole GPU's, below. One whose own read fails or has no reading has
+  // no value, never another scope's.
+  if (field_id == RDC_FI_GPU_UTIL || field_id == RDC_FI_GPU_MM_DEC_UTIL) {
+    amdsmi_processor_handle part_handle = {};
+    amdsmi_status_t own = get_processor_handle_from_id(gpu_index, &part_handle);
+    if (own == AMDSMI_STATUS_SUCCESS) {
+      own = field_id == RDC_FI_GPU_UTIL
+                ? read_partition_gfx_activity(part_handle, &value->value.l_int)
+                : read_partition_decoder_activity(part_handle, &value->value.l_int);
+    }
+    if (own != AMDSMI_STATUS_NOT_SUPPORTED) {
+      value->type = INTEGER;
+      value->status = own;
+      return Smi2RdcError(own);
+    }
   }
 
   // gpu_metrics needs the socket-primary (whole-GPU) handle; xcp_stats[] is indexed by

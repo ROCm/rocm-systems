@@ -28,6 +28,8 @@ from test_fake_gpu import (  # noqa: F401 (tools is a fixture)
 )
 
 RDC_FI_GPU_CLOCK = 100
+RDC_FI_GPU_UTIL = 500
+RDC_FI_GPU_MM_DEC_UTIL = 504
 RDC_HEALTH_EEPROM_CONFIG_VALID = 3005
 
 
@@ -49,6 +51,19 @@ def _partition_clocks(stdout):
     return dict(re.findall(r"^(g\d+\.\d+)\s+(\S+)\s*$", stdout, re.M))
 
 
+def _partition_rows(stdout):
+    """{partition: {column: value}} from `rdci dmon` rows such as `g0.3  100  30`."""
+    header, rows = None, {}
+    for line in stdout.splitlines():
+        cols = line.split()
+        if cols and cols[0] == "GPU":
+            header = cols
+        elif header and cols and re.fullmatch(r"g\d+\.\d+", cols[0]):
+            assert len(cols) == len(header), f"malformed dmon row {line!r} in:\n{stdout}"
+            rows[cols[0]] = dict(zip(header[1:], cols[1:]))
+    return rows
+
+
 def test_eeprom_validity_reads_1(tools, tmp_path):  # noqa: F811 (fixture)
     d = Rdcd(tools, tmp_path).start()
     try:
@@ -66,6 +81,69 @@ def test_partition_clocks_skip_unavailable_readings(tools, tmp_path):  # noqa: F
         out = d.ok("dmon", "-e", str(RDC_FI_GPU_CLOCK), "-i", "g0.0,g0.1,g0.2,g0.3", "-c", "1")
         want = str(golden.expected(RDC_FI_GPU_CLOCK, 0))
         assert _partition_clocks(out) == {f"g0.{p}": want for p in range(4)}, out
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
+# Partition instances report their own GFX (GPU_UTIL) and decoder (MM_DEC_UTIL) activity: that of
+# the XCCs and decoders their own partition metrics report. The fake's gpu_metrics hold every XCC
+# and decoder of the GPU in xcp_stats[0], as amd-smi reports gpu_metrics 1.9 and later: read from
+# there, partition 0 showed the whole GPU's mean and the others N/A. Without partition metrics, as
+# with a driver that has none, a partition reads its row of gpu_metrics 1.8, as before.
+@pytest.mark.parametrize(
+    "parts,knobs,util,dec",
+    [
+        # DPX, 4 XCCs and 2 decoders each: a load on partition 0, then one on partition 1.
+        (
+            2,
+            {"RDC_FAKE_XCC_BUSY": "100,100,100,100,0,0,0,0", "RDC_FAKE_VCN_BUSY": "30,30,0,0"},
+            [100, 0],
+            [30, 0],
+        ),
+        (
+            2,
+            {"RDC_FAKE_XCC_BUSY": "0,0,0,0,100,100,100,100", "RDC_FAKE_VCN_BUSY": "0,0,30,30"},
+            [0, 100],
+            [0, 30],
+        ),
+        # CPX: one XCC each, and two partitions to a decoder.
+        (
+            8,
+            {"RDC_FAKE_XCC_BUSY": "0,100,0,0,0,0,0,40", "RDC_FAKE_VCN_BUSY": "0,0,0,30"},
+            [0, 100, 0, 0, 0, 0, 0, 40],
+            [0, 0, 0, 0, 0, 0, 30, 30],
+        ),
+        # DPX without partition metrics: the rows of gpu_metrics 1.8.
+        (
+            2,
+            {
+                "RDC_FAKE_XCC_BUSY": "100,100,100,100,0,0,0,0",
+                "RDC_FAKE_VCN_BUSY": "30,30,0,0",
+                "RDC_FAKE_XCP_STATS": "partition",
+                "RDC_FAKE_FAIL": "amdsmi_get_gpu_partition_metrics_info=AMDSMI_STATUS_NOT_SUPPORTED",
+            },
+            [100, 0],
+            [30, 0],
+        ),
+    ],
+    ids=["dpx-load-on-0", "dpx-load-on-1", "cpx", "dpx-without-partition-metrics"],
+)
+def test_partition_instances_report_their_own_activity(  # noqa: F811 (fixture)
+    tools, tmp_path, parts, knobs, util, dec
+):
+    d = Rdcd(
+        tools, tmp_path, gpus=1, RDC_FAKE_PARTITIONS=parts, **{"RDC_FAKE_XCP_STATS": "gpu", **knobs}
+    )
+    d.arm()  # RDC_FAKE_FAIL applies from the start
+    d.start()
+    try:
+        partitions = [f"g0.{p}" for p in range(parts)]
+        fields = f"{RDC_FI_GPU_UTIL},{RDC_FI_GPU_MM_DEC_UTIL}"
+        out = d.ok("dmon", "-e", fields, "-i", ",".join(partitions), "-c", "1")
+        rows = _partition_rows(out)
+        got = {p: (row.get("GPU_UTIL"), row.get("GPU_MM_DEC_UTIL")) for p, row in rows.items()}
+        assert got == {p: (str(u), str(c)) for p, u, c in zip(partitions, util, dec)}, out
     finally:
         code = d.stop()
     assert code == 0, f"rdcd exited with {code}\n{d.output()}"
