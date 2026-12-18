@@ -5,6 +5,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,45 @@ from unittest import mock
 
 import consan_runtime_e2e
 from consan_runtime_e2e import Driver, HardwareUnavailable, parse_target_arguments
+
+GDB_ATTACH_ERROR = r'(?m)^ptrace: .+'
+
+
+def probe_gdb_attach(gdb):
+    # Use a separate process that grants access without the driver's hook.
+    command = [
+        sys.executable,
+        '-c',
+        'import ctypes, os, time\n'
+        'PR_SET_PTRACER = 0x59616D61\n'
+        'ctypes.CDLL(None).prctl(PR_SET_PTRACER, ctypes.c_ulong(os.getppid()), 0, 0, 0)\n'
+        'print("ready", flush=True)\n'
+        'time.sleep(30)\n',
+    ]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as sleeper:
+        try:
+            if sleeper.stdout.readline() != 'ready\n':
+                raise AssertionError('the GDB attachment probe did not start')
+            return subprocess.run(
+                [
+                    gdb,
+                    '-nx',
+                    '-batch',
+                    '-iex',
+                    'set debuginfod enabled off',
+                    '-ex',
+                    f'attach {sleeper.pid}',
+                    '-ex',
+                    'bt',
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        finally:
+            sleeper.kill()
 
 
 def exits_within(pid, seconds):
@@ -36,6 +76,15 @@ def exits_within(pid, seconds):
 
 
 class RuntimeIntegration(unittest.TestCase):
+    def test_tracer_grant_names_the_driver(self):
+        with mock.patch('consan_runtime_e2e.os.getppid', return_value=1234), mock.patch(
+            'consan_runtime_e2e.ctypes.CDLL'
+        ) as libc:
+            consan_runtime_e2e.allow_driver_tracer()
+        request, tracer, *_ = libc.return_value.prctl.call_args.args
+        self.assertEqual(request, consan_runtime_e2e.PR_SET_PTRACER)
+        self.assertEqual(tracer.value, 1234)
+
     def test_atomic_flat_and_publication_geometry_uses_two_full_waves(self):
         for wave in (32, 64):
             cases = (
@@ -195,16 +244,41 @@ class RuntimeIntegration(unittest.TestCase):
             self.assertIn('process list unavailable: Permission denied', message)
             self.assertEqual((driver.directory / 'prepare.stdout').read_text(), r'\xe2')
 
-    @unittest.skipUnless(shutil.which('gdb'), 'gdb is not installed')
-    def test_hung_commands_include_a_gdb_backtrace(self):
+    def test_hang_report_includes_both_threads(self):
+        command = [
+            sys.executable,
+            '-c',
+            'import os, threading, time\n'
+            'worker = threading.Thread(target=time.sleep, args=(30,))\n'
+            'worker.start()\n'
+            'print(os.getpid(), worker.native_id, flush=True)\n'
+            'time.sleep(30)\n',
+        ]
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 0.5
-        ):
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 1
+        ), mock.patch.dict('os.environ', {'LC_ALL': 'C'}):
+            gdb = shutil.which('gdb')
+            attachment_failed = False
+            if gdb:
+                probe = probe_gdb_attach(gdb)
+                attachment_failed = not re.search(r'(?m)^#0 ', probe.stdout)
+                if attachment_failed:
+                    self.assertRegex(probe.stderr, GDB_ATTACH_ERROR, probe.stdout)
             driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
             with self.assertRaisesRegex(AssertionError, 'no exit after'):
-                driver.run('prepare', ['sleep', '31'])
+                driver.run('prepare', command)
             report = (driver.directory / 'prepare.hang').read_text()
-            self.assertRegex(report, r'(?m)^#0 .*nanosleep')
+            main_tid, worker_tid = (
+                (driver.directory / 'prepare.stdout').read_text().split()
+            )
+            self.assertNotEqual(main_tid, worker_tid)
+            for tid in (main_tid, worker_tid):
+                self.assertRegex(report, rf'(?m)^  thread {tid} ')
+            if attachment_failed:
+                self.assertRegex(report, GDB_ATTACH_ERROR)
+            elif gdb:
+                for tid in (main_tid, worker_tid):
+                    self.assertRegex(report, rf'(?m)^Thread .*\(LWP {tid}\).*:\n#0 ')
 
     def test_gdb_shares_one_timeout_across_the_process_group(self):
         with mock.patch.object(
