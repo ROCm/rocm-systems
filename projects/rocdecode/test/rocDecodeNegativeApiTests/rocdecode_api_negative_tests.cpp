@@ -1822,7 +1822,8 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
         {"av1_ivf_shorter_than_headers", short_ivf, rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
         {"av1_ivf_frame_size_ffffffff_valid_frame", Ivf("AV01", 0xFFFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
         {"av1_ivf_frame_size_7fffffff_valid_frame", Ivf("AV01", 0x7FFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
-        {"av1_ivf_frame_size_16mb_valid_frame", Ivf("AV01", 16 * 1024 * 1024, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        // The reader's 64 MiB bitstream buffer (BS_RING_SIZE) holds at most one byte less.
+        {"av1_ivf_frame_size_64mb_valid_frame", Ivf("AV01", 64 * 1024 * 1024, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
         {"vp9_ivf_frame_size_ffffffff", Ivf("VP90", 0xFFFFFFFF, vp9_key_frame), rocDecVideoCodec_VP9, ROCDEC_RUNTIME_ERROR},
         {"av1_seq_header_uvlc_complete", seq_header_decides(kUvlcComplete), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
         {"av1_seq_header_uvlc_32_leading_zeros", seq_header_decides(kUvlc32LeadingZeros), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
