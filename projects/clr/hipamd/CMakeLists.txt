@@ -511,3 +511,5 @@ if(HIP_HIPCC_EXECUTABLE)
         add_dependencies(analyze cppcheck)
     endif()
 endif()
+
+# CI scope probe: exercises the gfx125X MI455 gate. Revert before merge.
