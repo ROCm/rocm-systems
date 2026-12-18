@@ -41,6 +41,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>

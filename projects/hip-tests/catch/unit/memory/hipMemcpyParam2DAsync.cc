@@ -189,6 +189,21 @@ HIP_TEST_CASE(Unit_hipMemcpyParam2DAsync_Negative_Parameters) {
     NegativeTests(dst_alloc.ptr(), dst_alloc.pitch(), src_alloc.ptr(), src_alloc.pitch(),
                   dst_alloc.width(), dst_alloc.height(), hipMemcpyDeviceToDevice);
   }
+
+  SECTION("pCopy == nullptr") {
+    HIP_CHECK_ERROR(hipMemcpyParam2DAsync(nullptr, nullptr), hipErrorInvalidValue);
+  }
+
+  SECTION("pCopy == nullptr on a capturing stream") {
+    hipStream_t stream = nullptr;
+    hipGraph_t graph = nullptr;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    HIP_CHECK_ERROR(hipMemcpyParam2DAsync(nullptr, stream), hipErrorInvalidValue);
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
 }
 
 static constexpr size_t NUM_W{10};

@@ -36,12 +36,10 @@
 #include "simdojo/components/vector_reg.h"
 #include "util/bit.h"
 #include "util/diagnostic.h"
-#include "util/log.h"
 #include "util/result.h"
 
 #include "simdojo/sim/component.h"
 #include "simdojo/sim/exec_mode.h"
-#include "simdojo/sim/simulation.h"
 
 #include <algorithm>
 #include <array>
@@ -1039,21 +1037,7 @@ public:
   /// store through CU teardown. A null pointer restores the private default.
   /// Resource counters and credits cannot migrate with active waves/workgroups.
   /// @returns True if accepted, including an unchanged store; false if active.
-  bool set_gws_device(std::shared_ptr<GwsDevice> device) {
-    GwsDevice *replacement = device ? device.get() : &default_gws_device_;
-    if (replacement == gws_device_) {
-      gws_device_owner_ = std::move(device);
-      return true;
-    }
-    if (has_active_wfs() || !active_wgs_.empty()) {
-      util::Logger::warn("set_gws_device rejected: CU ", name(),
-                         " still hosts active waves or workgroups; drain it before re-pointing");
-      return false;
-    }
-    gws_device_owner_ = std::move(device);
-    gws_device_ = replacement;
-    return true;
-  }
+  bool set_gws_device(std::shared_ptr<GwsDevice> device);
 
   /// @brief Return the device-global GWS store this CU participates in.
   GwsDevice &gws_device() { return *gws_device_; }
@@ -1362,18 +1346,7 @@ public:
   /// queue-wide maintenance must first join their CU workers.
   /// Note: prefer flush_l1() + per-XCD L2 flush to avoid redundant L2 flushes
   /// when multiple CUs share the same L2.
-  void flush_all(uint32_t vmid = 0) {
-    std::lock_guard lock(wave_state_mutex_);
-    util::Logger::vm([&](auto &os) {
-      if (l1_vector_.store_count() > 0) {
-        os << std::format("CU {}@{} L1 stores: total={} active={} l2_writes={}", this->name(),
-                          reinterpret_cast<uintptr_t>(this), l1_vector_.store_count(),
-                          l1_vector_.store_active_count(), l1_vector_.store_l2_writes());
-      }
-    });
-    flush_l1(vmid);
-    l2_->flush_all(vmid);
-  }
+  void flush_all(uint32_t vmid = 0);
 
   /// @brief Invalidate scalar, vector and instruction caches under the CU mutex.
   /// @details Serializes with execution and runtime snapshots without delivering
@@ -1585,10 +1558,7 @@ public:
 
   /// Shader-visible model time, continuous across a checkpoint restore even
   /// though the new simulation engine starts its event queue at tick zero.
-  uint64_t model_realtime_timestamp() const {
-    const auto *sim = engine();
-    return model_realtime_origin_ + (sim ? sim->global_time() : 0);
-  }
+  uint64_t model_realtime_timestamp() const;
 
   /// Restore before dispatching recorded waves so their ready cycles share this epoch.
   void restore_cycle_count(uint64_t count) { cycle_counter_ = count; }
@@ -2170,6 +2140,10 @@ private:
   }
 
 protected:
+  /// The caller must be on the CU partition with an engine attached.
+  simdojo::Tick current_partition_tick() const;
+  void schedule_resume_event(simdojo::Event &event);
+
   void qualify_gfx11_memory(Instruction &inst, const Wavefront &wf);
 
   /// @brief Defer a runtime queue exception until the wave-state lock is released.
@@ -3075,8 +3049,7 @@ public:
       this->notify_pool_ready();
       return;
     }
-    auto now = this->engine()->context(this->partition_id()).current_tick();
-    schedule_work_at(now + 1);
+    schedule_work_at(current_partition_tick() + 1);
   }
 
   void schedule_work_at(simdojo::Tick tick) override {
@@ -3095,11 +3068,7 @@ public:
     return tick;
   }
 
-  void schedule_work_async() override {
-    if (this->engine()) {
-      this->engine()->schedule_event_now(&resume_event_);
-    }
-  }
+  void schedule_work_async() override { schedule_resume_event(resume_event_); }
 
 private:
   void schedule_next_tick(simdojo::Tick tick) {
