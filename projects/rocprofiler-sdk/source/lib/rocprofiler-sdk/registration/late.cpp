@@ -56,7 +56,31 @@ namespace late
 namespace
 {
 using rocprofiler_register_invoke_all_fn_t = int (*)();
+
+bool&
+get_is_repropagating_api_tables()
+{
+    static thread_local auto value = false;
+    return value;
+}
 }  // namespace
+
+bool
+is_repropagating_api_tables()
+{
+    return get_is_repropagating_api_tables();
+}
+
+scoped_api_table_repropagation::scoped_api_table_repropagation()
+: m_previous{get_is_repropagating_api_tables()}
+{
+    get_is_repropagating_api_tables() = true;
+}
+
+scoped_api_table_repropagation::~scoped_api_table_repropagation()
+{
+    get_is_repropagating_api_tables() = m_previous;
+}
 
 rocprofiler_status_t
 invoke_register_propagation()
@@ -102,7 +126,8 @@ invoke_register_propagation()
     // Step 4: Invoke the function to re-propagate all registrations
     // This will call rocprofiler_set_api_table() for each registered runtime
     ROCP_TRACE << "Calling rocprofiler_register_invoke_all_registrations()";
-    int ret = invoke_all_fn();
+    auto repropagation_scope = scoped_api_table_repropagation{};
+    int  ret                 = invoke_all_fn();
 
     // Step 5: Check result and interpret return codes
     // Return codes from rocprofiler-register (see rocprofiler-register.h):

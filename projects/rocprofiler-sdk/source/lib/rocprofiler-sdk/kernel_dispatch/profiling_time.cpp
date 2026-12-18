@@ -43,12 +43,16 @@ profiling_time
 get_dispatch_time(hsa_agent_t             _hsa_agent,
                   hsa_signal_t            _signal,
                   rocprofiler_kernel_id_t _kernel_id,
-                  std::optional<uint64_t> _baseline)  // NOLINT(performance-unnecessary-value-param)
+                  std::optional<uint64_t> _baseline,  // NOLINT(performance-unnecessary-value-param)
+                  dispatch_time_query_result* _runtime_result)
 {
     auto ts                   = common::timestamp_ns();
     auto dispatch_time        = hsa_amd_profiling_dispatch_time_t{};
     auto dispatch_time_status = hsa::get_amd_ext_table()->hsa_amd_profiling_get_dispatch_time_fn(
         _hsa_agent, _signal, &dispatch_time);
+
+    if(_runtime_result)
+        *_runtime_result = dispatch_time_query_result{dispatch_time_status, dispatch_time};
 
     auto _profile_time =
         tracing::profiling_time{dispatch_time_status, dispatch_time.start, dispatch_time.end};

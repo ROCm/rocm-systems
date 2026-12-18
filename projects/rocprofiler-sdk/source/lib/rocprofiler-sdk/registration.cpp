@@ -1074,6 +1074,12 @@ supports_attachment()
 }
 
 void
+prepare_hsa_api_table_replay()
+{
+    if(late::is_repropagating_api_tables()) hsa::disable_dispatch_time_cache();
+}
+
+void
 init_logging()
 {
     common::init_logging("ROCPROFILER");
@@ -1590,6 +1596,12 @@ rocprofiler_set_api_table(const char* name,
             (offsetof(::HsaApiTable, pc_sampling_ext_) < hsa_api_table_size);
 #endif
 
+        // restore_table temporarily removes the counted-queue acquisition hook. A counted queue
+        // acquired by another thread in that window can reuse signals without invalidating cached
+        // dispatch times, so conservatively use ROCr's native timing path for the rest of this HSA
+        // session after any replay.
+        rocprofiler::registration::prepare_hsa_api_table_replay();
+
         // needed for anytime initialization. If this is the first time the dispatch table is passed
         // to rocprofiler-sdk, this is a no-op. If a tool late initializes after another tool has
         // already initialized, this restores the dispatch table to the original function pointers
@@ -1670,15 +1682,7 @@ rocprofiler_set_api_table(const char* name,
 #endif
         rocprofiler::thread_trace::code_object::initialize(hsa_api_table);
 
-        // install rocprofiler API wrappers
-        rocprofiler::hsa::update_table(hsa_api_table->core_, lib_instance);
-        rocprofiler::hsa::update_table(hsa_api_table->amd_ext_, lib_instance);
-        rocprofiler::hsa::update_table(hsa_api_table->image_ext_, lib_instance);
-        rocprofiler::hsa::update_table(hsa_api_table->finalizer_ext_, lib_instance);
-        rocprofiler::hsa::update_table(hsa_api_table->tools_, lib_instance);
-
-        // install queue interposition AFTER update_table so our wrappers
-        // sit outermost in core_ and chain through the tracing functors
+        auto enable_queue_interposition = false;
         {
             using rocprofiler::hsa::queue_interposition::supports_queue_interposition;
             auto non_queue_interposition_contexts = rocprofiler::context::get_registered_contexts(
@@ -1709,7 +1713,7 @@ rocprofiler_set_api_table(const char* name,
 
             // if non_queue_interposition_contexts is empty, default to inline intercept.
             // if non_queue_interposition_contexts is not empty, default to non-inline intercept.
-            auto enable_queue_interposition = rocprofiler::common::get_env(
+            enable_queue_interposition = rocprofiler::common::get_env(
                 "ROCPROFILER_QUEUE_INTERPOSITION", non_queue_interposition_contexts.empty());
 
             // With no registered context there is nothing to intercept for. Installing the inline
@@ -1737,7 +1741,6 @@ rocprofiler_set_api_table(const char* name,
             // report the final decision on inline vs non-inline intercept
             ROCP_INFO << "[queue-interposition] ROCPROFILER_QUEUE_INTERPOSITION="
                       << (enable_queue_interposition ? "true" : "false");
-
             // Late registration (e.g. rocprofiler_force_configure after HSA init): restore_table
             // above already removed the inline wrappers and they are not reinstalled here, so
             // dispatches are no longer intercepted on queues set up for inline intercept.
@@ -1763,13 +1766,25 @@ rocprofiler_set_api_table(const char* name,
                     non_queue_interposition_contexts.size(),
                     fmt::join(_names, ", "));
             }
-
-            // (eventually) we will want to always install the intercepts so that dynamic enablement
-            // of inline intercept can occur when conditions allow.
-            if(enable_queue_interposition)
-                rocprofiler::hsa::queue_interposition::interposition_init(
-                    hsa_api_table->core_, enable_queue_interposition);
         }
+
+        if(!enable_queue_interposition)
+            rocprofiler::hsa::dispatch_time_init(hsa_api_table, lib_instance);
+
+        // install rocprofiler API wrappers
+        rocprofiler::hsa::update_table(hsa_api_table->core_, lib_instance);
+        rocprofiler::hsa::update_table(hsa_api_table->amd_ext_, lib_instance);
+        rocprofiler::hsa::update_table(hsa_api_table->image_ext_, lib_instance);
+        rocprofiler::hsa::update_table(hsa_api_table->finalizer_ext_, lib_instance);
+        rocprofiler::hsa::update_table(hsa_api_table->tools_, lib_instance);
+
+        // install queue interposition AFTER update_table so our wrappers
+        // sit outermost in core_ and chain through the tracing functors
+        // (eventually) we will want to always install the intercepts so that dynamic enablement
+        // of inline intercept can occur when conditions allow.
+        if(enable_queue_interposition)
+            rocprofiler::hsa::queue_interposition::interposition_init(hsa_api_table->core_,
+                                                                      enable_queue_interposition);
 
         // Replay device thread trace contexts started before hsa_init(). Must run
         // after queue_controller_init + interposition; starting SQTT earlier hangs the GPU.
