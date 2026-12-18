@@ -12,10 +12,15 @@
 
 namespace rocjitsu::amdgpu {
 
+inline constexpr uint32_t kV12HqdStart = 130;
+// CP_HQD_ERROR, relative to CP_HQD_ACTIVE. AQL_ERROR marks an AQL queue that cannot be resumed.
+inline constexpr uint32_t kV12HqdError = 49;
+inline constexpr uint32_t kV12HqdAqlError = 1u << 5;
+
 // The v12 compute and v12.1 compute/MES descriptors share this HQD window.
 [[nodiscard]] inline VmAccessOutcome read_v12_compute_mqd(const GpuVmAccess &access,
                                                           uint64_t address, ComputeMqd &mqd) {
-  constexpr uint32_t kHqdStart = 130 * sizeof(uint32_t);
+  constexpr uint32_t kHqdStart = kV12HqdStart * sizeof(uint32_t);
   constexpr uint32_t kNoUpdateReadPointer = 1u << 27;
   std::array<uint32_t, kHqdAqlControl + 1> hqd_words{};
   if (address == 0 || address > UINT64_MAX - kHqdStart) {
@@ -28,6 +33,7 @@ namespace rocjitsu::amdgpu {
   }
   mqd.hqd = decode_compute_hqd([&](uint32_t reg) { return hqd_words[reg]; });
   mqd.aql = (hqd_words[kHqdControl] & kNoUpdateReadPointer) != 0 || hqd_words[kHqdAqlControl] != 0;
+  mqd.error = hqd_words[kV12HqdError];
   return mqd.hqd.ring_dwords != 0 ? VmAccessOutcome::Complete : VmAccessOutcome::Malformed;
 }
 

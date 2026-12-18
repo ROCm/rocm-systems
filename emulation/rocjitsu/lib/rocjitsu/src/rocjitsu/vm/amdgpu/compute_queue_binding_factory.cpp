@@ -36,8 +36,9 @@ public:
     return prepare_close(QueueCloseMode::Graceful);
   }
 
-  QueuePrepareCloseStatus prepare_preempt_close(QueuePreemptionState &) noexcept override {
-    return prepare_close(QueueCloseMode::Preempt);
+  QueuePrepareCloseStatus
+  prepare_preempt_close(QueuePreemptionState &preemption) noexcept override {
+    return prepare_close(QueueCloseMode::Preempt, &preemption);
   }
 
   QueuePrepareCloseStatus prepare_destroy_close() noexcept override {
@@ -109,12 +110,13 @@ public:
   }
 
 private:
-  QueuePrepareCloseStatus prepare_close(QueueCloseMode mode) noexcept {
+  QueuePrepareCloseStatus prepare_close(QueueCloseMode mode,
+                                        QueuePreemptionState *preemption = nullptr) noexcept {
     if (registration_id_ == 0) {
       return QueuePrepareCloseStatus::Ready;
     }
     const QueuePrepareCloseStatus status =
-        command_processor_.prepare_close_queue_registration(registration_id_, mode);
+        command_processor_.prepare_close_queue_registration(registration_id_, mode, preemption);
     if (status == QueuePrepareCloseStatus::Ready) {
       registration_id_ = 0;
     }
@@ -163,6 +165,7 @@ public:
         .xcd_fanout = request.xcd_fanout,
         .packet_format = request.packet_format,
         .initial_consumer_cursor = request.initial_consumer_cursor,
+        .initially_faulted = request.initially_terminal,
         .packet_callbacks = callbacks_,
         .scheduling_percentage = request.scheduling_percentage,
     });
