@@ -1831,6 +1831,45 @@ threshold table introduced for gfx1250.
       - | ``1``: DDA allowed, subject to the per-collective thresholds (default).
         | ``0``: Disable DDA for all collectives.
 
+    * - | ``RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE``
+        | Size in bytes of the Simple region of the gfx1250 DDA fabric scratch.
+          The DDA VMM (Simple) tier and the Copy Engine scratch path (CE-scratch)
+          stage through it, so a message must fit in it whole to take either path;
+          a larger one falls back to the next tier. The default covers every VMM
+          limit in the gfx1250 arch tables. With ``NCCL_CTA_POLICY=2``,
+          unregistered ``ncclAllGather`` and ``ncclAlltoAll`` larger than this
+          region run a kernel instead of CE-scratch; register the buffers or raise
+          this size to keep them on the Copy Engine. Rounded up to 4 KiB. Must
+          match on every rank: when the region sizes differ, every rank skips the
+          fabric DDA path. Together with the LL and LL128 sizes below, this
+          replaces ``RCCL_DDA_FABRIC_BUFFER_SIZE``, which is no longer read; to
+          turn the fabric DDA path off, set ``RCCL_DDA_ENABLE=0`` or all three
+          sizes to ``0``.
+      - | ``536870912`` (512 MiB, default)
+        | ``0``: No Simple region; the DDA VMM tier and CE-scratch are not used.
+
+    * - | ``RCCL_DDA_FABRIC_LL_BUFFER_SIZE``
+        | Size in bytes of the LL region of the gfx1250 DDA fabric scratch, which
+          every DDA LL tier stages through. The region is split into two banks and
+          each tier divides a bank into per-rank slots, so the largest message an
+          LL tier takes shrinks as the rank count grows; a message that does not
+          fit falls back to the next tier. The default covers every LL limit in
+          the gfx1250 arch tables up to 32 ranks. Rounded up to 4 KiB. Must match
+          on every rank.
+      - | ``268435456`` (256 MiB, default)
+        | ``0``: No LL region; every DDA LL tier is skipped.
+
+    * - | ``RCCL_DDA_FABRIC_LL128_BUFFER_SIZE``
+        | Size in bytes of the LL128 region of the gfx1250 DDA fabric scratch,
+          which every DDA LL128 tier stages through. Like the LL region, it is
+          split into two banks of per-rank slots, and a message that does not fit
+          falls back to the next tier. The default covers every LL128 limit in the
+          gfx1250 arch tables except SPX ``ncclReduceScatter`` from 32 ranks,
+          where messages above about 270 MiB take the non-DDA path. Rounded up to
+          4 KiB. Must match on every rank.
+      - | ``603979776`` (576 MiB, default)
+        | ``0``: No LL128 region; every DDA LL128 tier is skipped.
+
     * - | ``RCCL_DDA_THRESHOLD``
         | Upper bound in bytes for the DDA VMM/Simple tier per collective.
           Messages above this size exit DDA and fall through to Ring, CE, or the
@@ -2036,6 +2075,42 @@ threshold table introduced for gfx1250.
           or is larger than 512, is ignored and the default is used.
       - | ``512``: Default.
         | ``N``: A multiple of the LL128 warp, at most ``512``.
+
+    * - | ``RCCL_DDA_AG_HIER``
+        | Controls the hierarchical DDA ``ncclAllGather`` on the gfx1250 fabric
+          path in DPX mode. It handles unregistered buffers on communicators whose
+          ranks form two or more devices of consecutive ranks, and does not need
+          symmetric memory window registration. It is off by default. When enabled,
+          it runs ahead of the DDA LL128 tier inside the size window of the
+          per-architecture table: from 32 MiB
+          of total receive on communicators of up to 16 ranks and from 16 MiB
+          above that, up to 1 GiB on communicators of fewer than 4 nodes and up
+          to 512 MiB on 4 or more nodes. Messages outside the window use the other
+          tiers. Setting ``RCCL_DDA_THRESHOLD``, ``RCCL_DDA_LL_THRESHOLD`` or
+          ``RCCL_DDA_LL128_THRESHOLD`` also turns it off, so those thresholds keep
+          their meaning. Has no effect when ``RCCL_DDA_ENABLE=0``. Disabled, it
+          also leaves the scratch it needs out of the fabric scratch request.
+      - | ``0``: Disabled; ``ncclAllGather`` uses the other DDA tiers or its
+          non-DDA path (default).
+        | ``1``: Enabled inside the arch table window.
+
+    * - | ``RCCL_DDA_AG_HIER_BLOCKS``
+        | Number of blocks (workgroups) the hierarchical DDA ``ncclAllGather``
+          launches. A value above the communicator's fabric block limit
+          (``RCCL_DDA_FABRIC_MAXBLOCKS``) is lowered to it, and small messages
+          launch fewer blocks. Must be the same on every rank. Has no effect when
+          ``RCCL_DDA_AG_HIER=0``.
+      - | ``0``: 72 blocks when the total message size (per-rank bytes times
+          ranks) is up to 32 MiB, and 96 blocks above that (default).
+        | ``N``: Use up to ``N`` blocks, overriding the default.
+
+    * - | ``RCCL_DDA_AG_HIER_CHUNK_BYTES``
+        | Largest chunk in bytes that a block of the hierarchical DDA
+          ``ncclAllGather`` moves between synchronization flags. Values are
+          rounded down to a multiple of 16 bytes, with a minimum of 16. Must be the
+          same on every rank. Has no effect when ``RCCL_DDA_AG_HIER=0``.
+      - | ``0``: 32768 bytes (32 KiB) (default).
+        | ``N`` (bytes): Use chunks of up to ``N`` bytes, overriding the default.
 
     * - | ``RCCL_CE_ALLREDUCE``
         | Enables the Copy Engine (CE) registered-window AllReduce path. When ``-1`` (auto),

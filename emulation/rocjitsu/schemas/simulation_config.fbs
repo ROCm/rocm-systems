@@ -366,6 +366,9 @@ table SystemManifestDef {
   endpoints: [SystemEndpointDef];
   links: [SystemLinkDef];
   coherence_domains: [SystemCoherenceDomainDef];
+  // Opt in to KFD SDMA engine recommendations on a direct fabric mesh.
+  // libhsakmt includes advertised GPUs in its default VRAM map.
+  advertise_sdma_peer_links: bool = false;
 }
 
 /// Execution-plugin output sink configuration. Parsed by PluginLoader from the

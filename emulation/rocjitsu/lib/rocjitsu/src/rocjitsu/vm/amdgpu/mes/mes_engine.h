@@ -7,17 +7,18 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/gpu_queue_registry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
-#include "rocjitsu/vm/amdgpu/pm4/pm4_packet_types.h"
+#include "rocjitsu/vm/amdgpu/mes/mes_command.h"
+#include "rocjitsu/vm/amdgpu/queue_registers.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -25,25 +26,7 @@
 
 namespace rocjitsu::amdgpu {
 class SdmaQueueBindingFactory;
-
-/// @brief Processor binding and topology policy selected for one compute queue.
-struct ComputeQueueBindingPlan {
-  std::shared_ptr<QueueBindingFactory> factory;
-  bool xcd_fanout = false;
-};
-
-/// @brief Device-level compute placement used by transport-neutral MES semantics.
-class ComputeQueueBindingProvider {
-public:
-  virtual ~ComputeQueueBindingProvider() = default;
-
-  [[nodiscard]] virtual std::optional<ComputeQueueBindingPlan> make_aql(uint32_t queue_ordinal) = 0;
-  [[nodiscard]] virtual std::optional<ComputeQueueBindingPlan>
-  make_pm4(uint32_t queue_ordinal, Pm4PacketCallbacks callbacks) = 0;
-};
-
-/// @brief Result of servicing one MES or MES-created queue doorbell.
-enum class MesDoorbellDisposition : uint8_t { Ignored, Complete, Retry, Faulted };
+struct MesProtocol;
 
 /// @brief Transport-supplied state for one MES servicing attempt.
 class MesDoorbellContext {
@@ -69,22 +52,6 @@ private:
   PhysicalMemoryFactory physical_memory_factory_;
   uintptr_t source_identity_ = 0;
   uint64_t source_generation_ = 0;
-};
-
-/// @brief Register-programmed kernel MES queue presented by an MMIO adapter.
-struct MesKernelQueue {
-  /// @brief GPU virtual address of the firmware-free MES ring.
-  uint64_t ring_base = 0;
-  /// @brief GPU virtual address where MES publishes its consumer position.
-  uint64_t read_pointer_address = 0;
-  /// @brief GPU virtual address from which MES reads the producer position.
-  uint64_t write_pointer_address = 0;
-  /// @brief Ring capacity in 32-bit words.
-  uint64_t ring_dwords = 0;
-  /// @brief Byte offset of the doorbell assigned to this queue.
-  uint64_t doorbell_offset = 0;
-  /// @brief Whether the register-programmed queue is enabled.
-  bool active = false;
 };
 
 /// @brief Frontend operations whose meaning remains outside the MES core.
@@ -133,7 +100,7 @@ private:
   VmFaultSubscriptionFactory vm_fault_subscription_factory_;
 };
 
-/// @brief MES semantic engine shared by transport adapters.
+/// @brief Queue and address-space management for MES scheduler commands.
 ///
 /// @details This class owns queue/address-space lifetime, MES frame retirement,
 /// retry journals, and firmware-free MES control execution. A PCI or legacy
@@ -144,8 +111,9 @@ class MesEngine {
 public:
   /// @brief Construct the semantic engine over shared VM and queue services.
   MesEngine(GpuVm &gpu_vm, GpuQueueRegistry &queue_registry,
-            ComputeQueueBindingProvider &compute_bindings)
-      : gpu_vm_(gpu_vm), queue_registry_(queue_registry), compute_bindings_(compute_bindings) {}
+            ComputeQueueBindingProvider &compute_bindings, const MesProtocol &protocol)
+      : protocol_(protocol), gpu_vm_(gpu_vm), queue_registry_(queue_registry),
+        compute_bindings_(compute_bindings) {}
 
   MesEngine(const MesEngine &) = delete;
   MesEngine &operator=(const MesEngine &) = delete;
@@ -171,10 +139,9 @@ public:
   /// @brief Service one frontend doorbell through the shared MES semantics.
   /// @details The context identifies the transport generation and supplies the
   /// physical-memory route captured by any retry journal created by this call.
-  [[nodiscard]] MesDoorbellDisposition
-  notify_doorbell(uint64_t byte_offset, uint64_t write_pointer,
-                  const std::optional<MesKernelQueue> &kernel_queue,
-                  const MesDoorbellContext &context);
+  [[nodiscard]] DoorbellDisposition notify_doorbell(uint64_t byte_offset, uint64_t write_pointer,
+                                                    const std::optional<ComputeHqd> &kernel_queue,
+                                                    const MesDoorbellContext &context);
 
   /// @brief Return the number of queues currently mapped by MES.
   [[nodiscard]] std::size_t active_queues() const { return mapped_queues_.size(); }
@@ -185,7 +152,6 @@ public:
   process_address_space_for_test(uint32_t process_id) const;
 
 private:
-  enum class QueueKind : uint8_t { Mes, Compute, Sdma };
   enum class MesFramePhase : uint8_t { Semantic, Completion, ReadPointer, Terminal };
 
   class Queue {
@@ -207,7 +173,7 @@ private:
     bool aql = false;
     AddressSpaceHandle address_space;
     QueueHandle queue_handle;
-    QueueKind kind = QueueKind::Mes;
+    MesQueueKind kind = MesQueueKind::Mes;
   };
 
   class AddressSpace {
@@ -267,15 +233,14 @@ private:
     std::optional<SdmaQueueResume> sdma_resume_;
   };
 
-  [[nodiscard]] static Queue kernel_queue(const MesKernelQueue &queue);
-  [[nodiscard]] QueueLookup queue_from_mqd(uint64_t mqd_address, QueueKind kind,
+  [[nodiscard]] static Queue kernel_queue(const ComputeHqd &queue);
+  [[nodiscard]] QueueLookup queue_from_mqd(uint64_t mqd_address, MesQueueKind kind,
                                            const GpuVmAccess &gart_access) const;
-  [[nodiscard]] MesDoorbellDisposition process_queue(Queue queue, uint64_t write_pointer,
-                                                     const MesDoorbellContext &context);
-  [[nodiscard]] MesDoorbellDisposition process_mes_queue(Queue queue, uint64_t write_pointer,
-                                                         const MesDoorbellContext &context);
-  [[nodiscard]] VmAccessOutcome execute_mes_semantic(std::span<const std::byte> frame,
-                                                     uint32_t opcode,
+  [[nodiscard]] DoorbellDisposition process_queue(Queue queue, uint64_t write_pointer,
+                                                  const MesDoorbellContext &context);
+  [[nodiscard]] DoorbellDisposition process_mes_queue(Queue queue, uint64_t write_pointer,
+                                                      const MesDoorbellContext &context);
+  [[nodiscard]] VmAccessOutcome execute_mes_semantic(const MesOperation &operation,
                                                      const MesDoorbellContext &context,
                                                      PendingMesFrame &pending);
   [[nodiscard]] VmAccessOutcome publish_mes_frame(PendingMesFrame &pending);
@@ -290,12 +255,12 @@ private:
   [[nodiscard]] bool update_process_address_space(uint64_t process_context_address,
                                                   uint64_t page_table_base,
                                                   std::shared_ptr<PhysicalMemoryAccess> memory);
-  [[nodiscard]] bool register_aql_queue(Queue &queue);
-  [[nodiscard]] bool register_pm4_queue(Queue &queue);
+  [[nodiscard]] bool register_compute_queue(Queue &queue);
   [[nodiscard]] bool register_sdma_queue(Queue &queue);
   [[nodiscard]] bool same_source(const PendingMesFrame &pending,
                                  const MesDoorbellContext &context) const;
 
+  const MesProtocol &protocol_;
   GpuVm &gpu_vm_;
   GpuQueueRegistry &queue_registry_;
   ComputeQueueBindingProvider &compute_bindings_;

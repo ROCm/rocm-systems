@@ -103,7 +103,7 @@ class GuideRenderingTests(unittest.TestCase):
             ('dbi-design', 'build_scratch_store_dword / build_scratch_load_dword'),
             (
                 'rocjitsu-cli',
-                'RPC_IOCTL (ALLOC_MEMORY and IPC_IMPORT_HANDLE responses)',
+                'RPC_ACCEPT_ALLOCATION replies to ALLOC_MEMORY, IPC_IMPORT_HANDLE',
             ),
             ('rocjitsu-cli', 'UnixTransport::listen(endpoint)'),
             ('rocjitsu-cli', 'Unix: Unix domain socket + SCM_RIGHTS'),

@@ -432,6 +432,21 @@ util::FailureOr<uint64_t> InstructionComputeUnitView::return_message(uint32_t me
     return trap_message_address(message);
   case 0x83: // GET_REALTIME
     return wf.realtime_timestamp();
+  case 0x87: { // RTN_GET_SE_HW_ID (CDNA5 ISA section 5.4, Table 19)
+    if (cu.arch() != IsaFamily::Cdna5) {
+      return 0;
+    }
+    // Each modeled device numbers its XCDs from zero. That rank is the
+    // Virtual_XCC_ID even when a queue mask excludes some CUs.
+    const auto xcc = cu.xcc_id();
+    const uint32_t se = cu.shader_engine_id();
+    if (!xcc || *xcc > 0xf || se > 0xf) {
+      wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue,
+                                            "GET_SE_HW_ID requires four-bit XCC and SE IDs");
+      return util::Result::failure();
+    }
+    return (*xcc << 16) | se;
+  }
   case 0x84: // SAVE_WAVE
     if (wf.in_trap_handler()) {
       // SPI must reserve a distinct GPU save record before the handler can store

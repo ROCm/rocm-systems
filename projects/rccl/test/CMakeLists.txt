@@ -34,6 +34,11 @@ if(BUILD_TESTS)
   # test/host/run_host_tests.sh, which invokes it directly.
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(
+    NAME rccl-gin-allgather-prerequisites
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/test/test_gin_allgather_prerequisites.py"
+  )
+  add_test(
     NAME rccl-generate-device-table
     COMMAND "${Python3_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/src/device/test_generate_device_table.py"
@@ -528,6 +533,7 @@ if(BUILD_TESTS)
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
       device/DdaAllGatherFabricLL128Tests.cpp
       device/DdaAllGatherAllToAllFabricLLTests.cpp
+      device/DdaBroadcastFabricLL128Tests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp
@@ -1283,6 +1289,7 @@ if(BUILD_TESTS)
       CommNetMismatchMPITests.cpp
       test_sparse_send_recv.cpp
       DdaAllGatherMPITests.cpp
+      DdaAllGatherHierMPITests.cpp
       DdaAllReduceMPITests.cpp
       DdaReduceScatterMPITests.cpp
       DdaReduceScatterLL128MPITests.cpp
@@ -1295,6 +1302,7 @@ if(BUILD_TESTS)
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp
       HostHierAllReduceMPITests.cpp
+      DdaScratchRegionsMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
       Fp8WidenedReduceScatterMPITests.cpp
     )
