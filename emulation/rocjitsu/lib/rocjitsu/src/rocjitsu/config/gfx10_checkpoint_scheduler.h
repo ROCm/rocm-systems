@@ -57,7 +57,7 @@ public:
       const auto group = cu.active_wgs_.find(key);
       if (group == cu.active_wgs_.end() || barriers.allocated_count != 0 ||
           std::ranges::any_of(barriers.workgroup, [&](const auto &barrier) {
-            return barrier.signal_count != 0 || barrier.member_count != group->second;
+            return barrier.signal_count() != 0 || barrier.member_count() != group->second;
           })) {
         return emit_error.emit() << "Cannot checkpoint split or named GFX10 workgroup barriers";
       }
@@ -93,8 +93,9 @@ public:
       }
       const auto count = ++cu.active_wgs_[key];
       if (saved.multiwave_workgroup()) {
+        // Checkpoints require workgroup barriers with no counted signals.
         for (auto &barrier : cu.barrier_wgs_[key].workgroup) {
-          barrier.member_count = count;
+          barrier = {count, 0};
         }
       }
     }

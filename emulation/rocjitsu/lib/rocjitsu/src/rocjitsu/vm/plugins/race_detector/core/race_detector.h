@@ -3,6 +3,7 @@
 
 #pragma once
 #include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
+#include "rocjitsu/vm/amdgpu/named_barrier_plan.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
@@ -225,6 +226,19 @@ public:
   bool isOnlyLiveWave(WaveId wave) const { return liveWaves_ == 1 && !ended_[wave.value]; }
 
   // -- Barrier ordering --
+
+  /// Order this workgroup's named waits by `plan` instead of by the named
+  /// rounds that execute. Named signals then release only into the planned
+  /// waits that require them.
+  void setNamedBarrierPlan(std::shared_ptr<const NamedBarrierPlan> plan);
+  bool hasNamedBarrierPlan() const { return bool(namedProgress_); }
+  /// `wave` signalled or left a named barrier at `site`: release everything it
+  /// has completed or acquired into each planned wait that requires the site.
+  /// The site's wave index locates the plan entry; `wave` identifies the clock.
+  void namedReleaseAt(WaveId wave, NamedBarrierSite site);
+  /// `wave` passed the named wait at `site`: acquire what the wait's required
+  /// releases published. A wait the plan does not list acquires nothing.
+  void namedWaitAt(WaveId wave, NamedBarrierSite site);
 
   /// `wave`'s signal was counted toward `round`: release into the round
   /// everything the wave has completed or acquired.
@@ -511,6 +525,13 @@ private:
   int liveWaves_ = 0;
   /// The join of the clocks of the waves that ended.
   std::vector<uint32_t> exitClock_;
+  /// The workgroup's named-barrier plan and the clock released so far into
+  /// each of its waits, in the plan's order.
+  struct NamedProgress {
+    std::shared_ptr<const NamedBarrierPlan> plan;
+    std::vector<std::vector<uint32_t>> waitClocks;
+  };
+  std::unique_ptr<NamedProgress> namedProgress_;
   /// Bit per wave that ended.
   uint64_t endedWaves_ = 0;
   std::vector<bool> ended_;

@@ -151,7 +151,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuRegisterHazardObserver,
                            public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
-                           public AmdgpuMemoryCancellationObserver {
+                           public AmdgpuMemoryCancellationObserver,
+                           public AmdgpuNamedBarrierObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
@@ -210,6 +211,9 @@ public:
   void onAmdgpuTrapEntered(amdgpu::Wavefront &wf) override;
   void onAmdgpuImplicitMemoryWait(amdgpu::Wavefront &wf, const amdgpu::WaitFields &fields) override;
 
+  void onAmdgpuNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
+                                std::span<amdgpu::Wavefront *> waves) override;
+  void onAmdgpuNamedBarrierLeave(const amdgpu::Wavefront &wf, uint32_t barrier_id) override;
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
   void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
 
@@ -222,6 +226,9 @@ public:
   std::string getSummary() const;
 
 private:
+  /// With a named-barrier plan, publish @p wf's progress at its current instruction to the
+  /// waits that require it and return true. Without one, return false.
+  bool publishNamedRelease(const amdgpu::Wavefront &wf, WaveRaceState &race, uint32_t barrier_id);
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
   bool lds_waw_ = false;

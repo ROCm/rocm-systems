@@ -1825,6 +1825,35 @@ BarrierRoundId roundId(const BarrierRound &round) {
 
 } // namespace
 
+void RaceDetectorPlugin::onAmdgpuNamedBarrierPlan(
+    const std::shared_ptr<const NamedBarrierPlan> &plan, std::span<amdgpu::Wavefront *> waves) {
+  if (waves.empty()) {
+    return;
+  }
+  if (auto *race = tracked_race_state(*waves.front())) {
+    race->getDetector()->setNamedBarrierPlan(plan);
+  }
+}
+
+bool RaceDetectorPlugin::publishNamedRelease(const amdgpu::Wavefront &wf, WaveRaceState &race,
+                                             uint32_t barrier_id) {
+  if (!race.getDetector()->hasNamedBarrierPlan()) {
+    return false;
+  }
+  if (const auto *inst = current_instruction(*get_state(wf), wf)) {
+    race.getDetector()->namedReleaseAt(race.getWaveId(),
+                                       {wf.wave_in_group(), inst->pc(), barrier_id});
+  }
+  return true;
+}
+
+void RaceDetectorPlugin::onAmdgpuNamedBarrierLeave(const amdgpu::Wavefront &wf,
+                                                   uint32_t barrier_id) {
+  if (auto *race = tracked_race_state(wf)) {
+    publishNamedRelease(wf, *race, barrier_id);
+  }
+}
+
 void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
                                                  const BarrierRound &round) {
   // The barrier hooks are not filtered by wave subscription, so a wave this
@@ -1833,7 +1862,9 @@ void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
   if (!race) {
     return;
   }
-  race->getDetector()->barrierSignaled(race->getWaveId(), roundId(round));
+  if (round.kind != BarrierKind::Named || !publishNamedRelease(wf, *race, round.named_id)) {
+    race->getDetector()->barrierSignaled(race->getWaveId(), roundId(round));
+  }
   if (traces(wf, TraceBarrier)) {
     sink().write(std::format("{} event=barrier_signal bit={} id={} generation={}\n",
                              trace_wave(wf, race->getWaveId().value), round.completion_bit,
@@ -1868,7 +1899,7 @@ void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefro
         break;
       }
     }
-    if (!detector) {
+    if (!detector || (round.kind == BarrierKind::Named && detector->hasNamedBarrierPlan())) {
       return;
     }
     std::array<WaveId, RaceDetector::kMaxWaves> waves;
@@ -1916,7 +1947,14 @@ void RaceDetectorPlugin::onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf,
   if (!race) {
     return;
   }
-  race->getDetector()->barrierWaitPassed(race->getWaveId(), roundId(round));
+  if (round.kind == BarrierKind::Named && race->getDetector()->hasNamedBarrierPlan()) {
+    if (auto *inst = current_instruction(*get_state(wf), wf)) {
+      race->getDetector()->namedWaitAt(race->getWaveId(),
+                                       {wf.wave_in_group(), inst->pc(), round.named_id});
+    }
+  } else {
+    race->getDetector()->barrierWaitPassed(race->getWaveId(), roundId(round));
+  }
   if (traces(wf, TraceBarrier)) {
     sink().write(std::format("{} event=barrier_pass bit={} id={} generation={}\n",
                              trace_wave(wf, race->getWaveId().value), round.completion_bit,
