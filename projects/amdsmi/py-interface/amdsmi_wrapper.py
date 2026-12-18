@@ -1541,6 +1541,17 @@ union_amdsmi_nps_caps_t._fields_ = [
 ]
 
 amdsmi_nps_caps_t = union_amdsmi_nps_caps_t
+
+# values for enumeration 'amdsmi_memory_partition_pending_action_t'
+amdsmi_memory_partition_pending_action_t__enumvalues = {
+    0: 'AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE',
+    1: 'AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD',
+    2: 'AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT',
+}
+AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 0
+AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD = 1
+AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT = 2
+amdsmi_memory_partition_pending_action_t = ctypes.c_uint32 # enum
 class struct_amdsmi_memory_partition_config_t(Structure):
     pass
 
@@ -1564,7 +1575,9 @@ struct_amdsmi_memory_partition_config_t._fields_ = [
     ('num_numa_ranges', ctypes.c_uint32),
     ('PADDING_0', ctypes.c_ubyte * 4),
     ('numa_range', struct_numa_range_ * 32),
-    ('reserved', ctypes.c_uint64 * 11),
+    ('pending_mp_mode', ctypes.c_uint32),
+    ('pending_action', ctypes.c_uint32),
+    ('reserved', ctypes.c_uint64 * 10),
 ]
 
 amdsmi_memory_partition_config_t = struct_amdsmi_memory_partition_config_t
@@ -5925,6 +5938,9 @@ __all__ = \
     'AMDSMI_LINK_TYPE_XGMI', 'AMDSMI_LINK_TYPE_XNUMA',
     'AMDSMI_MEMORY_PARTITION_NPS1', 'AMDSMI_MEMORY_PARTITION_NPS2',
     'AMDSMI_MEMORY_PARTITION_NPS4', 'AMDSMI_MEMORY_PARTITION_NPS8',
+    'AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD',
+    'AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE',
+    'AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT',
     'AMDSMI_MEMORY_PARTITION_UNKNOWN',
     'AMDSMI_MEM_PAGE_STATUS_PENDING',
     'AMDSMI_MEM_PAGE_STATUS_RESERVED',
@@ -6353,6 +6369,7 @@ __all__ = \
     'amdsmi_link_status_t', 'amdsmi_link_topology_t',
     'amdsmi_link_type_t', 'amdsmi_memory_page_status_t',
     'amdsmi_memory_partition_config_t',
+    'amdsmi_memory_partition_pending_action_t',
     'amdsmi_memory_partition_type_t', 'amdsmi_memory_type_t',
     'amdsmi_metric_category_t', 'amdsmi_metric_unit_t',
     'amdsmi_mm_ip_t', 'amdsmi_name_value_t', 'amdsmi_nic_asic_info_t',

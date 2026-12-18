@@ -1233,6 +1233,20 @@ typedef union {
 } amdsmi_nps_caps_t;
 
 /**
+ * @brief Action required to apply a pending memory partition (NPS) mode
+ * change.
+ *
+ * @cond @tag{gpu_bm_linux} @tag{host} @endcond
+ */
+typedef enum {
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 0,  //!< No pending partition mode change
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD =
+      1,  //!< Pending change requires a driver reload
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT =
+      2,  //!< Pending change requires a system reboot
+} amdsmi_memory_partition_pending_action_t;
+
+/**
  * @brief Memory Partition Configuration.
  * This structure is used to identify various memory partition configurations.
  *
@@ -1247,7 +1261,12 @@ typedef struct {
     uint64_t start;
     uint64_t end;
   } numa_range[AMDSMI_MAX_NUM_NUMA_NODES];
-  uint64_t reserved[11];
+  uint32_t pending_mp_mode; /**< amdsmi_memory_partition_type_t value of a pending mode
+                                 change, or AMDSMI_MEMORY_PARTITION_UNKNOWN if none is
+                                 pending. */
+  uint32_t pending_action;  /**< amdsmi_memory_partition_pending_action_t value for the
+                                 action required to apply pending_mp_mode. */
+  uint64_t reserved[10];
 } amdsmi_memory_partition_config_t;
 
 /**

@@ -346,7 +346,12 @@ class TestRepeatedSetValues(_CliFixture):
         ), mock.patch.object(
             amdsmi_interface,
             "amdsmi_get_gpu_memory_partition_config",
-            return_value={"partition_caps": ["NPS1", "NPS2"], "mp_mode": "NPS1"},
+            return_value={
+                "partition_caps": ["NPS1", "NPS2"],
+                "mp_mode": "NPS1",
+                "pending_mp_mode": "UNKNOWN",
+                "pending_action": "NONE",
+            },
         ), mock.patch.object(amdsmi_interface, "amdsmi_set_gpu_memory_partition_mode") as setter:
             command.set_gpu(args)
         return [(handle.value, mode) for (handle, mode), _ in setter.call_args_list]

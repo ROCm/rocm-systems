@@ -1441,6 +1441,13 @@ const _: () = {
     ["Offset of field: AmdsmiNpsCapsT::nps_cap_mask"]
         [::std::mem::offset_of!(AmdsmiNpsCapsT, nps_cap_mask) - 0usize];
 };
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum AmdsmiMemoryPartitionPendingActionT {
+    AmdsmiMemoryPartitionPendingActionNone = 0,
+    AmdsmiMemoryPartitionPendingActionDriverReload = 1,
+    AmdsmiMemoryPartitionPendingActionSystemReboot = 2,
+}
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct AmdsmiMemoryPartitionConfigT {
@@ -1448,7 +1455,9 @@ pub struct AmdsmiMemoryPartitionConfigT {
     pub mp_mode: AmdsmiMemoryPartitionTypeT,
     pub num_numa_ranges: u32,
     pub numa_range: [AmdsmiMemoryPartitionConfigTNumaRange; 32usize],
-    pub reserved: [u64; 11usize],
+    pub pending_mp_mode: u32,
+    pub pending_action: u32,
+    pub reserved: [u64; 10usize],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1484,8 +1493,12 @@ const _: () = {
         [::std::mem::offset_of!(AmdsmiMemoryPartitionConfigT, num_numa_ranges) - 8usize];
     ["Offset of field: AmdsmiMemoryPartitionConfigT::numa_range"]
         [::std::mem::offset_of!(AmdsmiMemoryPartitionConfigT, numa_range) - 16usize];
+    ["Offset of field: AmdsmiMemoryPartitionConfigT::pending_mp_mode"]
+        [::std::mem::offset_of!(AmdsmiMemoryPartitionConfigT, pending_mp_mode) - 784usize];
+    ["Offset of field: AmdsmiMemoryPartitionConfigT::pending_action"]
+        [::std::mem::offset_of!(AmdsmiMemoryPartitionConfigT, pending_action) - 788usize];
     ["Offset of field: AmdsmiMemoryPartitionConfigT::reserved"]
-        [::std::mem::offset_of!(AmdsmiMemoryPartitionConfigT, reserved) - 784usize];
+        [::std::mem::offset_of!(AmdsmiMemoryPartitionConfigT, reserved) - 792usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
