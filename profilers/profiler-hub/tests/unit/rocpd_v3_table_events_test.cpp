@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "event_query.hpp"
+#include "kineto_fixture.hpp"
 #include "profiler-hub/cpp/reader.hpp"
 #include "profiler-hub/cpp/storage.hpp"
 #include "rocpd_v2_fixture.hpp"
@@ -48,7 +49,7 @@ class rocpd_v3_table_events_test : public ::testing::Test
 protected:
     void SetUp() override
     {
-        m_path = std::filesystem::temp_directory_path() / "rocpd_v3_table_events_test.db";
+        m_path = test::per_test_dir_path().string() + ".db";  // CA-24
         std::filesystem::remove(m_path);
         write_trace();
         attach_counter_to_kernel();
