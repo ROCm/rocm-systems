@@ -45,9 +45,12 @@ typedef struct jsonFileOutput {
   pthread_mutex_t mutex;
 } jsonFileOutput;
 
-static void jsonCloseKeepingErrno(int fd) {
+// Close fd, and unlink `created` (if given) so a failed open does not leave an
+// empty file behind. Preserves errno.
+static void jsonAbandon(int fd, const char* created) {
   int saved = errno;
   close(fd);
+  if (created != NULL) unlink(created);
   errno = saved;
 }
 
@@ -82,13 +85,16 @@ FILE* jsonOpenOutputFile(const char* outfile, bool append) {
     return NULL;
   }
 
+  // Path to unlink if a later step fails: only a file this call created.
+  const char* owned = created ? outfile : NULL;
+
   struct stat st;
   if (fstat(fd, &st) != 0) {
-    jsonCloseKeepingErrno(fd);
+    jsonAbandon(fd, owned);
     return NULL;
   }
   if (!S_ISREG(st.st_mode)) {
-    jsonCloseKeepingErrno(fd);
+    jsonAbandon(fd, owned);
     errno = EPERM;
     return NULL;
   }
@@ -99,36 +105,36 @@ FILE* jsonOpenOutputFile(const char* outfile, bool append) {
     if ((st.st_mode & 07777) != 0644) (void)fchmod(fd, 0644);
   } else {
     if (st.st_nlink != 1 || st.st_uid != geteuid()) {
-      jsonCloseKeepingErrno(fd);
+      jsonAbandon(fd, owned);
       errno = EPERM;
       return NULL;
     }
     if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0 &&
         fchmod(fd, st.st_mode & ~(mode_t)(S_IWGRP | S_IWOTH)) != 0) {
-      jsonCloseKeepingErrno(fd);
+      jsonAbandon(fd, owned);
       return NULL;
     }
   }
 
   if (!append && ftruncate(fd, 0) != 0) {
-    jsonCloseKeepingErrno(fd);
+    jsonAbandon(fd, owned);
     return NULL;
   }
   if (fcntl(fd, F_SETFL, flags & ~O_NONBLOCK & ~O_NOFOLLOW) != 0) {
-    jsonCloseKeepingErrno(fd);
+    jsonAbandon(fd, owned);
     return NULL;
   }
 
   // fdopen() does not seek to the end when the fd already has O_APPEND, and
   // callers use ftell() == 0 to mean "empty file".
   if (append && lseek(fd, 0, SEEK_END) < 0) {
-    jsonCloseKeepingErrno(fd);
+    jsonAbandon(fd, owned);
     return NULL;
   }
 
   FILE* fp = fdopen(fd, append ? "a" : "w");
   if (fp == NULL) {
-    jsonCloseKeepingErrno(fd);
+    jsonAbandon(fd, owned);
     return NULL;
   }
   return fp;
