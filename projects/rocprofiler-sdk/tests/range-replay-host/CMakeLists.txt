@@ -122,10 +122,10 @@ add_rr_host_test(
 #
 # Fence timeout: fence_timeout.cpp opens a host range while a kernel on another stream
 # spins, so the fence at begin gives up after
-# ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS and the range declines with
-# FENCE_TIMEOUT and runs once. Its body releases the kernel, and a second range
-# opened after that replays. The tool checks both CLOSE statuses and pass counts; the
-# application checks how long begin waited and every pass's result.
+# ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS and the range declines with FENCE_TIMEOUT
+# and runs once. Its body releases the kernel, and a second range opened after that
+# replays. The tool checks both CLOSE statuses and pass counts; the application checks how
+# long begin waited and every pass's result.
 #
 add_library(range-replay-host-fence-timeout-client SHARED)
 target_sources(range-replay-host-fence-timeout-client PRIVATE fence_timeout_client.cpp

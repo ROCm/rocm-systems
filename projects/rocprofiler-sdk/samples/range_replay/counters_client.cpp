@@ -85,11 +85,7 @@ config_for_pass(rocprofiler_agent_id_t agent, uint64_t pass)
     return config;
 }
 
-uint64_t
-pass_count(uint64_t, rocprofiler_user_data_t)
-{
-    return kPasses;
-}
+uint64_t pass_count(uint64_t, rocprofiler_user_data_t) { return kPasses; }
 
 void
 range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_data_t*, void*)
