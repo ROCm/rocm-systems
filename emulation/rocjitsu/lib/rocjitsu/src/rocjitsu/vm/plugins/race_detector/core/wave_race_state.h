@@ -11,6 +11,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "util/result.h"
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -125,6 +126,12 @@ public:
   void beginRoutedIssue(const Instruction &inst);
   void finishRoutedIssue();
   void cancelRoutedIssue(const Instruction &inst);
+
+  /// Record that `event` wrote its LDS bytes, as RaceDetector::recordLdsWrite
+  /// does. During a routed issue, the record waits until the issue finishes,
+  /// so a cancelled issue leaves no possible writer behind.
+  void recordLdsWrite(EventId event, MemoryOrderClass writeOrder,
+                      std::shared_ptr<const LdsStoredBytes> storedBytes = nullptr);
 
   /// An empty-EXEC ordinary memory operation can skip a counter that is already idle.
   [[nodiscard]] bool hasPendingCounter(amdgpu::WaitCounterType) const;
@@ -292,6 +299,12 @@ private:
   const Instruction *routedInstruction = nullptr;
   int firstRoutedEvent = 0;
   EventRegistry::RoutedChanges routedChanges;
+  struct RoutedLdsWrite {
+    EventId event;
+    MemoryOrderClass writeOrder;
+    std::shared_ptr<const LdsStoredBytes> storedBytes;
+  };
+  std::vector<RoutedLdsWrite> routedLdsWrites;
 
   std::vector<EventId> waveMemoryEvents;
   std::vector<EventId> barrierPendingEvents;
