@@ -12450,7 +12450,7 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950AndGfx942TablesRunIpcLLTo256Ki
 TEST(WrapMicrotestIsolated, DdaIpcLLWanted_BroadcastPolicyBeforeHandlerSetup) {
   RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_BroadcastPolicyBeforeHandlerSetup", []() {
     EXPECT_FALSE(rcclDdaIpcLLWanted(nullptr));
-    for (const char* arch : {"gfx942", "gfx950"}) {
+    for (const char* arch : {"gfx942", "gfx950", "gfx1200", "gfx1201"}) {
       SCOPED_TRACE(arch);
       ncclComm* comm = MakeBroadcastComm(arch);
       comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
@@ -12486,6 +12486,31 @@ TEST(WrapMicrotestIsolated, DdaIpcLLWanted_NoTableNeedsBroadcastOptIn) {
     EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
     DeleteCommWithArch(comm);
   });
+}
+
+TEST(WrapMicrotest, Gfx120xArchThresholds_TunedDdaIpcCaps) {
+  for (const char* arch : {"gfx1200", "gfx1201"}) {
+    SCOPED_TRACE(arch);
+    const rcclArchThresholds* t = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+    ASSERT_NE(nullptr, t);
+    EXPECT_NE(t, real_arch_thresholds::rcclGetArchThresholds("gfx942", RCCL_TUNING_PARTITION_SPX));
+    EXPECT_EQ(256u, t->ddaLLMax[ncclFuncBroadcast]);
+    EXPECT_EQ(4u * kKiB, t->ddaLLMax[ncclFuncReduceScatter]);
+    EXPECT_EQ(512u, t->ddaLLMax[ncclFuncAllReduce]);
+    EXPECT_EQ(0u, t->ddaLLMax[ncclFuncAllGather]);
+    EXPECT_EQ(0u, t->ddaLLMax[ncclFuncAlltoAll]);
+    EXPECT_EQ(768u * kKiB, t->ddaVmmMax[ncclFuncAllGather]);
+    EXPECT_EQ(768u * kKiB, t->ddaVmmMax[ncclFuncReduceScatter]);
+    EXPECT_EQ(48u * kKiB, t->ddaVmmMax[ncclFuncAllReduce]);
+    EXPECT_EQ(320u * kKiB, t->ddaVmmMax[ncclFuncAlltoAll]);
+    EXPECT_EQ(0u, t->ddaVmmMax[ncclFuncBroadcast]);
+    EXPECT_TRUE(t->ddaIpcBankedScratch);
+    // Non-DDA entries keep pre-table (nullptr) defaults.
+    EXPECT_EQ(0u, t->ceNonRegMax[ncclFuncAllReduce]);
+    EXPECT_EQ(0u, t->ceRegMax[ncclFuncAllReduce]);
+    EXPECT_EQ(0u, t->bcSingleNodeRingLLBaseBytes);
+    EXPECT_EQ(0u, t->bcSingleNodeRingLLCapBytes);
+  }
 }
 
 TEST(WrapMicrotestIsolated, DdaIpcLLWanted_AlgoOverrideDisablesReservation) {
