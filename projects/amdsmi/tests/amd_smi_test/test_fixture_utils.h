@@ -317,6 +317,8 @@ class FakeKfdTopology {
 class FakeNicDiscovery {
  public:
   FakeNicDiscovery(FakeSysfsTree& tree, const amd::smi::nic_info_getters_t& getters);
+  // A temporary table, const or not, would be gone before the destructor reinstalls it.
+  FakeNicDiscovery(FakeSysfsTree&, const amd::smi::nic_info_getters_t&&) = delete;
   ~FakeNicDiscovery();
 
   FakeNicDiscovery(const FakeNicDiscovery&) = delete;
