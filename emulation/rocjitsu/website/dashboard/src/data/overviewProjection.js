@@ -126,7 +126,9 @@ export function selectOverviewProjection(data, filters, { range = 'ALL', catalog
   // participants and each configuration has an independent range-wide cohort.
   const attempts = candidates.map((run) => {
     const points = configurations.map((row) => projectPoint(run, row));
-    return { run, runId: run.runId, points, eligible: points.length > 0 && points.every((point) => point.durationSeconds !== null) };
+    // Rows without selected workloads have nothing to succeed, so they do not affect eligibility.
+    const measured = points.filter((point) => point.required > 0);
+    return { run, runId: run.runId, points, eligible: measured.length > 0 && measured.every((point) => point.durationSeconds !== null) };
   });
   const attemptPoints = new Map(attempts.map(({ run, points }) => [run, points]));
   const plotted = resolved.id === '1W' ? attempts.filter(({ eligible }) => eligible).map(({ run }) => run) : candidates;

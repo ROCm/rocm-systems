@@ -3,6 +3,7 @@
 """Workflow wiring and shell syntax; publication behavior runs in local Git tests."""
 
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -408,14 +409,16 @@ def test_tensile_revision_shell_consumes_declared_pin(tmp_path, matches):
 
 def test_benchmark_pin_and_unfiltered_execution():
     workflow = yaml.safe_load((WORKFLOWS / 'rocjitsu-benchmarks.yml').read_text())
-    assert workflow['env']['CORPUS_SHA'] == '970fb7cb6d94f818a6dd65f9a928eeee26edce7a'
+    assert workflow['env']['CORPUS_SHA'] == 'b7fd094ada7cfc6b0f070943353ad3ac9164199d'
     benchmark = workflow['jobs']['benchmark']
+    build = next(s['run'] for s in benchmark['steps'] if s['name'] == 'Build rocjitsu')
+    assert 'prepare-benchmarks.py" rocjitsu --manifest "${BENCHMARK_MANIFEST}"' in build
     command = next(
         s['run'] for s in benchmark['steps'] if s['name'] == 'Run performance suite'
     )
     assert command.count('-m benchmarks.runner') == 1
     assert (
-        workflow['env']['BENCHMARK_MANIFEST'] == 'benchmarks/suites/performance-v2.toml'
+        workflow['env']['BENCHMARK_MANIFEST'] == 'benchmarks/suites/performance-v3.toml'
     )
     assert '--manifest "${BENCHMARK_MANIFEST}"' in command
     generation = next(
@@ -428,7 +431,7 @@ def test_benchmark_pin_and_unfiltered_execution():
         in generation
     )
     workflow_text = (WORKFLOWS / 'rocjitsu-benchmarks.yml').read_text()
-    assert workflow_text.count('benchmarks/suites/performance-v2.toml') == 1
+    assert workflow_text.count('benchmarks/suites/performance-v3.toml') == 1
     helper = WORKFLOWS.parents[1] / 'emulation/rocjitsu/scripts/prepare-benchmarks.py'
     assert 'benchmarks/suites/performance-v1.toml' not in helper.read_text()
     assert command.count('--target-config ') == 4
@@ -441,6 +444,18 @@ def test_benchmark_pin_and_unfiltered_execution():
         '--samples',
     ):
         assert selector not in command
+
+
+def test_benchmark_recipe_links_use_pinned_corpus():
+    workflow = yaml.safe_load((WORKFLOWS / 'rocjitsu-benchmarks.yml').read_text())
+    recipes = (
+        WORKFLOWS.parents[1]
+        / 'emulation/rocjitsu/website/dashboard/docs/benchmark-recipes.md'
+    ).read_text()
+    revisions = re.findall(r'rocjitsu-test-corpus/(?:tree|blob)/([0-9a-f]+)/', recipes)
+    # The pinned runner requires plugin_profile, which older manifests lack.
+    assert revisions
+    assert set(revisions) == {workflow['env']['CORPUS_SHA']}
 
 
 def test_publication_metadata_uses_existing_checked_outputs():

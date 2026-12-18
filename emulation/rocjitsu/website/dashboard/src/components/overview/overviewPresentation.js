@@ -7,9 +7,6 @@ export function trendEmptyMessage(projection) {
   if (projection.rows.every((row) => !row.cohortIds.length)) {
     return 'No shared workloads. Select configurations and benchmark families with shared workloads.';
   }
-  if (projection.range === '1W' && projection.rows.some((row) => !row.cohortIds.length)) {
-    return 'No shared workloads for one or more selected configurations.';
-  }
   if (projection.range === '1W' && !projection.attempts.some((attempt) => attempt.eligible)) {
     return 'No complete runs for selected comparison in this week.';
   }
