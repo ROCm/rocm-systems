@@ -92,6 +92,7 @@ rj_add_object_library(rocjitsu_code
     patch/checked_text_edits.cpp
     patch/fault_injection/drop_barrier.cpp
     patch/fault_injection/barrier_id_scope.cpp
+    patch/fault_injection/barrier_participant_count.cpp
     patch/fault_injection/fault_mutation_context.cpp
     patch/fault_injection/lds_wrong_address.cpp
     patch/fault_injection/ordinary_wrong_address.cpp

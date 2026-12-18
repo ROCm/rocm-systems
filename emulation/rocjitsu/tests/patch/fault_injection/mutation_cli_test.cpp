@@ -13,6 +13,7 @@
 #include "rocjitsu/code/patch/fault_injection/atomic_weaken_order.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/barrier_id_scope.h"
+#include "rocjitsu/code/patch/fault_injection/barrier_participant_count.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 #include "rocjitsu/code/patch/fault_injection/lds_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/ordinary_weaken_order.h"
@@ -259,6 +260,95 @@ TEST_F(FaultMutationCli, BarrierIdScopeReportsClusterAssumptionsAndRejectsLateFa
   expect_rejected(args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id", "-4"}));
   EXPECT_NE(stderr_.find("Trap-only"), std::string::npos);
   EXPECT_NE(stderr_.find("ValidationFailure"), std::string::npos);
+}
+
+TEST_F(FaultMutationCli, BarrierParticipantCountListsPreviewsAndEmitsOnlySelectedSetup) {
+  for (const test::DropTargetRow &row : test::kDropRows) {
+    if (row.arch != IsaFamily::Cdna5) {
+      continue;
+    }
+    SCOPED_TRACE(row.name);
+    const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+        row, {0xbefd00ffu, 0x000c0001u, 0xbe80517du, 0xbe805281u, 0xbe804e81u, 0xbf940001u,
+              0xbf950000u, 0xbefd00ffu, 0x000c0001u, 0xbe80517du, 0xbe805281u, 0xbe804e81u,
+              0xbf940001u, 0xbf950000u, 0xbfb00000u});
+    write(input_, image);
+    ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                      "BarrierParticipantCount", "--list"}),
+              0)
+        << stderr_;
+    EXPECT_NE(stdout_.find("exact=44"), std::string::npos);
+    EXPECT_NE(
+        stdout_.find("form=literal-m0 id=1 count=12 setup=28:8 init=36 joins=40 wait=48 leave=52"),
+        std::string::npos);
+    EXPECT_EQ(stdout_.find("ordinal="), std::string::npos);
+    for (const std::string bad : {"0", "64", "12", "-1", "4294967304"}) {
+      expect_rejected(
+          args({"--kind", "BarrierParticipantCount", "--exact", "44", "--participant-count", bad}));
+    }
+    expect_rejected(
+        args({"--kind", "BarrierParticipantCount", "--exact", "44", "--participant-mask", "0x3"}));
+    EXPECT_NE(stderr_.find("code=UnsupportedForm"), std::string::npos);
+    expect_rejected(args({"--kind", "BarrierParticipantCount", "--exact", "44"}));
+    expect_rejected(
+        args({"--kind", "BarrierParticipantCount", "--ordinal", "1", "--participant-count", "8"}));
+    expect_rejected(
+        args({"--kind", "BarrierParticipantCount", "--exact", "28", "--participant-count", "8"}));
+    expect_rejected(args({"--kind", "BarrierParticipantCount", "--exact", "44",
+                          "--participant-count", "8", "--named"}));
+    expect_rejected(args({"--kind", "BarrierParticipantCount", "--exact", "44",
+                          "--participant-count", "8", "--target", "gfx1200"}));
+    expect_rejected(args({"--participant-count", "8"}));
+    ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                      "BarrierParticipantCount", "--exact", "44", "--participant-count", "8",
+                      "--dry-run"}),
+              0)
+        << stderr_;
+    EXPECT_NE(stdout_.find("count=12 target_count=8 setup=28:8 dry_run=true planned=1 "
+                           "physical_edits=1 output_bytes=0"),
+              std::string::npos);
+    EXPECT_NE(stderr_.find("multi-wave workgroups"), std::string::npos);
+    EXPECT_FALSE(std::filesystem::exists(output_));
+    const FaultMutationContext context(image);
+    FaultMutationError error;
+    const FailureOr<BarrierCountPlan> plan =
+        plan_barrier_participant_count(context, "test_kernel", 44, 8, error);
+    ASSERT_TRUE(plan.succeeded()) << error.message;
+    EXPECT_NE(stderr_.find(plan.value().warning()), std::string::npos);
+    const FailureOr<BarrierCountResult> result =
+        apply_barrier_participant_count(context, plan.value(), error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    const test::ExpectedReplacement edit = {.offset = 28,
+                                            .expected = {0xff, 0, 0xfd, 0xbe, 1, 0, 12, 0},
+                                            .replacement = {0xff, 0, 0xfd, 0xbe, 1, 0, 8, 0}};
+    const std::optional<std::vector<uint8_t>> expected =
+        test::expected_replacement_image(context.source(), std::span(&edit, 1), row.arch);
+    ASSERT_TRUE(expected);
+    EXPECT_EQ(result.value().image, *expected);
+    ASSERT_EQ(invoke(args({"--kind", "BarrierParticipantCount", "--exact", "44",
+                           "--participant-count", "8"})),
+              0)
+        << stderr_;
+    EXPECT_NE(stdout_.find("logical_mutations=1 physical_edits=1"), std::string::npos);
+    EXPECT_NE(stderr_.find("wave participation"), std::string::npos);
+    EXPECT_NE(stderr_.find(result.value().plan.warning()), std::string::npos);
+    EXPECT_EQ(read(output_), result.value().image);
+    EXPECT_EQ(read(input_), image);
+    ASSERT_TRUE(std::filesystem::remove(output_));
+  }
+}
+
+TEST_F(FaultMutationCli, BarrierParticipantCountDoesNotPublishAfterBranchFailure) {
+  std::vector<uint32_t> words = {0xbefd00ffu, 0x000c0001u, 0xbe80517du, 0xbe805281u,
+                                 0xbe804e81u, 0xbf940001u, 0xbf950000u};
+  words.resize(32769, 0xbf800000u);
+  words.back() = 0xbfb00000u;
+  const std::vector<uint8_t> image = test::make_barrier_elf_for_target(test::kDropRows[4], words);
+  write(input_, image);
+  expect_rejected(
+      args({"--kind", "BarrierParticipantCount", "--exact", "16", "--participant-count", "8"}));
+  EXPECT_NE(stderr_.find("branch"), std::string::npos);
+  EXPECT_EQ(read(input_), image);
 }
 
 TEST_F(FaultMutationCli, NamedBarrierIdListsPreviewsAndEmitsOnlyTheSelectedRun) {
@@ -813,6 +903,8 @@ TEST_F(FaultMutationCli, Gfx1251SharedBankDisagreementCannotPublishAMutant) {
 
 TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
   EXPECT_EQ(invoke({"--help"}), 0);
+  EXPECT_NE(stdout_.find("BarrierParticipantCount requires --exact SIGNAL and --participant-count"),
+            std::string::npos);
   EXPECT_NE(stdout_.find("--companion-exact"), std::string::npos);
   EXPECT_NE(stdout_.find("Exact takes precedence"), std::string::npos);
   EXPECT_NE(stdout_.find("LdsWrongAddress admits gfx1100/gfx1200/gfx1201 wave32/wave64 scalar"),
@@ -840,9 +932,14 @@ TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
   EXPECT_NE(capabilities.find("kind=BarrierIdScope target=gfx1251 wave=32 form=named-lifecycle "
                               "exact=signal destinations=1..16"),
             std::string::npos);
+  for (const std::string target : {"gfx1250", "gfx1251"}) {
+    EXPECT_NE(capabilities.find("kind=BarrierParticipantCount target=" + target +
+                                " wave=32 form=literal-m0 exact=signal counts=1..63"),
+              std::string::npos);
+  }
   EXPECT_NE(capabilities.find("ordered exact group of two"), std::string::npos);
   EXPECT_EQ(std::count(capabilities.begin(), capabilities.end(), '\n'),
-            317 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
+            319 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
                                               atomic_weaken_order_capabilities().size() +
                                               ordinary_wrong_address_capabilities().size() +
                                               ordinary_weaken_order_capabilities().size()));
