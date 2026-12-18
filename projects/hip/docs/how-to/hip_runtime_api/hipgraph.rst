@@ -150,6 +150,8 @@ the operations assigned to the stream are captured into a graph instead of being
 executed. The associated graph is returned when calling :cpp:func:`hipStreamEndCapture`, which
 also stops capturing operations.
 In order to capture to an already existing graph use :cpp:func:`hipStreamBeginCaptureToGraph`.
+To capture the same operations again into a graph from an earlier capture, see
+`Recapturing into an existing graph`_.
 
 The functions assigned to the capturing stream are not executed, but instead are
 captured and defined as nodes in the graph, to be run when the instantiated
@@ -188,6 +190,48 @@ graph from a stream.
     :start-after: // [sphinx-start]
     :end-before: // [sphinx-end]
     :language: cpp
+
+Recapturing into an existing graph
+--------------------------------------------------------------------------------
+
+:cpp:func:`hipStreamBeginRecaptureToGraph` captures the same sequence of
+operations again, into the graph that an earlier capture produced. Instead of
+adding nodes, each captured operation is matched, in order, against the next
+existing node. It must have the same node type and the same dependencies. The
+node keeps its handle and takes the newly captured parameters, so an executable
+graph instantiated from the graph can be refreshed with
+:cpp:func:`hipGraphExecUpdate` instead of being instantiated again.
+
+An optional :cpp:type:`hipGraphRecaptureCallbackData` callback is called for
+every node whose parameters changed. Its :cpp:type:`hipGraphRecaptureStatus`
+argument tells whether :cpp:func:`hipGraphExecUpdate` can apply the change.
+Returning an error from the callback terminates the recapture. A rejected
+update still consumes that original node. A status of
+``hipGraphRecaptureError`` does not.
+
+:cpp:func:`hipStreamEndCapture` returns ``hipErrorGraphRecaptureFailure`` when
+an original node is left unmatched. That includes a ``hipGraphRecaptureError``
+status, a rejected update followed by more nodes, an operation that does not
+match, and a node that was never recaptured. Rejecting the update of the last
+node still consumes it, so end returns ``hipSuccess`` and that node keeps its
+previous parameters, while the nodes matched before it keep their new ones.
+When end fails, the graph is destroyed and its handle must not be used again,
+unless the graph is owned by a child graph node; then it stays with its node
+and its contents are undefined.
+
+A captured operation can return ``hipErrorGraphRecaptureFailure``. Adding a
+node directly to a graph that is being recaptured returns the same error.
+:cpp:func:`hipGraphDestroyNode` and :cpp:func:`hipGraphDestroy` return
+``hipErrorIllegalState`` and leave the node or graph in place. User objects
+owned by the graph are released when recapture begins.
+
+The callback runs on the thread of the captured operation, before that
+operation returns, and its parameter pointers are valid only during the call.
+HIP calls on the recapturing stream from the callback are not supported.
+:cpp:func:`hipStreamEndCapture` and :cpp:func:`hipStreamDestroy` called from the
+callback return ``hipErrorIllegalState`` and the recapture continues. A graph
+edit that fails in the callback leaves its error as the thread's last error,
+and the captured operation still succeeds.
 
 Explicit graph creation
 ================================================================================

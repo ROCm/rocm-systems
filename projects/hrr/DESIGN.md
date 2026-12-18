@@ -451,9 +451,10 @@ Version history, so an archive written by an older runtime can be placed:
 - **v17** records `hipArrayGetPlane`, appended to `HipDispatchTable`, which
   shifts the compiler API IDs up by one. A v16 reader would decode those events
   as the wrong APIs.
-- **v18** records `hipArrayGetMemoryRequirements` and `hipGraphNodeGetParams`,
-  appended to `HipDispatchTable`, which shifts the compiler API IDs up by two. A
-  v17 reader would decode those events as the wrong APIs.
+- **v18** records `hipArrayGetMemoryRequirements`, `hipGraphNodeGetParams` and
+  `hipStreamBeginRecaptureToGraph`, appended to `HipDispatchTable`, which shifts
+  the compiler API IDs up by three. A v17 reader would decode those events as
+  the wrong APIs.
 
 ```
 <output_dir>/
