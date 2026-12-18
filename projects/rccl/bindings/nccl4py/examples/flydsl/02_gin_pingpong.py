@@ -98,6 +98,7 @@ def main():
     ap.add_argument("--min", type=int, default=8)
     ap.add_argument("--max", type=int, default=128 * MIB)
     ap.add_argument("--step", type=int, default=2)
+    ap.add_argument("--sizes", help="comma-separated byte sizes (multiples of 8); overrides the sweep")
     ap.add_argument("--lat-budget", type=int, default=512 * MIB,
                     help="bytes per latency point; sets the iteration count")
     ap.add_argument("--bw-budget", type=int, default=4096 * MIB,
@@ -109,7 +110,8 @@ def main():
         print("needs 2 GPUs")
         return 1
 
-    sz = sizes(args.min, args.max, args.step)
+    sz = ([int(x) for x in args.sizes.split(",")] if args.sizes
+          else sizes(args.min, args.max, args.step))
     results, rc = {}, 0
     for backend in args.backends.split(","):
         print(f"== {backend}", flush=True)
