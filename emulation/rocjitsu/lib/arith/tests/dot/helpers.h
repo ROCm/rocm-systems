@@ -114,9 +114,8 @@ Registers<4, Lanes> nonuniform_dot_inputs(int sample) {
 
 // Invoke the selected dot API shape, accounting for accumulator and FP-status parameters.
 template <bool Accumulate, bool HasStatus, typename Call, typename Mask>
-int invoke_dot(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-               uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-               const uint32_t *const *c, uint32_t *status) {
+int invoke_dot(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+               const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *status) {
   if constexpr (Accumulate) {
     return call(flags, exec_mask, instruction_flags, d, a, b, status);
   } else if constexpr (HasStatus) {
@@ -136,7 +135,7 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
         auto r = input;
         uint32_t status = 0x80000055U;
         int error = invoke_dot<Accumulate, HasStatus>(call, flags, ~Mask(0), instruction_flags,
-                                                      r.v + 3, r.v, r.v + 1, r.v + 2, &status);
+                                                      r.v[3], r.v[0], r.v[1], r.v[2], &status);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(status, 0x80000055U);
         EXPECT_EQ((invoke_dot<Accumulate, HasStatus>(call, flags, ~Mask(0), instruction_flags,
@@ -176,8 +175,8 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
                   : nullptr;
           ASSERT_EQ((invoke_dot<Accumulate, HasStatus>(
                         call, flags, exec_mask, instruction_flags,
-                        exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
-                        exec_mask ? r.v + 1 : nullptr, exec_mask ? r.v + 2 : nullptr, status_ptr)),
+                        exec_mask ? r.v[aliasing_offset] : nullptr, exec_mask ? r.v[0] : nullptr,
+                        exec_mask ? r.v[1] : nullptr, exec_mask ? r.v[2] : nullptr, status_ptr)),
                     error);
           EXPECT_EQ(status, 0x80000055U);
           if (error) {

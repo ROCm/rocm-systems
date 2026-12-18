@@ -256,14 +256,15 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
 
   if ((manifest.scope == ScopeKind::DevicePublication) != manifest.publication.has_value())
     return diagnostic.emit() << "publication scope and site disagree";
-  const bool scalar_base = publication_uses_scalar_base(manifest.target);
-  const uint32_t publication_before = scalar_base ? 24 : (manifest.target == 1201 ? 12 : 40);
-  const uint32_t store_bytes = scalar_base ? 8 : 12;
-  const uint32_t publication_after = scalar_base ? 20 : (manifest.target == 1201 ? 28 : 36);
+  const bool cdna = publication_uses_cdna_recipe(manifest.target);
+  const bool rdna3 = manifest.target == 1100;
+  const uint32_t publication_before = rdna3 ? 16 : cdna ? 24 : (manifest.target == 1201 ? 12 : 40);
+  const uint32_t store_bytes = (cdna || rdna3) ? 8 : 12;
+  const uint32_t publication_after = rdna3 ? 28 : cdna ? 20 : (manifest.target == 1201 ? 28 : 36);
   if (manifest.publication) {
     const auto &pub = *manifest.publication;
     if (!supports_publication(manifest.target, manifest.wave_size) ||
-        ((manifest.target == 1201 || scalar_base) && !pub.version) ||
+        ((rdna3 || cdna || manifest.target == 1201) && !pub.version) ||
         pub.possible_stores.size() > limits.sites || pub.atomic_offset % 4 ||
         !manifest.flat_exclusions.empty() || pub.atomic_offset < publication_before ||
         pub.atomic_offset - publication_before < manifest.entry.original_entry_offset ||

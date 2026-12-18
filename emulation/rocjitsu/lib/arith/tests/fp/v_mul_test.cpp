@@ -103,20 +103,20 @@ template <int Lanes, typename Call> void check_status(Call call) {
         Mask exec_mask = Mask(1) << lane;
         uint32_t fp_status = 0x80000000U;
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
-                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
+                       instruction_flags, r.v[6], r.v[0], r.v[2], &fp_status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t causes = test.causes;
         EXPECT_EQ(fp_status, 0x80000000U | causes);
         // Preserve previously accumulated causes as well as unrelated bits.
         fp_status = 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
-                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
+                       instruction_flags, r.v[6], r.v[0], r.v[2], &fp_status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
         Registers before = r;
         exec_mask = 0;
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
-                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
+                       instruction_flags, r.v[6], r.v[0], r.v[2], &fp_status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         r.expect_preserved(before, 0, 0);
         EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
@@ -210,7 +210,7 @@ TEST(FpMulF32, ReportingDomain) {
                       RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           }
           ASSERT_EQ(call(cpu | fp | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1,
-                         instruction_flags, r.v + 2, r.v, r.v + 1, &status),
+                         instruction_flags, r.v[2], r.v[0], r.v[1], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           // The inherited RDNA3 classifier reads the raw operands, so neither CLAMP nor an
           // output modifier changes what this overflowing product reports there.
@@ -308,8 +308,8 @@ template <int Lanes, typename Call> void check_mul_captures(Call call, bool gfx1
         r.v[1][lane] = test.b;
         r.v[2][lane] = 0xdeadbeefU;
         uint32_t status = 0x80000000U;
-        ASSERT_EQ(call(cpu | semantics | fp, Mask(1) << lane, test.modifiers, r.v + 2, r.v, r.v + 1,
-                       &status),
+        ASSERT_EQ(call(cpu | semantics | fp, Mask(1) << lane, test.modifiers, r.v[2], r.v[0],
+                       r.v[1], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][lane], test.d);
         EXPECT_EQ(status, 0x80000000U | test.causes);
@@ -360,7 +360,7 @@ template <int Lanes, typename Call> void check_mul_rounding(Call call) {
           }
           uint32_t status = 0;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, ~Mask(0), 0,
-                         r.v + 2, r.v, r.v + 1, &status),
+                         r.v[2], r.v[0], r.v[1], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           const bool away = rounding == (negative ? RJ_INTERNAL_ARITH_FP_ROUND_DOWN
                                                   : RJ_INTERNAL_ARITH_FP_ROUND_UP);
@@ -399,7 +399,7 @@ TEST(FpMulF16, OmodRounding) {
           r.v[1][0] = 0x4000U;
           uint32_t status = 0;
           ASSERT_EQ(call(cpu | semantics | rounding | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                         1, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v + 2, r.v, r.v + 1, &status),
+                         1, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v[2], r.v[0], r.v[1], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t expected = semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE ? 0x7bffU
                               : rounding == RJ_INTERNAL_ARITH_FP_ROUND_DOWN ||
@@ -465,7 +465,7 @@ TEST(FpMulF16, TinyAfterRounding) {
             r.v[0][0] = test.a;
             r.v[1][0] = test.b;
             r.v[2][0] = 0xa5a50000U;
-            ASSERT_EQ(call(flags, 1, test.instruction_flags, r.v + 2, r.v, r.v + 1, nullptr),
+            ASSERT_EQ(call(flags, 1, test.instruction_flags, r.v[2], r.v[0], r.v[1], nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(r.v[2][0], 0xa5a50000U | test.expected[rounding])
                 << std::hex << test.a << " * " << test.b << " rounding " << rounding;
@@ -763,7 +763,7 @@ TEST(FpMulF16Cdna, RoundedMinimumNormal) {
       const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       uint32_t status = 0;
-      ASSERT_EQ(call(flags, 1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2, r.v, r.v + 1, &status),
+      ASSERT_EQ(call(flags, 1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[2], r.v[0], r.v[1], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0] & 0xffffU, 0U);
     }
@@ -791,7 +791,7 @@ TEST(FpMulF32Gfx12, StrictStatusDppWave64Causes) {
       uint32_t status = 0x40;
       ASSERT_EQ(rj_internal_arith_v_mul_f32_w64_gfx12(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
-                    modifiers, r.v + 2, r.v, r.v + 1, &status),
+                    modifiers, r.v[2], r.v[0], r.v[1], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, rows == 4 ? 0x40U : 0x41U);
       for (int lane = 0; lane < 64; ++lane) {
@@ -821,8 +821,8 @@ TEST(FpMulF32Gfx1250, NumericAndFpStatusQualification) {
         uint32_t status = 0x80;
         out[0] = 0xdeadbeef;
         const int error =
-            wave64 ? rj_internal_arith_v_mul_f32_w64_gfx1250(flags, 1, 0, &d, &x, &y, &status)
-                   : rj_internal_arith_v_mul_f32_w32_gfx1250(flags, 1, 0, &d, &x, &y, &status);
+            wave64 ? rj_internal_arith_v_mul_f32_w64_gfx1250(flags, 1, 0, d, x, y, &status)
+                   : rj_internal_arith_v_mul_f32_w32_gfx1250(flags, 1, 0, d, x, y, &status);
         EXPECT_EQ(error, expected);
         EXPECT_EQ(out[0], 0xdeadbeefU);
         EXPECT_EQ(status, 0x80U);

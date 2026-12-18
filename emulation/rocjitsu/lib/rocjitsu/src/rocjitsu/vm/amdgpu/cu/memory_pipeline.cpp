@@ -605,7 +605,8 @@ util::Result write_lds_dst_load_direct(const VectorMemState &d, Lds &lds, uint32
   return util::Result::success();
 }
 
-MemoryAccessCompletion complete_lds_dst_load(VectorMemState &d, Wavefront &wf, ComputeUnitCore &cu,
+MemoryAccessCompletion complete_lds_dst_load(const Instruction &inst, VectorMemState &d,
+                                             Wavefront &wf, ComputeUnitCore &cu,
                                              const MemoryAccessCompletionFactory &take_completion) {
   uint32_t per_lane_bytes = d.num_elems * d.elem_size;
   std::vector<ClusterLdsTarget> targets;
@@ -651,6 +652,7 @@ MemoryAccessCompletion complete_lds_dst_load(VectorMemState &d, Wavefront &wf, C
                                             "LDS-destination load payload too small");
       return MemoryAccessCompletion::Failed;
     }
+    cu.plugin_group().onAmdgpuLdsDestinationWritten(inst, wf);
     return MemoryAccessCompletion::Complete;
   }
 
@@ -727,9 +729,10 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   return true;
 }
 
-MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, ComputeUnitCore &cu,
+MemoryAccessCompletion vector_complete(Instruction &inst, Wavefront &wf, ComputeUnitCore &cu,
                                        uint64_t result_lanes,
                                        const MemoryAccessCompletionFactory &take_completion) {
+  auto &d = *inst.data_as<VectorMemState>();
   if (!d.is_load) {
     return MemoryAccessCompletion::Complete;
   }
@@ -786,13 +789,16 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
 
   if (d.buffer_components) {
     complete_buffer_format_load(wf, cu, d);
+    if (d.lds_dst) {
+      cu.plugin_group().onAmdgpuLdsDestinationWritten(inst, wf);
+    }
     return MemoryAccessCompletion::Complete;
   }
 
   // Buffer load with LDS bit: scatter loaded data into LDS instead of VGPRs.
   // Each lane writes num_elems * elem_size bytes to LDS at lds_base + lane_offset.
   if (d.lds_dst) {
-    return complete_lds_dst_load(d, wf, cu, take_completion);
+    return complete_lds_dst_load(inst, d, wf, cu, take_completion);
   }
 
   // Atomics: response layout is [lane * elem_size], regular loads are
@@ -2785,7 +2791,7 @@ GlobalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
   if (d.transpose != 0) {
     transpose_response(d);
   }
-  return vector_complete(d, wf, wf.raw_cu(), d.lane_mask, take_completion);
+  return vector_complete(inst, wf, wf.raw_cu(), d.lane_mask, take_completion);
 }
 
 bool prepare_ordered_count(Wavefront &wf, VectorMemState &d, uint32_t offset0, uint32_t offset1,
@@ -3073,7 +3079,7 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
   }
   const uint64_t result_lanes = d.ordered_count ? d.ordered_count->result_lanes : d.lane_mask;
   MemoryAccessCompletion completion =
-      vector_complete(d, wf, wf.raw_cu(), result_lanes, take_completion);
+      vector_complete(inst, wf, wf.raw_cu(), result_lanes, take_completion);
 
   // DS dual-access: write the second load or returning-atomic result.
   if (d.ds2_active && d.is_load) {

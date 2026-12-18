@@ -73,8 +73,10 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
   expect_invalid_fp_requests([&](uint64_t flags, uint64_t instruction_flags) {
     Bank result = input;
     uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
-    int error =
-        call(flags, ~Mask(0), instruction_flags, result.v + 6, result.v, result.v + 2, &fp_status);
+    int error = call(flags, ~Mask(0), instruction_flags,
+                     result.template operand < Width == 64 ? 2 : 1 > (6),
+                     result.template operand < Width == 64 ? 2 : 1 > (0),
+                     result.template operand < Width == 64 ? 2 : 1 > (2), &fp_status);
     result.expect_preserved(input, 0, 0);
     EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
     EXPECT_EQ(call(flags, ~Mask(0), instruction_flags, nullptr, nullptr, nullptr, &fp_status),
@@ -125,7 +127,9 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
             Bank result = input, expected = input;
             uint32_t fp_status = 0x80000000U;
             int error = call(cpu | semantics, exec_mask, instruction_flags,
-                             result.v + aliasing_offset, result.v, result.v + 2, &fp_status);
+                             result.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                             result.template operand < Width == 64 ? 2 : 1 > (0),
+                             result.template operand < Width == 64 ? 2 : 1 > (2), &fp_status);
             if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                 (!fp_status_supported ||
                  (Width != 64 && !options.full_status_domain &&

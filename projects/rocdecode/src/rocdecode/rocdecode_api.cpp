@@ -33,6 +33,11 @@ namespace rocdecode {
 rocDecStatus ROCDECAPI
 rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(decoder_handle) + ", " + RocDecFmtPtr(decoder_create_info));
+    // A failed create returns NULL in *decoder_handle. Clearing it first covers every failure below, so a caller that
+    // destroys the handle after a failed create can't destroy a stale handle left in its variable.
+    if (decoder_handle != nullptr) {
+        *decoder_handle = nullptr;
+    }
     if (decoder_handle == nullptr || decoder_create_info == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
         FunctionExitLog(g_rocdec_logger);
@@ -61,6 +66,13 @@ rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *d
         delete static_cast<DecHandle *>(handle);
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
+    }
+    if (ret != ROCDEC_SUCCESS) {
+        // A failed create returns no handle, so the caller has nothing to destroy. Free what InitializeDecoder
+        // allocated before it failed, such as the VA display and surfaces, here.
+        delete static_cast<DecHandle *>(handle);
+        FunctionExitLog(g_rocdec_logger);
+        return ret;
     }
     *decoder_handle = handle;
     FunctionExitLog(g_rocdec_logger);

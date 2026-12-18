@@ -15,9 +15,9 @@
 extern "C" {
 #endif
 
-// Resolved numeric sampler controls for IMAGE_GET_LOD. Memory addressing,
-// descriptor decoding, unbound-resource handling and destination DMASK belong
-// to the caller. Mip bounds are view-relative; resident_min_lod is absolute.
+// IMAGE_GET_LOD uses absolute resource mip levels for first_level, last_level and resident_min_lod.
+// Sampler limits min_lod and max_lod are relative to first_level. The caller handles
+// memory addressing, descriptor decoding, unbound resources and destination DMASK.
 typedef struct rj_internal_arith_image_lod_controls {
   uint32_t extents[3], dimensions, max_anisotropy;
   double bias, min_lod, max_lod, resident_min_lod;
@@ -30,8 +30,9 @@ typedef struct rj_internal_arith_image_lod_controls {
 // source/destination VGPR overlap. Decoded input/control records must not overlap D. Extents must
 // be positive; dimensions=1..3, anisotropy=0 (isotropic) or a power of two <=16,
 // first_level<=last_level, mip_filter=0..2. Other control fields have their decoded ISA ranges. No
-// guest FP controls/status apply. Loose inherit rocjitsu's model; bit_exact_strict and
-// bit_exact_strict_with_fp_status reject.
+// guest FP controls or status apply. In all bit-exact modes the unsuffixed entries take
+// level-zero extents and subtract first_level after footprint quantization. Loose takes
+// the extents of first_level. The _gfx10 entries reject both strict modes.
 int rj_internal_arith_image_get_lod_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const rj_internal_arith_image_gradients *quad_inputs,
@@ -49,8 +50,19 @@ int rj_internal_arith_image_get_lod_w64_gfx10(uint64_t flags, uint64_t exec_mask
                                               const rj_internal_arith_image_gradients *quad_inputs,
                                               const rj_internal_arith_image_lod_controls *controls);
 
+// The _gfx1150 entries take level-zero extents in every mode. The same
+// footprint and bias ordering apply to RDNA 3, 3.5 and 4 bit-exact queries.
+int rj_internal_arith_image_get_lod_w32_gfx1150(
+    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const rj_internal_arith_image_gradients *quad_inputs,
+    const rj_internal_arith_image_lod_controls *controls);
+int rj_internal_arith_image_get_lod_w64_gfx1150(
+    uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const rj_internal_arith_image_gradients *quad_inputs,
+    const rj_internal_arith_image_lod_controls *controls);
+
 // Prefetched ray/node operands for IMAGE_BVH_INTERSECT_RAY. Node types are
-// tags 0..3 (triangles), 4 (FP16 boxes), 5 (FP32 boxes), 6/7 (not intersected).
+// tags 0..3 (triangles), 4 (FP16 or high-precision boxes), 5 (FP32 boxes), 6/7 (not intersected).
 // Direction and inverse are separate ISA operands; do not recompute either.
 typedef struct rj_internal_arith_bvh_ray {
   float origin[3], direction[3], inverse[3];
@@ -60,6 +72,7 @@ typedef struct rj_internal_arith_bvh_ray {
 
 typedef struct rj_internal_arith_bvh_controls {
   uint32_t grow, sort, sort_enabled, barycentrics, pointer_flags;
+  uint32_t gfx12, sort_triangles_first, box_node_64b;
 } rj_internal_arith_bvh_controls;
 
 // Compute IMAGE_BVH/IMAGE_BVH64 intersection arithmetic from already fetched nodes. Pointer-width
@@ -68,9 +81,9 @@ typedef struct rj_internal_arith_bvh_controls {
 // words. FETCH_MASK identifies successful fetches; other active lanes return four invalid words.
 // EXEC selects destination writes. D uses four VGPRs and may overlap inputs; all operands are
 // captured before writes. Controls are the decoded resource fields; grow is 0..255, sort is 0..3
-// and other fields are 0/1. Loose inherit rocjitsu's gfx11 model. bit_exact_strict and
-// bit_exact_strict_with_fp_status are unsupported; guest FP controls do not apply and no FP status
-// is reported.
+// and other fields are 0/1. GFX12 selects the RDNA 4 pointer-flag and child sorting rules.
+// SORT_TRIANGLES_FIRST and BOX_NODE_64B require GFX12. Both wave widths support all bit-exact modes
+// on RDNA 3, 3.5 and 4. No guest FP controls or status apply. Host controls must be default.
 int rj_internal_arith_image_bvh_intersect_ray_w32(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const void *nodes, uint32_t node_stride,
@@ -83,6 +96,15 @@ int rj_internal_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_
                                                   uint64_t fetch_mask,
                                                   const rj_internal_arith_bvh_ray *rays,
                                                   const rj_internal_arith_bvh_controls *controls);
+
+int rj_internal_arith_image_bvh_intersect_ray_w32_gfx1150(
+    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const void *nodes, uint32_t node_stride, uint32_t fetch_mask,
+    const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls);
+int rj_internal_arith_image_bvh_intersect_ray_w64_gfx1150(
+    uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+    const void *nodes, uint32_t node_stride, uint64_t fetch_mask,
+    const rj_internal_arith_bvh_ray *rays, const rj_internal_arith_bvh_controls *controls);
 
 // gfx10 interpolation after LDS fetching: A contains the selected coefficient, B the coordinate,
 // and C the origin/previous accumulator. Each is one VGPR. MOV consumes only A and copies bits
@@ -105,100 +127,88 @@ int rj_internal_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_
 // loose-only. No FP status is produced. Inactive lanes and the unselected destination half are
 // preserved; inputs may overlap destinations.
 int rj_internal_arith_v_interp_mov_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c);
 int rj_internal_arith_v_interp_mov_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c);
 int rj_internal_arith_v_interp_p1_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                const uint32_t *const *c);
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c);
 int rj_internal_arith_v_interp_p1_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                const uint32_t *const *c);
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                const uint32_t *const *c);
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                const uint32_t *const *c);
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c);
 int rj_internal_arith_v_interp_p1_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 int rj_internal_arith_v_interp_p1_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f32_w64_gfx1010(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 // Gfx1030 P1/P2 report fused-arithmetic causes of active lanes in
 // bit_exact_strict_with_fp_status, which requires status storage. CLAMP,
 // encoded OMOD and MODE.DX10_CLAMP suppress causes.
 int rj_internal_arith_v_interp_p1_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c, uint32_t *trapsts);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c, uint32_t *trapsts);
 int rj_internal_arith_v_interp_p1_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c, uint32_t *trapsts);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c, uint32_t *trapsts);
 int rj_internal_arith_v_interp_p2_f32_w32_gfx1030(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c, uint32_t *trapsts);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c, uint32_t *trapsts);
 int rj_internal_arith_v_interp_p2_f32_w64_gfx1030(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c, uint32_t *trapsts);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c, uint32_t *trapsts);
 int rj_internal_arith_v_interp_p1ll_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 int rj_internal_arith_v_interp_p1ll_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 int rj_internal_arith_v_interp_p1lv_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 int rj_internal_arith_v_interp_p1lv_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                const uint32_t *const *c);
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                const uint32_t *const *c);
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
+                                                const uint32_t *c);
 
 // Quad-local interpolation. For lane L and Q=L&~3, P10 computes fma(A[Q+1],B[L],C[Q]); P2 computes
 // fma(A[Q+2],B[L],C[L]). Source lanes are read even if inactive in EXEC. Each operand uses one
@@ -210,24 +220,20 @@ int rj_internal_arith_v_interp_p2_f16_w64_gfx10(uint64_t flags, uint64_t exec_ma
 // apply; Loose may differ in intermediate rounding. WAIT_EXP belongs to the scheduler and is not an
 // arithmetic modifier. Both architectures specify that interpolation reports no GPU exceptions.
 int rj_internal_arith_v_interp_p10_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           const uint32_t *const *c);
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b, const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c);
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c);
 
 // Wave64 retains the quad broadcasts, modifiers and semantics of the Wave32
 // forms above. Source reads include inactive lanes within each quad.
 int rj_internal_arith_v_interp_p10_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           const uint32_t *const *c);
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b, const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c);
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c);
 
 // Mixed FP16 interpolation uses the same quad broadcasts as the FP32 forms. A is FP16, B is FP32.
 // P10 reads FP16 C and writes FP32 D; P2 reads FP32 C and writes FP16 D, preserving the other
@@ -242,44 +248,40 @@ int rj_internal_arith_v_interp_p2_f32_w64(uint64_t flags, uint64_t exec_mask,
 // scheduler and is not an arithmetic modifier. Both architectures specify that interpolation
 // reports no GPU exceptions.
 int rj_internal_arith_v_interp_p10_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c);
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
-                                              const uint32_t *const *c);
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
+                                              const uint32_t *c);
 int rj_internal_arith_v_interp_p10_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c);
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, const uint32_t *b,
+                                                   const uint32_t *c);
 int rj_internal_arith_v_interp_p2_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 
 // Wave64 retains the quad broadcasts, modifiers and semantics of the Wave32
 // forms above. Source reads include inactive lanes within each quad.
 int rj_internal_arith_v_interp_p10_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c);
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c);
 int rj_internal_arith_v_interp_p2_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
-                                              const uint32_t *const *c);
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
+                                              const uint32_t *c);
 int rj_internal_arith_v_interp_p10_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c);
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, const uint32_t *b,
+                                                   const uint32_t *c);
 int rj_internal_arith_v_interp_p2_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c);
 
 // Lighting multiply. After ABS/NEG source modifiers, return -FLT_MAX if B is -FLT_MAX, -infinity or
 // NaN, or C is nonpositive or NaN. Otherwise return +0 if either factor is zero, or A*B. RDNA3 OMOD
@@ -298,35 +300,33 @@ int rj_internal_arith_v_interp_p2_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_
 // unspecified. Loose may differ in intermediate flushing and signed zero under OMOD; exact modes
 // retain the hardware-matching intermediate flush ordering.
 int rj_internal_arith_v_mullit_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *trapsts);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c, uint32_t *trapsts);
 
 int rj_internal_arith_v_mullit_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c, uint32_t *excp_flag_user);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c, uint32_t *excp_flag_user);
 
 // Wave64 retains the same operand layout, modifiers and numerical contract.
 int rj_internal_arith_v_mullit_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c, uint32_t *trapsts);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c, uint32_t *trapsts);
 
 int rj_internal_arith_v_mullit_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c, uint32_t *excp_flag_user);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c, uint32_t *excp_flag_user);
 
 // gfx1250 shares the gfx12 MULLIT model; strict exact is unsupported pending gfx1250 captures.
 int rj_internal_arith_v_mullit_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *excp_flag_user);
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *excp_flag_user);
 int rj_internal_arith_v_mullit_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *excp_flag_user);
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *excp_flag_user);
 
 // Cube-map face ID, S/T coordinates and signed doubled major axis, respectively.
 // A/B/C contain X/Y/Z in one VGPR each; D holds one VGPR. Z wins magnitude ties,
@@ -348,106 +348,99 @@ int rj_internal_arith_v_mullit_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mas
 // Full EXEC masking and all whole-register aliases are supported. Host FP state
 // is preserved and does not affect results; RJ_INTERNAL_ARITH_FP16_OVFL has no effect.
 int rj_internal_arith_v_cubeid_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubeid_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 
 int rj_internal_arith_v_cubesc_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubesc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 
 int rj_internal_arith_v_cubetc_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubetc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 
 int rj_internal_arith_v_cubema_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubema_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 
 // Wave64 retains the same exact selection/modifier rules and supports four
 // independent DPP rows. Y and Z retain their original lanes.
 int rj_internal_arith_v_cubeid_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubeid_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 int rj_internal_arith_v_cubesc_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubesc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 int rj_internal_arith_v_cubetc_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubetc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 int rj_internal_arith_v_cubema_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c);
 
 int rj_internal_arith_v_cubema_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c);
 
 // Plain gfx10 MULLIT preserves status, including when the product rounds or overflows.
-// gfx1010, gfx1030 and gfx1036 use the pre-GFX12 model; gfx115x uses the gfx1100 proxy.
-// DPP descriptors on these suffixed ABI entries retain the inherited loose policy.
+// gfx1010, gfx1030 and gfx1036 use the pre-GFX12 model, with DPP limited to loose semantics.
 int rj_internal_arith_v_mullit_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c, uint32_t *excp_flag_user);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c, uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_mullit_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c, uint32_t *excp_flag_user);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c, uint32_t *excp_flag_user);
 
+// RDNA 3.5 uses the unsuffixed MULLIT entry. The gfx1151 tests cover guest rounding,
+// DPP8/DPP16 and unchanged TRAPSTS with default sign, CLAMP and OMOD fields.
 int rj_internal_arith_v_mullit_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *excp_flag_user);
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts);
 
 int rj_internal_arith_v_mullit_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *excp_flag_user);
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *trapsts);
 
 #ifdef __cplusplus
 } // extern "C"
