@@ -27,6 +27,7 @@
 #include "HostAllocLedger.h"
 #include "fakes/gdr_peermem_fakes.h"
 #include "fakes/gdr_probe_fakes.h"
+#include "fakes/gin_anvil_sdma_host_inc_fakes.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/net_ib_cast_p2p_fakes.h"
 #include "fakes/socket_fakes.h"
@@ -2174,6 +2175,158 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, BatchSignal_CellOnAnotherDeviceFlushesThe
   ASSERT_EQ(hipGetDevice(&after), hipSuccess);
   EXPECT_EQ(after, callerDev) << "the caller's device is restored";
 }
+
+#ifdef ENABLE_ROCSHMEM_GIN
+// Mode 2: the batch is applied by host-driven SDMA atomic adds, and the kernel is the fallback.
+class NetIbCastGinSdmaSignalMicrotest : public NetIbCastGinWriteOnlyMicrotest {
+ protected:
+  void SetUp() override {
+    NetIbCastGinWriteOnlyMicrotest::SetUp();
+    params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 2);
+  }
+  // The process-wide context table outlives a test, so give back what the test took.
+  void TearDown() override {
+    while (open_ > 0) ReleaseContext();
+    NetIbCastGinWriteOnlyMicrotest::TearDown();
+  }
+
+  // Context setup/teardown for the calling thread's device. Setup creates the device's SDMA context.
+  void SetUpContext() {
+    IbCastSigSdmaRefAdd();
+    open_++;
+  }
+  void ReleaseContext() {
+    IbCastSigSdmaRefRelease();
+    open_--;
+  }
+
+  // Delivers one signal to a GPU cell and runs a progress pass, which flushes the batch.
+  ncclResult_t ProgressWithGpuSignal(uint64_t cell, uint64_t add) {
+    rx_[0].op = IBCAST_GIN_OP_ATOMIC;
+    rx_[0].cellAddr = cell;
+    rx_[0].addend = add;
+    rx_[0].isCuda = 1;
+    peers_[1].rxMailbox = rx_;
+    ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+      if (pollCalls_++) return 0;
+      memset(wc, 0, sizeof(*wc));
+      wc->status = IBV_WC_SUCCESS;
+      wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+      wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+      wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+      return 1;
+    });
+    return IbCastRmaIbProxy.rmaProgress(proxyCtx_);
+  }
+
+  IbCastGinMailboxSlot rx_[IBCAST_GIN_MAILBOX_DEPTH] {};
+  gin_anvil_sdma_host_inc_t handle_ = reinterpret_cast<gin_anvil_sdma_host_inc_t>(0x5d3a);
+  int open_ = 0;
+  std::vector<gin_anvil_sdma_host_inc_t> destroyed_;
+  ScopedHook<void(gin_anvil_sdma_host_inc_t)> destroyHook_{g_ginAnvilSdmaHostIncDestroy,
+                                                           [this](gin_anvil_sdma_host_inc_t h) {
+                                                             destroyed_.push_back(h);
+                                                           }};
+  ScopedHook<hipError_t(hipStream_t*, unsigned)> mkStream_{g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+                                                             *s = reinterpret_cast<hipStream_t>(0x7e57);
+                                                             return hipSuccess;
+                                                           }};
+};
+
+TEST_F(NetIbCastGinSdmaSignalMicrotest, Progress_SdmaSubmitSucceeds_AppliesTheBatchWithoutAKernelLaunch) {
+  ScopedHook create(g_ginAnvilSdmaHostIncCreate, [&](int, gin_anvil_sdma_host_inc_t* h) {
+    *h = handle_;
+    return 0;
+  });
+  std::vector<gin_anvil_sdma_inc_t> submitted;
+  gin_anvil_sdma_host_inc_t submitHandle = nullptr;
+  ScopedHook submit(g_ginAnvilSdmaHostIncSubmit, [&](gin_anvil_sdma_host_inc_t h, const gin_anvil_sdma_inc_t* incs,
+                                                     size_t n, uint64_t*) {
+    submitHandle = h;
+    submitted.assign(incs, incs + n);
+    return 0;
+  });
+  ScopedHook launch(g_hipLaunchKernel, [&](const void*, dim3, dim3, void**, size_t, hipStream_t) {
+    ADD_FAILURE() << "a batch the SDMA queue took needs no kernel";
+    return hipSuccess;
+  });
+  SetUpContext();
+  uint64_t cell = 0;
+  ASSERT_EQ(ProgressWithGpuSignal((uint64_t)(uintptr_t)&cell, 7), ncclSuccess);
+  EXPECT_EQ(submit.calls, 1);
+  EXPECT_EQ(submitHandle, handle_);
+  ASSERT_EQ(submitted.size(), 1u);
+  EXPECT_EQ(submitted[0].gpu_addr, &cell);
+  EXPECT_EQ(submitted[0].value, 7u);
+  EXPECT_EQ(peers_[1].readPos, 1u);
+}
+
+TEST_F(NetIbCastGinSdmaSignalMicrotest, Progress_SdmaSubmitFails_AppliesTheBatchWithOneKernelLaunch) {
+  ScopedHook create(g_ginAnvilSdmaHostIncCreate, [&](int, gin_anvil_sdma_host_inc_t* h) {
+    *h = handle_;
+    return 0;
+  });
+  ScopedHook submit(g_ginAnvilSdmaHostIncSubmit,
+                    [&](gin_anvil_sdma_host_inc_t, const gin_anvil_sdma_inc_t*, size_t, uint64_t*) { return -1; });
+  std::vector<SigLaunch> launches;
+  ScopedHook launch(g_hipLaunchKernel, [&](const void* fn, dim3 grid, dim3 block, void** args, size_t,
+                                           hipStream_t st) {
+    launches.push_back(
+        {fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])});
+    return hipSuccess;
+  });
+  SetUpContext();
+  uint64_t cell = 0;
+  ASSERT_EQ(ProgressWithGpuSignal((uint64_t)(uintptr_t)&cell, 7), ncclSuccess);
+  EXPECT_EQ(submit.calls, 1);
+  ASSERT_EQ(launches.size(), 1u);
+  ASSERT_EQ(launches[0].n, 1);
+  EXPECT_EQ(launches[0].args.e[0].addr, (uint64_t)(uintptr_t)&cell);
+  EXPECT_EQ(launches[0].args.e[0].add, 7u);
+}
+
+// A device whose context could not be created is not retried, and its batches go to the kernel without trying SDMA.
+TEST_F(NetIbCastGinSdmaSignalMicrotest, Progress_SdmaContextCreateFailed_UsesTheKernelAndDoesNotRetryTheCreate) {
+  ScopedHook create(g_ginAnvilSdmaHostIncCreate, [&](int, gin_anvil_sdma_host_inc_t*) { return -1; });
+  ScopedHook submit(g_ginAnvilSdmaHostIncSubmit, [&](gin_anvil_sdma_host_inc_t, const gin_anvil_sdma_inc_t*, size_t,
+                                                     uint64_t*) {
+    ADD_FAILURE() << "there is no context to submit to";
+    return 0;
+  });
+  int launches = 0;
+  ScopedHook launch(g_hipLaunchKernel, [&](const void*, dim3, dim3, void**, size_t, hipStream_t) {
+    launches++;
+    return hipSuccess;
+  });
+  SetUpContext();
+  SetUpContext();
+  EXPECT_EQ(create.calls, 1);
+  uint64_t cell = 0;
+  ASSERT_EQ(ProgressWithGpuSignal((uint64_t)(uintptr_t)&cell, 7), ncclSuccess);
+  EXPECT_EQ(launches, 1);
+}
+
+// Contexts are shared by every comm in the process: one create per device, destroyed once when the last comm is gone.
+TEST_F(NetIbCastGinSdmaSignalMicrotest, RefAddAndRelease_CreateOncePerDeviceAndDestroyOnceWithTheLastRelease) {
+  ScopedHook create(g_ginAnvilSdmaHostIncCreate, [&](int, gin_anvil_sdma_host_inc_t* h) {
+    *h = handle_;
+    return 0;
+  });
+  SetUpContext();
+  SetUpContext();
+  EXPECT_EQ(create.calls, 1);
+  ReleaseContext();
+  EXPECT_TRUE(destroyed_.empty()) << "a comm still uses the context";
+  ReleaseContext();
+  ASSERT_EQ(destroyed_.size(), 1u);
+  EXPECT_EQ(destroyed_[0], handle_);
+  // A later comm gets a fresh context.
+  SetUpContext();
+  EXPECT_EQ(create.calls, 2);
+  ReleaseContext();
+  EXPECT_EQ(destroyed_.size(), 2u);
+}
+#endif  // ENABLE_ROCSHMEM_GIN
 
 // Once a request's one signaled work request completes on the send CQ, test() reports it done and releases it. Before
 // that it reports not done and keeps the request, and it never reports done twice.

@@ -264,6 +264,7 @@ set(SRC_FILES
   include/gin/gin_type_env.h
   include/dv_dlopen.h
   include/gin/gin_anvil_sdma_factory.h
+  include/gin/gin_anvil_sdma_host_inc.h
   include/gin/gin_signal_batch.h
   include/gin/gin_anvil_queue_plan.h
   include/git_version.h
@@ -716,6 +717,7 @@ if(ENABLE_ROCSHMEM_GIN)
     src/gin/gin_rocshmem_gda_inspect.h
     src/gin/gin_plugin_anvil_sdma.cc
     src/gin/gin_anvil_sdma_factory.cc
+    src/gin/gin_anvil_sdma_host_inc.cc
     src/gin/gin_anvil_conn_check_device.cc
     src/algorithms/gin/sdma/gin_all_gather_sdma.cu
     src/algorithms/gin/sdma/gin_alltoall_sdma.cu

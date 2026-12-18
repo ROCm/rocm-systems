@@ -1246,6 +1246,10 @@ internal slot.
           the kernels that wait for the signals leave one free: if they fill
           every compute unit, the apply kernel is never scheduled and they
           wait forever.
+        | ``2``: Batch as in ``1``, but apply with host-driven SDMA atomic
+          adds, which needs no compute unit. Compiled only in the
+          ``--rocshmem-gin`` build. If SDMA is not built in, or its queue
+          cannot be created, RCCL uses the kernel (mode ``1``).
         | Any other value is reported with a warning and treated as ``0``.
         | Default: ``0``
 

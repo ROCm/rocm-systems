@@ -283,6 +283,12 @@ kernel, so a pass costs one launch instead of two synchronous copies per signal.
 The kernel still needs a free compute unit; if running kernels fill the GPU
 while they wait for signals, the apply kernel is not scheduled.
 
+**Mode 2 (batched SDMA).** The same batch is applied with host-driven SDMA
+atomic adds (`src/gin/gin_anvil_sdma_host_inc.cc`), so no compute unit is
+needed. The SDMA context of a device is created when write-only context setup
+runs, never from the progress thread. If SDMA is not built in (it needs
+`--rocshmem-gin`) or a context cannot be created, the batch goes to the kernel.
+
 ## Source
 
 - Protocol and vtable: `src/transport/net_ib_cast/gin.cc`, `gin_cast.h`

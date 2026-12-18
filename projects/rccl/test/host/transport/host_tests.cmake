@@ -544,6 +544,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGin net_ib_
     fakes/env_fakes.cc
     fakes/gdr_peermem_fakes.cc
     fakes/gdr_probe_fakes.cc
+    fakes/gin_anvil_sdma_host_inc_fakes.cc
     fakes/hip_fakes.cc
     fakes/ibvwrap_fakes.cc
     fakes/ionicdvwrap_fakes.cc
@@ -565,7 +566,11 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGin net_ib_
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/common_tmp.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/gdr_tmp.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/reg_tmp.cc
-    ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_telemetry.cc)
+    ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_telemetry.cc
+  EXTRA_DEFS
+    # gin.cc's mode-2 signal path calls gin_anvil_sdma_host_inc_*, faked by gin_anvil_sdma_host_inc_fakes.cc. In-build
+    # the define is inherited under --rocshmem-gin; set it here so a standalone build exercises the same code.
+    ENABLE_ROCSHMEM_GIN)
 
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastInit net_ib_cast/net-ib-cast-init-test.cc
   PROCESS_ISOLATED
