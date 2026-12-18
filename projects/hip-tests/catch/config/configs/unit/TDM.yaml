@@ -1,5 +1,9 @@
 ---
 TDM:
+  TDM_Gather_load_32bit_indices:
+    <<: *level_default
+  TDM_Scatter_store_32bit_indices:
+    <<: *level_default
   TDM_Stride_Encoding:
     <<: *level_default
     disabled:

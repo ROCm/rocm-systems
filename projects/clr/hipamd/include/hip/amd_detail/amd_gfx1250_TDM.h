@@ -272,5 +272,46 @@ union gfx1250_TDM_GROUP3 {
 
   void __device__ inline tileDim4(uint16_t value) { m_tile_dim4 = value; }
 };
+
+namespace hip_impl {
+template <uint32_t LastSlot> __device__ inline uint32_t clampTdmRowIndexSlot(uint32_t slot) {
+#ifndef NDEBUG
+  if (slot > LastSlot) __builtin_trap();
+#endif
+  return slot <= LastSlot ? slot : LastSlot;
+}
+}  // namespace hip_impl
+
+// Gather loads and scatter stores use the same row-index layout for D2 and D3.
+// Each group has slots 0 to 3 for 32-bit indices or 0 to 7 for 16-bit indices.
+// A larger slot triggers a debug assertion or selects the last slot in a release build.
+union gfx1250_TDM_GATHER_GROUP2_32BIT {
+  __device__ gfx1250_TDM_GATHER_GROUP2_32BIT() : m_bitfield{0, 0, 0, 0} {}
+
+  __hip_uint32x4 m_bitfield;
+
+  void __device__ inline rowIndex(uint32_t slot, uint32_t value) {
+    m_bitfield[hip_impl::clampTdmRowIndexSlot<3>(slot)] = value;
+  }
+};
+
+using gfx1250_TDM_GATHER_GROUP3_32BIT = gfx1250_TDM_GATHER_GROUP2_32BIT;
+
+// Each word holds the even slot in its low half and the odd slot in its high half.
+union gfx1250_TDM_GATHER_GROUP2_16BIT {
+  __device__ gfx1250_TDM_GATHER_GROUP2_16BIT() : m_bitfield{0, 0, 0, 0} {}
+
+  __hip_uint32x4 m_bitfield;
+
+  void __device__ inline rowIndex(uint32_t slot, uint16_t value) {
+    slot = hip_impl::clampTdmRowIndexSlot<7>(slot);
+    const uint32_t word = slot / 2;
+    const uint32_t shift = (slot % 2) * 16;
+    m_bitfield[word] = (m_bitfield[word] & ~(0xFFFFu << shift)) | (uint32_t{value} << shift);
+  }
+};
+
+using gfx1250_TDM_GATHER_GROUP3_16BIT = gfx1250_TDM_GATHER_GROUP2_16BIT;
+
 #pragma clang diagnostic pop
 #endif  // HIP_INCLUDE_HIP_AMD_GFX1250_TDM_H
