@@ -3901,6 +3901,7 @@ VCvtPkF32Fp8Vop1::VCvtPkF32Fp8Vop1(const MachineInst *inst)
                 static_cast<int>((
                     reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
   }
+  src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_F32_FP8);
 }
 
@@ -3938,6 +3939,7 @@ VCvtPkF32Bf8Vop1::VCvtPkF32Bf8Vop1(const MachineInst *inst)
                 static_cast<int>((
                     reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
   }
+  src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_F32_BF8);
 }
 

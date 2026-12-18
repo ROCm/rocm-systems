@@ -1337,7 +1337,7 @@ TEST(Pm4DispatchTest, NativeRingFetchesRaw57BitBranchTarget) {
     f.mem()->write64(leaf_table + (page >> 12) * sizeof(uint64_t),
                      page | (uint64_t{1} << 63) | 0x71);
   }
-  const auto space = f.soc_ptr->gpu_vm().register_unrouted_gfx12_address_space(
+  const auto space = f.soc_ptr->gpu_vm().register_unrouted_gfx_address_space(
       77, root, std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*f.mem()));
   ASSERT_TRUE(space);
   const auto setpc = build_s_setpc_b64(0, f.cu()->arch());

@@ -9,6 +9,7 @@
 #include "rocjitsu/kmd/linux/cwsr.h"
 #include "rocjitsu/kmd/linux/kfd_topology.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "util/log.h"
@@ -18,22 +19,99 @@ RJ_DIAGNOSTIC_IGNORE_PEDANTIC
 RJ_DIAGNOSTIC_POP
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
 
 namespace rocjitsu {
+
+namespace {
+
+// Keep traversal relative to live directories. Track the stream until
+// closedir has released its slot, without locking across the walk.
+template <typename Visit> bool visit_directory(int parent, const char *name, Visit visit) {
+  auto &real = libc_passthrough();
+  DeferCancellation guard;
+  PrivateKfdFd owner(PrivateKfdFd::Mode::Busy);
+  const int fd = owner.ensure([&] {
+    return host_call(real.openat, ::openat, parent, name,
+                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  });
+  if (fd < 0)
+    return false;
+  DIR *stream = fdopendir(fd);
+  if (!stream)
+    return false;
+  while (const dirent *entry = host_call(real.readdir, ::readdir, stream)) {
+    if (std::strcmp(entry->d_name, ".") && std::strcmp(entry->d_name, ".."))
+      visit(fd, entry->d_name);
+  }
+  owner.close_with([&] { return host_call(real.closedir, ::closedir, stream); });
+  return true;
+}
+
+bool remove_generated_directory(int parent, const char *name) {
+  if (visit_directory(parent, name, [](int fd, const char *child) {
+        if (unlinkat(fd, child, 0) < 0 && (errno == EISDIR || errno == EPERM))
+          remove_generated_directory(fd, child);
+      }))
+    return unlinkat(parent, name, AT_REMOVEDIR) == 0 || errno == ENOENT;
+  return errno == ENOENT;
+}
+
+// Final close can run while a pending redirect prevents all private
+// opens. Retire the path without waiting for the other thread's flush.
+// Transfer a whole batch before walking so no lock spans filesystem I/O.
+struct RetiredTree {
+  std::string path;
+  pid_t process;
+  RetiredTree *next = nullptr;
+};
+constinit std::atomic<RetiredTree *> retired_trees{nullptr};
+
+void retire(RetiredTree *tree) {
+  tree->next = retired_trees.load();
+  while (!retired_trees.compare_exchange_weak(tree->next, tree)) {
+  }
+}
+
+} // namespace
+
+void retry_generated_tree_cleanup() {
+  if (!retired_trees.load())
+    return;
+  DeferCancellation guard;
+  for (auto *tree = retired_trees.exchange(nullptr); tree;) {
+    auto *next = tree->next;
+    if (tree->process == getpid() && !remove_generated_directory(AT_FDCWD, tree->path.c_str()))
+      retire(tree);
+    else
+      delete tree;
+    tree = next;
+  }
+}
+
+void remove_generated_tree(const std::string &path) {
+  DeferCancellation guard;
+  if (!remove_generated_directory(AT_FDCWD, path.c_str())) {
+    retire(new RetiredTree{path, getpid()});
+    // Also cover a redirect that finished just before retirement.
+    retry_generated_tree_cleanup();
+  }
+}
 
 uint32_t Sysfs::GpuInfo::clock_frequency_mhz() const {
   switch (gfx_target_version) {
@@ -96,59 +174,33 @@ std::string make_tagged_dir(const char *kind) {
 /// root once per process, deleting any tagged dir whose embedded PID is no
 /// longer alive (kill(pid, 0) == ESRCH). The live process's own dirs are kept.
 void reap_stale_sysfs_dirs() {
-  // Advance the iterator with an error_code (not the throwing operator++): another
-  // rocjitsu process sharing this runtime root may remove_all an entry concurrently,
-  // and a throw here would escape std::call_once and abort topology generation on a
-  // best-effort cleanup path. Best-effort — any filesystem error just ends the scan.
-  std::error_code ec;
-  std::string root = rpc_default_runtime_dir();
-  // Never scan an empty root: directory_iterator("") walks the CWD, and this loop
-  // remove_all's matching entries. rpc_default_runtime_dir() already maps a set-but-
-  // empty $ROCJITSU_RUNTIME_DIR to a real path; guard here too since we delete.
-  if (root.empty()) {
+  const std::string root = rpc_default_runtime_dir();
+  if (root.empty())
     return;
-  }
-  fs::directory_iterator it(root, ec);
-  const fs::directory_iterator end;
-  for (; !ec && it != end; it.increment(ec)) {
-    const auto &entry = *it;
-    // Only reap a real directory, never chase a symlink out of the runtime root:
-    // symlink_status() does NOT follow the link, whereas is_directory() would let a
-    // symlink-to-directory pass and have remove_all() delete its target. Matches the
-    // hardened launcher reaper (main.cpp reap_stale_runtime_dirs).
-    std::error_code st_ec;
-    auto st = fs::symlink_status(entry.path(), st_ec);
-    if (st_ec || st.type() != fs::file_type::directory) {
-      continue;
-    }
-    std::string name = entry.path().filename().string();
-    if (name.rfind("rocjitsu_drm_", 0) != 0 && name.rfind("rocjitsu_topology_", 0) != 0) {
-      continue;
+  visit_directory(AT_FDCWD, root.c_str(), [](int fd, const char *child) {
+    const std::string name(child);
+    if (name.rfind("rocjitsu_drm_", 0) != 0 && name.rfind("rocjitsu_topology_", 0) != 0 &&
+        name.rfind("rocjitsu_guest_topology_", 0) != 0) {
+      return;
     }
     // Extract the PID between the last two underscores: <prefix>_<pid>_<suffix>.
     auto suffix_us = name.rfind('_');
     if (suffix_us == std::string::npos || suffix_us == 0) {
-      continue;
+      return;
     }
     auto pid_us = name.rfind('_', suffix_us - 1);
     if (pid_us == std::string::npos) {
-      continue;
+      return;
     }
     std::string pid_str = name.substr(pid_us + 1, suffix_us - pid_us - 1);
     pid_t pid = 0;
     auto [ptr, perr] = std::from_chars(pid_str.data(), pid_str.data() + pid_str.size(), pid);
     if (perr != std::errc{} || ptr != pid_str.data() + pid_str.size() || pid <= 0) {
-      continue;
+      return;
     }
-    if (kill(pid, 0) == -1 && errno == ESRCH) {
-      // Use a dedicated error_code for the removal: reusing the loop-control `ec`
-      // would let one un-removable orphan (e.g. EACCES on another user's tree)
-      // set `ec` and terminate the whole sweep, skipping every remaining stale
-      // dir for the life of the process (this runs under std::call_once).
-      std::error_code rm_ec;
-      fs::remove_all(entry.path(), rm_ec);
-    }
-  }
+    if (kill(pid, 0) == -1 && errno == ESRCH)
+      remove_generated_directory(fd, child);
+  });
 }
 
 // The debug-topology derivation (trap-debug capability/capability2/debug_prop
@@ -157,6 +209,8 @@ void reap_stale_sysfs_dirs() {
 using kmd::DebugTopology;
 
 } // namespace
+
+std::string make_guest_topology_dir() { return make_tagged_dir("guest_topology"); }
 
 Sysfs::~Sysfs() { cleanup(); }
 
@@ -196,15 +250,14 @@ void Sysfs::make_dir(const std::string &path) {
 }
 
 void Sysfs::cleanup() {
+  retry_generated_tree_cleanup();
   pending_files_.clear();
   if (!topology_dir_.empty()) {
-    std::error_code ec;
-    fs::remove_all(topology_dir_, ec);
+    remove_generated_tree(topology_dir_);
     topology_dir_.clear();
   }
   if (!drm_dir_.empty()) {
-    std::error_code ec;
-    fs::remove_all(drm_dir_, ec);
+    remove_generated_tree(drm_dir_);
     drm_dir_.clear();
   }
 }
@@ -582,6 +635,7 @@ std::string Sysfs::generate(const GpuInfo &gpu) { return generate(std::vector<Gp
 std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, PeerLinks peers) {
   cleanup();
   generation_failed_ = false;
+  metadata_limited_ = false;
 
   static std::once_flag reap_once;
   std::call_once(reap_once, reap_stale_sysfs_dirs);
@@ -617,14 +671,23 @@ std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, PeerLinks peers) {
   // Publish only after all files have been populated. Reuse a temporary helper
   // connection for the tree without retaining application file descriptors.
   create_backing_files(pending_files_);
-  for (const BackingFile &file : pending_files_) {
-    if (file.error) {
-      util::Logger::warn("Cannot generate topology file '", file.path,
-                         "': ", std::strerror(file.error));
-    }
+  generation_failed_ = std::ranges::any_of(pending_files_, &BackingFile::error);
+  if (generation_failed_) {
+    rlimit limit{};
+    metadata_limited_ = getrlimit(RLIMIT_FSIZE, &limit) == 0 && limit.rlim_max != RLIM_INFINITY &&
+                        std::ranges::all_of(pending_files_, [](const BackingFile &file) {
+                          return !file.error || file.error == EFBIG;
+                        });
+    // Even writing the diagnostic to a redirected stderr can raise
+    // SIGXFSZ. Let consumers that require discovery report the failure.
+    if (!metadata_limited_)
+      for (const BackingFile &file : pending_files_)
+        if (file.error)
+          util::Logger::warn("Cannot generate topology file '", file.path,
+                             "': ", std::strerror(file.error));
+    cleanup();
   }
   pending_files_.clear();
-
   return topology_dir_;
 }
 

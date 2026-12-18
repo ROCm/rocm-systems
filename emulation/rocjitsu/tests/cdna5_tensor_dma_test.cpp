@@ -3,16 +3,21 @@
 
 #include "cdna5_sim_test_common.h"
 #include "decode_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vds.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vimage.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_barrier_cell.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <sys/mman.h>
@@ -792,9 +797,16 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
   constexpr uint32_t kPid = 81253;
   alignas(4096) std::array<uint8_t, 3 * 4096> backing{};
   KfdProcess process(kPid);
+  const std::array<uint32_t, 3> words = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decode_gfx1250(words, "tensor_load_to_lds");
+  ASSERT_NE(load, nullptr);
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   TensorDmaIssuePlugin &issue_observer = install_tensor_dma_issue_observer(sim);
+  issue_observer.inspect = [&](const amdgpu::TensorDmaIssueObservation &issue,
+                               const amdgpu::Wavefront &) {
+    EXPECT_EQ(issue.instruction, load.get());
+  };
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -841,7 +853,7 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
       const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, bytes}};
       EXPECT_EQ(tensor_dma_lds_ranges(state), ranges);
       issue_observer.issues.clear();
-      report_issued_tensor_dma(*wf, state);
+      report_issued_tensor_dma(*load, *wf, state);
       ASSERT_EQ(issue_observer.issues.size(), 1u);
       EXPECT_TRUE(issue_observer.issues.front().is_load);
       EXPECT_EQ(issue_observer.issues.front().lds_ranges, ranges);
@@ -888,6 +900,18 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
   desc.tile_dims = {3, 3};
   desc.global_base = kMapping;
   desc.global_strides[0] = 5;
+  {
+    TensorDmaState unpadded(desc, false);
+    ASSERT_TRUE(prepare_tensor(unpadded, *wf).succeeded());
+    ASSERT_TRUE(unpadded.dense_lds_base);
+    issue_observer.issues.clear();
+    report_issued_tensor_dma(*load, *wf, unpadded);
+    ASSERT_EQ(issue_observer.issues.size(), 1u);
+    EXPECT_EQ(issue_observer.issues.front().lds_ranges,
+              (std::vector<amdgpu::TensorDmaLdsRange>{
+                  {.address = wf->lds_base(), .bytes = 24},
+                  {.address = wf->lds_base() + 24, .bytes = 12, .zero_fill = true}}));
+  }
   desc.pad = true;
   desc.pad_interval = 4;
   desc.pad_amount = 2;
@@ -935,7 +959,15 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
   desc.pad_amount = 2;
   desc.lds_base = 256 - 52; // Nine dwords of payload and two gaps fit exactly.
   const uint32_t lds = wf->lds_base() + desc.lds_base;
-  const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, 16}, {lds + 24, 16}, {lds + 48, 4}};
+  struct Case {
+    uint32_t rows;
+    std::vector<amdgpu::TensorDmaLdsRange> ranges;
+  };
+  const Case cases[] = {
+      {0, {{lds, 16, true}, {lds + 24, 16, true}, {lds + 48, 4, true}}},
+      {2, {{lds, 16}, {lds + 24, 8}, {lds + 32, 8, true}, {lds + 48, 4, true}}},
+      {3, {{lds, 16}, {lds + 24, 16}, {lds + 48, 4}}},
+  };
   for (uint32_t i = 0; i < 13; ++i) {
     write_global_u32(*sim.memory, desc.global_base + i * 4, i + 1);
   }
@@ -944,7 +976,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
   for (uint32_t stride : {3u, 5u}) {
     SCOPED_TRACE(stride);
     desc.global_strides[0] = stride;
-    for (uint32_t rows : {0u, 2u, 3u}) {
+    for (const auto &[rows, ranges] : cases) {
       SCOPED_TRACE(rows);
       desc.tensor_dims = {3, rows};
       observer.accesses.clear();
@@ -1606,6 +1638,8 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   ASSERT_NE(load, nullptr);
   ASSERT_NE(store, nullptr);
   const amdgpu::TensorDmaLdsRange first_element{.address = wf->lds_base(), .bytes = 4};
+  const amdgpu::TensorDmaLdsRange zero_filled_first_element{
+      .address = wf->lds_base(), .bytes = 4, .zero_fill = true};
 
   struct Case {
     const char *name;
@@ -1620,7 +1654,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
       {"in-bounds load", 1, 1, false, {first_element}},
       {"in-bounds store", 1, 1, true, {first_element}},
       // A load wholly outside the tensor still zero-fills its tile.
-      {"load outside the tensor", 1, 0, false, {first_element}},
+      {"load outside the tensor", 1, 0, false, {zero_filled_first_element}},
       {"store outside the tensor", 1, 0, true, {}},
       {"NULL load", 0, 1, false, {}},
       {"NULL store", 0, 1, true, {}},
@@ -1653,9 +1687,83 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   EXPECT_TRUE(observer.issues.empty());
 }
 
+/// Records tensor DMA issues and snapshots LDS and TENSORcnt at writeback.
+class TensorDmaLdsWritePlugin final : public ExecutionPlugin,
+                                      public AmdgpuLdsDestinationWriteObserver {
+public:
+  TensorDmaLdsWritePlugin() : ExecutionPlugin("tensor_dma_lds_write") {}
+  bool observes_tensor_dma_issue() const override { return true; }
+  bool observes_memory_routing() const override { return true; }
+
+  void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
+                               const amdgpu::Wavefront &) override {
+    issued.push_back(issue.instruction);
+  }
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+    written.push_back(
+        {&inst, std::as_const(wf.lds()).read64(wf.lds_base()), wf.wait_counters().tensorcnt});
+  }
+
+  struct Write {
+    const Instruction *instruction;
+    uint64_t lds_value;
+    uint8_t tensorcnt;
+  };
+  std::vector<const Instruction *> issued;
+  std::vector<Write> written;
+};
+
+// The tensor load's barrier arrival overwrites the same LDS bytes as the tile.
+// The observer must see the tile while it still contains the load's bytes.
+TEST(Gfx1250ExecutionTest, TensorDmaLoadReportsLdsWrittenAfterWritingItsTile) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<TensorDmaLdsWritePlugin>();
+  auto &observer = *plugin;
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  sim.plugin_group = group;
+  sim.soc->set_plugin_group(sim.plugin_group);
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_lds_base(cu->allocate_lds(256));
+  wf->set_lds_size(256);
+  cu->lds().write64(wf->lds_base(), 0xdeadbeefdeadbeefull);
+  write_tensor_dma_d0(*cu, *wf, 0, 0x188000);
+  write_wave_sgpr(*cu, *wf, 12, (3u << 16) | (1u << 18)); // 64-bit element with barrier.
+  write_wave_sgpr(*cu, *wf, 13, 0); // Zero-filled tile and barrier cell both at LDS offset 0.
+  write_wave_sgpr(*cu, *wf, 14, 0);
+  write_wave_sgpr(*cu, *wf, 15, 1u << 16); // tile dim0.
+  for (uint32_t reg = 16; reg < 20; ++reg) {
+    write_wave_sgpr(*cu, *wf, reg, 0);
+  }
+  const std::array<uint32_t, 3> load_words = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  const std::array<uint32_t, 3> store_words = {0xd0714001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decode_gfx1250(load_words, "tensor_load_to_lds");
+  auto store = decode_gfx1250(store_words, "tensor_store_from_lds");
+  ASSERT_NE(load, nullptr);
+  ASSERT_NE(store, nullptr);
+
+  EXPECT_TRUE(cu->execute_instruction(load.get(), *wf).succeeded());
+  ASSERT_EQ(observer.issued, std::vector<const Instruction *>{load.get()});
+  ASSERT_EQ(observer.written.size(), 1u);
+  EXPECT_EQ(observer.written[0].instruction, load.get());
+  EXPECT_EQ(observer.written[0].lds_value, 0u);
+  EXPECT_EQ(observer.written[0].tensorcnt, 1u);
+  EXPECT_EQ(wf->wait_counters().tensorcnt, 0u);
+  EXPECT_EQ(cu->lds().read64(wf->lds_base()), amdgpu::lds_barrier_cell_update_arrive(0));
+
+  write_wave_sgpr(*cu, *wf, 12, 3u << 16); // Disable the barrier for the store.
+  write_wave_sgpr(*cu, *wf, 13, 1u << 16); // The store reads one in-bounds element.
+  EXPECT_TRUE(cu->execute_instruction(store.get(), *wf).succeeded());
+  EXPECT_EQ(observer.issued, (std::vector<const Instruction *>{load.get(), store.get()}));
+  EXPECT_EQ(observer.written.size(), 1u);
+}
+
 // A load covers every element of its tile, zero-filling those outside the
-// tensor; a store covers only in-bounds elements. Here a 3x2 tile overhangs a
-// 2x2 tensor by one column.
+// tensor in runs of their own; a store covers only in-bounds elements. Here a
+// 3x2 tile overhangs a 2x2 tensor by one column.
 TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsStoreElements) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
@@ -1683,7 +1791,11 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsSt
   }
   ASSERT_EQ(observer.issues.size(), 2u);
   EXPECT_EQ(observer.issues[0].lds_ranges,
-            (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 24}}));
+            (std::vector<amdgpu::TensorDmaLdsRange>{
+                {.address = wf->lds_base(), .bytes = 8},
+                {.address = wf->lds_base() + 8, .bytes = 4, .zero_fill = true},
+                {.address = wf->lds_base() + 12, .bytes = 8},
+                {.address = wf->lds_base() + 20, .bytes = 4, .zero_fill = true}}));
   EXPECT_EQ(observer.issues[1].lds_ranges,
             (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 8},
                                                     {.address = wf->lds_base() + 12, .bytes = 8}}));

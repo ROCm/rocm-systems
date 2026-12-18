@@ -7,7 +7,7 @@
 #ifndef SIMDOJO_SIM_PORT_H_
 #define SIMDOJO_SIM_PORT_H_
 
-#include "simdojo/sim/event_queue.h"
+#include "simdojo/sim/event.h"
 #include "simdojo/sim/link.h"
 #include "simdojo/sim/message.h"
 #include "simdojo/sim/node.h"
