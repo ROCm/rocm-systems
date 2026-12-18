@@ -45,6 +45,15 @@ constexpr int kChildExitPass = 0;
 constexpr int kChildExitFail = 1;
 }  // namespace
 
+namespace {
+// Async handler for the event-less signal check. Records that it ran and stops waiting.
+bool EventlessSignalHandler(hsa_signal_value_t value, void* arg) {
+  (void)value;
+  reinterpret_cast<std::atomic<bool>*>(arg)->store(true);
+  return false;
+}
+}  // namespace
+
 SignalExhaustionErrorHandlerTest::SignalExhaustionErrorHandlerTest()
     : TestBase(), system_handler_registered_(false) {
   set_num_iteration(10);  // Number of iterations to execute of the main test;
@@ -153,6 +162,21 @@ void SignalExhaustionErrorHandlerTest::RunOnAgent(hsa_agent_t gpu_agent) {
     system_handler_registered_ = true;
   }
   cb_data_.fault_reported = false;
+
+  // 2b) The signals created after the events ran out have no KFD event, so they sit on the
+  // signals list, which PrepareInterrupt polls. Store to one of them from the host and check
+  // that its async handler runs, so a regression in that polling fallback fails this test.
+  std::atomic<bool> eventless_fired{false};
+  ASSERT_SUCCESS(hsa_amd_signal_async_handler(signals.back(), HSA_SIGNAL_CONDITION_EQ, 0,
+                                              EventlessSignalHandler, &eventless_fired));
+  hsa_signal_store_relaxed(signals.back(), 0);
+  for (int waited_ms = 0; waited_ms < kCallbackTimeoutMs && !eventless_fired.load();
+       waited_ms += 10) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(eventless_fired.load())
+      << "Async handler on a signal without a KFD event was not called within " << kCallbackTimeoutMs
+      << " ms";
 
   ASSERT_SUCCESS(hsa_queue_create(gpu_agent, queue_max, HSA_QUEUE_TYPE_SINGLE, nullptr, nullptr, 0,
                                   0, &queue));
