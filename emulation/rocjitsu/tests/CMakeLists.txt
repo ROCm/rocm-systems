@@ -7503,11 +7503,13 @@ if(RJ_ENABLE_HIP_TESTS AND RJ_HIP_RUNTIME_SUPPORTS_GFX950)
     )
 endif()
 
-# --- rocgdb wave-debugging smoke test (requires rocgdb + hipcc + mirage) ---
-# Drives real ROCgdb through `mirage run` to set a GPU kernel breakpoint, stop,
-# inspect wave registers, and continue to a correct result (see
-# tests/rocgdb/debug_kernel.sh). Gated on the debugger and HIP compiler being
-# present; the harness itself skips (printing "SKIP:") if mirage is not found.
+# --- rocgdb wave-debugging smoke test (requires rocgdb + hipcc) ---
+# Drives real ROCgdb through `rocjitsu --gdb-ex` to set a GPU kernel breakpoint,
+# stop, inspect wave registers, and continue to a correct result (see
+# tests/rocgdb/debug_kernel.sh). Registered only when the debugger and HIP
+# compiler are present, and per architecture only when the toolchain and HIP
+# runtime support it: ROCGDB_DEMO_REQUIRE=1 turns a failed hipcc build into a
+# test failure.
 find_program(
     ROCGDB_EXECUTABLE
     NAMES rocgdb
@@ -7520,166 +7522,66 @@ find_program(
     HINTS "${ROCM_PATH}"
     PATH_SUFFIXES bin
 )
-# NO_DEFAULT_PATH: only an in-tree Mirage qualifies. An unrelated one installed
-# on PATH would be a different build than the librocjitsu.so staged below, and
-# the mismatch surfaces as an opaque "enable_debug failed (STATUS_ERROR)" rather
-# than as a version error.
-#
-# A fresh cache entry name (not MIRAGE_EXECUTABLE) is deliberate: find_program is
-# a no-op when its cache variable is already set, so any build tree configured
-# while this used HINTS -- which does not suppress the default PATH search --
-# would keep an out-of-tree hit forever and NO_DEFAULT_PATH would never apply to
-# the very trees it was added for.
-#
-# build/manylinux/bin is where emulation/mirage/scripts/mirage.sh installs, so it
-# belongs beside the two cargo target dirs; PATH_SUFFIXES covers it without
-# reopening the default search.
-find_program(
-    RJ_MIRAGE_EXECUTABLE
-    NAMES mirage
-    PATHS
-        "${PROJECT_SOURCE_DIR}/../mirage/target/release"
-        "${PROJECT_SOURCE_DIR}/../mirage/target/debug"
-        "${PROJECT_SOURCE_DIR}/../mirage/build/manylinux"
-    PATH_SUFFIXES bin
-    NO_DEFAULT_PATH
-)
-set(MIRAGE_EXECUTABLE "${RJ_MIRAGE_EXECUTABLE}")
-# Mirage is as much a prerequisite as rocgdb and hipcc: without it the harness
-# has nothing to run the debuggee under. Registering the test anyway produced a
-# test that could only skip, or -- worse -- one that ran a Mirage which then
-# loaded whatever librocjitsu.so it happened to find, or none at all and exited
-# 127 long before reaching ROCgdb.
-# A Mirage binary older than Mirage's own sources is not usable here: this
-# branch changes the ctl and rocjitsu_sys crates, and a prebuilt binary that
-# predates them fails attachment with an opaque "enable_debug failed
-# (STATUS_ERROR)". CMake deliberately does not drive cargo, so refuse to
-# register rather than test a binary that does not match the tree, and say what
-# to run. Configure-time only, so `cargo build` needs a re-run of cmake -- which
-# the message states.
-#
-# No CONFIGURE_DEPENDS: it re-runs cmake when the *set* of matched files changes,
-# never when an existing file's mtime does, which is the only thing this gate
-# reads -- so it cannot fire for the case that matters and costs a recursive walk
-# of the whole mirage tree on every build.
-set(_rocgdb_mirage_stale FALSE)
-if(MIRAGE_EXECUTABLE)
-    # mirage is a workspace whose root package is the `mirage` binary itself
-    # (src/main.rs, declared by the top-level Cargo.toml), so the per-crate
-    # patterns alone would miss the entry point most likely to change.
-    file(
-        GLOB_RECURSE _rocgdb_mirage_sources
-        "${PROJECT_SOURCE_DIR}/../mirage/*/src/*.rs"
-        "${PROJECT_SOURCE_DIR}/../mirage/*/Cargo.toml"
-        "${PROJECT_SOURCE_DIR}/../mirage/src/*.rs"
-        "${PROJECT_SOURCE_DIR}/../mirage/build.rs"
-        "${PROJECT_SOURCE_DIR}/../mirage/Cargo.toml"
-        "${PROJECT_SOURCE_DIR}/../mirage/Cargo.lock"
-    )
-    # Phrased as "the binary is not newer than the source" rather than the
-    # reverse: CMake's IS_NEWER_THAN is also true when the two timestamps are
-    # *equal*, so testing the source directly calls a tie stale. Ties are the
-    # common case after a checkout, a container copy, or a CI cache restore, and
-    # calling them stale silently deregisters the test with a message telling the
-    # developer to run a build they already ran.
-    foreach(_src IN LISTS _rocgdb_mirage_sources)
-        if(NOT "${MIRAGE_EXECUTABLE}" IS_NEWER_THAN "${_src}")
-            set(_rocgdb_mirage_stale TRUE)
-            break()
-        endif()
-    endforeach()
-endif()
 
-if(
-    ROCGDB_EXECUTABLE
-    AND HIPCC_EXECUTABLE
-    AND MIRAGE_EXECUTABLE
-    AND NOT _rocgdb_mirage_stale
-)
-    # Stage the librocjitsu.so this build just produced into a stub ROCm root
-    # and point Mirage at it. $ROCM_HOME/lib is one of Mirage's documented
-    # search locations (emulation/mirage/core/src/discovery.rs, module docs),
-    # and the search is additive, so a stub root cannot shadow anything else.
-    set(_rocgdb_rocm_home ${CMAKE_CURRENT_BINARY_DIR}/rocgdb_rocm_home)
-    # Stage Mirage next to the library as <prefix>/bin/mirage + <prefix>/lib.
-    # The search (emulation/mirage/core/src/discovery.rs search_dirs, with the
-    # rocjitsu build shapes from emulation/mirage/rocjitsu/src/lib.rs
-    # in_tree_relative_dirs) probes <prefix>/lib beside the binary first, then
-    # <exe_dir>/../..{,/..}/rocjitsu/build, and $ROCM_HOME/lib after both. Run
-    # in place from emulation/mirage/target/debug there is no <prefix>/lib, so
-    # the rocjitsu/build probes resolve to emulation/rocjitsu/build -- the
-    # developer's own tree -- and ROCM_HOME never gets a look in. Running the
-    # staged copy puts none of the rocjitsu/build probes on a real directory,
-    # and <prefix>/lib is this build's staged librocjitsu.so, which is why the
-    # staged copy is what the test runs.
-    add_custom_command(
-        OUTPUT
-            ${_rocgdb_rocm_home}/lib/librocjitsu.so
-            ${_rocgdb_rocm_home}/bin/mirage
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${_rocgdb_rocm_home}/lib
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${_rocgdb_rocm_home}/bin
-        COMMAND
-            ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:rocjitsu_shared>
-            ${_rocgdb_rocm_home}/lib/librocjitsu.so
-        COMMAND
-            ${CMAKE_COMMAND} -E copy_if_different ${MIRAGE_EXECUTABLE}
-            ${_rocgdb_rocm_home}/bin/mirage
-        # copy_if_different leaves the destination's mtime alone when the bytes
-        # already match, so without this the outputs stay older than their inputs
-        # and the generator re-issues all four commands -- a byte-compare of a
-        # 69 MB binary and the shared library -- on every incremental build.
-        COMMAND
-            ${CMAKE_COMMAND} -E touch ${_rocgdb_rocm_home}/lib/librocjitsu.so
-            ${_rocgdb_rocm_home}/bin/mirage
-        DEPENDS rocjitsu_shared ${MIRAGE_EXECUTABLE}
-        COMMENT
-            "Staging mirage + librocjitsu.so for the rocgdb debug smoke test"
-        VERBATIM
-    )
-    add_custom_target(
-        rocgdb_demo_rocm_home
-        ALL
-        DEPENDS
-            ${_rocgdb_rocm_home}/lib/librocjitsu.so
-            ${_rocgdb_rocm_home}/bin/mirage
-    )
+if(ROCGDB_EXECUTABLE AND HIPCC_EXECUTABLE)
+    get_filename_component(_rocgdb_dir "${ROCGDB_EXECUTABLE}" DIRECTORY)
+    set(_rocgdb_registered)
 
-    rj_add_test(
-        NAME "RocgdbDebug.KernelBreakpoint"
-        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/rocgdb/debug_kernel.sh"
-        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-        TIMEOUT 300
-        ENVIRONMENT
-            "MIRAGE_BIN=${_rocgdb_rocm_home}/bin/mirage"
-            "ROCM_HOME=${_rocgdb_rocm_home}"
-            "MIRAGE_PROFILE=mi350x"
-            "OFFLOAD_ARCH=gfx950"
-            "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/rocgdb_mirage_gfx950/config"
-            "XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/rocgdb_mirage_gfx950/state"
-        SKIP_REGULAR_EXPRESSION "SKIP:"
+    # run_with_runtime_directory.py supplies a short ROCJITSU_RUNTIME_DIR: the
+    # daemon rejects socket paths of 108 bytes or more, which the default
+    # per-test directory under the build tree exceeds. TIMEOUT covers the
+    # script's worst case (see run_timeout in debug_kernel.sh).
+    function(rj_add_rocgdb_debug_test NAME PROFILE ARCH)
+        rj_add_test(
+            REQUIRES_INTERPOSER
+            NAME "RocgdbDebug.${NAME}"
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_with_runtime_directory.py
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/rocgdb/debug_kernel.sh"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            TIMEOUT 1800
+            ENVIRONMENT
+                "ROCJITSU_BIN=$<TARGET_FILE:rocjitsu_bin>"
+                "HIPCC_BIN=${HIPCC_EXECUTABLE}"
+                "ROCJITSU_PROFILE=${PROFILE}"
+                "OFFLOAD_ARCH=${ARCH}"
+                "ROCGDB_DEMO_REQUIRE=1"
+                "PATH=${_rocgdb_dir}:$ENV{PATH}"
+        )
+        set(_rocgdb_registered ${_rocgdb_registered} ${ARCH} PARENT_SCOPE)
+    endfunction()
+    if(RJ_ENABLE_HIP_TESTS AND RJ_HIP_RUNTIME_SUPPORTS_GFX942)
+        rj_add_rocgdb_debug_test(Gfx942KernelBreakpoint mi300x gfx942)
+    endif()
+    if(RJ_ENABLE_HIP_TESTS AND RJ_HIP_RUNTIME_SUPPORTS_GFX950)
+        rj_add_rocgdb_debug_test(KernelBreakpoint mi350x gfx950)
+    endif()
+    if(
+        RJ_ENABLE_HIP_TESTS
+        AND RJ_AMDCXX_SUPPORTS_GFX1250
+        AND RJ_HIP_RUNTIME_SUPPORTS_GFX1250
     )
-    rj_add_test(
-        NAME "RocgdbDebug.Gfx1250KernelBreakpoint"
-        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/rocgdb/debug_kernel.sh"
-        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-        TIMEOUT 300
-        ENVIRONMENT
-            "MIRAGE_BIN=${_rocgdb_rocm_home}/bin/mirage"
-            "ROCM_HOME=${_rocgdb_rocm_home}"
-            "MIRAGE_PROFILE=mi450x"
-            "OFFLOAD_ARCH=gfx1250"
-            "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/rocgdb_mirage_gfx1250/config"
-            "XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/rocgdb_mirage_gfx1250/state"
-        SKIP_REGULAR_EXPRESSION "SKIP:"
-    )
-    message(
-        STATUS
-        "rocgdb debug smoke test enabled (found ${ROCGDB_EXECUTABLE})"
-    )
+        rj_add_rocgdb_debug_test(Gfx1250KernelBreakpoint mi450x gfx1250)
+    endif()
+    if(_rocgdb_registered AND NOT ROCJITSU_ENABLE_INTERPOSER)
+        message(
+            STATUS
+            "rocgdb debug smoke test disabled (needs the interposer, ROCJITSU_ENABLE_INTERPOSER)"
+        )
+    elseif(_rocgdb_registered)
+        list(JOIN _rocgdb_registered ", " _rocgdb_registered)
+        message(
+            STATUS
+            "rocgdb debug smoke test enabled for ${_rocgdb_registered} (found ${ROCGDB_EXECUTABLE})"
+        )
+    else()
+        message(
+            STATUS
+            "rocgdb debug smoke test disabled (no HIP-capable toolchain and runtime for gfx942, gfx950 or gfx1250; see the HIP tests status above)"
+        )
+    endif()
 else()
-    # One message naming every unmet reason. Reporting only staleness when rocgdb
-    # is also missing sends the developer to `cargo build`, after which the test
-    # still does not register and nothing new is printed to say why.
     set(_rocgdb_missing "")
     if(NOT ROCGDB_EXECUTABLE)
         list(APPEND _rocgdb_missing "rocgdb")
@@ -7687,18 +7589,46 @@ else()
     if(NOT HIPCC_EXECUTABLE)
         list(APPEND _rocgdb_missing "hipcc")
     endif()
-    if(NOT MIRAGE_EXECUTABLE)
-        list(APPEND _rocgdb_missing "mirage")
-    endif()
-    if(_rocgdb_mirage_stale)
-        list(
-            APPEND _rocgdb_missing
-            "a mirage newer than its sources (run `cargo build` in emulation/mirage, then re-run cmake)"
-        )
-    endif()
     list(JOIN _rocgdb_missing ", " _rocgdb_missing)
     message(STATUS "rocgdb debug smoke test disabled (need ${_rocgdb_missing})")
 endif()
+
+# debug_kernel.sh's own exit status and output, against stub tools (no GPU,
+# ROCgdb or hipcc needed).
+foreach(
+    _rocgdb_contract_case
+    IN
+    ITEMS
+        MissingToolSkips
+        MissingToolFailsWhenRequired
+        CompileFailureFailsWhenRequired
+        CompileFailureSkips
+        CompileTimeoutFails
+        CompileKilledFails
+        RunsAreBounded
+        MktempFailure
+        RocjitsuBinNotExecutable
+        RocjitsuBinDirectory
+        RocjitsuBinBareNameUsesPath
+        RocjitsuDefaultFindsInTreeBuild
+        RocjitsuDefaultPrefersPath
+        RocjitsuNotFound
+        HipccBinNotExecutable
+        HipccBinOverridesPath
+        SignalReapsWedgedChild
+)
+    add_test(
+        NAME "RocgdbDebugHarness.${_rocgdb_contract_case}"
+        COMMAND
+            bash "${CMAKE_CURRENT_SOURCE_DIR}/rocgdb/harness_contract.sh"
+            "${CMAKE_CURRENT_SOURCE_DIR}/rocgdb/debug_kernel.sh"
+            ${_rocgdb_contract_case}
+    )
+    set_tests_properties(
+        "RocgdbDebugHarness.${_rocgdb_contract_case}"
+        PROPERTIES TIMEOUT 60
+    )
+endforeach()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     string(

@@ -6,29 +6,30 @@
 # rocgdb wave-debugging demo + CI harness for the rocjitsu emulator.
 #
 # Compiles HIP workloads with device debug info, then drives real ROCgdb
-# through `mirage run` to exercise breakpoints, stepping, watchpoints, device
-# faults, scratch reads, multi-wave inspection, and fatal abort forwarding.
-# Checks wave state at debugger stops and host results after continuation.
-# Expected output markers make this a CI smoke test for the full mirage +
-# rocjitsu + rocm-dbgapi + ROCgdb stack.
+# through the rocjitsu CLI (`rocjitsu --gdb-ex ...`) to exercise breakpoints,
+# stepping, watchpoints, device faults, scratch reads, multi-wave inspection,
+# and fatal abort forwarding. Checks wave state at debugger stops and host
+# results after continuation. Expected output markers make this a CI smoke test
+# for the full rocjitsu + rocm-dbgapi + ROCgdb stack.
 #
 # Exit codes:
 #   0   success (all debug markers observed) OR a required tool is missing and
 #       $ROCGDB_DEMO_REQUIRE is not set (skipped)
-#   77  skipped (missing tool) when $ROCGDB_DEMO_REQUIRE=1 uses exit 1 instead
-#   1   failure (a marker was missing or the run errored)
+#   1   failure (a marker was missing or the run errored), or a required tool
+#       is missing and $ROCGDB_DEMO_REQUIRE is set
 #
 # Environment:
-#   MIRAGE_BIN            path to the mirage binary (default: search PATH and the
-#                        repo's target/{debug,release})
-#   ROCJITSU_LIB         path to librocjitsu.so (default: mirage auto-discovers)
-#   MIRAGE_PROFILE       mirage profile / GPU target (default: mi350x = gfx950)
+#   ROCJITSU_BIN         rocjitsu CLI to run: an executable file or a command
+#                        name on PATH (default: search PATH and the in-tree build)
+#   HIPCC_BIN            hipcc to build the workloads with, same forms (default:
+#                        hipcc on PATH)
+#   ROCJITSU_PROFILE     rocjitsu profile / GPU target (default: mi350x = gfx950)
 #   OFFLOAD_ARCH         hipcc --offload-arch (default: gfx950, must match profile)
 #   ROCGDB_DEMO_REQUIRE  if set, missing tools fail (exit 1) instead of skipping
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-profile="${MIRAGE_PROFILE:-mi350x}"
+profile="${ROCJITSU_PROFILE:-mi350x}"
 arch="${OFFLOAD_ARCH:-gfx950}"
 if [[ "$arch" == gfx1250 ]]; then
   exec_regex='^exec +0x(00000000)?ffffffff'
@@ -40,52 +41,59 @@ else
   expected_wave_locals=(3 451)
 fi
 
-# CTest matches the whole output against SKIP_REGULAR_EXPRESSION "SKIP:" (see
-# the RocgdbDebug.KernelBreakpoint registration in tests/CMakeLists.txt), and a
-# match reports the entire eight-scenario run skipped regardless of the exit
-# status. So the literal string "SKIP:" must be emitted only from here, where it
-# always means a test-wide prerequisite is missing and the run stops
-# immediately. A mid-run scenario that cannot proceed sets fail=1 instead --
-# printing the token from there would hide every result the run had already
-# produced. Anchoring the CMake regex is not an alternative: cmsys anchors to
-# the start of the whole output blob, not per line, which would break this
-# function instead.
+# A test-wide missing prerequisite stops the run here: as a failure when
+# ROCGDB_DEMO_REQUIRE is set (as the CTest registrations do), otherwise as a
+# skip. A mid-run scenario that cannot proceed sets fail=1 instead, so "SKIP:"
+# always means nothing ran.
 skip() {
+  if [[ -n "${ROCGDB_DEMO_REQUIRE:-}" ]]; then
+    echo "FAIL: $1" >&2
+    exit 1
+  fi
   echo "SKIP: $1"
-  [[ -n "${ROCGDB_DEMO_REQUIRE:-}" ]] && exit 1
   exit 0
 }
 
 # --- Locate tools -----------------------------------------------------------
-# MIRAGE_BIN is authoritative when set, never advisory. ctest points it at the
-# staged <ROCM_HOME>/bin/mirage precisely so mirage resolves *this* build's
-# librocjitsu.so; falling through to PATH when the staged copy is missing or not
-# executable would run some other mirage against some other library and report
-# the result as this build's, which is the failure the staging exists to prevent.
-find_mirage() {
-  if [[ -n "${MIRAGE_BIN:-}" ]]; then echo "${MIRAGE_BIN}"; return; fi
-  if command -v mirage >/dev/null 2>&1; then command -v mirage; return; fi
-  for c in "$here/../../../mirage/target/debug/mirage" \
-           "$here/../../../mirage/target/release/mirage"; do
-    [[ -x "$c" ]] && { echo "$c"; return; }
-  done
+# Prints the absolute path of the executable file a command name or path refers
+# to, so the file that is checked is the file that gets run.
+resolve_executable() { # <command name or path>
+  local path="$1"
+  if [[ "$path" != */* ]]; then path="$(type -P -- "$path")" || return 1; fi
+  [[ -f "$path" && -x "$path" ]] || return 1
+  [[ "$path" == /* ]] || path="$PWD/$path"
+  echo "$path"
 }
 
-# Checked here rather than inside find_mirage: that runs in a command
-# substitution, where `exit` would leave only the subshell and the empty result
-# would be reported as a skip.
-if [[ -n "${MIRAGE_BIN:-}" && ! -x "${MIRAGE_BIN}" ]]; then
-  echo "FAIL: MIRAGE_BIN=${MIRAGE_BIN} is not an executable file" >&2
-  exit 1
+# ROCJITSU_BIN and HIPCC_BIN are authoritative when set, never advisory. ctest
+# points them at this build's CLI and the configured hipcc; falling through to
+# PATH when one is missing or not executable would debug some other build and
+# report the result as this one's. An invalid override is checked here rather
+# than inside a command substitution, where `exit` would leave only the subshell
+# and the empty result would be reported as a skip.
+if [[ -n "${ROCJITSU_BIN:-}" ]]; then
+  rocjitsu_bin="$(resolve_executable "$ROCJITSU_BIN")" || {
+    echo "FAIL: ROCJITSU_BIN=${ROCJITSU_BIN} is not an executable file" >&2
+    exit 1
+  }
+else
+  rocjitsu_bin="$(resolve_executable rocjitsu ||
+    resolve_executable "$here/../../build/tools/rocjitsu/rocjitsu")"
+  [[ -z "$rocjitsu_bin" ]] && skip "rocjitsu binary not found (set ROCJITSU_BIN)"
 fi
-mirage_bin="$(find_mirage)"
-[[ -z "$mirage_bin" ]] && skip "mirage binary not found (set MIRAGE_BIN)"
-command -v hipcc  >/dev/null 2>&1 || skip "hipcc not found"
+if [[ -n "${HIPCC_BIN:-}" ]]; then
+  hipcc_bin="$(resolve_executable "$HIPCC_BIN")" || {
+    echo "FAIL: HIPCC_BIN=${HIPCC_BIN} is not an executable file" >&2
+    exit 1
+  }
+else
+  hipcc_bin="$(resolve_executable hipcc)" || skip "hipcc not found"
+fi
 command -v rocgdb >/dev/null 2>&1 || skip "rocgdb not found"
 
 # Python ROCm SDK environments keep runtime and development libraries in
 # sibling wheel directories rather than a conventional ROCM_HOME/lib. Pass
-# those directories through Mirage so the HIP workload can resolve
+# those directories through rocjitsu so the HIP workload can resolve
 # libamdhip64 and the HSA runtime without relying on the caller's environment.
 runtime_library_path="${LD_LIBRARY_PATH:-}"
 venv_prefix="$(cd "$(dirname "$(command -v rocgdb)")/.." 2>/dev/null && pwd || true)"
@@ -95,63 +103,111 @@ for sdk_lib in \
   [[ -d "$sdk_lib" ]] || continue
   runtime_library_path="${runtime_library_path:+$runtime_library_path:}$sdk_lib"
 done
-mirage_runtime_args=()
+rj_env=()
 if [[ -n "$runtime_library_path" ]]; then
-  mirage_runtime_args+=(--env "LD_LIBRARY_PATH=$runtime_library_path")
+  rj_env+=(--env "LD_LIBRARY_PATH=$runtime_library_path")
 fi
 # A debugger qualification must observe the code object that hipcc emitted, not
 # a replacement held in anonymous memory, so explicitly leave ROCr's hotswap
 # path disabled for every scenario below. The first ROCgdb run also prints the
 # inherited value and loaded libraries; the assertions below make this fail
 # closed if the variable is changed or the rewrite library is loaded anyway.
-mirage_runtime_args+=(--env "HSA_HOTSWAP_ENABLE=0")
+rj_env+=(--env "HSA_HOTSWAP_ENABLE=0")
 
 # --- Build the demo kernel --------------------------------------------------
-workdir="$(mktemp -d)"
-trap 'rm -rf "$workdir"' EXIT
+workdir="$(mktemp -d)" || {
+  echo "FAIL: could not create a temporary directory" >&2
+  exit 1
+}
+
+# Every rocgdb run and hipcc build gets a deadline, plus a grace period before
+# SIGKILL because a wedged debugger can ignore SIGTERM. Worst case all eight
+# scenarios and four builds each use their whole budget: 12 * (120 + 10) =
+# 1560 s, under the 1800 s CTest TIMEOUT.
+run_timeout=120
+build_timeout=120
+kill_grace=10
+
+# The command runs in the background so a signal sent to this script interrupts
+# `wait` and reaches the trap below; bash would otherwise defer the trap until
+# a hung child exited.
+child=
+cleanup() {
+  if [[ -n "$child" ]]; then
+    kill "$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+  fi
+  rm -rf "$workdir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Runs <command> under `timeout`, capturing stdout and stderr in <output file>
+# with stdin from /dev/null. Core dumps are disabled when $no_core is set.
+run_bounded() { # <seconds> <output file> <command...>
+  (
+    [[ -n "${no_core:-}" ]] && ulimit -c 0
+    exec timeout -k "$kill_grace" "$1" "${@:3}"
+  ) </dev/null >"$2" 2>&1 &
+  child=$!
+  wait "$child"
+  local status=$?
+  child=
+  return "$status"
+}
+
 app="$workdir/add_one"
 echo "building $here/add_one.hip (--offload-arch=$arch -g -O0)"
-if ! hipcc --offload-arch="$arch" -g -O0 -o "$app" "$here/add_one.hip" 2>"$workdir/build.log"; then
+run_bounded "$build_timeout" "$workdir/build.log" \
+  "$hipcc_bin" --offload-arch="$arch" -g -O0 -o "$app" "$here/add_one.hip"
+build_status=$?
+if [[ $build_status -ne 0 ]]; then
   cat "$workdir/build.log" >&2
+  # A deadline or a supervisor failure (see check_not_killed) says nothing about
+  # whether the architecture is supported, so it is never a skip.
+  if [[ $build_status -ge 124 ]]; then
+    echo "FAIL: hipcc did not complete (status $build_status)" >&2
+    exit 1
+  fi
   skip "hipcc could not build for $arch"
 fi
 
-# --- Drive ROCgdb through mirage --------------------------------------------
-echo "running rocgdb under: $mirage_bin run --profile $profile"
+# --- Drive ROCgdb through the rocjitsu CLI ----------------------------------
+echo "running rocgdb under: $rocjitsu_bin --profile $profile"
 # The gating flow exercises the full core: stop at the kernel, inspect wave
-# state, single-step three instructions (asserting the PC advances each time),
+# state, single-step three instructions (asserting the PC changes on each stepi),
 # and continue to a correct result. Single-stepping is also covered
 # deterministically by the engine unit test
 # WaveDebugTest.SingleStepExecutesOneInstructionThenReports.
 #
 # The `print/x $pc` before and after each stepi lets the assertions below verify
-# the wave advanced by real instruction boundaries rather than running away.
+# that the PC changed on every step.
 #
-# Output is captured to a file rather than $(...) command substitution: `mirage
-# run` execs under a PTY whose forwarded fds keep a bash command substitution
-# blocked waiting for EOF, so a file redirect is used instead. stdin is taken
-# from /dev/null so the PTY setup does not block when run non-interactively
-# (e.g. under CI); rocgdb --batch needs no input.
+# Output is captured to a file rather than $(...) command substitution: the
+# launcher's daemon outlives the debugger and inherits its stdout, which would
+# keep a bash command substitution blocked waiting for EOF. stdin is taken from
+# /dev/null so a non-interactive run (e.g. under CI) never waits on input;
+# rocgdb --batch needs no input. `--gdb-ex` makes the CLI exec `rocgdb --batch`
+# with "set breakpoint pending on" ahead of the commands below.
 outfile="$workdir/rocgdb.out"
-timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" -- \
-  rocgdb --batch \
-    -ex 'show environment HSA_HOTSWAP_ENABLE' \
-    -ex 'set breakpoint pending on' \
-    -ex 'break add_one' \
-    -ex 'run' \
-    -ex 'disable 1' \
-    -ex 'info sharedlibrary' \
-    -ex 'info registers pc exec' \
-    -ex 'x/i $pc' \
-    -ex 'print/x $pc' \
-    -ex 'stepi' \
-    -ex 'print/x $pc' \
-    -ex 'stepi' \
-    -ex 'print/x $pc' \
-    -ex 'stepi' \
-    -ex 'print/x $pc' \
-    -ex 'continue' \
-    "$app" </dev/null >"$outfile" 2>&1
+run_bounded "$run_timeout" "$outfile" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+  --gdb-ex 'show environment HSA_HOTSWAP_ENABLE' \
+  --gdb-ex 'break add_one' \
+  --gdb-ex 'run' \
+  --gdb-ex 'disable 1' \
+  --gdb-ex 'info sharedlibrary' \
+  --gdb-ex 'info registers pc exec' \
+  --gdb-ex 'x/i $pc' \
+  --gdb-ex 'print/x $pc' \
+  --gdb-ex 'stepi' \
+  --gdb-ex 'print/x $pc' \
+  --gdb-ex 'stepi' \
+  --gdb-ex 'print/x $pc' \
+  --gdb-ex 'stepi' \
+  --gdb-ex 'print/x $pc' \
+  --gdb-ex 'continue' \
+  -- "$app"
 status=$?
 out="$(cat "$outfile")"
 echo "--------------------------------------------------------------------"
@@ -173,14 +229,13 @@ fail=0
 # pass silently is the run never producing a whole log, so reject everything from
 # 124 up.
 #
-# The status is mirage's, not rocgdb's: every scenario runs `timeout N mirage run
-# -- rocgdb ...`, and mirage forwards the guest's status masked to 8 bits
-# (ctl/src/lib.rs), reporting 128+signo for a signalled guest and 127 when it
-# could not spawn the command at all. On top of that `timeout` uses 124 for a
-# kill and 125 for its own failure, and the shell uses 126/127 for a command it
-# could not execute. rocgdb itself only ever exits 0 or 1, so nothing legitimate
-# reaches 124 and everything at or above it means the markers below would be
-# matched against a truncated log.
+# The status is rocgdb's own: every scenario runs `timeout N rocjitsu --gdb-ex
+# ... -- app`, and the CLI execs rocgdb, so a launcher failure before the exec
+# reports 1. Beyond that `timeout` uses 124 for a kill and 125 for its own
+# failure, 128+signo is a signalled rocgdb, and the shell uses 126/127 for a
+# command it could not execute. rocgdb itself only ever exits 0 or 1, so
+# nothing legitimate reaches 124 and everything at or above it means the markers
+# below would be matched against a truncated log.
 check_not_killed() { # <status> <scenario description>
   if [[ $1 -ge 124 ]]; then
     echo "FAIL: $2 rocgdb run did not complete (status $1)" >&2
@@ -211,26 +266,25 @@ check '=> 0x[0-9a-f]+ <.*add_one.*>:' 'disassembled the instruction at PC'
 check 'add_one done: host\[0\]=1 host\[63\]=1' 'kernel produced the correct result after continue'
 check 'Inferior 1 .*exited normally' 'inferior exited normally'
 
-# Single-step assertion: the four `print/x $pc` values (at the breakpoint and
-# after each of three stepi) must be strictly increasing. A runaway wave would
-# either overshoot (fewer than four values, having exited) or repeat a PC.
+# Single-step assertion: each of the three stepi must change the PC from the
+# previous `print/x $pc` (four samples, counting the breakpoint). A step into a
+# call may land at a lower address, so only inequality is required.
 mapfile -t pcs < <(grep -aoE '\$[0-9]+ = 0x[0-9a-f]+' <<<"$out" | grep -aoE '0x[0-9a-f]+')
 if [[ ${#pcs[@]} -lt 4 ]]; then
   echo "  MISSING: four PC samples across three stepi (got ${#pcs[@]}: ${pcs[*]:-none})" >&2
   fail=1
 else
-  strictly_increasing=1
+  pc_changed=1
   for ((i = 1; i < 4; i++)); do
-    # 64-bit compare via bash arithmetic (PCs fit in a signed 64-bit range here).
-    if (( $((pcs[i])) <= $((pcs[i - 1])) )); then
-      strictly_increasing=0
+    if [[ "${pcs[i]}" == "${pcs[i - 1]}" ]]; then
+      pc_changed=0
       break
     fi
   done
-  if [[ $strictly_increasing -eq 1 ]]; then
-    echo "  ok: PC advanced across three single-steps (${pcs[0]} -> ${pcs[1]} -> ${pcs[2]} -> ${pcs[3]})"
+  if [[ $pc_changed -eq 1 ]]; then
+    echo "  ok: PC changed across three single-steps (${pcs[0]} -> ${pcs[1]} -> ${pcs[2]} -> ${pcs[3]})"
   else
-    echo "  MISSING: strictly increasing PC across single-steps (got ${pcs[*]})" >&2
+    echo "  MISSING: PC change on every single-step (got ${pcs[*]})" >&2
     fail=1
   fi
 fi
@@ -248,18 +302,21 @@ store_line="$(grep -nE 'data\[i\] \+= 1' "$here/add_one.hip" | head -1 | cut -d:
 # per-queue debugger memory reserved in the CWSR header, steps it there, and
 # resumes. This asserts that reserved region exists and the emulator executes
 # from it (otherwise dbgapi aborts: "Per-queue memory reserved for the debugger
-# is missing").
+# is missing"). The breakpoint stays enabled and is ignored on later hits, so
+# ROCgdb must step over it on the first continue. `set debug displaced` logs the
+# step; dbgapi can also simulate an instruction in place, which logs the same
+# "replacement insn" line, so the check requires the GPU breakpoint's own PC to
+# be displaced to a different address.
 echo "running rocgdb (interior breakpoint + continue) ..."
 outfile2="$workdir/rocgdb2.out"
-timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" -- \
-  rocgdb --batch \
-    -ex 'set breakpoint pending on' \
-    -ex "break add_one.hip:${store_line}" \
-    -ex 'run' \
-    -ex 'disable 1' \
-    -ex 'info registers pc' \
-    -ex 'continue' \
-    "$app" </dev/null >"$outfile2" 2>&1
+run_bounded "$run_timeout" "$outfile2" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+  --gdb-ex 'set debug displaced on' \
+  --gdb-ex "break add_one.hip:${store_line}" \
+  --gdb-ex 'run' \
+  --gdb-ex 'ignore 1 1000000' \
+  --gdb-ex 'info registers pc' \
+  --gdb-ex 'continue' \
+  -- "$app"
 status2=$?
 out2="$(cat "$outfile2")"
 echo "--------------------------------------------------------------------"
@@ -278,6 +335,15 @@ check2() { # <regex> <description>  (checks the second run's output)
   fi
 }
 check2 "hit Breakpoint 1, .*add_one .*at .*:${store_line}" 'stopped at the interior line breakpoint'
+bp_pc="$(grep -aoE '^pc +0x[0-9a-f]+' <<<"$out2" | head -1 | grep -aoE '0x[0-9a-f]+')"
+displaced_pc="$(grep -aoE "displaced_step_prepare_throw: prepared successfully .*original_pc=${bp_pc}, displaced_pc=0x[0-9a-f]+" <<<"$out2" |
+  head -1 | grep -aoE '0x[0-9a-f]+$')"
+if [[ -n "$bp_pc" && -n "$displaced_pc" && "$displaced_pc" != "$bp_pc" ]]; then
+  echo "  ok: ROCgdb displaced-stepped the GPU breakpoint at $bp_pc to $displaced_pc"
+else
+  echo "  MISSING: displaced step of the GPU breakpoint at '${bp_pc}' (displaced to '${displaced_pc}')" >&2
+  fail=1
+fi
 check2 'add_one done: host\[0\]=1 host\[63\]=1' 'kernel completed after displaced-stepping the breakpoint'
 check2 'Inferior 1 .*exited normally' 'inferior exited normally after interior breakpoint'
 if grep -qaE 'Per-queue memory reserved for the debugger is missing' <<<"$out2"; then
@@ -298,18 +364,16 @@ launch_line="$(grep -nE 'add_one<<<' "$here/add_one.hip" | head -1 | cut -d: -f1
 [[ -z "$launch_line" ]] && launch_line=30
 echo "running rocgdb (GPU address watchpoint, launch line $launch_line) ..."
 outfile3="$workdir/rocgdb3.out"
-timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" -- \
-  rocgdb --batch \
-    -ex 'set breakpoint pending on' \
-    -ex "break add_one.hip:${launch_line}" \
-    -ex 'break add_one' \
-    -ex 'run' \
-    -ex 'set $waddr = (unsigned long)d' \
-    -ex 'continue' \
-    -ex 'disable 2' \
-    -ex 'watch *(int*)$waddr' \
-    -ex 'continue' \
-    "$app" </dev/null >"$outfile3" 2>&1
+run_bounded "$run_timeout" "$outfile3" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+  --gdb-ex "break add_one.hip:${launch_line}" \
+  --gdb-ex 'break add_one' \
+  --gdb-ex 'run' \
+  --gdb-ex 'set $waddr = (unsigned long)d' \
+  --gdb-ex 'continue' \
+  --gdb-ex 'disable 2' \
+  --gdb-ex 'watch *(int*)$waddr' \
+  --gdb-ex 'continue' \
+  -- "$app"
 status3=$?
 out3="$(cat "$outfile3")"
 echo "--------------------------------------------------------------------"
@@ -340,17 +404,15 @@ check3 "add_one .*at .*:${store_line}" 'stopped at the store that wrote the watc
 # INSTRUCTION + TRAPSTS.illegal_inst.
 echo "running rocgdb (illegal instruction) ..."
 outfile4="$workdir/rocgdb4.out"
-timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" -- \
-  rocgdb --batch \
-    -ex 'set breakpoint pending on' \
-    -ex 'break add_one' \
-    -ex 'run' \
-    -ex 'disable 1' \
-    -ex 'stepi' \
-    -ex 'set {unsigned int}$pc = 0xffffffff' \
-    -ex 'continue' \
-    -ex 'info registers pc' \
-    "$app" </dev/null >"$outfile4" 2>&1
+run_bounded "$run_timeout" "$outfile4" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+  --gdb-ex 'break add_one' \
+  --gdb-ex 'run' \
+  --gdb-ex 'disable 1' \
+  --gdb-ex 'stepi' \
+  --gdb-ex 'set {unsigned int}$pc = 0xffffffff' \
+  --gdb-ex 'continue' \
+  --gdb-ex 'info registers pc' \
+  -- "$app"
 status4=$?
 check_not_killed "$status4" "illegal-instruction"
 out4="$(cat "$outfile4")"
@@ -378,17 +440,16 @@ fi
 # exercising the CU's unmapped-access detection + EC_QUEUE_WAVE_MEMORY_VIOLATION +
 # TRAPSTS.xnack_error. Uses a second demo kernel (bad_access.hip).
 badapp="$workdir/bad_access"
-if hipcc --offload-arch="$arch" -g -O0 -o "$badapp" "$here/bad_access.hip" 2>"$workdir/badbuild.log"; then
+if run_bounded "$build_timeout" "$workdir/badbuild.log" \
+  "$hipcc_bin" --offload-arch="$arch" -g -O0 -o "$badapp" "$here/bad_access.hip"; then
   echo "running rocgdb (memory violation) ..."
   outfile5="$workdir/rocgdb5.out"
-  timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" -- \
-    rocgdb --batch \
-      -ex 'set breakpoint pending on' \
-      -ex 'break bad_access' \
-      -ex 'run' \
-      -ex 'disable 1' \
-      -ex 'continue' \
-      "$badapp" </dev/null >"$outfile5" 2>&1
+  run_bounded "$run_timeout" "$outfile5" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+    --gdb-ex 'break bad_access' \
+    --gdb-ex 'run' \
+    --gdb-ex 'disable 1' \
+    --gdb-ex 'continue' \
+    -- "$badapp"
   status5=$?
   check_not_killed "$status5" "memory-violation"
   out5="$(cat "$outfile5")"
@@ -423,18 +484,16 @@ fi
 # warning "flat_scratch may be corrupted, private memory access is disabled".
 echo "running rocgdb (private/scratch variable reads) ..."
 outfile6="$workdir/rocgdb6.out"
-timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" -- \
-  rocgdb --batch \
-    -ex 'set breakpoint pending on' \
-    -ex 'break add_one' \
-    -ex 'run' \
-    -ex 'disable 1' \
-    -ex 'print data' \
-    -ex 'print n' \
-    -ex 'print data[0]' \
-    -ex 'info args' \
-    -ex 'continue' \
-    "$app" </dev/null >"$outfile6" 2>&1
+run_bounded "$run_timeout" "$outfile6" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+  --gdb-ex 'break add_one' \
+  --gdb-ex 'run' \
+  --gdb-ex 'disable 1' \
+  --gdb-ex 'print data' \
+  --gdb-ex 'print n' \
+  --gdb-ex 'print data[0]' \
+  --gdb-ex 'info args' \
+  --gdb-ex 'continue' \
+  -- "$app"
 status6=$?
 out6="$(cat "$outfile6")"
 echo "--------------------------------------------------------------------"
@@ -454,7 +513,7 @@ check6() { # <regex> <description>  (checks the sixth run's output)
     fail=1
   fi
 }
-check6 '\$1 = \(int \*\) 0x[0-9a-f]+' 'scratch-resident pointer arg `data` resolves'
+check6 '\$1 = \(int \*\) (generic#)?0x[0-9a-f]+' 'scratch-resident pointer arg `data` resolves'
 check6 '\$2 = 64' 'scratch-resident scalar arg `n` resolves to 64'
 check6 '\$3 = 0' 'dereferenced device value data[0] reads back 0'
 check6 'n = 64' '`info args` reports the scratch-resident argument'
@@ -479,22 +538,21 @@ fi
 # "os_queue_packet_id ... not within"), a crash, or identical/again-corrupted
 # per-wave values.
 mwapp="$workdir/multi_wave"
-if hipcc --offload-arch="$arch" -g -O0 -o "$mwapp" "$here/multi_wave.hip" 2>"$workdir/mwbuild.log"; then
+if run_bounded "$build_timeout" "$workdir/mwbuild.log" \
+  "$hipcc_bin" --offload-arch="$arch" -g -O0 -o "$mwapp" "$here/multi_wave.hip"; then
   echo "running rocgdb (multi-wave workgroup correlation) ..."
   # Break on the store line so both waves have computed `i` and `local`.
   mw_line="$(grep -nE 'data\[i\] = local' "$here/multi_wave.hip" | head -1 | cut -d: -f1)"
   [[ -z "$mw_line" ]] && mw_line=19
   outfile7="$workdir/rocgdb7.out"
-  timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" -- \
-    rocgdb --batch \
-      -ex 'set breakpoint pending on' \
-      -ex "break multi_wave.hip:${mw_line}" \
-      -ex 'run' \
-      -ex 'info threads' \
-      -ex 'thread apply all print local' \
-      -ex 'delete breakpoints' \
-      -ex 'continue' \
-      "$mwapp" </dev/null >"$outfile7" 2>&1
+  run_bounded "$run_timeout" "$outfile7" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+    --gdb-ex "break multi_wave.hip:${mw_line}" \
+    --gdb-ex 'run' \
+    --gdb-ex 'info threads' \
+    --gdb-ex 'thread apply all print local' \
+    --gdb-ex 'delete breakpoints' \
+    --gdb-ex 'continue' \
+    -- "$mwapp"
   status7=$?
   out7="$(cat "$outfile7")"
   echo "--------------------------------------------------------------------"
@@ -553,23 +611,20 @@ fi
 # ROCr handlers may leave PC on the abort or advance it by four bytes. Inspect
 # both addresses; the instruction at PC-4 has no current-PC arrow in GDB output.
 abort_app="$workdir/abort_waves"
-if hipcc --offload-arch="$arch" -g -O0 -o "$abort_app" "$here/abort_waves.hip" 2>"$workdir/abort-build.log"; then
+if run_bounded "$build_timeout" "$workdir/abort-build.log" \
+  "$hipcc_bin" --offload-arch="$arch" -g -O0 -o "$abort_app" "$here/abort_waves.hip"; then
   outfile8="$workdir/abort.out"
   echo "running rocgdb (multi-wave abort forwarding) ..."
-  (
-    ulimit -c 0
-    timeout 180 "$mirage_bin" run --profile "$profile" "${mirage_runtime_args[@]}" \
-      --env HIP_SKIP_ABORT_ON_GPU_ERROR=1 -- \
-      rocgdb --batch \
-        -ex 'set print thread-events off' \
-        -ex 'run' \
-        -ex 'info registers pc exec' \
-        -ex 'x/i $pc' \
-        -ex 'x/i $pc-4' \
-        -ex 'handle SIGABRT nostop print pass' \
-        -ex 'continue' \
-        "$abort_app" </dev/null
-  ) >"$outfile8" 2>&1
+  no_core=1 run_bounded "$run_timeout" "$outfile8" "$rocjitsu_bin" --profile "$profile" "${rj_env[@]}" \
+    --env HIP_SKIP_ABORT_ON_GPU_ERROR=1 \
+    --gdb-ex 'set print thread-events off' \
+    --gdb-ex 'run' \
+    --gdb-ex 'info registers pc exec' \
+    --gdb-ex 'x/i $pc' \
+    --gdb-ex 'x/i $pc-4' \
+    --gdb-ex 'handle SIGABRT nostop print pass' \
+    --gdb-ex 'continue' \
+    -- "$abort_app"
   status8=$?
   out8="$(cat "$outfile8")"
   echo "--------------------------------------------------------------------"
