@@ -214,6 +214,21 @@ void TestPowerStabilizationReadWrite::Run(void) {
       continue;
     }
 
+    // When host_control_enabled is false, the driver rejects every write
+    // with NOT_SUPPORTED (see rsmi_dev_power_stabilization_param_set's
+    // documented host_control_enabled dependency), so none of the round
+    // trips below can succeed. Confirm that behavior on one representative
+    // param instead of assuming SUCCESS.
+    if (!info.host_control_enabled) {
+      ret = amdsmi_set_power_stabilization_param(processor_handles_[dv_ind],
+                                                 AMDSMI_POWER_STABILIZATION_PARAM_ENABLE,
+                                                 info.enabled ? 0 : 1);
+      DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_NOT_SUPPORTED);
+      ASSERT_EQ(ret, AMDSMI_STATUS_NOT_SUPPORTED);
+      std::cout << "\thost_control_enabled is false. Skipping set/read-back." << std::endl;
+      continue;
+    }
+
     // Set + read-back ENABLE, restoring the original value afterward. The
     // restore guard is constructed before the mutating write so it is live
     // for the whole round trip: if CHK_ERR_ASRT/ASSERT_EQ below returns out
