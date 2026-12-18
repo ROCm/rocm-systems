@@ -6906,6 +6906,39 @@ TEST_F(InitMicrotest, ComputeBuffSizes_OwnSharedSizeWinsOverLowerRanks) {
   EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
   EXPECT_EQ(4 * (448 << 10), s.comm()->buffSizes[NCCL_PROTO_LL128]) << "this rank's own proxy sizes";
 }
+TEST_F(InitMicrotest, ComputeBuffSizes_MixedArchSimpleBuffSize_AgreesOnMinimum) {
+  char gfx1201[] = "gfx1201";
+  char gfx1100[] = "gfx1100";
+
+  // Homogeneous gfx1201 comm keeps 8 MiB.
+  {
+    BuffSizes_Scene s;
+    s.comm()->archName = gfx1201;
+    s.comm()->nRanks = 2;
+    s.comm()->rank = 0;
+    std::vector<ncclPeerInfo> peers(3);
+    peers[0].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+    peers[1].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+    s.comm()->peerInfo = peers.data();
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(1 << 23, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]);
+  }
+
+  // Mixed gfx1201 + gfx1100 comm reconciles both ranks down to 4 MiB so Simple step strides match.
+  for (int rank : {0, 1}) {
+    BuffSizes_Scene s;
+    s.comm()->archName = (rank == 0) ? gfx1201 : gfx1100;
+    s.comm()->nRanks = 2;
+    s.comm()->rank = rank;
+    std::vector<ncclPeerInfo> peers(3);
+    peers[0].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1201);
+    peers[1].defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(gfx1100);
+    s.comm()->peerInfo = peers.data();
+    EXPECT_EQ(ncclSuccess, ncclComputeBuffSizes(s.comm()));
+    EXPECT_EQ(1 << 22, s.comm()->buffSizes[NCCL_PROTO_SIMPLE]) << "rank=" << rank;
+  }
+}
+
 TEST_F(InitMicrotest, ComputeBuffSizes_NoRankShares_KeepsItsOwnLl128Sizes) {
   ScopedLl128ScaleFake scale(4);
   BuffSizes_Scene s;

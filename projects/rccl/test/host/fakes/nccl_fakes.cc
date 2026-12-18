@@ -57,6 +57,7 @@ ASSERT_HOOK_MATCHES_PROD(g_commGraphRegister,         ncclCommGraphRegister);
 ASSERT_HOOK_MATCHES_PROD(g_commGraphDeregister,       ncclCommGraphDeregister);
 ASSERT_HOOK_MATCHES_PROD(g_memTrackImportFromPeer,    ncclMemTrackImportFromPeer);
 ASSERT_HOOK_MATCHES_PROD(g_memTrack,                  ncclMemTrack);
+ASSERT_HOOK_MATCHES_PROD(g_memMarkCached,              ncclMemMarkCached);
 ASSERT_HOOK_MATCHES_PROD(g_memUntrackDynamic,         ncclMemUntrackDynamic);
 ASSERT_HOOK_MATCHES_PROD(g_memUntrackPersist,         ncclMemUntrackPersist);
 ASSERT_HOOK_MATCHES_PROD(g_dynMemMarkExportToPeer,    ncclDynMemMarkExportToPeer);
@@ -516,6 +517,14 @@ ncclResult_t ncclMemTrack(struct ncclMemManager*          manager,
     return g_memTrack(manager, ptr, size, handle, handleType, memType);
 }
 
+static void DefaultMemMarkCached(struct ncclMemManager*, void*) {}
+std::function<void(struct ncclMemManager*, void*)> g_memMarkCached = DefaultMemMarkCached;
+
+void ncclMemMarkCached(struct ncclMemManager* manager, void* ptr)
+{
+    g_memMarkCached(manager, ptr);
+}
+
 // --- Controllable seam: ncclMemTrackImportFromPeer ----------------------
 // ncclP2pImportShareableBuffer's cuMem arm records the mapped remote buffer
 // through this before returning success. Default succeeds; the import test
@@ -653,6 +662,7 @@ void ResetNcclFakes()
     g_proxyClientBatchQueryFdBlocking = DefaultProxyClientBatchQueryFdBlocking;
     g_memTrackImportFromPeer       = DefaultMemTrackImportFromPeer;
     g_memTrack                     = DefaultMemTrack;
+    g_memMarkCached                = DefaultMemMarkCached;
     g_memUntrackDynamic            = DefaultMemUntrackDynamic;
     g_memUntrackPersist            = DefaultMemUntrackPersist;
     g_dynMemMarkExportToPeer       = DefaultDynMemMarkExportToPeer;

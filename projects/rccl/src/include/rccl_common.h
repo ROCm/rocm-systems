@@ -549,6 +549,24 @@ inline int rcclComputeCheapPostSendFenceOff(int cudaArch, int64_t param, bool un
   return 1;
 }
 
+// RDNA4 PCIe: cached Simple FIFO avoids the multi-peer MTYPE_UC write collapse;
+// requires both the full post-send fence and the gfx120x acquire step poll.
+inline bool rcclUseCachedP2pSimpleFifo(const char* gcnArch, bool isXGMI, int cheapPostSendFenceOff,
+                                       int64_t param) {
+  if (cheapPostSendFenceOff == 0 || gcnArch == nullptr) return false;
+  if (!IsArchMatch(gcnArch, "gfx1200") && !IsArchMatch(gcnArch, "gfx1201")) return false;
+  if (param >= 0) return param != 0;
+  return !isXGMI;
+}
+
+// RDNA4 cached Simple FIFO halves per-slice global_wb stalls at 8 MiB (1 MiB step size).
+inline int rcclDefaultSimpleBuffSize(const char* archName) {
+  if (archName != nullptr && (IsArchMatch(archName, "gfx1200") || IsArchMatch(archName, "gfx1201"))) {
+    return (1 << 23); /* 8 MiB */
+  }
+  return (1 << 22); /* 4 MiB */
+}
+
 // gfx1250 SendRecv (ncclSend/ncclRecv only, not AlltoAll) LL128 caps for
 // NCCL_P2P_LL128_ENABLE=1 on 4 GPU/node. 0 means this communicator has no window
 // (ENABLE=1 then uses NCCL_P2P_LL128_THRESHOLD). Inclusive: [0, max].

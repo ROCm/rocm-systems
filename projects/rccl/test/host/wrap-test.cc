@@ -988,6 +988,25 @@ TEST(WrapMicrotestIsolated, SetDefaultBuffSizes_Gfx1250UsesWiderLL128Line) {
       });
 }
 
+TEST(WrapMicrotestIsolated, SetDefaultBuffSizes_Gfx120xUses8MiBSimple) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SetDefaultBuffSizes_Gfx120xUses8MiBSimple",
+      []() {
+        for (const char* arch : {"gfx1200", "gfx1201"}) {
+          ncclComm* comm = MakeCommWithArch(arch);
+          int defaultBuffSizes[NCCL_NUM_PROTOCOLS] = {0};
+          rcclSetDefaultBuffSizes(comm, defaultBuffSizes);
+          EXPECT_EQ(1 << 23, defaultBuffSizes[NCCL_PROTO_SIMPLE]) << arch;
+          DeleteCommWithArch(comm);
+        }
+        ncclComm* comm11 = MakeCommWithArch("gfx1100");
+        int sizes11[NCCL_NUM_PROTOCOLS] = {0};
+        rcclSetDefaultBuffSizes(comm11, sizes11);
+        EXPECT_EQ(1 << 22, sizes11[NCCL_PROTO_SIMPLE]);
+        DeleteCommWithArch(comm11);
+      });
+}
+
 // ===========================================================================
 // rcclFuncMaxSendRecvCount -- rccl_wrap.cc:1656-1660. Thin wrapper delegating
 // to the header-inline ncclFuncMaxSendRecvCount (enqueue.h); RCCL_EXPOSE_STATIC

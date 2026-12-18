@@ -1096,6 +1096,22 @@ internal slot.
       - | String path to a directory with the same layout as the sysfs tree.
         | Default: unset (falls back silently when sysfs is also absent).
 
+    * - | ``RCCL_P2P_CACHED_SIMPLE_FIFO``
+        | Allocates the P2P Simple protocol FIFO as a separate cached
+        | (``MTYPE_NC``) buffer while keeping ``ncclRecvMem`` (``head``/``tail``)
+        | and LL/LL128 buffers uncached (``MTYPE_UC``). On RDNA4
+        | (``gfx1200``/``gfx1201``) PCIe systems, concurrent uncached writes from
+        | one GPU to multiple peer BARs collapse throughput; splitting the Simple
+        | FIFO avoids the collapse while Simple's full system-scope fence and
+        | acquire poll preserve ordering. Ignored outside ``gfx1200``/``gfx1201``
+        | or when the cheap post-send fence is active.
+        | Pair with ``NCCL_BUFFSIZE=4194304`` if you also want to restore the
+        | 4 MiB default Simple buffer size on ``gfx1200``/``gfx1201``.
+      - | Integer (default: ``-1``).
+        | ``-1``: auto-enable on non-XGMI ``gfx1200``/``gfx1201``.
+        | ``0``: disable.
+        | ``1``: force-enable on ``gfx1200``/``gfx1201`` (including XGMI).
+
     * - | ``RCCL_P2P_CE_CHANNELS_PER_PEER``
         | Caps P2P channels per peer on gfx1250 when
         | ``NCCL_P2P_USE_CUDA_MEMCPY=1`` selects the Copy Engine transport.
