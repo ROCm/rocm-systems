@@ -722,6 +722,13 @@ bool Resource::CreateImage(CreateParams* params, bool forceLinear) {
     createInfo.priority = Pal::GpuMemPriority::Normal;
     memTypeToHeap(&createInfo);
 
+    // When every preferred heap is CPU visible PAL infers the image is too, and the kernel refuses
+    // a lockable system memory allocation above 4GB-16MB. Images need no cpu map.
+    // Consider removing apu check
+    if (amd::IS_HIP && (req.flags.cpuAccess == 0) && dev().settings().apuSystem_) {
+      createInfo.flags.cpuInvisible = 1;
+    }
+
     memRef_ = dev().resourceCache().findGpuMemory(&desc_, createInfo.size, createInfo.alignment,
                                                   nullptr, &subOffset_);
     if (nullptr == memRef_) {
