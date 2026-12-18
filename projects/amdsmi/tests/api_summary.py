@@ -6,6 +6,7 @@ import argparse
 import datetime
 import os
 import pathlib
+import re
 import sys
 import textwrap
 
@@ -19,8 +20,6 @@ not_supported_error_codes = [
     ("49", "AMDSMI_STATUS_NO_HSMP_MSG_SUP"),
 ]
 
-open_parenthesis = "("
-close_parenthesis = ")"
 colon = ":"
 
 
@@ -88,23 +87,15 @@ def Check_Inputs(amdsmi, file_names):
 def ReadAmdsmiHeader(file_content):
     api_map = {}
 
-    end_block_pos = 0
-    while True:
-        start_block_pos = file_content.find("@ingroup", end_block_pos)
-        if start_block_pos == -1:
-            break
-
-        end_block_pos = file_content.find(f"{close_parenthesis};", start_block_pos)
-        if end_block_pos == -1:
-            Print(
-                "ERROR", f"Could not find func definition end, {start_block_pos}", sysout=sys.stderr
-            )
-            break
-
-        end_pos = file_content.rfind(open_parenthesis, start_block_pos, end_block_pos)
-        start_pos = file_content.rfind("amdsmi_", start_block_pos, end_pos)
-        func_name = file_content[start_pos:end_pos].strip()
-        api_map[func_name] = 0
+    # An API is the declaration that follows a doc comment with @ingroup. Read
+    # the name from the declaration: doc text can hold "(", ");" and names too.
+    declaration = re.compile(r"[^;]*?\b(amdsmi_\w+)\s*\(")
+    for doc in re.finditer(r"/\*\*.*?\*/", file_content, re.DOTALL):
+        if "@ingroup" not in doc.group(0):
+            continue
+        decl = declaration.match(file_content, doc.end())
+        if decl:
+            api_map[decl.group(1)] = 0
 
     sorted_map = {}
     sorted_keys = sorted(api_map.keys())
@@ -151,10 +142,12 @@ def ReadTestingInput(file_contents):
         len_file_contents = len(file_contents[file_name])
         api_map[file_name] = {}
         for index, line in enumerate(file_contents[file_name]):
-            # Finding API name
-            func_name = Find_Name(line, "### amdsmi_", "amdsmi_", open_parenthesis, False)
-            if func_name == None:
+            # Finding API name; a marker can annotate the call, as in
+            # "### amdsmi_x idempotent(...)", and counts for amdsmi_x
+            api_name = re.search(r"### (amdsmi_\w+)[^(]*\(", line)
+            if not api_name:
                 continue
+            func_name = api_name.group(1)
 
             if func_name in api_map[file_name]:
                 api_map[file_name][func_name] += 1
