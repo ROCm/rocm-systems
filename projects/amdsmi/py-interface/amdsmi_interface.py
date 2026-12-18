@@ -2786,8 +2786,9 @@ def amdsmi_get_ainic_info_detail(ainic_info_struct):
 
 
 class ainic_info_t:
-    # The RDMA info is read only for the detail: reading it makes the library probe the MTU of every
-    # RDMA port, and the summary is built on every amd-smi run.
+    # The port and RDMA info are read only for the detail: the library reads both from the NIC on
+    # every call (the first RDMA read also probes the MTU of every RDMA port), the summary uses
+    # neither, and the summary is built on every amd-smi run.
     def __init__(self, processor_handle, detail=False):
         self.handle = processor_handle
         self.asic = amdsmi_wrapper.amdsmi_nic_asic_info_t()
@@ -2806,10 +2807,10 @@ class ainic_info_t:
         _check_res(
             amdsmi_wrapper.amdsmi_get_nic_numa_info(processor_handle, ctypes.byref(self.numa))
         )
-        _check_res(
-            amdsmi_wrapper.amdsmi_get_nic_port_info(processor_handle, ctypes.byref(self.port))
-        )
         if detail:
+            _check_res(
+                amdsmi_wrapper.amdsmi_get_nic_port_info(processor_handle, ctypes.byref(self.port))
+            )
             _check_res(
                 amdsmi_wrapper.amdsmi_get_nic_rdma_dev_info(
                     processor_handle, ctypes.byref(self.rdma_dev)

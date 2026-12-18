@@ -883,7 +883,9 @@ amdsmi_status_t amdsmi_get_ainic_info(amdsmi_processor_handle processor_handle,
   if (r != AMDSMI_STATUS_SUCCESS || !nic_device) return r;
 
   nic_device->amd_query_nic_info(*info);
-  return AMDSMI_STATUS_SUCCESS;
+  r = amd::smi::AMDSmiSystem::getInstance().read_ainic_port_info(nic_device->bdf(), &info->port);
+  if (r != AMDSMI_STATUS_SUCCESS) return r;
+  return nic_device->read_rdma_dev(info->rdma_dev);
 }
 
 amdsmi_status_t amdsmi_get_nic_asic_info(amdsmi_processor_handle processor_handle,
@@ -1005,8 +1007,7 @@ amdsmi_status_t amdsmi_get_nic_port_info(amdsmi_processor_handle processor_handl
   if (status != AMDSMI_STATUS_SUCCESS) {
     return status;
   }
-  *info = nic_device->port();
-  return AMDSMI_STATUS_SUCCESS;
+  return amd::smi::AMDSmiSystem::getInstance().read_ainic_port_info(nic_device->bdf(), info);
 }
 
 amdsmi_status_t amdsmi_get_nic_port_ifindex(amdsmi_processor_handle processor_handle,
@@ -1039,8 +1040,7 @@ amdsmi_status_t amdsmi_get_nic_rdma_dev_info(amdsmi_processor_handle processor_h
   if (status != AMDSMI_STATUS_SUCCESS) {
     return status;
   }
-  nic_device->get_rdma_dev(*info);
-  return AMDSMI_STATUS_SUCCESS;
+  return nic_device->read_rdma_dev(*info);
 }
 
 amdsmi_status_t amdsmi_get_nic_fw_info(amdsmi_processor_handle processor_handle,
@@ -1287,11 +1287,20 @@ amdsmi_status_t amdsmi_get_nic_rdma_port_statistics(amdsmi_processor_handle proc
     return status;
   }
 
+  // The index counts the ports of the RDMA devices amdsmi_get_nic_rdma_dev_info() returns, so
+  // read them now: a device whose RDMA driver was unbound since amdsmi_init() is left out of both.
+  // Heap: the struct is over 550 KB.
+  auto rdma_dev = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+  status = amd::smi::AMDSmiSystem::getInstance().read_ainic_rdma_dev_info(nic_device->bdf(),
+                                                                          rdma_dev.get());
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+
   // No RDMA device and an index past the last RDMA port both keep the status this
   // function has always returned.
   amd::smi::RdmaPortRef_t ref = {};
-  if (!amd::smi::was_rdma_port_resolved(nic_device->rdma_dev_without_mtu(), nic_device->port(),
-                                        rdma_port_index, &ref)) {
+  if (!amd::smi::was_rdma_port_resolved(*rdma_dev, nic_device->port(), rdma_port_index, &ref)) {
     std::ostringstream ss;
     ss << __PRETTY_FUNCTION__ << " | No RDMA port at index " << rdma_port_index;
     LOG_ERROR(ss);
