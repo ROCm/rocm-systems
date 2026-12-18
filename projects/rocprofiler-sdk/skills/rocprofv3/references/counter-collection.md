@@ -9,12 +9,13 @@ Contents:
 5. [Kernel filtering](#kernel-filtering)
 6. [Input files](#input-files)
 7. [Kernel replay (beta)](#kernel-replay-beta)
-8. [Counter group rotation](#counter-group-rotation)
-9. [Extra counter definitions](#extra-counter-definitions)
-10. [Output layout and SQL](#output-layout-and-sql)
-11. [SPM sampling (beta)](#spm-sampling-beta)
-12. [Peak DRAM bandwidth](#peak-dram-bandwidth)
-13. [Troubleshooting](#troubleshooting)
+8. [Application replay](#application-replay)
+9. [Counter group rotation](#counter-group-rotation)
+10. [Extra counter definitions](#extra-counter-definitions)
+11. [Output layout and SQL](#output-layout-and-sql)
+12. [SPM sampling (beta)](#spm-sampling-beta)
+13. [Peak DRAM bandwidth](#peak-dram-bandwidth)
+14. [Troubleshooting](#troubleshooting)
 
 Sources: rocprofiler-sdk counter definitions (`share/rocprofiler-sdk/config.yaml`), the
 rocprofiler-sdk how-to guides, PerfXpert's knowledge base (`pmc_limits.yaml`,
@@ -189,6 +190,24 @@ device memory between passes.
 - Cannot be combined with `--att`, PC sampling, or `--spm`. No MPI coordination.
 - Output is one database (no `pass_N`). JSON adds `replay_pass`; CSV has no pass column, so give
   each group distinct counters.
+
+## Application replay
+
+Application replay is the default when the command line has several `--pmc` groups and no replay
+flags. `rocprofv3` runs the whole application once per group, each run in its own `pass_N/`
+directory, and `analyze_counters.py` merges them. Each run is a fresh process, so no GPU memory is
+snapshotted and nothing is restored.
+
+- Cost is roughly `groups x application runtime`. Keep the input short.
+- Choose it when kernel replay is not safe or not supported: `hipMallocManaged` or
+  `hipMallocAsync` buffers, HIP graphs, multi-process or MPI kernels, or a device footprint so large
+  that snapshots dominate. See the kernel replay section above for the full list.
+- It is the right choice when every run is deterministic. Each pass sees the same inputs only if
+  the application does. Check this with a counter that should not change between runs (for example
+  `SQ_WAVES` in every group, as the kernel replay skill recommends). If it moves, the groups
+  describe different executions, so do not compare them per dispatch.
+- Pass directories are independent. A group that fails in one pass does not invalidate the others,
+  but report the missing pass to the user.
 
 ## Counter group rotation
 
