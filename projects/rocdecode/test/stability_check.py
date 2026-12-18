@@ -125,7 +125,16 @@ KILL_GRACE_SECONDS = 30
 # Longer than amdgpu's default 10 s job timeout, so a timeout for the last decode's
 # jobs is logged before the final kernel log check.
 KERNEL_DRAIN_SECONDS = 12
-CSV_HEADER = "codec,demuxer,stream,status,detail,seconds\n"
+CSV_HEADER = "codec,demuxer,stream,status,session,detail,seconds\n"
+# How a decode session ended, from its exit, for a GPU result's detail.
+SESSION_DESCRIPTIONS = {
+    "PASS": "decode ended normally",
+    "CRASH": "decode crashed",
+    "ABORTED": "decode aborted",
+    "HANG": "decode hung",
+    "SKIPPED": "decode skipped",
+    "REJECTED": "stream rejected",
+}
 
 FAIL_STATUSES = ("CRASH", "ABORTED", "HANG", "GPU")
 
@@ -656,12 +665,13 @@ def main():
     csv_path = results_dir / "results.csv"
 
     def csv_row(rec):
-        disp, dkey, rel, status, detail, secs, _ = rec
-        return '%s,%s,"%s",%s,"%s",%.1f\n' % (
+        disp, dkey, rel, status, detail, secs, _, session = rec
+        return '%s,%s,"%s",%s,%s,"%s",%.1f\n' % (
             disp,
             dkey,
             rel,
             status,
+            session,
             detail.replace('"', "'"),
             secs,
         )
@@ -673,6 +683,8 @@ def main():
     sync_file(csvf)
 
     def add(rec):
+        if len(rec) == 7:  # not run: the session field repeats the status
+            rec = list(rec) + [rec[3]]
         records.append(rec)
         csvf.write(csv_row(rec))
         sync_file(csvf)
@@ -722,7 +734,11 @@ def main():
                 sync_file(logf)
             if rec[3] != "GPU":
                 changed.append((rec, "%s (%s)" % (rec[3], rec[4])))
-                rec[3], rec[4] = "GPU", line.strip()
+                rec[3], rec[4] = "GPU", "%s (%s); %s" % (
+                    SESSION_DESCRIPTIONS.get(rec[3], rec[3].lower()),
+                    rec[4],
+                    line.strip(),
+                )
                 if after_sweep or rec is not current:
                     late = True
                     print(
@@ -789,7 +805,9 @@ def main():
                     args.timeout,
                     log_path,
                 )
-                rec = [disp, dkey, rel, status, detail, secs, log_path]
+                # [..., log, session]: session keeps how the process ended when
+                # the kernel log later turns the result into GPU.
+                rec = [disp, dkey, rel, status, detail, secs, log_path, status]
                 pid_records[pid] = rec
                 last_run = rec
                 fatal_line = check_kernel_log(rec)
@@ -844,7 +862,12 @@ def main():
             if not streams:
                 rows.append(("%s, %s (no streams)" % (disp, dname), "SKIPPED"))
                 continue
-            label = "%s, %s (%d/%d graceful" % (disp, dname, counts.get("PASS", 0), ran)
+            label = "%s, %s (%d/%d ended normally" % (
+                disp,
+                dname,
+                counts.get("PASS", 0),
+                ran,
+            )
             for s in ("SKIPPED", "REJECTED", "N/A", "EXCLUDED", "NOT RUN"):
                 if counts.get(s):
                     label += ", %d %s" % (counts[s], s.lower())
@@ -866,8 +889,8 @@ def main():
 
     failures = [r for r in records if r[3] in FAIL_STATUSES]
     if failures:
-        print("\nStreams that did not end gracefully:")
-        for disp, dkey, rel, status, detail, secs, log_path in failures:
+        print("\nStreams that failed the stability check:")
+        for disp, dkey, rel, status, detail, secs, log_path, _ in failures:
             print(
                 "  %s%-7s%s %-4s %-7s %s  (%s)"
                 % (RED, status, NC, disp, dkey, rel, detail)
@@ -878,7 +901,7 @@ def main():
     rejected = [r for r in records if r[3] == "REJECTED"]
     if rejected:
         print("\nStreams the demuxer could not open (not counted as failures):")
-        for disp, dkey, rel, status, detail, secs, _ in rejected:
+        for disp, dkey, rel, status, detail, secs, _, _ in rejected:
             print("  %-4s %-7s %s  (%s)" % (disp, dkey, rel, detail))
     excluded = sorted(
         set((r[0], r[2], r[4]) for r in records if r[3] == "EXCLUDED"), key=str
@@ -898,11 +921,21 @@ def main():
             for st in ("EXCLUDED", "N/A", "SKIPPED", "NOT RUN")
             if count(st)
         ]
+        # "Ended normally" rather than "completely decoded": a decoder may skip a
+        # bad frame and still end its session normally.
+        gpu_after_end = sum(1 for r in rs if r[3] == "GPU" and r[7] == "PASS")
         print("\nDecode status report of the %d streams (%s):" % (len(rs), dname))
-        print("     - The number of completely decoded streams is %d" % count("PASS"))
         print(
-            "     - The number of streams that did not finish decoding is %d"
-            % count(*FAIL_STATUSES)
+            "     - The number of streams whose decode session ended normally is %d"
+            % count("PASS")
+        )
+        print(
+            "     - The number of streams whose session ended normally but raised a "
+            "GPU fault is %d" % gpu_after_end
+        )
+        print(
+            "     - The number of streams whose session did not end normally is %d"
+            % (count(*FAIL_STATUSES) - gpu_after_end)
         )
         print(
             "     - The number of streams the demuxer could not open is %d"

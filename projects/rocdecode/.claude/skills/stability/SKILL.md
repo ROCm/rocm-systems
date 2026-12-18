@@ -47,15 +47,19 @@ next to each excluded stream. A plain `/stability` therefore skips them. When a 
 on a new VCN hang, suggest adding that stream to the file with its kernel line as the reason.
 
 Each decode is classified as:
-- PASS — reached "Total pictures decoded" and exited without a signal (a clean error exit
-  after the report, such as "No frames were decoded!", is still graceful)
+- PASS — the decode session ended normally: reached "Total pictures decoded" and exited
+  without a signal (a clean error exit after the report, such as "No frames were
+  decoded!", still counts). It does not mean every frame was decoded; a bad frame may be
+  skipped.
 - CRASH — died from a signal, even after the report (e.g. in teardown)
 - ABORTED — exited before the report, e.g. through a decoder exception
 - HANG — still running after the timeout; killed
 - GPU — amdgpu logged a page fault, ring timeout or GPU reset for the decode (read from
   `journalctl -k` and matched by pid, so a fault logged after the decode exited still
-  counts and is printed as a LATE GPU FAULT). Any reset/ring timeout, or a decode that
-  cannot be killed, stops the sweep because later results are unreliable.
+  counts and is printed as a LATE GPU FAULT). The detail says how the session itself
+  ended, e.g. "decode ended normally (exit 0)" for a page fault the decoder survived. Any
+  reset/ring timeout, or a decode that cannot be killed, stops the sweep because later
+  results are unreliable.
 - not failures: SKIPPED (exit 77, codec unsupported on this GPU), REJECTED (the FFmpeg
   demuxer or the built-in reader could not open the stream), N/A (container files such as
   `.webm` under the built-in reader), EXCLUDED (matched `exclude` or the exclude file)
@@ -101,8 +105,8 @@ background command (the full set takes a while).
 Report to the user:
 - the summary box (one row per codec and demuxer, plus Overall)
 - the "Decode status report" lines for each demuxer
-- every stream listed under "Streams that did not end gracefully", with its status,
-  codec, demuxer and detail
+- every stream listed under "Streams that failed the stability check", with its status,
+  codec, demuxer and detail; for GPU, say whether the session still ended normally
 - the REJECTED and EXCLUDED streams, if any, as a separate note
 - if the sweep stopped on a GPU fault, say so prominently and quote the kernel line
 

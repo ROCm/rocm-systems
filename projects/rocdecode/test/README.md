@@ -220,8 +220,9 @@ Decodes a set of error and corrupted streams with the `videoDecode` sample and c
 rocDecode handles them gracefully. Each stream is decoded in its own process, once through
 the FFmpeg demuxer and once through the built-in bitstream reader (`-no_ffmpeg_demux`). A
 decode passes only if the session ends normally: the sample prints its end-of-decode report
-(`Total pictures decoded`) and exits without a signal. MD5s are not compared, since
-corrupted input has no reference output.
+(`Total pictures decoded`) and exits without a signal, and amdgpu reports no fault for it.
+Ending normally does not mean every frame was decoded: the decoder may skip a bad frame.
+MD5s are not compared, since corrupted input has no reference output.
 
 ```shell
 test/stability_check.py                      # every codec, both demuxers
@@ -232,11 +233,11 @@ test/stability_check.py --exclude '*Main_10bits_055*'  # skip a stream known to 
 
 | Status | Meaning | Fails the gate |
 |---|---|---|
-| `PASS` | reached the end-of-decode report, no signal (an error exit after the report is still graceful) | no |
+| `PASS` | the session ended normally: reached the end-of-decode report, no signal (an error exit after the report still counts) | no |
 | `CRASH` | died from a signal, including after the report (e.g. in teardown) | yes |
 | `ABORTED` | exited before the report, e.g. through a decoder exception | yes |
 | `HANG` | still running after `--timeout` seconds (default 180); killed | yes |
-| `GPU` | amdgpu logged a page fault, ring timeout or GPU reset during the decode | yes |
+| `GPU` | amdgpu logged a page fault, ring timeout or GPU reset for the decode; the `session` column and the detail keep how the session itself ended (e.g. `decode ended normally (exit 0)` for a page fault that did not stop it) | yes |
 | `SKIPPED` | exit 77: the codec is not supported on this GPU | no |
 | `REJECTED` | the demuxer could not open the stream (built-in reader refused it, or FFmpeg failed to open it or find its stream info) | no |
 | `N/A` | container file (e.g. `.webm`) under the built-in reader | no |
@@ -252,12 +253,21 @@ the script waits 12 s, longer than amdgpu's default job timeout, and checks the 
 more. Error streams can wedge VCN badly enough to need a reboot, so run the full sweep
 where you can reach the machine.
 
-The output ends with a per-demuxer "Decode status report" (the wording of
-`testScripts/run_rocDecodeSamples.py --check_decode_status 1`) that counts every stream in
-the set: completely decoded, did not finish, could not be opened by the demuxer (which shows
-how the demuxer itself copes with the stream errors), and not decoded (excluded, N/A,
-skipped, not run). A summary box with one row per codec and demuxer follows. The exit status
-is 0 only if no decode failed.
+The output lists the streams that failed the stability check, then a per-demuxer "Decode
+status report" (modeled on `testScripts/run_rocDecodeSamples.py --check_decode_status 1`)
+that counts every stream in the set:
+
+- the decode session ended normally
+- the session ended normally but raised a GPU fault (e.g. a VCN page fault the decoder
+  survived)
+- the session did not end normally (crash, abort, hang, or a GPU fault that stopped it)
+- the demuxer could not open the stream, which shows how the demuxer itself copes with the
+  stream errors
+- not decoded (excluded, N/A, skipped, not run)
+
+A summary box with one row per codec and demuxer follows. The exit status is 0 only if no
+decode failed. `results.csv` has one row per decode: `status` is the result above, and
+`session` is how the decode process itself ended, which differs from `status` only for `GPU`.
 
 `test/test_stability_check.py` unit-tests the script without a GPU or ROCm install (a shell
 script stands in for `videodecode`, and the kernel log is scripted):

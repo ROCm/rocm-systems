@@ -270,16 +270,18 @@ class SweepTest(unittest.TestCase):
         # The report counts every stream, and its lines add up to the total.
         self.assertIn(
             "Decode status report of the 8 streams (FFmpeg demuxer):\n"
-            "     - The number of completely decoded streams is 2\n"
-            "     - The number of streams that did not finish decoding is 4\n"
+            "     - The number of streams whose decode session ended normally is 2\n"
+            "     - The number of streams whose session ended normally but raised a GPU fault is 0\n"
+            "     - The number of streams whose session did not end normally is 4\n"
             "     - The number of streams the demuxer could not open is 1\n"
             "     - The number of streams not decoded is 1 (1 skipped)\n",
             self.output,
         )
         self.assertIn(
             "Decode status report of the 8 streams (built-in reader):\n"
-            "     - The number of completely decoded streams is 1\n"
-            "     - The number of streams that did not finish decoding is 4\n"
+            "     - The number of streams whose decode session ended normally is 1\n"
+            "     - The number of streams whose session ended normally but raised a GPU fault is 0\n"
+            "     - The number of streams whose session did not end normally is 4\n"
             "     - The number of streams the demuxer could not open is 1\n"
             "     - The number of streams not decoded is 2 (1 n/a, 1 skipped)\n",
             self.output,
@@ -329,6 +331,16 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.run_sweep("--demuxer", "ffmpeg"), 1)
         self.assertEqual(self.status("a_pass.264"), "GPU")
         self.assertEqual(self.status("b_pass.264"), "PASS")
+        # The session itself ended normally; the report and CSV keep that apart.
+        row = self.results[("ffmpeg", "a_pass.264")]
+        self.assertEqual(row["session"], "PASS")
+        self.assertTrue(row["detail"].startswith("decode ended normally (exit 0); "))
+        self.assertIn(
+            "     - The number of streams whose decode session ended normally is 1\n"
+            "     - The number of streams whose session ended normally but raised a GPU fault is 1\n"
+            "     - The number of streams whose session did not end normally is 0\n",
+            self.output,
+        )
         # The decode's log ends with the final status, matching results.csv.
         log = next(self.tmp.glob("results/*/logs/AvcStability/ffmpeg/a/a_pass.264.log"))
         status_lines = [
