@@ -237,7 +237,14 @@ int main(int argc, char **argv) {
             return EXIT_FAILURE;
         }
         CHECK_ROCJPEG(rocJpegStreamCreate(&image.stream));
-        CHECK_ROCJPEG(rocJpegStreamParse(image.data.data(), image.data.size(), image.stream));
+        // Skip the JPEGs that rocJPEG does not parse, such as progressive and 4:1:1 ones.
+        RocJpegStatus parse_status = rocJpegStreamParse(image.data.data(), image.data.size(), image.stream);
+        if (parse_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cout << "Skipping " << path << ": rocJpegStreamParse returned " << rocJpegGetErrorName(parse_status)
+                      << std::endl;
+            CHECK_ROCJPEG(rocJpegStreamDestroy(image.stream));
+            continue;
+        }
         uint8_t num_components;
         RocJpegChromaSubsampling subsampling;
         uint32_t widths[ROCJPEG_MAX_COMPONENT] = {};

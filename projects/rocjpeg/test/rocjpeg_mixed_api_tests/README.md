@@ -20,6 +20,6 @@ make -j
 ./rocjpegmixedapitest -i <path to a JPEG file or a folder of JPEG files> [-d <device id>] [-r <rounds>]
 ```
 
-* `-i`: a JPEG file, or a folder whose `.jpg` and `.jpeg` files are decoded. Images that the device does not support are skipped.
+* `-i`: a JPEG file, or a folder whose `.jpg` and `.jpeg` files are decoded. Images that rocJPEG cannot parse, such as progressive and 4:1:1 JPEGs, and images that the device does not support are skipped.
 * `-d`: the GPU device ID. The default is 0.
 * `-r`: the number of times to run the decode sequence on the same handle. The default is 2.
