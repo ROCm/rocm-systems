@@ -818,16 +818,21 @@ static const std::set<DevInfoTypes> kDevPartitionParentFiles = {
 // The PCI device directory of a secondary compute partition, or "" for any other device. KFD
 // reports a partition at the address of its GPU plus its partition ID.
 static std::string partition_parent_dir(const std::string& path, uint64_t bdfid) {
+  std::ostringstream ss;
   std::error_code ec;
   const auto device = std::filesystem::canonical(path + "/device", ec);
-  if (ec || device.filename().string().rfind("amdgpu_xcp", 0) != 0) {
-    return "";
-  }
   std::string bdf;
-  if (getBDFWithDomain(bdfid_without_partition_id(bdfid), bdf) != RSMI_STATUS_SUCCESS) {
-    return "";
+  if (ec) {
+    ss << __PRETTY_FUNCTION__ << " | Cannot resolve " << path << "/device: " << ec.message();
+  } else if (device.filename().string().rfind("amdgpu_xcp", 0) != 0) {
+    ss << __PRETTY_FUNCTION__ << " | " << device.string() << " is not an amdgpu_xcp device";
+  } else if (getBDFWithDomain(bdfid_without_partition_id(bdfid), bdf) != RSMI_STATUS_SUCCESS) {
+    ss << __PRETTY_FUNCTION__ << " | No PCI address for bdfid 0x" << std::hex << bdfid;
+  } else {
+    return test_hooks::SysfsPciDevicesRoot() + "/" + bdf;
   }
-  return test_hooks::SysfsPciDevicesRoot() + "/" + bdf;
+  LOG_DEBUG(ss);
+  return "";
 }
 
 template <typename T>
@@ -883,8 +888,11 @@ int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str, bool 
       const std::string parent = partition_parent_dir(path_, bdfid_);
       if (!parent.empty()) {
         sysfs_path = parent + "/" + kDevAttribNameMap.at(type);
-        DBG_FILE_ERROR(sysfs_path, str);
         ret = isRegularFile(sysfs_path, &reg_file);
+        ss << __PRETTY_FUNCTION__ << " | Reading DevInfoType (" << get_type_string(type)
+           << ") of a secondary compute partition from its GPU - SYSFS file (" << sysfs_path
+           << "), isRegularFile returned " << ret;
+        LOG_INFO(ss);
       }
     }
   }
