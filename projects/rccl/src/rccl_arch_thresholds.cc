@@ -532,6 +532,12 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaArVmmFirstMinRanks = 32,
   .ddaArVmmFirstMinBytes = 2ULL*1024*1024,
   .ddaArVmmFirstMaxPerRank = 256ULL*1024,
+  // LL128 beats LL 1.05-1.57x from 4K to 128K on 8-16 ranks and loses on 32+; it beats LL and host HierAR
+  // 1.07-1.88x at 8M-16M on 8-64 ranks, a margin that shrinks with the rank count (DPX).
+  .ddaArLL128Windows = {
+    {16, 2ULL*1024, 128ULL*1024},
+    {64, 4ULL*1024*1024, 16ULL*1024*1024},
+  },
   // Registered sum AllReduce re-route to DDA: not measured on DPX, so it stays off.
   .ddaArRegCaptureMinBytes = 0,
   .ddaArRegCapturePerRankBytes = 0,

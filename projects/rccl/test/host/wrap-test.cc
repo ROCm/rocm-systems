@@ -8817,6 +8817,60 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_Gfx1250VmmFirstNeedsVmmEligible) {
       });
 }
 
+namespace {
+rcclArchThresholds MakeLL128WindowTable() {
+  rcclArchThresholds t = MakeRankScaledTable();
+  t.ddaArLL128Windows[0] = {16, 2 * kKiB, 128 * kKiB};
+  t.ddaArLL128Windows[1] = {64, 4 * kMiB, 16 * kMiB};
+  return t;
+}
+}  // namespace
+
+// Inside a window LL128 runs ahead of LL; past maxRanks LL keeps it.
+TEST(WrapMicrotestIsolated, SelectAllReduce_Gfx1250LL128Windows) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_Gfx1250LL128Windows",
+      []() {
+        ArDdaHooks hooks;
+        ScopedHook ll128Eligible(g_allReduceDdaFabricLL128Eligible,
+                                 [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+        rcclArchThresholds table = MakeLL128WindowTable();
+        ncclComm* comm = MakeArDdaComm(8);
+        comm->archThresholds = &table;
+        const int ll = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL;
+        const int ll128 = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128;
+        EXPECT_EQ(ll, SelectAllReduceDdaAlgo(comm, 2 * kKiB));
+        EXPECT_EQ(ll128, SelectAllReduceDdaAlgo(comm, 2 * kKiB + 16));
+        EXPECT_EQ(ll128, SelectAllReduceDdaAlgo(comm, 128 * kKiB));
+        EXPECT_EQ(ll, SelectAllReduceDdaAlgo(comm, 128 * kKiB + 16));
+        EXPECT_EQ(ll, SelectAllReduceDdaAlgo(comm, 4 * kMiB));
+        EXPECT_EQ(ll128, SelectAllReduceDdaAlgo(comm, 8 * kMiB));
+        comm->nRanks = 32;
+        EXPECT_EQ(ll, SelectAllReduceDdaAlgo(comm, 64 * kKiB));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// An LL128 window also runs ahead of VMM-first, up to its maxRanks.
+TEST(WrapMicrotestIsolated, SelectAllReduce_Gfx1250LL128WindowBeatsVmmFirst) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_Gfx1250LL128WindowBeatsVmmFirst",
+      []() {
+        ArDdaHooks hooks;
+        ArVmmEligible vmmHook;
+        ScopedHook ll128Eligible(g_allReduceDdaFabricLL128Eligible,
+                                 [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+        rcclArchThresholds table = MakeLL128WindowTable();
+        ncclComm* comm = MakeArDdaComm(64);
+        comm->archThresholds = &table;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_VMM, SelectAllReduceDdaAlgo(comm, 4 * kMiB));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128, SelectAllReduceDdaAlgo(comm, 8 * kMiB));
+        table.ddaArLL128Windows[1].maxRanks = 32;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_VMM, SelectAllReduceDdaAlgo(comm, 8 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
+
 // Under CTA_POLICY_ZERO the preferred backend is RCCL_BACKEND_CE. The vmmFirst
 // block used to return early, silently bypassing the preferred/fallback warning
 // when CE 2-shot is unavailable (ceARTmpBuf==NULL). After the fix it records via
