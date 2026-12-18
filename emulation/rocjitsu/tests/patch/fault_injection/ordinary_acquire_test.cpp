@@ -391,6 +391,9 @@ void check_polling_exit_wait(bool keep_body_wait,
   if (!keep_body_wait) {
     const uint32_t nop = build_s_nop(0, fixture->arch).value();
     std::memcpy(code + 12, &nop, sizeof(nop));
+    // The exit wait comes too late for the loop condition to read the load result in v1.
+    const uint32_t compare_v0 = 0x7c9a0080u; // v_cmp_ne_u32_e32 vcc, 0, v0
+    std::memcpy(code + 16, &compare_v0, sizeof(compare_v0));
   }
   const uint32_t exit_wait = test::kOrdinaryWaitLoadZero;
   std::memcpy(code + 24, &exit_wait, sizeof(exit_wait));
