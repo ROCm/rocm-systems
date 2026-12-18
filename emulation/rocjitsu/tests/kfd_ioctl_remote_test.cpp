@@ -37,6 +37,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <future>
 #include <limits>

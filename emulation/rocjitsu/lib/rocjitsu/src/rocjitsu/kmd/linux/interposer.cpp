@@ -18,6 +18,7 @@
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/dbt_guest_config.h"
+#include "rocjitsu/config/topology_provider.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/guest_kfd.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
@@ -851,7 +852,7 @@ public:
   /// and ROCR. If they still hold app-facing KFD descriptors, this request stays
   /// pending and the VM is kept alive; their later close paths complete it. If the
   /// simulator is already idle, this tears the VM down now unless statistics
-  /// export still needs the exit status from finish_local_statistics().
+  /// or a provider need the exit status from finish_local_vm().
   void request_local_vm_shutdown() {
     retry_failed_local_vms();
     // Declared before the lock so it is destroyed AFTER the lock is dropped; see
@@ -864,12 +865,12 @@ public:
     }
   }
 
-  /// @brief Finish local statistics after the application and runtime finalizers.
+  /// @brief Finish the local VM after the application and runtime finalizers.
   /// @details Runtime finalizers can submit a final barrier, so the early DSO
   /// shutdown request must leave the engine running while client references
-  /// remain. This process-exit callback runs after those finalizers, closes any
-  /// leaked clients, and joins every statistics producer before exporting.
-  void finish_local_statistics(int exit_status) {
+  /// remain. This process-exit callback lets providers drain before joining the
+  /// engine, closing leaked clients and exporting any statistics.
+  void finish_local_vm(int exit_status) {
     // The main thread's fallback TLS caches may already have been destroyed.
     const rocjitsu::amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
     const SimulatedKfd::ScopedIngressCache ingress_cache;
@@ -878,18 +879,19 @@ public:
     std::optional<pthread_t> thread;
     {
       std::lock_guard lock(init_mutex_);
-      if (!local_vm_ || !local_vm_->vm->statistics())
+      if (!local_vm_needs_exit_status_locked())
         return;
       shutdown_requested_ = true;
       vm = local_vm_;
       thread = std::exchange(local_vm_thread_, std::nullopt);
     }
-    if (exit_status != 0)
-      vm->vm->statistics()->value.mark_incomplete();
-    rocjitsu::request_vm_shutdown(vm.get(), "local process shutdown");
+    if (exit_status == 0)
+      rocjitsu::request_vm_shutdown(vm.get(), "local process shutdown");
+    else
+      rj_vm_request_exit(vm.get(), "local process failed");
     if (thread)
       pthread_join(*thread, nullptr);
-    if (rj_vm_close_all_devices(vm.get()) != ROCJITSU_STATUS_SUCCESS)
+    if (rj_vm_close_all_devices(vm.get()) != ROCJITSU_STATUS_SUCCESS && vm->vm->statistics())
       vm->vm->statistics()->value.mark_incomplete();
     for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
       vm->vm->soc(gpu)->mark_statistics_incomplete_if_pending();
@@ -5096,10 +5098,25 @@ private:
     return active_driver->local_open_ref_count() <= local_open_ref_baseline_;
   }
 
+  /// @brief Keep a VM that needs to distinguish success from interruption.
+  bool local_vm_needs_exit_status_locked() const {
+    if (!local_vm_)
+      return false;
+    const auto &machine = *local_vm_->vm;
+    if (machine.statistics())
+      return true;
+    if (!rocjitsu::config::linked_topology_provider().drain)
+      return false;
+    for (uint32_t gpu = 0; gpu < machine.num_socs(); ++gpu)
+      if (machine.soc(gpu)->uses_linked_topology())
+        return true;
+    return false;
+  }
+
   /// @brief Tear the local backend down iff a shutdown was requested and no
   /// app-facing KFD reference remains. Caller holds init_mutex_.
-  /// @details Statistics-enabled VMs remain owned until the late process-exit
-  /// callback can record the actual exit status. Other backends use two steps,
+  /// @details VMs with statistics or a provider drain remain owned until the late
+  /// callback gets the actual exit status. Other backends use two steps,
   /// both under init_mutex_:
   ///
   ///   1. If not idle, return. The DSO finalizer reaches here while HIP/ROCr may
@@ -5124,9 +5141,9 @@ private:
       return doomed;
     }
     // Closing the last device descriptor does not establish successful process
-    // completion. Keep both owners until finish_local_statistics sees the exit
-    // status; returning close_status alone would wait for a still-owned VM.
-    if (local_vm_ && local_vm_->vm->statistics()) {
+    // completion. Keep both owners until finish_local_vm sees the exit status.
+    // Returning close_status alone would wait for a still-owned VM.
+    if (local_vm_needs_exit_status_locked()) {
       return doomed;
     }
 
@@ -5151,7 +5168,7 @@ private:
 
   /// @brief Owner of the local VM, or null when no local VM exists.
   /// @details A shared_ptr whose DELETER performs the entire engine teardown:
-  /// rj_vm_request_exit(), join the engine thread, rj_vm_destroy(). Teardown is
+  /// request_vm_shutdown(), join the engine thread, rj_vm_destroy(). Teardown is
   /// therefore not a sequence anyone has to remember to run in order — it is what
   /// happens when the last reference goes away.
   std::shared_ptr<rj_vm_t> local_vm_;
@@ -5432,8 +5449,8 @@ private:
 };
 
 // Storage for the singleton is explicitly shut down (rj_interposer_shutdown →
-// request_local_vm_shutdown, or finish_local_statistics when export needs the exit
-// status) but never destructed. Aligned raw storage keeps interposed libc entry
+// request_local_vm_shutdown, or finish_local_vm when the process exit status
+// matters) but never destructed. Aligned raw storage keeps interposed libc entry
 // points from reaching a destroyed context during late process teardown, while
 // shutdown still gives the local VM engine thread a bounded, joined lifetime.
 alignas(16) uint8_t InterposerContext::storage_[sizeof(InterposerContext)];
@@ -5464,10 +5481,10 @@ __attribute__((constructor)) static void init_interposer() {
   if (::on_exit(
           [](int status, void *) {
             if (InterposerContext::ctx.owned_by_current_process())
-              InterposerContext::ctx.finish_local_statistics(status);
+              InterposerContext::ctx.finish_local_vm(status);
           },
           nullptr) != 0)
-    util::Logger::warn("cannot register local statistics process-exit finalizer");
+    util::Logger::warn("cannot register local VM process-exit finalizer");
 }
 
 } // namespace

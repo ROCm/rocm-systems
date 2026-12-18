@@ -101,7 +101,7 @@ protected:
   amdgpu::Wavefront *wave_ = nullptr;
 };
 
-class LiteralMadGenerationTest : public NumericEncodingRegression {};
+using LiteralMadGenerationTest = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(Gfx90aAndGfx942, LiteralMadGenerationTest,
                          testing::Values(rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3));
@@ -131,7 +131,7 @@ INSTANTIATE_TEST_SUITE_P(Gfx90aGfx942AndGfx950, CdnaVectorRegression,
                          testing::Values(rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
                                          rocjitsu::IsaFamily::Cdna4));
 
-class Cdna2VectorRegression : public CdnaVectorRegression {};
+using Cdna2VectorRegression = CdnaVectorRegression;
 
 INSTANTIATE_TEST_SUITE_P(Gfx90a, Cdna2VectorRegression,
                          testing::Values(rocjitsu::IsaFamily::Cdna2));
@@ -373,7 +373,7 @@ TEST_P(Cdna2VectorRegression, MatrixInlineMinusOneAndDenormals) {
   EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0), 0u);
 }
 
-class LegacyMathRegression : public NumericEncodingRegression {};
+using LegacyMathRegression = NumericEncodingRegression;
 
 TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
   const bool retired_sfu =
@@ -502,7 +502,7 @@ INSTANTIATE_TEST_SUITE_P(Cdna, NumericEncodingRegression,
                          testing::Values(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5));
 
 // Packed FMA and accumulator encodings share arithmetic but differ in operand and OMOD controls.
-class OlderPackedFma : public NumericEncodingRegression {};
+using OlderPackedFma = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderPackedFma,
                          testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
@@ -615,7 +615,7 @@ TEST_P(LegacyMathRegression, MixedHalfIntermediateGuestRounding) {
 }
 
 // Mixed Radeon FMA preserves each source format and the unselected result half.
-class OlderRadeonMixed : public NumericEncodingRegression {};
+using OlderRadeonMixed = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderRadeonMixed,
                          testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
@@ -700,7 +700,7 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
 }
 
 // gfx1250 shares RDNA4's mixed-FMA values but not its exception-status qualification.
-class Cdna5Mixed : public NumericEncodingRegression {};
+using Cdna5Mixed = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(Gfx1250, Cdna5Mixed, testing::Values(rocjitsu::IsaFamily::Cdna5));
 
@@ -748,7 +748,7 @@ TEST_P(Cdna5Mixed, RejectsExplicitFpStatusWithoutDisturbingState) {
 }
 
 // gfx90a MAD MIX retains an FP32 intermediate before optional half narrowing.
-class Cdna2Mixed : public NumericEncodingRegression {};
+using Cdna2Mixed = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(Gfx90a, Cdna2Mixed, testing::Values(rocjitsu::IsaFamily::Cdna2));
 
@@ -819,7 +819,7 @@ TEST_P(Cdna2Mixed, SemanticsAndEmptyExec) {
 }
 
 // gfx908 MIX rounds to guest FP32 before independently rounded half output.
-class Cdna1Mixed : public NumericEncodingRegression {};
+using Cdna1Mixed = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(Gfx908, Cdna1Mixed, testing::Values(rocjitsu::IsaFamily::Cdna1));
 
@@ -908,7 +908,7 @@ TEST_P(Cdna1Mixed, SemanticsAndEmptyExec) {
   }
 }
 
-class Rdna2NumericEncoding : public NumericEncodingRegression {};
+using Rdna2NumericEncoding = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(Rdna2, Rdna2NumericEncoding, testing::Values(rocjitsu::IsaFamily::Rdna2));
 
@@ -1087,7 +1087,7 @@ TEST_P(Cdna2VectorRegression, HalfMadGuestModesAndMaskedWrites) {
 }
 
 // Exercise the migrated fused forms; gfx90a MAD/MAC deliberately stays separate.
-class OlderHalfFma : public NumericEncodingRegression {};
+using OlderHalfFma = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderHalfFma,
                          testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
@@ -1297,7 +1297,7 @@ TEST_P(OlderIntegerDotRegression, SignedAndUnsignedSaturationWithAliasedAccumula
   EXPECT_EQ(wave_->trapsts(), 0x10U);
 }
 
-class OlderAccumulatingIntegerDotRegression : public NumericEncodingRegression {};
+using OlderAccumulatingIntegerDotRegression = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(Older, OlderAccumulatingIntegerDotRegression,
                          testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
@@ -1317,7 +1317,7 @@ TEST_P(OlderAccumulatingIntegerDotRegression, DotcWrapsTheOldDestination) {
   check({words[0], 0}, 0x8000ffff, 0x7fffffff);
 }
 
-class Gfx10HalfArithmetic : public NumericEncodingRegression {};
+using Gfx10HalfArithmetic = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(Gfx10, Gfx10HalfArithmetic,
                          testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2));
@@ -1367,7 +1367,7 @@ TEST_P(LegacyMathRegression, HalfAddKeepsTheInheritedScalingOrderAndNaNQuieting)
   }
 }
 
-class OlderPackedHalf : public NumericEncodingRegression {};
+using OlderPackedHalf = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderPackedHalf,
                          testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
@@ -1471,7 +1471,7 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
   }
 }
 
-class OlderHalfSelection : public NumericEncodingRegression {};
+using OlderHalfSelection = NumericEncodingRegression;
 
 INSTANTIATE_TEST_SUITE_P(OlderProfiles, OlderHalfSelection,
                          testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
