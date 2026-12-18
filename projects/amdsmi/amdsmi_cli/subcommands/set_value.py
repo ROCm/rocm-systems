@@ -1111,7 +1111,7 @@ class SetValueCommands:
                             "host_control_enabled"
                         ]:
                             host_control_hint = "; host control is currently disabled"
-                    except amdsmi_exception.AmdSmiLibraryException:
+                    except amdsmi_exception.AmdSmiException:
                         pass
                     out = (
                         f"[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set {field_name} to "
