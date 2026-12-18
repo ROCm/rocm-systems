@@ -616,6 +616,20 @@ static hipError_t clusterDimensions(dim3& dimensions, const hipLaunchConfig_t& l
 }
 
 // ================================================================================================
+// Returns the number of CUs the stream's CU mask allows, or the full device count for a
+// null, legacy, or unmasked stream.
+static uint32_t cuInStream(hipStream_t stream, const amd::Device& device) {
+  const uint32_t deviceCUs = device.info().maxComputeUnits_;
+  if (stream == nullptr || stream == hipStreamLegacy) return deviceCUs;
+  if (!hip::isValid(stream)) return deviceCUs;
+  const auto& cuMask = reinterpret_cast<const hip::Stream*>(stream)->GetCUMask();
+  if (cuMask.empty()) return deviceCUs;
+  uint32_t cus = 0;
+  for (auto word : cuMask) cus += amd::countBitsSet32(word);
+  return std::min(cus, deviceCUs);
+}
+
+// ================================================================================================
 // conversion routines between float and half precision
 static inline std::uint32_t f32_as_u32(float f) {
   union {
@@ -905,7 +919,8 @@ hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* f,
   // 1 per CU (the result is the number CUs on the smallest Shader Engine of the design)
   // Note that for devices not supporting clustered launches, clusterSize would be set
   // to one
-  *clusterSize = device.info().clusterMaxSize_;
+  const uint32_t streamCUs = hip_impl::cuInStream(config->stream, device);
+  *clusterSize = static_cast<int>(std::min<size_t>(device.info().clusterMaxSize_, streamCUs));
   HIP_RETURN(hipSuccess);
 }
 
@@ -989,7 +1004,9 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
     HIP_RETURN(hipErrorInvalidClusterSize);
   }
 
-  if (!totalClusterSize) {
+  const uint32_t streamCUs = hip_impl::cuInStream(config->stream, device);
+
+  if (!totalClusterSize || static_cast<uint32_t>(totalClusterSize) > streamCUs) {
     *numClusters = 0;
     HIP_RETURN(hipSuccess);
   }
@@ -1023,7 +1040,14 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
     int clustersPerSE = (numBlocks * computeUnitsPerSE) / totalClusterSize;
 
     clustersPerSE = std::min(clustersPerSE, MaxClustersPerSE);
-    *numClusters = clustersPerSE * deviceInfo.numberOfShaderEngines_;
+    int deviceClusters = clustersPerSE * deviceInfo.numberOfShaderEngines_;
+
+    if (streamCUs < deviceInfo.maxComputeUnits_ && deviceClusters > 0) {
+      const uint64_t scaled =
+          static_cast<uint64_t>(deviceClusters) * streamCUs / deviceInfo.maxComputeUnits_;
+      deviceClusters = static_cast<int>(std::max<uint64_t>(scaled, 1));
+    }
+    *numClusters = deviceClusters;
   }
 
   HIP_RETURN(hip_error);
