@@ -38,10 +38,9 @@ class DefaultROOFIContextProxy {
  public:
   DefaultROOFIContextProxy() = default;
 
-  explicit DefaultROOFIContextProxy(Backend *backend,
-                                    HIPAllocator alloc = HIPAllocator(),
+  explicit DefaultROOFIContextProxy(Backend* backend, HIPAllocator alloc = HIPAllocator(),
                                     size_t num_elems = 1)
-  : alloc_{alloc}, proxy_{num_elems, alloc_}, constructed_{true} {
+      : alloc_{alloc}, proxy_{num_elems, alloc_}, constructed_{true} {
     auto ctx{proxy_.get()};
     new (ctx) ROOFIContext(backend, 0, true);
     rocshmem_ctx_t local{ctx, nullptr};
@@ -54,12 +53,12 @@ class DefaultROOFIContextProxy {
     }
   }
 
-  DefaultROOFIContextProxy(const DefaultROOFIContextProxy &) = delete;
-  DefaultROOFIContextProxy &operator=(const DefaultROOFIContextProxy &) = delete;
-  DefaultROOFIContextProxy(DefaultROOFIContextProxy &&) = default;
-  DefaultROOFIContextProxy &operator=(DefaultROOFIContextProxy &&) = default;
+  DefaultROOFIContextProxy(const DefaultROOFIContextProxy&)            = delete;
+  DefaultROOFIContextProxy& operator=(const DefaultROOFIContextProxy&) = delete;
+  DefaultROOFIContextProxy(DefaultROOFIContextProxy&&)                 = default;
+  DefaultROOFIContextProxy& operator=(DefaultROOFIContextProxy&&)      = default;
 
-  __host__ __device__ Context *get() { return proxy_.get(); }
+  __host__ __device__ Context* get() { return proxy_.get(); }
 
  private:
   HIPAllocator alloc_{};

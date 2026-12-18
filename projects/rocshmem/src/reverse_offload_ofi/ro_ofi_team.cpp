@@ -27,10 +27,8 @@
 namespace rocshmem {
 
 ROOFITeam::ROOFITeam(Backend* handle, const TeamInfo& team_info_wrt_parent,
-                     const TeamInfo& team_info_wrt_world, int num_pes,
-                     int my_pe, int team_id)
-    : Team(handle, team_info_wrt_parent, team_info_wrt_world, num_pes, my_pe,
-           MPI_COMM_NULL),
+                     const TeamInfo& team_info_wrt_world, int num_pes, int my_pe, int team_id)
+    : Team(handle, team_info_wrt_parent, team_info_wrt_world, num_pes, my_pe, MPI_COMM_NULL),
       team_id_(team_id) {}
 
 }  // namespace rocshmem

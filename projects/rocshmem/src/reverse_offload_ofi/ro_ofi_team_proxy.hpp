@@ -36,19 +36,17 @@ class ROOFITeamProxy {
 
  public:
   ROOFITeamProxy(Backend* backend, int pe, int npes, int team_id,
-                 const HIPAllocator& alloc = HIPAllocator(),
-                 size_t num_elems = 1)
+                 const HIPAllocator& alloc = HIPAllocator(), size_t num_elems = 1)
       : alloc_{alloc}, proxy_{num_elems, alloc_} {
     TeamInfo wrt_parent(nullptr, 0, 1, npes);
     TeamInfo wrt_world(nullptr, 0, 1, npes);
-    new (proxy_.get()) ROOFITeam(backend, wrt_parent, wrt_world,
-                                 npes, pe, team_id);
+    new (proxy_.get()) ROOFITeam(backend, wrt_parent, wrt_world, npes, pe, team_id);
   }
 
-  ROOFITeamProxy(const ROOFITeamProxy&) = delete;
+  ROOFITeamProxy(const ROOFITeamProxy&)            = delete;
   ROOFITeamProxy& operator=(const ROOFITeamProxy&) = delete;
-  ROOFITeamProxy(ROOFITeamProxy&&) = default;
-  ROOFITeamProxy& operator=(ROOFITeamProxy&&) = default;
+  ROOFITeamProxy(ROOFITeamProxy&&)                 = default;
+  ROOFITeamProxy& operator=(ROOFITeamProxy&&)      = default;
 
   ~ROOFITeamProxy() { proxy_.get()->~ROOFITeam(); }
 

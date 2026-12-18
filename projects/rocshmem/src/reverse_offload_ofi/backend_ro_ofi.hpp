@@ -49,14 +49,14 @@ class ROOFIContext;
 
 class ROOFIBackend : public Backend {
   using RetBufferProxyT = DeviceProxy<uint64_t>;
-  using StatusProxyT = DeviceProxy<char>;
+  using StatusProxyT    = DeviceProxy<char>;
 
   friend class ROOFIHostContext;
 
  public:
   explicit ROOFIBackend(MPI_Comm comm);
 
-  explicit ROOFIBackend(TcpBootstrap *bootstrap);
+  explicit ROOFIBackend(TcpBootstrap* bootstrap);
 
   virtual ~ROOFIBackend();
 
@@ -64,30 +64,27 @@ class ROOFIBackend : public Backend {
 
   void global_exit(int status) override;
 
-  void create_new_team(Team *parent_team,
-                       const TeamInfo &team_info_wrt_parent,
-                       const TeamInfo &team_info_wrt_world, int num_pes,
-                       int my_pe_in_new_team, MPI_Comm new_team_comm,
-                       rocshmem_team_t *new_team) override;
+  void create_new_team(Team* parent_team, const TeamInfo& team_info_wrt_parent,
+                       const TeamInfo& team_info_wrt_world, int num_pes, int my_pe_in_new_team,
+                       MPI_Comm new_team_comm, rocshmem_team_t* new_team) override;
 
   void team_destroy(rocshmem_team_t team) override;
 
-  __device__ bool create_ctx(int64_t options, rocshmem_ctx_t *ctx);
+  __device__ bool create_ctx(int64_t options, rocshmem_ctx_t* ctx);
 
-  __device__ void destroy_ctx(rocshmem_ctx_t *ctx);
+  __device__ void destroy_ctx(rocshmem_ctx_t* ctx);
 
-  void ctx_create(int64_t options, void **ctx) override;
+  void ctx_create(int64_t options, void** ctx) override;
 
-  void ctx_destroy(Context *ctx) override;
+  void ctx_destroy(Context* ctx) override;
 
-  int buffer_register_symmetric(void *addr, size_t length,
-                                void **registered_addr) override;
+  int buffer_register_symmetric(void* addr, size_t length, void** registered_addr) override;
 
-  int buffer_unregister_symmetric(void *addr) override;
+  int buffer_unregister_symmetric(void* addr) override;
 
   void ro_ofi_free_runtime();
 
-  void symm_allgather(void *inout, size_t bytes_per_pe) {
+  void symm_allgather(void* inout, size_t bytes_per_pe) {
     Backend::symm_allgather(inout, bytes_per_pe);
   }
 
@@ -115,9 +112,9 @@ class ROOFIBackend : public Backend {
 
   void initIPC();
 
-  OFITransport *transport_{nullptr};
+  OFITransport* transport_{nullptr};
 
-  ROOFITeamProxy *team_world_proxy_{nullptr};
+  ROOFITeamProxy* team_world_proxy_{nullptr};
 
   std::thread worker_thread{};
 
@@ -132,15 +129,15 @@ class ROOFIBackend : public Backend {
 
   DefaultROOFIContextProxy default_context_proxy_;
 
-  ROOFIContext *ctx_array{nullptr};
+  ROOFIContext* ctx_array{nullptr};
 
-  FreeListProxy<ROOFIContext *> ctx_free_list{};
+  FreeListProxy<ROOFIContext*> ctx_free_list{};
 
-  AtomicWFQueueProxy<volatile char *> default_ctx_status_{};
+  AtomicWFQueueProxy<volatile char*> default_ctx_status_{};
 
-  AtomicWFQueueProxy<uint64_t *> default_ctx_g_ret_buffer_{};
+  AtomicWFQueueProxy<uint64_t*> default_ctx_g_ret_buffer_{};
 
-  AtomicWFQueueProxy<uint64_t *> default_ctx_atomic_ret_buffer_{};
+  AtomicWFQueueProxy<uint64_t*> default_ctx_atomic_ret_buffer_{};
 
   int max_wg_size_{};
 
