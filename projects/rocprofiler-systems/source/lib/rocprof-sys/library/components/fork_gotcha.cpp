@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "api.hpp"
+#include "backends/posix/backend.hpp"
 
 #include "common/env_vars.hpp"
 #include "core/config.hpp"
@@ -16,6 +17,7 @@
 #include <timemory/process/process.hpp>
 
 #include "logger/debug.hpp"
+#include "services/threads/thread_registry.hpp"
 
 #include <cstdlib>
 #include <memory>
@@ -127,6 +129,8 @@ postfork_child()
     // registers its, so the gotcha handler runs first - before the logger's
     // reset would.  See logger_t::reset_after_fork.
     logger_t::reset_after_fork();
+    services::threads::get_thread_registry().reset_after_fork(
+        backends::posix::backend::current_tid());
 
     if(!is_child_process())
     {

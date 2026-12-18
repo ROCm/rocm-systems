@@ -71,8 +71,6 @@ enum class NullGpuId : uint32
     Gfx1171,       ///< 11.7.1
     Navi44,        ///< 12.0.0
     Navi48,        ///< 12.0.1
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 958
-#endif
     Max,           ///< The maximum count of null devices.
     All,           ///< If you want to enumerate all null devices.
 };

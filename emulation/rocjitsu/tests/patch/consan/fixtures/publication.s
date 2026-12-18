@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#if CONSAN_LEGACY
+#if CONSAN_LEGACY || defined(__gfx1100__)
 #define CONSAN_SGPRS 32
 #endif
 #define CONSAN_PUBLICATION 1
@@ -33,7 +33,7 @@ CONSAN_KERNEL:
 #if CONSAN_CASE == 4
   LOAD64 vcc, s[0:1], 8
 #endif
-#if CONSAN_LEGACY
+#if CONSAN_LEGACY || defined(__gfx1100__)
   s_waitcnt lgkmcnt(0)
 #else
   s_wait_kmcnt 0
@@ -41,7 +41,7 @@ CONSAN_KERNEL:
   s_mov_b32 vcc_lo, 0x12500001
   MASK_MOVE MASK_EXEC, 1
   s_cmp_eq_u32 s0, s0
-#if CONSAN_LEGACY
+#if CONSAN_LEGACY || defined(__gfx1100__)
   s_mov_b64 s[30:31], s[4:5]
 #else
   v_mov_b32 v2, s4
@@ -50,9 +50,13 @@ CONSAN_KERNEL:
   v_lshrrev_b32 PUBLICATION_LDS_OFFSET, WAVE_SHIFT-2, v0
 #if CONSAN_CASE == 3
   // Lane zero in waves 0 and 1 selects the first and second aligned U32.
-#if CONSAN_LEGACY
-  v_cmp_eq_u32 vcc, 64, v0
+#if CONSAN_LEGACY || defined(__gfx1100__)
+  v_cmp_eq_u32 MASK_VCC, CONSAN_WAVE_SIZE, v0
+#if CONSAN_WAVE_SIZE == 64
   s_and_b64 s[8:9], vcc, 1
+#else
+  s_and_b32 s8, vcc_lo, 1
+#endif
   s_cselect_b32 s8, 4, 0
   s_add_u32 s30, s30, s8
   s_cselect_b32 s8, 1, 0
@@ -78,8 +82,21 @@ CONSAN_KERNEL:
   v_mov_b32 v14, 0
   GLOBAL_STORE v14, v14, vcc
 #endif
-#if CONSAN_LEGACY
+#if CONSAN_LEGACY || defined(__gfx1100__)
   v_mov_b32 v0, 0
+#if defined(__gfx1100__)
+  v_mov_b32 v1, 1
+  s_waitcnt_vscnt null, 0
+#if CONSAN_CASE == 2
+  s_nop 0
+#else
+  s_waitcnt lgkmcnt(0)
+#endif
+  global_atomic_add_u32 v0, v0, v1, s[30:31] glc
+  s_waitcnt vmcnt(0)
+  buffer_gl1_inv
+  buffer_gl0_inv
+#else
   s_waitcnt vmcnt(0)
   v_mov_b32 v1, 1
 #if CONSAN_CASE == 2 || CONSAN_CASE == 5
@@ -93,6 +110,7 @@ CONSAN_KERNEL:
   global_atomic_add v0, v0, v1, s[30:31] sc0
   s_waitcnt vmcnt(0)
   buffer_inv sc1
+#endif
   v_mov_b32 v5, v0
 #else
 #if CONSAN_CASE == 6
@@ -175,7 +193,7 @@ CONSAN_KERNEL:
   v_mov_b32 v9, 0
   DS_LOAD_B32 v10, v9
   DS_LOAD_B32 v11, v9 offset:4
-#if CONSAN_LEGACY
+#if CONSAN_LEGACY || defined(__gfx1100__)
   s_waitcnt lgkmcnt(0)
 #else
   s_wait_dscnt 0

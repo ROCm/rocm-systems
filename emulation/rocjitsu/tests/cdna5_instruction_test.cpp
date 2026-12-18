@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <thread>
@@ -511,6 +512,88 @@ TEST(Gfx1250SimulationTest, SSendmsgRtnReadsRealtimeAndReportsUnmappedDoorbell) 
   EXPECT_GE(observed_time, 23u);
   EXPECT_LE(observed_time, sim.engine->global_time() / ticks_per_ns);
   EXPECT_EQ(wf->sgpr(6), 0xbadu);
+}
+
+void check_sendmsg_cluster_placement(std::span<const uint32_t> xcc_mask) {
+  const uint32_t code[] = {
+      0xBE8700C1u, // s_mov_b32 s7, -1
+      0xBE844C87u, // s_sendmsg_rtn_b32 s4, sendmsg(MSG_RTN_GET_SE_AID_ID)
+      0xBE864D87u, // s_sendmsg_rtn_b64 s[6:7], sendmsg(MSG_RTN_GET_SE_AID_ID)
+      0xBFC70000u, // s_wait_kmcnt 0
+      S_ENDPGM_GFX12,
+  };
+
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  const auto kernel = sim.write_kernel(0x10000, code, std::size(code));
+  auto queue = test::make_fanout_queue(sim.memory, sim.cp());
+  if (!xcc_mask.empty()) {
+    amdgpu::QueueCuSelection selected(std::in_place);
+    for (uint32_t xcc : xcc_mask) {
+      ASSERT_LT(xcc, sim.soc->num_xcds());
+      const auto &cus = sim.soc->xcd(xcc)->command_processor()->compute_units();
+      selected->insert(selected->end(), cus.begin(), cus.end());
+    }
+    sim.cp()->set_queue_cu_selection(/*queue_id=*/1, /*process_id=*/0, selected);
+  }
+
+  // Fill both shader engines on each participating MI455X XCC.
+  const uint32_t num_xccs =
+      xcc_mask.empty() ? sim.soc->num_xcds() : static_cast<uint32_t>(xcc_mask.size());
+  ASSERT_GT(num_xccs, 1u);
+  const uint32_t clusters = 16 * num_xccs;
+  constexpr uint32_t kPeers = 2;
+  queue->dispatch_clustered(kernel, clusters, kPeers, 32);
+  sim.engine->run();
+
+  ASSERT_EQ(sim.snapshot->snapshots().size(), clusters * kPeers);
+  bool saw_second_engine = false;
+  for (uint32_t wg = 0; wg < clusters * kPeers; ++wg) {
+    SCOPED_TRACE(wg);
+    const auto *wave = sim.snapshot->by_wg_id(wg);
+    ASSERT_NE(wave, nullptr);
+    const uint32_t shard = (wg / kPeers) % num_xccs;
+    const uint32_t xcc = xcc_mask.empty() ? shard : xcc_mask[shard];
+    const uint32_t expected = (xcc << 16) | wave->shader_engine_id;
+    ASSERT_EQ(wave->sgpr(4), expected);
+    ASSERT_EQ(wave->sgpr64(6), expected);
+    saw_second_engine |= wave->shader_engine_id == 1;
+  }
+  EXPECT_TRUE(saw_second_engine);
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnReportsClusterPlacement) {
+  check_sendmsg_cluster_placement({});
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnPreservesDeviceXccIdsOnMaskedQueue) {
+  constexpr uint32_t xccs[] = {2, 6};
+  check_sendmsg_cluster_placement(xccs);
+}
+
+TEST(Gfx1250SimulationTest, SSendmsgRtnChecksPlacementBounds) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *wf = sim.dispatch_scratch_wf();
+  ASSERT_NE(wf, nullptr);
+
+  sim.cu()->set_xcc_id(15);
+  sim.cu()->set_shader_engine_location(15, 0);
+  const auto placement = wf->cu().return_message(0x87);
+  ASSERT_TRUE(placement.succeeded());
+  EXPECT_EQ(placement.value(), 0x000f000fu);
+
+  auto expect_rejected = [&](std::optional<uint32_t> xcc, uint32_t se) {
+    sim.cu()->set_xcc_id(xcc);
+    sim.cu()->set_shader_engine_location(se, 0);
+    wf->clear_instruction_execution_error();
+    EXPECT_TRUE(wf->cu().return_message(0x87).failed());
+    EXPECT_EQ(wf->instruction_execution_error(),
+              amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  };
+  expect_rejected(std::nullopt, 0);
+  expect_rejected(16, 0);
+  expect_rejected(0, 16);
 }
 
 TEST(Gfx1250SimulationTest, SMovrelsReadsM0IndexedScalarSources) {

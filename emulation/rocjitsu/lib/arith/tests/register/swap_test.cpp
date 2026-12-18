@@ -10,7 +10,7 @@
 TEST(RegisterVSwapB32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_swap_b32_w32(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_swap_b32_w32(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         (void)m;
@@ -28,7 +28,7 @@ TEST(RegisterVSwapB32W32, Arithmetic) {
 TEST(RegisterVSwapB16W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_swap_b16_w32(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_swap_b16_w32(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         (void)m;
@@ -49,7 +49,7 @@ TEST(RegisterVSwapB16W32, Arithmetic) {
 TEST(RegisterVSwapB32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_swap_b32_w64(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_swap_b32_w64(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         (void)m;
@@ -67,7 +67,7 @@ TEST(RegisterVSwapB32W64, Arithmetic) {
 TEST(RegisterVSwapB16W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_swap_b16_w64(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_swap_b16_w64(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         (void)m;
@@ -88,7 +88,7 @@ namespace {
 // Compare adjacent-row exchange with a snapshot, including aliased VGPRs.
 template <int Lanes, int Stride, typename Call> void check_row_swap(Call call) {
   rocjitsu::arith::test::check_register<Lanes>(
-      [call](auto f, auto e, auto m, auto &r, int d, int) { return call(f, e, m, r.v + d, r.v); },
+      [call](auto f, auto e, auto m, auto &r, int d, int) { return call(f, e, m, r.v[d], r.v[0]); },
       [](auto &out, const auto &in, auto e, auto, int d, int) {
         for (int lane = 0; lane < Lanes; ++lane) {
           if (Lanes <= Stride || !((e >> lane) & 1)) {
