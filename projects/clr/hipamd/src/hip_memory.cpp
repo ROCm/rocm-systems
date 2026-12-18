@@ -2897,6 +2897,7 @@ hipError_t hipDrvMemcpy3D(const HIP_MEMCPY3D* pCopy) {
 hipError_t hipDrvMemcpy3DAsync(const HIP_MEMCPY3D* pCopy, hipStream_t stream) {
   HIP_INIT_API(hipDrvMemcpy3DAsync, pCopy, stream);
   CHECK_STREAM_DETACHED_API(stream);
+  STREAM_CAPTURE(hipDrvMemcpy3DAsync, stream, pCopy);
   HIP_RETURN_DURATION(ihipMemcpyParam3D(pCopy, stream, true));
 }
 
@@ -4013,6 +4014,35 @@ hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
 }
 
 // ================================================================================================
+hipError_t ihipValidateMemcpy3DBatchOp(const hipMemcpy3DBatchOp& op, hipMemcpy3DParms* parms,
+                                       HIP_MEMCPY3D* desc, hipMemoryType* srcMemoryType,
+                                       hipMemoryType* dstMemoryType, amd::BufferRect* srcRect,
+                                       amd::BufferRect* dstRect) {
+  const hipMemcpySrcAccessOrder access_order = op.srcAccessOrder;
+  if (access_order < hipMemcpySrcAccessOrderStream || access_order > hipMemcpySrcAccessOrderAny) {
+    return hipErrorInvalidValue;
+  }
+  *parms = getMemcpy3DParms(op);
+  hipError_t status = ihipMemcpy3D_validate(parms);
+  if (status != hipSuccess) {
+    return status;
+  }
+  *desc = getDrvMemcpy3DDesc(*parms);
+  if (desc->WidthInBytes == 0 || desc->Height == 0 || desc->Depth == 0) {
+    return hipErrorInvalidValue;
+  }
+  // Resolves unified and registered host operands in desc; the checks below depend on that.
+  ihipCopyMemParamSet(desc, *srcMemoryType, *dstMemoryType);
+  amd::Coord3D src_origin = {desc->srcXInBytes, desc->srcY, desc->srcZ};
+  amd::Coord3D dst_origin = {desc->dstXInBytes, desc->dstY, desc->dstZ};
+  amd::Coord3D copy_region = {desc->WidthInBytes, desc->Height, desc->Depth};
+  amd::Image* src_image = nullptr;
+  amd::Image* dst_image = nullptr;
+  return ihipDrvMemcpy3D_validate(desc, src_origin, dst_origin, copy_region, srcRect, dstRect,
+                                  &src_image, &dst_image);
+}
+
+// ================================================================================================
 // Shared implementation behind hipMemcpy3DBatchAsync and hipMemcpy3DWithAttributesAsync. Callers
 // validate flags, opList and the stream before handing the operations over.
 static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* opList,
@@ -4024,40 +4054,19 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
   std::vector<std::pair<size_t, HIP_MEMCPY3D>> per_entry_copies;
   std::vector<HIP_MEMCPY3D> host_copies;
   for (size_t i = 0; i < numOps; ++i) {
-    const hipMemcpySrcAccessOrder access_order = opList[i].srcAccessOrder;
-    if (access_order < hipMemcpySrcAccessOrderStream || access_order > hipMemcpySrcAccessOrderAny) {
-      *failIdx = i;
-      return hipErrorInvalidValue;
-    }
-    hipMemcpy3DParms parms = getMemcpy3DParms(opList[i]);
-    hipError_t status = ihipMemcpy3D_validate(&parms);
-    if (status != hipSuccess) {
-      *failIdx = i;
-      return status;
-    }
-    HIP_MEMCPY3D desc = getDrvMemcpy3DDesc(parms);
-    if (desc.WidthInBytes == 0 || desc.Height == 0 || desc.Depth == 0) {
-      *failIdx = i;
-      return hipErrorInvalidValue;
-    }
-
+    hipMemcpy3DParms parms;
+    HIP_MEMCPY3D desc;
     hipMemoryType src_memory_type;
     hipMemoryType dst_memory_type;
-    ihipCopyMemParamSet(&desc, src_memory_type, dst_memory_type);
-
-    amd::Coord3D src_origin = {desc.srcXInBytes, desc.srcY, desc.srcZ};
-    amd::Coord3D dst_origin = {desc.dstXInBytes, desc.dstY, desc.dstZ};
-    amd::Coord3D copy_region = {desc.WidthInBytes, desc.Height, desc.Depth};
     amd::BufferRect src_rect;
     amd::BufferRect dst_rect;
-    amd::Image* src_image = nullptr;
-    amd::Image* dst_image = nullptr;
-    status = ihipDrvMemcpy3D_validate(&desc, src_origin, dst_origin, copy_region, &src_rect,
-                                      &dst_rect, &src_image, &dst_image);
+    hipError_t status = ihipValidateMemcpy3DBatchOp(opList[i], &parms, &desc, &src_memory_type,
+                                                    &dst_memory_type, &src_rect, &dst_rect);
     if (status != hipSuccess) {
       *failIdx = i;
       return status;
     }
+    const amd::Coord3D copy_region = {desc.WidthInBytes, desc.Height, desc.Depth};
     if (src_memory_type == hipMemoryTypeArray || dst_memory_type == hipMemoryTypeArray) {
       per_entry_copies.emplace_back(i, desc);
       continue;
@@ -4166,6 +4175,9 @@ hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opLis
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
   CHECK_STREAM_DETACHED_API(stream);
+  // No operation has failed yet, also when an invalidated capture refuses the whole batch.
+  *failIdx = SIZE_MAX;
+  STREAM_CAPTURE(hipMemcpy3DBatchAsync, stream, numOps, opList, failIdx);
 
   HIP_RETURN(ihipMemcpy3DBatch(numOps, opList, failIdx, stream));
 }
@@ -4181,6 +4193,7 @@ hipError_t hipMemcpy3DWithAttributesAsync(struct hipMemcpy3DBatchOp* op, unsigne
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
   CHECK_STREAM_DETACHED_API(stream);
+  STREAM_CAPTURE(hipMemcpy3DWithAttributesAsync, stream, op);
 
   size_t ignored_fail_idx = SIZE_MAX;
   HIP_RETURN(ihipMemcpy3DBatch(1, op, &ignored_fail_idx, stream));

@@ -76,6 +76,13 @@ hipError_t capturehipMemcpyHtoAAsync(hipStream_t& stream, hipArray_t& dstArray, 
 
 hipError_t capturehipMemcpy3DAsync(hipStream_t& stream, const hipMemcpy3DParms*& p);
 
+hipError_t capturehipDrvMemcpy3DAsync(hipStream_t& stream, const HIP_MEMCPY3D*& pCopy);
+
+hipError_t capturehipMemcpy3DBatchAsync(hipStream_t& stream, size_t& numOps,
+                                        hipMemcpy3DBatchOp*& opList, size_t*& failIdx);
+
+hipError_t capturehipMemcpy3DWithAttributesAsync(hipStream_t& stream, hipMemcpy3DBatchOp*& op);
+
 hipError_t capturehipMemcpyAsync(hipStream_t& stream, void*& dst, const void*& src,
                                  size_t& sizeBytes, hipMemcpyKind& kind);
 
