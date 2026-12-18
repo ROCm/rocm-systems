@@ -16,6 +16,11 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 - **`rsmi_init()` returns `RSMI_STATUS_DRIVER_NOT_LOADED` when KFD is missing**.
   - On a system without KFD (`/sys/class/kfd` missing), `rsmi_init()` now returns `RSMI_STATUS_DRIVER_NOT_LOADED` instead of `RSMI_STATUS_INIT_ERROR` and no longer prints `Exception caught: rsmi_init.`. Other initialization failures still return `RSMI_STATUS_INIT_ERROR`.
 
+### Resolved issues
+
+- **`rsmi_compute_process_info_get()` reports usage for every process**.
+  - The VRAM, SDMA and compute unit usage of each listed process were left unset, so callers could read random values. They now match `rsmi_compute_process_info_by_pid_get()`.
+
 ## rocm_smi_lib for ROCm 10.2.0
 
 ### Added
