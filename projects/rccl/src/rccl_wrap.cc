@@ -1238,11 +1238,9 @@ inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t fun
 
 // symMinR2 for a call the DDA tiers cannot take: the table's symMinR2NoDda entry, else symMinR2.
 inline size_t rcclSymMinR2NoDdaCapTab(const rcclArchThresholds* table, ncclFunc_t func) {
-  const int64_t param = rcclParamSymKMinBytes();
-  if (param >= 0) return (size_t)param;
-  if (table == nullptr) return 0;
-  const size_t noDda = funcThresholdFromTable(table->symMinR2NoDda, func);
-  return noDda != 0 ? noDda : funcThresholdFromTable(table->symMinR2, func);
+  const size_t noDda = table != nullptr ? funcThresholdFromTable(table->symMinR2NoDda, func) : 0;
+  if (rcclParamSymKMinBytes() < 0 && noDda != 0) return noDda;
+  return rcclSymMinR2CapTab(table, func);
 }
 
 // Where the hierarchical LSA AllGather kernel runs, the table's hierarchical window replaces the

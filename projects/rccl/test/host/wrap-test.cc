@@ -9658,9 +9658,9 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2LargeCommPerRankScalesWi
         comm->nRanks = 16;  // 16 x 1M = 16M
         EXPECT_NE(kRsSymmetric, algo(8 * kMiB));
         EXPECT_EQ(kRsSymmetric, algo(16 * kMiB));
-        comm->nRanks = 32;  // 32 x 1M = 32M, the total
-        EXPECT_NE(kRsSymmetric, algo(16 * kMiB));
-        EXPECT_EQ(kRsSymmetric, algo(32 * kMiB));
+        comm->nRanks = 64;  // 64 x 1M = 64M, above the 32M total
+        EXPECT_NE(kRsSymmetric, algo(32 * kMiB));
+        EXPECT_EQ(kRsSymmetric, algo(64 * kMiB));
         comm->nRanks = 8;   // below ddaLargeCommMinRanks: the 32M total
         EXPECT_NE(kRsSymmetric, algo(16 * kMiB));
         EXPECT_EQ(kRsSymmetric, algo(32 * kMiB));
@@ -9884,6 +9884,43 @@ namespace real_arch_thresholds {
 // The real tables, namespaced so they do not collide with fakes/rccl_arch_thresholds_fakes.cc.
 #include "rccl_arch_thresholds.cc"
 }  // namespace real_arch_thresholds
+
+// The shipped gfx1250 DPX table: AllGather LL cap per rank count, and the ReduceScatter symk bounds it sets.
+TEST(WrapMicrotestIsolated, Gfx1250DpxTable_AllGatherLLCapAndReduceScatterSymkBounds) {
+  RUN_ISOLATED_TEST(
+      "Wrap_Gfx1250DpxTable_AllGatherLLCapAndReduceScatterSymkBounds",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        const rcclArchThresholds* dpx = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+        ASSERT_NE(nullptr, dpx);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = dpx;
+        const std::pair<int, size_t> agLLCap[] = {{4, 512 * kKiB}, {8, 512 * kKiB}, {16, 128 * kKiB}, {32, 256 * kKiB}};
+        for (const auto& [nRanks, cap] : agLLCap) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(cap, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << nRanks << " ranks";
+        }
+        auto rsAlgo = [&](ncclDataType_t type, ncclRedOp_t op, size_t totalBytes) {
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr,
+                                                          totalBytes / ncclTypeSize(type) / (size_t)comm->nRanks, type,
+                                                          op, /*query=*/false, &decision));
+          return decision.algo;
+        };
+        comm->nRanks = 16;  // symMinR2LargeCommPerRank: 16 x 1M
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 8 * kMiB));
+        EXPECT_EQ(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 16 * kMiB));
+        EXPECT_EQ(kRsSymmetric, rsAlgo(ncclBfloat16, ncclAvg, 4 * kMiB));  // symMinR2NoDda: 2M
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclBfloat16, ncclAvg, 1 * kMiB));
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclFloat8e4m3, ncclSum, 64 * kMiB));
+        comm->nRanks = 8;   // below the large-comm range: symMinR2 = 32M
+        EXPECT_NE(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 16 * kMiB));
+        EXPECT_EQ(kRsSymmetric, rsAlgo(ncclBfloat16, ncclSum, 32 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
 
 namespace {
 // Single-node Broadcast Ring LL ceiling with gfx950's shape: min(kBcLLBase x nChannels x (nRanks - 1)^2, kBcLLCap),

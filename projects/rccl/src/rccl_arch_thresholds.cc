@@ -469,8 +469,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
     kThreshUnlimited,     // [0] Broadcast      -- not used on gfx1250
     kThreshUnlimited,     // [1] Reduce          -- not used on gfx1250
     128ULL*1024,          // [2] AllGather
-    32ULL*1024*1024,      // [3] ReduceScatter   -- R2 Sum on 8-32 ranks: DDA (Ring past its cap) beats symk
-                          //                        1.2-2.1x to 16M; symk wins from 32M. Avg/grouped: symMinR2NoDda
+    32ULL*1024*1024,      // [3] ReduceScatter   -- R2 Sum below 16 ranks (then symMinR2LargeCommPerRank): DDA
+                          //                        or Ring beats symk to 16M on 8. Avg/grouped: symMinR2NoDda
     8ULL*1024*1024,       // [4] AllReduce
     kThreshUnlimited,     // [5] SendRecv        -- not used on gfx1250
     kThreshUnlimited,     // [6] Send            -- not used on gfx1250
