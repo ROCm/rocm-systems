@@ -77,7 +77,7 @@ def test_AllGatherSingleProcess(nthreads, ngpus_single, byte_range, op, step_fac
         if memory_type == "fine":
             args.insert(0, "HSA_FORCE_FINE_GRAIN_PCIE=1")
         args_str = " ".join(args)
-        rccl_test = subprocess.run(args_str, stdout=subprocess.PIPE, universal_newlines=True, shell=True)
+        rccl_test = subprocess.run(args_str, stdout=subprocess.PIPE, universal_newlines=True, shell=True)  # nosec B602 # args are this test's parameters
     except subprocess.CalledProcessError as err:
         print(rccl_test.stdout)
         pytest.fail("AllGather test error(s) detected.")
@@ -164,11 +164,15 @@ _ag_skip = pytest.mark.skipif(
            "a GIN-SDMA-capable (e.g. 8x MI355X) node to enable.")
 
 
-_AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LSA|SDMA)", re.I)
+_AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LL|LSA|SDMA)", re.I)
 
 
-def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, device_timing=False):
-    """Launch all_gather_perf -D 3 once at a fixed TOTAL gathered size."""
+def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, device_timing=False,
+                        ll_max_bytes=None, nthreads=1):
+    """Launch all_gather_perf -D 3 once at a fixed TOTAL gathered size.
+
+    nthreads > 1 runs AG_NP / nthreads processes of nthreads host threads (-t), without
+    -p 1, so only host thread 0 of each process creates the devComms."""
     size = str(int(total_bytes))
     gin_kv = ["NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7"] + AG_XENV
     if force_sdma_tier:
@@ -176,10 +180,14 @@ def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, devic
             "NCCL_GIN_ANVIL_SDMA_THRESHOLD=0",
             "NCCL_GIN_ANVIL_SDMA_THRESHOLD_ALLGATHER=0",
         ]
+    if ll_max_bytes is not None:
+        gin_kv += ["NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES={}".format(int(ll_max_bytes))]
 
     extra = ["-A", "1"]
+    if nthreads > 1:
+        extra += ["-t", str(nthreads)]
     args = (
-        mpi_launch_prefix(request, AG_LAUNCHER, AG_NP, AG_MPI_OPTS)
+        mpi_launch_prefix(request, AG_LAUNCHER, AG_NP // nthreads, AG_MPI_OPTS)
         + gin_env_xflags(gin_kv)
         + gin_perf_argv(AG_EXE, size, dtype, AG_CTAS, extra=extra)
     )
@@ -225,23 +233,56 @@ def test_AllGatherGinSdma4GiBTotalHangGuard(request):
     assert rc == 0, "AllGather 4 GiB-total data check failed (nonzero exit)"
 
 
-# Default-threshold tier crossover (compiled 32 KiB/rank): 16 KiB/rank -> LSA,
-# 64 KiB/rank -> SDMA. Does not force threshold=0 so the compiled default applies.
-@_ag_skip
-def test_AllGatherGinSdmaTierCrossover(request):
-    cases = [
-        (AG_NP * 16 * 1024, "LSA"),   # 16 KiB/rank <= 32 KiB default
-        (AG_NP * 64 * 1024, "SDMA"),  # 64 KiB/rank > 32 KiB default
-    ]
+def _check_ag_tiers(request, cases, ll_max_bytes, nthreads=1):
     for total, expect_tier in cases:
         rc, out = _run_ag_gin_sdma(
-            request, total, "int8", force_sdma_tier=False, device_timing=True)
+            request, total, "int8", force_sdma_tier=False, device_timing=True,
+            ll_max_bytes=ll_max_bytes, nthreads=nthreads)
         assert rc == 0, "AllGather tier crossover failed at total={} bytes".format(total)
         m = _AG_DEVTIME_TIER_RE.search(out or "")
         assert m, "missing #[ag-devtime] tier line at total={} bytes".format(total)
         assert m.group(1).upper() == expect_tier, (
             "expected tier {} at total={} bytes, got {} in:\n{}".format(
                 expect_tier, total, m.group(1), (out or "")[-1500:]))
+
+
+# Default-threshold tier crossover (compiled 32 KiB/rank): 16 KiB/rank -> LSA,
+# 64 KiB/rank -> SDMA. Does not force threshold=0 so the compiled default applies.
+# LL is off so the probes hit the LSA/SDMA crossover on every arch (gfx1250
+# would otherwise take both sizes in LL).
+@_ag_skip
+def test_AllGatherGinSdmaTierCrossover(request):
+    _check_ag_tiers(request, [
+        (AG_NP * 16 * 1024, "LSA"),   # 16 KiB/rank <= 32 KiB default
+        (AG_NP * 64 * 1024, "SDMA"),  # 64 KiB/rank > 32 KiB default
+    ], ll_max_bytes=0)
+
+
+# LL tier with a 16 KiB/rank cap set through the env (any arch): up to the cap
+# -> LL, above it the LSA/SDMA choice is unchanged.
+@_ag_skip
+def test_AllGatherGinSdmaLLTier(request):
+    _check_ag_tiers(request, [
+        (AG_NP * 1024, "LL"),         # 1 KiB/rank
+        (AG_NP * 16 * 1024, "LL"),    # 16 KiB/rank == cap
+        (AG_NP * 32 * 1024, "LSA"),   # above the cap, <= 32 KiB default
+        (AG_NP * 64 * 1024, "SDMA"),  # > 32 KiB default
+    ], ll_max_bytes=16 * 1024)
+
+
+# -t 2 without -p 1: the second host thread's ranks must take thread 0's LL buffer and
+# cap. Without the buffer they pick the LSA tier while thread 0's ranks wait in LL and
+# the ranks hang; with the cap still agreed by MIN, every rank silently drops to LSA,
+# which the tier line catches. 1 and 16 KiB/rank take LL under the 16 KiB cap.
+@_ag_skip
+def test_AllGatherGinSdmaLLThreads(request):
+    if AG_NP % 2:
+        pytest.skip("-t 2 needs an even rank count")
+    _check_ag_tiers(request, [
+        (AG_NP * 1024, "LL"),         # 1 KiB/rank
+        (AG_NP * 16 * 1024, "LL"),    # 16 KiB/rank == cap
+        (AG_NP * 32 * 1024, "LSA"),   # above the cap, <= 32 KiB default
+    ], ll_max_bytes=16 * 1024, nthreads=2)
 
 
 @pytest.mark.parametrize("nthreads, nprocs, ngpus_mpi, byte_range, op, step_factor, datatype",
@@ -274,7 +315,7 @@ def test_AllGatherMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
                     "-d", datatype]
         args_str = " ".join(args)
         print(args_str)
-        rccl_test = subprocess.run(args_str, universal_newlines=True, shell=True)
+        rccl_test = subprocess.run(args_str, universal_newlines=True, shell=True)  # nosec B602 # args are this test's parameters and --hostfile
     except subprocess.CalledProcessError as err:
         print(rccl_test.stdout)
         pytest.fail("AllGather test error(s) detected.")

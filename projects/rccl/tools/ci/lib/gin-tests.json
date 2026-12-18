@@ -59,6 +59,23 @@
       "args": "-b 128 -e {E} -f 2 -g 1 -R 2 -D 3 -A 1"
     },
     {
+      "_comment": "The -D 3 LL tier is off by default outside gfx1250. ALLGATHER_LL_MAX_BYTES=65536 turns it on, so chunks up to 64 KiB per rank take LL and larger ones the LSA and GIN-put tiers, all data-checked.",
+      "name": "rccl-gin-rocshmem-sdma-allgather-d3-ll",
+      "kind": "rccl-tests",
+      "bin": "all_gather_perf",
+      "env": ["NCCL_CUMEM_ENABLE=1", "RCCL_ENABLE_INTRANET=1", "NCCL_DMABUF_ENABLE=1", "HSA_NO_SCRATCH_RECLAIM=1", "NCCL_MSCCL_ENABLE=0", "NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7", "NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES=65536"],
+      "args": "-b 128 -e {E} -f 2 -g 1 -R 2 -D 3 -A 1"
+    },
+    {
+      "_comment": "np 4 x -t 2 without -p 1: host thread 0 alone creates the devComms, and the other threads take its LL buffer and cap. -e 512K keeps every size at or below 64 KiB per rank (LL), since -D 3 -t 2 at GIN-put sizes is broken independently of the LL tier.",
+      "name": "rccl-gin-rocshmem-sdma-allgather-d3-ll-t2",
+      "kind": "rccl-tests",
+      "bin": "all_gather_perf",
+      "np": 4,
+      "env": ["NCCL_CUMEM_ENABLE=1", "RCCL_ENABLE_INTRANET=1", "NCCL_DMABUF_ENABLE=1", "HSA_NO_SCRATCH_RECLAIM=1", "NCCL_MSCCL_ENABLE=0", "NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7", "NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES=65536"],
+      "args": "-b 128 -e 512K -f 2 -g 1 -t 2 -R 2 -D 3 -A 1"
+    },
+    {
       "_comment": "-D 3 selects GinHybridGatherKernel at the per-architecture LSA<->SDMA crossover, in-place and out-of-place, for every root (-r all).",
       "name": "rccl-gin-rocshmem-sdma-gather-d3",
       "kind": "rccl-tests",

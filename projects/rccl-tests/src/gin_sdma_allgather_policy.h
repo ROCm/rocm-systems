@@ -163,6 +163,78 @@ GIN_SDMA_AG_HD inline int allGatherCtas(size_t chunkBytes_, size_t sdmaThreshold
   return (adaptive > poolCtas) ? poolCtas : adaptive;
 }
 
+// LL tier: each rank stores its chunk as epoch-tagged 16-byte lines (8 data bytes) into
+// every peer's LL buffer, then copies the lines in its own buffer into its recvbuff. A
+// line's data lands with its tag, so there are no barriers. The two epoch-parity slot
+// sets need no credits: every rank receives from every peer before its next epoch.
+//
+// Per-rank cap: NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES (0 disables), else
+// kAllGatherLLMaxBytesByArch (0 where unmeasured), at most kAllGatherLLMaxBytes. Chunks
+// up to the cap take LL even above the LSA<->SDMA threshold; a threshold of 0 still
+// forces SDMA. The buffer holds kAllGatherLLPacksPerEpoch packs per rank per CTA per
+// epoch, for kAllGatherCtasLLMax CTAs.
+static constexpr size_t kAllGatherLLMaxBytes = 64u << 10;
+static constexpr const char* kAllGatherLLMaxBytesEnv = "NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES";
+static constexpr int kAllGatherLLThreads = 512;
+static constexpr int kAllGatherCtasLLMax = 64;
+// Packs per rank each LL CTA moves. A CTA's remote-store rate bounds LL, so the grid
+// grows with the chunk (measured on 4x and 8x MI455X).
+static constexpr int kAllGatherLLPacksPerCta = 64;
+// Most packs per rank one CTA moves per epoch, sized for the default grid at the cap. A
+// pin to fewer CTAs runs more epochs per launch.
+static constexpr int kAllGatherLLPacksPerEpoch = 128;
+static_assert(kAllGatherLLPacksPerEpoch <= kAllGatherLLThreads, "one bcast pack per thread");
+static_assert((int)(kAllGatherLLMaxBytes / 8) <= kAllGatherLLPacksPerEpoch * kAllGatherCtasLLMax,
+              "the default grid at the cap needs one epoch");
+
+// LL beats both other tiers up to 64 KiB per rank on 4x and 8x MI455X (gfx1250).
+static constexpr ArchSdmaThreshold kAllGatherLLMaxBytesByArch[] = {
+  {"gfx1250", 64u << 10},
+};
+
+inline size_t allGatherArchLLMaxBytes(const char* gcnArchName) {
+  return archSdmaThreshold(gcnArchName, kAllGatherLLMaxBytesByArch,
+                           sizeof(kAllGatherLLMaxBytesByArch) / sizeof(kAllGatherLLMaxBytesByArch[0]), 0);
+}
+
+enum class AllGatherTier { LL, Lsa, Sdma };
+
+// The tier GinHybridAllGatherKernel runs. llMaxBytes is the resolved LL cap, or 0 when
+// no LL buffer is provisioned. Every input is identical on all ranks, so all ranks pick
+// the same tier.
+GIN_SDMA_AG_HD inline AllGatherTier allGatherTier(size_t chunkBytes_, size_t sdmaThreshold,
+                                                  size_t llMaxBytes, size_t sendOffset,
+                                                  size_t recvOffset) {
+  if (sdmaThreshold != 0 && chunkBytes_ > 0 && chunkBytes_ <= llMaxBytes && chunkBytes_ % 8 == 0 &&
+      sendOffset % 8 == 0 && recvOffset % 8 == 0)
+    return AllGatherTier::LL;
+  return chunkUsesLsaTier(chunkBytes_, sdmaThreshold) ? AllGatherTier::Lsa : AllGatherTier::Sdma;
+}
+
+// LL grid: one CTA per kAllGatherLLPacksPerCta packs, at most kAllGatherCtasLLMax. A
+// CTA-count pin is honored, clamped to the LL buffer's CTA count.
+GIN_SDMA_AG_HD inline int allGatherLLCtas(size_t chunkBytes_, size_t envCtas) {
+  if (envCtas != kAllGatherCtasUnset && envCtas > 0)
+    return (envCtas > (size_t)kAllGatherCtasLLMax) ? kAllGatherCtasLLMax : (int)envCtas;
+  const size_t packs = chunkBytes_ / 8;
+  size_t ctas = (packs + kAllGatherLLPacksPerCta - 1) / kAllGatherLLPacksPerCta;
+  if (ctas < 1) ctas = 1;
+  return (ctas > (size_t)kAllGatherCtasLLMax) ? kAllGatherCtasLLMax : (int)ctas;
+}
+
+// LL slots per CTA: kAllGatherLLPacksPerEpoch 8-byte packs from each of nRanks ranks.
+GIN_SDMA_AG_HD inline int allGatherLLSlots(int nRanks) {
+  return nRanks * kAllGatherLLPacksPerEpoch;
+}
+
+// Packs per rank one CTA moves per epoch: the chunk split evenly over the grid, at most
+// kAllGatherLLPacksPerEpoch.
+GIN_SDMA_AG_HD inline int allGatherLLPacksPerEpoch(int nPacks, int gridCtas) {
+  if (gridCtas < 1) gridCtas = 1;
+  const int even = (nPacks + gridCtas - 1) / gridCtas;
+  return even < kAllGatherLLPacksPerEpoch ? even : kAllGatherLLPacksPerEpoch;
+}
+
 // One step of an LSA-tier CTA ladder: chunks of at most maxChunkBytes per rank
 // launch `ctas` CTAs. Steps are in ascending maxChunkBytes order.
 struct LsaCtaStep {
@@ -311,6 +383,13 @@ inline size_t resolveSdmaThresholdFromEnv(const char* perCollName = kAllGatherSd
                                           size_t compiledDefault = kAllGatherSdmaThresholdDefault) {
   return gin_sdma::resolveThreshold(gin_sdma::parseSize(getenv(perCollName)),
                                     gin_sdma::parseSize(getenv(kSdmaThresholdEnv)), compiledDefault);
+}
+
+// LL per-rank chunk cap from NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES ("16K", "4096"; 0 disables),
+// else archDefault.
+inline size_t resolveLLMaxBytesFromEnv(size_t archDefault) {
+  return gin_sdma::resolveLLCap(gin_sdma::parseSize(getenv(kAllGatherLLMaxBytesEnv)),
+                                archDefault, kAllGatherLLMaxBytes);
 }
 
 #endif  // host env helpers

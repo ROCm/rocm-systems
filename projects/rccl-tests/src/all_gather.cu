@@ -7,6 +7,7 @@
  ************************************************************************/
 
 #include <cstdlib>
+#include <mutex>
 #include "cuda_runtime.h"
 #include "common.h"
 #include "gin_sdma_allgather_policy.h"
@@ -69,10 +70,41 @@ void AllGatherGetBw(size_t count, size_t typesize, double sec, double* algBw, do
   gin_sdma_allgather::bandwidthGBps(count, typesize, sec, nranks, algBw, busBw);
 }
 
-// -D 3 is GinHybridAllGatherKernel: LSA direct (small) + direct GIN puts (large).
+#if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
+#define AG_HAVE_LL 1
+// LL buffer of the -D 3 LL tier. bufHandle is assigned during ncclDevCommCreate and
+// nSlots by ncclLLA2ACreateRequirement; nSlots == 0 means no LL buffer, so the kernel
+// never takes the LL tier. thread_local because with -p 1 each host thread links its own
+// requirement node into its own requirements list. Without -p 1 only thread 0 fills
+// these, and AllGatherRunTest copies its handle and cap to the other threads.
+thread_local size_t g_agLLMaxBytes = 0;
+thread_local ncclLLA2AHandle g_agLLHandle = {};
+thread_local ncclDevResourceRequirements g_agLLReq = {};
+
+// Resolved LL cap the kernel and the launch grid use, or 0 without an LL buffer.
+static inline size_t AllGatherLLMaxBytes() {
+  return g_agLLHandle.nSlots != 0 ? g_agLLMaxBytes : 0;
+}
+#endif
+
+// -D 3 is GinHybridAllGatherKernel: LL (tiny) + LSA direct (small) + direct GIN puts (large).
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
 testResult_t AllGatherGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* reqs, ncclComm_t comm) {
-  return ginSdmaAllGatherDevCommRequirements(deviceImpl, reqs, comm, "GinHybridAllGatherKernel");
+  testResult_t res = ginSdmaAllGatherDevCommRequirements(deviceImpl, reqs, comm, "GinHybridAllGatherKernel");
+  if (res != testSuccess || deviceImpl != 3) return res;
+#if defined(AG_HAVE_LL) && !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
+  g_agLLHandle = {};
+  g_agLLMaxBytes = gin_sdma_allgather::resolveLLMaxBytesFromEnv(
+      gin_sdma_allgather::allGatherArchLLMaxBytes(ginSdmaGcnArchName()));
+  if (g_agLLMaxBytes > 0) {
+    const int nSlots = ncclLLA2ACalcSlots(gin_sdma_allgather::allGatherLLSlots(ncclTeamLsa(comm).nRanks),
+                                          /*maxEltSize=*/8);
+    NCCLCHECK(ncclLLA2ACreateRequirement(gin_sdma_allgather::kAllGatherCtasLLMax, nSlots, &g_agLLHandle, &g_agLLReq));
+    g_agLLReq.next = reqs->resourceRequirementsList;
+    reqs->resourceRequirementsList = &g_agLLReq;
+  }
+#endif
+  return testSuccess;
 }
 #elif defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
 bool AllGatherGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* reqs) {
@@ -97,6 +129,16 @@ static inline size_t AllGatherResolveSdmaThreshold() {
   return ginSdmaResolveSdmaThreshold<AllGatherSdmaColl>();
 }
 
+// Launched grid for the tier the kernel will pick from the same inputs. The LL tier
+// indexes its LL buffer by blockIdx.x, the other tiers their barrier/signal pools.
+static inline int AllGatherLaunchCtas(size_t chunkBytes, size_t sdmaThreshold, size_t llMaxBytes,
+                                      size_t sendoffset, size_t recvoffset) {
+  if (gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, sendoffset, recvoffset) ==
+      gin_sdma_allgather::AllGatherTier::LL)
+    return gin_sdma_allgather::allGatherLLCtas(chunkBytes, ginSdmaResolveCtasEnv<AllGatherSdmaColl>());
+  return ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(chunkBytes, sdmaThreshold);
+}
+
 template <typename T>
 __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int rank, int lsaRanks, int tid, int nthreads) {
   T* src = (T*)ncclGetLocalPointer(sendwin, sendoffset);
@@ -110,8 +152,40 @@ __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, nccl
   }
 }
 
-// Single-node hybrid AllGather body (-D 3), factored out so both the production
-// kernel and the device-timing kernel share one implementation:
+// LL tier (see gin_sdma_allgather_policy.h): the chunk is split evenly over the grid, at
+// most kAllGatherLLPacksPerEpoch packs per CTA per epoch. CTA b moves packs
+// [b*ppe, b*ppe + ppe) of every rank's chunk per epoch, then the next gridDim.x*ppe.
+// Slot peer*n + p of CTA b holds pack p of that epoch from LSA peer `peer`. Each CTA runs
+// the same epochs on every rank, which is what makes the per-CTA epoch-parity slot sets
+// reuse-safe.
+__device__ void AllGatherLL(ncclLLA2ASession<ncclCoopCta>& ll, ncclWindow_t sendwin, size_t sendoffset,
+                            ncclWindow_t recvwin, size_t recvoffset, size_t chunkBytes, ncclTeam lsa) {
+  const uint64_t* src = (const uint64_t*)ncclGetLocalPointer(sendwin, sendoffset);
+  uint64_t* dst = (uint64_t*)ncclGetLocalPointer(recvwin, recvoffset);
+  const int nPacks = (int)(chunkBytes / 8);
+  const int t = threadIdx.x;
+  const int tn = blockDim.x;
+  const int ppe = gin_sdma_allgather::allGatherLLPacksPerEpoch(nPacks, (int)gridDim.x);
+  constexpr int Unroll = 8;
+  for (int base = blockIdx.x * ppe; base < nPacks; base += gridDim.x * ppe) {
+    const int n = min(nPacks - base, ppe);
+    if (t < n) ll.bcast(/*slot=*/n * lsa.rank + t, src[base + t]);
+    const int total = lsa.nRanks * n;
+    for (int i0 = t; i0 < total; i0 += Unroll * tn) {
+      const int cnt = min(Unroll, (total - i0 + tn - 1) / tn);
+      uint64_t got[Unroll];
+      ll.recvUnrolled</*MinEltCount=*/1, Unroll>(i0, cnt, tn, got);
+      for (int u = 0; u < cnt; u++) {
+        const int i = i0 + u * tn;
+        dst[gin_sdma_allgather::allGatherRecvSliceOffset(i / n, nPacks) + base + i % n] = got[u];
+      }
+    }
+    ll.endEpoch(ncclCoopCta());
+  }
+}
+
+// Single-node hybrid AllGather body (-D 3) of the barrier tiers, factored out so both
+// the production kernel and the device-timing kernel share one implementation:
 //   chunkBytes <= sdmaThreshold: direct LSA (all CTAs).
 //   chunkBytes >  sdmaThreshold: one GIN put per peer, issued by a single thread
 //     (peer p is sent by CTA p % gridDim.x, thread p / gridDim.x); only the
@@ -119,6 +193,7 @@ __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, nccl
 // Each invocation re-derives its entry barrier (LSA barrier for the small tier,
 // GIN world barrier + signal read for the large tier), so back-to-back calls are
 // self-synchronizing -- the timed kernel loops this body with no extra bookkeeping.
+// The kernels run the LL tier (AllGatherLL) themselves, ahead of this body.
 template <typename T>
 __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, size_t sdmaThreshold, const struct ncclDevComm& devComm) {
   const size_t chunkBytes = count * sizeof(T);
@@ -172,29 +247,49 @@ __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWi
   gin.flush(ncclCoopCta());
 }
 
-// Single-node hybrid AllGather (-D 3): one AllGather via the shared body.
+// Single-node hybrid AllGather (-D 3): one AllGather, LL or via the shared body.
 template <typename T>
-__global__ void GinHybridAllGatherKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm) {
+__global__ void GinHybridAllGatherKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm, ncclLLA2AHandle llHandle, size_t llMaxBytes) {
   (void)root;
+  const size_t chunkBytes = count * sizeof(T);
+  if (gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, sendoffset, recvoffset) ==
+      gin_sdma_allgather::AllGatherTier::LL) {
+    ncclTeam lsa = ncclTeamLsa(devComm);
+    ncclLLA2ASession<ncclCoopCta> ll { ncclCoopCta(), devComm, lsa, llHandle, blockIdx.x, /*maxElts=*/(int)blockDim.x };
+    AllGatherLL(ll, sendwin, sendoffset, recvwin, recvoffset, chunkBytes, lsa);
+    return;
+  }
   ginAllGatherBody<T>(sendwin, sendoffset, recvwin, recvoffset, count, sdmaThreshold, devComm);
 }
 
 // Device-timing kernel (shared gin_devtime methodology): run skip+loop back-to-back
 // AllGather bodies under ONE persistent launch, bracketing only the timed region
 // with wall_clock64() per CTA. Every body re-derives its entry barrier (a full
-// inter-iteration sync), so looping is correct with no extra bookkeeping.
+// inter-iteration sync) or, in the LL tier, advances the one session's epoch, so
+// looping is correct with no extra bookkeeping.
 template <typename T>
-__global__ void GinHybridAllGatherTimedKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm, int loop, int skip, long long* start_time, long long* end_time) {
+__global__ void GinHybridAllGatherTimedKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, size_t sdmaThreshold, struct ncclDevComm devComm, ncclLLA2AHandle llHandle, size_t llMaxBytes, int loop, int skip, long long* start_time, long long* end_time) {
   (void)root;
-  for (int i = 0; i < skip + loop; i++) {
-    if (i == skip) {
-      __syncthreads();
-      if (threadIdx.x == 0) start_time[blockIdx.x] = wall_clock64();
+  const size_t chunkBytes = count * sizeof(T);
+  auto timedLoop = [&](auto&& body) {
+    for (int i = 0; i < skip + loop; i++) {
+      if (i == skip) {
+        __syncthreads();
+        if (threadIdx.x == 0) start_time[blockIdx.x] = wall_clock64();
+      }
+      body();
     }
-    ginAllGatherBody<T>(sendwin, sendoffset, recvwin, recvoffset, count, sdmaThreshold, devComm);
+    __syncthreads();
+    if (threadIdx.x == 0) end_time[blockIdx.x] = wall_clock64();
+  };
+  if (gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, sendoffset, recvoffset) ==
+      gin_sdma_allgather::AllGatherTier::LL) {
+    ncclTeam lsa = ncclTeamLsa(devComm);
+    ncclLLA2ASession<ncclCoopCta> ll { ncclCoopCta(), devComm, lsa, llHandle, blockIdx.x, /*maxElts=*/(int)blockDim.x };
+    timedLoop([&] { AllGatherLL(ll, sendwin, sendoffset, recvwin, recvoffset, chunkBytes, lsa); });
+    return;
   }
-  __syncthreads();
-  if (threadIdx.x == 0) end_time[blockIdx.x] = wall_clock64();
+  timedLoop([&] { ginAllGatherBody<T>(sendwin, sendoffset, recvwin, recvoffset, count, sdmaThreshold, devComm); });
 }
 
 #endif
@@ -209,15 +304,20 @@ testResult_t AllGatherRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
     switch(deviceImpl) {
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
       case 3: {
-        // Size-adaptive CTA count (decoupled from -V), keyed off the same LSA<->SDMA
-        // tier predicate the kernel evaluates: ~16 CTAs for the direct-store LSA
-        // tier, few (4) for the GIN-put/SDMA tier where only nRanks threads issue
-        // the puts and extra CTAs are pure barrier overhead. NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS
-        // pins a fixed count (diagnostic).
+        // Size-adaptive CTA count (decoupled from -V), keyed off the same tier
+        // predicate the kernel evaluates: one CTA per 64 packs for the LL tier,
+        // ~16 CTAs for the direct-store LSA tier, few (4) for the GIN-put/SDMA tier
+        // where only nRanks threads issue the puts and extra CTAs are pure barrier
+        // overhead. NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS pins a fixed count (diagnostic).
         const size_t agSdmaThreshold = AllGatherResolveSdmaThreshold();
+        const size_t agLLMaxBytes = AllGatherLLMaxBytes();
         const size_t agChunkBytes = gin_sdma_allgather::chunkBytes(count, (size_t)wordSize(type));
-        const int agGridCtas = ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(agChunkBytes, agSdmaThreshold);
-        TESTCHECK(ginSdmaLaunchDeviceKernel(SPECIALIZE_KERNEL(GinHybridAllGatherKernel, type, op), sendbuff, sendoffset, recvbuff, recvoffset, count, root, comm, stream, agSdmaThreshold, agGridCtas));
+        const int agGridCtas = AllGatherLaunchCtas(agChunkBytes, agSdmaThreshold, agLLMaxBytes, sendoffset, recvoffset);
+        auto kernel = SPECIALIZE_KERNEL(GinHybridAllGatherKernel, type, op);
+        if (kernel == nullptr) return testNotImplemented;
+        ncclDevComm* devComm = (ncclDevComm*)comm;
+        kernel<<<agGridCtas, gin_sdma_allgather::kAllGatherLLThreads, 0, stream>>>((ncclWindow_t)sendbuff, sendoffset,
+            (ncclWindow_t)recvbuff, recvoffset, count, root, agSdmaThreshold, *devComm, g_agLLHandle, agLLMaxBytes);
         return testSuccess;
       }
 #endif
@@ -257,7 +357,12 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
   if (kernel == nullptr) return testSuccess;
 
   const size_t sdmaThreshold = AllGatherResolveSdmaThreshold();
-  const int gridCtas = ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(chunkBytes, sdmaThreshold);
+  const size_t llMaxBytes = AllGatherLLMaxBytes();
+  // The in-place offsets are multiples of the 16-byte-aligned chunk, so every rank and
+  // both placements resolve the same tier and grid as out-of-place (offsets 0).
+  const gin_sdma_allgather::AllGatherTier tier =
+      gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0);
+  const int gridCtas = AllGatherLaunchCtas(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0);
   double devUs = 0.0;
   TESTCHECK(gin_devtime::measure(args, gridCtas, loop,
       [&](int i, long long* d_start, long long* d_end) {
@@ -266,8 +371,8 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
         ncclWindow_t recvwin = (ncclWindow_t)args->recvRegHandles[i];
         size_t sendoff = in_place ? args->sendInplaceOffset * (size_t)devComm->rank : 0;
         size_t recvoff = in_place ? args->recvInplaceOffset * (size_t)devComm->rank : 0;
-        kernel<<<gridCtas, 512, 0, args->streams[i]>>>(sendwin, sendoff, recvwin, recvoff, count, root, sdmaThreshold, *devComm,
-                 loop, skip, d_start, d_end);
+        kernel<<<gridCtas, gin_sdma_allgather::kAllGatherLLThreads, 0, args->streams[i]>>>(sendwin, sendoff, recvwin, recvoff,
+                 count, root, sdmaThreshold, *devComm, g_agLLHandle, llMaxBytes, loop, skip, d_start, d_end);
       },
       &devUs));
 
@@ -282,7 +387,9 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
     double sec = devUs * 1.0e-6;
     double algBw = 0.0, busBw = 0.0;
     gin_sdma_allgather::bandwidthGBps(count, (size_t)wordSize(type), sec, nRanksGlobal, &algBw, &busBw);
-    const char* tierName = gin_sdma_allgather::chunkUsesLsaTier(chunkBytes, sdmaThreshold) ? "LSA" : "SDMA";
+    const char* tierName = tier == gin_sdma_allgather::AllGatherTier::LL    ? "LL"
+                           : tier == gin_sdma_allgather::AllGatherTier::Lsa ? "LSA"
+                                                                            : "SDMA";
     snprintf(args->devtimeAugmentLine, sizeof(args->devtimeAugmentLine),
              "#[ag-devtime] size %12zu B  tier %-4s  ctas %2d  loop %2d skip %2d  devtime %10.2f us  algbw %8.2f GB/s  busbw %8.2f GB/s\n",
              totalBytes, tierName, gridCtas, loop, skip, devUs, algBw, busBw);
@@ -297,8 +404,8 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
 
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
 // Tier report for -D 3. An all-peers DIRECT allgather whose transport the hybrid
-// kernel picks per-rank, keyed on the same chunkBytes-vs-threshold crossover the
-// device evaluates (chunkUsesLsaTier): <= threshold -> direct-LSA all-peers store;
+// kernel picks per-rank, keyed on the same tier predicate the device evaluates
+// (allGatherTier): <= LL cap -> LL; <= threshold -> direct-LSA all-peers store;
 // > threshold -> GIN-put (Anvil-SDMA). `count` here is the per-rank input-chunk
 // element count (args->nbytes/eltSize), matching gin_sdma_allgather::chunkBytes.
 testResult_t AllGatherGetDeviceImplInfo(int /*deviceImpl*/, size_t count, ncclDataType_t type,
@@ -306,7 +413,11 @@ testResult_t AllGatherGetDeviceImplInfo(int /*deviceImpl*/, size_t count, ncclDa
   snprintf(algoOut, 16, "%s", "T-DIRECT");
   const size_t sdmaThreshold = AllGatherResolveSdmaThreshold();
   const size_t chunkBytes = gin_sdma_allgather::chunkBytes(count, (size_t)wordSize(type));
-  snprintf(protoOut, 16, "%s", gin_sdma_allgather::chunkUsesLsaTier(chunkBytes, sdmaThreshold) ? "LSA" : "GIN");
+  const gin_sdma_allgather::AllGatherTier tier =
+      gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, AllGatherLLMaxBytes(), 0, 0);
+  snprintf(protoOut, 16, "%s", tier == gin_sdma_allgather::AllGatherTier::LL    ? "LL"
+                               : tier == gin_sdma_allgather::AllGatherTier::Lsa ? "LSA"
+                                                                                : "GIN");
   return testSuccess;
 }
 #else
@@ -341,6 +452,37 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
   for (int i = 0; i < args->nGpus; i++) {
     CUDACHECK(cudaSetDevice(args->gpus[i]));
     TESTCHECK(uploadGinResourceSharingMode());
+  }
+#endif
+#if defined(AG_HAVE_LL) && NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
+  // Without -p 1 only host thread 0 created the devComms, so only it holds the LL
+  // buffer and its cap. The handle is an offset ncclDevCommCreate derives from the
+  // requirements list alone, the same for every devComm created from that list, so the
+  // other threads take thread 0's copy. The cap comes from per-process environment;
+  // MIN across threads and MPI ranks agrees it, since every rank must pick the same tier.
+  if (deviceImpl == 3) {
+    struct Shared {
+      ncclLLA2AHandle llHandle;
+      size_t llMaxBytes;
+    };
+    static std::mutex sharedMutex;
+    static Shared shared = {};
+    if (args->thread == 0) {
+      std::lock_guard<std::mutex> lock(sharedMutex);
+      shared.llHandle = g_agLLHandle;
+      shared.llMaxBytes = g_agLLMaxBytes;
+    }
+    Barrier(args);
+    if (args->thread != 0) {
+      std::lock_guard<std::mutex> lock(sharedMutex);
+      if (g_agLLHandle.nSlots == 0) {
+        g_agLLHandle = shared.llHandle;
+        g_agLLMaxBytes = shared.llMaxBytes;
+      }
+    }
+    long long llMax = (long long)AllGatherLLMaxBytes();
+    Allreduce(args, &llMax, /*min*/2);
+    g_agLLMaxBytes = (size_t)llMax;
   }
 #endif
   ncclDataType_t *run_types;
