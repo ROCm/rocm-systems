@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@ constexpr uint64_t kGpuId = 4242;
 const std::vector<std::string> kAiNicBdfs = {"0000:a1:00.0", "0000:c1:00.0"};
 
 constexpr const char* kContextLeftBehind = "shut down left the NIC context behind";
+constexpr const char* kSocketsLeftListed = "shut down left its sockets listed";
 constexpr const char* kAiNicsNotListed =
     "NIC discovery did not list exactly WriteAiNic()'s AI NICs; are its PCI ids still Pensando's?";
 constexpr const char* kWslBackendSkip =
@@ -55,6 +57,15 @@ constexpr const char* kWslBackendSkip =
 void discard_message(const std::string& /* message */) {}
 
 smi_nic_ctx_t NicContext() { return AMDSmiSystem::getInstance().get_ainic_ctx(); }
+
+// Whether shut down left sockets listed. Empties the list either way: listed sockets may already
+// be freed, and the next cleanup() would free them again and crash the test binary.
+bool ForgetListedSockets() {
+  auto& sockets = AMDSmiSystem::getInstance().get_sockets();
+  const bool listed = !sockets.empty();
+  sockets.clear();
+  return listed;
+}
 
 // With the WSL backend built in, amdsmi_init() takes it whenever /dev/dxg exists, and the fake GPU
 // of the GPU+NIC tests goes unseen.
@@ -128,11 +139,13 @@ amdsmi_status_t GetProcessorType(amdsmi_processor_handle processor, amdsmi_proce
 }
 
 // Each test starts from a shut down library: an earlier test that left it initialized would make
-// the test meaningless, and one that left a dangling NIC context would make it hang.
+// the test meaningless, and one that left a dangling NIC context or freed sockets listed would make
+// it hang or crash.
 void ExpectShutDown() {
   uint32_t count = 0;
   ASSERT_EQ(GetSocketHandles(&count, nullptr, AMDSMI_STATUS_NOT_INIT), AMDSMI_STATUS_NOT_INIT)
       << "An earlier test left the library initialized.";
+  ASSERT_FALSE(ForgetListedSockets()) << "An earlier test left sockets listed.";
   ASSERT_EQ(NicContext(), nullptr) << "An earlier test left a NIC context behind.";
 }
 
@@ -160,7 +173,9 @@ Topology_t ReadTopology() {
 }
 
 // An AI NIC on a socket of its own, owned by the system the way discovery leaves one. Freed here
-// unless shut down freed it, so a shut down that stops freeing sockets fails only this test.
+// only while its AI NIC is alive and the system still lists the socket, so a shut down that frees
+// the socket but not its AI NIC, or frees both but keeps the socket listed, fails a test by name
+// instead of making this destructor free the socket again.
 class SyntheticNicSocket_t {
  public:
   SyntheticNicSocket_t() : m_socket(new AMDSmiSocket("FFFF:FF:1F")) {
@@ -168,11 +183,12 @@ class SyntheticNicSocket_t {
     AMDSmiSystem::getInstance().get_sockets().push_back(m_socket);
   }
   ~SyntheticNicSocket_t() {
-    if (m_num_destroyed != 0) {
+    auto& sockets = AMDSmiSystem::getInstance().get_sockets();
+    const auto listed = std::find(sockets.begin(), sockets.end(), m_socket);
+    if (m_num_destroyed != 0 || listed == sockets.end()) {
       return;
     }
-    auto& sockets = AMDSmiSystem::getInstance().get_sockets();
-    sockets.erase(std::remove(sockets.begin(), sockets.end(), m_socket), sockets.end());
+    sockets.erase(listed);
     delete m_socket;
   }
 
@@ -250,6 +266,7 @@ TEST_F(NicUnit, NicOnlyShutDownReleasesSocketsAndHandles) {
   EXPECT_EQ(ShutDown(), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(synthetic.num_destroyed(), 1);
   EXPECT_EQ(NicContext(), nullptr) << kContextLeftBehind;
+  EXPECT_FALSE(ForgetListedSockets()) << kSocketsLeftListed;
 
   ASSERT_EQ(Init(AMDSMI_INIT_AMD_NICS), AMDSMI_STATUS_SUCCESS);
   const Topology_t rediscovered = ReadTopology();
@@ -258,6 +275,7 @@ TEST_F(NicUnit, NicOnlyShutDownReleasesSocketsAndHandles) {
   EXPECT_EQ(GetProcessorType(registration.handle(), &type, AMDSMI_STATUS_NOT_FOUND),
             AMDSMI_STATUS_NOT_FOUND);
   EXPECT_EQ(ShutDown(), AMDSMI_STATUS_SUCCESS);
+  EXPECT_FALSE(ForgetListedSockets()) << kSocketsLeftListed;
 }
 
 // Every native GPU+NIC init starts with a cleanup() of the already shut down system, which must
@@ -273,9 +291,32 @@ TEST_F(NicUnit, CleanupAfterShutDownLeavesNicContextAlone) {
   ASSERT_EQ(ShutDown(), AMDSMI_STATUS_SUCCESS);
 
   // Fail fast: with a dangling context, the cleanup() below is a use-after-free that hangs in a
-  // Release build.
+  // Release build, and with freed sockets still listed, it is a double free.
   ASSERT_EQ(NicContext(), nullptr) << kContextLeftBehind << "; cleanup() would destroy it again";
+  EXPECT_FALSE(ForgetListedSockets()) << kSocketsLeftListed << "; cleanup() would free them again";
   EXPECT_EQ(AMDSmiSystem::getInstance().cleanup(), AMDSMI_STATUS_SUCCESS);
+}
+
+// A NIC-only init that fails after creating the NIC context is never shut down, so init() must
+// destroy the context itself. Discovery fails here because the tree holds one AI NIC more than the
+// NIC library lists.
+TEST_F(NicUnit, FailedNicOnlyInitReleasesTheNicContext) {
+  ASSERT_NO_FATAL_FAILURE(ExpectShutDown());
+  FakeSysfsTree tree;
+  for (int bus = 0; bus <= SMI_NIC_MAX_DEVICES; bus++) {
+    char bdf[sizeof("0000:00:00.0")];
+    std::snprintf(bdf, sizeof(bdf), "0000:%02x:00.0", bus);
+    WriteAiNic(tree, bdf);
+  }
+  const FakeNicDiscovery nics(tree, kStubGetters);
+
+  const amdsmi_status_t ret = Init(AMDSMI_INIT_AMD_NICS, AMDSMI_STATUS_OUT_OF_RESOURCES);
+  if (ret == AMDSMI_STATUS_SUCCESS) {
+    // Keep the unexpected session out of later tests.
+    EXPECT_EQ(ShutDown(), AMDSMI_STATUS_SUCCESS);
+  }
+  ASSERT_EQ(ret, AMDSMI_STATUS_OUT_OF_RESOURCES) << "NIC discovery took every AI NIC";
+  EXPECT_EQ(NicContext(), nullptr) << "the failed init left the NIC context behind";
 }
 
 // An init whose GPU discovery fails also starts with a cleanup(), so the previous session's NIC
