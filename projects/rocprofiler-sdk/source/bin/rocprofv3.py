@@ -2500,6 +2500,35 @@ def run(app_args, args, **kwargs):
                 overwrite=True,
             )
 
+        se_mask = (
+            int_auto(args.att_shader_engine_mask)
+            if args.att_shader_engine_mask is not None
+            else 0x1
+        ) & 0xFFFFFFFF
+        enabled_se_count = bin(se_mask).count("1")
+        if enabled_se_count == 0:
+            fatal_error(
+                "Invalid --att-shader-engine-mask: must enable at least one shader engine."
+            )
+        if args.att_no_intercept and enabled_se_count > 1:
+            fatal_error(
+                f"--att-no-intercept only supports a single shader engine "
+                f"(got --att-shader-engine-mask={args.att_shader_engine_mask})."
+            )
+
+        att_buffer_size = (
+            int_auto(args.att_buffer_size)
+            if args.att_buffer_size is not None
+            else 0x18000000
+        )
+        min_att_buffer_size = max(1 << 20, enabled_se_count * (128 * 1024))
+        if att_buffer_size < min_att_buffer_size:
+            fatal_error(
+                f"--att-buffer-size ({att_buffer_size} bytes) is too small for "
+                f"{enabled_se_count} enabled shader engine(s); minimum is "
+                f"{min_att_buffer_size} bytes (1 MB overall and 128 KB per shader engine)."
+            )
+
         if args.att_shader_engine_mask:
             update_env(
                 "ROCPROF_ATT_PARAM_SHADER_ENGINE_MASK",

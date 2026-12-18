@@ -97,3 +97,39 @@ def test_resource_mode_invalid_json(launch, tmp_path):
     with pytest.raises(SystemExit) as exc:
         launch("-i", str(path))
     assert exc.value.code != 0
+
+
+@pytest.mark.parametrize("mask", ["0x3", "0xFFFFFFFF"])
+def test_att_no_intercept_rejects_multiple_ses(launch, mask):
+    with pytest.raises(SystemExit) as exc:
+        launch("--att-no-intercept", "--att-shader-engine-mask", mask)
+    assert exc.value.code != 0
+
+
+def test_att_no_intercept_accepts_single_se(launch):
+    env = launch("--att-no-intercept", "--att-shader-engine-mask", "0x4")
+    assert env["ROCPROF_ATT_NO_INTERCEPT"] == "1"
+    assert env["ROCPROF_ATT_PARAM_SHADER_ENGINE_MASK"] == "4"
+
+
+def test_att_buffer_size_rejects_too_small_for_se_mask(launch):
+    with pytest.raises(SystemExit) as exc:
+        launch(
+            "--att",
+            "--att-buffer-size",
+            "1048576",
+            "--att-shader-engine-mask",
+            "0xFFFFFFFF",
+        )
+    assert exc.value.code != 0
+
+
+def test_att_buffer_size_accepts_valid_for_se_mask(launch):
+    env = launch(
+        "--att",
+        "--att-buffer-size",
+        "4194304",
+        "--att-shader-engine-mask",
+        "0xFFFFFFFF",
+    )
+    assert env["ROCPROF_ATT_PARAM_BUFFER_SIZE"] == "4194304"
