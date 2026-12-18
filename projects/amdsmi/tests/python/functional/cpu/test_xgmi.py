@@ -84,7 +84,13 @@ class TestCpuXgmi(unittest.TestCase):
             self.common.print("\tNo CPU sockets on machine, unable to test with valid cpu handles.")
 
         # The original widths are restored from setUp / tearDown via CPU_STATE_ENTRIES.
-        read_accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+        # Firmware may reject the width read-back (HSMP status 0xFF invalid arguments or
+        # 0xFE invalid message); the driver surfaces both as INVAL on a valid CPU handle.
+        read_accept = [
+            amdsmi.AmdSmiStatus.SUCCESS,
+            amdsmi.AmdSmiStatus.NOT_SUPPORTED,
+            amdsmi.AmdSmiStatus.INVAL,
+        ]
         if not os.access("/dev/hsmp", os.R_OK):
             read_accept.append(amdsmi.AmdSmiStatus.NO_PERM)
         any_written = False
