@@ -105,6 +105,11 @@ CLK_LIMIT_METRIC_KEYS = {"SCLK": "gfx_0", "MCLK": "mem_0", "FCLK": "fclk_0"}
 # the driver accepts any MHz within range.
 CLK_LIMIT_MHZ_STEP = 10
 
+# --clk-limit value sent when no GPU the line targets can read the clock with
+# amdsmi_get_clock_info, so the CLI cannot write it and answers NOT_SUPPORTED
+# whatever the value.
+CLK_LIMIT_PLACEHOLDER_MHZ = 1000
+
 
 class TestCliBase(unittest.TestCase):
     """Base class for CLI functional tests.
@@ -198,6 +203,7 @@ class TestCliBase(unittest.TestCase):
     metric_named_data: dict
     partition_data: dict
     clk_freq: list
+    clk_readable: list
     gpus: list
     sub_args: dict
 
@@ -225,6 +231,7 @@ class TestCliBase(unittest.TestCase):
         TestCliBase.list_data = baseline["list_data"]
         TestCliBase.partition_data = baseline["partition_data"]
         TestCliBase.clk_freq = baseline["clk_freq"]
+        TestCliBase.clk_readable = baseline["clk_readable"]
         TestCliBase.gpus = baseline["gpus"]
         TestCliBase.sub_args = baseline["sub_args"]
         TestCliBase._initialized = True
@@ -296,7 +303,8 @@ class TestCliBase(unittest.TestCase):
             "FILE_LIMIT": [10],
             #'LEVEL': ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
         }
-        baseline["clk_freq"] = cls._read_clk_freq()
+        baseline["clk_readable"] = []
+        baseline["clk_freq"] = cls._read_clk_freq(baseline["clk_readable"])
         return baseline
 
     @classmethod
@@ -316,7 +324,7 @@ class TestCliBase(unittest.TestCase):
         return ["all", "0"] if nics else []
 
     @classmethod
-    def _read_clk_freq(cls):
+    def _read_clk_freq(cls, readable):
         """Per-GPU DPM clock tables, read from the library rather than the CLI.
 
         Neither CLI command can say how many levels are settable, and combining them
@@ -336,6 +344,11 @@ class TestCliBase(unittest.TestCase):
         it, and it is populated only when the table carries the ``S`` row, which is
         what decides the settable level indices.
 
+        Args:
+            readable: list this appends to, per GPU, the set of clock names
+                ``amdsmi_get_clock_info`` reads. ``set --clk-limit`` calls it before it
+                writes and stops where it fails, so only these clocks can be written.
+
         Returns:
             list: one dict per GPU, keyed by the CLI's clock names; a value is None
             when the device does not expose that clock.
@@ -352,12 +365,17 @@ class TestCliBase(unittest.TestCase):
         try:
             for processor in amdsmi.amdsmi_get_processor_handles():
                 entry = {}
+                readable.append(set())
                 for name, clk_type in clk_types.items():
+                    entry[name] = None
                     try:
-                        freq = amdsmi.amdsmi_get_clk_freq(processor, clk_type)
                         info = amdsmi.amdsmi_get_clock_info(processor, clk_type)
                     except amdsmi.AmdSmiLibraryException:
-                        entry[name] = None
+                        continue
+                    readable[-1].add(name)
+                    try:
+                        freq = amdsmi.amdsmi_get_clk_freq(processor, clk_type)
+                    except amdsmi.AmdSmiLibraryException:
                         continue
                     freq["has_deep_sleep"] = info["clk_deep_sleep"] != "N/A"
                     entry[name] = freq
@@ -676,8 +694,10 @@ class TestCliBase(unittest.TestCase):
 
         # Calculate and substitute in dependent values
         # Removes cmds that are invalid
+        untested_notes = set()
         for index, cmd_cond in enumerate(cmds):
             cmd, cond = cmd_cond
+            template, untested = cmd, None
             tolerated = self._lookup(self.SWEEP_TOLERATED_CODES, cmd)
             if tolerated is not None:
                 cond = [*ok, *tolerated]
@@ -747,27 +767,26 @@ class TestCliBase(unittest.TestCase):
                     nameStr == "{min_power}" or nameStr == "{avg_power}" or nameStr == "{max_power}"
                 ):
                     # For setting --power-cap
+                    gpu_limits = self.static_data["gpu_data"][gpu_index]["limit"]
                     # Stop at the match; a later iteration would overwrite it with "N/A".
                     for power_type in self.power_types:
                         if power_type in cmd:
-                            power_type = self.static_data["gpu_data"][gpu_index]["limit"][
-                                power_type
-                            ]
+                            limits = gpu_limits[power_type]
                             break
                     else:
-                        power_type = "N/A"
-                    if (
-                        power_type == "N/A"
-                        or not isinstance(power_type, dict)
-                        or power_type["min_power_limit"] == "N/A"
-                        or power_type["max_power_limit"] == "N/A"
-                    ):
+                        limits = "N/A"
+                    if not self._has_power_range(limits):
+                        # The CLI answers NOT_SUPPORTED for a sensor without a range before
+                        # it reads the value, so send this GPU's ppt0 range.
+                        limits = gpu_limits.get("ppt0", "N/A")
+                    if not self._has_power_range(limits):
                         cmd = ""
+                        untested = f"no power-cap range on GPU {gpu_index}"
                     else:
                         # The CLI clamps its lower bound to 1, so a reported min of 0
                         # is refused rather than being the smallest settable cap.
-                        min_power = max(power_type["min_power_limit"]["value"], 1)
-                        max_power = power_type["max_power_limit"]["value"]
+                        min_power = max(limits["min_power_limit"]["value"], 1)
+                        max_power = limits["max_power_limit"]["value"]
                         avg_power = int((min_power + max_power) / 2)
                         if nameStr == "{min_power}":
                             cmd = cmd.replace("{min_power}", str(min_power), 1)
@@ -786,11 +805,38 @@ class TestCliBase(unittest.TestCase):
                         )
                     else:
                         cmd = ""
+                        untested = f"no SCLK levels on GPU {gpu_index}"
                 elif "clk_limit" in nameStr:
                     clk_type, bound = CLK_LIMIT_TARGETS[nameStr]
-                    value = self._clk_limit_probe_value(
-                        self.metric_data["gpu_data"][gpu_index]["clock"], clk_type, bound
-                    )
+                    clocks = [gpu["clock"] for gpu in self.metric_data["gpu_data"]]
+                    indices = [gpu_index] if explicit_gpu else range(len(clocks))
+                    writable = [i for i in indices if clk_type in self.clk_readable[i]]
+                    # test_set restores a limit from the MIN and MAX metric reports.
+                    unrestorable = [
+                        str(i)
+                        for i in writable
+                        if self._clk_limit_value(clocks[i], clk_type, "MIN") is None
+                        or self._clk_limit_value(clocks[i], clk_type, "MAX") is None
+                    ]
+                    value = None
+                    if unrestorable:
+                        untested = (
+                            f"a {clk_type} {bound} write could not be restored on GPU "
+                            + ", ".join(unrestorable)
+                        )
+                    elif not writable:
+                        value = CLK_LIMIT_PLACEHOLDER_MHZ
+                    else:
+                        value = self._clk_limit_probe_value(clocks[gpu_index], clk_type, bound)
+                        if value is None and gpu_index not in writable:
+                            untested = (
+                                f"GPU {gpu_index}, which the line takes its value from, has no "
+                                f"{clk_type} range"
+                            )
+                        elif value is None:
+                            untested = (
+                                f"no {clk_type} {bound} value inside the range on GPU {gpu_index}"
+                            )
                     if value is None:
                         cmd = ""
                     else:
@@ -798,17 +844,18 @@ class TestCliBase(unittest.TestCase):
                 elif "clk_level" in nameStr:
                     clk_type = CLK_LEVEL_TYPES[nameStr]
                     count = self._clk_level_count(clk_type, gpu_index, explicit_gpu)
-                    if count:
-                        levels = " ".join(str(level) for level in range(count))
-                        cmd = cmd.replace(nameStr, f"{clk_type} {levels}", 1)
-                    else:
-                        cmd = ""
+                    # A GPU without this clock's levels answers NOT_SUPPORTED to level 0.
+                    levels = " ".join(str(level) for level in range(max(count, 1)))
+                    cmd = cmd.replace(nameStr, f"{clk_type} {levels}", 1)
                 elif nameStr.startswith("{profile_"):
                     profile = nameStr[len("{profile_") : -1]
                     if self._profile_supported(gpu_index, explicit_gpu, profile):
                         cmd = cmd.replace(nameStr, profile, 1)
                     else:
                         cmd = ""
+                        untested = (
+                            f"profile {profile} not listed by amd-smi static on every target GPU"
+                        )
                 elif nameStr == "{reset_profile}":
                     if self._profile_supported(gpu_index, explicit_gpu):
                         cmd = cmd.replace(nameStr, "--profile", 1)
@@ -816,34 +863,30 @@ class TestCliBase(unittest.TestCase):
                         cmd = ""
                 elif nameStr == "{soc_pstate}":
                     soc_pstate = self.static_data["gpu_data"][gpu_index]["soc_pstate"]
-                    if type(soc_pstate) is dict:
+                    if type(soc_pstate) is dict and int(soc_pstate["num_supported"]) > 0:
                         num_supported = int(soc_pstate["num_supported"])
-                        if num_supported > 0:
-                            current = int(soc_pstate["current_id"])
-                            if current == 0:
-                                num = num_supported - 1
-                            else:
-                                num = 0
-                            cmd = cmd.replace(nameStr, f"{num}", 1)
-                        else:
-                            cmd = ""
+                        num = num_supported - 1 if int(soc_pstate["current_id"]) == 0 else 0
                     else:
-                        cmd = ""
+                        # A GPU without SOC P-state policies answers NOT_SUPPORTED to policy 0.
+                        num = 0
+                    cmd = cmd.replace(nameStr, f"{num}", 1)
                 elif nameStr == "{xgmi_plpd}":
                     xgmi_plpd = self.static_data["gpu_data"][gpu_index]["xgmi_plpd"]
-                    if type(xgmi_plpd) is dict:
+                    if type(xgmi_plpd) is dict and int(xgmi_plpd["num_supported"]) > 0:
                         num_supported = int(xgmi_plpd["num_supported"])
-                        if num_supported > 0:
-                            current = int(xgmi_plpd["current_id"])
-                            if current == 0:
-                                num = num_supported - 1
-                            else:
-                                num = 0
-                            cmd = cmd.replace(nameStr, f"{num}", 1)
-                        else:
-                            cmd = ""
+                        num = num_supported - 1 if int(xgmi_plpd["current_id"]) == 0 else 0
                     else:
-                        cmd = ""
+                        # A GPU without XGMI PLPD policies answers NOT_SUPPORTED to policy 0.
+                        num = 0
+                    cmd = cmd.replace(nameStr, f"{num}", 1)
+            if untested:
+                option = template.split()[2]
+                if option == "{perf_determinism}":
+                    option = "--perf-determinism"
+                note = f"{self.tab}Untested ({untested}): amd-smi {cmd_name} {option}"
+                if note not in untested_notes:
+                    untested_notes.add(note)
+                    self.common.print(note)
             # The NIC path prints once and never loops, so the parser rejects --watch with --nic
             words = cmd.split()
             if "--nic" in words and ("--watch" in words):
@@ -1033,7 +1076,8 @@ class TestCliBase(unittest.TestCase):
 
         Returns:
             int: the highest settable level plus one, or 0 when the device does
-            not expose the clock -- in which case the caller drops the command.
+            not expose the clock -- in which case the caller sends level 0 and
+            expects NOT_SUPPORTED.
         """
         if clk_type == "PCIE":
             pcie_levels = self.static_data["gpu_data"][gpu_index]["bus"]["pcie_levels"]
@@ -1049,6 +1093,15 @@ class TestCliBase(unittest.TestCase):
                 # The deep-sleep row occupies a table slot but is not settable.
                 per_gpu.append(freq["num_supported"] - int(freq["has_deep_sleep"]))
         return min(per_gpu) if per_gpu else 0
+
+    @staticmethod
+    def _has_power_range(limits):
+        """Whether a ``static --limit`` power-cap entry reports both bounds."""
+        return (
+            isinstance(limits, dict)
+            and limits["min_power_limit"] != "N/A"
+            and limits["max_power_limit"] != "N/A"
+        )
 
     @staticmethod
     def _clk_limit_value(clocks, clk_type, bound):
