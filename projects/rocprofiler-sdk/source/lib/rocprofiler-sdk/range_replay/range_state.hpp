@@ -185,6 +185,10 @@ struct range_context_t
     uint64_t internal_corr_id = 0;
     uint64_t ancestor_corr_id = 0;
 
+    // Opened by rocprofiler_range_replay_host_run, which alone closes it: an end() called from the
+    // body would close the range under the running pass, and there is no jump target to return to.
+    bool opened_by_host_run = false;
+
     host_range_state_t host = {};
 };
 

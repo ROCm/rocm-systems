@@ -7,7 +7,8 @@ project(rocprofiler-sdk-range-replay-tests LANGUAGES C CXX)
 include(GoogleTest)
 
 # Range eligibility bookkeeping, divergence checking, snapshot digests, the queue hook's
-# early-return paths, the configuration path (rocprofiler_force_configure, the domain's
+# early-return paths, host_run's pass loop (with no GPU agent, its fences and device
+# restores are empty), the configuration path (rocprofiler_force_configure, the domain's
 # name/operation tables, the range API's no-service error returns), and the pass-loop
 # decisions and CONFIG/PASS/CLOSE user_data lifecycle are pure host logic with no GPU or
 # HSA runtime dependency, so these are plain CXX unit tests that run unconditionally. The
@@ -22,6 +23,7 @@ set(RANGE_REPLAY_TEST_SOURCES
     digest.cpp
     queue_hooks.cpp
     host_replay.cpp
+    host_run.cpp
     replay_window.cpp
     replay_configure.cpp
     replay_phases.cpp

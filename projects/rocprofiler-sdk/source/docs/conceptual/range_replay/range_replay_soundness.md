@@ -48,6 +48,7 @@ GPU dependencies so the table below can be unit tested directly.
 | The entry snapshot could not be captured | `SNAPSHOT_FAILED` | `begin` |
 | Nothing was dispatched in the application's own run | `NO_DISPATCH` | `end` |
 | Tool asked for one pass or none | `NO_PASS_COUNT` | `end` |
+| The body passed to `rocprofiler_range_replay_host_run` threw | `BODY_EXCEPTION` | when the exception reaches `host_run` |
 
 **First reason wins.** A declined range stops counting dispatches, and a later observation cannot
 mask the original cause.

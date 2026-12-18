@@ -75,6 +75,41 @@ Ranges are thread-scoped and do not nest. Calling ``rocprofiler_range_replay_beg
 without the macro observes the range but never re-executes it: the application runs the range once
 and ``CLOSE`` reports ``ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET``.
 
+Run a range body once per pass
+------------------------------
+
+``rocprofiler_range_replay_host_run()`` takes the range body as a function and calls it once per
+pass, with no ``sigsetjmp`` or ``siglongjmp``: the body's C++ objects are destroyed at the end of
+every pass, its locals need no ``volatile``, and any language that can pass a C function pointer can
+call it. It returns after ``CLOSE`` and remains available even when
+``ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO`` is defined.
+
+.. code-block:: cpp
+
+    static void time_steps(uint64_t pass, void* user_data)
+    {
+        // ... kernels, copies, host computation; pass is 0..N-1 ...
+        hipDeviceSynchronize();  // all GPU work complete before returning
+    }
+
+    rocprofiler_range_replay_host_track_memory(&host_state, sizeof(host_state));
+    rocprofiler_range_replay_host_run(iteration_index, time_steps, &solver);  // CONFIG once
+
+    // C++17: any callable, invoked as f(pass) or f(), by reference
+    rocprofiler::range_replay::host_run(iteration_index, [&](uint64_t pass) {
+        // ... the same body, with captures ...
+    });
+
+When the tool requests more than one pass at ``CONFIG``, the SDK restores device memory and
+registered host memory before each extra call. When the tool opts out (``pass_count_cb`` left
+``NULL`` or returning ``1``), the body runs once and ``CLOSE`` reports
+``ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT``. If the range cannot be opened, the body still
+runs once and the begin error is returned. ``begin``, ``end`` and ``host_run`` called from inside
+the body return ``ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT`` (nested ``roctxRangePushA`` calls
+behave as ordinary ROCTx markers). A body that throws closes the range with
+``ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION`` and the exception propagates. See
+:ref:`range-replay-host`.
+
 Operations and payload
 ----------------------
 
@@ -94,7 +129,8 @@ Cast ``record.payload`` to ``rocprofiler_callback_tracing_range_replay_data_t*``
    * - ``ROCPROFILER_RANGE_REPLAY_CONFIG``
      - ``PHASE_EXIT``
      - Configuration exchange complete. Both phases run inside
-       ``rocprofiler_range_replay_begin()``; the range has not executed yet.
+       ``rocprofiler_range_replay_begin()`` (or ``rocprofiler_range_replay_host_run()``, before the
+       first call of the body); the range has not executed yet.
    * - ``ROCPROFILER_RANGE_REPLAY_PASS``
      - ``PHASE_ENTER``
      - Read ``current_pass`` / ``total_passes``. Optionally call
@@ -163,5 +199,6 @@ See also
 * :ref:`range-replay-conceptual` — the model and its carve-outs
 * :ref:`range-replay-callback-api` — API contract
 * :ref:`range-replay-soundness` — what makes a range replayable
-* :ref:`range-replay-host` — host replay with ``sigsetjmp`` / ``siglongjmp``
+* :ref:`range-replay-host` — host replay with ``sigsetjmp`` / ``siglongjmp`` or
+  ``rocprofiler_range_replay_host_run``
 * :ref:`kernel-replay-sdk-api` — the single-dispatch counterpart

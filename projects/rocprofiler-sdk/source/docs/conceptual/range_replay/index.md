@@ -61,8 +61,12 @@ A tool that wants pass 0 measured configures its services normally and uses the 
 to change what is collected on the *re-executed* passes.
 
 The application's code is the program, so copies, memsets, multiple streams and agents, graph
-launches, balanced allocations and host calls are all part of every pass. See
-[Host range replay](range_replay_host.md) for the protocol, the application's contract, what is
+launches, balanced allocations and host calls are all part of every pass. Applications can mark
+ranges with the primary function-based ROCTx API (`roctxRangePushA` / `roctxRangePop` /
+`roctxTrackHostMemory`), run a range body through `rocprofiler_range_replay_host_run` (no
+`sigsetjmp`/`siglongjmp`), or use the optional `#ifdef`-guarded
+`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` macro side option. See
+[Host range replay](range_replay_host.md) for the protocols, the application's contract, what is
 restored, and what still declines.
 
 ## Soundness is checked, not enforced
@@ -168,9 +172,11 @@ interesting counters are.
 - **[Soundness and declining](range_replay_soundness.md)** — what makes a range replayable, the
   decline decision table and why each condition is checked, the cross-thread decline channel, and the
   optional divergence check.
-- **[Host range replay](range_replay_host.md)** — the `sigsetjmp` / `siglongjmp` path that re-runs
-  the application's own code per pass: the begin macro, registered host memory, the application's
-  contract, and the time-stepping integration test.
+- **[Host range replay](range_replay_host.md)** — the paths that re-run the application's own code
+  per pass: the primary ROCTx function-call front-end (`roctxRangePushA` / `roctxRangePop` /
+  `roctxTrackHostMemory`), callback-driven `rocprofiler_range_replay_host_run`, and the optional
+  `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` macro side option, plus registered host memory, the
+  application's contract, and the integration tests.
 - **[Performance](range_replay_performance.md)** — the cost model, why the fixed window cost is paid
   once per range rather than once per dispatch, how to read the phase timings, and why a declined
   range must never be timed.
