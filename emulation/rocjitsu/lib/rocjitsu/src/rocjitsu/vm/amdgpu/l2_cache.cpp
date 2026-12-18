@@ -16,6 +16,7 @@
 #include <bit>
 #include <cassert>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <optional>
 #include <span>

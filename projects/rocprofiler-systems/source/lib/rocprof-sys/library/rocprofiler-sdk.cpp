@@ -35,6 +35,7 @@
 #include "library/rocprofiler-sdk/domain_service.hpp"
 #include "library/rocprofiler-sdk/fwd.hpp"
 #include "library/rocprofiler-sdk/types.hpp"
+#include "library/runtime.hpp"
 #include "library/tracing.hpp"
 #include "rocprofiler-sdk.hpp"
 
@@ -1418,13 +1419,21 @@ extern "C"
     ompt_start_tool_result_t* ompt_start_tool(
         unsigned int omp_version, const char* runtime_version) ROCPROFSYS_PUBLIC_API;
 
-    // OMPT tool entry point. The OpenMP runtime calls this while holding its init lock,
-    // and offloading binaries call it from a static initializer, so the body is a plain
-    // forward with no initialization or library loading. A NULL result means
-    // rocprofiler-sdk declined the OMPT tool role and it stays with this library.
+    // OMPT tool entry point. The OpenMP runtime calls this while holding its init lock.
+    // For GPU-offload binaries, ompt_start_tool() fires from the offload library's
+    // DT_INIT_ARRAY before HSA triggers rocprofiler_configure(). Call setup() to force
+    // SDK initialization so rocprofiler_ompt_start_tool() finds the SDK ready.
+    // setup() checks rocprofiler_is_initialized() internally and is a no-op when the
+    // SDK is already running. Skip when ROCPROFSYS_USE_OMPT is off or when
+    // __tgt_register_lib is absent (not a GPU-offload binary).
     ompt_start_tool_result_t* ompt_start_tool(unsigned int omp_version,
                                               const char*  runtime_version)
     {
+        if(rocprofsys::get_env(rocprofsys::env_vars::USE_OMPT, false) &&
+           dlsym(RTLD_DEFAULT, "__tgt_register_lib") != nullptr)
+        {
+            rocprofsys::rocprofiler_sdk::setup();
+        }
         return rocprofiler_ompt_start_tool(omp_version, runtime_version);
     }
 #endif  // ROCPROFSYS_SDK_HAS_OMPT_START_TOOL

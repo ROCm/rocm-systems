@@ -7920,10 +7920,8 @@ class CodeGenerator:
             return '\n'.join(L)
 
         if cls == 'scalar_shader_cycles':
-            L.append('  auto *engine = wf.cu().engine();')
-            L.append('  uint64_t cycles = engine ? engine->global_time() : 0;')
             L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, cycles);'
+                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, wf.cu().simulation_tick());'
             )
             return '\n'.join(L)
 
@@ -17847,12 +17845,7 @@ class CodeGenerator:
                 requires_compute_unit = has_rj_arith_scalar or any(
                     self.semantics
                     and (s := self.semantics.instructions.get(i.name))
-                    and s.semantic_class
-                    in (
-                        'scalar_shader_cycles',
-                        'scalar_sendmsg_rtn',
-                        'vector_cvt_scale',
-                    )
+                    and s.semantic_class in ('scalar_sendmsg_rtn', 'vector_cvt_scale')
                     for i in all_insts
                 )
                 if requires_compute_unit:
@@ -18943,7 +18936,6 @@ class CodeGenerator:
             '#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"',
             '#include "rocjitsu/vm/amdgpu/cu/mem_state.h"',
             '#include "rocjitsu/vm/amdgpu/cu/register_access.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"',

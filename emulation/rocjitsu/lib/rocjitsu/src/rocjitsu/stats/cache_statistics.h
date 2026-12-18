@@ -3,9 +3,8 @@
 
 #pragma once
 
-#include "util/statistics.h"
+#include "util/statistics_metrics.h"
 
-#include <array>
 #include <cstdint>
 
 namespace rocjitsu {
@@ -18,29 +17,7 @@ namespace rocjitsu {
 /// These observations describe the functional cache model, not silicon counters.
 class CacheStatistics {
 public:
-  void bind(const stats::ScopeHandle &scope) {
-    *this = CacheStatistics{};
-    if (!scope)
-      return;
-    requests_ = scope->value.counter("cache.read_requests", "requests",
-                                     "Nonempty incoming read spans attempted, including retries");
-    bytes_ =
-        scope->value.counter("cache.read_bytes", "bytes", "Bytes in attempted incoming read spans");
-    hits_ = scope->value.counter("cache.read_hit_chunks", "chunks",
-                                 "Demand chunks served by resident bytes");
-    misses_ = scope->value.counter(
-        "cache.read_miss_chunks", "chunks",
-        "Demand lookups without usable resident bytes, including retried misses");
-    bypasses_ =
-        scope->value.counter("cache.read_bypass_chunks", "chunks",
-                             "Demand chunks bypassing cache lookup or forcing coherent refetch");
-    unavailable_probes_ = scope->value.counter("cache.peer_probe_unavailable", "requests",
-                                               "Peer probes refused before resident-byte lookup");
-    constexpr std::array bounds{1., 2., 4., 8., 16., 32., 64., 128., 256., 512., 1024., 4096.};
-    sizes_ = scope->value.histogram("cache.read_size", "bytes",
-                                    "Attempted incoming read span sizes", bounds);
-    observe_requests_ = requests_ || bytes_ || sizes_;
-  }
+  void bind(const stats::ScopeHandle &scope);
 
   bool observes_uncached_reads() const noexcept { return observe_requests_ || bypasses_; }
 

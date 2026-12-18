@@ -404,7 +404,7 @@ INSTANTIATE_TEST_SUITE_P(
         return std::format("{}_{}", std::get<0>(param_info.param).name, flags);
     });
 
-// HIPFILE_FORCE_BLOCKING_ASYNC (an AIS_TESTING-only hook) makes a stream take the blocking
+// HIPFILE_FORCE_BLOCKING_ASYNC (a HIPFILE_TESTING-only hook) makes a stream take the blocking
 // host-function async path even on hardware that supports stream wait values, so the fallback path
 // is exercised here instead of only on devices that lack wait-value support. The variable is read in
 // the stream constructor, so it must be set before hipFileStreamRegister.

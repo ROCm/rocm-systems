@@ -87,6 +87,7 @@
 #include "latency_profiler/CollTrace.h"
 #include "latency_profiler/CollTraceFunc.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
 #include "algorithms/dda/ipc/ipc_init.h"
 #include "algorithms/dda/fabric/fabric_init.h"
 #if defined(__x86_64__) || defined(_M_X64)
@@ -546,6 +547,7 @@ static ncclResult_t commFree(ncclComm_t comm) {
   /* commFree() should not involve any sync among ranks. */
   if (comm == NULL) return ncclSuccess;
 
+  NCCLCHECK(rcclDirectA2aAllReduceCommFini(comm));
   NCCLCHECK(ncclCeFinalize(comm));
   NCCLCHECK(ncclRmaCeFinalize(comm));
 
@@ -863,12 +865,21 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
   comm->ddaScratchIsVmm = false;
   comm->ddaPeerPtrsDev = nullptr;
   comm->ddaPeerPtrsHost = nullptr;
+  comm->ddaRegionLL = {};
+  comm->ddaRegionLL128 = {};
+  comm->ddaFabricScratchBase = nullptr;
+  comm->ddaFabricScratchTotalBytes = 0;
   comm->ddaIpcBarrierState = nullptr;
   comm->ddaFabricBarrierState = nullptr;
   comm->ddaFabricMemHandler = nullptr;
   comm->ddaFabricMaxBlocks = 0;
   comm->ddaLLEpochDev = nullptr;
   comm->ddaLLEpochLen = 0;
+  comm->directA2aScratch = nullptr;
+  comm->directA2aScratchBytes = 0;
+  comm->directA2aMaxBytes = 0;
+  comm->directA2aOneShotBytes = 0;
+  comm->directA2aGraph = false;
 
   comm->rank = rank;
   comm->nRanks = ndev;
@@ -3800,6 +3811,7 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
 
   NCCLCHECKGOTO(latency_profiler::collTraceInit(comm), res, fail);
   if (!job->parent && !job->isGrow) {
+    NCCLCHECKGOTO(rcclDirectA2aAllReduceCommInit(comm), res, fail);
     if (ncclDdaUseFabricPath(comm)) {
       NCCLCHECKGOTO(ncclDdaFabricCommInit(comm), res, fail);
     } else if (comm->nNodes == 1 && comm->nRanks == 8) {
@@ -4896,9 +4908,11 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
     }
     // [RCCL] The fp8 ReduceScatter summed in float reads its scratch on the user's stream, which the syncs above do
     // not cover. Its launches always record doneEvent last (ForceDoneEventOrdering), so wait for it before commFree
-    // releases the scratch. Not on abort: doneEvent also follows whatever the user queued before, which may never
-    // finish, and an abort must not wait on the user's stream.
-    if (comm->fp8RsWidenScratch != nullptr && comm->doneEvent != nullptr &&
+    // releases the scratch. DIRECT_A2A's sum kernel and two-shot copies read directA2aScratch on the user's stream
+    // the same way, and record (or fuse) doneEvent last whenever addon ordering is on; with ordering off the device
+    // sync just above covers them. Not on abort: doneEvent also follows whatever the user queued before, which may
+    // never finish, and an abort must not wait on the user's stream.
+    if ((comm->fp8RsWidenScratch != nullptr || comm->directA2aScratch != nullptr) && comm->doneEvent != nullptr &&
         !COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) {
       cudaError_t syncErr = cudaEventSynchronize(comm->doneEvent);
       if (syncErr != cudaSuccess) {

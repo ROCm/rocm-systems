@@ -21,6 +21,7 @@
 
 #include "embedded_schema.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cerrno>
@@ -386,9 +387,20 @@ int run_vfio_server_impl(const std::string &config_path,
     const config::KfdDeviceConfig &identity =
         loaded.devices.empty() ? loaded.device : loaded.devices[gpu_index];
     const std::string name = socket_paths.size() == 1 ? "pci" : std::format("pci{}", gpu_index);
-    auto *device =
-        static_cast<GpuPciDevice *>(machine_ptr->add_child(std::make_unique<GpuPciDevice>(
-            name, gpu_pci_spec_from_config(identity, loaded.pci), traces.back().get(), local_soc)));
+    auto spec = gpu_pci_spec_from_config(identity, loaded.pci);
+    // PCIe advertises completion per endpoint. Every other local requester
+    // must have a qualifying path to this GPU before the guest sees the bit.
+    const auto *fabric = machine_ptr->peer_memory_fabric();
+    const bool peer_atomics =
+        socket_paths.size() > 1 && fabric &&
+        std::ranges::all_of(loaded.devices, [&](const auto &requester) {
+          return requester.gpu_id == identity.gpu_id ||
+                 fabric->supports_functional_atomic(requester.gpu_id, identity.gpu_id);
+        });
+    spec.pcie.atomic_completer_32 = peer_atomics;
+    spec.pcie.atomic_completer_64 = peer_atomics;
+    auto *device = static_cast<GpuPciDevice *>(machine_ptr->add_child(
+        std::make_unique<GpuPciDevice>(name, spec, traces.back().get(), local_soc)));
     pci_devices.push_back(device);
     if (!device->usable()) {
       return 1;

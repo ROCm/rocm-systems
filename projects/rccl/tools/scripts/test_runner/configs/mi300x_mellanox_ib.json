@@ -1273,6 +1273,11 @@
           "test_filter": "DdaIpcEligibilityTest.*"
         },
         {
+          "name": "DirectA2aAllReduceEligibilityTest",
+          "description": "gfx1151 DIRECT_A2A AllReduce eligibility tests",
+          "test_filter": "DirectA2aAllReduceEligibilityTest.*:DirectA2aAllReduceEligibility.*"
+        },
+        {
           "name": "DdaAlltoAllThresholdTest",
           "description": "DDA AlltoAll 4 MiB threshold and host staging-byte unit tests for gfx942/gfx950",
           "test_filter": "DdaAlltoAllThresholdTest.*:DdaAlltoAllThreshold.*"
@@ -1285,7 +1290,7 @@
         {
           "name": "DdaFabricEligibilityTest",
           "description": "Dda Fabric eligibility and block-cap tests",
-          "test_filter": "DdaFabricEligibilityTest.*:DdaFabricLL128EligibilityTest.*:DdaFabricMaxBlocksTest.*:DdaFabricScratchSizingTest.*"
+          "test_filter": "DdaFabricEligibilityTest.*:DdaFabricLL128EligibilityTest.*:DdaFabricMaxBlocksTest.*:DdaFabricRegionLayoutTest.*:DdaFabricThresholdsTest.*"
         },
         {
           "name": "CeAlltoAllvEligibilityTest",
@@ -5679,7 +5684,7 @@
         },
         {
           "name": "GIN_DeviceMPI_Timeouts",
-          "description": "Device-side timeouts over the IB proxy: flush, flushAsync + wait, waitSignal (indexed and VA), waitCounter and their C entry points",
+          "description": "Device-side timeouts over the IB proxy: flush, flushAsync + wait, waitSignal (indexed and VA), waitCounter, and all of them in one test",
           "test_filter": "GinMPIDeviceTests.Timeout_*"
         }
       ]

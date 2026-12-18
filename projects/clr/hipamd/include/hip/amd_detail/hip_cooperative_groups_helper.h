@@ -259,7 +259,25 @@ __CG_STATIC_QUALIFIER__ bool is_valid() { return true; }
 
 __CG_STATIC_QUALIFIER__ void sync() {
   wait_async_copies();
-  __syncthreads();
+  // On targets where s_barrier_signal/s_barrier_wait are available (gfx12+),
+  // the AMDGPU backend lowers barrier_arrive()/barrier_wait() to those split
+  // instructions, while __syncthreads() lowers to the monolithic s_barrier.
+  // The two instruction sequences have different execution costs on gfx12+:
+  // s_barrier_signal + s_barrier_wait is not equivalent to s_barrier in
+  // latency or throughput.  Using __syncthreads() here would make sync()
+  // cheaper than arrive+wait on the same hardware, breaking the semantic
+  // guarantee that sync() and the arrive/wait pair provide equivalent
+  // synchronisation.  Fences are emitted unconditionally because any target
+  // where s_barrier_signal/wait are invocable also supports the fence builtin.
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_s_barrier_signal) &&
+      __builtin_amdgcn_is_invocable(__builtin_amdgcn_s_barrier_wait)) {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+    __builtin_amdgcn_s_barrier_signal(-1);
+    __builtin_amdgcn_s_barrier_wait(-1);
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
+  } else {
+    __syncthreads();
+  }
 }
 
 __CG_STATIC_QUALIFIER__ dim3 block_dim() {

@@ -8,6 +8,7 @@
 
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
 #include "rocjitsu/vm/amdgpu/cu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
@@ -17,7 +18,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
-#include "rocjitsu/vm/amdgpu/mes_engine.h"
+#include "rocjitsu/vm/amdgpu/mes/mes_engine.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_scheduler.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -37,6 +38,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace simdojo {
+class Topology;
+} // namespace simdojo
 
 namespace rocjitsu {
 namespace kmd {
@@ -146,8 +151,10 @@ public:
 
   /// @brief Wire L2 → HBM backing store links (call after engine build).
   void wire_backing(simdojo::Topology &topo);
-  /// @brief Set the architecture, or return failure while copy queues exist.
-  /// @details Rejection preserves both the architecture and the SDMA dialect.
+  /// @brief Select the architecture during serialized device assembly.
+  /// @details Active copy queues prevent replacement. A page-table format
+  /// change requires that only the internal identity space, if any, remains.
+  /// Rejection leaves the architecture, SDMA dialect and VM policy unchanged.
   /// Failure diagnostics are discarded when the emitter is omitted.
   util::Result set_arch(rocjitsu::IsaFamily arch, util::DiagnosticEmitter emit_error = {});
   rocjitsu::IsaFamily arch() const { return arch_; }
@@ -312,9 +319,12 @@ public:
   amdgpu::GpuQueueRegistry &queue_registry() { return queue_registry_; }
   const amdgpu::GpuQueueRegistry &queue_registry() const { return queue_registry_; }
 
-  /// @brief Return the SoC-owned MES semantic engine.
-  amdgpu::MesEngine &mes_engine() { return mes_engine_; }
-  const amdgpu::MesEngine &mes_engine() const { return mes_engine_; }
+  /// @brief Prepare a register-programmed queue with the same placement policy as MES.
+  using amdgpu::ComputeQueueBindingProvider::make_compute_request;
+
+  /// @brief Obtain the MES engine for a SoC with a modeled firmware interface.
+  /// @returns nullptr when the SoC has no supported MES interface.
+  [[nodiscard]] amdgpu::MesEngine *mes_engine();
 
   /// @brief Return the device-global GWS store shared by every CU of every XCD.
   /// @details GWS resources are device-global (one small register set per GPU),
@@ -366,9 +376,8 @@ private:
   void wire_gws_to_xcds();
   [[nodiscard]] bool install_internal_address_space(amdgpu::GpuMemory *memory);
   [[nodiscard]] std::optional<amdgpu::ComputeQueueBindingPlan>
-  make_aql(uint32_t queue_ordinal) override;
-  [[nodiscard]] std::optional<amdgpu::ComputeQueueBindingPlan>
-  make_pm4(uint32_t queue_ordinal, amdgpu::Pm4PacketCallbacks callbacks) override;
+  make_compute_plan(uint32_t ordinal, amdgpu::QueuePacketFormat format,
+                    amdgpu::Pm4PacketCallbacks callbacks) override;
 
   const simdojo::CompositeComponent *component_root_ = this;
   static inline std::atomic<uint32_t> next_gpu_id_{0};
@@ -385,7 +394,7 @@ private:
   std::shared_ptr<kmd::KmdDeviceOps> kmd_device_ops_;
   amdgpu::SdmaQueueScheduler sdma_queue_scheduler_;
   amdgpu::GpuQueueRegistry queue_registry_;
-  amdgpu::MesEngine mes_engine_;
+  std::unique_ptr<amdgpu::MesEngine> mes_engine_;
   std::vector<amdgpu::Xcd *> xcds_;
   std::vector<amdgpu::Iod *> iods_;
   amdgpu::GpuMemory *memory_ = nullptr;
