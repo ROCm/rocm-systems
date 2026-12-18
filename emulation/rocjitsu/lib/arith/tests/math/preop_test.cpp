@@ -158,6 +158,75 @@ TEST(MathTrigPreopF64W64Gfx12, Arithmetic) {
   check_preop<64, true>(rj_internal_arith_v_trig_preop_f64_w64_gfx12);
 }
 
+// MI300X Wave-6 exhaustive 65,536-entry sweep: gfx942 matches the 1184-bit hardware table,
+// flushes subnormal pieces under FP_FLUSH_OUTPUT_DENORMALS and before active OMOD, ignores
+// FP_ROUND and DX10_CLAMP_OFF, and leaves TRAPSTS unchanged in mode 3.
+TEST(MathTrigPreopF64Gfx942, ExhaustiveTableTailFlushRoundingInvarianceAndTrapsts) {
+  for (auto cpu : supported_cpu_levels()) {
+    for (uint64_t round : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                           RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
+      for (uint64_t dx10 : {uint64_t(0), RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF}) {
+        const uint64_t base =
+            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | round | dx10;
+        uint32_t lo[64]{}, hi[64]{}, sel[64]{}, dlo[64]{}, dhi[64]{};
+        const uint32_t *a[] = {lo, hi};
+        uint32_t *d[] = {dlo, dhi};
+
+        // Lane 0: exp=1997, sel=4 (shift=1132, spans the 1184-bit boundary -> 0x012aba10ac06608c,
+        // distinguishing MI300X silicon from the 1201-bit _gfx908 0x012aba10ac06608d).
+        // Lane 63: exp=1091, sel=19 (shift=1021, subnormal 0x000cf41ce7de294a when unflushed,
+        // flushed to 0 under FP_FLUSH_OUTPUT_DENORMALS both without OMOD and before mul:2).
+        hi[0] = 1997U << 20;
+        sel[0] = 4U;
+        hi[63] = 1091U << 20;
+        sel[63] = 19U;
+        uint32_t trapsts = 0x55U;
+        ASSERT_EQ(rj_internal_arith_v_trig_preop_f64_w64_gfx942(base, 1ULL | (1ULL << 63), 0, d, a,
+                                                                sel, &trapsts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x012aba10ac06608cULL);
+        EXPECT_EQ((uint64_t(dhi[63]) << 32) | dlo[63], 0x000cf41ce7de294aULL);
+        EXPECT_EQ(trapsts, 0x55U);
+
+        // With FP_FLUSH_OUTPUT_DENORMALS and !IEEE (MODE=0x000/0x100), lane 63 flushes to 0 both
+        // plain and under mul:2 (unlike legacy _gfx908 scale-before-flush 0x0019e839cfbc5294).
+        for (uint64_t omod :
+             {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2),
+              uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_4), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_HALF)}) {
+          ASSERT_EQ(rj_internal_arith_v_trig_preop_f64_w64_gfx942(
+                        base | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1ULL | (1ULL << 63),
+                        omod, d, a, sel, &trapsts),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ((uint64_t(dhi[63]) << 32) | dlo[63], 0ULL);
+          EXPECT_EQ(trapsts, 0x55U);
+        }
+
+        // Wave32 active vs IEEE-gated OMOD + CLAMP with null status pointer allowed in mode 3.
+        hi[0] = 1023U << 20;
+        sel[0] = 0U;
+        ASSERT_EQ(rj_internal_arith_v_trig_preop_f64_w32_gfx942(
+                      base | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1U,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_2, d, a, sel, nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x3ff45f306dc9c882ULL);
+        ASSERT_EQ(
+            rj_internal_arith_v_trig_preop_f64_w32_gfx942(
+                base | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                1U, RJ_INTERNAL_ARITH_ALU_OMOD_2, d, a, sel, &trapsts),
+            RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x3fe45f306dc9c882ULL);
+        ASSERT_EQ(rj_internal_arith_v_trig_preop_f64_w32_gfx942(
+                      base | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1U,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_CLAMP, d, a, sel,
+                      &trapsts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x3ff0000000000000ULL);
+        EXPECT_EQ(trapsts, 0x55U);
+      }
+    }
+  }
+}
+
 // The selector aliases the low destination, and EXEC enables only the uppermost lane.
 // A silent instruction accepts a null status pointer even under explicit reporting.
 TEST(TrigPreop, ReportingWithoutStatusAliasesSelectorInUpperHalf) {

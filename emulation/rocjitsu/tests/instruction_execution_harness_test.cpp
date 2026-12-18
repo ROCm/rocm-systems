@@ -4295,6 +4295,82 @@ TEST(Cdna4OmodExecutionTest, IeeeSuppressesTrigPreopOmod) {
   }
 }
 
+TEST(Cdna3OmodExecutionTest, TrigPreopMode3MatchesMi300x1184BitTableAndPreservesTrapsts) {
+  amdgpu::GpuMemory gpu_mem("cdna3_trig_preop_mode3_mem");
+  amdgpu::L2Cache l2("cdna3_trig_preop_mode3_l2");
+
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna3;
+  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 102;
+  cfg.vgprs_per_wf = 32;
+  cfg.lds_size_kb = 64;
+
+  auto cu = amdgpu::ComputeUnitCore::create("cdna3_trig_preop_mode3", cfg, &gpu_mem, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
+  ASSERT_NE(decoder, nullptr);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(3u);
+
+  const uint32_t vb = wf->vgpr_alloc().base;
+  // Lane 0: exp=1997, sel=4 (1184-bit table tail witness: 0x012aba10ac06608c).
+  // Lane 1: exp=1091, sel=19 (subnormal 0x000cf41ce7de294a when preserved, 0 when flushed).
+  cu->write_vgpr(vb + 0, 0, 0x55555555u);
+  cu->write_vgpr(vb + 1, 0, 1997u << 20);
+  cu->write_vgpr(vb + 2, 0, 4u);
+  cu->write_vgpr(vb + 0, 1, 0x55555555u);
+  cu->write_vgpr(vb + 1, 1, 1091u << 20);
+  cu->write_vgpr(vb + 2, 1, 19u);
+
+  const auto plain_words =
+      cdna3::build_vop3(cdna3::kVTrigPreopF64Vop3, {.vdst = 4, .src0 = 256, .src1 = 258});
+  std::unique_ptr<Instruction> plain(decode_valid(*decoder, plain_words.data()));
+  ASSERT_NE(plain, nullptr);
+  const auto mul2_words = cdna3::build_vop3(cdna3::kVTrigPreopF64Vop3,
+                                            {.vdst = 6, .src0 = 256, .src1 = 258, .omod = 1});
+  std::unique_ptr<Instruction> mul2(decode_valid(*decoder, mul2_words.data()));
+  ASSERT_NE(mul2, nullptr);
+
+  const auto read_f64 = [&](uint32_t reg, uint32_t lane) {
+    return static_cast<uint64_t>(cu->read_vgpr(vb + reg, lane)) |
+           (static_cast<uint64_t>(cu->read_vgpr(vb + reg + 1, lane)) << 32);
+  };
+
+  // MODE=0x2ff (IEEE=1, RTZ, F16/F64 denorms preserved) and MODE=0x1f0 (IEEE=0, DX10=1, preserved):
+  for (uint32_t mode : {0x2ffu, 0x1f0u}) {
+    wf->set_mode_raw(mode);
+    wf->set_trapsts(0x55u);
+    ASSERT_TRUE(cu->execute_instruction(plain.get(), *wf).succeeded());
+    ASSERT_TRUE(cu->execute_instruction(mul2.get(), *wf).succeeded());
+    EXPECT_EQ(read_f64(4, 0), 0x012ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(4, 1), 0x000CF41CE7DE294AULL);
+    EXPECT_EQ(read_f64(6, 0), 0x012ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(6, 1), 0x000CF41CE7DE294AULL);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+  }
+
+  // MODE=0x000 / 0x100 (IEEE=0, F16/F64 output denorms flushed): OMOD scales normal lane 0 and
+  // flushes subnormal lane 1 before scaling, while TRAPSTS stays untouched.
+  for (uint32_t mode : {0x000u, 0x100u}) {
+    wf->set_mode_raw(mode);
+    wf->set_trapsts(0x55u);
+    ASSERT_TRUE(cu->execute_instruction(plain.get(), *wf).succeeded());
+    ASSERT_TRUE(cu->execute_instruction(mul2.get(), *wf).succeeded());
+    EXPECT_EQ(read_f64(4, 0), 0x012ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(4, 1), 0ULL);
+    EXPECT_EQ(read_f64(6, 0), 0x013ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(6, 1), 0ULL);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+  }
+
+  if (!wf->is_halted()) {
+    wf->halt();
+  }
+}
+
 TEST(Cdna4OmodExecutionTest, MulUsesEffectiveOmodWithoutReporting) {
   amdgpu::GpuMemory gpu_mem("cdna4_mul_exception_omod_mem");
   amdgpu::L2Cache l2("cdna4_mul_exception_omod_l2");
