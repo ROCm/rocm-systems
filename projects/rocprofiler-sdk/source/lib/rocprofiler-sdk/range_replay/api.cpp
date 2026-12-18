@@ -84,20 +84,12 @@ end_range()
         return 0;
     }
 
-    // Only a host-replay range gets extra passes. A range the tool did not open for host replay has
-    // had its one execution, so close it. An earlier decline is reported as-is, opting out of
-    // passes stays NO_PASS_COUNT, and a tool that asked for passes without host_replay gets
-    // PACKET_REPLAY_UNSUPPORTED.
+    // Range did not enter host replay (tool opted out, or declined before entering host replay).
     auto ctx = range_context_t{};
     if(!take_range(ctx)) return -1;
 
-    auto status = ctx.record.status();
-    if(ctx.record.eligible())
-    {
-        status = ctx.plan.replay_requested
-                     ? ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED
-                     : ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT;
-    }
+    const auto status =
+        ctx.record.eligible() ? ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT : ctx.record.status();
     close_range(ctx, status, 0);
     return 0;
 }
@@ -105,7 +97,8 @@ end_range()
 }  // namespace range_replay
 }  // namespace rocprofiler
 
-extern "C" {
+extern "C"
+{
 rocprofiler_status_t
 rocprofiler_range_replay_begin(uint64_t range_id)
 {
@@ -148,7 +141,7 @@ rocprofiler_range_replay_begin(uint64_t range_id)
         ctx->record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH);
     }
 
-    if(ctx->plan.host_replay)
+    if(ctx->plan.replay_requested)
     {
         if(host_jmp_armed)
             range_replay::host::enter_range(*ctx, std::move(pending_regions));

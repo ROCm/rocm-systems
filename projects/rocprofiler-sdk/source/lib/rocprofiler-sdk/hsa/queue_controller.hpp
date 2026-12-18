@@ -205,9 +205,11 @@ private:
     common::Synchronized<serialization_refcount> _serialization_refcount;
 
     // See iterate_retiring_queues. A queue here is dereferenced only under this set's read lock,
-    // and destroy_queue removes it under the write lock before the Queue is freed.
-    common::Synchronized<std::unordered_set<const Queue*>> _retiring_queues         = {};
-    common::Synchronized<std::unordered_set<uint64_t>>     _retiring_timeout_agents = {};
+    // and destroy_queue removes it under the write lock before the Queue is freed (or parked in
+    // _timed_out_retiring_queues until its in-flight async handlers finish).
+    common::Synchronized<std::unordered_set<const Queue*>>            _retiring_queues = {};
+    mutable common::Synchronized<std::vector<std::unique_ptr<Queue>>> _timed_out_retiring_queues =
+        {};
 
     // Applies a +1/-1 to the refcount of each agent in `agents` (empty == all GPU agents) and
     // toggles only the serializers whose effective count crossed zero.

@@ -30,7 +30,11 @@ std::atomic<uint64_t> g_total_passes_seen{UINT64_MAX};
 std::atomic<int>      g_status{ROCPROFILER_RANGE_REPLAY_STATUS_LAST};
 
 // 0 means open-ended: the SDK keeps re-executing for as long as replay_continue_cb says to.
-uint64_t pass_count(uint64_t, rocprofiler_user_data_t) { return 0; }
+uint64_t
+pass_count(uint64_t, rocprofiler_user_data_t)
+{
+    return 0;
+}
 
 int
 replay_continue(uint64_t, uint64_t current_pass, uint64_t, rocprofiler_user_data_t)
@@ -52,7 +56,6 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
         case ROCPROFILER_RANGE_REPLAY_CONFIG:
             data->pass_count_cb      = pass_count;
             data->replay_continue_cb = replay_continue;
-            data->host_replay        = 1;
             g_configs.fetch_add(1);
             break;
         case ROCPROFILER_RANGE_REPLAY_PASS:

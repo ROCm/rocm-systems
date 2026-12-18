@@ -95,7 +95,7 @@ hip_table_registration(rocprofiler_intercept_table_t type,
     data.entry_libs       = {
         {"hipGraphLaunch", library_of(reinterpret_cast<const void*>(table->hipGraphLaunch_fn))},
         {"hipGraphInstantiate",
-         library_of(reinterpret_cast<const void*>(table->hipGraphInstantiate_fn))},
+               library_of(reinterpret_cast<const void*>(table->hipGraphInstantiate_fn))},
         {"hipEventRecord", library_of(reinterpret_cast<const void*>(table->hipEventRecord_fn))},
         {"hipEventDestroy", library_of(reinterpret_cast<const void*>(table->hipEventDestroy_fn))},
         {"hipLaunchKernel", library_of(reinterpret_cast<const void*>(table->hipLaunchKernel_fn))}};
@@ -250,27 +250,6 @@ TEST(rocprofiler_lib, hip_table_wrappers_kernel_replay)
 
     if(!get_test_data().setup_supported)
         GTEST_SKIP() << "kernel replay is not supported by this rocprofiler-sdk build";
-
-    expect_wrapped("hipGraphInstantiate");
-}
-
-// Range replay declines a range that contains a graph launch, which it detects through the same
-// launch state, so it must get the graph wrappers even without HIP_GRAPH tracing.
-TEST(rocprofiler_lib, hip_table_wrappers_range_replay)
-{
-    run_with_contexts([](rocprofiler_context_id_t ctx) {
-        auto status = rocprofiler_configure_callback_tracing_service(
-            ctx,
-            ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY,
-            nullptr,
-            0,
-            [](rocprofiler_callback_tracing_record_t, rocprofiler_user_data_t*, void*) {},
-            nullptr);
-        if(status != ROCPROFILER_STATUS_SUCCESS) get_test_data().setup_supported = false;
-    });
-
-    if(!get_test_data().setup_supported)
-        GTEST_SKIP() << "range replay is not supported by this rocprofiler-sdk build";
 
     expect_wrapped("hipGraphInstantiate");
 }

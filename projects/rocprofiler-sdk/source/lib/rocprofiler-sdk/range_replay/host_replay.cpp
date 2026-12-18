@@ -168,9 +168,8 @@ fence_agent(hsa_agent_t agent, const hsa::replay_deadline_t& deadline)
 // declines the range rather than aborting the application: a snapshot or restore taken while that
 // work runs would race it.
 bool
-fence_all(range_context_t& ctx)
+fence_all(range_context_t& ctx, const hsa::replay_deadline_t& deadline)
 {
-    const auto deadline = hsa::replay_deadline_t{ctx.host.fence_budget};
     for(const auto& agent : ctx.host.agents)
     {
         if(fence_agent(agent.hsa_agent, deadline)) continue;
@@ -180,7 +179,7 @@ fence_all(range_context_t& ctx)
             agent.agent_id.handle,
             std::chrono::duration<double>{ctx.host.fence_budget}.count(),
             ctx.record.range_id());
-        ctx.record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
+        ctx.record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT);
         return false;
     }
     return true;
@@ -274,7 +273,9 @@ constexpr int max_refences = 8;
 // advances the epoch under the reader lock, so with the writer locks held nothing is mid-submit.
 // A range that declines here still gets the locks; the caller sees the decline in its record.
 std::vector<std::unique_lock<std::shared_mutex>>
-lock_after_fence(range_context_t& ctx, std::vector<uint64_t> fenced_epochs)
+lock_after_fence(range_context_t&              ctx,
+                 std::vector<uint64_t>         fenced_epochs,
+                 const hsa::replay_deadline_t& deadline)
 {
     for(int refences = 0;; ++refences)
     {
@@ -291,7 +292,7 @@ lock_after_fence(range_context_t& ctx, std::vector<uint64_t> fenced_epochs)
         }
         guards.clear();
         fenced_epochs = submit_epochs(ctx.host);
-        if(!fence_all(ctx)) return lock_agents(ctx.host);
+        if(!fence_all(ctx, deadline)) return lock_agents(ctx.host);
     }
 }
 
@@ -398,8 +399,9 @@ try
     // Fence before taking the writer locks: the barrier rings the intercept queue's doorbell, which
     // needs that queue's ROCr intercept lock. Another thread can hold that lock while it waits in
     // WriteInterceptor for this agent's reader lock.
-    const auto epochs = submit_epochs(host);
-    if(!fence_all(ctx))
+    const auto deadline = hsa::replay_deadline_t{ctx.host.fence_budget};
+    const auto epochs   = submit_epochs(host);
+    if(!fence_all(ctx, deadline))
     {
         host.agents.clear();
         return;
@@ -408,7 +410,7 @@ try
 
     // A foreign dispatch publishes its decline before it takes the reader lock, so after the
     // writer locks are held, any dispatch that slipped in after the fence is visible here.
-    const auto guards = lock_after_fence(ctx, epochs);
+    const auto guards = lock_after_fence(ctx, epochs, deadline);
     fold_external_decline(ctx);
     if(!ctx.record.eligible())
     {
@@ -501,8 +503,9 @@ finish_pass(range_context_t& ctx)
     // checks below see settled memory. The writer locks are taken just before the restore. A tail
     // that outlasts the fence budget declines the range, and the eligibility check below finishes
     // it after PASS exit.
-    const auto epochs = submit_epochs(host);
-    if(host.snapshot_taken) fence_all(ctx);
+    const auto deadline = hsa::replay_deadline_t{ctx.host.fence_budget};
+    const auto epochs   = submit_epochs(host);
+    if(host.snapshot_taken) fence_all(ctx, deadline);
     // Writes the application made during the pass are already in this count. A tool callback that
     // copies afterwards moves it, and that copy is not waited on by the compute-queue fence.
     const auto writes_at_fence =
@@ -531,7 +534,7 @@ finish_pass(range_context_t& ctx)
     // memory.
     auto settle_callback_gpu_work = [&]() {
         if(executable_guard.owns_lock()) executable_guard.unlock();
-        auto guards = lock_after_fence(ctx, epochs);
+        auto guards = lock_after_fence(ctx, epochs, deadline);
         guards.clear();
         executable_guard.lock();
         fold_external_decline(ctx);
@@ -610,7 +613,7 @@ finish_pass(range_context_t& ctx)
     // its decline before taking the reader lock, so none can be in flight during the restore. GPU
     // work the callbacks submitted after the fence is caught by the epoch check and fenced again.
     if(executable_guard.owns_lock()) executable_guard.unlock();
-    auto guards = lock_after_fence(ctx, epochs);
+    auto guards = lock_after_fence(ctx, epochs, deadline);
     executable_guard.lock();
     fold_external_decline(ctx);
     decline_if_callback_copied();

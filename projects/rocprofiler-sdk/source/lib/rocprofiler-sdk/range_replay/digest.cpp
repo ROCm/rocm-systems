@@ -119,7 +119,7 @@ snapshot_digests(const kernel_replay::memory_snapshot::snapshot_t& snapshot)
 bool
 divergence_check_enabled()
 {
-    static const bool _enabled = common::get_env("ROCPROF_RANGE_REPLAY_VERIFY", false);
+    static const bool _enabled = common::get_env("ROCPROFILER_RANGE_REPLAY_VERIFY", false);
     return _enabled;
 }
 }  // namespace range_replay

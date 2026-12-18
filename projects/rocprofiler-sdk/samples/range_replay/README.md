@@ -47,7 +47,7 @@ idempotent. Two separate checks use it, and they verify different things:
   sample checks it, including the ones where no pass runs.
 - **`divergence_count == 0` at `CLOSE`** says the range was **repeatable**: the state after the
   final replayed pass matched the state the application's own execution left behind. It needs
-  `ROCPROF_RANGE_REPLAY_VERIFY=1`, which the `range-replay-basic` CTest target sets.
+  `ROCPROFILER_RANGE_REPLAY_VERIFY=1`, which the `range-replay-basic` CTest target sets.
 
 `RR_APP_MODE` selects how the application opens the range (the CTest targets set it):
 
@@ -60,11 +60,11 @@ idempotent. Two separate checks use it, and they verify different things:
 
 | Sample | Tool asks for | CLOSE status | Shows |
 |---|---|---|---|
-| `range-replay-basic` | 4 passes, `host_replay` | `REPLAYED` | The whole loop: one CONFIG, three PASS callbacks (passes 1-3), one CLOSE, and a zero divergence count. |
-| `range-replay-counters` | 4 passes, `host_replay`, a counter per pass | `REPLAYED` | The reason to replay a range: pass 0 collects `SQ_WAVES`, pass 1 `GRBM_COUNT`, pass 2 `GRBM_GUI_ACTIVE`, pass 3 `SQ_WAVES` again, each over the same three dispatches. |
+| `range-replay-basic` | 4 passes | `REPLAYED` | The whole loop: one CONFIG, three PASS callbacks (passes 1-3), one CLOSE, and a zero divergence count. |
+| `range-replay-counters` | 4 passes, a counter per pass | `REPLAYED` | The reason to replay a range: pass 0 collects `SQ_WAVES`, pass 1 `GRBM_COUNT`, pass 2 `GRBM_GUI_ACTIVE`, pass 3 `SQ_WAVES` again, each over the same three dispatches. |
 | `range-replay-early-exit` | open-ended passes, stopped by `replay_continue_cb` | `REPLAYED` | `pass_count_cb` returns 0 and `replay_continue_cb` decides after each pass whether to run another. |
 | `range-replay-opt-out` | nothing | `NO_PASS_COUNT` | Leaving `pass_count_cb` NULL is the per-range opt-out: the range is still opened, tracked and closed, but no pass runs. |
-| `range-replay-decline` | 4 passes, `host_replay`, application runs `unarmed` | `HOST_JMP_NOT_SET` | A range the SDK declines. CLOSE names the reason, no PASS callback is raised, and the application's result is untouched. |
+| `range-replay-decline` | 4 passes, application runs `unarmed` | `HOST_JMP_NOT_SET` | A range the SDK declines. CLOSE names the reason, no PASS callback is raised, and the application's result is untouched. |
 
 `range-replay-decline` is the shape every decline takes, not a special case. A host-replay range is
 declined when another thread dispatches or copies to a device while it is open, when a device
@@ -74,14 +74,12 @@ them reach the tool the same way: the application's live run completes normally,
 why the extra passes were skipped. The sample triggers `HOST_JMP_NOT_SET` because it is the one
 decline an application can provoke deterministically on a single GPU.
 
-A tool that does not set `host_replay` also gets one execution, closed with
-`PACKET_REPLAY_UNSUPPORTED`. That path is covered by `tests/range-replay-host`, which also holds the
-heavier host replay integration tests (several streams, copies, a HIP graph, scratch allocations,
-local counter stops and fence timeouts).
+Heavier host replay integration tests (several streams, copies, a HIP graph, scratch allocations,
+local counter stops and fence timeouts) live in `tests/range-replay-host`.
 
 ## Divergence checking
 
-Set `ROCPROF_RANGE_REPLAY_VERIFY=1` to have the SDK hash the snapshot regions after the final pass
+Set `ROCPROFILER_RANGE_REPLAY_VERIFY=1` to have the SDK hash the snapshot regions after the final pass
 and compare them against the state the application's own execution produced. CLOSE then reports
 `divergence_count`: the number of regions that differed. A non-zero count means the range is not
 self-contained under the snapshot's coverage, so per-pass measurements describe different inputs.
@@ -104,7 +102,7 @@ Or manually:
 
 ```bash
 export LD_PRELOAD=./librange-replay-basic-client.so
-ROCPROF_RANGE_REPLAY_VERIFY=1 ./range-replay-basic
+ROCPROFILER_RANGE_REPLAY_VERIFY=1 ./range-replay-basic
 ```
 
 ## See also

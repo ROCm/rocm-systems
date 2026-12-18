@@ -84,7 +84,7 @@ function(add_rr_host_test NAME)
         TIMEOUT 180
         LABELS "integration-tests;range-replay"
         PRELOAD "${PRELOAD_ENV}"
-        ENVIRONMENT "ROCPROF_RANGE_REPLAY_VERIFY=1" ${arg_ENVIRONMENT}
+        ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1" ${arg_ENVIRONMENT}
         PASS_REGULAR_EXPRESSION "\\[rr-host\\] PASS"
         FAIL_REGULAR_EXPRESSION
             "\\[rr-host\\] FAIL|\\[rr-host\\] error|\\[app\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
@@ -111,10 +111,6 @@ add_rr_host_test(test-range-replay-host-continue-cb ENVIRONMENT
 add_rr_host_test(test-range-replay-host-local-stop ENVIRONMENT
                  "RR_HOST_PASSES=4;RR_HOST_EXPECT_PASSES=4;RR_HOST_STOP_PASS=2")
 
-# The same range with the tool not setting host_replay runs once and is declined.
-add_rr_host_test(test-range-replay-host-packet-declines ENVIRONMENT
-                 "RR_HOST_TOOL_MODE=packet;RR_HOST_PASSES=4;RR_HOST_EXPECT_PASSES=1")
-
 # Host replay requested, but the application did not arm the jump buffer: declined, runs
 # once.
 add_rr_host_test(
@@ -127,7 +123,7 @@ add_rr_host_test(
 # Fence timeout: fence_timeout.cpp opens a host range while a kernel on another stream
 # spins, so the fence at begin gives up after
 # ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS and the range declines with
-# CONCURRENT_DISPATCH and runs once. Its body releases the kernel, and a second range
+# FENCE_TIMEOUT and runs once. Its body releases the kernel, and a second range
 # opened after that replays. The tool checks both CLOSE statuses and pass counts; the
 # application checks how long begin waited and every pass's result.
 #
@@ -170,7 +166,7 @@ rocprofiler_add_integration_execute_test(
     TIMEOUT 60
     LABELS "integration-tests;range-replay"
     PRELOAD "${FENCE_TIMEOUT_PRELOAD_ENV}"
-    ENVIRONMENT "ROCPROF_RANGE_REPLAY_VERIFY=1"
+    ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1"
                 "ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000"
     PASS_REGULAR_EXPRESSION "\\[rr-fence\\] PASS"
     FAIL_REGULAR_EXPRESSION

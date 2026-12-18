@@ -658,15 +658,17 @@ QueueController::destroy_queue(hsa_queue_t* id)
     // handler may still be running, and skip ~Queue()'s duplicate sync() after _unretire.
     const auto remaining      = owned->sync();
     owned->_synced_in_destroy = true;
+    if(owned->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(owned->block_signal);
     if(remaining != 0)
     {
-        const auto agent_handle = owned->get_agent().get_hsa_agent().handle;
-        _retiring_timeout_agents.wlock(
-            [agent_handle](auto& agents) { agents.emplace(agent_handle); });
+        // Keep the Queue wrapper alive until its in-flight completion handler(s) decrement
+        // _active_kernels to 0. has_retirement_timeout() reaps drained entries, so the agent is
+        // only blocked while a handler is actually still running.
+        _timed_out_retiring_queues.wlock(
+            [&owned](auto& queues) { queues.emplace_back(std::move(owned)); });
         ROCP_WARNING << "queue destroy proceeding after sync timed out; a "
                         "completion callback may still be in flight";
     }
-    if(owned->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(owned->block_signal);
 }
 
 ClientID
@@ -984,8 +986,29 @@ QueueController::iterate_retiring_queues(const queue_iterator_cb_t& cb) const
 bool
 QueueController::has_retirement_timeout(hsa_agent_t agent) const
 {
-    return _retiring_timeout_agents.rlock(
-        [agent](const auto& agents) { return agents.count(agent.handle) != 0; });
+    if(_timed_out_retiring_queues.rlock([](const auto& queues) { return queues.empty(); }))
+        return false;
+
+    auto drained      = std::vector<std::unique_ptr<Queue>>{};
+    auto still_active = false;
+    _timed_out_retiring_queues.wlock([&](auto& queues) {
+        auto write_itr = queues.begin();
+        for(auto itr = queues.begin(); itr != queues.end(); ++itr)
+        {
+            if((*itr)->async_in_flight() == 0)
+            {
+                drained.emplace_back(std::move(*itr));
+            }
+            else
+            {
+                if((*itr)->get_agent().get_hsa_agent().handle == agent.handle) still_active = true;
+                if(write_itr != itr) *write_itr = std::move(*itr);
+                ++write_itr;
+            }
+        }
+        queues.erase(write_itr, queues.end());
+    });
+    return still_active;
 }
 
 void

@@ -413,8 +413,8 @@ typedef enum rocprofiler_kernel_replay_operation_t  // NOLINT(performance-enum-s
  *
  * CONFIG is delivered from ::rocprofiler_range_replay_begin (enter before the range opens, exit
  * after the pass count is known). PASS is delivered once per re-executed pass (enter before the
- * recorded dispatches are submitted, exit after they complete); the application's own execution of
- * the range is pass 0 and raises no PASS callback. CLOSE is delivered once from
+ * application re-enters the range, exit after that pass finishes); the application's own execution
+ * of the range is pass 0 and raises no PASS callback. CLOSE is delivered once from
  * ::rocprofiler_range_replay_end and carries the replay outcome.
  *
  * A vetoable pre-replay operation is anticipated as future work, for the point after a range's
@@ -920,7 +920,7 @@ static inline uint64_t
 rocprofiler_record_header_compute_hash(uint32_t category, uint32_t kind)
 {
     uint64_t value = category;
-    value |= ((uint64_t)(kind)) << 32;
+    value |= ((uint64_t) (kind)) << 32;
     return value;
 }
 
