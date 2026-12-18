@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
-#include "rocjitsu/isa/isa_family.h"
-
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/operand.h"
+
+#include <algorithm>
 
 namespace rocjitsu::amdgpu {
 std::string_view wait_counter_name(WaitCounterKind counter) {
@@ -135,8 +136,28 @@ WaitCounterPolicy::executed_wait_fields(const Instruction &inst, rocjitsu::IsaFa
   return explicit_wait_fields(inst, arch);
 }
 
-[[nodiscard]] util::FailureOr<std::optional<WaitFields>>
+const Operand *WaitCounterPolicy::relative_wait_operand(const Instruction &inst,
+                                                        rocjitsu::IsaFamily arch) {
+  if (arch != rocjitsu::IsaFamily::Rdna1 && arch != rocjitsu::IsaFamily::Rdna2) {
+    return nullptr;
+  }
+  const auto name = inst.mnemonic();
+  if (name != "s_waitcnt_vmcnt" && name != "s_waitcnt_lgkmcnt" && name != "s_waitcnt_expcnt" &&
+      name != "s_waitcnt_vscnt") {
+    return nullptr;
+  }
+  const Operand *op = inst.src_operand(0);
+  return op && !scalar_selector_is_null(arch, op->encoding_value()) ? op : nullptr;
+}
+
+util::FailureOr<std::optional<WaitFields>>
 WaitCounterPolicy::explicit_wait_fields(const Instruction &inst, rocjitsu::IsaFamily arch) {
+  return explicit_wait_fields(inst, arch, {});
+}
+
+[[nodiscard]] util::FailureOr<std::optional<WaitFields>>
+WaitCounterPolicy::explicit_wait_fields(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                        std::span<const uint32_t> relative_scalar_values) {
   const auto model = waitcnt_model(arch);
   if (model.failed()) {
     return util::Result::failure();
@@ -207,19 +228,29 @@ WaitCounterPolicy::explicit_wait_fields(const Instruction &inst, rocjitsu::IsaFa
     if (!selector || !imm) {
       return std::nullopt;
     }
-    if (!scalar_selector_is_null(arch, *selector)) {
-      return std::nullopt;
-    }
-    const uint32_t value = *imm;
+    WaitCounterKind counter = WaitCounterKind::Ds;
     if (operation == Operation::S_WAITCNT_VMCNT) {
-      set_field(WaitCounterKind::Load, value);
+      counter = WaitCounterKind::Load;
     } else if (operation == Operation::S_WAITCNT_VSCNT) {
-      set_field(WaitCounterKind::Store, value);
+      counter = WaitCounterKind::Store;
     } else if (operation == Operation::S_WAITCNT_EXPCNT) {
-      set_field(WaitCounterKind::Exp, value);
-    } else {
-      set_field(WaitCounterKind::Ds, value);
+      counter = WaitCounterKind::Exp;
     }
+    uint32_t threshold = *imm;
+    if (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2) {
+      const auto mask = *counter_no_wait_value(arch, counter).value();
+      threshold = relative_wait_threshold(0, *imm, mask);
+      if (relative_wait_operand(inst, arch)) {
+        if (relative_scalar_values.empty()) {
+          return fields;
+        }
+        threshold = 0;
+        for (uint32_t scalar : relative_scalar_values) {
+          threshold = std::max(threshold, relative_wait_threshold(scalar, *imm, mask));
+        }
+      }
+    }
+    set_field(counter, threshold);
     return fields;
   }
 

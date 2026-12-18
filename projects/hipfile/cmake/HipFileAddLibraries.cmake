@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 
+include_guard(GLOBAL)
+
 include(HipFileCompilerOptions)
 include(CheckLinkerFlag)
 
@@ -90,7 +92,10 @@ function(hipfile_add_libraries)
         )
         target_link_libraries(${arg_NAME} PRIVATE ${CUFILE_LIBRARY})
     endif()
-    target_link_libraries(${arg_NAME} PRIVATE hip::host)
+
+    # PUBLIC, since the public header includes <hip/hip_runtime_api.h>,
+    # which needs hip::host's include directory and platform definition
+    target_link_libraries(${arg_NAME} PUBLIC hip::host)
 
     # Add link options (mainly for hardening)
     check_linker_flag(CXX "-Wl,-z,noexecstack" LINKER_SUPPORTS_NOEXECSTACK)

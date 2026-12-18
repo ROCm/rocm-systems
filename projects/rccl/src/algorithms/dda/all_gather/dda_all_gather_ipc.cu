@@ -28,10 +28,11 @@ using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
 
-// Single source of the launch geometry: grid/block for a byte payload. The
-// kernel is instantiated for int8_t, so `bytes` is the per-block element count.
-static inline std::pair<dim3, dim3> ddaAllGatherIpcGeom(size_t bytes) {
-  return dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch());
+// Single source of the launch geometry: grid/block for a byte payload, or the arch table's rule for the gathered
+// total. The kernel is instantiated for int8_t, so `bytes` is the per-rank element count.
+static inline std::pair<dim3, dim3> ddaAllGatherIpcGeom(const ncclComm* comm, size_t bytes) {
+  return nccl_dda_detail::ddaIpcTunedGeom(rcclDdaIpcGeomTable(comm), ncclFuncAllGather, bytes * kDdaNranks,
+                                          dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch()));
 }
 
 template <typename T>
@@ -50,7 +51,7 @@ static ncclResult_t ncclAllGatherDdaIpcTyped(const void* sendbuff, void* recvbuf
   }
 
   // sendcount is already the byte count (kernel instantiated for int8_t).
-  auto gridBlock = ddaAllGatherIpcGeom(sendcount);
+  auto gridBlock = ddaAllGatherIpcGeom(comm, sendcount);
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 
@@ -65,10 +66,15 @@ static ncclResult_t ncclAllGatherDdaIpcTyped(const void* sendbuff, void* recvbuf
   T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, sendcount * sizeof(T), &banked);
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllGatherIpc<T, kDdaNranks, false, true>
-                                : &dda::common::ddaAllGatherIpc<T, kDdaNranks, false>),
-                        grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
-                        static_cast<T*>(recvbuff), sendcount, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+  // This rank's instance: aligned when both of its buffers are.
+  dda::common::ddaPickAligned(dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff), [&](auto a) {
+    constexpr bool kAligned = decltype(a)::value;
+    hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllGatherIpc<T, kDdaNranks, false, true, kAligned>
+                                  : &dda::common::ddaAllGatherIpc<T, kDdaNranks, false, false, kAligned>),
+                          grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
+                          static_cast<T*>(recvbuff), sendcount, static_cast<const T*>(sendbuff), comm->rank,
+                          barrierHost);
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -110,16 +116,13 @@ bool ncclAllGatherDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
     return false;
   }
 
-  if (!dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
-    return false;
-  }
+  // No buffer pointer is read, so every rank decides alike; the launch picks each rank's aligned or unaligned kernel.
 
   return true;
 }
 
 uint32_t ncclAllGatherDdaIpcBlocks(ncclComm* comm, size_t sendcount, ncclDataType_t datatype) {
-  (void)comm;
-  const auto grid = ddaAllGatherIpcGeom(sendcount * ncclTypeSize(datatype)).first;
+  const auto grid = ddaAllGatherIpcGeom(comm, sendcount * ncclTypeSize(datatype)).first;
   return grid.x * grid.y;
 }
 

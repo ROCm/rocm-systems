@@ -170,6 +170,7 @@ enum EINST
     try_lock,
     unlock,
     barrier_join,
+    wmma_xdl_32 = 142,
     icpref = 150,
     kcpref,
     salu_float3,
@@ -191,14 +192,14 @@ enum EINST
     tdm_other_simd,
     lds_async_barrier,
     cluster_barrier_signal,
-    reserved_valu_16,
-    reserved_valu_32,
+    wmma_dpfp_16,
+    wmma_dpfp_32,
     wmma_spfp_16,
     wmma_xdl_8,
     wmma_xdl_16,
-    reserved_valu_1,
-    reserved_valu_4,
-    reserved_valu_2,
+    valu_dpmacc_1,
+    valu_dpmacc_4,
+    valu_dpmacc_1b,
     wmma_ld_scale,
     wmma_xdl_4,
     valu_dpmacc_32 = 187,
@@ -329,6 +330,7 @@ static instruction_table_t& table_map_to_common_type =
     {(int) EINST::wmma_xdl_4,             {WaveInstCategory::VALU, 4}           },
     {(int) EINST::wmma_xdl_8,             {WaveInstCategory::VALU, 8}           },
     {(int) EINST::wmma_xdl_16,            {WaveInstCategory::VALU, 16}          },
+    {(int) EINST::wmma_xdl_32,            {WaveInstCategory::VALU, 32}          },
     {(int) EINST::wmma_ld_scale,          {WaveInstCategory::LD_SCALE, 1}       },
     {(int) EINST::valu_dpmacc_32,         {WaveInstCategory::VALU, 32}          },
 
@@ -347,11 +349,11 @@ static instruction_table_t& table_map_to_common_type =
     {(int) EINST::flat_other_simd_5,      {WaveInstCategory::FLAT_OTHER_SIMD, 5}},
     {(int) EINST::flat_other_simd_6,      {WaveInstCategory::FLAT_OTHER_SIMD, 6}},
 
-    {(int) EINST::reserved_valu_1,        {WaveInstCategory::VALU, 1}           },
-    {(int) EINST::reserved_valu_2,        {WaveInstCategory::VALU, 2}           },
-    {(int) EINST::reserved_valu_4,        {WaveInstCategory::VALU, 4}           },
-    {(int) EINST::reserved_valu_16,       {WaveInstCategory::VALU, 16}          },
-    {(int) EINST::reserved_valu_32,       {WaveInstCategory::VALU, 32}          }
+    {(int) EINST::valu_dpmacc_1,          {WaveInstCategory::VALU, 1}           },
+    {(int) EINST::valu_dpmacc_1b,         {WaveInstCategory::VALU, 1}           },
+    {(int) EINST::valu_dpmacc_4,          {WaveInstCategory::VALU, 4}           },
+    {(int) EINST::wmma_dpfp_16,           {WaveInstCategory::VALU, 16}          },
+    {(int) EINST::wmma_dpfp_32,           {WaveInstCategory::VALU, 32}          }
 };
 // clang-format on
 

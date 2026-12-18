@@ -30,10 +30,10 @@ template <bool Half> inline uint32_t scalar_input_causes(uint32_t bits, uint64_t
   constexpr uint32_t normal = Half ? 0x400 : 0x800000;
   bits &= magnitude;
   if (bits > infinity && !(bits & quiet)) {
-    return RJ_ARITH_EXCEPTION_INVALID;
+    return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
-  return !(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && bits && bits < normal
-             ? RJ_ARITH_EXCEPTION_INPUT_DENORM
+  return !(flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && bits && bits < normal
+             ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM
              : 0;
 }
 
@@ -49,7 +49,7 @@ inline uint32_t scalar_fma_causes(uint64_t flags, uint32_t a, uint32_t b, uint32
   uint32_t causes = 0;
   for (auto &input : inputs) {
     input &= sign | magnitude;
-    if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && (input & magnitude) < normal) {
+    if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && (input & magnitude) < normal) {
       input &= sign;
     }
     causes |= scalar_input_causes<Half>(input, flags);
@@ -61,10 +61,10 @@ inline uint32_t scalar_fma_causes(uint64_t flags, uint32_t a, uint32_t b, uint32
   if ((x == 0 && y == infinity) || (x == infinity && y == 0) ||
       ((x == infinity || y == infinity) && x <= infinity && y <= infinity && z == infinity &&
        ((a ^ b ^ c) & sign))) {
-    causes |= RJ_ARITH_EXCEPTION_INVALID;
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   if (x < infinity && y < infinity && z < infinity) {
-    const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+    const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
     // Exact round-to-odd FP64 intermediate; FP16 operands widen exactly to FP32.
     auto widen = [](uint32_t bits) { return Half ? as_bits(f16_to_float(uint16_t(bits))) : bits; };
     const uint64_t exact = fma_finite_round_odd(widen(a), widen(b), widen(c));
@@ -73,7 +73,7 @@ inline uint32_t scalar_fma_causes(uint64_t flags, uint32_t a, uint32_t b, uint32
     }
   }
   if ((result & magnitude) > infinity) {
-    causes &= ~RJ_ARITH_EXCEPTION_INPUT_DENORM;
+    causes &= ~RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
   }
   return causes;
 }

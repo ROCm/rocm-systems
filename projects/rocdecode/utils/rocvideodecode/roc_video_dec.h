@@ -132,7 +132,8 @@ typedef enum SeiAvcHevcPayloadType_enum {
     SEI_TYPE_USER_DATA_UNREGISTERED = 5
 } SeiAvcHevcPayloadType;
 
-typedef enum OutputSurfaceMemoryType_enum {
+// The fixed underlying type makes converting any int to this type well defined, so the RocVideoDecoder constructor can check it.
+typedef enum OutputSurfaceMemoryType_enum : int {
     OUT_SURFACE_MEM_DEV_INTERNAL = 0,      /**<  Internal interopped decoded surface memory(original mapped decoded surface) */
     OUT_SURFACE_MEM_DEV_COPIED = 1,        /**<  decoded output will be copied to a separate device memory (the user doesn't need to call release) **/
     OUT_SURFACE_MEM_HOST_COPIED = 2,        /**<  decoded output will be copied to a separate host memory (the user doesn't need to call release) **/
@@ -290,6 +291,7 @@ class RocVideoDecoder {
         * @param max_width : Max. width for the output surface
         * @param max_height : Max. height for the output surface
         * @param clk_rate : FPS clock-rate
+        * @throws RocVideoDecodeException with ROCDEC_INVALID_PARAMETER if out_mem_type isn't an OutputSurfaceMemoryType value
         */
         RocVideoDecoder(int device_id,  OutputSurfaceMemoryType out_mem_type, rocDecVideoCodec codec, bool force_zero_latency = false,
                           const Rect *p_crop_rect = nullptr, bool extract_user_SEI_Message = false, uint32_t disp_delay = 0, int max_width = 0, int max_height = 0,

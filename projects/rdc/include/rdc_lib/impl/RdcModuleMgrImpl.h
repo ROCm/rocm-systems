@@ -43,12 +43,7 @@ class RdcModuleMgrImpl : public RdcModuleMgr {
   std::list<RdcDiagnosticPtr> diagnostic_modules_;
   std::list<RdcTelemetryPtr> telemetry_modules_;
 
-  // base case
   template <typename T>
-  rdc_status_t insert_modules();
-
-  // recursive case
-  template <typename T, typename R, typename... TArgs>
   rdc_status_t insert_modules();
 
   // pass shared_ptr instead of creating it

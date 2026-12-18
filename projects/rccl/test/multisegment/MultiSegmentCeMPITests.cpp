@@ -34,7 +34,7 @@ TEST_F(UBR_MultiSegment, CE_RecvOffset)
     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
         sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
         getActiveCommunicator(), getActiveStream()));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
     ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
 }
 
@@ -70,7 +70,7 @@ TEST_F(UBR_MultiSegment, CE_RecvOffset_BeforeLegacyCorruptsResult)
     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
         sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
         getActiveCommunicator(), getActiveStream()));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
 
     const size_t shardElems = count / static_cast<size_t>(nRanks);
     ASSERT_MPI_TRUE(verifyBufferData<T>(recvBuf, count,

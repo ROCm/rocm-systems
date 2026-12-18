@@ -57,6 +57,10 @@ template <typename Wide> void expect_documented_unsigned_128_arithmetic() {
   EXPECT_EQ((limb + one) * (limb + 2), (limb * 3) + 2);
   EXPECT_EQ((max64 * max64) / max64, max64);
   EXPECT_EQ(max128 / max128, one);
+  EXPECT_EQ(max128 / one, max128);
+  EXPECT_EQ(max128 / max64, limb + one);
+  EXPECT_EQ((limb + one) / limb, one);
+  EXPECT_EQ(limb / (limb + one), Wide{0});
   EXPECT_EQ(max128 / limb, max64);
   EXPECT_EQ(max128 / top, one);
   EXPECT_EQ((limb * 7 + 6) / Wide{7}, limb);

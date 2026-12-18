@@ -67,42 +67,43 @@ namespace {
 // before changing outputs.
 template <bool Rdna3>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b,
-        [[maybe_unused]] uint32_t *excp_flag_user) {
+        const uint32_t *const *a, const uint32_t *b, [[maybe_unused]] uint32_t *excp_flag_user) {
   if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (mode >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  const uint32_t known = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_2 |
-                         RJ_ARITH_ALU_OMOD_4 | RJ_ARITH_ALU_CLAMP;
+  const uint32_t known = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                         RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_OMOD_4 |
+                         RJ_INTERNAL_ARITH_ALU_CLAMP;
   if constexpr (Rdna3) {
-    if (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)) {
-      mode &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK);
+    if (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+        (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
+      mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
     }
   }
   if (int error = rocjitsu::arith::validate(flags, mode & ~known,
-                                            RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                                                RJ_ARITH_FP_IEEE_MODE)) {
+                                            RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                                RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     rocjitsu::arith::trig_preop_x86_64_v4<Rdna3>(
-        exec_mask, mode, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, d, a[1], b[0]);
-    return RJ_ARITH_SUCCESS;
+        exec_mask, mode, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, d, a[1], b);
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::trig_preop_x86_64_v3<Rdna3>(
-        exec_mask, mode, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, d, a[1], b[0]);
-    return RJ_ARITH_SUCCESS;
+        exec_mask, mode, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, d, a[1], b);
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   constexpr int valid_bits = 1184;
@@ -111,7 +112,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   uint64_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
     int exponent = (a[1][lane] >> 20) & 2047;
-    int shift = 53 * int(b[0][lane] & 31) + (exponent > 1077 ? exponent - 1077 : 0);
+    int shift = 53 * int(b[lane] & 31) + (exponent > 1077 ? exponent - 1077 : 0);
     uint64_t value = table[(exponent >= 1968 ? valid_bits + 1 : 0) +
                            rocjitsu::arith::minimum(shift, valid_bits)];
     unsigned omod = (mode >> 6) & 3;
@@ -126,10 +127,10 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
         }
       }
     }
-    if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && !(value >> 52)) {
+    if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && !(value >> 52)) {
       value = 0;
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       value = rocjitsu::arith::minimum<uint64_t>(value, 0x3ff0000000000000ULL);
     }
     result[lane] = value;
@@ -141,41 +142,41 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
       }
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Select an exponent-dependent piece of 2/pi for Wave64. Reject invalid controls before
 // changing outputs.
 template <bool Rdna3>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b,
+               const uint32_t *const *a, const uint32_t *b,
                [[maybe_unused]] uint32_t *excp_flag_user) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = run<Rdna3>(flags, 0, mode, nullptr, nullptr, nullptr, excp_flag_user)) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   for (int half = 0; half < 2; ++half) {
     uint32_t *dest[] = {d[0] + half * 32, d[1] + half * 32};
 
     // Only A's high word supplies the exponent; B is a single selector VGPR.
-    const uint32_t *source[] = {nullptr, a[1] + half * 32}, *selector = b[0] + half * 32;
+    const uint32_t *source[] = {nullptr, a[1] + half * 32}, *selector = b + half * 32;
     if (int error = run<Rdna3>(flags, uint32_t(exec_mask >> (half * 32)), mode, dest, source,
-                               &selector, excp_flag_user)) {
+                               selector, excp_flag_user)) {
       return error;
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
 // RDNA table extraction preserves the incoming status word.
-int rj_arith_v_trig_preop_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_trig_preop_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           const uint32_t *b, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -184,9 +185,9 @@ int rj_arith_v_trig_preop_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t m
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
 // RDNA table extraction preserves the incoming status word.
-int rj_arith_v_trig_preop_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, uint32_t *trapsts) {
+int rj_internal_arith_v_trig_preop_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           const uint32_t *b, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -196,10 +197,10 @@ int rj_arith_v_trig_preop_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t m
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
 // RDNA table extraction preserves the incoming status word.
-int rj_arith_v_trig_preop_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
-                                        [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_trig_preop_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *b,
+                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -209,10 +210,10 @@ int rj_arith_v_trig_preop_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
 // RDNA table extraction preserves the incoming status word.
-int rj_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint32_t *const *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
-                                        [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_internal_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                                 uint32_t *const *d, const uint32_t *const *a,
+                                                 const uint32_t *b,
+                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -220,25 +221,25 @@ int rj_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint
                            excp_flag_user);
 }
 
-int rj_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *const *d, const uint32_t *const *a,
-                                         const uint32_t *const *b, uint32_t *state) {
+int rj_internal_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *b, uint32_t *state) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   // MI350X V_TRIG_PREOP_F64 never modifies TRAPSTS across all guest MODE states (Wave 3A).
   flags = rocjitsu::arith::without_fp_status(flags) &
-          ~(RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_DX10_CLAMP_OFF);
+          ~(RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   return run<true>(flags, exec_mask, mode, d, a, b, state);
 }
 
-int rj_arith_v_trig_preop_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint32_t *const *d, const uint32_t *const *a,
-                                         const uint32_t *const *b, uint32_t *state) {
+int rj_internal_arith_v_trig_preop_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *b, uint32_t *state) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   flags = rocjitsu::arith::without_fp_status(flags) &
-          ~(RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_DX10_CLAMP_OFF);
+          ~(RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   return run_wave64<true>(flags, exec_mask, mode, d, a, b, state);
 }

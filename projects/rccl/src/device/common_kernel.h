@@ -599,7 +599,7 @@ __device__ __forceinline__ void reduceCopyPacksWithBias(int nThreads, int& threa
 }
 
 // System scope is required for peer visibility; non-temporal keeps remote data out of local caches.
-static constexpr CachePolicy kRcclTdmPolicy = createCachePolicy(TemporalHint::NT, MemScope::SYS);
+static constexpr CachePolicy kRcclTdmPolicy = cachePolicy<TemporalHint::NT, MemScope::SYS>;
 
 #include "tdm/tdmReduce.h"
 
