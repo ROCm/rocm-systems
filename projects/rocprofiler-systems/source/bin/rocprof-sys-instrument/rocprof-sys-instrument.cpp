@@ -3358,6 +3358,30 @@ find_explicit_dyn_api_rt(std::string_view base_name, const strvec_t& user_paths)
     return {};
 }
 
+// When rewriting a binary (-o), Dyninst records both the full path and the basename of
+// DYNINSTAPI_RT_LIB as DT_NEEDED entries. On a normal install, libdyninstAPI_RT.so is a
+// symlink to the SONAME (e.g. libdyninstAPI_RT.so.13.0); following that one hop makes the
+// bare DT_NEEDED entry match DT_SONAME so ld.so resolves it from the absolute path alone.
+std::string
+resolve_soname_link(const std::string& lib_path)
+{
+    namespace fs = std::filesystem;
+    auto ec      = std::error_code{};
+    if(!fs::is_symlink(lib_path, ec))
+    {
+        return lib_path;
+    }
+    auto target = fs::read_symlink(lib_path, ec);
+    if(ec)
+    {
+        return lib_path;
+    }
+    auto resolved =
+        target.is_absolute() ? target : fs::path{ lib_path }.parent_path() / target;
+    return fs::is_regular_file(resolved, ec) ? resolved.lexically_normal().string()
+                                             : lib_path;
+}
+
 void
 find_dyn_api_rt()
 {
@@ -3387,6 +3411,11 @@ find_dyn_api_rt()
 
     if(path::is_regular_file(absolute(dyn_api_rt_abs)))
     {
+        if(binary_rewrite && dyn_api_rt_abs.ends_with(".so"))
+        {
+            dyn_api_rt_abs = resolve_soname_link(dyn_api_rt_abs);
+        }
+
         rocprofsys::set_env<string_t>("DYNINSTAPI_RT_LIB", dyn_api_rt_abs, 1);
         rocprofsys::set_env<string_t>("DYNINST_REWRITER_PATHS",
                                       fmt::format("{}:{}",
