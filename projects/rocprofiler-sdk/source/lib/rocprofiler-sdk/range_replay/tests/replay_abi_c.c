@@ -194,6 +194,16 @@ rocprofiler_test_c_range_host_begin_compiles(uint64_t range_id)
     ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status);
     return status;
 }
+
+static inline __attribute__((unused)) rocprofiler_status_t
+rocprofiler_test_c_range_scoped_macro_compiles(uint64_t range_id)
+{
+    rocprofiler_status_t status = ROCPROFILER_STATUS_SUCCESS;
+    ROCPROFILER_REPLAY_RANGE_BEGIN(range_id)
+    status = rocp_begin_status_;
+    ROCPROFILER_REPLAY_RANGE_END()
+    return status;
+}
 #endif
 
 // Verify the roctx function-based range replay declarations compile cleanly as strict ISO C11.

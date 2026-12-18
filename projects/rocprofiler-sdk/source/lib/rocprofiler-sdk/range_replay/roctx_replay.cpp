@@ -124,8 +124,10 @@ roctx_push_replayable(const char* message, void** jmpbuf)
 
     if(ctx->record.eligible() && ctx->host.enabled)
     {
-        // Clear any stale macro arming without swapping away the active buffer.
+        // Clear any stale macro arming or caller-owned sigjmp_buf so ROCTx always targets the
+        // SDK's thread-local buffer rather than a scope-local macro buffer that may have exited.
         (void) take_host_jmp_armed();
+        release_caller_jmp();
         *jmpbuf = host_jmp_target();
     }
 

@@ -61,7 +61,10 @@ A tool that wants pass 0 measured configures its services normally and uses the 
 to change what is collected on the *re-executed* passes.
 
 The application's code is the program, so copies, memsets, multiple streams and agents, graph
-launches, balanced allocations and host calls are all part of every pass. See
+launches, balanced allocations and host calls are all part of every pass. Applications should prefer
+the primary function-based ROCTx API (`roctxRangePushA` / `roctxRangePop` /
+`roctxTrackHostMemory`), or may use the optional `#ifdef`-guarded scoped macros
+(`ROCPROFILER_REPLAY_RANGE_BEGIN` / `ROCPROFILER_REPLAY_RANGE_END`). See
 [Host range replay](range_replay_host.md) for the protocol, the application's contract, what is
 restored, and what still declines.
 
