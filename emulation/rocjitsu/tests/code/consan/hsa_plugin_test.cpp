@@ -1158,7 +1158,8 @@ protected:
 
 class ConSanCatalogHsaPlugin : public ConSanApplicationHsaPlugin {
 protected:
-  void configure_catalog(bool include_second = true) {
+  void configure_catalog(bool include_second = true,
+                         std::optional<uint32_t> second_kernarg_hint = std::nullopt) {
     EXPECT_NE(finish_(), 0);
     unload_();
     installed_ = false;
@@ -1173,23 +1174,44 @@ protected:
       ASSERT_FALSE(originals_[index].empty());
       const std::filesystem::path artifact = directory_ / ("image-" + std::to_string(index));
       std::filesystem::copy(artifacts[index], artifact, std::filesystem::copy_options::recursive);
+      const std::filesystem::path facts_path = artifact / "facts.bin";
+      std::ifstream facts_file(facts_path, std::ios::binary);
+      const std::vector<uint8_t> encoded = {std::istreambuf_iterator<char>(facts_file),
+                                            std::istreambuf_iterator<char>()};
+      facts_file.close();
+      FailureOr<ImageFacts> facts = decode_image_facts(encoded);
+      ASSERT_TRUE(facts.succeeded());
+      ImageFacts &image_facts = facts.value();
+      if (index == 1 && second_kernarg_hint) {
+        ASSERT_EQ(image_facts.entries.size(), 1u);
+        ImageEntryFacts &entry = image_facts.entries.front();
+        ASSERT_TRUE(entry.selected);
+        ASSERT_TRUE(wire::write_u32(originals_[index],
+                                    entry.key + offsetof(amdhsa::kernel_descriptor_t, kernarg_size),
+                                    *second_kernarg_hint));
+        image_facts.original = {.sha256 = digest(originals_[index]),
+                                .bytes = originals_[index].size()};
+        entry.selected->original = image_facts.original;
+        const FailureOr<std::vector<uint8_t>> updated = encode_image_facts(image_facts);
+        ASSERT_TRUE(updated.succeeded());
+        std::ofstream output(facts_path, std::ios::binary | std::ios::trunc);
+        output.write(reinterpret_cast<const char *>(updated.value().data()),
+                     updated.value().size());
+        output.close();
+        ASSERT_TRUE(output);
+      }
       std::ofstream owned_original(artifact / "original.hsaco", std::ios::binary);
       owned_original.write(reinterpret_cast<const char *>(originals_[index].data()),
                            originals_[index].size());
       owned_original.close();
       ASSERT_TRUE(owned_original);
-      std::ifstream facts_file(artifact / "facts.bin", std::ios::binary);
-      const std::vector<uint8_t> encoded = {std::istreambuf_iterator<char>(facts_file),
-                                            std::istreambuf_iterator<char>()};
-      const FailureOr<ImageFacts> facts = decode_image_facts(encoded);
-      ASSERT_TRUE(facts.succeeded());
-      executable_facts_[7 + index] = facts.value();
+      executable_facts_[7 + index] = image_facts;
       capture_paths_[index] = directory_ / ("capture-" + std::to_string(index) + ".bin");
-      catalog_.images.push_back({.original = facts.value().original,
-                                 .target = facts.value().target,
+      catalog_.images.push_back({.original = image_facts.original,
+                                 .target = image_facts.target,
                                  .kind = ApplicationImageKind::Selected,
                                  .path = artifact.string(),
-                                 .selection_profile = facts.value().selection_profile,
+                                 .selection_profile = image_facts.selection_profile,
                                  .capture_path = capture_paths_[index].string()});
     }
     const FailureOr<std::vector<uint8_t>> encoded = encode_application_catalog(catalog_);
@@ -1305,14 +1327,15 @@ protected:
 };
 
 TEST_F(ConSanCatalogHsaPlugin, SeparateImagesProjectTheirOwnOriginalKernargQueries) {
-  configure_catalog();
+  const std::array<uint32_t, 2> expected_hints = {16, 0};
+  ASSERT_NO_FATAL_FAILURE(configure_catalog(true, expected_hints[1]));
+  ASSERT_EQ(executable_facts_.at(7).entries.front().key,
+            executable_facts_.at(8).entries.front().key);
   ASSERT_TRUE(bind_image(0, 7));
   ASSERT_TRUE(bind_image(1, 8));
-  for (size_t index = 0; index < 2; ++index) {
+  for (size_t index = 0; index < expected_hints.size(); ++index) {
+    SCOPED_TRACE(index);
     const ImageEntryFacts &entry = executable_facts_.at(7 + index).entries.front();
-    const std::optional<uint32_t> hint = wire::read_u32(
-        originals_[index], entry.key + offsetof(amdhsa::kernel_descriptor_t, kernarg_size));
-    ASSERT_TRUE(hint);
     const hsa_executable_symbol_t symbol = {(7 + index) * 1000 + 10};
     uint32_t original = UINT32_MAX, prepared = UINT32_MAX;
     ASSERT_EQ(core_.hsa_executable_symbol_get_info_fn(
@@ -1321,7 +1344,7 @@ TEST_F(ConSanCatalogHsaPlugin, SeparateImagesProjectTheirOwnOriginalKernargQueri
     ASSERT_EQ(
         symbol_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE, &prepared),
         HSA_STATUS_SUCCESS);
-    EXPECT_EQ(original, *hint);
+    EXPECT_EQ(original, expected_hints[index]);
     const std::optional<KernargExtensionLayout> layout = make_kernarg_extension_layout(
         entry.binding.original_kernarg_bytes, kContextPointerPayloads);
     ASSERT_TRUE(layout);
