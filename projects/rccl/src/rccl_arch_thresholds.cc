@@ -560,7 +560,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaArRegCapturePerRankBytes = 0,
   .ddaArRegEagerMinShardBytes = 0,
   .ddaArRegEagerMaxShardBytes = 0,
-  // From 16 ranks the AllGather LL/LL128 crossover falls faster than 1/nRanks (512K at 8 ranks, 256K at 16/32).
+  // From 16 ranks: the AllGather LL cap (the crossover falls faster than 1/nRanks) and symMinR2LargeCommPerRank.
   .ddaLargeCommMinRanks = 16,
   .ddaLargeCommMaxRanks = 1024,
   .ddaLargeCommLLMaxPerRank = {0, 0, 8ULL*1024, 0, 0, 0, 0, 0, 0},           // [2] AG 128K at 16, 256K at 32

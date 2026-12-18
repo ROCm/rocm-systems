@@ -9892,12 +9892,15 @@ TEST(WrapMicrotestIsolated, Gfx1250DpxTable_AllGatherLLCapAndReduceScatterSymkBo
       []() {
         ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
                                                                   size_t, const void*, void*, bool) { return true; });
-        const rcclArchThresholds* dpx = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+        const rcclArchThresholds* dpx =
+            real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
         ASSERT_NE(nullptr, dpx);
         g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = dpx;
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = dpx;
-        const std::pair<int, size_t> agLLCap[] = {{4, 512 * kKiB}, {8, 512 * kKiB}, {16, 128 * kKiB}, {32, 256 * kKiB}};
+        // 12 ranks: 12 x ddaLLMaxPerRank (64K), the one count where it differs from the 512K total.
+        const std::pair<int, size_t> agLLCap[] = {
+            {4, 512 * kKiB}, {8, 512 * kKiB}, {12, 768 * kKiB}, {16, 128 * kKiB}, {32, 256 * kKiB}};
         for (const auto& [nRanks, cap] : agLLCap) {
           comm->nRanks = nRanks;
           EXPECT_EQ(cap, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << nRanks << " ranks";
