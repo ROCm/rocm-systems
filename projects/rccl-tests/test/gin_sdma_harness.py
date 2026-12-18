@@ -341,8 +341,12 @@ def launch_bcast_gin_sdma(
     timeout_s,
     force_flat_gin=False,
     force_sag_gin=False,
+    unalign=0,
 ):
-    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text)."""
+    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text).
+
+    `unalign` is passed as `-u`, which offsets both buffers by that many elements.
+    """
     size = str(int(msg_bytes))
     debug_dir = tempfile.mkdtemp(prefix="bcast-gin-dbg-")
     gin_env = [
@@ -364,10 +368,13 @@ def launch_bcast_gin_sdma(
         gin_env += ["NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=0"]
     gin_env += list(xenv)
 
+    extra = ["-A", "1"]
+    if unalign:
+        extra += ["-u", str(unalign)]
     args = (
         mpi_launch_prefix(request, launcher, np, mpi_opts)
         + gin_env_xflags(gin_env)
-        + gin_perf_argv(exe, size, dtype, ctas, extra=["-A", "1"])
+        + gin_perf_argv(exe, size, dtype, ctas, extra=extra)
     )
     cmd = " ".join(shlex.quote(a) for a in args)
     hang_msg = gin_hang_msg(
