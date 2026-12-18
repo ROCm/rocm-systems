@@ -64,8 +64,17 @@ AMDSmiGPUDevice::AMDSmiGPUDevice(uint32_t gpu_id, AMDSmiDrm& drm)
 void AMDSmiGPUDevice::open_ualoe_session() {
   if (has_ifoe_related_bdf() && device_has_ualink()) {
     auto ifoe_bdf_str = get_ifoe_bdf_string();
-    if (auto ualoe_status = ualoe_open(ifoe_bdf_str.c_str(), &ualoe_handle_); ualoe_status != 0) {
+    if (auto open_errno = ualoe_open(ifoe_bdf_str.c_str(), &ualoe_handle_); open_errno != 0) {
       ualoe_handle_ = (-1);
+      ualoe_status_ = ualoe_open_error_to_status(open_errno);
+      std::ostringstream outstream;
+      outstream << __PRETTY_FUNCTION__ << " | ualoe_open(" << ifoe_bdf_str
+                << ") failed: " << std::strerror(open_errno) << " (errno " << open_errno
+                << ") | UALoE fabric telemetry unavailable | returning "
+                << smi_amdgpu_get_status_string(ualoe_status_, false);
+      LOG_INFO(outstream);
+    } else {
+      ualoe_status_ = AMDSMI_STATUS_SUCCESS;
     }
   }
 }
@@ -73,6 +82,18 @@ void AMDSmiGPUDevice::open_ualoe_session() {
 ualoe_handle_t AMDSmiGPUDevice::get_ualoe_handle() {
   std::call_once(ualoe_open_once_, [this]() { open_ualoe_session(); });
   return ualoe_handle_;
+}
+
+amdsmi_status_t AMDSmiGPUDevice::get_ualoe_status() {
+  static_cast<void>(get_ualoe_handle());
+  return ualoe_status_;
+}
+
+// Only a permission denial is reported as such; any other failure (no IFoE
+// device node, no generic-netlink family, ...) means the fabric is unavailable.
+amdsmi_status_t AMDSmiGPUDevice::ualoe_open_error_to_status(int open_errno) {
+  return (open_errno == EACCES || open_errno == EPERM) ? AMDSMI_STATUS_NO_PERM
+                                                       : AMDSMI_STATUS_NOT_SUPPORTED;
 }
 
 AMDSmiGPUDevice::~AMDSmiGPUDevice() {

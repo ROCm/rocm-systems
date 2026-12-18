@@ -188,6 +188,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed ``amd-smi fabric --telemetry`` showing `N/A` when run without root privileges**.  
+  - The fabric telemetry APIs now return `AMDSMI_STATUS_NO_PERM` instead of `AMDSMI_STATUS_NOT_SUPPORTED` when the IFoE device cannot be opened for lack of permission, and ``amd-smi fabric --telemetry`` reports that the command requires elevation.
+
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
 
