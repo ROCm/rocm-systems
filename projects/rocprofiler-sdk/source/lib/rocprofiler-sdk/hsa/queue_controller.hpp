@@ -82,7 +82,8 @@ public:
     // its block_signal. Opens no signal-less window and creates no interposition state.
     bool adopt_queue(hsa_queue_t*, std::unique_ptr<Queue>);
 
-    void destroy_queue(hsa_queue_t*);
+    void         destroy_queue(hsa_queue_t*);
+    hsa_status_t destroy_queue(hsa_queue_t*, decltype(CoreApiTable::hsa_queue_destroy_fn));
 
     // Add callback to queues associated with the agent. Returns a client
     // id that can be used by callers to remove the callback. If no agent
