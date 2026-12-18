@@ -86,7 +86,7 @@ hipError_t ihipMemsetCommand(amd::Command*& command, amd::Memory* dstMemory, int
 
 hipError_t ihipMemset3DCommand(amd::Command*& command, hipPitchedPtr pitchedDevPtr,
                                amd::Memory* memory, size_t offset, int value, hipExtent extent,
-                               hip::Stream* stream, size_t elementSize = 1);
+                               hip::Stream* stream, size_t elementSize, bool isAsync);
 
 // Helper functions for hip_graph to maintain vector behavior
 inline hipError_t ihipMemsetCommand(std::vector<amd::Command*>& commands, amd::Memory* dstMemory,
@@ -107,7 +107,7 @@ inline hipError_t ihipMemset3DCommand(std::vector<amd::Command*>& commands,
                                       hip::Stream* stream, size_t elementSize = 1) {
   amd::Command* command = nullptr;
   hipError_t status = ihipMemset3DCommand(command, pitchedDevPtr, memory, offset, value, extent,
-                                          stream, elementSize);
+                                          stream, elementSize, true);
   if (status == hipSuccess && command != nullptr) {
     commands.push_back(command);
   }

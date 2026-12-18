@@ -2170,10 +2170,9 @@ bool KernelBlitManager::writeImage(const void* srcHost, device::Memory& dstMemor
 // The rect kernels that give each work-item one 16-byte chunk of a row index the chunks of a
 // slice in one grid dimension. Returns the chunks per row, or 0 if a slice's chunks don't fit.
 static constexpr size_t kRectChunkGroupSize = 256;
+static constexpr size_t kMaxChunksPerSlice = UINT32_MAX - kRectChunkGroupSize;
 static size_t RectChunksPerRow(const amd::Coord3D& size) {
   constexpr size_t kChunkSize = 16;
-  constexpr size_t kMaxChunksPerSlice =
-      std::numeric_limits<uint32_t>::max() - kRectChunkGroupSize;
   // A row that doesn't start on a chunk boundary spans one more chunk
   const size_t chunks_per_row = (size[0] + 2 * kChunkSize - 2) / kChunkSize;
   return (chunks_per_row <= kMaxChunksPerSlice / size[1]) ? chunks_per_row : 0;
@@ -2660,9 +2659,35 @@ bool KernelBlitManager::fillBuffer(device::Memory& memory, const void* pattern, 
   }
   const bool kernelFill =
       !setup_.disableFillBuffer_ && (forceBlit || !memory.isHostMemDirectAccess());
-  if (kernelFill && (patternSize <= 2 * sizeof(uint64_t)) && amd::isPowerOfTwo(patternSize) &&
-      (RectChunksPerRow(size) != 0)) {
-    return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+  if (kernelFill && patternSize <= 16 && amd::isPowerOfTwo(patternSize)) {
+    // Slices map to Y with one work-item per workgroup in that dimension.
+    const uint32_t groupLimitY = dev().info().maxWorkGroupCount_[1];
+    const size_t maxSlices = groupLimitY != 0 ? groupLimitY : UINT32_MAX;
+    if (RectChunksPerRow(size) != 0 && size[2] <= maxSlices) {
+      return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+    }
+    // The packet grid is 32-bit in each dimension. Split on pattern boundaries
+    // and keep the original row and slice strides across dispatches.
+    constexpr size_t maxWidth = (kMaxChunksPerSlice - 1) * 16;
+    for (size_t x = 0; x < size[0];) {
+      const size_t width = std::min(size[0] - x, maxWidth);
+      const size_t maxRows = kMaxChunksPerSlice / RectChunksPerRow({width, 1, 1});
+      for (size_t y = 0; y < size[1];) {
+        const size_t rows = std::min(size[1] - y, maxRows);
+        for (size_t z = 0; z < size[2];) {
+          const size_t slices = std::min(size[2] - z, maxSlices);
+          const size_t offset = origin[0] + x + (y + z * surface[2]) * surface[0];
+          if (!fillBufferRect(memory, pattern, patternSize, surface, {offset, origin[1], origin[2]},
+                              {width, rows, slices})) {
+            return false;
+          }
+          z += slices;
+        }
+        y += rows;
+      }
+      x += width;
+    }
+    return true;
   }
   if (size[2] == 1) {
     return fillBuffer2D(memory, pattern, patternSize, surface, origin, size, entire, forceBlit);
