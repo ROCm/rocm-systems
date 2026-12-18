@@ -2822,6 +2822,12 @@ must avoid execution side effects. Use <code>TopologyContext::is_compute_unit</c
 and <code>TopologyContext::has_l2_cache</code> to check declarations during both
 validation and construction. Type selection and factory calls occur during
 setup.</p>
+<p>An optional <code>drain</code> callback runs once on the frontend before it asks
+the engine to stop on orderly shutdown. Local HIP, daemon and VFIO-user
+launches support this callback even when statistics are disabled. Use it
+to finish publishing results of completed work. Ignore unrelated topologies,
+synchronize with producers and bound any wait. An explicit exit request
+or daemon error bypasses the callback, including during later cleanup.</p>
 <h4 id="exploring-provisional-resource-limits">Exploring provisional resource limits<a class="headerlink" href="#exploring-provisional-resource-limits" title="Permanent link">&para;</a></h4>
 <p>The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/topology_provider_test.cpp">synthetic provider test</a> models
 an open design question about wave capacity. Its <code>test_group</code> WGP accepts
