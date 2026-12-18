@@ -2035,6 +2035,21 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
       }
       ssize_t sendBytes = send ? send->bytes : -1;
       ssize_t recvBytes = recv ? recv->bytes : -1;
+      if (sendRank == comm->rank) {
+        if (sendBytes > recvBytes) {
+          WARN("Mismatch between send and recv bytes to self: sending %zd bytes, but receiving only %zd bytes",
+               sendBytes, recvBytes);
+          return ncclInvalidUsage;
+        }
+        // The device copies sendBytes into the recv buffer; partition the recv side the same way.
+        if (sendBytes < recvBytes) {
+          INFO(NCCL_P2P,
+               "Mismatch between send and recv bytes to self: sending %zd bytes into a %zd byte receive, the rest of "
+               "the receive buffer is left unchanged",
+               sendBytes, recvBytes);
+          recvBytes = sendBytes;
+        }
+      }
       void* sendBuff = send ? send->buff : nullptr;
       void* recvBuff = recv ? recv->buff : nullptr;
       // Add check to keep in-place send to self when P2P batching is enabled
