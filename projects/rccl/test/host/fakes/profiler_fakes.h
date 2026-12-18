@@ -14,6 +14,7 @@
 #include <functional>
 #include <vector>
 
+#include <hip/hip_runtime_api.h>
 #include "nccl.h"
 #include "nccl_common.h"    // nccl_profiler.h is not self-contained
 #include "nccl_profiler.h"  // ncclProfilerEventState_t
@@ -32,6 +33,8 @@ extern std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartGroupA
 extern std::function<ncclResult_t(ncclProfilerEventState_t)> g_profilerRecordGroupApiEventState;
 extern std::function<ncclResult_t()> g_profilerStopGroupApiEvent;
 extern std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartCollApiEvent;
+extern std::function<ncclResult_t(struct ncclKernelPlan*, hipStream_t)> g_profilerStartKernelLaunchEvent;
+extern std::function<ncclResult_t(struct ncclKernelPlan*)> g_profilerStopKernelLaunchEvent;
 extern std::function<ncclResult_t()> g_profilerStopCollApiEvent;
 extern std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartP2pApiEvent;
 extern std::function<ncclResult_t()> g_profilerStopP2pApiEvent;

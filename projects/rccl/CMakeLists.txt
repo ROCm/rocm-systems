@@ -527,6 +527,23 @@ check_cxx_source_compiles("
   }
 " HIP_MEM_LOCATION_TYPE_HOST)
 
+### Check for the HIP workgroup-cluster launch API (gfx1250 CGA clusters).
+check_cxx_source_compiles("
+  #include <hip/hip_runtime_api.h>
+  int main() {
+    hipDeviceProp_t p;
+    HIP_LAUNCH_CONFIG c = {};
+    hipLaunchAttribute a = {};
+    a.id = hipLaunchAttributeClusterDimension;
+    a.val.clusterDim.x = p.clusterLaunch;
+    c.attrs = &a;
+    (void)hipDrvLaunchKernelEx;
+    (void)hipOccupancyMaxActiveClusters;
+    (void)hipOccupancyMaxPotentialClusterSize;
+    return (int)c.numAttrs;
+  }
+" HIP_CLUSTER_LAUNCH)
+
 unset(CMAKE_REQUIRED_LIBRARIES)
 
 ### Check for indirect function call support

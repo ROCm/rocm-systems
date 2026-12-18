@@ -599,8 +599,9 @@ static ncclResult_t ncclSymmetricTaskSchedulerImpl(
 
   if (comm->rank == 0) {
     char cgaCSBuf[30];
-    // Append the cgaClusterSize info only if the value is non-default (not 4).
-    if (plan->cgaClusterSize != 4 && ncclDebugShouldLog(NCCL_LOG_INFO, NCCL_TUNING, ncclDebugMask)) {
+    // Append the cgaClusterSize info only if the value is non-default.
+    if (plan->cgaClusterSize != NCCL_CGA_CLUSTER_SIZE_DEFAULT &&
+        ncclDebugShouldLog(NCCL_LOG_INFO, NCCL_TUNING, ncclDebugMask)) {
       snprintf(cgaCSBuf, sizeof(cgaCSBuf), " cgaClusterSize %d", plan->cgaClusterSize);
     } else {
       cgaCSBuf[0] = '\0';
