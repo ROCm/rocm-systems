@@ -69,6 +69,8 @@ multiproc:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - needs to be re-triaged."
   Unit_hipMemGetInfo_VerifyHiddenFreeMemForAllGpu: *level_default
+  Unit_hipStreamCreate_FirstStreamInNewProcess: *level_default
+  Unit_hipStreamCreate_FirstStreamInNewProcess_Child: *level_default
   Unit_NoGpuTst_hipGetDeviceCount: *level_default
   Unit_NoGpuTst_hipSetDevice: *level_default
   Unit_NoGpuTst_hipDeviceGetAttribute: *level_default
