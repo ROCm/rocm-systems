@@ -801,14 +801,22 @@ function(rccl_standalone_setup)
   if(NOT TARGET hip::host)
     find_package(hip QUIET)
   endif()
-  foreach(_hip_tgt hip::host hip::device)
-    if(TARGET ${_hip_tgt})
-      target_include_directories(rccl-source-wrappers PRIVATE
-        $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_INCLUDE_DIRECTORIES>)
-      target_compile_definitions(rccl-source-wrappers PRIVATE
-        $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_COMPILE_DEFINITIONS>)
-    endif()
-  endforeach()
+  # Adds the HIP include dirs to <target>, and with WITH_DEFINITIONS also the
+  # HIP compile definitions.
+  function(rccl_host_use_hip_headers target)
+    cmake_parse_arguments(ARG "WITH_DEFINITIONS" "" "" ${ARGN})
+    foreach(_hip_tgt hip::host hip::device)
+      if(TARGET ${_hip_tgt})
+        target_include_directories(${target} PRIVATE
+          $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_INCLUDE_DIRECTORIES>)
+        if(ARG_WITH_DEFINITIONS)
+          target_compile_definitions(${target} PRIVATE
+            $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_COMPILE_DEFINITIONS>)
+        endif()
+      endif()
+    endforeach()
+  endfunction()
+  rccl_host_use_hip_headers(rccl-source-wrappers WITH_DEFINITIONS)
   # wrapper_link_stubs.cpp defines int-returning HIP stubs, so it must not see
   # the hip_runtime.h that the force-included poison_hip_atomics.h pulls in.
   set_source_files_properties(wrapper_link_stubs.cpp PROPERTIES
@@ -820,6 +828,24 @@ function(rccl_standalone_setup)
   set_source_files_properties(accl_profiler_wrapper.cc PROPERTIES
     COMPILE_FLAGS "-I${RCCL_SRC_ROOT}/src/include/plugin -I${RCCL_SRC_ROOT}/src/include"
   )
+  target_compile_definitions(rccl-source-wrappers PRIVATE
+    __HIP_PLATFORM_AMD__
+    NCCL_OS_LINUX
+    ROCM_VERSION=70000
+    # init.cc selects amdsmi_wrap.h (amd_smi/amdsmi.h, ships with ROCm) over the
+    # legacy rocm_smi_wrap.h; the amd_smi_* wrapper API it declares is stubbed by
+    # init_fakes.cc, so no SMI runtime is linked. The in-RCCL-build path inherits
+    # this from RCCL_COMMON_COMPILE_DEFS instead.
+    USE_AMDSMI
+    $<$<BOOL:${AMDSMI_FABRIC_API}>:AMDSMI_FABRIC_DIRECT>
+    $<$<BOOL:${AMDSMI_HEADER_HAS_FABRIC_TELEMETRY}>:AMDSMI_HEADER_HAS_FABRIC_TELEMETRY>
+    $<$<BOOL:${HIP_FABRIC_API}>:HIP_FABRIC_API>
+  )
+  target_link_libraries(rccl-source-wrappers PRIVATE
+    GTest::GTest
+    fmt::fmt-header-only
+  )
+
   # --- Inspector plugin under test ---------------------------------------
   # The inspector vendors its own nccl/ headers (nccl/profiler.h, nccl/common.h)
   # which collide with RCCL's profiler.h/os.h. Scoping includes per-source is not
@@ -840,35 +866,13 @@ function(rccl_standalone_setup)
   # HIP headers only -- rccl-HostUnitTests links no HIP runtime. The few hip*
   # symbols reached are stubbed in wrapper_link_stubs.cpp (rccl-source-wrappers)
   # and the plugin's own externals in inspector_wrapper.cc.
-  foreach(_hip_tgt hip::host hip::device)
-    if(TARGET ${_hip_tgt})
-      target_include_directories(rccl-inspector-under-test PRIVATE
-        $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_INCLUDE_DIRECTORIES>)
-    endif()
-  endforeach()
+  rccl_host_use_hip_headers(rccl-inspector-under-test)
   target_compile_definitions(rccl-inspector-under-test PRIVATE
     __HIP_PLATFORM_AMD__
     NCCL_OS_LINUX
   )
   set_target_properties(rccl-inspector-under-test PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
-  target_compile_definitions(rccl-source-wrappers PRIVATE
-    __HIP_PLATFORM_AMD__
-    NCCL_OS_LINUX
-    ROCM_VERSION=70000
-    # init.cc selects amdsmi_wrap.h (amd_smi/amdsmi.h, ships with ROCm) over the
-    # legacy rocm_smi_wrap.h; the amd_smi_* wrapper API it declares is stubbed by
-    # init_fakes.cc, so no SMI runtime is linked. The in-RCCL-build path inherits
-    # this from RCCL_COMMON_COMPILE_DEFS instead.
-    USE_AMDSMI
-    $<$<BOOL:${AMDSMI_FABRIC_API}>:AMDSMI_FABRIC_DIRECT>
-    $<$<BOOL:${AMDSMI_HEADER_HAS_FABRIC_TELEMETRY}>:AMDSMI_HEADER_HAS_FABRIC_TELEMETRY>
-    $<$<BOOL:${HIP_FABRIC_API}>:HIP_FABRIC_API>
-  )
-  target_link_libraries(rccl-source-wrappers PRIVATE
-    GTest::GTest
-    fmt::fmt-header-only
-  )
 
   # --- Main test executable ---
   add_test_executable(rccl-HostUnitTests
