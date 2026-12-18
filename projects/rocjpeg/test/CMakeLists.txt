@@ -405,6 +405,18 @@ add_test(
             --test-command "rocjpegnegativetest"
 )
 
+add_test(
+  NAME
+    jpeg-decode-mixed-api
+  COMMAND
+    "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocjpeg/test/rocjpeg_mixed_api_tests"
+                              "${CMAKE_CURRENT_BINARY_DIR}/rocjpeg_mixed_api_tests"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "rocjpegmixedapitest"
+            -i ${ROCM_PATH}/share/rocjpeg/images/
+)
+
 if(FFMPEG_FOUND)
   # The MD5 tests decode the images to the native output format with each decode API and
   # compare the MD5 digest of each decoded image to its reference digest in share/rocjpeg/md5
