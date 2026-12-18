@@ -1566,7 +1566,12 @@ class MemObjMap : public AllStatic {
   //!< ReferenceCountedObject::tryRetain(). Because tryRetain() refuses to bump a
   //!< count that has already reached 0, a lookup racing the free path either keeps
   //!< a live object alive or returns an empty handle - it can never resurrect an
-  //!< object that is being destroyed.
+  //!< object that is being destroyed. NOTE: tryRetain() alone is NOT sufficient to
+  //!< make a stale map entry safe - ReferenceCountedObject::release() stores 1
+  //!< before delete this, so a concurrent lookup could pass a range check against
+  //!< freed storage. Free paths MUST therefore remove their entry from the map
+  //!< (RemoveMemObj / RemoveVirtualMemObj) before dropping the reference that can
+  //!< bring the count to zero, so no lookup can observe the entry afterwards.
   class FindMemObjRef {
    public:
     FindMemObjRef() = default;
@@ -1584,9 +1589,10 @@ class MemObjMap : public AllStatic {
     //!< Drop the retained reference, if any.
     void reset();
 
-    //!< Adopt an already-retained reference to mem (e.g. one obtained from
-    //!< GetArenaMemObj, which returns a retained object on success). The handle
-    //!< takes ownership of that reference and will release() it.
+    //!< Adopt a reference to mem that the caller has already retained (count > 0)
+    //!< itself. The handle takes ownership of that reference and will release()
+    //!< it. The caller must have retained it with tryRetain() (or from an
+    //!< initial count of 1) so this never adopts an object being destroyed.
     void set(amd::Memory* mem) { mem_ = mem; }
 
    private:
@@ -1597,9 +1603,11 @@ class MemObjMap : public AllStatic {
   //!< Retained variant of FindMemObj: the returned handle keeps the object alive
   //!< until it is destroyed, so the pointer may be used after a concurrent free.
   //!< @note The object is retained via ReferenceCountedObject::tryRetain() while
-  //!< AllocatedLock_ is held; the retention is safe even if the free path removes
-  //!< the entry and releases its own reference before this lookup runs, because
-  //!< tryRetain() fails once the reference count has reached zero.
+  //!< AllocatedLock_ is held; if the free path has already dropped its reference
+  //!< (count reached zero) tryRetain() fails and an empty handle is returned
+  //!< instead of resurrecting the object. Safe use additionally requires free
+  //!< paths to remove their map entry before the final release() - see the
+  //!< FindMemObjRef invariant note above.
   static FindMemObjRef FindMemObjRetained(const void* k, size_t* offset = nullptr,
                                           Device* dev = nullptr);
 
@@ -2622,11 +2630,11 @@ class Device : public RuntimeObject {
   void SetActiveWait(bool state) { activeWait_ = state; }
 
   //! Returns the arena memory object covering ptr, with its offset, if any.
-  //! @note On success the returned object is RETAINED (one extra reference); the
-  //! caller must release() it when done using it. This lets callers that cannot
-  //! guarantee the object's lifetime (e.g. pointer attribute queries racing a
-  //! concurrent free, #18131) hold it safely. On failure returns nullptr and
-  //! takes no reference.
+  //! @note The returned object is NOT retained (the arena object lives until
+  //! device teardown). Callers that cannot guarantee the object's lifetime
+  //! (e.g. pointer attribute queries racing a concurrent free, #18131) must
+  //! retain it themselves - see hip::getMemoryObjectRetained. On failure
+  //! returns nullptr.
   virtual amd::Memory* GetArenaMemObj(const void* ptr, size_t& offset, size_t size = 0) {
     return nullptr;
   }

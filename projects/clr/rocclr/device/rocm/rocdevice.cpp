@@ -4467,13 +4467,9 @@ amd::Memory* Device::GetArenaMemObj(const void* ptr, size_t& offset, size_t size
           ->virtualAddress());
   offset = reinterpret_cast<size_t>(ptr) - reinterpret_cast<size_t>(dev_ptr);
 
-  // Hand out a reference: callers that use the returned pointer after releasing
-  // their device-side lifetime guarantees (e.g. pointer attribute queries racing
-  // a concurrent free) need to retain it themselves. The arena object itself is
-  // only released at device teardown, so a plain retain() is always safe here;
-  // the matching release happens when the caller drops its handle.
-  arena_mem_obj_->retain();
-
+  // Returns an unretained reference (the arena object lives until device
+  // teardown). Callers that need the object to outlive a concurrent free must
+  // retain it themselves (see hip::getMemoryObjectRetained).
   return arena_mem_obj_;
 }
 

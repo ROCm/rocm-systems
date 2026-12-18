@@ -441,7 +441,10 @@ MemObjMap::FindMemObjRef MemObjMap::FindMemObjRetained(const void* k, size_t* of
     // destroy the object while the caller still uses it. tryRetain() (rather than
     // retain()) tolerates the free path having already dropped its reference: if
     // the count is already 0, the object is being destroyed, so return empty
-    // instead of resurrecting it (#18131).
+    // instead of resurrecting it (#18131). Note this is only safe because free
+    // paths remove the map entry under AllocatedLock_ before their final
+    // release(); a stale entry with a zeroed count could otherwise still match
+    // the range check above (release() stores 1 before delete this).
     if (result.memory->tryRetain()) {
       ref.set(result.memory);
     }
@@ -723,7 +726,10 @@ MemObjMap::FindMemObjRef MemObjMap::FindVirtualMemObjRetained(const void* k) {
     // the object while the caller still uses it. tryRetain() (rather than retain())
     // tolerates the free path having already dropped its reference: if the count is
     // already 0, the object is being destroyed, so return empty instead of
-    // resurrecting it (#18131).
+    // resurrecting it (#18131). This relies on hipMemAddressFree removing the
+    // VirtualMemObjMap_ entry before its final release(), so a stale entry with a
+    // zeroed count cannot still match the range check above (release() stores 1
+    // before delete this).
     if (mem->tryRetain()) {
       ref.set(mem);
     }

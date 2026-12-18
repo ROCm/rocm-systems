@@ -878,13 +878,14 @@ namespace hip {
   extern amd::Memory* getMemoryObject(hip::Device* device, const void* ptr, size_t& offset,
                                        size_t size = 0);
   //! Retained variant of getMemoryObject: the output handle keeps the memory
-  //! object alive (including arena fallback objects) until it is destroyed, so
-  //! callers may use it after a concurrent free (#18131). Preserves
-  //! getMemoryObject's device-filter and arena-fallback semantics. The offset
-  //! output is only written when a memory object is found. Requires
-  //! device/device.hpp to have been included before this header (for the
-  //! amd::MemObjMap::FindMemObjRef definition); hip_memory.cpp, the only
-  //! current caller, includes it via "device.hpp".
+  //! object alive (including the arena fallback object) until it is destroyed,
+  //! so callers may use it after a concurrent free (#18131). Preserves
+  //! getMemoryObject's device-filter and arena-fallback semantics; the arena
+  //! reference is taken here (GetArenaMemObj itself stays unretained for its
+  //! existing callers). The offset output is only written when a memory object
+  //! is found. Requires device/device.hpp to have been included before this
+  //! header (for the amd::MemObjMap::FindMemObjRef definition); hip_memory.cpp,
+  //! the only current caller, includes it via "device.hpp".
   extern void getMemoryObjectRetained(hip::Device* device, const void* ptr, size_t& offset,
                                       amd::MemObjMap::FindMemObjRef& ref, size_t size = 0);
 
