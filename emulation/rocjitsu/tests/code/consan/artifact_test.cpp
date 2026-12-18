@@ -628,6 +628,22 @@ TEST_F(ConSanWholeImageStructure, NativeCatalogEntryAndNodeBudgetsRemainBounded)
   EXPECT_EQ(error_.message(), "native metadata cannot be parsed");
 }
 
+TEST_F(ConSanWholeImageStructure, NativeCatalogRejectsDuplicateMetadataNames) {
+  std::vector<uint8_t> image = native_catalog(2);
+  const FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
+  ASSERT_TRUE(document.succeeded());
+  const amdhsa::MetadataValue *entries = document.value().root().field("amdhsa.kernels");
+  ASSERT_NE(entries, nullptr);
+  ASSERT_EQ(entries->array.size(), 2u);
+  const amdhsa::MetadataValue *name = entries->array[1].field(".name");
+  ASSERT_NE(name, nullptr);
+  ASSERT_EQ(name->string, "catalog_1");
+  const size_t offset = name->string.data() - reinterpret_cast<const char *>(image.data());
+  image[offset + name->string.size() - 1] = '0';
+  EXPECT_TRUE(inspect_native_image(image, "gfx1250", error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "native metadata kernel inventory is invalid");
+}
+
 TEST_F(ConSanWholeImageStructure, NativeCatalogMetadataReuseRequiresTheSameImageAndMode) {
   const std::vector<uint8_t> image = native_catalog(1, ELFABIVERSION_AMDGPU_HSA_V6, 70000);
   const std::vector<KernelDescriptorInfo> kernels = scan_kernel_descriptors(image, 256, 256, 1);
@@ -636,7 +652,10 @@ TEST_F(ConSanWholeImageStructure, NativeCatalogMetadataReuseRequiresTheSameImage
       amdhsa::MetadataDocument::parse(image, nullptr, kNativeMetadataNodeLimit);
   ASSERT_TRUE(document.succeeded());
   ASSERT_GT(document.value().node_count(), amdhsa::kDefaultMetadataNodeLimit);
-  const amdhsa::MetadataDocument moved = std::move(document.value());
+  FailureOr<ImageMetadata> indexed =
+      ImageMetadata::index(std::move(document.value()), kNativeImageEntryLimit);
+  ASSERT_TRUE(indexed.succeeded());
+  const ImageMetadata moved = std::move(indexed.value());
   EXPECT_TRUE(
       inspect_metadata(image, kernels.front(), moved, nullptr, MetadataPolicy::NativeOriginal)
           .succeeded());
@@ -654,19 +673,22 @@ TEST_F(ConSanWholeImageStructure, NativeCatalogMetadataReuseRequiresTheSameImage
 
 TEST_F(ConSanWholeImageStructure, NativeSiblingsCannotReuseTheLargerCatalogNodeBudget) {
   const std::vector<uint8_t> image = native_catalog(1, ELFABIVERSION_AMDGPU_HSA_V5, 70000);
-  const FailureOr<amdhsa::MetadataDocument> document =
+  FailureOr<amdhsa::MetadataDocument> document =
       amdhsa::MetadataDocument::parse(image, nullptr, kNativeMetadataNodeLimit);
   ASSERT_TRUE(document.succeeded());
   ASSERT_GT(document.value().node_count(), amdhsa::kDefaultMetadataNodeLimit);
   const std::vector<KernelDescriptorInfo> kernels = scan_kernel_descriptors(image, 256, 256, 1);
   ASSERT_EQ(kernels.size(), 1u);
-  EXPECT_TRUE(inspect_metadata(image, kernels.front(), document.value(), nullptr,
+  const FailureOr<ImageMetadata> indexed =
+      ImageMetadata::index(std::move(document.value()), kNativeImageEntryLimit);
+  ASSERT_TRUE(indexed.succeeded());
+  EXPECT_TRUE(inspect_metadata(image, kernels.front(), indexed.value(), nullptr,
                                MetadataPolicy::NativeOriginal)
                   .succeeded());
   EXPECT_TRUE(
-      inspect_metadata(image, kernels.front(), document.value(), nullptr, MetadataPolicy::Native)
+      inspect_metadata(image, kernels.front(), indexed.value(), nullptr, MetadataPolicy::Native)
           .failed());
-  EXPECT_TRUE(inspect_metadata(image, kernels.front(), document.value()).failed());
+  EXPECT_TRUE(inspect_metadata(image, kernels.front(), indexed.value()).failed());
 }
 
 TEST_F(ConSanWholeImageStructure, NativeCatalogMetadataPreservesCdnaNativeResourceBounds) {
@@ -706,13 +728,10 @@ TEST_F(ConSanWholeImageStructure, NativeCatalogMetadataPreservesCdnaNativeResour
         ASSERT_EQ(field->integer_bytes, 0u);
         image[payload_offset + field->offset] = value;
       }
-      const FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
-      ASSERT_TRUE(document.succeeded());
       for (const MetadataPolicy policy : {MetadataPolicy::Native, MetadataPolicy::NativeOriginal}) {
-        EXPECT_EQ(inspect_metadata(image, kernel, document.value(), nullptr, policy).succeeded(),
-                  resources.valid);
+        EXPECT_EQ(inspect_metadata(image, kernel, nullptr, policy).succeeded(), resources.valid);
       }
-      EXPECT_TRUE(inspect_metadata(image, kernel, document.value()).failed());
+      EXPECT_TRUE(inspect_metadata(image, kernel).failed());
     }
   }
 }
@@ -756,16 +775,19 @@ TEST_F(ConSanWholeImageStructure, NativeV6StillRequiresMatchingVersionTargetAndF
 
 TEST_F(ConSanWholeImageStructure, NativeSiblingsCannotWidenArtifactMetadataKernelLimits) {
   const std::vector<uint8_t> catalog = native_catalog(1025, ELFABIVERSION_AMDGPU_HSA_V5);
-  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(catalog);
+  FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(catalog);
   ASSERT_TRUE(metadata.succeeded());
   const std::vector<KernelDescriptorInfo> kernels =
       scan_kernel_descriptors(catalog, 256, 1025 * 256, 1);
   ASSERT_EQ(kernels.size(), 1025u);
-  EXPECT_TRUE(inspect_metadata(catalog, kernels.front(), metadata.value(), nullptr,
+  const FailureOr<ImageMetadata> indexed =
+      ImageMetadata::index(std::move(metadata.value()), kNativeImageEntryLimit);
+  ASSERT_TRUE(indexed.succeeded());
+  EXPECT_TRUE(inspect_metadata(catalog, kernels.front(), indexed.value(), nullptr,
                                MetadataPolicy::NativeOriginal)
                   .succeeded());
   EXPECT_TRUE(
-      inspect_metadata(catalog, kernels.front(), metadata.value(), nullptr, MetadataPolicy::Native)
+      inspect_metadata(catalog, kernels.front(), indexed.value(), nullptr, MetadataPolicy::Native)
           .failed());
   Elf64_Ehdr catalog_header = {};
   std::memcpy(&catalog_header, catalog.data(), sizeof(catalog_header));

@@ -8,8 +8,10 @@
 #include "rocjitsu/result.h"
 
 #include <array>
+#include <map>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace rocjitsu::consan {
 
@@ -30,18 +32,34 @@ inline constexpr size_t kNativeMetadataNodeLimit = 262144;
 
 enum class MetadataPolicy { Selected, Native, NativeOriginal };
 
+/// @brief A parsed AMDHSA note with a validated index of its kernel names.
+/// @details Name views borrow the immutable image. Array indices stay valid
+/// when the document is moved between inventory and verification.
+class ImageMetadata {
+public:
+  [[nodiscard]] static FailureOr<ImageMetadata> index(amdhsa::MetadataDocument document,
+                                                      size_t entry_limit);
+  [[nodiscard]] const amdhsa::MetadataDocument &document() const { return document_; }
+  [[nodiscard]] size_t kernel_count() const { return kernels_.size(); }
+  [[nodiscard]] const amdhsa::MetadataValue *find_kernel(std::string_view name) const;
+
+private:
+  amdhsa::MetadataDocument document_;
+  std::map<std::string_view, size_t> kernels_;
+};
+
 /// @brief Read structurally consistent original AMDHSA argument/resource metadata.
 /// @details Instrumentation eligibility is checked by the selected-entry consumer.
 [[nodiscard]] FailureOr<MetadataResources>
 inspect_metadata(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                  std::string *error = nullptr, MetadataPolicy policy = MetadataPolicy::Selected);
 
-/// @brief Reuse metadata parsed from exactly this immutable image span.
+/// @brief Reuse indexed metadata parsed from exactly this immutable image span.
 /// @details The image must remain alive and at the same address. NativeOriginal
-/// is for independently configured native images, not native artifact siblings.
+/// applies the native-loading budgets. Native siblings use the artifact budgets.
 [[nodiscard]] FailureOr<MetadataResources>
 inspect_metadata(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
-                 const amdhsa::MetadataDocument &document, std::string *error = nullptr,
+                 const ImageMetadata &metadata, std::string *error = nullptr,
                  MetadataPolicy policy = MetadataPolicy::Selected);
 
 } // namespace rocjitsu::consan
