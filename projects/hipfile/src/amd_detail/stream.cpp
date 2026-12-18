@@ -9,12 +9,12 @@
 #include "passkey.h"
 #include "stream.h"
 #include "sys.h"
+#include "thread-safety.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <hip/hip_runtime_api.h>
-#include <mutex>
 #include <syslog.h>
 #include <stdexcept>
 #include <thread>
@@ -118,11 +118,6 @@ Stream::getHipDevice() const
 {
     return device_id;
 }
-std::unique_lock<std::mutex>
-Stream::getLock()
-{
-    return std::unique_lock<std::mutex>{mutex};
-}
 bool
 Stream::canUseStreamWaitValue() const
 {
@@ -171,22 +166,31 @@ Stream::releaseSignalTarget()
 void
 Stream::drainAndRelease()
 {
-    uint64_t reserved;
+    uint64_t  reserved;
+    uint64_t *slot_ptr{nullptr};
     {
-        std::lock_guard<std::mutex> lock{mutex};
+        ScopedLock<Mutex> lock{getMutex()};
         retired  = true;
         reserved = signal_counter;
+        // Once retired, no submitter allocates the slot or reserves a target, so these stay valid
+        slot_ptr = signal_slot.get();
     }
     Context<Hip>::get()->hipStreamSynchronize(hip_stream);
-    if (signal_slot) {
+    if (slot_ptr != nullptr) {
         // The synchronize covers every op whose wait armed. An op whose arm failed still bumps the slot once,
         // but the stream never waited for it, so it may still be running. This only loops in that case.
-        std::atomic_ref<uint64_t> slot{*signal_slot};
+        std::atomic_ref<uint64_t> slot{*slot_ptr};
         while (slot.load(std::memory_order_acquire) < reserved) {
             std::this_thread::sleep_for(std::chrono::microseconds{100});
         }
     }
-    signal_slot.reset();
+
+    // Freed after releasing the lock, since freeing it is a HIP call
+    SignalSlot released;
+    {
+        ScopedLock<Mutex> lock{getMutex()};
+        released = std::move(signal_slot);
+    }
 }
 
 std::shared_ptr<IStream>

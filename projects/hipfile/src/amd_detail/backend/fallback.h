@@ -7,11 +7,11 @@
 
 #include "backend.h"
 #include "hipfile.h"
+#include "thread-safety.h"
 
 #include <hip/hip_runtime_api.h>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <sys/types.h>
 #include <vector>
 
@@ -40,16 +40,16 @@ struct BounceStream {
 class BounceStreamPool {
 public:
     ~BounceStreamPool();
-    void                          clear();
-    std::shared_ptr<BounceStream> getStream(int device_id);
+    void                          clear() HIPFILE_REQUIRES(!mtx);
+    std::shared_ptr<BounceStream> getStream(int device_id) HIPFILE_REQUIRES(!mtx);
 
 private:
     struct StreamRing {
         std::vector<std::shared_ptr<BounceStream>> streams;
         size_t                                     current{0};
     };
-    std::map<int, StreamRing> stream_rings;
-    std::mutex                mtx;
+    Mutex                     mtx;
+    std::map<int, StreamRing> stream_rings HIPFILE_GUARDED_BY(mtx);
 };
 
 struct Fallback : public Backend {

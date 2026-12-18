@@ -6,13 +6,11 @@
 #pragma once
 
 #include "hipfile.h"
+#include "thread-safety.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
@@ -374,40 +372,44 @@ public:
                    std::shared_ptr<IFile> file);
 
     /// @brief Mark the operation as accepted and ready to run.
-    void markPending() override;
+    void markPending() override HIPFILE_REQUIRES(!state_mutex);
 
     /// @brief Cancel the operation if it can be transitioned to Canceled; otherwise no-op.
     /// @return True if the operation now has Canceled state, false otherwise.
-    bool tryCancel() override;
+    bool tryCancel() override HIPFILE_REQUIRES(!state_mutex);
 
     /// @brief Execute the operation.
-    void run() noexcept override;
+    void run() noexcept override HIPFILE_REQUIRES(!state_mutex);
 
     /// @brief Record an internal execution failure on the operation.
-    void recordInternalError() override;
+    void recordInternalError() override HIPFILE_REQUIRES(!state_mutex);
 
     /// @brief Return a snapshot of the operation event state.
-    hipFileIOEvents_t event() const override;
+    hipFileIOEvents_t event() const override HIPFILE_REQUIRES(!state_mutex);
 
 private:
     /// @brief A copy of the params provided by the application.
     /// @internal Keep this listed at the top of BatchOperation.
     const std::unique_ptr<const hipFileIOParams_t> io_params;
 
+    /// @brief Guards the operation state.
+    mutable Mutex state_mutex;
+
     /// @brief A reference to the specified Buffer.
+    ///
+    /// Not guarded by state_mutex. It's only reset by the move to a terminal state, and
+    /// once the operation is Running, only the thread running it makes that move, so
+    /// run() reads it without the lock.
     std::shared_ptr<IBuffer> buffer;
 
-    /// @brief A reference to the specified registered File.
+    /// @brief A reference to the specified registered File. As buffer.
     std::shared_ptr<IFile> file;
 
-    /// @brief Protects operation state.
-    mutable std::mutex state_mutex;
-
     /// @brief Current operation state.
-    batchOperationState::OperationState state{batchOperationState::Waiting{}};
+    batchOperationState::OperationState state HIPFILE_GUARDED_BY(state_mutex){batchOperationState::Waiting{}};
 
-    /// @brief Move to the next operation state. Caller must hold state_mutex.
-    template <class Next> void transitionTo(Next next);
+    /// @brief Move to the next operation state.
+    template <class Next> void transitionTo(Next next) HIPFILE_REQUIRES(state_mutex);
 };
 
 using BatchOperations = std::vector<std::shared_ptr<IBatchOperation>>;
@@ -472,7 +474,7 @@ public:
     ///
     /// @note This is an All or None operation.
     ///
-    void submitOperations(BatchOperations ops) override;
+    void submitOperations(BatchOperations ops) override HIPFILE_REQUIRES(!context_mutex);
 
     ///
     /// @brief Poll for completed operations from this Context.
@@ -485,18 +487,18 @@ public:
     ///         the size of @p events or the batch capacity.
     ///
     [[nodiscard]] unsigned getStatus(unsigned min_nr, std::span<hipFileIOEvents_t> events,
-                                     BatchDeadline deadline) override;
+                                     BatchDeadline deadline) override HIPFILE_REQUIRES(!context_mutex);
 
     ///
     /// @brief Cancel outstanding operations from this Context.
     ///
-    void cancelOperations() override;
+    void cancelOperations() override HIPFILE_REQUIRES(!context_mutex);
 
     ///
     /// @brief Prevent future submissions, cancel outstanding operations, and wait for running ops.
     /// @note This is the terminal cleanup operation used when destroying a Context.
     ///
-    void cancelOperationsAndWait() override;
+    void cancelOperationsAndWait() override HIPFILE_REQUIRES(!context_mutex);
 
 private:
     const unsigned capacity;
@@ -504,34 +506,33 @@ private:
     /// Per-Context mutex to limit access to one caller at a time.
     /// Every critical section mutates submitted_ops or completed_ops, so all
     /// access is exclusive.
-    mutable std::mutex context_mutex;
+    mutable Mutex context_mutex;
 
     /// Wakes callers waiting for operations to become terminal.
-    std::condition_variable status_cv;
+    ConditionVariable status_cv;
 
     /// IO Operations that have been submitted, but not completed
     /// shared_ptr as it may need to be passed to a backend.
-    std::unordered_set<std::shared_ptr<IBatchOperation>> submitted_ops;
+    std::unordered_set<std::shared_ptr<IBatchOperation>> submitted_ops HIPFILE_GUARDED_BY(context_mutex);
 
     /// IO operations that have been completed, but whose result has
     /// not been retrieved
-    std::vector<std::shared_ptr<IBatchOperation>> completed_ops;
+    std::vector<std::shared_ptr<IBatchOperation>> completed_ops HIPFILE_GUARDED_BY(context_mutex);
 
     /// Task group used for all submitted operations owned by this context.
+    /// Set by the constructor and never changed. The task group has its own lock.
     std::unique_ptr<ITaskGroup> task_group;
 
     /// Prevents operations from being submitted after destruction has begun.
-    /// Protected by context_mutex.
-    bool finished = false;
+    bool finished HIPFILE_GUARDED_BY(context_mutex) = false;
 
     BatchContext(unsigned capacity);
 
     ///
     /// @brief Cancel each submitted operation that can be canceled and move it
     ///        to completed_ops.
-    /// @note Caller must hold context_mutex.
     ///
-    void completeCanceledOperations();
+    void completeCanceledOperations() HIPFILE_REQUIRES(context_mutex);
 
     friend class BatchContextMap;
 };
@@ -543,32 +544,33 @@ public:
      * @param capacity Maximum number of outstanding operations that this context can manage
      * @return An opaque handle used to reference this new batch context
      */
-    hipFileBatchHandle_t createContext(unsigned capacity);
+    hipFileBatchHandle_t createContext(unsigned capacity) HIPFILE_REQUIRES(!batch_mutex);
 
     /*!
      * @brief Destroy a batch context and release all associated resources
      * @param handle The handle for the batch context to destroy
      */
-    void destroyContext(hipFileBatchHandle_t handle);
+    void destroyContext(hipFileBatchHandle_t handle) HIPFILE_REQUIRES(!batch_mutex);
 
     /*!
      * @brief Get a batch context
      * @param handle The opaque handle associated with a batch context
      * @return A batch context
      */
-    std::shared_ptr<IBatchContext> get(hipFileBatchHandle_t handle);
+    std::shared_ptr<IBatchContext> get(hipFileBatchHandle_t handle) HIPFILE_REQUIRES(!batch_mutex);
 
     /*!
      * @brief Clear the contents
      */
-    void clear();
+    void clear() HIPFILE_REQUIRES(!batch_mutex);
 
 private:
-    /// batch context lookup table
-    std::unordered_map<hipFileBatchHandle_t, std::shared_ptr<IBatchContext>> active_contexts;
-
     /// Mutex to protect the active context map
-    mutable std::shared_mutex batch_mutex;
+    mutable SharedMutex batch_mutex;
+
+    /// batch context lookup table
+    std::unordered_map<hipFileBatchHandle_t, std::shared_ptr<IBatchContext>> active_contexts
+        HIPFILE_GUARDED_BY(batch_mutex);
 };
 
 }

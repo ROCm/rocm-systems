@@ -33,6 +33,7 @@ set(TEST_SOURCE_FILES
     stats.cpp
     stream.cpp
     thread-pool.cpp
+    thread-safety.cpp
     util.cpp
 )
 

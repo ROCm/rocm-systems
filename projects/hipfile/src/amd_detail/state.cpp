@@ -14,10 +14,9 @@
 #include "state.h"
 #include "stream.h"
 #include "sys.h"
+#include "thread-safety.h"
 
 #include <memory>
-#include <mutex>
-#include <shared_mutex>
 #include <syslog.h>
 #include <utility>
 
@@ -70,7 +69,7 @@ DriverState::getBatchContext(hipFileBatchHandle_t handle)
 void
 DriverState::registerBuffer(const void *buf, size_t length, int flags)
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
 
     // For NVIDIA cuFile compatibility, implicitly "initialize"
     // the driver if it's currently uninitialized
@@ -84,7 +83,7 @@ DriverState::registerBuffer(const void *buf, size_t length, int flags)
 void
 DriverState::deregisterBuffer(const void *buf)
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
 
     if (ref_count == 0) {
         throw DriverNotInitialized();
@@ -96,7 +95,7 @@ DriverState::deregisterBuffer(const void *buf)
 shared_ptr<IBuffer>
 DriverState::getRegisteredBuffer(const void *buf)
 {
-    shared_lock<shared_mutex> slock{state_mutex};
+    SharedLock slock{state_mutex};
 
     if (ref_count == 0) {
         throw DriverNotInitialized();
@@ -110,7 +109,7 @@ DriverState::getBuffer(const void *buf)
 {
     // NOTE: This mutex only protects the map, so we'll
     //       also need to protect the data
-    shared_lock<shared_mutex> slock{state_mutex};
+    SharedLock slock{state_mutex};
 
     return buffer_map->getBuffer(buf);
 }
@@ -122,7 +121,7 @@ DriverState::getBuffer(const void *buf)
 hipFileHandle_t
 DriverState::registerFile(UnregisteredFile &&uf)
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
 
     // For NVIDIA cuFile compatibility, implicitly "initialize"
     // the driver if it's currently uninitialized
@@ -136,7 +135,7 @@ DriverState::registerFile(UnregisteredFile &&uf)
 void
 DriverState::deregisterFile(hipFileHandle_t fh)
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
 
     if (ref_count == 0) {
         throw DriverNotInitialized();
@@ -150,7 +149,7 @@ DriverState::getFile(hipFileHandle_t fh)
 {
     // NOTE: This mutex only protects the map, so we'll
     //       also need to protect the data
-    shared_lock<shared_mutex> slock{state_mutex};
+    SharedLock slock{state_mutex};
 
     if (ref_count == 0) {
         throw DriverNotInitialized();
@@ -173,7 +172,7 @@ DriverState::registerStream(const hipStream_t hip_stream, uint32_t flags)
         return;
     }
 
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
     stream_map->registerStream(std::move(stream));
 }
 
@@ -182,7 +181,7 @@ DriverState::deregisterStream(const hipStream_t hip_stream)
 {
     shared_ptr<IStream> stream;
     {
-        unique_lock<shared_mutex> ulock{state_mutex};
+        ScopedLock<SharedMutex> ulock{state_mutex};
         stream = stream_map->deregisterStream(hip_stream);
     }
     // Drain outside state_mutex: it waits on in-flight IO, which must not hold the global lock.
@@ -203,7 +202,7 @@ DriverState::getFileAndBuffer(hipFileHandle_t fh, const void *buf)
 {
     // NOTE: This mutex only protects the map, so we'll
     //       also need to protect the data
-    shared_lock<shared_mutex> slock{state_mutex};
+    SharedLock slock{state_mutex};
 
     if (ref_count == 0) {
         throw DriverNotInitialized();
@@ -223,7 +222,7 @@ DriverState::getFileBufferAndStream(hipFileHandle_t fh, const void *buf, hipStre
     shared_ptr<IBuffer> buffer;
     shared_ptr<IStream> stream;
     {
-        shared_lock<shared_mutex> slock{state_mutex};
+        SharedLock slock{state_mutex};
 
         if (ref_count == 0) {
             throw DriverNotInitialized();
@@ -257,7 +256,7 @@ DriverState::getFileBufferAndStream(hipFileHandle_t fh, const void *buf, hipStre
 void
 DriverState::incrRefCount()
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
 
     ref_count++;
 }
@@ -265,7 +264,7 @@ DriverState::incrRefCount()
 void
 DriverState::decrRefCount()
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
 
     // Check and decrement under the same lock, so that concurrent callers
     // can't both see a count of one and both decrement it
@@ -295,7 +294,7 @@ DriverState::decrRefCount()
 int64_t
 DriverState::getRefCount() const
 {
-    shared_lock<shared_mutex> slock{state_mutex};
+    SharedLock slock{state_mutex};
 
     return ref_count;
 }
@@ -303,7 +302,7 @@ DriverState::getRefCount() const
 void
 DriverState::ensureInitialized()
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
+    ScopedLock<SharedMutex> ulock{state_mutex};
 
     if (ref_count == 0) {
         ref_count++;

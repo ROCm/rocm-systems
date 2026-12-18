@@ -283,28 +283,85 @@ Notes:
 
 Every public function can be called from any thread, at the same time as any
 other; hipFile has no API-wide lock. Shared state is guarded by the locks of
-the objects that own it, such as `DriverState::state_mutex`
-([`src/amd_detail/state.h`](src/amd_detail/state.h)) for the registered
-files, buffers, streams, and batch contexts, and the batch, stream, and
-async-monitor locks. Batch operations run on an internal thread pool
-(Taskflow, in [`third-party/taskflow`](third-party/taskflow)).
+the objects that own it:
+
+- `DriverState::state_mutex`
+  ([`src/amd_detail/state.h`](src/amd_detail/state.h)): the reference count
+  and the maps of registered files, buffers, and streams, but not the objects
+  in them.
+- `BatchContextMap::batch_mutex`
+  ([`src/amd_detail/batch/batch.h`](src/amd_detail/batch/batch.h)): the
+  batch contexts. `BatchContext::context_mutex`: a context's operations.
+  `BatchOperation::state_mutex`: an operation's state.
+- A stream's lock, `IStream::getMutex()`
+  ([`src/amd_detail/stream.h`](src/amd_detail/stream.h)): whether the stream
+  is retired, and its signal targets and slot.
+- `BounceStreamPool::mtx`
+  ([`src/amd_detail/backend/fallback.h`](src/amd_detail/backend/fallback.h)):
+  the fallback backend's bounce streams.
+- The task group's lock
+  ([`src/amd_detail/thread-pool.cpp`](src/amd_detail/thread-pool.cpp)): its
+  generation and count of outstanding tasks.
+- In test builds, `Context<T>::m`
+  ([`src/amd_detail/context.h`](src/amd_detail/context.h)): the mock that
+  replaces `T`.
+
+Batch operations run on an internal thread pool (Taskflow, in
+[`third-party/taskflow`](third-party/taskflow)), and asynchronous I/O on
+another.
 
 - **Lookups return a `std::shared_ptr` copy**, which keeps a file, buffer, or
   stream alive for as long as the call holds it, even if another thread
   deregisters it. Don't keep a raw pointer or reference into a locked
   container after its lock is released.
+- **Take locks in this order**, and only those a step needs:
+  `DriverState::state_mutex`, then `BatchContextMap::batch_mutex`,
+  `BatchContext::context_mutex`, `BatchOperation::state_mutex`, and the task
+  group's lock; or `DriverState::state_mutex`, then `BounceStreamPool::mtx`.
+  A stream's lock is never held with another of hipFile's locks.
+  `Context<T>::m` is taken last, except that the first `Context<T>::get()`
+  constructs `T`'s default implementation while holding it, and that can
+  call `Context<U>::get()`. The analysis (below) only checks the order of
+  locks in the same class, which none of these are, so keep to it by hand.
 - **Advisory: hold a lock only while you find or change what it guards**,
   and don't hold one across a HIP call, a blocking system call, or a wait on
-  another thread. Existing code hasn't been audited for this; if you find a
-  lock held across one, say so rather than changing it as a side effect.
+  another thread. One function does on purpose: `enqueueAsync()`
+  ([`src/amd_detail/async.cpp`](src/amd_detail/async.cpp)) holds the
+  stream's lock across allocating the stream's signal slot and queuing an
+  operation's host function and stream wait, so that they reach the stream
+  in the order of their signal targets. The host functions never take it.
+  These hold one today, and are to be fixed:
+  - `DriverState::registerBuffer()` holds `state_mutex` exclusively while
+    the new `Buffer` queries HIP about the pointer, and `getBuffer()`,
+    `getFileAndBuffer()`, and `getFileBufferAndStream()` hold it shared
+    while they do the same for a buffer that isn't registered, which is on
+    the I/O path.
+  - `DriverState::deregisterFile()` holds `state_mutex` exclusively while
+    the `File` it removes closes its file descriptors.
+  - `DriverState::decrRefCount()`, when the count reaches zero, holds
+    `state_mutex` exclusively while it waits for every batch context's
+    running operations to finish, closes the registered files' descriptors,
+    and destroys the fallback backend's bounce streams.
+  - `BounceStreamPool::getStream()` holds `mtx` while it creates a bounce
+    stream, and `BounceStreamPool::clear()` while it destroys them.
+
+  If you find another, say so rather than changing it as a side effect.
+- **Declare what each lock guards, for Clang's thread safety analysis.** Use
+  the wrappers in
+  [`src/amd_detail/thread-safety.h`](src/amd_detail/thread-safety.h)
+  (`Mutex`, `SharedMutex`, `ScopedLock`, `SharedLock`, and
+  `ConditionVariable`), not the standard library's locks, which carry no
+  annotations. Mark guarded data with `HIPFILE_GUARDED_BY()`, or
+  `HIPFILE_PT_GUARDED_BY()` for what a pointer points to; a function that
+  needs a lock held with `HIPFILE_REQUIRES()` or
+  `HIPFILE_REQUIRES_SHARED()`; and one that takes its class's lock with
+  `HIPFILE_REQUIRES(!mutex)`. Every Clang build checks these
+  (`-Wthread-safety`), so CI's Clang jobs fail on a finding. Only Clang
+  checks them, and the analysis misses what the header lists, such as
+  constructors and destructors, so it doesn't replace ThreadSanitizer.
 - **Document what each lock guards**, and which locks a function expects its
-  caller to hold, in comments, as `batch.h` and `file.h` do.
-- **Advisory: annotate locks for Clang's thread safety analysis.**
-  The Clang build turns on `-Wthread-safety`, but the code uses the standard
-  library's locks, which carry no annotations, so the analysis checks
-  nothing. hipObject wraps its locks in annotated classes and marks guarded
-  data with `GUARDED_BY`; bring that in when a change gives you the chance,
-  but ask first, since it touches many files.
+  caller to hold, in comments as well, as `batch.h` and `file.h` do,
+  including anything shared that isn't guarded and why that's safe.
 - **Test concurrency changes with ThreadSanitizer** (see
   [C and C++](#c-and-c)) and the `stress` tests, and add concurrency tests
   for new shared state to `state_mt` or `batch_mt` where they fit.

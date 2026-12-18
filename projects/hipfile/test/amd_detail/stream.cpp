@@ -13,6 +13,7 @@
 #include "msys.h"
 #include "state.h"
 #include "stream.h"
+#include "thread-safety.h"
 
 #include <algorithm>
 #include <array>
@@ -63,6 +64,26 @@ expectSignalMemory(StrictMock<MHip> &mhip, uint64_t *storage)
         .Times(AnyNumber())
         .WillRepeatedly(Return(static_cast<void *>(storage)));
     EXPECT_CALL(mhip, hipFree).Times(AnyNumber());
+}
+
+namespace {
+
+// The stream's signal slot, read under its lock
+uint64_t *
+signalSlotOf(const IStream &stream)
+{
+    ScopedLock<Mutex> lock{stream.getMutex()};
+    return stream.signalSlot();
+}
+
+// Whether the stream is retired, read under its lock
+bool
+isRetired(const IStream &stream)
+{
+    ScopedLock<Mutex> lock{stream.getMutex()};
+    return stream.isRetired();
+}
+
 }
 
 // The Stream constructor reads HIPFILE_FORCE_BLOCKING_ASYNC (an AIS_TESTING-only hook) for every
@@ -364,20 +385,20 @@ TEST_F(HipFileStream, registered_stream_allocates_signal_slot_on_first_use)
     auto stream = stream_map.findStream(nonnull_stream);
     EXPECT_TRUE(stream->canUseStreamWaitValue());
     // Registration no longer allocates; the slot appears only on the first gated use.
-    EXPECT_EQ(stream->signalSlot(), nullptr);
-    EXPECT_FALSE(stream->isRetired());
+    EXPECT_EQ(signalSlotOf(*stream), nullptr);
+    EXPECT_FALSE(isRetired(*stream));
     {
-        auto lock = stream->getLock();
+        ScopedLock<Mutex> lock{stream->getMutex()};
         stream->ensureSignalSlot();
     }
-    auto *slot = stream->signalSlot();
+    auto *slot = signalSlotOf(*stream);
     EXPECT_NE(slot, nullptr);
     // ensureSignalSlot allocates at most once: a second call keeps the same slot.
     {
-        auto lock = stream->getLock();
+        ScopedLock<Mutex> lock{stream->getMutex()};
         stream->ensureSignalSlot();
     }
-    EXPECT_EQ(stream->signalSlot(), slot);
+    EXPECT_EQ(signalSlotOf(*stream), slot);
 }
 
 TEST_F(HipFileStream, default_streams_have_no_signal_slot)
@@ -391,7 +412,7 @@ TEST_F(HipFileStream, default_streams_have_no_signal_slot)
         auto stream = StreamMap::makeDefaultStream(hip_stream);
         EXPECT_EQ(stream->getHipStream(), hip_stream);
         EXPECT_FALSE(stream->canUseStreamWaitValue());
-        EXPECT_EQ(stream->signalSlot(), nullptr);
+        EXPECT_EQ(signalSlotOf(*stream), nullptr);
     }
 }
 
@@ -409,7 +430,8 @@ TEST_F(HipFileStream, next_and_release_signal_target)
 {
     EXPECT_CALL(mhip, hipStreamGetDevice);
     registerStream(nonnull_stream, 0);
-    auto stream = stream_map.findStream(nonnull_stream);
+    auto              stream = stream_map.findStream(nonnull_stream);
+    ScopedLock<Mutex> lock{stream->getMutex()};
     EXPECT_EQ(stream->nextSignalTarget(), 1u);
     EXPECT_EQ(stream->nextSignalTarget(), 2u);
     EXPECT_EQ(stream->releaseSignalTarget(), 1u);
@@ -422,8 +444,8 @@ TEST_F(HipFileStream, drain_and_release_retires_syncs_and_frees)
     auto stream = stream_map.findStream(nonnull_stream);
     EXPECT_CALL(mhip, hipStreamSynchronize(nonnull_stream));
     stream->drainAndRelease();
-    EXPECT_TRUE(stream->isRetired());
-    EXPECT_EQ(stream->signalSlot(), nullptr);
+    EXPECT_TRUE(isRetired(*stream));
+    EXPECT_EQ(signalSlotOf(*stream), nullptr);
 }
 
 TEST_F(HipFileStream, drain_and_release_waits_for_reserved_targets)
@@ -435,7 +457,7 @@ TEST_F(HipFileStream, drain_and_release_waits_for_reserved_targets)
     {
         // A reserved target that no stream wait covers, like an op whose wait failed to arm. Allocate
         // the slot first (as the first gated op would) so drain has something to spin on.
-        auto lock = stream->getLock();
+        ScopedLock<Mutex> lock{stream->getMutex()};
         stream->ensureSignalSlot();
         stream->nextSignalTarget();
     }
@@ -450,7 +472,7 @@ TEST_F(HipFileStream, drain_and_release_waits_for_reserved_targets)
     std::atomic_ref<uint64_t>{signal_storage}.fetch_add(1, std::memory_order_release);
     drainer.join();
     EXPECT_TRUE(drained);
-    EXPECT_EQ(stream->signalSlot(), nullptr);
+    EXPECT_EQ(signalSlotOf(*stream), nullptr);
 }
 
 TEST_F(HipFileStream, registered_stream_without_wait_value_support_has_no_signal_slot)
@@ -462,7 +484,7 @@ TEST_F(HipFileStream, registered_stream_without_wait_value_support_has_no_signal
     auto stream = stream_map.findStream(nonnull_stream);
     ASSERT_NE(stream, nullptr);
     EXPECT_FALSE(stream->canUseStreamWaitValue());
-    EXPECT_EQ(stream->signalSlot(), nullptr);
+    EXPECT_EQ(signalSlotOf(*stream), nullptr);
 }
 
 TEST_F(HipFileStream, find_stream_returns_only_registered_streams)
@@ -482,7 +504,7 @@ TEST_F(HipFileStream, make_transient_stream_is_blocking_and_unmapped)
     // A transient stream uses the blocking path (no wait-value gating, no slot) and is never mapped,
     // so nothing persistent is keyed to the handle.
     EXPECT_FALSE(transient->canUseStreamWaitValue());
-    EXPECT_EQ(transient->signalSlot(), nullptr);
+    EXPECT_EQ(signalSlotOf(*transient), nullptr);
     EXPECT_EQ(stream_map.findStream(nonnull_stream), nullptr);
 }
 
@@ -580,7 +602,7 @@ TEST_F(HipFileStreamImplicit, first_async_lookup_builds_transient_stream)
     auto second = lookup(nonnull_stream);
     ASSERT_NE(first.stream, nullptr);
     EXPECT_FALSE(first.stream->canUseStreamWaitValue());
-    EXPECT_EQ(first.stream->signalSlot(), nullptr);
+    EXPECT_EQ(signalSlotOf(*first.stream), nullptr);
     EXPECT_NE(first.stream, second.stream);
     EXPECT_EQ(hipFileStreamDeregister(nonnull_stream), HipFileOpError(hipFileInvalidValue));
 }
@@ -588,9 +610,9 @@ TEST_F(HipFileStreamImplicit, first_async_lookup_builds_transient_stream)
 TEST_F(HipFileStreamImplicit, default_streams_have_no_signal_slot)
 {
     EXPECT_CALL(mhip, hipExtMallocWithFlags).Times(0);
-    EXPECT_EQ(lookup(nullptr).stream->signalSlot(), nullptr);
-    EXPECT_EQ(lookup(hipStreamPerThread).stream->signalSlot(), nullptr);
-    EXPECT_EQ(lookup(hipStreamLegacy).stream->signalSlot(), nullptr);
+    EXPECT_EQ(signalSlotOf(*lookup(nullptr).stream), nullptr);
+    EXPECT_EQ(signalSlotOf(*lookup(hipStreamPerThread).stream), nullptr);
+    EXPECT_EQ(signalSlotOf(*lookup(hipStreamLegacy).stream), nullptr);
 }
 
 TEST_F(HipFileStreamImplicit, legacy_stream_is_a_default_stream)
