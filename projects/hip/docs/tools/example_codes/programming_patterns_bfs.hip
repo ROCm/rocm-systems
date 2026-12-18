@@ -146,7 +146,11 @@ void BFSGraph(int argc, char **argv) {
   // Read the source node
   int source = 0;
   fscanf(fp, "%d", &source);
-  source = 0; // Force source to 0
+  if (source < 0 || source >= no_of_nodes) {
+    std::cerr << "Error: Invalid source node: " << source << std::endl;
+    fclose(fp);
+    std::exit(EXIT_FAILURE);
+  }
 
   // Set the source node as active
   h_graph_mask[source] = 1;

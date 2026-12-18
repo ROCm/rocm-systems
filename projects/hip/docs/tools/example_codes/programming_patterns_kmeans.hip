@@ -282,6 +282,13 @@ int main(int argc, char **argv) {
   if (argc > 4)
     maxIterations = std::atoi(argv[4]);
 
+  if (length <= 0 || dimension <= 0 || k <= 0 || k > length ||
+      maxIterations <= 0) {
+    std::cerr << "Error: Invalid parameters. Require length > 0, "
+                 "dimension > 0, 0 < k <= length, and maxIterations > 0.\n";
+    return EXIT_FAILURE;
+  }
+
   std::cout << "KMeans Clustering Configuration:\n";
   std::cout << "================================\n";
   std::cout << "Data points: " << length << "\n";
@@ -303,7 +310,7 @@ int main(int argc, char **argv) {
   std::cout << "Initializing centroids...\n";
   std::vector<float> centroids =
       initializeCentroids(data, length, dimension, k);
-  std::vector<int> membership(length, 0);
+  std::vector<int> membership(length, -1);
 
   std::cout << "Starting KMeans iterations...\n\n";
 
