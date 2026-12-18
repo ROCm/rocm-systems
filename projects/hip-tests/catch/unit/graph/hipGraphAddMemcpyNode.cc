@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <algorithm>
 #include <functional>
 
 #include <hip_test_common.hh>
@@ -330,6 +331,75 @@ HIP_TEST_CASE(Unit_hipGraphAddMemcpyNode_Negative_Parameters) {
 
     HIP_CHECK(hipGraphDestroy(graph));
   }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Verify that a 2D device to device memcpy node on managed memory is recorded by
+ * hipGraphInstantiate rather than executed by it, and that the launch performs the copy.
+ * The row pitch is not dword aligned.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphAddMemcpyNode.cc
+ * Test requirements
+ * ------------------------
+ *    - Managed memory support on device 0
+ *    - HIP_VERSION >= 5.2
+ */
+HIP_TEST_CASE(Unit_hipGraphAddMemcpyNode_Positive_ManagedMemory2D) {
+  CHECK_MANAGED_MEMORY_SUPPORT
+
+  constexpr size_t kWidth = 255;
+  constexpr size_t kHeight = 4;
+  constexpr size_t kBytes = kWidth * kHeight;
+  constexpr char kSrcValue = 1;
+
+  char* src = nullptr;
+  char* dst = nullptr;
+  HIP_CHECK(hipMallocManaged(&src, kBytes));
+  HIP_CHECK(hipMallocManaged(&dst, kBytes));
+  std::fill_n(src, kBytes, kSrcValue);
+  std::fill_n(dst, kBytes, static_cast<char>(0));
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  hipMemcpy3DParms params = {};
+  params.srcPtr = make_hipPitchedPtr(src, kWidth, kWidth, kHeight);
+  params.dstPtr = make_hipPitchedPtr(dst, kWidth, kWidth, kHeight);
+  params.srcPos = make_hipPos(0, 0, 0);
+  params.dstPos = make_hipPos(0, 0, 0);
+  params.extent = make_hipExtent(kWidth, kHeight, 1);
+  params.kind = hipMemcpyDeviceToDevice;
+
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddMemcpyNode(&node, graph, nullptr, 0, &params));
+
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+
+  HIP_CHECK(hipDeviceSynchronize());
+  for (size_t i = 0; i < kBytes; ++i) {
+    INFO("Destination written at instantiation, index " << i);
+    REQUIRE(dst[i] == 0);
+  }
+
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  for (size_t i = 0; i < kBytes; ++i) {
+    INFO("Destination mismatch at index " << i);
+    REQUIRE(dst[i] == kSrcValue);
+  }
+
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipFree(dst));
+  HIP_CHECK(hipFree(src));
 }
 
 /**
