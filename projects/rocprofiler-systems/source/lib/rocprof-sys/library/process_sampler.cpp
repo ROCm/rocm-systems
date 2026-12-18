@@ -3,6 +3,7 @@
 
 #include "library/process_sampler.hpp"
 #include "core/config.hpp"
+#include "core/state.hpp"
 #include "library/pmc/sampler.hpp"
 #include "library/runtime.hpp"
 #include <cstdint>
@@ -57,10 +58,10 @@ void
 sampler::poll(std::atomic<state::process::State>* _state, nsec_t _interval,
               promise_t* _ready)
 {
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
+
     threading::offset_this_id(true);
     threading::set_thread_name("omni.sampler");
-
-    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     // notify thread started
     if(_ready)
@@ -184,8 +185,11 @@ sampler::setup()
 
     set_state(state::process::PreInit);
     using poll_fn = void (*)(std::atomic<state::process::State>*, nsec_t, promise_t*);
-    get_thread()  = std::make_unique<std::thread>(static_cast<poll_fn>(&poll),
-                                                  &get_sampler_state(), interval, nullptr);
+
+    // The polling thread registers as internal only if its creator is Internal.
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
+    get_thread() = std::make_unique<std::thread>(static_cast<poll_fn>(&poll),
+                                                 &get_sampler_state(), interval, nullptr);
 
     set_state(state::process::Active);
 }
