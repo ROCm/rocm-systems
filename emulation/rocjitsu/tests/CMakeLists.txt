@@ -1879,6 +1879,20 @@ add_test(
 )
 
 add_test(
+    NAME AmdgpuTargetLayoutBoundaryTest
+    COMMAND
+        ${CMAKE_COMMAND} -DROCJITSU_SOURCE_DIR=${PROJECT_SOURCE_DIR} -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_amdgpu_target_layout_boundary.cmake
+)
+
+add_test(
+    NAME PciBlockBoundaryTest
+    COMMAND
+        ${CMAKE_COMMAND} -DROCJITSU_SOURCE_DIR=${PROJECT_SOURCE_DIR} -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pci_block_boundary.cmake
+)
+
+add_test(
     NAME GpuMemoryBackingBoundaryTest
     COMMAND
         ${CMAKE_COMMAND} -DROCJITSU_SOURCE_DIR=${PROJECT_SOURCE_DIR} -P
@@ -2053,6 +2067,7 @@ add_executable(
     rdna4_memory_test.cpp
     legacy_memory_displacement_encoded_fields_test.cpp
     memory_displacement_encoded_fields_test.cpp
+    memory_scope_encoded_fields_test.cpp
     rdna4_encoded_fields_test.cpp
     readlane_selector_test.cpp
     pc_extension_test.cpp
@@ -2313,6 +2328,7 @@ if(ROCJITSU_ENABLE_VFIO)
             vmm/guest_region_map_test.cpp
             vmm/vfio_device_host_gate_test.cpp
             vmm/vfio_server_dispatch_test.cpp
+            vmm/vfio_host_test_client.cpp
     )
     target_link_libraries(
         rocjitsu_tests
@@ -2908,6 +2924,8 @@ add_executable(
     patch/fault_injection/atomic_legacy_test.cpp
     patch/fault_injection/ordinary_acquire_test.cpp
     patch/fault_injection/ordinary_wrong_address_test.cpp
+    patch/fault_injection/cdna34_ordinary_wrong_address_test.cpp
+    patch/fault_injection/rdna3_ordinary_wrong_address_test.cpp
 )
 target_include_directories(
     rocjitsu_fault_injection_tests
@@ -2963,6 +2981,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         patch/fault_injection/cdna_lds_cli_test.cpp
         patch/fault_injection/atomic_legacy_cli_test.cpp
         patch/fault_injection/ordinary_wrong_address_cli_test.cpp
+        patch/fault_injection/ordinary_legacy_cli_test.cpp
     )
     target_include_directories(
         rocjitsu_fault_mutation_cli_tests

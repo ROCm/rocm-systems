@@ -2552,11 +2552,12 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
                            priority_);
     }
   }
-  // Optimization for native AQL path in Windows has problems with PM4 emulation,
-  // skipping the doorbell will not wake up the AQL worker thread
+  // Batch doorbells where each ring is a KMD submit (Windows, and WSL via librocdxg), not
+  // where it is an MMIO store (native Linux/KFD). Skipping does not work with PM4
+  // emulation: a skipped doorbell never wakes the AQL->PM4 worker thread.
   uint32_t skip_limit = DEBUG_CLR_DOORBELL_SKIP;
   bool ring_for_non_profiler_signal = attach_signal && (packet->completion_signal.handle != 0);
-  bool ring_doorbell = IS_LINUX || dev().IsPm4Emulation() || blocking ||
+  bool ring_doorbell = dev().IsDoorbellCheap() || dev().IsPm4Emulation() || blocking ||
                        (skippedDispatches_ >= skip_limit) || ring_for_non_profiler_signal;
   if (ring_doorbell) {
     ringQueueDoorbell(index);
@@ -4056,6 +4057,13 @@ void VirtualGPU::ReleaseAllHwQueues() {
 void VirtualGPU::ReleaseHwQueue() {
   // Dedicated queues and pinned graph queues keep their HW queue
   if (dedicated_queue_ || queue_pinned_) {
+    return;
+  }
+
+  // Skip a queue a thread is waiting on in CompleteCpuWait(), as try_lock() failed when that wait
+  // held the execution() lock. Otherwise IsQueueIdle() reads the pending signal (in device memory
+  // by default) while holding the lock the waiting thread needs next.
+  if (cpu_waits_in_progress_.load(std::memory_order_relaxed) > 0) {
     return;
   }
 
@@ -6750,6 +6758,12 @@ void VirtualGPU::submitMarker(amd::Marker& vcmd) {
 void VirtualGPU::CompleteCpuWait(amd::Command& cmd) {
   auto* signal = reinterpret_cast<ProfilingSignal*>(cmd.HwEvent());
   assert((signal != nullptr) && "Marker with CPU wait must have a HW event!");
+
+  // ReleaseHwQueue() skips this queue until the batch is complete. Counted here rather than in
+  // submitMarker(): without AMD_DIRECT_DISPATCH only submitMarker() runs
+  cpu_waits_in_progress_.fetch_add(1, std::memory_order_relaxed);
+  MAKE_SCOPE_GUARD(cpu_wait_mark,
+                   [this]() { cpu_waits_in_progress_.fetch_sub(1, std::memory_order_relaxed); });
 
   // Wait without the execution() lock. The marker holds a reference to the signal,
   // so the tracker can't reuse it in the meantime

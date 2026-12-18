@@ -945,8 +945,12 @@ class RunVfioGuestTest(unittest.TestCase):
             "xio3130-downstream,id=p2v-down-1,bus=p2v-up,addr=0x1,chassis=3,slot=1",
             "xio3130-downstream,id=p2v-down-2,bus=p2v-up,addr=0x2,chassis=4,slot=2",
             "xio3130-downstream,id=p2v-down-3,bus=p2v-up,addr=0x3,chassis=5,slot=3",
+            "xio3130-downstream,id=p2v-down-4,bus=p2v-up,addr=0x4,chassis=6,slot=4",
+            "xio3130-downstream,id=p2v-down-5,bus=p2v-up,addr=0x5,chassis=7,slot=5",
+            "xio3130-downstream,id=p2v-down-6,bus=p2v-up,addr=0x6,chassis=8,slot=6",
+            "xio3130-downstream,id=p2v-down-7,bus=p2v-up,addr=0x7,chassis=9,slot=7",
         ]
-        for count in (2, 4):
+        for count in (2, 4, 8):
             with self.subTest(count=count):
                 paths = [Path(f"/tmp/gpu{ordinal}.sock") for ordinal in range(count)]
                 arguments = RUNNER.build_qemu_arguments(
@@ -973,10 +977,10 @@ class RunVfioGuestTest(unittest.TestCase):
                     self.assertEqual(gpu["id"], f"rocjitsu-gpu-{ordinal}")
                     self.assertEqual(gpu["socket"]["path"], str(paths[ordinal]))
 
-        for count in (1, 3, 5):
+        for count in (1, 3, 5, 9):
             with self.subTest(unsupported_count=count):
                 paths = [Path(f"/tmp/gpu{ordinal}.sock") for ordinal in range(count)]
-                with self.assertRaisesRegex(RUNNER.GuestRunError, "two or four"):
+                with self.assertRaisesRegex(RUNNER.GuestRunError, "two, four or eight"):
                     RUNNER.build_qemu_arguments(
                         Path("/qemu"),
                         Path("/vmlinuz"),

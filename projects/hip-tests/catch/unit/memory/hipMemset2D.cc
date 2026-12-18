@@ -15,7 +15,37 @@
 #include <hip_test_common.hh>
 #include <algorithm>
 #include <vector>
+#include <resource_guards.hh>
 
+
+// A single row of a byte fill has no stride, including during capture.
+#if HT_AMD
+HIP_TEST_CASE(Unit_hipMemset2D_SingleRowIgnoresPitch) {
+  constexpr size_t width = 17;
+  LinearAllocGuard<unsigned char> dst(LinearAllocs::hipMalloc, 3 * width);
+  StreamGuard stream(Streams::withFlags, hipStreamNonBlocking);
+  HIP_CHECK(hipMemset2D(dst.ptr(), 0, 1, width, 1));
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+  HIP_CHECK(hipMemset2DAsync(dst.ptr() + width, 1, 2, width, 1, stream.stream()));
+
+  hipGraph_t graph;
+  hipGraphExec_t exec;
+  HIP_CHECK(hipStreamBeginCapture(stream.stream(), hipStreamCaptureModeGlobal));
+  HIP_CHECK(hipMemset2DAsync(dst.ptr() + 2 * width, 0, 3, width, 1, stream.stream()));
+  HIP_CHECK(hipStreamEndCapture(stream.stream(), &graph));
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(exec, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+
+  unsigned char result[3 * width];
+  HIP_CHECK(hipMemcpy(result, dst.ptr(), sizeof(result), hipMemcpyDeviceToHost));
+  for (size_t i = 0; i < sizeof(result); ++i) {
+    REQUIRE(result[i] == i / width + 1);
+  }
+}
+#endif
 
 // Table with unique width/height and memset values.
 // (width2D, height2D, memsetWidth, memsetHeight)
