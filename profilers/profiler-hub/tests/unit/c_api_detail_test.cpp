@@ -209,6 +209,8 @@ ca_05(const ca_env& e)
     ph_node_t         node   = {};
     EXPECT_EQ(ph_get_trace_source_count(nullptr, &count), PH_RESULT_INVALID_CONTEXT);
     EXPECT_EQ(ph_get_trace_source_count(e.ctx, nullptr), PH_RESULT_INVALID_ARGUMENT);
+    EXPECT_EQ(ph_get_trace_source_count(e.ctx, &count), PH_RESULT_SUCCESS);
+    EXPECT_EQ(count, 1u);
     EXPECT_EQ(ph_get_trace_source(nullptr, 0, &source), PH_RESULT_INVALID_CONTEXT);
     EXPECT_EQ(ph_get_trace_source(e.ctx, 0, nullptr), PH_RESULT_INVALID_ARGUMENT);
     EXPECT_EQ(ph_get_trace_source(e.ctx, 1, &source), PH_RESULT_INVALID_ARGUMENT);
