@@ -8772,6 +8772,11 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
  *
  *  @platform{gpu_bm_linux} @platform{host} @platform{guest_windows}
  *
+ *  @note On a GPU split into compute partitions (a mode other than SPX), @p gfx_activity
+ *  is the partition's own: the mean busy percentage of its XCCs, from its partition
+ *  metrics. @p umc_activity and @p mm_activity stay the whole GPU's on the first
+ *  partition and are N/A on the others.
+ *
  *  @param[in] processor_handle Device which to query
  *
  *  @param[out] info Reference to the gpu engine usage structure. Must be allocated by user.

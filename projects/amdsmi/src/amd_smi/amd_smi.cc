@@ -5948,6 +5948,44 @@ amdsmi_status_t amdsmi_get_gpu_vbios_info(amdsmi_processor_handle processor_hand
   return status;
 }
 
+// The GFX activity of one compute partition of a GPU in a mode other than SPX: the rounded
+// mean busy percentage of the partition's own XCCs. gpu_metrics' average_gfx_activity is the
+// whole GPU's, and a partition other than the first has no gpu_metrics. False when the GPU
+// is not split, or its partition metrics report no XCC.
+static bool get_partition_gfx_activity(amdsmi_processor_handle processor_handle,
+                                       uint32_t* gfx_activity) {
+  // Only the first partition has a mode to read; the others have a nonzero partition ID.
+  char mode[AMDSMI_MAX_STRING_LENGTH] = {};
+  if (rsmi_wrapper(rsmi_dev_compute_partition_get, processor_handle, 0, mode,
+                   static_cast<uint32_t>(sizeof(mode))) == AMDSMI_STATUS_SUCCESS) {
+    if (std::string(mode) == "SPX") return false;
+  } else {
+    uint32_t partition_id = 0;
+    if (rsmi_wrapper(rsmi_dev_partition_id_get, processor_handle, 0, &partition_id) !=
+            AMDSMI_STATUS_SUCCESS ||
+        partition_id == 0) {
+      return false;
+    }
+  }
+
+  amdsmi_gpu_metrics_t partition_metrics = {};
+  if (amdsmi_get_gpu_partition_metrics_info(processor_handle, &partition_metrics) !=
+      AMDSMI_STATUS_SUCCESS) {
+    return false;
+  }
+  uint64_t sum = 0;
+  uint32_t count = 0;
+  for (const uint32_t busy : partition_metrics.xcp_stats[0].gfx_busy_inst) {
+    if (busy != std::numeric_limits<uint32_t>::max()) {
+      sum += busy;
+      count++;
+    }
+  }
+  if (count == 0) return false;
+  *gfx_activity = static_cast<uint32_t>((sum + count / 2) / count);
+  return true;
+}
+
 amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle processor_handle,
                                         amdsmi_engine_usage_t* info) {
   AMDSMI_CHECK_INIT();
@@ -5967,6 +6005,17 @@ amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle processor_handle
 
   amdsmi_status_t status;
   status = amdsmi_get_gpu_metrics_info(processor_handle, &metrics);
+  uint32_t partition_gfx_activity = 0;
+  if (get_partition_gfx_activity(processor_handle, &partition_gfx_activity)) {
+    // The memory and multimedia activity stay the whole GPU's, which only the first
+    // partition's gpu_metrics report.
+    const bool whole_gpu = status == AMDSMI_STATUS_SUCCESS;
+    const uint32_t not_available = std::numeric_limits<uint16_t>::max();
+    info->gfx_activity = partition_gfx_activity;
+    info->umc_activity = whole_gpu ? metrics.average_umc_activity : not_available;
+    info->mm_activity = whole_gpu ? metrics.average_mm_activity : not_available;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   if (status != AMDSMI_STATUS_SUCCESS) {
     return status;
   }

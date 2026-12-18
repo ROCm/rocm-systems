@@ -1322,7 +1322,10 @@ finally:
 ### amdsmi_get_gpu_activity
 
 Description: Returns the engine usage for the given GPU.
-It is not supported on virtual machine guest
+It is not supported on virtual machine guest.
+On a GPU split into compute partitions (a mode other than SPX), `gfx_activity` is the
+partition's own: the mean busy percentage of its XCCs. `umc_activity` and `mm_activity`
+are the whole GPU's on the first partition and 'N/A' on the others.
 
 Input parameters:
 
