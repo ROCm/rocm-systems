@@ -62,6 +62,7 @@ UNREACHED_APIS = {
     "amdsmi_get_afids_from_cper": "needs CPER records; the fake reports none by default",
     "amdsmi_get_gpu_accelerator_partition_profile_config": "partition profile query",
     "amdsmi_get_gpu_compute_process_gpus": "needs processes; the fake reports none by default",
+    "amdsmi_get_gpu_partition_metrics_info": "read for GPUs listed as partitions; none are split",
     "amdsmi_reset_gpu": "policy reset action needs a breached threshold",
 }
 

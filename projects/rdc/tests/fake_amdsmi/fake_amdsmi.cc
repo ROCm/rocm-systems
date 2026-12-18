@@ -58,6 +58,7 @@ namespace {
 
 constexpr uint32_t kMaxGpus = 128;
 constexpr uint32_t kMaxParts = 8;
+constexpr uint32_t kXccs = 8;  // per GPU, shared out among its partitions
 constexpr uint64_t kGiB = 1024ULL * 1024 * 1024;
 
 enum FakeValueId {
@@ -152,6 +153,7 @@ struct Config {
   bool long_strings = false;        // ASIC info names fill their buffers, no NUL
   uint32_t gfxclk_holes = 0;        // leading current_gfxclks[] entries not available
   std::vector<uint16_t> gfxclks;    // current_gfxclks[] from the first, if not empty
+  std::vector<uint32_t> xcc_busy;   // busy % of a GPU's XCCs from the first, if not empty
   std::vector<bool> shifted;        // DMESYNC_FAKE_SHIFT: readings that report another value
 };
 
@@ -315,6 +317,25 @@ std::vector<uint16_t> parse_gfxclks(const char* v) {
   return clks;
 }
 
+// RDC_FAKE_XCC_BUSY=pct,...: the busy percentage of each XCC of every GPU from the first, each
+// 0..4294967295 (4294967295 is no reading, as from amd-smi), at most one per XCC.
+std::vector<uint32_t> parse_xcc_busy(const char* v) {
+  std::vector<uint32_t> busy;
+  if (v == nullptr) return busy;
+  const std::string all(v);
+  size_t pos = 0;
+  while (pos <= all.size()) {
+    size_t end = all.find(',', pos);
+    if (end == std::string::npos) end = all.size();
+    busy.push_back(static_cast<uint32_t>(
+        parse_int("RDC_FAKE_XCC_BUSY", all.substr(pos, end - pos), 0, UINT32_MAX)));
+    pos = end + 1;
+  }
+  // More values than XCCs abort, as a malformed value does.
+  parse_int("RDC_FAKE_XCC_BUSY count", std::to_string(busy.size()), 0, kXccs);
+  return busy;
+}
+
 uint32_t env_u32(const char* name, uint32_t dflt, uint32_t lo, uint32_t hi) {
   const char* v = getenv(name);
   if (v == nullptr || *v == '\0') return dflt;
@@ -415,6 +436,7 @@ void load_config_locked() {
   c.gfxclk_holes =
       static_cast<uint32_t>(env_int("RDC_FAKE_GFXCLK_HOLES", 0, 0, AMDSMI_MAX_NUM_GFX_CLKS));
   c.gfxclks = parse_gfxclks(getenv("RDC_FAKE_GFXCLKS"));
+  c.xcc_busy = parse_xcc_busy(getenv("RDC_FAKE_XCC_BUSY"));
   g_cfg = c;
   g_fail_once_fired.assign(g_cfg.fail_once.size(), false);
   g_event_delivered.assign(g_cfg.events.size(), false);
@@ -1029,6 +1051,30 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   m.pcie_replay_count_acc = 0;
   m.pcie_replay_rover_count_acc = 0;
   m.pcie_l0_to_recov_count_acc = 0;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// A partition's own metrics (its xcp_metrics), which amd-smi reports in xcp_stats[0]. Each of the
+// P partitions of a GPU has 8 / P of its 8 XCCs, as its XCC profile says: partition p those from
+// XCC p * (8 / P) on. An XCC is as busy as RDC_FAKE_XCC_BUSY says or, past that list, as busy as
+// the GPU. The other metrics are not available. A GPU that cannot be partitioned has none.
+amdsmi_status_t amdsmi_get_gpu_partition_metrics_info(amdsmi_processor_handle processor_handle,
+                                                      amdsmi_gpu_metrics_t* pgpu_metrics) {
+  const FakeProc* p;
+  if (auto st = enter(__func__, processor_handle, &p, pgpu_metrics)) return done(st);
+  if (pgpu_metrics == nullptr) return AMDSMI_STATUS_INVAL;
+  if (!g_cfg.partitionable) return AMDSMI_STATUS_NOT_SUPPORTED;
+  memset(static_cast<void*>(pgpu_metrics), 0xFF, sizeof(*pgpu_metrics));
+  pgpu_metrics->apu_metrics = nullptr;  // never in a partition's table
+  // RDC_FAKE_SENTINEL: no XCC has a reading.
+  if (sentinel(__func__, p)) return AMDSMI_STATUS_SUCCESS;
+  const uint32_t xccs = kXccs / g_cfg.parts;
+  for (uint32_t i = 0; i < xccs; ++i) {
+    const uint32_t xcc = p->part * xccs + i;
+    pgpu_metrics->xcp_stats[0].gfx_busy_inst[i] =
+        xcc < g_cfg.xcc_busy.size() ? g_cfg.xcc_busy[xcc]
+                                    : static_cast<uint32_t>(V(kGFX_ACTIVITY_PCT, p->gpu));
+  }
   return AMDSMI_STATUS_SUCCESS;
 }
 
