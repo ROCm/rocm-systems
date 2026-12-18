@@ -709,11 +709,13 @@ TEST(GpuUnit, KFD_EVENT_FMT__LiteralPayloads) {
                    {"2 ", "literal, modelled on a Navi 21 reset run"}, "reset sequence number: 2");
 }
 
-// Older kernels (checked against the 5.18 tree and the amdgpu 6.7.0 DKMS driver) send a prefix of
-// the current layout for two events. The fields they omit read as N/A instead of stray stack
+// Older kernels send a prefix of the current layout for two events (mainline kernels checked; the
+// amdgpu 6.7.0 DKMS driver matches). The fields they omit read as N/A instead of stray stack
 // values.
-//   MIGRATE_END    "<ns> -<pid> @<start>(<size>) <from>-><to> <trigger>"      (no error_code)
-//   QUEUE_RESTORE  "<ns> -<pid> <node>"                                      (no rescheduled)
+//   MIGRATE_END, v6.0-v6.12 (no error_code):
+//     "<ns> -<pid> @<start>(<size>) <from>-><to> <trigger>"
+//   QUEUE_RESTORE, v6.0-v6.11 (no rescheduled):
+//     "<ns> -<pid> <node>"
 TEST(GpuUnit, KFD_EVENT_FMT__OlderKernelLayoutsReportNotAvailable) {
   ExpectEvtMessage("MIGRATE_END: a kernel without error_code reports it as N/A",
                    AMDSMI_EVT_NOTIF_MIGRATE_END,

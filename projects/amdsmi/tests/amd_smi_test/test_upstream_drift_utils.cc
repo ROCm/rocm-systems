@@ -17,8 +17,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
-#include <regex>
 #include <sstream>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -311,9 +311,42 @@ bool UpstreamHasNewerCommit(const UpstreamSource& source, const FetchResult& fet
          commit.compare(0, kShaLength, source.last_verified_commit) != 0;
 }
 
+// Replaces each /* */ and // comment with a space, in one pass. A loop, not std::regex: libstdc++'s
+// regex recurses once per character, so a long comment would overflow the stack and crash the run.
+// As before, an unterminated /* is kept and string literals are not treated specially.
 std::string StripComments(const std::string& code) {
-  static const std::regex kComment(R"(/\*[\s\S]*?\*/|//[^\n]*)");
-  return std::regex_replace(code, kComment, " ");
+  constexpr std::string_view kBlockCommentStart = "/*";
+  constexpr std::string_view kBlockCommentEnd = "*/";
+  constexpr std::string_view kLineCommentStart = "//";
+  constexpr char kCommentReplacement = ' ';
+  // True when `code` has `token` at `pos`.
+  const auto has_token_at = [&code](size_t pos, std::string_view token) {
+    return code.compare(pos, token.size(), token) == 0;
+  };
+
+  std::string out;
+  out.reserve(code.size());
+  size_t pos = 0;
+  while (pos < code.size()) {
+    if (has_token_at(pos, kBlockCommentStart)) {
+      const size_t end = code.find(kBlockCommentEnd, pos + kBlockCommentStart.size());
+      const bool terminated = end != std::string::npos;
+      if (terminated) {
+        out += kCommentReplacement;
+        pos = end + kBlockCommentEnd.size();  // continue after the closing */
+        continue;
+      }
+      // Unterminated: fall through and keep the text as it is.
+    } else if (has_token_at(pos, kLineCommentStart)) {
+      out += kCommentReplacement;
+      const size_t newline = code.find('\n', pos);
+      pos = newline == std::string::npos ? code.size() : newline;  // the newline itself is kept
+      continue;
+    }
+    out += code[pos];
+    ++pos;
+  }
+  return out;
 }
 
 std::string NormalizeCode(const std::string& code) {

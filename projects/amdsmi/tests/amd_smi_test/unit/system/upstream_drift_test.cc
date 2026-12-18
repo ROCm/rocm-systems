@@ -240,6 +240,16 @@ TEST(SystemUnit, UPSTREAM_DRIFT__ExtractStructIgnoresCommentsAndLayout) {
   EXPECT_TRUE(ExtractStruct(compact, "missing").empty());
 }
 
+// A comment of 200 KB is stripped like any other. The readers used std::regex, whose libstdc++
+// implementation recurses once per character and crashed the run on a comment this long.
+TEST(SystemUnit, UPSTREAM_DRIFT__ReadersStripAVeryLongComment) {
+  const std::string block_comment = "/*" + std::string(200000, 'x') + "*/";
+  const std::string line_comment = "// " + std::string(200000, 'y') + "\n";
+  const std::string text =
+      "struct s {\n" + block_comment + "\n__u32 a;\n" + line_comment + "__u32 b; };";
+  EXPECT_EQ(ExtractStruct(text, "s"), ExtractStruct("struct s { __u32 a; __u32 b; };", "s"));
+}
+
 TEST(SystemUnit, UPSTREAM_DRIFT__FetchUsesTheLocalFileWithoutDownloading) {
   const ScopedTempFile file("#define SAMPLE 1\n");
   const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_FILE", file.path());
