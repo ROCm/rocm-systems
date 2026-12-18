@@ -668,47 +668,54 @@ static void vm_split_area(manageable_aperture_t *app, vm_area_t *area,
 static vm_object_t *vm_find_object_by_address_userptr(manageable_aperture_t *app,
 					const void *address, uint64_t size, int is_userptr)
 {
-	vm_object_t *cur = NULL;
-
 	rbtree_t *tree = vm_object_tree(app, is_userptr);
-	rbtree_key_t key = rbtree_key((unsigned long)address, size);
+	unsigned long key_size;
+	rbtree_key_t key;
+	rbtree_node_t *n;
+	vm_object_t *cur;
 	void *start;
 	uint64_t s;
 
-	/* rbtree_lookup_nearest(,,,RIGHT) will return a node with
-	 * its size >= key.size and its address >= key.address
-	 * if there are two nodes with format(address, size),
-	 * (0x100, 16) and (0x110, 8). the key is (0x100, 0),
-	 * then node (0x100, 16) will be returned.
+	if (is_userptr && size >= (~0UL >> 1))
+		return NULL;
+
+	/* user_tree encodes (size << 1) | writable in key.size so RO (0) and
+	 * RW (1) sit adjacent for the same (address, size). Looking up LEFT:
+	 * - size == 0: lands on the rightmost node at @address (largest, RW
+	 *   over RO for userptr; unique check via prev for non-userptr).
+	 * - size != 0: matches (address, size, RW) or falls back to its
+	 *   immediate predecessor (address, size, RO) for userptr, and exact
+	 *   (address, size) for non-userptr.
 	 */
-	rbtree_node_t *n = rbtree_lookup_nearest(tree, &key, LKP_ALL, RIGHT);
+	if (!size)
+		key_size = (unsigned long)-1;
+	else if (is_userptr)
+		key_size = ((unsigned long)size << 1) | 1UL;
+	else
+		key_size = size;
 
-	if (n) {
-		cur = vm_object_entry(n, is_userptr);
-		if (is_userptr == 0) {
-			start = cur->start;
-			s = cur->size;
-		} else {
-			start = cur->userptr;
-			s = cur->userptr_size;
-		}
+	key = rbtree_key((unsigned long)address, key_size);
+	n = rbtree_lookup_nearest(tree, &key, LKP_ALL, LEFT);
+	if (!n)
+		return NULL;
 
-		if (start != address)
+	cur = vm_object_entry(n, is_userptr);
+	start = is_userptr ? cur->userptr : cur->start;
+	s = is_userptr ? cur->userptr_size : cur->size;
+	if (start != address)
+		return NULL;
+
+	if (size)
+		return s == size ? cur : NULL;
+
+	if (!is_userptr) {
+		rbtree_node_t *prev = hsakmt_rbtree_prev(tree, n);
+
+		if (prev && vm_object_entry(prev, 0)->start == address)
 			return NULL;
-
-		if (size)
-			return size == s ? cur : NULL;
-
-		/* size is 0, make sure there is only one node whose address == key.address*/
-		key = rbtree_key((unsigned long)address, (unsigned long)-1);
-		rbtree_node_t *rn = rbtree_lookup_nearest(tree, &key, LKP_ALL, LEFT);
-
-		/* A userptr group is one unit; stand for it with the largest. */
-		if (rn != n)
-			return is_userptr ? vm_object_entry(rn, is_userptr) : NULL;
 	}
 
-	return cur; /* NULL if not found */
+	return cur;
 }
 
 
@@ -717,32 +724,20 @@ static vm_object_t *vm_find_object_by_address_userptr_range(manageable_aperture_
 {
 	vm_object_t *cur = NULL;
 	rbtree_t *tree = vm_object_tree(app, is_userptr);
-	rbtree_key_t key = rbtree_key((unsigned long)address, 0);
-	rbtree_node_t *rn = rbtree_lookup_nearest(tree, &key, LKP_ALL, RIGHT);
+	rbtree_key_t key = rbtree_key((unsigned long)address, (unsigned long)-1);
+	rbtree_node_t *rn = rbtree_lookup_nearest(tree, &key, LKP_ALL, LEFT);
 	rbtree_node_t *ln;
 	void *start;
 	uint64_t size;
 
-	/* all nodes might sit on left side of *address*, in this case rn is NULL.
-	 * So pick up the rightest one as rn.
-	 */
 	if (!rn)
-		rn = rbtree_min_max(tree, RIGHT);
-
-	if (is_userptr) {
-		/* userptr might overlap. Need walk through the tree from right to left as only left nodes
-		 * can obtain the *address*
-		 */
-		ln = rbtree_min_max(tree, LEFT);
-	} else {
-		/* if key->size is -1, it match the node with start <= address.
-		 * if key->size is 0, it match the node with start < address.
-		 */
-		key = rbtree_key((unsigned long)address, -1);
-		ln = rbtree_lookup_nearest(tree, &key, LKP_ALL, LEFT);
-	}
-	if (!ln)
 		return NULL;
+
+	/* userptr might overlap, so walk left from the rightmost node with
+	 * userptr <= address (visiting RW before RO at the same base).
+	 * Non-userptr VA ranges do not overlap, so only rn can contain address.
+	 */
+	ln = is_userptr ? rbtree_min_max(tree, LEFT) : rn;
 
 	while (rn) {
 		cur = vm_object_entry(rn, is_userptr);
@@ -5277,6 +5272,9 @@ static HSAKMT_STATUS fmm_register_user_memory(HsaKFDContext *ctx,
 	if (!fmm_ctx->first_gpu_mem)
 		return HSAKMT_STATUS_ERROR;
 
+	if (size >= (~0UL >> 1))
+		return HSAKMT_STATUS_INVALID_PARAMETER;
+
 	gpu_id = fmm_ctx->first_gpu_mem->gpu_id;
 
 	/* Optionally check that the CPU mapping is valid */
@@ -5287,7 +5285,7 @@ static HSAKMT_STATUS fmm_register_user_memory(HsaKFDContext *ctx,
 	svm_addr = __fmm_allocate_device(ctx,
 			 gpu_id, NULL, aligned_size, aperture,
 			 &aligned_addr, KFD_IOC_ALLOC_MEM_FLAGS_USERPTR |
-			 KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
+			 (flags.ui32.ReadOnly ? 0 : KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE) |
 			 KFD_IOC_ALLOC_MEM_FLAGS_EXECUTABLE |
 			 (flags.ui32.CoarseGrain ? 0 : KFD_IOC_ALLOC_MEM_FLAGS_COHERENT) |
 			 (flags.ui32.ExtendedCoherent ? KFD_IOC_ALLOC_MEM_FLAGS_EXT_COHERENT : 0),
@@ -5301,20 +5299,23 @@ static HSAKMT_STATUS fmm_register_user_memory(HsaKFDContext *ctx,
 
 	pthread_mutex_lock(&aperture->fmm_mutex);
 
-	/* catch the race condition where some other thread added the userptr
-	 * object already after the vm_find_object.
+	/* catch the race condition where some other thread added a compatible
+	 * userptr object already after the vm_find_object.
 	 */
 	exist_obj = vm_find_object_by_userptr(aperture, addr, size);
-	if (exist_obj) {
+	if (exist_obj && (!exist_obj->mflags.ui32.ReadOnly || flags.ui32.ReadOnly)) {
 		++exist_obj->registration_count;
 	} else {
 		uint64_t extent;
 
+		exist_obj = NULL;
 		obj->userptr = addr;
 		hsakmt_gpuid_to_nodeid(ctx, gpu_id, &obj->node_id);
 		obj->userptr_size = size;
 		obj->registration_count = 1;
-		obj->user_node.key = rbtree_key((unsigned long)addr, size);
+		obj->user_node.key = rbtree_key((unsigned long)addr,
+						((unsigned long)size << 1) |
+						(flags.ui32.ReadOnly ? 0UL : 1UL));
 		hsakmt_rbtree_insert(&aperture->user_tree, &obj->user_node);
 		extent = userptr_page_extent(obj);
 		if (extent > aperture->userptr_max_extent)
@@ -5362,6 +5363,24 @@ HSAKMT_STATUS hsakmt_fmm_register_memory(HsaKFDContext *ctx,
 		}
 		ret = fmm_register_user_memory(ctx, address, size_in_bytes, &object, flags);
 
+		if (ret != HSAKMT_STATUS_SUCCESS)
+			return ret;
+		if (gpu_id_array_size == 0)
+			return HSAKMT_STATUS_SUCCESS;
+		aperture = fmm_ctx->svm.dgpu_aperture;
+		pthread_mutex_lock(&aperture->fmm_mutex);
+		/* fall through for registered device ID array setup */
+	} else if (object->userptr && object->mflags.ui32.ReadOnly &&
+		   !flags.ui32.ReadOnly) {
+		/* Existing RO userptr hit by a writable registration: create
+		 * a new writable userptr BO alongside it in the same group so
+		 * the existing RO GPU VA remains valid until final release.
+		 */
+		void *userptr = object->userptr;
+
+		pthread_mutex_unlock(&aperture->fmm_mutex);
+		ret = fmm_register_user_memory(ctx, userptr, size_in_bytes,
+					       &object, flags);
 		if (ret != HSAKMT_STATUS_SUCCESS)
 			return ret;
 		if (gpu_id_array_size == 0)

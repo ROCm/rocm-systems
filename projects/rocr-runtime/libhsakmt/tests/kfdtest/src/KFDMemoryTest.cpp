@@ -31,6 +31,8 @@
 #include <sys/types.h>
 #include <signal.h>
 #include <numa.h>
+#include <atomic>
+#include <thread>
 #include <vector>
 #include "Dispatch.hpp"
 #include "PM4Queue.hpp"
@@ -658,6 +660,1081 @@ TEST_F(KFDMemoryTest, MemoryRegisterOverlapRelease) {
 
     ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
         this->MemoryRegisterOverlapRelease(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs */
+void KFDMemoryTest::MemoryRegisterReadOnly(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE;
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    HSAuint32 *roBuf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                         MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(roBuf), gpuNode);
+    for (HSAuint64 i = 0; i < size / sizeof(HSAuint32); i++)
+        roBuf[i] = 0x5A5A5A5A;
+
+    HSAuint64 roVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, roBuf, size,
+                                   roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, roBuf, size, &roVA),
+                       gpuNode);
+    if (roVA == reinterpret_cast<HSAuint64>(roBuf)) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, roBuf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, roBuf), gpuNode);
+        munmap(roBuf, size);
+        return;
+    }
+
+    HsaPointerInfo ptrInfo;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, roBuf, &ptrInfo),
+                       gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_REGISTERED_USER, gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 1, gpuNode);
+
+    SDMAQueue sdmaQueue;
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer sysBuffer(size, gpuNode);
+
+    /* The GPU can read a read-only userptr */
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x5A5A5A5Au, gpuNode);
+
+    /* Re-registering writable creates a new writable BO in the same group;
+     * that path is exercised in MemoryRegisterUserPtrUpgrade. Here we keep
+     * roBuf read-only.
+     */
+
+    /* A second read-only registration shares the BO and keeps it alive */
+    HSAuint64 roVA2 = 0;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, roBuf, size,
+                                   roFlags), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, roBuf, size, &roVA2),
+                       gpuNode);
+    EXPECT_EQ_GPU(roVA2, roVA, gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(roVA2)), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(roVA2)), gpuNode);
+
+    sysBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x5A5A5A5Au, gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(roVA)), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(roVA)), gpuNode);
+
+    /* A writable userptr stays writable after a read-only registration */
+    HSAuint32 *rwBuf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                         MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(rwBuf), gpuNode);
+
+    HSAuint64 rwVA = 0, rwVA2 = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, rwBuf, size,
+                                   rwFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, rwBuf, size, &rwVA),
+                       gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, rwBuf, size,
+                                   roFlags), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, rwBuf, size, &rwVA2),
+                       gpuNode);
+    EXPECT_EQ_GPU(rwVA2, rwVA, gpuNode);
+
+    sysBuffer.Fill(0xA5A5A5A5);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(rwBuf, 0xA5A5A5A5), gpuNode);
+
+    for (int i = 0; i < 2; i++) {
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+    }
+
+    EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNode);
+    munmap(rwBuf, size);
+    munmap(roBuf, size);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterReadOnly) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterReadOnly(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Registers a userptr read-only, then re-registers it writable to create a
+ * second writable BO in the same group, and verifies both VAs remain valid
+ * and coherent until the last group reference is released.
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrUpgrade(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE;
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                       MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(buf), gpuNode);
+    for (HSAuint64 i = 0; i < size / sizeof(HSAuint32); i++)
+        buf[i] = 0x5A5A5A5A;
+
+    HSAuint64 roVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &roVA),
+                       gpuNode);
+    if (roVA == reinterpret_cast<HSAuint64>(buf)) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+        munmap(buf, size);
+        return;
+    }
+
+    HsaPointerInfo ptrInfo;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo),
+                       gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 1, gpuNode);
+
+    SDMAQueue sdmaQueue;
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer sysBuffer(size, gpuNode);
+
+    /* Re-register writable: allocates a new writable BO at a distinct GPU VA */
+    HSAuint64 rwVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   rwFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &rwVA),
+                       gpuNode);
+    EXPECT_NE_GPU(rwVA, roVA, gpuNode);
+
+    /* QueryPointerInfo by host_ptr and rwVA report writable; roVA stays RO */
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo),
+                       gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 0, gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.GPUAddress, rwVA, gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(rwVA), &ptrInfo), gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 0, gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(roVA), &ptrInfo), gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 1, gpuNode);
+
+    /* The writable pin must preserve the existing contents */
+    EXPECT_EQ_GPU(buf[0], 0x5A5A5A5Au, gpuNode);
+
+    /* GPU write via rwVA is visible on CPU and readable through roVA */
+    sysBuffer.Fill(0xA5A5A5A5);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(buf, 0xA5A5A5A5), gpuNode);
+
+    HsaMemoryBuffer rdBuffer(size, gpuNode);
+    rdBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    rdBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(rdBuffer.As<HSAuint32 *>()[0], 0xA5A5A5A5u, gpuNode);
+
+    /* The GPU reads CPU writes correctly through both rwVA and roVA */
+    rdBuffer.Fill(0);
+    buf[0] = 0xC3C3C3C3;
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    rdBuffer.As<void *>(), reinterpret_cast<void *>(rwVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(rdBuffer.As<HSAuint32 *>()[0], 0xC3C3C3C3u, gpuNode);
+
+    rdBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    rdBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(rdBuffer.As<HSAuint32 *>()[0], 0xC3C3C3C3u, gpuNode);
+
+    /* Re-registering writable again reuses the existing RW BO */
+    HSAuint64 rwVA2 = 0;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   rwFlags), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &rwVA2),
+                       gpuNode);
+    EXPECT_EQ_GPU(rwVA2, rwVA, gpuNode);
+
+    /* Three registrations (RO + RW + RW): the first two deregisters keep both
+     * mappings live and rwVA writable, the last one frees both BOs.
+     */
+    for (int i = 0; i < 2; i++) {
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+    }
+
+    /* One registration left: still mapped, writable via rwVA, readable via roVA */
+    sysBuffer.Fill(0x12345678);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(buf, 0x12345678), gpuNode);
+
+    rdBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    rdBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(rdBuffer.As<HSAuint32 *>()[0], 0x12345678u, gpuNode);
+
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+
+    HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_UNKNOWN, gpuNode);
+    HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                reinterpret_cast<void *>(roVA), &ptrInfo);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_UNKNOWN, gpuNode);
+    HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                reinterpret_cast<void *>(rwVA), &ptrInfo);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_UNKNOWN, gpuNode);
+
+    EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNode);
+    munmap(buf, size);
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Registers RO then RW before any map, and verifies the subsequent map picks
+ * the writable BO and cleans up both BOs on deregister.
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrUpgradeUnmapped(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE;
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                       MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(buf), gpuNode);
+    for (HSAuint64 i = 0; i < size / sizeof(HSAuint32); i++)
+        buf[i] = 0x5A5A5A5A;
+
+    /* Register read-only, then writable, and only then map to the GPU */
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   rwFlags), gpuNode);
+
+    HSAuint64 rwVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &rwVA),
+                       gpuNode);
+    if (rwVA == reinterpret_cast<HSAuint64>(buf)) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+        munmap(buf, size);
+        return;
+    }
+
+    HsaPointerInfo ptrInfo;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo),
+                       gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 0, gpuNode);
+    EXPECT_EQ_GPU(buf[0], 0x5A5A5A5Au, gpuNode);
+
+    SDMAQueue sdmaQueue;
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer sysBuffer(size, gpuNode);
+
+    sysBuffer.Fill(0xA5A5A5A5);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(buf, 0xA5A5A5A5), gpuNode);
+
+    /* Two registrations (RO + RW), mapped once */
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(rwVA)), gpuNode);
+    for (int i = 0; i < 2; i++)
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+
+    HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_UNKNOWN, gpuNode);
+
+    EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNode);
+    munmap(buf, size);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrUpgrade) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterUserPtrUpgrade(gpuNode);
+    }));
+
+    TEST_END
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrUpgradeUnmapped) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterUserPtrUpgradeUnmapped(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Verifies that attempting to register a PROT_READ VMA writable fails cleanly
+ * without disturbing the existing read-only mapping, and that once the VMA is
+ * made writable via mprotect(), a subsequent writable registration succeeds.
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrUpgradeProtReadFail(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE;
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                       MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(buf), gpuNode);
+    for (HSAuint64 i = 0; i < size / sizeof(HSAuint32); i++)
+        buf[i] = 0x5A5A5A5A;
+    ASSERT_EQ_GPU(0, mprotect(buf, size, PROT_READ), gpuNode);
+
+    HSAuint64 roVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &roVA),
+                       gpuNode);
+    if (roVA == reinterpret_cast<HSAuint64>(buf)) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+        munmap(buf, size);
+        return;
+    }
+
+    SDMAQueue sdmaQueue;
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer sysBuffer(size, gpuNode);
+
+    /* Read-only mapping works on a PROT_READ VMA */
+    sysBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x5A5A5A5Au, gpuNode);
+
+    /* Registering a PROT_READ VMA writable must fail */
+    EXPECT_NE_GPU(HSAKMT_STATUS_SUCCESS,
+                  HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                              rwFlags), gpuNode);
+
+    /* Failure must preserve ReadOnly flag and keep the RO mapping usable */
+    HsaPointerInfo ptrInfo;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo),
+                       gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 1, gpuNode);
+
+    sysBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x5A5A5A5Au, gpuNode);
+
+    /* After making the VMA writable, registering RW must succeed */
+    ASSERT_EQ_GPU(0, mprotect(buf, size, PROT_READ | PROT_WRITE), gpuNode);
+
+    HSAuint64 rwVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   rwFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &rwVA),
+                       gpuNode);
+    EXPECT_NE_GPU(rwVA, roVA, gpuNode);
+
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo),
+                       gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 0, gpuNode);
+
+    sysBuffer.Fill(0xA5A5A5A5);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(buf, 0xA5A5A5A5), gpuNode);
+
+    /* Failed registration must not have incremented count (only 2 total) */
+    for (int i = 0; i < 2; i++) {
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+    }
+
+    HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_UNKNOWN, gpuNode);
+
+    EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNode);
+    munmap(buf, size);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrUpgradeProtReadFail) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterUserPtrUpgradeProtReadFail(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Tests a 2-page mapping where page 0 is a private dirty page and page 1 is
+ * backed by the shared kernel zero page (COW). Registering RW breaks COW on
+ * page 1, and both rwVA and roVA (restored via MMU notifier) must see the new
+ * private page.
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrUpgradeCowZeroPage(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = 2 * PAGE_SIZE;
+    const HSAuint64 page1Idx = PAGE_SIZE / sizeof(HSAuint32);
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                       MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(buf), gpuNode);
+
+    /* Touch page 0 only; read page 1 so it maps the shared kernel zero page */
+    buf[0] = 0x5A5A5A5A;
+    volatile HSAuint32 zeroVal = buf[page1Idx];
+    EXPECT_EQ_GPU(zeroVal, 0u, gpuNode);
+
+    HSAuint64 roVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &roVA),
+                       gpuNode);
+    if (roVA == reinterpret_cast<HSAuint64>(buf)) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+        munmap(buf, size);
+        return;
+    }
+
+    SDMAQueue sdmaQueue;
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer sysBuffer(size, gpuNode);
+
+    /* Verify RO reads both pages correctly before RW registration */
+    sysBuffer.Fill(0xFFFFFFFF);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x5A5A5A5Au, gpuNode);
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[page1Idx], 0u, gpuNode);
+
+    /* Register writable: breaks COW on page 1 and invalidates/restores roVA */
+    HSAuint64 rwVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   rwFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &rwVA),
+                       gpuNode);
+    EXPECT_NE_GPU(rwVA, roVA, gpuNode);
+
+    /* Existing contents preserved across COW break */
+    EXPECT_EQ_GPU(buf[0], 0x5A5A5A5Au, gpuNode);
+    EXPECT_EQ_GPU(buf[page1Idx], 0u, gpuNode);
+
+    /* GPU writes to both pages must land on CPU-visible private pages */
+    sysBuffer.As<HSAuint32 *>()[0] = 0x11223344;
+    sysBuffer.As<HSAuint32 *>()[page1Idx] = 0xDEADBEEF;
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(&buf[0], 0x11223344), gpuNode);
+    EXPECT_TRUE_GPU(WaitOnValue(&buf[page1Idx], 0xDEADBEEF), gpuNode);
+
+    /* Reading through roVA must also observe the new COW page contents */
+    sysBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x11223344u, gpuNode);
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[page1Idx], 0xDEADBEEFu, gpuNode);
+
+    for (int i = 0; i < 2; i++) {
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+    }
+
+    EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNode);
+    munmap(buf, size);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrUpgradeCowZeroPage) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterUserPtrUpgradeCowZeroPage(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Registers and maps RO, unmaps while keeping the registration alive, then
+ * registers and maps RW and verifies GPU writes succeed. Also verifies a
+ * subsequent RO re-registration reuses the writable BO.
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrUpgradeRemapAfterUnmap(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE;
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                       MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(buf), gpuNode);
+    for (HSAuint64 i = 0; i < size / sizeof(HSAuint32); i++)
+        buf[i] = 0x5A5A5A5A;
+
+    HSAuint64 roVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &roVA),
+                       gpuNode);
+    if (roVA == reinterpret_cast<HSAuint64>(buf)) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf), gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf), gpuNode);
+        munmap(buf, size);
+        return;
+    }
+
+    SDMAQueue sdmaQueue;
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer sysBuffer(size, gpuNode);
+
+    /* Verify initial RO read */
+    sysBuffer.Fill(0);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x5A5A5A5Au, gpuNode);
+
+    /* Unmap while keeping registration alive */
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(roVA)), gpuNode);
+
+    /* Register writable while unmapped, then map */
+    HSAuint64 rwVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   rwFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &rwVA),
+                       gpuNode);
+    EXPECT_NE_GPU(rwVA, roVA, gpuNode);
+
+    sysBuffer.Fill(0xA5A5A5A5);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(buf, 0xA5A5A5A5), gpuNode);
+
+    /* Subsequent RO re-registration reuses the writable BO */
+    HSAuint64 roVA2 = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                                   roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size, &roVA2),
+                       gpuNode);
+    EXPECT_EQ_GPU(roVA2, rwVA, gpuNode);
+
+    HsaPointerInfo ptrInfo;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo),
+                       gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.ReadOnly, 0, gpuNode);
+
+    sysBuffer.Fill(0xCAFEBABE);
+    sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                    reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+    sdmaQueue.Wait4PacketConsumption();
+    EXPECT_TRUE_GPU(WaitOnValue(buf, 0xCAFEBABE), gpuNode);
+
+    /* 2 active maps (rwVA + roVA2), 3 registrations (RO + RW + RO2) */
+    for (int i = 0; i < 2; i++)
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+    for (int i = 0; i < 3; i++)
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA)), gpuNode);
+
+    HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &ptrInfo);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_UNKNOWN, gpuNode);
+
+    EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNode);
+    munmap(buf, size);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrUpgradeRemapAfterUnmap) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterUserPtrUpgradeRemapAfterUnmap(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Exercises RO -> RW multi-map transitions while another SDMA queue is
+ * actively executing work on the same GPU.
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrUpgradeActiveQueue(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE;
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    /* Probe once whether legacy userptr path is active before starting bg thread */
+    HSAuint32 *probe = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                         MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(probe), gpuNode);
+    HSAuint64 probeVA = 0;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, probe,
+                                   size, roFlags), gpuNode);
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, probe, size,
+                                   &probeVA), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(probeVA)), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(probeVA)), gpuNode);
+    bool isSvm = (probeVA == reinterpret_cast<HSAuint64>(probe));
+    munmap(probe, size);
+    if (isSvm) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        return;
+    }
+
+    SDMAQueue mainQueue, bgQueue;
+    ASSERT_SUCCESS_GPU(mainQueue.Create(gpuNode), gpuNode);
+    ASSERT_SUCCESS_GPU(bgQueue.Create(gpuNode), gpuNode);
+
+    HsaMemoryBuffer mainBuf(size, gpuNode);
+    HsaMemoryBuffer bgSrc(size, gpuNode);
+    HsaMemoryBuffer bgDst(size, gpuNode);
+
+    std::atomic<bool> stop(false);
+    std::atomic<bool> bgError(false);
+    std::atomic<unsigned int> bgIters(0);
+
+    std::thread bgThread([&]() {
+        unsigned int iter = 1;
+        while (!stop.load(std::memory_order_relaxed)) {
+            bgSrc.Fill(iter);
+            bgDst.Fill(0);
+            bgQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(bgQueue.GetFamilyId(),
+                            bgDst.As<void *>(), bgSrc.As<void *>(), size));
+            bgQueue.Wait4PacketConsumption();
+            if (bgDst.As<HSAuint32 *>()[0] != iter) {
+                bgError.store(true, std::memory_order_relaxed);
+                break;
+            }
+            bgIters.fetch_add(1, std::memory_order_relaxed);
+            iter++;
+        }
+    });
+
+    const unsigned int kNumUpgrades = 10;
+    for (unsigned int iter = 0; iter < kNumUpgrades; iter++) {
+        HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                           MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+        ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(buf), gpuNode);
+        buf[0] = 0x5A5A0000u + iter;
+
+        HSAuint64 roVA = 0, rwVA = 0;
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf,
+                                       size, roFlags), gpuNode);
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size,
+                                       &roVA), gpuNode);
+
+        mainBuf.Fill(0);
+        mainQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(mainQueue.GetFamilyId(),
+                        mainBuf.As<void *>(), reinterpret_cast<void *>(roVA), size));
+        mainQueue.Wait4PacketConsumption();
+        EXPECT_EQ_GPU(mainBuf.As<HSAuint32 *>()[0], 0x5A5A0000u + iter, gpuNode);
+
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf,
+                                       size, rwFlags), gpuNode);
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, size,
+                                       &rwVA), gpuNode);
+        EXPECT_NE_GPU(rwVA, roVA, gpuNode);
+
+        HSAuint32 writePattern = 0xA5A50000u + iter;
+        mainBuf.Fill(writePattern);
+        mainQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(mainQueue.GetFamilyId(),
+                        reinterpret_cast<void *>(rwVA), mainBuf.As<void *>(), size));
+        mainQueue.Wait4PacketConsumption();
+        EXPECT_TRUE_GPU(WaitOnValue(buf, writePattern), gpuNode);
+
+        for (int i = 0; i < 2; i++) {
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                           reinterpret_cast<void *>(rwVA)), gpuNode);
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                           reinterpret_cast<void *>(rwVA)), gpuNode);
+        }
+        munmap(buf, size);
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    bgThread.join();
+
+    EXPECT_EQ_GPU(bgError.load(), false, gpuNode);
+    EXPECT_GE_GPU(bgIters.load(), 1u, gpuNode);
+
+    EXPECT_SUCCESS_GPU(bgQueue.Destroy(), gpuNode);
+    EXPECT_SUCCESS_GPU(mainQueue.Destroy(), gpuNode);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrUpgradeActiveQueue) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterUserPtrUpgradeActiveQueue(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Maps a read-only userptr to all available GPUs, then registers and maps a
+ * writable userptr to all GPUs and verifies every GPU can write to it.
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrUpgradeMultiGPU(void) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const std::vector<int> gpuNodes = Get_NodeInfo()->GetNodesWithGPU();
+    if (gpuNodes.size() < 2) {
+        LOG() << "Skipping test: requires at least 2 GPUs." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE;
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    std::vector<HSAuint32> nodes(gpuNodes.size());
+    for (size_t i = 0; i < gpuNodes.size(); i++)
+        nodes[i] = static_cast<HSAuint32>(gpuNodes[i]);
+
+    HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                                       MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    ASSERT_NE(MAP_FAILED, reinterpret_cast<void *>(buf));
+    for (HSAuint64 i = 0; i < size / sizeof(HSAuint32); i++)
+        buf[i] = 0x5A5A5A5A;
+
+    HSAuint64 roVA = 0;
+    ASSERT_SUCCESS(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                               roFlags));
+    ASSERT_SUCCESS(HSAKMT_CALL(hsaKmtMapMemoryToGPUNodes, m_hsakmt_current_ctx, buf, size, &roVA,
+                               roFlags, nodes.size(), nodes.data()));
+    if (roVA == reinterpret_cast<HSAuint64>(buf)) {
+        LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0." << std::endl;
+        EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf));
+        EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf));
+        munmap(buf, size);
+        return;
+    }
+
+    /* Every GPU reads the initial RO contents */
+    for (size_t i = 0; i < gpuNodes.size(); i++) {
+        SDMAQueue sdmaQueue;
+        ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNodes[i]), gpuNodes[i]);
+        HsaMemoryBuffer sysBuffer(size, gpuNodes[i]);
+        sysBuffer.Fill(0);
+        sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                        sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), size));
+        sdmaQueue.Wait4PacketConsumption();
+        EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x5A5A5A5Au, gpuNodes[i]);
+        EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNodes[i]);
+    }
+
+    /* Register writable and map across all GPUs */
+    HSAuint64 rwVA = 0;
+    ASSERT_SUCCESS(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf, size,
+                               rwFlags));
+    ASSERT_SUCCESS(HSAKMT_CALL(hsaKmtMapMemoryToGPUNodes, m_hsakmt_current_ctx, buf, size, &rwVA,
+                               rwFlags, nodes.size(), nodes.data()));
+    EXPECT_NE(rwVA, roVA);
+
+    /* Every GPU can now write its own pattern to the writable mapping */
+    for (size_t i = 0; i < gpuNodes.size(); i++) {
+        SDMAQueue sdmaQueue;
+        ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNodes[i]), gpuNodes[i]);
+        HsaMemoryBuffer sysBuffer(size, gpuNodes[i]);
+        HSAuint32 pattern = 0xA5A50000u + static_cast<HSAuint32>(i);
+        sysBuffer.Fill(pattern);
+        sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(),
+                        reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), size));
+        sdmaQueue.Wait4PacketConsumption();
+        EXPECT_TRUE_GPU(WaitOnValue(buf, pattern), gpuNodes[i]);
+        EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNodes[i]);
+    }
+
+    for (int i = 0; i < 2; i++) {
+        EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(rwVA)));
+        EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx,
+                                   reinterpret_cast<void *>(rwVA)));
+    }
+    munmap(buf, size);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrUpgradeMultiGPU) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    this->MemoryRegisterUserPtrUpgradeMultiGPU();
+
+    TEST_END
+}
+
+/* Covers the legacy userptr path only; set HSA_USE_SVM=0 on SVM-capable GPUs.
+ * Exercises RO/RW overlapping userptrs for both:
+ *  - same base with different sizes (shared group lifecycle), and
+ *  - different bases with overlapping pages (independent lifecycles and
+ *    cross-BO COW propagation via MMU notifier).
+ */
+void KFDMemoryTest::MemoryRegisterUserPtrOverlap(int gpuNode) {
+    if (!hsakmt_is_dgpu()) {
+        LOG() << "Skipping test: userptr registration is a no-op on APU." << std::endl;
+        return;
+    }
+
+    const HSAuint64 bigSize = 2 * PAGE_SIZE;
+    const HSAuint64 smallSize = PAGE_SIZE;
+    const HSAuint64 page1Idx = PAGE_SIZE / sizeof(HSAuint32);
+    HsaMemFlags roFlags = {0};
+    roFlags.ui32.HostAccess = 1;
+    roFlags.ui32.ReadOnly = 1;
+    HsaMemFlags rwFlags = roFlags;
+    rwFlags.ui32.ReadOnly = 0;
+
+    SDMAQueue sdmaQueue;
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    HsaMemoryBuffer sysBuffer(smallSize, gpuNode);
+
+    auto sdmaCopy = [&](void *dst, void *src, HSAuint64 len) {
+        sdmaQueue.PlaceAndSubmitPacket(SDMACopyDataPacket(sdmaQueue.GetFamilyId(), dst, src, len));
+        sdmaQueue.Wait4PacketConsumption();
+    };
+
+    bool skipped = false;
+    auto runCase = [&](bool sameBase) {
+        HSAuint32 *buf = reinterpret_cast<HSAuint32 *>(mmap(NULL, bigSize, PROT_READ | PROT_WRITE,
+                                                           MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+        ASSERT_NE_GPU(MAP_FAILED, reinterpret_cast<void *>(buf), gpuNode);
+
+        /* Touch page 0; read page 1 so it starts on the shared zero page (COW) */
+        buf[0] = 0x5A5A5A5A;
+        volatile HSAuint32 zeroVal = buf[page1Idx];
+        EXPECT_EQ_GPU(zeroVal, 0u, gpuNode);
+
+        HSAuint64 roVA = 0;
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, buf,
+                                       bigSize, roFlags), gpuNode);
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, buf, bigSize,
+                                       &roVA), gpuNode);
+        if (roVA == reinterpret_cast<HSAuint64>(buf)) {
+            LOG() << "Skipping test: userptr went through the SVM API, set HSA_USE_SVM=0."
+                  << std::endl;
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+            munmap(buf, bigSize);
+            skipped = true;
+            return;
+        }
+
+        HSAuint32 *rwHost = sameBase ? buf : (buf + page1Idx);
+        HSAuint64 roOverlapOffset = sameBase ? 0 : PAGE_SIZE;
+        HSAuint64 rwVA = 0;
+
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterMemoryWithFlags, m_hsakmt_current_ctx, rwHost,
+                                       smallSize, rwFlags), gpuNode);
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, rwHost,
+                                       smallSize, &rwVA), gpuNode);
+        EXPECT_NE_GPU(rwVA, roVA, gpuNode);
+
+        HsaPointerInfo info;
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(roVA), &info), gpuNode);
+        EXPECT_EQ_GPU(info.MemFlags.ui32.ReadOnly, 1, gpuNode);
+        EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                                       reinterpret_cast<void *>(rwVA), &info), gpuNode);
+        EXPECT_EQ_GPU(info.MemFlags.ui32.ReadOnly, 0, gpuNode);
+
+        /* Write via rwVA (breaking COW on page 1 when !sameBase) and verify
+         * both CPU and the overlapping roVA mapping observe the new value.
+         */
+        sysBuffer.Fill(0xA5A5A5A5);
+        sdmaCopy(reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), smallSize);
+        EXPECT_TRUE_GPU(WaitOnValue(rwHost, 0xA5A5A5A5), gpuNode);
+
+        sysBuffer.Fill(0);
+        sdmaCopy(sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA + roOverlapOffset),
+                 smallSize);
+        EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0xA5A5A5A5u, gpuNode);
+
+        /* Non-overlapping page retains its original contents */
+        EXPECT_EQ_GPU(sameBase ? buf[page1Idx] : buf[0], sameBase ? 0u : 0x5A5A5A5Au, gpuNode);
+
+        if (sameBase) {
+            /* Same base: both BOs share one group refcount */
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+
+            /* Both mappings remain live after the first release */
+            sysBuffer.Fill(0x12345678);
+            sdmaCopy(reinterpret_cast<void *>(rwVA), sysBuffer.As<void *>(), smallSize);
+            EXPECT_TRUE_GPU(WaitOnValue(rwHost, 0x12345678), gpuNode);
+            sysBuffer.Fill(0);
+            sdmaCopy(sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA), smallSize);
+            EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0x12345678u, gpuNode);
+
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+        } else {
+            /* Different bases: releasing rwHost frees only rwVA, keeping roVA live */
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, rwHost,
+                                           &info), gpuNode);
+            EXPECT_EQ_GPU(info.GPUAddress, rwVA, gpuNode);
+            EXPECT_EQ_GPU(info.MemFlags.ui32.ReadOnly, 0, gpuNode);
+
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, rwHost),
+                               gpuNode);
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, rwHost),
+                               gpuNode);
+
+            HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                        reinterpret_cast<void *>(rwVA), &info);
+            EXPECT_EQ_GPU(info.Type, HSA_POINTER_UNKNOWN, gpuNode);
+
+            /* roVA is still valid and now answers range queries for rwHost */
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, rwHost,
+                                           &info), gpuNode);
+            EXPECT_EQ_GPU(info.GPUAddress, roVA, gpuNode);
+            EXPECT_EQ_GPU(info.MemFlags.ui32.ReadOnly, 1, gpuNode);
+
+            sysBuffer.Fill(0);
+            sdmaCopy(sysBuffer.As<void *>(), reinterpret_cast<void *>(roVA + roOverlapOffset),
+                     smallSize);
+            EXPECT_EQ_GPU(sysBuffer.As<HSAuint32 *>()[0], 0xA5A5A5A5u, gpuNode);
+
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+            EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, buf),
+                               gpuNode);
+        }
+
+        HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, buf, &info);
+        EXPECT_EQ_GPU(info.Type, HSA_POINTER_UNKNOWN, gpuNode);
+        HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                    reinterpret_cast<void *>(roVA), &info);
+        EXPECT_EQ_GPU(info.Type, HSA_POINTER_UNKNOWN, gpuNode);
+        HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx,
+                    reinterpret_cast<void *>(rwVA), &info);
+        EXPECT_EQ_GPU(info.Type, HSA_POINTER_UNKNOWN, gpuNode);
+
+        munmap(buf, bigSize);
+    };
+
+    runCase(true);
+    if (!skipped)
+        runCase(false);
+
+    EXPECT_SUCCESS_GPU(sdmaQueue.Destroy(), gpuNode);
+}
+
+TEST_F(KFDMemoryTest, MemoryRegisterUserPtrOverlap) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->MemoryRegisterUserPtrOverlap(gpuNode);
     }));
 
     TEST_END
