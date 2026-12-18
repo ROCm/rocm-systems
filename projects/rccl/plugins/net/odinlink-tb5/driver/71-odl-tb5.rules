@@ -1,0 +1,8 @@
+# OdinLink Thunderbolt 5 - udev rules
+
+# Grant the render group read/write access to OdinLink devices (GROUP instead of uaccess for headless/SSH).
+# ROCm users are already in render for /dev/kfd and /dev/dri.
+KERNEL=="odl_tb5_*", GROUP="render", MODE="0660"
+
+# Disable runtime PM on NHI controllers so XDomain hotplug events are not missed.
+ACTION!="remove", SUBSYSTEM=="pci", DRIVER=="thunderbolt", ATTR{power/control}="on"
