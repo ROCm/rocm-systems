@@ -14,7 +14,44 @@
 #include <thread>
 #include <vector>
 
+namespace util {
+
+class DistributedSharedMutexTestAccess {
+public:
+  // With exactly one shared owner, dropping the opening reference leaves one.
+  static bool writer_draining(DistributedSharedMutex &mutex) {
+    return mutex.reader_count().load(std::memory_order_relaxed) == 1;
+  }
+};
+
+} // namespace util
+
 namespace {
+
+TEST(DistributedSharedMutexTest, ReaderCanReenterWhileItsShardDrains) {
+  util::DistributedSharedMutex mutex;
+  std::shared_lock first(mutex);
+  std::atomic<bool> writer_acquired{false};
+  std::jthread writer([&] {
+    std::unique_lock exclusive(mutex);
+    writer_acquired.store(true);
+  });
+  while (!util::DistributedSharedMutexTestAccess::writer_draining(mutex)) {
+    std::this_thread::yield();
+  }
+  std::shared_lock second(mutex);
+  {
+    std::shared_lock third(mutex, std::try_to_lock);
+    EXPECT_TRUE(third.owns_lock());
+  }
+  first.unlock();
+  EXPECT_FALSE(writer_acquired.load());
+  second.unlock();
+  writer.join();
+  EXPECT_TRUE(writer_acquired.load());
+  std::shared_lock reopened(mutex, std::try_to_lock);
+  EXPECT_TRUE(reopened.owns_lock());
+}
 
 TEST(DistributedSharedMutexTest, CoherenceDomainWritersUnderOuterLocks) {
   // Model eight XCD caches beneath two coordinator locks. Exercise both

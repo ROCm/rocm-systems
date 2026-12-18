@@ -22,14 +22,13 @@
 
 #pragma once
 
-// Primitives shared by the replay mechanisms that re-execute recorded GPU work: the per-agent
-// serialization lock, the drain helpers a replay window needs before it snapshots device memory,
-// and the queue submission path used to re-submit recorded packets.
+// Primitives shared by the replay mechanisms: the per-agent serialization lock and the drain
+// helpers a replay window needs before it snapshots device memory.
 //
-// Kernel replay (single dispatch, driven from inside WriteInterceptor) and range replay (a recorded
-// sequence, driven from rocprofiler_range_replay_end) must agree on all of these: they share one
-// lock per agent, and both must exclude the same concurrent GPU work from their snapshot->restore
-// windows.
+// Kernel replay (single dispatch, driven from inside WriteInterceptor) and range replay (a range of
+// the application's code, driven from rocprofiler_range_replay_end) must agree on all of these:
+// they share one lock per agent, and both must exclude the same concurrent GPU work from their
+// snapshot->restore windows.
 
 #include "lib/common/logging.hpp"
 
@@ -175,7 +174,7 @@ replay_wait_until(TryWaitFn&& try_wait, std::string_view what, const replay_dead
 // teardown use (warn once and proceed), a replay pass must NOT proceed while a handler is still
 // running: PASS-EXIT, the tool's continue-decision, restore(), and the next submit would race the
 // handler that is still emitting records, releasing signals, and dropping correlation-id refs.
-// Each sync() call blocks up to one ~5s slice and reports whether the queue drained.
+// Each sync() call blocks up to one ~5s slice and returns the kernels still active (0 = drained).
 void
 replay_drain_or_fatal(const Queue& queue);
 
@@ -184,12 +183,12 @@ replay_drain_or_fatal(const Queue& queue);
 // per-sibling blocking drain there would block stream creation/destruction for the whole (up to
 // ~60s) drain. Instead poll each queue's in-flight async count under a brief read lock and sleep
 // between polls, so the map lock is held only for the microsecond poll -- never across the wait.
-// Safe against concurrent queue destruction: a Queue is only dereferenced while the queue-map
-// read lock is held. A queue that destroy has already removed from that map stays reachable
-// through the retiring set until its completion handlers finish. The live and retiring sets are
-// re-read every poll. The per-agent writer lock held by the replay window blocks new dispatches
-// on the agent, so in-flight work only decreases and the poll converges. Returns false if
-// handlers are still in flight at `deadline`.
+// The poll also counts the queues destroy_queue has already erased from the map but is still
+// syncing: their completion handlers can still be running. A Queue is only dereferenced under the
+// read lock of the map or of the retiring set, both are re-read every poll, and destroy_queue
+// frees a queue only after it has left both. The per-agent writer lock held by the replay window
+// blocks new dispatches on the agent, so in-flight work only decreases and the poll converges.
+// Returns false if handlers are still in flight at `deadline`.
 bool
 replay_drain_agent(hsa_agent_t agent, const replay_deadline_t& deadline = replay_deadline_t{});
 
@@ -198,18 +197,6 @@ replay_drain_agent(hsa_agent_t agent, const replay_deadline_t& deadline = replay
 // ends undrained, the last one included.
 void
 replay_drain_agent_or_fatal(hsa_agent_t agent);
-
-// Write `count` packets into `queue`'s ring buffer and ring its doorbell -- the same submission the
-// application itself performs, so whichever interception mechanism is installed sees them. Used to
-// re-submit recorded packets from outside a WriteInterceptor call (range replay), where no
-// interceptor-provided writer is in scope. Blocks, without a deadline, while the ring is full.
-// Returns false if the queue's packet buffer is unavailable or its engine does not accept AQL
-// packets.
-//
-// Callers submitting *recorded* packets must clear their completion signals first: re-firing a
-// signal the application has already consumed corrupts its synchronization.
-bool
-replay_ring_submit(const Queue& queue, const rocprofiler_packet* packets, size_t count);
 
 enum class barrier_wait_result_t
 {
@@ -221,22 +208,12 @@ enum class barrier_wait_result_t
 
 // Submit a barrier packet carrying `completion` and wait until `deadline` for it, fencing the CPU
 // against all GPU work previously submitted to `queue`. Waiting for a free ring slot counts against
-// the same deadline; unlike replay_ring_submit, a slot is only claimed once it is free, so giving
-// up leaves the ring untouched. After timed_out the packet processor still owns `completion`: the
-// caller must neither reuse nor destroy it.
+// the same deadline: a slot is only claimed once it is free, so giving up leaves the ring
+// untouched. After timed_out the packet processor still owns `completion`: the caller must neither
+// reuse nor destroy it.
 barrier_wait_result_t
 replay_barrier_and_wait(const Queue&             queue,
                         hsa_signal_t             completion,
                         const replay_deadline_t& deadline = replay_deadline_t{});
-
-// While set on this thread, WriteInterceptor forwards packets untouched. Range replay's re-submit
-// path transforms the recorded packets once (via Queue::invoke_write_interceptor) and then writes
-// the result to the ring, which re-enters interception on this same thread; without this flag the
-// packets would be transformed twice (two pooled signals and two records per dispatch).
-void
-set_interceptor_passthrough(bool enabled);
-
-bool
-interceptor_passthrough();
 }  // namespace hsa
 }  // namespace rocprofiler

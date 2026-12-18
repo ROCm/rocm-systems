@@ -15,7 +15,6 @@
 #include <set>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::test::cdna5;
 
@@ -179,11 +178,6 @@ std::array<uint32_t, 4> build_scaled_wmma_execution_words(
   }
   return {prefix[0], prefix[1], matrix[0], matrix[1]};
 }
-
-struct ForceScalarGuard {
-  bool old = util::force_scalar();
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(old); }
-};
 
 std::vector<uint8_t> make_minimal_cdna5_elf(uint32_t elf_machine, std::span<const uint8_t> text) {
   constexpr char shstrtab[] = "\0.text\0.shstrtab\0";
@@ -1180,46 +1174,41 @@ TEST(Gfx1250ExecutionTest, WmmaScaleExecutesAllMatrixFormatPairs) {
   const uint32_t vgpr_base = wf->vgpr_alloc().base;
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
-  ForceScalarGuard scalar_guard;
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (uint32_t matrix_a_fmt = 0; matrix_a_fmt <= 4; ++matrix_a_fmt) {
-      for (uint32_t matrix_b_fmt = 0; matrix_b_fmt <= 4; ++matrix_b_fmt) {
-        SCOPED_TRACE(::testing::Message() << "force_scalar=" << force_scalar << " matrix_a_fmt="
-                                          << matrix_a_fmt << " matrix_b_fmt=" << matrix_b_fmt);
-        for (uint32_t reg = 0; reg < 72; ++reg) {
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            cu->write_vgpr(vgpr_base + reg, lane, 0);
-          }
+  for (uint32_t matrix_a_fmt = 0; matrix_a_fmt <= 4; ++matrix_a_fmt) {
+    for (uint32_t matrix_b_fmt = 0; matrix_b_fmt <= 4; ++matrix_b_fmt) {
+      SCOPED_TRACE(::testing::Message()
+                   << " matrix_a_fmt=" << matrix_a_fmt << " matrix_b_fmt=" << matrix_b_fmt);
+      for (uint32_t reg = 0; reg < 72; ++reg) {
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          cu->write_vgpr(vgpr_base + reg, lane, 0);
         }
+      }
 
-        const uint32_t a_bits = wmma_format_bits(matrix_a_fmt);
-        const uint32_t b_bits = wmma_format_bits(matrix_b_fmt);
-        const uint8_t a_one = encode_wmma_one(matrix_a_fmt);
-        const uint8_t b_one = encode_wmma_one(matrix_b_fmt);
-        for (uint32_t row = 0; row < 16; ++row) {
-          for (uint32_t k = 0; k < 128; ++k) {
-            write_wmma_packed(*cu, vgpr_base,
-                              amdgpu::wmma_a_input_loc<16, 128>(row, k, a_bits, b_bits), a_one);
-          }
+      const uint32_t a_bits = wmma_format_bits(matrix_a_fmt);
+      const uint32_t b_bits = wmma_format_bits(matrix_b_fmt);
+      const uint8_t a_one = encode_wmma_one(matrix_a_fmt);
+      const uint8_t b_one = encode_wmma_one(matrix_b_fmt);
+      for (uint32_t row = 0; row < 16; ++row) {
+        for (uint32_t k = 0; k < 128; ++k) {
+          write_wmma_packed(*cu, vgpr_base,
+                            amdgpu::wmma_a_input_loc<16, 128>(row, k, a_bits, b_bits), a_one);
         }
-        for (uint32_t col = 0; col < 16; ++col) {
-          for (uint32_t k = 0; k < 128; ++k) {
-            write_wmma_packed(*cu, vgpr_base + 32,
-                              amdgpu::wmma_b_input_loc<16, 128>(col, k, a_bits, b_bits), b_one);
-          }
+      }
+      for (uint32_t col = 0; col < 16; ++col) {
+        for (uint32_t k = 0; k < 128; ++k) {
+          write_wmma_packed(*cu, vgpr_base + 32,
+                            amdgpu::wmma_b_input_loc<16, 128>(col, k, a_bits, b_bits), b_one);
         }
+      }
 
-        const auto words =
-            build_scaled_wmma_words(0x35, matrix_a_fmt, matrix_b_fmt, 0, 0, 128, 128);
-        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-        ASSERT_NE(inst, nullptr);
-        EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-        for (uint32_t reg = 0; reg < 8; ++reg) {
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            EXPECT_EQ(cu->read_vgpr(vgpr_base + 64 + reg, lane), std::bit_cast<uint32_t>(128.0f));
-          }
+      const auto words = build_scaled_wmma_words(0x35, matrix_a_fmt, matrix_b_fmt, 0, 0, 128, 128);
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      for (uint32_t reg = 0; reg < 8; ++reg) {
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          EXPECT_EQ(cu->read_vgpr(vgpr_base + 64 + reg, lane), std::bit_cast<uint32_t>(128.0f));
         }
       }
     }
@@ -1236,55 +1225,48 @@ TEST(Gfx1250ExecutionTest, WmmaMixedFormatsPairTheSameKElements) {
   const uint32_t base = wf->vgpr_alloc().base;
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
-  ForceScalarGuard scalar_guard;
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (uint32_t afmt = 0; afmt <= 4; ++afmt) {
-      for (uint32_t bfmt = 0; bfmt <= 4; ++bfmt) {
-        if ((afmt < 2) == (bfmt < 2)) {
-          continue;
+  for (uint32_t afmt = 0; afmt <= 4; ++afmt) {
+    for (uint32_t bfmt = 0; bfmt <= 4; ++bfmt) {
+      if ((afmt < 2) == (bfmt < 2)) {
+        continue;
+      }
+      SCOPED_TRACE(::testing::Message() << " A=" << afmt << " B=" << bfmt);
+      for (uint32_t reg = 0; reg < 72; ++reg) {
+        for (uint32_t lane = 0; lane < 32; ++lane) {
+          cu->write_vgpr(base + reg, lane, 0);
         }
-        SCOPED_TRACE(::testing::Message()
-                     << "scalar=" << force_scalar << " A=" << afmt << " B=" << bfmt);
-        for (uint32_t reg = 0; reg < 72; ++reg) {
+      }
+      // A single nonzero product in each row/column isolates K pairing.
+      // These independent physical locations also cover 6-bit word crossings.
+      for (uint32_t row = 0; row < 16; ++row) {
+        const uint32_t k = 5u + 7u * row;
+        write_wmma_packed(*cu, base,
+                          manual_block_scaled_wmma_loc(16, row, k, wmma_format_bits(afmt)),
+                          encode_wmma_one(afmt));
+        write_wmma_packed(*cu, base + 32,
+                          manual_block_scaled_wmma_loc(16, row, k, wmma_format_bits(bfmt)),
+                          encode_wmma_one(bfmt));
+      }
+      for (unsigned variant : {0u, 1u, 2u}) {
+        SCOPED_TRACE(::testing::Message() << "scale variant=" << variant);
+        for (uint32_t reg = 64; reg < 72; ++reg) {
           for (uint32_t lane = 0; lane < 32; ++lane) {
             cu->write_vgpr(base + reg, lane, 0);
           }
         }
-        // A single nonzero product in each row/column isolates K pairing.
-        // These independent physical locations also cover 6-bit word crossings.
+        const auto words =
+            build_scaled_wmma_execution_words(16, variant == 2, afmt, bfmt, 128, 128, 0, 0);
+        // Exercise ordinary, scale32, and scale16 with neutral inline scales.
+        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data() + (variant ? 0 : 2)));
+        ASSERT_NE(inst, nullptr);
+        ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
         for (uint32_t row = 0; row < 16; ++row) {
-          const uint32_t k = 5u + 7u * row;
-          write_wmma_packed(*cu, base,
-                            manual_block_scaled_wmma_loc(16, row, k, wmma_format_bits(afmt)),
-                            encode_wmma_one(afmt));
-          write_wmma_packed(*cu, base + 32,
-                            manual_block_scaled_wmma_loc(16, row, k, wmma_format_bits(bfmt)),
-                            encode_wmma_one(bfmt));
-        }
-        for (unsigned variant : {0u, 1u, 2u}) {
-          SCOPED_TRACE(::testing::Message() << "scale variant=" << variant);
-          for (uint32_t reg = 64; reg < 72; ++reg) {
-            for (uint32_t lane = 0; lane < 32; ++lane) {
-              cu->write_vgpr(base + reg, lane, 0);
-            }
-          }
-          const auto words =
-              build_scaled_wmma_execution_words(16, variant == 2, afmt, bfmt, 128, 128, 0, 0);
-          // Exercise ordinary, scale32, and scale16 with neutral inline scales.
-          std::unique_ptr<Instruction> inst(
-              decode_valid(*decoder, words.data() + (variant ? 0 : 2)));
-          ASSERT_NE(inst, nullptr);
-          ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-          for (uint32_t row = 0; row < 16; ++row) {
-            for (uint32_t col = 0; col < 16; ++col) {
-              const uint32_t lane = col + 16u * (row / 8u);
-              const float expected = row == col ? 1.0f : 0.0f;
-              EXPECT_EQ(cu->read_vgpr(base + 64 + row % 8u, lane),
-                        std::bit_cast<uint32_t>(expected))
-                  << "row=" << row << " col=" << col;
-            }
+          for (uint32_t col = 0; col < 16; ++col) {
+            const uint32_t lane = col + 16u * (row / 8u);
+            const float expected = row == col ? 1.0f : 0.0f;
+            EXPECT_EQ(cu->read_vgpr(base + 64 + row % 8u, lane), std::bit_cast<uint32_t>(expected))
+                << "row=" << row << " col=" << col;
           }
         }
       }
@@ -1438,7 +1420,6 @@ TEST(Gfx1250ExecutionTest, WmmaNonE8ScalesApplyAfterEachBlockDot) {
   const uint32_t vgpr_base = wf->vgpr_alloc().base;
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
-  ForceScalarGuard scalar_guard;
 
   struct ScaleCase {
     uint32_t format;
@@ -1451,57 +1432,54 @@ TEST(Gfx1250ExecutionTest, WmmaNonE8ScalesApplyAfterEachBlockDot) {
   };
   constexpr float kAccumulator = 16777216.0f;
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    for (bool scale16 : {false, true}) {
-      for (const auto &scale : scale_cases) {
-        SCOPED_TRACE(::testing::Message() << "force_scalar=" << force_scalar << " scale16="
-                                          << scale16 << " scale_format=" << scale.format);
-        for (uint32_t reg = 0; reg < 80; ++reg) {
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            cu->write_vgpr(vgpr_base + reg, lane, 0);
-          }
+  for (bool scale16 : {false, true}) {
+    for (const auto &scale : scale_cases) {
+      SCOPED_TRACE(::testing::Message()
+                   << " scale16=" << scale16 << " scale_format=" << scale.format);
+      for (uint32_t reg = 0; reg < 80; ++reg) {
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          cu->write_vgpr(vgpr_base + reg, lane, 0);
         }
-        for (uint32_t row = 0; row < 16; ++row) {
-          for (uint32_t k = 0; k < 128; ++k) {
-            write_wmma_packed(*cu, vgpr_base, amdgpu::wmma_a_input_loc<16, 128>(row, k, 4, 8),
-                              util::f32_to_fp4_e2m1_rne(0.5f));
-          }
+      }
+      for (uint32_t row = 0; row < 16; ++row) {
+        for (uint32_t k = 0; k < 128; ++k) {
+          write_wmma_packed(*cu, vgpr_base, amdgpu::wmma_a_input_loc<16, 128>(row, k, 4, 8),
+                            util::f32_to_fp4_e2m1_rne(0.5f));
         }
-        for (uint32_t col = 0; col < 16; ++col) {
-          for (uint32_t k = 0; k < 128; ++k) {
-            write_wmma_packed(*cu, vgpr_base + 32, amdgpu::wmma_b_input_loc<16, 128>(col, k, 4, 8),
-                              util::f32_to_fp8_e4m3_rne(1.0f));
-          }
+      }
+      for (uint32_t col = 0; col < 16; ++col) {
+        for (uint32_t k = 0; k < 128; ++k) {
+          write_wmma_packed(*cu, vgpr_base + 32, amdgpu::wmma_b_input_loc<16, 128>(col, k, 4, 8),
+                            util::f32_to_fp8_e4m3_rne(1.0f));
         }
-        for (uint32_t reg = 0; reg < 8; ++reg) {
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            cu->write_vgpr(vgpr_base + 64 + reg, lane, std::bit_cast<uint32_t>(kAccumulator));
-          }
+      }
+      for (uint32_t reg = 0; reg < 8; ++reg) {
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          cu->write_vgpr(vgpr_base + 64 + reg, lane, std::bit_cast<uint32_t>(kAccumulator));
         }
-        write_wave_sgpr(*cu, *wf, 0, scale.encoded);
-        write_wave_sgpr(*cu, *wf, 1, 0x7fu);
+      }
+      write_wave_sgpr(*cu, *wf, 0, scale.encoded);
+      write_wave_sgpr(*cu, *wf, 1, 0x7fu);
 
-        const auto words =
-            build_scaled_wmma_words(scale16 ? 0x3a : 0x35, 4, 0, scale.format, 0, 0, 1);
-        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
-        ASSERT_NE(inst, nullptr);
-        EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      const auto words =
+          build_scaled_wmma_words(scale16 ? 0x3a : 0x35, 4, 0, scale.format, 0, 0, 1);
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
 
-        float expected = kAccumulator;
-        const uint32_t block_size = scale16 ? 16 : 32;
-        for (uint32_t block = 0; block < 128 / block_size; ++block) {
-          float block_dot = 0.0f;
-          for (uint32_t k = 0; k < block_size; ++k) {
-            block_dot = std::fma(0.5f, 1.0f, block_dot);
-          }
-          block_dot *= scale.value;
-          expected += block_dot;
+      float expected = kAccumulator;
+      const uint32_t block_size = scale16 ? 16 : 32;
+      for (uint32_t block = 0; block < 128 / block_size; ++block) {
+        float block_dot = 0.0f;
+        for (uint32_t k = 0; k < block_size; ++k) {
+          block_dot = std::fma(0.5f, 1.0f, block_dot);
         }
-        for (uint32_t reg = 0; reg < 8; ++reg) {
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            EXPECT_EQ(cu->read_vgpr(vgpr_base + 64 + reg, lane), std::bit_cast<uint32_t>(expected));
-          }
+        block_dot *= scale.value;
+        expected += block_dot;
+      }
+      for (uint32_t reg = 0; reg < 8; ++reg) {
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          EXPECT_EQ(cu->read_vgpr(vgpr_base + 64 + reg, lane), std::bit_cast<uint32_t>(expected));
         }
       }
     }
@@ -1518,7 +1496,6 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
   const uint32_t vgpr_base = wf->vgpr_alloc().base;
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   ASSERT_NE(decoder, nullptr);
-  ForceScalarGuard scalar_guard;
 
   constexpr uint32_t kMatrixA = 0;
   constexpr uint32_t kMatrixB = 32;
@@ -1615,8 +1592,7 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
     const auto words = build_scaled_wmma_execution_words(
         tc.M, tc.scale16, tc.matrix_a_fmt, tc.matrix_b_fmt, 256 + kScaleA, 256 + kScaleB,
         tc.scale_a_select, tc.scale_b_select, kOutput);
-    auto run = [&](bool force_scalar) {
-      util::set_force_scalar_for_testing(force_scalar);
+    auto run = [&]() {
       seed_inputs_and_scales();
       std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
       EXPECT_NE(inst, nullptr);
@@ -1636,10 +1612,8 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
       return output;
     };
 
-    const auto scalar = run(true);
-    const auto simd = run(false);
-    ASSERT_EQ(scalar.size(), tc.M * N);
-    ASSERT_EQ(simd, scalar);
+    const auto result = run();
+    ASSERT_EQ(result.size(), tc.M * N);
 
     const uint32_t block_size = tc.scale16 ? 16u : 32u;
     for (uint32_t row = 0; row < tc.M; ++row) {
@@ -1656,7 +1630,7 @@ TEST(Gfx1250ExecutionTest, WmmaScaledExecutionMatchesManualLayoutAndDistinctBloc
           block_sum *= util::e8m0_to_f32(scale_b_raw(col, block));
           expected += block_sum;
         }
-        EXPECT_EQ(scalar[row * N + col], std::bit_cast<uint32_t>(expected))
+        EXPECT_EQ(result[row * N + col], std::bit_cast<uint32_t>(expected))
             << "row=" << row << " col=" << col;
       }
     }
@@ -1850,5 +1824,4 @@ TEST(Gfx1250DecodeTest, Vopd3RejectsOverlappingDestinations) {
     EXPECT_TRUE(decode_fails(*decoder, encoding.data()));
   }
 }
-
 } // namespace

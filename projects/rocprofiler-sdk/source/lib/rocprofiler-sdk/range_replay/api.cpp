@@ -27,6 +27,7 @@
 #include "lib/rocprofiler-sdk/range_replay/host_replay.hpp"
 #include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
 #include "lib/rocprofiler-sdk/range_replay/replay_callbacks.hpp"
+#include "lib/rocprofiler-sdk/range_replay/roctx_replay.hpp"
 
 #include <rocprofiler-sdk/experimental/range_replay.h>
 #include <rocprofiler-sdk/fwd.h>
@@ -41,8 +42,6 @@
 namespace rocprofiler
 {
 namespace range_replay
-{
-namespace
 {
 void
 close_range(range_context_t&                  ctx,
@@ -84,24 +83,15 @@ end_range()
         return 0;
     }
 
-    // No packet re-submit on this line. A range the tool did not open for host replay has already
-    // had its one execution. Close it. An earlier decline (another queue, a foreign thread) is
-    // reported as-is. Opt-out stays NO_PASS_COUNT. Anything that would have been packet-replayed
-    // closes as PACKET_REPLAY_UNSUPPORTED.
+    // Range did not enter host replay (tool opted out, or declined before entering host replay).
     auto ctx = range_context_t{};
     if(!take_range(ctx)) return -1;
 
-    auto status = ctx.record.status();
-    if(ctx.record.eligible())
-    {
-        status = ctx.plan.replay_requested
-                     ? ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED
-                     : ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT;
-    }
+    const auto status =
+        ctx.record.eligible() ? ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT : ctx.record.status();
     close_range(ctx, status, 0);
     return 0;
 }
-}  // namespace
 }  // namespace range_replay
 }  // namespace rocprofiler
 
@@ -134,21 +124,21 @@ rocprofiler_range_replay_begin(uint64_t range_id)
     ctx->ancestor_corr_id = (corr_id != nullptr) ? corr_id->ancestor : 0;
 
     ctx->plan = range_replay::execute_config_callback(
-        range_id, ctx->thread_id, ctx->internal_corr_id, ctx->ancestor_corr_id);
+        range_id, nullptr, ctx->thread_id, ctx->internal_corr_id, ctx->ancestor_corr_id);
 
-    // Host replay uses the interception path in hsa/queue.cpp to see dispatches from other
-    // threads. The write-pointer virtualization path has its own submission handling, which this
-    // beta does not cover, so a range opened under it is declined rather than replayed.
+    // Range replay uses the interception path in hsa/queue.cpp to see dispatches. The write-pointer
+    // virtualization path has its own submission handling, which this beta does not cover, so a
+    // range opened under it is declined rather than replayed.
     if(::rocprofiler::hsa::queue_interposition::supports_queue_interposition())
     {
         static std::atomic<bool> _warned{false};
         if(!_warned.exchange(true, std::memory_order_relaxed))
             ROCP_WARNING << "range replay: not supported with queue interposition enabled; ranges "
-                            "will be recorded and declined";
+                            "will be declined";
         ctx->record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH);
     }
 
-    if(ctx->plan.host_replay)
+    if(ctx->plan.replay_requested)
     {
         if(host_jmp_armed)
             range_replay::host::enter_range(*ctx, std::move(pending_regions));
@@ -159,11 +149,13 @@ rocprofiler_range_replay_begin(uint64_t range_id)
     return ROCPROFILER_STATUS_SUCCESS;
 }
 
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
 void*
 rocprofiler_range_replay_host_jmpbuf(void)
 {
     return ::rocprofiler::range_replay::host_jmpbuf();
 }
+#endif
 
 rocprofiler_status_t
 rocprofiler_range_replay_host_track_memory(void* ptr, uint64_t size)

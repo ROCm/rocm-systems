@@ -124,7 +124,7 @@ namespace DevDriver
         const char* pSessionName;
     };
 
-    // "Temporary" structure to pack all create info without breaking back-compat
+    // "Temporary" structure to pack all create info without breaking backward compatibility
     struct MessageChannelCreateInfo2
     {
         MessageChannelCreateInfo channelInfo;

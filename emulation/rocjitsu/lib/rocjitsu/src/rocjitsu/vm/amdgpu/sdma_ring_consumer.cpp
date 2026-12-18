@@ -62,7 +62,7 @@ SdmaRingConsumer::SdmaRingConsumer(GpuVm &gpu_vm, SdmaRingConfig config, SdmaPac
     : gpu_vm_(&gpu_vm), config_(std::move(config)),
       ring_reader_(config_.ring_base, config_.ring_bytes),
       cursor_journal_(config_.read_pointer_address, config_.initial_cursor),
-      ingress_handler_(callbacks.admit_memory_ingress),
+      ingress_handler_(callbacks.admit_memory_ingress), stop_(callbacks.ring_stop),
       packet_processor_(dialect, std::move(callbacks)) {}
 
 bool valid_sdma_ring_config(const SdmaRingConfig &config) {
@@ -88,8 +88,9 @@ SdmaRingStatus SdmaRingConsumer::latch(SdmaRingStatus outcome,
                                        "header={:#010x} opcode={} sub-opcode={}",
                                        config_.ring_base, packet_start_cursor_, header,
                                        header & 0xffu, (header >> 8) & 0xffu));
-      } else if (outcome == SdmaRingStatus::Malformed) {
-        util::Logger::warn(std::format("malformed SDMA ring: ring={:#x} cursor={:#x}",
+      } else {
+        util::Logger::warn(std::format("{} SDMA ring: ring={:#x} cursor={:#x}",
+                                       outcome == SdmaRingStatus::Faulted ? "faulted" : "malformed",
                                        config_.ring_base, cursor()));
       }
     }
@@ -184,6 +185,11 @@ void SdmaRingConsumer::clear_in_flight() {
 }
 
 SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_budget) {
+  // Retirement keeps already committed effects but never retries a pending
+  // packet or RPTR writeback. Force-close releases the retained state.
+  if (stop_.stop_requested()) {
+    return SdmaRingStatus::Idle;
+  }
   if (terminal_) {
     return *terminal_;
   }
@@ -237,6 +243,9 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
 
   std::size_t retired_packets = 0;
   for (;;) {
+    if (stop_.stop_requested()) {
+      return SdmaRingStatus::Idle;
+    }
     if (cursor() == producer) {
       clear_packet();
       access_.reset();
@@ -264,6 +273,11 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
       }
 
       for (;;) {
+        // A ring fetch can span a posted disable. Never dispatch bytes
+        // returned by that fetch after retirement has been requested.
+        if (stop_.stop_requested()) {
+          return SdmaRingStatus::Idle;
+        }
         result = packet_processor_.process(
             {.available_dwords = packet_words_, .access = *access_, .continuation = continuation_});
         const PacketProcessResult &probe_result = result.packet_result();
@@ -281,6 +295,9 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
           return expanded == SdmaRingStatus::Blocked ? expanded : latch(expanded);
         }
       }
+    }
+    if (stop_.stop_requested()) {
+      return SdmaRingStatus::Idle;
     }
     const PacketProcessResult &packet_result = result.packet_result();
     if (packet_result.status == PacketProcessStatus::NeedInput) {

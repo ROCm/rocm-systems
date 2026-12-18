@@ -29,20 +29,6 @@ if SRC not in sys.path:
 
 SINGLE_PASS_SET = "launch_stats"
 
-SUPPORTED_ARCHS = {
-    "gfx908": {"mi100": ["MI100"]},
-    "gfx90a": {"mi200": ["MI210", "MI250", "MI250X"]},
-    "gfx942": {"mi300": ["MI300A_A1", "MI300X_A1"]},
-    "gfx950": {"mi350": ["MI350"]},
-    "gfx1150": {"rdna35_point_1": ["RDNA35_POINT_1"]},
-    "gfx1151": {"rdna35_halo": ["RDNA35_HALO"]},
-    "gfx1152": {"rdna35_point_2": ["RDNA35_POINT_2"]},
-    "gfx1153": {"rdna35_gorgon_point": ["RDNA35_GORGON_POINT"]},
-    "gfx1200": {"navi44_1": ["NAVI44_1"], "navi44_2": ["NAVI44_2"]},
-    "gfx1201": {"navi48_1": ["NAVI48_1"], "navi48_2": ["NAVI48_2"]},
-    "gfx1250": {"gfx1250_series": ["gfx1250"]},
-}
-
 
 def memory_chart_archs() -> list[str]:
     """Analysis-config archs that have a memory chart panel."""

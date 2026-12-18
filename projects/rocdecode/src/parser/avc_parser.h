@@ -132,7 +132,6 @@ protected:
     int max_long_term_frame_idx_; // MaxLongTermFrameIdx
 
     // Field picture info
-    uint32_t field_pic_count_;
     int second_field_;
     int first_field_pic_idx_;
     int first_field_dec_buf_idx_;
@@ -256,6 +255,13 @@ protected:
      */
    ParserResult DecodeFrameNumGaps();
 
+    /*! \brief Function to tell whether a DPB entry is a reference frame a frame picture may use. 8.2.4.2.1, 8.2.4.2.3.
+     * \param [in] frame_index Index into frame_buffer_list
+     * \param [in] ref_type kUsedForShortTerm or kUsedForLongTerm
+     * \return <tt>bool</tt> True if the entry is a reference frame of ref_type
+     */
+    bool IsRefFrame(int frame_index, uint32_t ref_type);
+
     /*! \brief Function to set up the reference picture lists for each slice. 8.2.4.
      * \param [in] p_slice_info Pointer to slice info struct
      * \return <tt>ParserResult</tt>
@@ -297,7 +303,23 @@ protected:
      */
     ParserResult FindFreeBufInDpb();
 
-    /*! \brief Function to mark decoded reference picture in DPB. 8.2.5. This step is 
+    /*! \brief Function to derive the frame level marking of a complementary field pair from its two fields. 8.2.5 NOTE 2, 8.2.5.4.3.
+     * \param [in] frame_index Index into frame_buffer_list
+     */
+    void UpdateRefPairMarking(int frame_index);
+
+    /*! \brief Function to report whether a DPB picture carries a marking on either field.
+     * \param [in] frame_index The DPB frame buffer index
+     * \param [in] marking The marking to look for
+     * \return <tt>bool</tt> true if the frame level marking or either field marking matches
+     */
+    bool PicHasRefMarking(int frame_index, uint32_t marking);
+
+    /*! \brief Function to recount numShortTerm and numLongTerm from the field markings (8.2.5.3 step 1).
+     */
+    void UpdateRefPicCounts();
+
+    /*! \brief Function to mark decoded reference picture in DPB. 8.2.5. This step is
      * performed after the current picture is decoded, for future pictures.
      * \return <tt>ParserResult</tt>
      */

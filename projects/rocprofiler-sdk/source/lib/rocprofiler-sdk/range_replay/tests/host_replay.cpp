@@ -21,8 +21,8 @@
 // THE SOFTWARE.
 
 // Host replay's GPU-free half: the jump buffer's arming, the public begin macro, the registry rules
-// that differ from packet replay, and the capture/restore of registered host memory. The device
-// snapshot and the pass loop proper need a GPU and are covered by tests/range-replay-host.
+// for host ranges, and the capture/restore of registered host memory. The device snapshot and the
+// pass loop proper need a GPU and are covered by tests/range-replay-host.
 
 #include "lib/rocprofiler-sdk/range_replay/host_replay.hpp"
 #include "lib/rocprofiler-sdk/code_object/code_object.hpp"
@@ -428,7 +428,6 @@ TEST(range_replay_host, dispatch_counting_stops_at_a_decline)
     record.count_dispatches(3);
     record.count_dispatches(2);
     EXPECT_EQ(record.observed_dispatch_count(), 5U);
-    EXPECT_EQ(record.dispatch_count(), 0U) << "host replay counts, it does not record";
 
     record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
     record.count_dispatches(4);

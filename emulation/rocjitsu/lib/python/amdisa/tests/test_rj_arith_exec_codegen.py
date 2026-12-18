@@ -35,7 +35,7 @@ def test_exec_boolean_updates_snapshot_then_commit_in_order(name):
     suffix = '64' if wide else ''
     for arch in ('rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'):
         body = gen_scalar(context(arch, name, ['d'], ['a']))
-        assert f'rj_arith_{name.lower()}(' in body
+        assert f'rj_internal_arith_{name.lower()}(' in body
         assert ('wf.exec_raw()' in body) == wide
         assert ('uint32_t(wf.exec())' in body) == (not wide)
         assert 'arithmetic_reports_fp_status' not in body
@@ -43,7 +43,7 @@ def test_exec_boolean_updates_snapshot_then_commit_in_order(name):
         ordered = [
             f'read_scalar{suffix}(a)',
             'exec_mask =',
-            'status != RJ_ARITH_SUCCESS',
+            'status != RJ_INTERNAL_ARITH_SUCCESS',
             f'write_scalar{suffix}(d, result)',
             'wf.write_exec(new_exec)' if wide else 'wf.write_exec_lo(new_exec)',
             'wf.write_scc(scc)',
@@ -65,5 +65,8 @@ def test_every_exec_boolean_method_uses_rj_arith(arch):
     names = {name for name in EXEC_UPDATES if not re.search(r'_(ANDN|ORN)[12]_', name)}
     assert len(names) == 24
     for name in names:
-        assert len(re.findall(r'\b' + 'rj_arith_' + name.lower() + r'\(', body)) == 1
+        assert (
+            len(re.findall(r'\b' + 'rj_internal_arith_' + name.lower() + r'\(', body))
+            == 1
+        )
         assert 'amdgpu::execute_' + name.lower() not in body

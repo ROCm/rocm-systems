@@ -26,7 +26,14 @@ public:
 
     FileDescriptor(const FileDescriptor &)            = delete;
     FileDescriptor &operator=(const FileDescriptor &) = delete;
+
+    /// @brief Take over other's file descriptor
+    /// @param other The FileDescriptor to move from, which is left empty (fd=-1) and unmanaged
     FileDescriptor(FileDescriptor &&other) noexcept;
+
+    /// @brief Close this file descriptor if it's managed, then take over other's
+    /// @param other The FileDescriptor to move from, which is left empty (fd=-1) and unmanaged
+    /// @return This FileDescriptor
     FileDescriptor &operator=(FileDescriptor &&other) noexcept;
 
     /// @brief Get the file descriptor

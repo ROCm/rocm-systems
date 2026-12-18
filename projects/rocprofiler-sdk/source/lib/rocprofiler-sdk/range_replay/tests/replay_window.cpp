@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cstdint>
 #include <thread>
+#include <vector>
 
 namespace hsa = ::rocprofiler::hsa;
 namespace rrt = ::rocprofiler::range_replay::test;
@@ -190,7 +191,7 @@ TEST(replay_window, agent_drain_counts_a_retiring_queue_against_its_budget)
 
 // destroy_queue erases a queue from the map before it waits for the queue's completion handlers,
 // so the retiring set is the only place a drain can still see them.
-TEST(replay_window, a_queue_being_destroyed_stays_counted_until_its_sync_ends)
+TEST(replay_window, a_queue_being_destroyed_stays_visible_until_its_sync_ends)
 {
     auto agent      = rrt::test_agent_t{agent_handle};
     auto controller = hsa::QueueController{};
@@ -201,11 +202,20 @@ TEST(replay_window, a_queue_being_destroyed_stays_counted_until_its_sync_ends)
     auto destroy = rrt::in_flight_destroy_t{controller, hsa_queue, queue};
     ASSERT_TRUE(rrt::wait_until_unmapped(controller));
 
-    const auto hsa_agent = hsa_agent_t{.handle = agent_handle};
-    EXPECT_EQ(controller.in_flight_async_packets(hsa_agent), 1);
+    auto retiring  = std::vector<const hsa::Queue*>{};
+    auto in_flight = int64_t{0};
+    controller.iterate_retiring_queues([&](const hsa::Queue* retired) {
+        retiring.emplace_back(retired);
+        in_flight += retired->active_async_packets();
+    });
+    EXPECT_EQ(retiring, (std::vector<const hsa::Queue*>{&queue}));
+    EXPECT_EQ(in_flight, 1);
 
     destroy.finish();
-    EXPECT_EQ(controller.in_flight_async_packets(hsa_agent), 0);
+
+    auto left = 0;
+    controller.iterate_retiring_queues([&left](const hsa::Queue*) { ++left; });
+    EXPECT_EQ(left, 0) << "a destroyed queue must leave the retiring set before it is freed";
 }
 
 TEST(replay_window, agent_drain_waits_for_a_queue_whose_destroy_is_still_syncing)

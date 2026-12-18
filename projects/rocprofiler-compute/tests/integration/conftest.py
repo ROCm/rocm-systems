@@ -36,9 +36,8 @@ if not rocprof_compute_script_path.exists():
 rocprof_compute_script_path = str(rocprof_compute_script_path)
 
 
-def experimental_gpu_options() -> List[str]:
+def experimental_gpu_options(gpu_arch: str) -> List[str]:
     """Return ["--experimental"] if the GPU under test is experimental, else []."""
-    gpu_arch, _ = gpu_soc()
     if gpu_arch in mi_gpu_specs.get_experimental_archs():
         return ["--experimental"]
     return []
@@ -61,7 +60,7 @@ def run_main_in_process(command_line: List[str]) -> int:
 
 @pytest.fixture(scope="session")
 def gpu_soc_info():
-    """(arch, model) probed from rocminfo once per session, ('', '') with no GPU."""
+    """(arch, series) probed from rocminfo once per session, ('', '') with no GPU."""
     return gpu_soc()
 
 
@@ -73,12 +72,12 @@ def gpu_arch(gpu_soc_info):
 
 @pytest.fixture(scope="session")
 def soc(gpu_soc_info):
-    """GPU model string, e.g. 'MI300'."""
+    """GPU series string, e.g. 'MI300'."""
     return gpu_soc_info[1]
 
 
 @pytest.fixture
-def binary_handler_profile_rocprof_compute(request):
+def binary_handler_profile_rocprof_compute(request, gpu_arch):
     """
     Fixture to run rocprof-compute profile command.
 
@@ -130,7 +129,7 @@ def binary_handler_profile_rocprof_compute(request):
             )
         baseline_opts = [
             "rocprof-compute",
-            *experimental_gpu_options(),
+            *experimental_gpu_options(gpu_arch),
             "profile",
             "-VVV",
         ]
@@ -208,7 +207,7 @@ def binary_handler_profile_rocprof_compute(request):
 
 
 @pytest.fixture
-def binary_handler_analyze_rocprof_compute():
+def binary_handler_analyze_rocprof_compute(gpu_arch):
     """
     Fixture to run rocprof-compute analyze command.
 
@@ -223,7 +222,7 @@ def binary_handler_analyze_rocprof_compute():
         # No import guard needed for analyze mode
         return run_main_in_process([
             "rocprof-compute",
-            *experimental_gpu_options(),
+            *experimental_gpu_options(gpu_arch),
             *arguments,
         ])
 

@@ -2,6 +2,16 @@
 
 All notable changes to the hipFile Python bindings will be documented in this file.
 
+## [0.8.0.dev0]
+
+### Changed
+
+- `FileHandle.open()` now raises `HipFileException` with
+  `OpError.INVALID_FILE_OPEN_FLAG` when `flags` includes `os.O_APPEND`, because
+  hipFile no longer registers a file that's open with `O_APPEND`. Previously,
+  writes to such a file went to the end of the file instead of the offset
+  requested.
+
 ## [0.7.0.dev0]
 
 ### Changed

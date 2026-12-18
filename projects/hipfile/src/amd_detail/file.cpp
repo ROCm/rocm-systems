@@ -12,6 +12,7 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <format>
 #include <utility>
 #include <string>
 #include <sys/stat.h>
@@ -47,9 +48,25 @@ statxRegularOrBlock(int fd)
     return stx;
 }
 
+// Get the file's status flags, and reject O_APPEND whatever the access mode.
+// Linux ignores the offset of a write to an O_APPEND file and writes at the
+// end of the file instead, so hipFile couldn't write where it was asked to.
+// The UnregisteredFile constructor reopens the file with these flags, so this
+// has to run first.
+static int
+statusFlagsWithoutAppend(int fd)
+{
+    int flags{Context<Sys>::get()->fcntl(fd, F_GETFL, 0)};
+    if (flags & O_APPEND) {
+        throw InvalidFileOpenFlag();
+    }
+
+    return flags;
+}
+
 UnregisteredFile::UnregisteredFile(int fd)
     : client_fd(FileDescriptor::make_unmanaged(fd)), buffered_fd{}, unbuffered_fd{},
-      stx{statxRegularOrBlock(fd)}, flags{Context<Sys>::get()->fcntl(fd, F_GETFL, 0)},
+      stx{statxRegularOrBlock(fd)}, flags{statusFlagsWithoutAppend(fd)},
       mountinfo{Context<LibMountHelper>::get()->getMountInfo(makedev(stx.stx_dev_major, stx.stx_dev_minor))},
 #if defined(STATX_DIOALIGN)
       m_dio_mem_align{stx.stx_mask & STATX_DIOALIGN ? stx.stx_dio_mem_align : 4096},
@@ -58,7 +75,7 @@ UnregisteredFile::UnregisteredFile(int fd)
       m_dio_mem_align{4096}, m_dio_offset_align{4096}
 #endif
 {
-    std::string path = "/proc/self/fd/" + std::to_string(fd);
+    const std::string path{std::format("/proc/self/fd/{}", fd)};
 
     if (flags & O_DIRECT) {
         unbuffered_fd = FileDescriptor::make_unmanaged(fd);

@@ -48,8 +48,6 @@ namespace hsa
 {
 namespace
 {
-thread_local bool tl_passthrough = false;
-
 struct agent_replay_state_t
 {
     std::shared_mutex     mutex        = {};
@@ -85,6 +83,21 @@ agent_replay_state(rocprofiler_agent_id_t agent_id)
     tl_agent_id = agent_id;
     tl_state    = state;
     return *state;
+}
+
+// Async completion handlers still running on `agent`'s queues, including queues destroy_queue is
+// still syncing. The map is read before the retiring set; see iterate_retiring_queues for why.
+int64_t
+agent_async_in_flight(const QueueController& controller, hsa_agent_t agent)
+{
+    int64_t    in_flight = 0;
+    const auto count     = [&](const Queue* queue) {
+        if(queue != nullptr && queue->get_agent().get_hsa_agent() == agent)
+            in_flight += queue->active_async_packets();
+    };
+    controller.iterate_queues(count);
+    controller.iterate_retiring_queues(count);
+    return in_flight;
 }
 
 // Calls `ready` every couple of milliseconds until it returns true or `timeout` passes. Returns
@@ -167,7 +180,7 @@ agent_submit_epoch(rocprofiler_agent_id_t agent_id)
 void
 replay_drain_or_fatal(const Queue& queue)
 {
-    replay_wait_or_fatal([&]() { return queue.sync(); },
+    replay_wait_or_fatal([&]() { return queue.sync() == 0; },
                          "this queue's async completion handler(s)");
 }
 
@@ -177,10 +190,10 @@ replay_drain_agent(hsa_agent_t agent, const replay_deadline_t& deadline)
     auto* queue_controller = get_queue_controller();
     if(queue_controller == nullptr) return true;
 
-    // Includes queues destroy has already removed from the live map. Their completion handlers are
-    // still running until Queue::sync returns, and a snapshot taken in that window would race
-    // those handlers.
-    const auto drained = [&]() { return queue_controller->in_flight_async_packets(agent) == 0; };
+    const auto drained = [&]() {
+        return !queue_controller->has_retirement_timeout(agent) &&
+               agent_async_in_flight(*queue_controller, agent) == 0;
+    };
     return replay_wait_until([&](auto timeout) { return poll_for(drained, timeout); },
                              "this agent's async completion handler(s)",
                              deadline);
@@ -192,36 +205,14 @@ replay_drain_agent_or_fatal(hsa_agent_t agent)
     auto* queue_controller = get_queue_controller();
     if(queue_controller == nullptr) return;
 
-    const auto drained = [&]() { return queue_controller->in_flight_async_packets(agent) == 0; };
+    const auto drained = [&]() { return agent_async_in_flight(*queue_controller, agent) == 0; };
     if(replay_wait([&]() { return poll_for(drained, drain_slice); },
                    "this agent's async completion handler(s)"))
         return;
     ROCP_FATAL << fmt::format(
-        "replay: agent-wide drain stuck (async handler(s) still active after ~{}s)",
+        "kernel replay: agent-wide drain stuck ({} async handler(s) still active after ~{}s)",
+        agent_async_in_flight(*queue_controller, agent),
         drain_budget_secs);
-}
-
-bool
-replay_ring_submit(const Queue& queue, const rocprofiler_packet* packets, size_t count)
-{
-    if(count == 0) return true;
-    const auto* ring = writable_ring(queue);
-    if(ring == nullptr) return false;
-
-    const auto& core = queue.core_api();
-    for(size_t i = 0; i < count; ++i)
-    {
-        const uint64_t write_idx = core.hsa_queue_add_write_index_relaxed_fn(ring, 1);
-
-        // The ring holds ring->size packets; a slot may only be written once the GPU has consumed
-        // the packet `size` slots earlier.
-        while((write_idx - core.hsa_queue_load_read_index_scacquire_fn(ring)) >= ring->size)
-            std::this_thread::yield();
-
-        write_slot(core, ring, write_idx, packets[i]);
-    }
-
-    return true;
 }
 
 barrier_wait_result_t
@@ -243,6 +234,7 @@ replay_barrier_and_wait(const Queue&             queue,
     auto barrier   = hsa_barrier_and_packet_t{};
     barrier.header = HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE;
     barrier.header |= 1 << HSA_PACKET_HEADER_BARRIER;
+    barrier.header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE;
     barrier.completion_signal = completion;
 
     core.hsa_signal_store_screlease_fn(completion, 1);
@@ -260,18 +252,6 @@ replay_barrier_and_wait(const Queue&             queue,
         deadline);
 
     return completed ? barrier_wait_result_t::completed : barrier_wait_result_t::timed_out;
-}
-
-void
-set_interceptor_passthrough(bool enabled)
-{
-    tl_passthrough = enabled;
-}
-
-bool
-interceptor_passthrough()
-{
-    return tl_passthrough;
 }
 }  // namespace hsa
 }  // namespace rocprofiler
