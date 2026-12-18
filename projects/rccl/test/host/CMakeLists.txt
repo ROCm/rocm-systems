@@ -1062,6 +1062,7 @@ set_source_files_properties(
   ${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v22902.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v22907.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/devcomm/devcomm_v23204.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/graph/rome_topo_consensus.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/rma/rma_ce.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/transport/p2p_tmp.cc
   PROPERTIES GENERATED TRUE)
@@ -1180,8 +1181,8 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroProcessIsolatedRunnerPool process-
   SOURCES
     fakes/hip_fakes.cc)
 
-# Suites only rccl-HostUnitTests used to build. rccl-UnitTests does not compile them, so as
-# micro binaries they run wherever the micro binaries do, including TheRock's packaged runs.
+# rccl-UnitTests does not compile these suites. As micro binaries they run wherever the micro
+# binaries do, including TheRock's packaged runs.
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroRomeTopoConsensusLog RomeTopoConsensusLogTests.cpp
   ${_MICRO_ROOT_TEST_ARGS}
   SOURCES
