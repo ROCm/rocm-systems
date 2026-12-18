@@ -750,7 +750,7 @@ QueueController::get_queue(const hsa_queue_t& _hsa_queue) const
         [](const queue_map_t& _data, const hsa_queue_t& _inp) -> const Queue* {
             for(const auto& itr : _data)
             {
-                if(itr.first->id == _inp.id) return itr.second.get();
+                if(itr.second && itr.second->get_id().handle == _inp.id) return itr.second.get();
             }
             return nullptr;
         },
