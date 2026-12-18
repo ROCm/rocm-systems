@@ -123,17 +123,8 @@ if(MPI_CXX_FOUND)
   endforeach()
 endif()
 
-# Add libfabric include directory when USE_RO_OFI is ON — ofi_transport.hpp
-# includes <rdma/fabric.h> which is in the libfabric include path.
-if(USE_RO_OFI)
-  find_package(PkgConfig QUIET)
-  if(PkgConfig_FOUND)
-    pkg_check_modules(BITCODE_LIBFABRIC QUIET libfabric)
-    foreach(ofi_include_dir ${BITCODE_LIBFABRIC_INCLUDE_DIRS})
-      list(APPEND BITCODE_COMPILE_FLAGS_BASE -I${ofi_include_dir})
-    endforeach()
-  endif()
-endif()
+# The OFI backend uses internal ofi_core.hpp instead of <rdma/fabric.h>, so
+# no libfabric install is required at build time for device bitcode either.
 
 # Include paths alone, for other device-only compiles (e.g. test mocks).
 set(BITCODE_INCLUDE_FLAGS ${BITCODE_COMPILE_FLAGS_BASE})

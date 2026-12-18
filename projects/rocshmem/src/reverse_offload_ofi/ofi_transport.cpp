@@ -23,6 +23,7 @@
  *****************************************************************************/
 
 #include "ofi_transport.hpp"
+#include "ofi_wrapper.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -57,28 +58,28 @@ static uint64_t odd_bits(uint32_t v, int start_odd) {
   return r;
 }
 
-#define OFI_CHECK(call)                                                                       \
-  do {                                                                                        \
-    int _ret = (call);                                                                        \
-    if (_ret != 0) {                                                                          \
-      LOG_ERROR_ABORT("OFI call failed (%s:%d): %s", __FILE__, __LINE__, fi_strerror(-_ret)); \
-    }                                                                                         \
+#define OFI_CHECK(call)                                                                            \
+  do {                                                                                             \
+    int _ret = (call);                                                                             \
+    if (_ret != 0) {                                                                               \
+      LOG_ERROR_ABORT("OFI call failed (%s:%d): %s", __FILE__, __LINE__, ofi.fi_strerror(-_ret)); \
+    }                                                                                              \
   } while (0)
 
 /* For data-path posting calls (fi_write, fi_read, fi_tsend, fi_trecv, etc.)
  * that can return -FI_EAGAIN when the provider's TX/RX queue is temporarily
  * full or a connection is being established (verbs;ofi_rxm). Progress the CQ
  * while spinning to let the provider make forward progress. */
-#define OFI_POST(call)                                                                             \
-  do {                                                                                             \
-    int _post_ret = 0;                                                                             \
-    struct fi_cq_entry _cqe[8];                                                                    \
-    while ((_post_ret = (call)) == -FI_EAGAIN) {                                                   \
-      fi_cq_read(cq_, _cqe, 8);                                                                    \
-      sched_yield();                                                                               \
-    }                                                                                              \
-    if (_post_ret != 0)                                                                            \
-      LOG_ERROR_ABORT("OFI post failed (%s:%d): %s", __FILE__, __LINE__, fi_strerror(-_post_ret)); \
+#define OFI_POST(call)                                                                                  \
+  do {                                                                                                  \
+    int _post_ret = 0;                                                                                  \
+    struct fi_cq_entry _cqe[8];                                                                         \
+    while ((_post_ret = (call)) == -FI_EAGAIN) {                                                        \
+      fi_cq_read(cq_, _cqe, 8);                                                                         \
+      sched_yield();                                                                                    \
+    }                                                                                                   \
+    if (_post_ret != 0)                                                                                 \
+      LOG_ERROR_ABORT("OFI post failed (%s:%d): %s", __FILE__, __LINE__, ofi.fi_strerror(-_post_ret)); \
   } while (0)
 
 OFITransport::OFITransport(Backend* backend, Queue* queue) : queue_(queue), backend_(backend) {}
@@ -94,7 +95,7 @@ void OFITransport::initTransport(int num_queues, BackendProxy* proxy, void* heap
   num_pes_ = backend_->getNumPEs();
 
   /* ---- query provider ---- */
-  struct fi_info* hints       = fi_allocinfo();
+  struct fi_info* hints       = ofi.fi_dupinfo(nullptr);
   hints->caps                 = FI_RMA | FI_TAGGED | FI_ATOMIC | FI_HMEM;
   hints->ep_attr->type        = FI_EP_RDM;
   hints->domain_attr->mr_mode = FI_MR_LOCAL | FI_MR_VIRT_ADDR | FI_MR_ALLOCATED | FI_MR_PROV_KEY;
@@ -108,19 +109,19 @@ void OFITransport::initTransport(int num_queues, BackendProxy* proxy, void* heap
   hints->rx_attr->op_flags             = FI_COMPLETION;
 
   struct fi_info* info = nullptr;
-  int fi_ret           = fi_getinfo(FI_VERSION(1, 14), nullptr, nullptr, 0, hints, &info);
+  int fi_ret           = ofi.fi_getinfo(FI_VERSION(1, 14), nullptr, nullptr, 0, hints, &info);
   if (fi_ret != 0) {
     /* Retry without FI_HMEM if provider doesn't support it */
     hints->caps &= ~FI_HMEM;
-    OFI_CHECK(fi_getinfo(FI_VERSION(1, 14), nullptr, nullptr, 0, hints, &info));
+    OFI_CHECK(ofi.fi_getinfo(FI_VERSION(1, 14), nullptr, nullptr, 0, hints, &info));
   }
-  fi_freeinfo(hints);
+  ofi.fi_freeinfo(hints);
 
   needs_local_mr_     = (info->domain_attr->mr_mode & FI_MR_LOCAL) != 0;
   bool hmem_supported = (info->caps & FI_HMEM) != 0;
 
   /* ---- open objects ---- */
-  OFI_CHECK(fi_fabric(info->fabric_attr, &fabric_, nullptr));
+  OFI_CHECK(ofi.fi_fabric(info->fabric_attr, &fabric_, nullptr));
   OFI_CHECK(fi_domain(fabric_, info, &domain_, nullptr));
 
   struct fi_av_attr av_attr{};
@@ -228,14 +229,14 @@ void OFITransport::initTransport(int num_queues, BackendProxy* proxy, void* heap
   /* fi_mr_bind is only needed with FI_MR_ENDPOINT mode; ignore if unsupported */
   int bind_ret = fi_mr_bind(heap_mr_, &ep_->fid, 0);
   if (bind_ret != 0 && bind_ret != -FI_ENOSYS && bind_ret != -FI_EOPNOTSUPP) {
-    LOG_ERROR_ABORT("fi_mr_bind failed: %s", fi_strerror(-bind_ret));
+    LOG_ERROR_ABORT("fi_mr_bind failed: %s", ofi.fi_strerror(-bind_ret));
   }
   /* fi_mr_enable is needed after fi_mr_regattr on some providers;
    * providers that don't support it return ENOSYS which we ignore. */
   if (used_regattr) {
     int en_ret = fi_mr_enable(heap_mr_);
     if (en_ret != 0 && en_ret != -FI_ENOSYS && en_ret != -FI_EOPNOTSUPP) {
-      LOG_ERROR_ABORT("fi_mr_enable failed: %s", fi_strerror(-en_ret));
+      LOG_ERROR_ABORT("fi_mr_enable failed: %s", ofi.fi_strerror(-en_ret));
     }
   }
 
@@ -278,7 +279,7 @@ void OFITransport::initTransport(int num_queues, BackendProxy* proxy, void* heap
     peer_bases_[i] = all_info[i].heap_base;
   }
 
-  fi_freeinfo(info);
+  ofi.fi_freeinfo(info);
 
   /* ---- initialize per-context tracking ---- */
   /* +1 for the host context's dedicated slot at index num_queues
@@ -331,7 +332,7 @@ void OFITransport::initTransport(int num_queues, BackendProxy* proxy, void* heap
         } else if (ret == -FI_EAGAIN) {
           all_posted = false;
         } else {
-          LOG_ERROR_ABORT("warmup fi_write to PE %d failed: %s", i, fi_strerror(-ret));
+          LOG_ERROR_ABORT("warmup fi_write to PE %d failed: %s", i, ofi.fi_strerror(-ret));
         }
       }
       fi_cq_read(cq_, _cqe, 8);
@@ -615,7 +616,7 @@ void OFITransport::barrierImpl(ROOFITeam* team) {
         sched_yield();
       }
       if (_ret != 0)
-        LOG_ERROR_ABORT("fi_trecv failed: %s", fi_strerror(-_ret));
+        LOG_ERROR_ABORT("fi_trecv failed: %s", ofi.fi_strerror(-_ret));
     }
     {
       struct fi_cq_entry _cqe[8];
@@ -626,7 +627,7 @@ void OFITransport::barrierImpl(ROOFITeam* team) {
         sched_yield();
       }
       if (_ret != 0)
-        LOG_ERROR_ABORT("fi_tsend failed: %s", fi_strerror(-_ret));
+        LOG_ERROR_ABORT("fi_tsend failed: %s", ofi.fi_strerror(-_ret));
     }
     pollUntilDone(&pending);
   }
