@@ -468,8 +468,9 @@ TEST_P(FaultCdna34OrdinaryAddress, CrossFunctionFallthroughPreservesExactIdentit
     SCOPED_TRACE(split_functions);
     for (bool explicit_branch : {false, true}) {
       SCOPED_TRACE(explicit_branch);
-      const std::vector<uint8_t> image = test::make_cdna34_ordinary_address_fallthrough_elf(
-          fixture, split_functions, explicit_branch);
+      const std::vector<uint8_t> image = test::make_legacy_ordinary_address_fallthrough_elf(
+          fixture, test::cdna34_ordinary_words(-4, true), test::cdna34_ordinary_words(4, true),
+          split_functions, explicit_branch);
       ASSERT_FALSE(image.empty());
       const FaultMutationContext source(image);
       FaultMutationError error;
