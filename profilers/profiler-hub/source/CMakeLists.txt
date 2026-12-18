@@ -108,6 +108,7 @@ if(PROFILER_HUB_ENABLE_PYTORCH_KINETO)
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/pytorch_source.hpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/pytorch_store.cpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/pytorch_store.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/store_loader.hpp
     )
 endif()
 

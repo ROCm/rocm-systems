@@ -61,7 +61,8 @@ pytorch_supports(version_t /*version*/)
 std::unique_ptr<format_source>
 open_pytorch_source(const source_request_t& request)
 {
-    return std::make_unique<pytorch::pytorch_source>(request);
+    return std::make_unique<pytorch::pytorch_source>(request,
+                                                     pytorch::production_store_loader());
 }
 
 bool

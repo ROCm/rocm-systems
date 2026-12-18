@@ -5,6 +5,7 @@
 
 #include "format_source.hpp"
 #include "pytorch_store.hpp"
+#include "store_loader.hpp"
 
 #include <array>
 #include <cstddef>
@@ -26,7 +27,8 @@ namespace profiler_hub::pytorch
 class pytorch_source final : public format_source
 {
 public:
-    explicit pytorch_source(const source_request_t& request);
+    pytorch_source(const source_request_t&             request,
+                   std::shared_ptr<const store_loader> loader);
 
     [[nodiscard]] const std::shared_ptr<reader_catalog_t>& catalog() const override;
     void                             load_catalog(common::thread_pool&   workers,
@@ -163,10 +165,11 @@ private:
     [[nodiscard]] const memory_sample_t* sample_of(std::uint32_t event) const;
     void                                 add_memory_tracks();
 
-    std::string                       m_path;
-    std::shared_ptr<reader_catalog_t> m_catalog;
-    row_seam                          m_seam;
-    std::vector<track_rows_t>         m_tracks;  // by track id
+    std::string                         m_path;
+    std::shared_ptr<const store_loader> m_loader;
+    std::shared_ptr<reader_catalog_t>   m_catalog;
+    row_seam                            m_seam;
+    std::vector<track_rows_t>           m_tracks;  // by track id
     std::vector<event_t>          m_events;  // file order; store_row_t::event indexes it
     std::string                   m_args;    // the args text of m_events
     std::vector<memory_sample_t>  m_memory;  // by event index

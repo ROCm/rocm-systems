@@ -4,12 +4,14 @@
 #include "pytorch_store.hpp"
 
 #include "kineto_production.hpp"
+#include "store_loader.hpp"
 #include "utility.hpp"
 
 #include <fmt/format.h>
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
@@ -156,18 +158,10 @@ bind_flows(loaded_trace_t&                           trace,
 }  // namespace
 
 pytorch_store_t
-load_store(const std::string& path, std::function<bool()> cancelled)
+derive_store(loaded_trace_t&& trace)
 {
-    const auto t0    = common::steady_clock_t::now();
-    auto       trace = load_kineto(
-        path, std::move(cancelled), production_file_system(), production_gzip_codec());
-    if(trace.events.empty())
-    {
-        throw std::runtime_error("no X events with ts and dur in " + path);
-    }
     pytorch_store_t store;
-    store.parse_ms      = common::elapsed_ms(t0);
-    const auto t_derive = common::steady_clock_t::now();
+    const auto      t_derive = common::steady_clock_t::now();
 
     std::map<track_key_t, std::vector<std::uint32_t>> host_groups;
     std::map<track_key_t, std::vector<std::uint32_t>> gpu_groups;
@@ -312,6 +306,42 @@ load_store(const std::string& path, std::function<bool()> cancelled)
     store.diag         = trace.diag;
     store.derive_ms    = common::elapsed_ms(t_derive);
     return store;
+}
+
+pytorch_store_t
+load_store(const std::string& path, std::function<bool()> cancelled)
+{
+    const auto t0    = common::steady_clock_t::now();
+    auto       trace = load_kineto(
+        path, std::move(cancelled), production_file_system(), production_gzip_codec());
+    if(trace.events.empty())
+    {
+        throw std::runtime_error("no X events with ts and dur in " + path);
+    }
+    const auto parse_ms = common::elapsed_ms(t0);
+    auto       store    = derive_store(std::move(trace));
+    store.parse_ms      = parse_ms;
+    return store;
+}
+
+namespace
+{
+class production_loader final : public store_loader
+{
+public:
+    [[nodiscard]] pytorch_store_t load(
+        const std::string&           path,
+        const std::function<bool()>& cancelled) const override
+    {
+        return load_store(path, cancelled);
+    }
+};
+}  // namespace
+
+std::shared_ptr<const store_loader>
+production_store_loader()
+{
+    return std::make_shared<production_loader>();
 }
 
 }  // namespace profiler_hub::pytorch

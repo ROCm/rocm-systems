@@ -394,9 +394,11 @@ pytorch_source::row_seam::try_acquire()
     return acquire();
 }
 
-pytorch_source::pytorch_source(const source_request_t& request)
+pytorch_source::pytorch_source(const source_request_t&             request,
+                               std::shared_ptr<const store_loader> loader)
 : format_source{ "pytorch" }
 , m_path{ request.path }
+, m_loader{ std::move(loader) }
 , m_catalog{ std::make_shared<reader_catalog_t>() }
 , m_seam{ *this }
 {}
@@ -411,7 +413,7 @@ void
 pytorch_source::load_catalog(common::thread_pool& /*workers*/,
                              const catalog_cache_t& cache)
 {
-    auto                         store  = load_store(m_path, cache.stop_requested);
+    auto                         store  = m_loader->load(m_path, cache.stop_requested);
     [[maybe_unused]] std::size_t events = 0;
     for(const auto& track : store.tracks)
     {

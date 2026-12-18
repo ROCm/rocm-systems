@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,8 +80,19 @@ struct pytorch_store_t
     load_diag_t   diag{};
 };
 
+// Builds the store from a loaded trace, moving the trace's contents into it. @p trace
+// must hold at least one event.
+pytorch_store_t
+derive_store(loaded_trace_t&& trace);
+
 // @p cancelled is polled while the file is read; see load_kineto.
 pytorch_store_t
 load_store(const std::string& path, std::function<bool()> cancelled = {});
+
+class store_loader;
+
+// The loader that reads a file with load_store.
+std::shared_ptr<const store_loader>
+production_store_loader();
 
 }  // namespace profiler_hub::pytorch
