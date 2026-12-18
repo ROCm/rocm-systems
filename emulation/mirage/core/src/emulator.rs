@@ -63,6 +63,10 @@ pub struct EmulatorDef {
     #[serde(default)]
     pub options: SimpleMap,
 
+    /// The command-line shorthand in a session snapshot. Saved arithmetic lives in options.
+    #[serde(default)]
+    pub launch_bit_exact: bool,
+
     /// System topology (rack/node/GPU layout plus the per-GPU agent).
     pub topology: MaybeRef<TopologyDef>,
 }
@@ -175,6 +179,11 @@ impl Serialize for EmulatorDef {
             ("topology", serde_json::to_value(&self.topology)),
         ] {
             value[key] = typed.map_err(serde::ser::Error::custom)?;
+        }
+        if self.launch_bit_exact {
+            value["launch_bit_exact"] = serde_json::Value::Bool(true);
+        } else if let Some(object) = value.as_object_mut() {
+            object.remove("launch_bit_exact");
         }
         value.serialize(serializer)
     }

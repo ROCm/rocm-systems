@@ -751,12 +751,24 @@ pub fn profile_get(name: &str) -> Result<ProfileDef> {
     validate_name(DocKind::Profile, name)?;
     let path = crate::paths::profile_path(name);
     if path.exists() {
-        return crate::state::read_json(&path);
+        let profile = crate::state::read_json(&path)?;
+        check_saved_options(&profile)?;
+        return Ok(profile);
     }
     if let Some(builtin) = builtin_profile(name) {
         return Ok(builtin.clone());
     }
     Err(MirageError::not_found(DocKind::Profile, name))
+}
+
+// A session snapshot can retain command-line provenance. A saved profile can supply only defaults.
+fn check_saved_options(profile: &ProfileDef) -> Result<()> {
+    if profile.emulator.launch_bit_exact {
+        return Err(MirageError::other(
+            "launch_bit_exact belongs to a session; use emulator.options for saved arithmetic settings",
+        ));
+    }
+    Ok(())
 }
 
 /// Write a new profile.
@@ -774,6 +786,7 @@ pub fn profile_get(name: &str) -> Result<ProfileDef> {
 /// emulator rejects the profile, if a profile of that name already exists
 /// and is not an untouched builtin, or if the document cannot be written.
 pub fn profile_put(profile: &ProfileDef) -> Result<Stored> {
+    check_saved_options(profile)?;
     validate_name(DocKind::Profile, &profile.name)?;
     validate_stored_name(DocKind::Profile, &profile.name)?;
     validate_profile_refs(profile)?;
@@ -1030,6 +1043,7 @@ mod tests {
             name: name.to_string(),
             description: None,
             emulator: EmulatorDef {
+                launch_bit_exact: false,
                 extra: Default::default(),
                 emulator: TEST_EMULATOR.to_string(),
                 plugins: Default::default(),
@@ -1224,6 +1238,30 @@ mod tests {
             profile_get("a"),
             Err(MirageError::ProfileNotFound { .. })
         ));
+        crate::paths::clear_test_root();
+    }
+
+    #[test]
+    fn saved_profiles_cannot_claim_command_line_precedence() {
+        let _guard = crate::paths::test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        crate::paths::set_test_root(dir.path());
+        let mut run = profile("arith");
+        run.emulator.launch_bit_exact = true;
+        assert!(
+            profile_put(&run)
+                .unwrap_err()
+                .to_string()
+                .contains("emulator.options")
+        );
+        let path = crate::paths::profile_path("arith");
+        crate::state::write_json(&path, &run).unwrap();
+        assert!(
+            profile_get("arith")
+                .unwrap_err()
+                .to_string()
+                .contains("emulator.options")
+        );
         crate::paths::clear_test_root();
     }
 
