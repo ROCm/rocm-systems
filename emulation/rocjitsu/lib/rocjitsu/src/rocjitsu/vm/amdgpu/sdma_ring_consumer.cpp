@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/sdma_ring_consumer.h"
 
+#include "rocjitsu/vm/amdgpu/gpu_queue_registry.h"
 #include "util/log.h"
 
 #include <algorithm>
@@ -55,7 +56,8 @@ SdmaRingConsumer::SdmaRingConsumer(GpuVm &gpu_vm, SdmaRingConfig config,
     : gpu_vm_(&gpu_vm), config_(std::move(config)),
       ring_reader_(config_.ring_base, config_.ring_bytes),
       cursor_journal_(config_.read_pointer_address, config_.initial_cursor),
-      packet_processor_(std::move(packet_processor)) {}
+      packet_processor_(std::move(packet_processor)),
+      pending_conditional_bytes_(config_.pending_conditional_bytes) {}
 
 SdmaRingConsumer::SdmaRingConsumer(GpuVm &gpu_vm, SdmaRingConfig config, SdmaPacketDialect dialect,
                                    SdmaPacketCallbacks callbacks)
@@ -63,7 +65,8 @@ SdmaRingConsumer::SdmaRingConsumer(GpuVm &gpu_vm, SdmaRingConfig config, SdmaPac
       ring_reader_(config_.ring_base, config_.ring_bytes),
       cursor_journal_(config_.read_pointer_address, config_.initial_cursor),
       ingress_handler_(callbacks.admit_memory_ingress), stop_(callbacks.ring_stop),
-      packet_processor_(dialect, std::move(callbacks)) {}
+      packet_processor_(dialect, std::move(callbacks)),
+      pending_conditional_bytes_(config_.pending_conditional_bytes) {}
 
 bool valid_sdma_ring_config(const SdmaRingConfig &config) {
   return config.address_space && config.ring_bytes != 0 &&
@@ -71,7 +74,10 @@ bool valid_sdma_ring_config(const SdmaRingConfig &config) {
          (config.ring_bytes % sizeof(uint32_t)) == 0 && config.read_pointer_address != 0 &&
          (config.read_pointer_address % sizeof(uint64_t)) == 0 &&
          config.ring_base <= std::numeric_limits<uint64_t>::max() - (config.ring_bytes - 1) &&
-         (!config.initial_cursor || (*config.initial_cursor % sizeof(uint32_t)) == 0);
+         (!config.initial_cursor || (*config.initial_cursor % sizeof(uint32_t)) == 0) &&
+         (config.pending_conditional_bytes == 0 ||
+          (config.initial_cursor && config.pending_conditional_bytes <= config.ring_bytes &&
+           config.pending_conditional_bytes % sizeof(uint32_t) == 0));
 }
 
 SdmaRingConsumer::~SdmaRingConsumer() = default;
@@ -142,7 +148,10 @@ SdmaRingStatus SdmaRingConsumer::ensure_packet_bytes(uint64_t producer,
   const VmAccessOutcome outcome =
       ring_reader_.read(*access_, cursor(), packet_bytes_, packet_fetch_progress_, ingress);
   if (outcome != VmAccessOutcome::Complete) {
-    return map(outcome);
+    const SdmaRingStatus status = map(outcome);
+    // No root packet has executed when fetching its first bytes faults at zero.
+    first_fetch_fault_ = status == SdmaRingStatus::Faulted && cursor() == 0;
+    return status;
   }
 
   packet_words_.resize(packet_bytes_.size() / sizeof(uint32_t));
@@ -174,7 +183,7 @@ void SdmaRingConsumer::clear_packet() {
   packet_fetch_progress_ = {};
   packet_words_.clear();
   packet_start_cursor_ = 0;
-  pending_retirement_.reset();
+  pending_conditional_bytes_ = 0;
   terminal_after_publication_.reset();
   terminal_packet_header_.reset();
 }
@@ -184,7 +193,11 @@ void SdmaRingConsumer::clear_in_flight() {
   access_.reset();
 }
 
-SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_budget) {
+SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_budget,
+                                         const std::atomic<bool> *pause_at_boundary) {
+  const auto pause_requested = [&] {
+    return pause_at_boundary && pause_at_boundary->load(std::memory_order_relaxed);
+  };
   // Retirement keeps already committed effects but never retries a pending
   // packet or RPTR writeback. Force-close releases the retained state.
   if (stop_.stop_requested()) {
@@ -200,6 +213,9 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
     return latch(SdmaRingStatus::Malformed);
   }
   if (!access_) {
+    if (pause_requested()) {
+      return SdmaRingStatus::Runnable;
+    }
     access_ = gpu_vm_->snapshot_pinned(config_.address_space);
     if (!access_) {
       return latch(SdmaRingStatus::Faulted);
@@ -235,6 +251,9 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
     if (cursor() == producer) {
       return SdmaRingStatus::Idle;
     }
+    if (pause_requested()) {
+      return SdmaRingStatus::Runnable;
+    }
     access_ = gpu_vm_->snapshot_pinned(config_.address_space);
     if (!access_) {
       return latch(SdmaRingStatus::Faulted);
@@ -247,6 +266,9 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
       return SdmaRingStatus::Idle;
     }
     if (cursor() == producer) {
+      if (pending_conditional_bytes_) {
+        return SdmaRingStatus::Blocked;
+      }
       clear_packet();
       access_.reset();
       return SdmaRingStatus::Idle;
@@ -254,8 +276,10 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
 
     const std::size_t available_bytes = static_cast<std::size_t>(producer - cursor());
     SdmaPacketProcessResult result;
-    if (pending_retirement_) {
-      result = *pending_retirement_;
+    if (pending_conditional_bytes_) {
+      result.packet = {.status = PacketProcessStatus::Complete,
+                       .retirement = PacketRetirement::Retire,
+                       .retirement_bytes = pending_conditional_bytes_};
     } else if (continuation_.pending()) {
       result = packet_processor_.process(
           {.available_dwords = {}, .access = *access_, .continuation = continuation_});
@@ -317,7 +341,7 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
         return latch(SdmaRingStatus::Malformed);
       }
       if (packet_result.retirement_bytes > available_bytes) {
-        pending_retirement_ = result;
+        pending_conditional_bytes_ = packet_result.retirement_bytes;
         return SdmaRingStatus::Blocked;
       }
       const uint64_t retired_cursor = cursor() + packet_result.retirement_bytes;
@@ -347,7 +371,7 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
     if (cursor() == producer) {
       return SdmaRingStatus::Idle;
     }
-    if (retired_packets >= packet_budget) {
+    if (retired_packets >= packet_budget || pause_requested()) {
       return SdmaRingStatus::Runnable;
     }
     access_ = gpu_vm_->snapshot_pinned(config_.address_space);
@@ -355,6 +379,19 @@ SdmaRingStatus SdmaRingConsumer::service(uint64_t producer, std::size_t packet_b
       return latch(SdmaRingStatus::Faulted);
     }
   }
+}
+
+QueuePreemptionState SdmaRingConsumer::preemption_state(bool terminal, bool direct) const {
+  // KFD saves the device RPTR in its MQD; a fresh MQD starts at zero. An
+  // evaluated COND_EXE has consumed its header even though memory writeback
+  // waits for the entire skipped extent. A second preemption of the restored
+  // suffix has no fetched header to count again.
+  const std::size_t pending = publication_pending() ? 0 : pending_conditional_bytes_;
+  const std::size_t consumed = direct && pending ? packet_bytes_.size() : 0;
+  return {.consumer_cursor =
+              cursor_journal_.initialized() ? std::optional{cursor() + consumed} : std::nullopt,
+          .terminal = terminal && !(direct && first_fetch_fault_),
+          .pending_conditional_bytes = pending - consumed};
 }
 
 bool SdmaRingConsumer::in_flight() const {
@@ -376,7 +413,9 @@ bool SdmaRingConsumer::reconfigure(SdmaRingConfig config) {
 void SdmaRingConsumer::reset() {
   clear_in_flight();
   cursor_journal_.reset(config_.initial_cursor);
+  pending_conditional_bytes_ = config_.pending_conditional_bytes;
   terminal_.reset();
+  first_fetch_fault_ = false;
 }
 
 void SdmaRingConsumer::cancel_in_flight() noexcept { clear_in_flight(); }

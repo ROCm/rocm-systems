@@ -43,6 +43,9 @@ public:
   [[nodiscard]] bool pending() const noexcept;
   /// Whether the current, unfinished operation has already made a visible change.
   [[nodiscard]] bool has_partial_effects() const noexcept;
+  /// A root POLL can be reissued at its original cursor without replaying
+  /// an earlier operation in an indirect buffer.
+  [[nodiscard]] bool waiting_on_root_poll() const noexcept;
 
   class Impl;
 

@@ -11,6 +11,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/sdma_packet_processor.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -19,6 +20,8 @@
 #include <vector>
 
 namespace rocjitsu::amdgpu {
+
+struct QueuePreemptionState;
 
 enum class SdmaRingStatus : uint8_t {
   Idle,
@@ -38,6 +41,8 @@ public:
   /// Device-side cursor supplied by an MQD or register file. When absent, the
   /// processor acquires the initial cursor from read_pointer_address.
   std::optional<uint64_t> initial_cursor = std::nullopt;
+  /// Evaluated COND_EXE retirement extent at the saved initial cursor.
+  std::size_t pending_conditional_bytes = 0;
 
   friend bool operator==(const SdmaRingConfig &, const SdmaRingConfig &) = default;
 };
@@ -70,7 +75,8 @@ public:
   /// call. Runnable reports that runnable work remains and lets the owning scheduler
   /// service another queue before resuming this one.
   [[nodiscard]] Status service(uint64_t producer,
-                               std::size_t packet_budget = std::numeric_limits<std::size_t>::max());
+                               std::size_t packet_budget = std::numeric_limits<std::size_t>::max(),
+                               const std::atomic<bool> *pause_at_boundary = nullptr);
 
   /// @brief Replace the queue layout when no operation is in flight.
   [[nodiscard]] bool reconfigure(Config config);
@@ -85,11 +91,16 @@ public:
   [[nodiscard]] bool can_destroy() const {
     return !continuation_.has_partial_effects() && !publication_pending();
   }
+  /// A direct scheduler can resume a root poll or a saved conditional
+  /// retirement. No pending owner request or writeback may be lost.
+  [[nodiscard]] bool restartable_wait() const {
+    return !publication_pending() &&
+           (pending_conditional_bytes_ || continuation_.waiting_on_root_poll());
+  }
+  /// @brief Capture the quiescent ring state for the next binding.
+  [[nodiscard]] QueuePreemptionState preemption_state(bool terminal, bool direct) const;
   [[nodiscard]] bool publication_pending() const { return cursor_journal_.publication_pending(); }
   [[nodiscard]] uint64_t cursor() const { return cursor_journal_.cursor(); }
-  [[nodiscard]] std::optional<uint64_t> initialized_cursor() const {
-    return cursor_journal_.initialized() ? std::optional{cursor()} : std::nullopt;
-  }
   [[nodiscard]] std::optional<Status> terminal() const { return terminal_; }
   [[nodiscard]] const Config &config() const { return config_; }
 
@@ -117,10 +128,11 @@ private:
   CircularRingReadProgress packet_fetch_progress_;
   std::vector<uint32_t> packet_words_;
   uint64_t packet_start_cursor_ = 0;
-  std::optional<SdmaPacketProcessResult> pending_retirement_;
+  std::size_t pending_conditional_bytes_ = 0;
   std::optional<SdmaRingStatus> terminal_after_publication_;
   std::optional<uint32_t> terminal_packet_header_;
   std::optional<SdmaRingStatus> terminal_;
+  bool first_fetch_fault_ = false;
 };
 
 } // namespace rocjitsu::amdgpu
