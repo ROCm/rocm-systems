@@ -2025,6 +2025,7 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
 
       ssize_t sendBytes = send ? send->bytes : -1;
       ssize_t recvBytes = recv ? recv->bytes : -1;
+
       if (sendRank == comm->rank) {
         if (send != nullptr && recv == nullptr) {
           WARN("Trying to send to self without a matching recv");
@@ -2034,22 +2035,28 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
           WARN("Trying to recv to self without a matching send");
           return ncclInvalidUsage;
         }
+
+        // RCCL: NCCL requires equal send and recv counts to self. RCCL also accepts different counts, as MPI does:
+        // an out-of-place send larger than the recv is an error, and otherwise only the smaller size is copied.
         if (sendBytes != recvBytes) {
-          // An in-place copy leaves the buffer as it is once both sides are partitioned alike.
+          // In place, send and recv are one buffer and the copy changes nothing, so a larger send is not an error.
           if (sendBytes > recvBytes && send->buff != recv->buff) {
             WARN("Mismatch between send and recv bytes to self: sending %zd bytes, but receiving only %zd bytes",
                  sendBytes, recvBytes);
             return ncclInvalidUsage;
           }
+
           ssize_t copyBytes = std::min(sendBytes, recvBytes);
           INFO(NCCL_P2P,
                "Mismatch between send and recv bytes to self: sending %zd bytes, receiving %zd bytes; only the first "
                "%zd bytes of the receive buffer are written",
                sendBytes, recvBytes, copyBytes);
-          // The device copies sendBytes into the recv buffer and partitions each side by its own size.
+          // Both sides must get the same size: the kernel copies sendBytes, and the send and recv
+          // channel parts have to cover the same byte ranges.
           sendBytes = recvBytes = copyBytes;
         }
       }
+
       void* sendBuff = send ? send->buff : nullptr;
       void* recvBuff = recv ? recv->buff : nullptr;
       // Add check to keep in-place send to self when P2P batching is enabled
