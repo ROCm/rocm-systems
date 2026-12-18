@@ -22971,15 +22971,19 @@ TEST(ArithBridgeTest, CdnaNativeF64ModeBoundaries) {
                   : std::bit_cast<uint64_t>(op == 0   ? 1.0 / x
                                             : op == 1 ? 1.0 / std::sqrt(x)
                                                       : std::sqrt(x));
-          if (!nan && enabled && arch == rocjitsu::IsaFamily::Cdna4) {
+          if (!nan && enabled && arch != rocjitsu::IsaFamily::Cdna5) {
             std::array<uint32_t, 64> lo{}, hi{};
             lo[0] = 0U;
             hi[0] = 0x00080000U;
             uint32_t *d_ptrs[] = {lo.data(), hi.data()};
             const uint32_t *a_ptrs[] = {lo.data(), hi.data()};
             const decltype(&rj_internal_arith_v_rcp_f64_w64_gfx950) calls[] = {
-                rj_internal_arith_v_rcp_f64_w64_gfx950, rj_internal_arith_v_rsq_f64_w64_gfx950,
-                rj_internal_arith_v_sqrt_f64_w64_gfx950};
+                arch == rocjitsu::IsaFamily::Cdna3 ? rj_internal_arith_v_rcp_f64_w64_gfx942
+                                                   : rj_internal_arith_v_rcp_f64_w64_gfx950,
+                arch == rocjitsu::IsaFamily::Cdna3 ? rj_internal_arith_v_rsq_f64_w64_gfx942
+                                                   : rj_internal_arith_v_rsq_f64_w64_gfx950,
+                arch == rocjitsu::IsaFamily::Cdna3 ? rj_internal_arith_v_sqrt_f64_w64_gfx942
+                                                   : rj_internal_arith_v_sqrt_f64_w64_gfx950};
             const uint64_t ref_flags =
                 arith::float16_f64_flags(*f.wave, f.cu->arithmetic_flags(), true);
             ASSERT_EQ(calls[op](ref_flags, 1ULL, 0, d_ptrs, a_ptrs, nullptr),
@@ -22991,6 +22995,73 @@ TEST(ArithBridgeTest, CdnaNativeF64ModeBoundaries) {
         }
       }
     }
+  }
+}
+
+TEST(ArithBridgeTest, Cdna3SfuAndTransExactAndGuards) {
+  // Decoded CDNA3 FP16/FP32 SFUs qualify BitExactStrict (including VOP3 mul:4 on FP32 SFUs and
+  // V_RCP_F16, plus VOP3 div:2 on FP16 SFUs) while rejecting uncaptured VOP3 mul:4 on non-RCP FP16
+  // SFUs, active SDWA mul:4/div:2, and BitExactStrictWithFpStatus.
+  {
+    BridgeFixture f(rocjitsu::IsaFamily::Cdna3, 64,
+                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrict});
+    ASSERT_NE(f.wave, nullptr);
+    f.wave->set_exec(1ULL);
+    f.wave->set_mode_raw(0x000U); // IEEE=0, all denormals flushed so OMOD is active.
+    f.cu->write_vgpr(f.base() + 1, 0, 0x40000000U); // 2.0f
+    f.cu->write_vgpr(f.base(), 0, 0xdeadbeefU);
+    auto rcp_iflag_mul4 = cdna3::build_vop3(cdna3::kVRcpIflagF32Vop3,
+                                            {.vdst = 0, .src0 = 257, .omod = 2}); // mul:4 -> 2.0f
+    auto inst = f.decoder->decode_window(rcp_iflag_mul4);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), 0x40000000U);
+
+    f.cu->write_vgpr(f.base() + 1, 0, 0x00004000U); // 2.0h
+    f.cu->write_vgpr(f.base(), 0, 0xdeadbeefU);
+    auto rcp_f16_mul4 = cdna3::build_vop3(cdna3::kVRcpF16Vop3,
+                                          {.vdst = 0, .src0 = 257, .omod = 2}); // mul:4 -> 2.0h
+    inst = f.decoder->decode_window(rcp_f16_mul4);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), 0x00004000U);
+
+    f.cu->write_vgpr(f.base(), 0, 0xdeadbeefU);
+    auto exp_f16_mul4 = cdna3::build_vop3(cdna3::kVExpF16Vop3, {.vdst = 0, .src0 = 257, .omod = 2});
+    inst = f.decoder->decode_window(exp_f16_mul4);
+    ASSERT_TRUE(inst.succeeded());
+    EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).failed());
+    EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), 0xdeadbeefU);
+  }
+  // Decoded CDNA3 FP64 TRANS qualifies BitExactStrictWithFpStatus including VOP3 mul:4 and latches
+  // TRAPSTS causes.
+  {
+    BridgeFixture f(rocjitsu::IsaFamily::Cdna3, 64,
+                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+    ASSERT_NE(f.wave, nullptr);
+    f.wave->set_exec(1ULL);
+    f.wave->set_mode_raw(0x000U); // DX10_CLAMP=0, IEEE=0, RNE, flush denormals.
+    f.wave->set_trapsts(0x80U);
+    f.cu->write_vgpr(f.base() + 2, 0, 0U);
+    f.cu->write_vgpr(f.base() + 3, 0, 0x40100000U); // 4.0
+    auto rcp_f64_mul4 =
+        cdna3::build_vop3(cdna3::kVRcpF64Vop3, {.vdst = 0, .src0 = 258, .omod = 2}); // mul:4 -> 1.0
+    auto inst = f.decoder->decode_window(rcp_f64_mul4);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), 0U);
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), 0x3ff00000U);
+    EXPECT_EQ(f.wave->trapsts(), 0x80U);
+
+    f.cu->write_vgpr(f.base() + 2, 0, 0U);
+    f.cu->write_vgpr(f.base() + 3, 0, 0U); // +0.0 -> DIV_BY_ZERO (0x04)
+    auto rcp_f64 = cdna3::build_vop1(cdna3::kVRcpF64Vop1, {.src0 = 258, .vdst = 0});
+    inst = f.decoder->decode_window(rcp_f64);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), 0U);
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), 0x7ff00000U);
+    EXPECT_EQ(f.wave->trapsts(), 0x84U);
   }
 }
 

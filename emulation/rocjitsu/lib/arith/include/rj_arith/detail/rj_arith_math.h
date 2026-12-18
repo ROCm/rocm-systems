@@ -1062,22 +1062,24 @@ int rj_internal_arith_v_fract_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts);
 
-// Inherited CDNA FP32 math models for gfx942, gfx1250, gfx908/gfx90a and gfx1010/gfx1030 SQRT,
-// plus MI350X-calibrated gfx950 entry points. gfx1250 RCP, RSQ, EXP, LOG, SIN and COS reuse the
-// RDNA4 values with no status storage, so they never raise the RDNA4 causes. Gfx950 qualifies
-// bit_exact_strict (including captured VOP3 mul:2/div:2 across all FP32 SFUs and RCP_IFLAG, VOP3
-// mul:4 on RCP/EXP, SDWA mul:2 across all FP32 SFUs, and SDWA mul:4/div:2 on RCP/RSQ with
-// preserved FP32 subnormals; uncaptured active OMOD encodings, including RCP_IFLAG SDWA OMOD and
-// VOP3 mul:4 outside RCP/EXP, reject strict mode). Uncalibrated architectures reject strict modes.
-// Each operand occupies one VGPR.
+// Inherited CDNA FP32 math models for gfx1250, gfx908/gfx90a and gfx1010/gfx1030 SQRT, plus
+// MI300X-calibrated gfx942 and MI350X-calibrated gfx950 entry points. gfx1250 RCP, RSQ, EXP, LOG,
+// SIN and COS reuse the RDNA4 values with no status storage, so they never raise the RDNA4 causes.
+// Gfx942 qualifies bit_exact_strict across register, DPP16, VOP3 mul:2/mul:4/div:2 on all FP32 SFUs
+// and RCP_IFLAG, and SDWA mul:2 on all FP32 SFUs (rejecting uncaptured active SDWA mul:4/div:2 and
+// RCP_IFLAG SDWA OMOD in strict mode). Gfx950 qualifies bit_exact_strict (including captured VOP3
+// mul:2/div:2 across all FP32 SFUs and RCP_IFLAG, VOP3 mul:4 on RCP/EXP, SDWA mul:2 across all FP32
+// SFUs, and SDWA mul:4/div:2 on RCP/RSQ with preserved FP32 subnormals; uncaptured active OMOD
+// encodings, including RCP_IFLAG SDWA OMOD and VOP3 mul:4 outside RCP/EXP, reject strict mode).
+// Uncalibrated architectures reject strict modes. Each operand occupies one VGPR.
 // Controls and DPP follow the corresponding gfx11 (gfx942/gfx950) or gfx12 (gfx1250) math entry
-// point. On gfx942/gfx1250 and older targets, RCP_IFLAG retains the CDNA legacy rule and always
-// quiets NaNs; on gfx950, signaling NaNs stay signaling when MODE.IEEE is clear and quiet when
-// MODE.IEEE is set. gfx942/gfx950 forms accept ALU_SDWA: arithmetic uses nearest rounding, then
-// output scaling/clamp follows the architecture's SDWA policy (preserving sNaN on gfx950 V_SIN_F32
-// when MODE.IEEE is clear) before separate byte placement. SIN (and gfx942/SDWA RCP_IFLAG) output
-// follows guest MODE denormal gating; gfx950 VOP3 RCP_IFLAG and other math output use nearest
-// rounding and the IEEE gate. SDWA excludes DPP; gfx1250 does not accept it.
+// point. On gfx1250 and older uncalibrated targets, RCP_IFLAG retains the CDNA legacy rule and
+// always quiets NaNs; on gfx942 and gfx950, signaling NaNs stay signaling when MODE.IEEE is clear
+// and quiet when MODE.IEEE is set. gfx942/gfx950 forms accept ALU_SDWA: arithmetic uses nearest
+// rounding, then output scaling/clamp follows the architecture's SDWA policy (preserving sNaN on
+// gfx942/gfx950 V_SIN_F32 when MODE.IEEE is clear) before separate byte placement. SIN and SDWA
+// RCP_IFLAG output follow guest MODE denormal gating; gfx942/gfx950 VOP3 RCP_IFLAG and other math
+// output use nearest rounding and the IEEE gate. SDWA excludes DPP; gfx1250 does not accept it.
 int rj_internal_arith_v_rcp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts);
@@ -1199,10 +1201,12 @@ int rj_internal_arith_v_cos_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *excp_flag_user);
 
-// Inherited CDNA FP16 math for gfx942 and gfx1250, plus MI350X-calibrated gfx950 entry points.
-// Gfx950 qualifies bit_exact_strict (including captured VOP3 and SDWA mul:2, rejecting uncaptured
-// effective mul:4/div:2 in strict mode and falling back to Loose when allowed). Gfx942 and gfx1250
-// reject bit_exact_strict and bit_exact_strict_with_fp_status. One VGPR per operand; HIGH_A/HIGH_D
+// Inherited CDNA FP16 math for gfx1250, plus MI300X-calibrated gfx942 and MI350X-calibrated gfx950
+// entry points. Gfx942 qualifies bit_exact_strict across register, DPP16, VOP3 mul:2/div:2 (and
+// V_RCP_F16 VOP3 mul:4), and SDWA mul:2; gfx950 qualifies bit_exact_strict across register, DPP16,
+// and VOP3/SDWA mul:2; both reject uncaptured active OMOD encodings in strict mode and fall back to
+// Loose when allowed, and return UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status. Gfx1250
+// rejects bit_exact_strict and bit_exact_strict_with_fp_status. One VGPR per operand; HIGH_A/HIGH_D
 // select halves, preserving the other destination half. Controls and DPP follow the corresponding
 // gfx11 (gfx942/gfx950) or gfx12 (gfx1250) APIs, including Loose freedom to ignore ROUND and
 // intermediate half rounding. gfx942/gfx950 also accept ALU_SDWA to finalize the already-scaled

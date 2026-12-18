@@ -4055,6 +4055,7 @@ def test_cdna_half_math_binding(arch, name, vop3):
             assert 'sdwa_half_math_writer(*this)' in body
             assert 'sdwa_omod_' in body and 'sdwa_clamp_' in body
             assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4')
+        assert ('UnsupportedOperandValue' in body) == (arch == 'cdna4' and not vop3)
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])
@@ -5266,6 +5267,7 @@ def test_older_special_math_reuses_existing_policy(arch, name, vop3):
     suffix = '_gfx10' if arch.startswith('rdna') else '_gfx942'
     assert_routes_to(body, 'rj_internal_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
+    assert ('UnsupportedOperandValue' in body) == (arch in ('cdna1', 'cdna2'))
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:
@@ -5335,6 +5337,7 @@ def test_older_root_architecture_routes(arch, name, vop3):
     suffix = '_gfx10' if arch.startswith('rdna') else '_gfx942'
     assert_routes_to(body, 'rj_internal_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
+    assert ('UnsupportedOperandValue' in body) == (arch in ('cdna1', 'cdna2'))
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
     else:
