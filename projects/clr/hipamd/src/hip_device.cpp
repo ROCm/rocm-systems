@@ -10,7 +10,6 @@
 
 #include "hip_internal.hpp"
 #include "hip_executionctx.hpp"
-#include "hip_graph_internal.hpp"
 #include "hip_mempool_impl.hpp"
 #include "hip_platform.hpp"
 
@@ -133,10 +132,8 @@ void Device::AddSafeStream(Stream* event_stream, Stream* wait_stream) {
 
 // ================================================================================================
 void Device::Reset() {
-  // A pending graph launch callback can still delete an exec that holds this device's streams
-  // and graph memory, which the teardown below destroys
-  GraphExecBase::WaitForLaunchCallbacks(this);
-  GraphExecBase::DestroyDeferredStreams(this);
+  // The deferred graph streams are still in the stream set, which destroyAllStreams() empties
+  DrainDeferredGraphStreams();
   // Free any deferred IPC-event signals before tearing the device down.
   DrainDeferredIpcSignals();
   {
@@ -396,6 +393,32 @@ void Device::DrainDeferredIpcSignals() {
 }
 
 // ================================================================================================
+void Device::EnqueueDeferredGraphStream(Stream* stream) {
+  std::scoped_lock lock(deferredGraphStreamsLock_);
+  deferredGraphStreams_.push_back(stream);
+}
+
+// ================================================================================================
+void Device::DrainDeferredGraphStreams() {
+  std::vector<Stream*> pending;
+  {
+    std::scoped_lock lock(deferredGraphStreamsLock_);
+    pending.swap(deferredGraphStreams_);
+  }
+  for (auto* stream : pending) {
+    DestroyGraphStream(stream);
+  }
+}
+
+// ================================================================================================
+void Device::DestroyGraphStream(Stream* stream) {
+  stream->finish();
+  stream->vdev()->UnpinQueue();
+  constexpr bool kForceDestroy = true;
+  Stream::Destroy(stream, kForceDestroy);
+}
+
+// ================================================================================================
 bool Device::StreamCaptureBlocking() {
   std::shared_lock lock(streamSetLock_);
   for (auto* stream : streamSet_) {
@@ -456,7 +479,7 @@ const ResourceMeta* Device::lookupResource(uint32_t resId) {
 }
 
 Device::~Device() {
-  GraphExecBase::DestroyDeferredStreams(this);
+  DrainDeferredGraphStreams();
   // Free any IPC signals still queued for deferred cleanup (e.g. events destroyed without a
   // subsequent device sync) so they don't leak when the device goes away.
   DrainDeferredIpcSignals();

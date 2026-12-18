@@ -1560,6 +1560,12 @@ graph:
   Unit_hipGraphExecDestroy_Positive_Basic:
     <<: *level_default
     tags: [lifecycle]
+  Unit_hipGraphExecDestroy_Positive_LaunchedBranchedGraph_NoMemoryGrowth:
+    <<: *level_default
+    disabled:
+      targets: [asan]
+      reason: "ROCM-35434 - asan quarantines freed gpu allocations, so hipMemGetInfo does not immediately report memory released by hipGraphExecDestroy"
+    tags: [lifecycle]
   Unit_hipGraphUpload_Functional:
     <<: *level_default
     tags: [exec]
