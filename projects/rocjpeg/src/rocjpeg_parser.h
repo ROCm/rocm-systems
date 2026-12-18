@@ -209,6 +209,17 @@ typedef struct JpegParameterBuffersType {
 class RocJpegStreamParser {
     public:
         /**
+         * @brief The result of the last ParseJpegStream call on a parser.
+         */
+        enum class ParseResult {
+            kNotParsed,     ///< ParseJpegStream has not been called.
+            kParsed,        ///< The stream was parsed.
+            kInvalid,       ///< The stream is invalid.
+            kNotSupported,  ///< The stream is valid but uses a feature the decoder does not support.
+        };
+
+
+        /**
          * @brief Default constructor for RocJpegStreamParser.
          */
         RocJpegStreamParser();
@@ -237,7 +248,23 @@ class RocJpegStreamParser {
          *        the decoder does not support, rather than because the stream is invalid.
          * @return True if the last failure was an unsupported stream, false otherwise.
          */
-        bool IsStreamNotSupported() const { return stream_not_supported_; };
+        bool IsStreamNotSupported() const { return parse_result_ == ParseResult::kNotSupported; };
+
+        /**
+         * @brief Retrieves the result of the last ParseJpegStream call. A failed parse can leave some of the stream
+         *        parameters filled in, so they may be used only when this returns ParseResult::kParsed.
+         * @return The result of the last ParseJpegStream call.
+         */
+        ParseResult GetParseResult() const { return parse_result_; };
+
+        /**
+         * @brief Forgets the last parsed stream, as when the parser was created. Called when a parse request is
+         *        rejected before the stream is read, so the stream parsed before it is no longer used.
+         */
+        void ResetParseResult() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            parse_result_ = ParseResult::kNotParsed;
+        };
 
     private:
         /**
@@ -313,7 +340,7 @@ class RocJpegStreamParser {
         const uint8_t *stream_end_; ///< Pointer to the end of the JPEG stream.
         uint32_t stream_length_; ///< Length of the JPEG stream.
         JpegStreamParameters jpeg_stream_parameters_; ///< JPEG stream parameters.
-        bool stream_not_supported_ = false; ///< Set when the last parse failed on a valid but unsupported stream.
+        ParseResult parse_result_ = ParseResult::kNotParsed; ///< The result of the last ParseJpegStream call.
         bool multi_scan_frame_ = false; ///< Set when the first scan does not hold every frame component.
         uint32_t coded_components_ = 0; ///< Bit i is set when a scan of a multi-scan frame codes frame component i.
         std::mutex mutex_; ///< Mutex for thread safety.

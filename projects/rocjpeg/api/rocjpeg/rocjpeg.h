@@ -231,6 +231,10 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamCreate(RocJpegStreamHandle *jpeg_stream_ha
  *           one listed for ROCJPEG_STATUS_JPEG_NOT_SUPPORTED.
  *         - ROCJPEG_STATUS_JPEG_NOT_SUPPORTED: The JPEG stream is a valid baseline JPEG, but its image is coded in
  *           more than one scan, for example one scan per component (non-interleaved), which is not supported.
+ *
+ * When this function fails for a non-NULL `jpeg_stream_handle`, the stream handle holds no stream: rocJpegGetImageInfo()
+ * and the decode functions return the same status for it, without writing any output, until a later call to this
+ * function on the handle succeeds.
  */
 RocJpegStatus ROCJPEGAPI rocJpegStreamParse(const unsigned char *data, size_t length, RocJpegStreamHandle jpeg_stream_handle);
 
@@ -413,7 +417,11 @@ RocJpegStatus ROCJPEGAPI rocJpegDestroy(RocJpegHandle handle);
  *
  * @return The RocJpegStatus indicating the success or failure of the operation.
  *         - ROCJPEG_STATUS_SUCCESS: The operation was successful.
- *         - ROCJPEG_STATUS_INVALID_PARAMETER: One or more input parameters are invalid.
+ *         - ROCJPEG_STATUS_INVALID_PARAMETER: One or more input parameters are invalid, `jpeg_stream_handle` has
+ *           not been parsed with rocJpegStreamParse(), or the last rocJpegStreamParse() call on it returned this status.
+ *         - ROCJPEG_STATUS_BAD_JPEG or ROCJPEG_STATUS_JPEG_NOT_SUPPORTED: The last rocJpegStreamParse() call on
+ *           `jpeg_stream_handle` returned this status.
+ *         When the last rocJpegStreamParse() call on `jpeg_stream_handle` failed, the output parameters are not written.
  *         - ROCJPEG_STATUS_RUNTIME_ERROR: An exception occurred during the operation.
  */
 RocJpegStatus ROCJPEGAPI rocJpegGetImageInfo(RocJpegHandle handle, RocJpegStreamHandle jpeg_stream_handle, uint8_t *num_components, RocJpegChromaSubsampling *subsampling, uint32_t *widths, uint32_t *heights);
@@ -437,7 +445,10 @@ RocJpegStatus ROCJPEGAPI rocJpegGetImageInfo(RocJpegHandle handle, RocJpegStream
  * @param jpeg_stream_handle The rocJpegStreamHandle representing the input JPEG stream.
  * @param decode_params A pointer to RocJpegDecodeParams containing the decoding parameters.
  * @param destination A pointer to RocJpegImage where the decoded image will be stored.
- * @return A RocJpegStatus indicating the success or failure of the decoding operation.
+ * @return A RocJpegStatus indicating the success or failure of the decoding operation. If the last
+ *         rocJpegStreamParse() call on `jpeg_stream_handle` failed, this function returns the status that call
+ *         returned, and ROCJPEG_STATUS_INVALID_PARAMETER if the handle was never parsed, without writing to
+ *         `destination`.
  */
 
 RocJpegStatus ROCJPEGAPI rocJpegDecode(RocJpegHandle handle, RocJpegStreamHandle jpeg_stream_handle, const RocJpegDecodeParams *decode_params, RocJpegImage *destination);
@@ -461,7 +472,10 @@ RocJpegStatus ROCJPEGAPI rocJpegDecode(RocJpegHandle handle, RocJpegStreamHandle
  * @param batch_size The number of JPEG streams in the batch.
  * @param decode_params An array of RocJpegDecodeParams structs representing the decode parameters for the batch of JPEG images.
  * @param destinations An array of rocJPEG images representing the output decoded images.
- * @return The status of the JPEG decoding operation.
+ * @return The status of the JPEG decoding operation. If the last rocJpegStreamParse() call on a stream handle in the
+ *         batch failed, or a stream handle was never parsed, this function decodes no image in the batch. It returns
+ *         the status of that call for the first such stream handle, or ROCJPEG_STATUS_INVALID_PARAMETER if it was
+ *         never parsed, unless it finds another invalid parameter first.
  */
 RocJpegStatus ROCJPEGAPI rocJpegDecodeBatched(RocJpegHandle handle, RocJpegStreamHandle *jpeg_stream_handles, int batch_size, const RocJpegDecodeParams *decode_params, RocJpegImage *destinations);
 
@@ -500,7 +514,9 @@ extern const char* ROCJPEGAPI rocJpegGetErrorName(RocJpegStatus rocjpeg_status);
  * @param jpeg_stream_handle The rocJPEG stream handle.
  * @param decode_params The decoding parameters.
  * @param destination The output image.
- * @return A RocJpegStatus indicating the success or failure of the submit operation.
+ * @return A RocJpegStatus indicating the success or failure of the submit operation. If the last
+ *         rocJpegStreamParse() call on `jpeg_stream_handle` failed, this function returns the status that call
+ *         returned, and ROCJPEG_STATUS_INVALID_PARAMETER if the handle was never parsed, and submits nothing.
  */
 RocJpegStatus ROCJPEGAPI rocJpegDecodeAsync(RocJpegHandle handle, RocJpegStreamHandle jpeg_stream_handle, const RocJpegDecodeParams *decode_params, RocJpegImage *destination);
 
@@ -548,7 +564,11 @@ RocJpegStatus ROCJPEGAPI rocJpegDecodeSync(RocJpegHandle handle, RocJpegImage *d
  * @param batch_size The number of JPEG streams in the batch.
  * @param decode_params An array of RocJpegDecodeParams structs representing the decode parameters for each image.
  * @param destinations An array of RocJpegImage structs representing the output decoded images.
- * @return A RocJpegStatus indicating the success or failure of the submit operation.
+ * @return A RocJpegStatus indicating the success or failure of the submit operation. If the last
+ *         rocJpegStreamParse() call on a stream handle in the batch failed, or a stream handle was never parsed, this
+ *         function submits no image in the batch. It returns the status of that call for the first such stream
+ *         handle, or ROCJPEG_STATUS_INVALID_PARAMETER if it was never parsed, unless it finds another invalid
+ *         parameter first.
  */
 RocJpegStatus ROCJPEGAPI rocJpegDecodeBatchedAsync(RocJpegHandle handle, RocJpegStreamHandle *jpeg_stream_handles, int batch_size, const RocJpegDecodeParams *decode_params, RocJpegImage *destinations);
 

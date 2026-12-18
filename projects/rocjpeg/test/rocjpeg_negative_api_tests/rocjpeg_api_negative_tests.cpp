@@ -32,6 +32,7 @@ THE SOFTWARE.
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <thread>
@@ -2350,6 +2351,247 @@ int RocJpegApiNegativeTests::TestUnsupportedSamplingDecode() {
     return EXIT_SUCCESS;
 }
 
+int RocJpegApiNegativeTests::TestDecodeAfterFailedParse() {
+    std::cout << "info: Executing negative test cases for rocJpegGetImageInfo and the decode functions after a failed rocJpegStreamParse" << std::endl;
+    // A failed parse can leave the image size and sampling of the headers parsed before the error in the stream
+    // handle. rocJpegGetImageInfo and every decode function have to return the status of the failed parse for it, or
+    // ROCJPEG_STATUS_INVALID_PARAMETER for a stream handle that was never parsed, without writing any output. Each
+    // invalid stream is parsed into a stream handle that holds a valid image of the same size from an earlier parse.
+    // A decode on the same handle afterwards has to succeed.
+    std::vector<uint8_t> valid_jpeg;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    if (ParseMinimumSizeFlatJpeg(rocjpeg_handle_, rocjpeg_stream_handle_, valid_jpeg, width, height) != EXIT_SUCCESS) {
+        return EXIT_FAILURE;
+    }
+    const size_t sof_offset = FindStructuralMarker(valid_jpeg, 0xC0);
+    const size_t sos_offset = FindStructuralMarker(valid_jpeg, 0xDA);
+    if (sof_offset + 10 > valid_jpeg.size() || sos_offset + 4 > valid_jpeg.size()) {
+        std::cerr << "The flat JPEG no longer carries parsable SOF and SOS segments." << std::endl;
+        return EXIT_FAILURE;
+    }
+    const size_t scan_start = sos_offset + 2 + ((static_cast<size_t>(valid_jpeg[sos_offset + 2]) << 8) | valid_jpeg[sos_offset + 3]);
+    // The frame header holds the marker, a 2-byte length, the precision, the 2-byte height and width, and then the
+    // component count.
+    std::vector<uint8_t> four_components = valid_jpeg;
+    four_components[sof_offset + 9] = 4;
+    const struct {
+        const char *name;
+        std::vector<uint8_t> data;
+        RocJpegStatus expected;
+    } failed_parse_cases[] = {
+        {"a stream cut after its scan header", std::vector<uint8_t>(valid_jpeg.begin(), valid_jpeg.begin() + scan_start), ROCJPEG_STATUS_BAD_JPEG},
+        {"a frame header with 4 components but 3 component descriptors", four_components, ROCJPEG_STATUS_BAD_JPEG},
+        {"an image coded in more than one scan", MultiScanJpeg(), ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
+    };
+
+    RocJpegStreamHandle failed_stream_handle = nullptr;
+    RocJpegStatus rocjpeg_status = rocJpegStreamCreate(&failed_stream_handle);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegStreamCreate: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::unique_ptr<void, decltype(&rocJpegStreamDestroy)> failed_stream_owner(failed_stream_handle, rocJpegStreamDestroy);
+
+    // Index 0 is the valid image and index 1 the stream under test. Every destination holds a whole RGB image filled
+    // with kOutputFill, so a decode that is wrongly accepted writes only to memory it owns, and the test sees it.
+    const size_t output_size = width * 3u * height;
+    RocJpegStreamHandle stream_handles[2] = {rocjpeg_stream_handle_, failed_stream_handle};
+    RocJpegDecodeParams decode_params[2] = {};
+    RocJpegImage destinations[2] = {};
+    std::unique_ptr<void, HipBufferDeleter> buffers[2];
+    for (int k = 0; k < 2; k++) {
+        decode_params[k].output_format = ROCJPEG_OUTPUT_RGB;
+        void *buffer = nullptr;
+        if (hipMalloc(&buffer, output_size) != hipSuccess) {
+            std::cerr << "hipMalloc failed for the output of destination " << k << std::endl;
+            return EXIT_FAILURE;
+        }
+        buffers[k].reset(buffer);
+        destinations[k].channel[0] = static_cast<uint8_t *>(buffer);
+        destinations[k].pitch[0] = width * 3u;
+    }
+    auto fill_outputs = [&]() {
+        for (int k = 0; k < 2; k++) {
+            if (hipMemset(buffers[k].get(), kOutputFill, output_size) != hipSuccess) {
+                std::cerr << "hipMemset failed for the output of destination " << k << std::endl;
+                return false;
+            }
+        }
+        return true;
+    };
+    // Returns the number of bytes of destination k that no longer hold kOutputFill.
+    auto count_written = [&](int k) {
+        std::vector<uint8_t> output(output_size);
+        if (hipMemcpy(output.data(), buffers[k].get(), output_size, hipMemcpyDeviceToHost) != hipSuccess) {
+            std::cerr << "Failed to copy the output of destination " << k << " to the host" << std::endl;
+            return output_size;
+        }
+        return static_cast<size_t>(std::count_if(output.begin(), output.end(), [](uint8_t value) { return value != kOutputFill; }));
+    };
+
+    // Runs rocJpegGetImageInfo and every decode function on stream handle index 1, which must return expected each time.
+    auto check_rejected = [&](const std::string &label, RocJpegStatus expected) {
+        if (!fill_outputs()) {
+            return EXIT_FAILURE;
+        }
+        const uint8_t num_components_fill = 0xEE;
+        const RocJpegChromaSubsampling subsampling_fill = ROCJPEG_CSS_411;
+        const uint32_t size_fill = 0xDEADBEEF;
+        uint8_t num_components = num_components_fill;
+        RocJpegChromaSubsampling subsampling = subsampling_fill;
+        uint32_t widths[ROCJPEG_MAX_COMPONENT] = {size_fill, size_fill, size_fill, size_fill};
+        uint32_t heights[ROCJPEG_MAX_COMPONENT] = {size_fill, size_fill, size_fill, size_fill};
+        RocJpegStatus status = rocJpegGetImageInfo(rocjpeg_handle_, failed_stream_handle, &num_components, &subsampling, widths, heights);
+        if (status != expected) {
+            std::cerr << "rocJpegGetImageInfo after " << label << ": Expected " << rocJpegGetErrorName(expected) << " but got "
+                      << rocJpegGetErrorName(status) << " (" << static_cast<int>(status) << ") with " << widths[0] << "x" << heights[0]
+                      << ", " << static_cast<int>(num_components) << " components, subsampling " << static_cast<int>(subsampling) << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (num_components != num_components_fill || subsampling != subsampling_fill ||
+            std::any_of(widths, widths + ROCJPEG_MAX_COMPONENT, [&](uint32_t value) { return value != size_fill; }) ||
+            std::any_of(heights, heights + ROCJPEG_MAX_COMPONENT, [&](uint32_t value) { return value != size_fill; })) {
+            std::cerr << "rocJpegGetImageInfo after " << label << ": Expected the output parameters not to be written" << std::endl;
+            return EXIT_FAILURE;
+        }
+
+        status = rocJpegDecode(rocjpeg_handle_, failed_stream_handle, &decode_params[1], &destinations[1]);
+        if (status != expected) {
+            std::cerr << "rocJpegDecode after " << label << ": Expected " << rocJpegGetErrorName(expected) << " but got "
+                      << rocJpegGetErrorName(status) << " (" << static_cast<int>(status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        status = rocJpegDecodeAsync(rocjpeg_handle_, failed_stream_handle, &decode_params[1], &destinations[1]);
+        if (status != expected) {
+            std::cerr << "rocJpegDecodeAsync after " << label << ": Expected " << rocJpegGetErrorName(expected) << " but got "
+                      << rocJpegGetErrorName(status) << " (" << static_cast<int>(status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        // A rejected submit must not leave a decode pending for the destination.
+        status = rocJpegDecodeSync(rocjpeg_handle_, &destinations[1]);
+        if (status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegDecodeSync after a rejected rocJpegDecodeAsync after " << label << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(status) << " (" << static_cast<int>(status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        status = rocJpegDecodeBatched(rocjpeg_handle_, stream_handles, 2, decode_params, destinations);
+        if (status != expected) {
+            std::cerr << "rocJpegDecodeBatched of a valid JPEG and the stream after " << label << ": Expected " << rocJpegGetErrorName(expected)
+                      << " but got " << rocJpegGetErrorName(status) << " (" << static_cast<int>(status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        status = rocJpegDecodeBatchedAsync(rocjpeg_handle_, stream_handles, 2, decode_params, destinations);
+        if (status != expected) {
+            std::cerr << "rocJpegDecodeBatchedAsync of a valid JPEG and the stream after " << label << ": Expected " << rocJpegGetErrorName(expected)
+                      << " but got " << rocJpegGetErrorName(status) << " (" << static_cast<int>(status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        // A rejected submit must not leave decodes pending for any destination in the batch.
+        for (int k = 0; k < 2; k++) {
+            status = rocJpegDecodeSync(rocjpeg_handle_, &destinations[k]);
+            if (status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+                std::cerr << "rocJpegDecodeSync for destination " << k << " after a rejected batch after " << label
+                          << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(status) << " (" << static_cast<int>(status) << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        // The batches are checked before any image is submitted, so not even the valid image may be written.
+        for (int k = 0; k < 2; k++) {
+            const size_t written = count_written(k);
+            if (written != 0) {
+                std::cerr << "Decodes after " << label << ": Expected nothing written to destination " << k << " but " << written
+                          << " of its " << output_size << " bytes were written" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        return EXIT_SUCCESS;
+    };
+
+    for (const auto &failed_parse_case : failed_parse_cases) {
+        rocjpeg_status = rocJpegStreamParse(valid_jpeg.data(), valid_jpeg.size(), failed_stream_handle);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << width << "x" << height << " flat JPEG but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocjpeg_status = rocJpegStreamParse(failed_parse_case.data.data(), failed_parse_case.data.size(), failed_stream_handle);
+        if (rocjpeg_status != failed_parse_case.expected) {
+            std::cerr << "rocJpegStreamParse of " << failed_parse_case.name << ": Expected " << rocJpegGetErrorName(failed_parse_case.expected)
+                      << " but got " << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (check_rejected(std::string("rocJpegStreamParse failed on ") + failed_parse_case.name, failed_parse_case.expected) != EXIT_SUCCESS) {
+            return EXIT_FAILURE;
+        }
+    }
+
+    // A parse request that is rejected before the stream is read also replaces the stream the handle held: a NULL
+    // data pointer, as an empty std::vector can return, and a length above UINT32_MAX where size_t can hold one.
+    struct RejectedParseCase {
+        std::string name;
+        const unsigned char *data;
+        size_t length;
+    };
+    std::vector<RejectedParseCase> rejected_parse_cases = {{"a NULL data pointer", nullptr, valid_jpeg.size()}};
+    if (sizeof(size_t) > sizeof(uint32_t)) {
+        rejected_parse_cases.push_back({"a length above UINT32_MAX", valid_jpeg.data(), static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1});
+    }
+    for (const auto &rejected_parse_case : rejected_parse_cases) {
+        rocjpeg_status = rocJpegStreamParse(valid_jpeg.data(), valid_jpeg.size(), failed_stream_handle);
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << width << "x" << height << " flat JPEG but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocjpeg_status = rocJpegStreamParse(rejected_parse_case.data, rejected_parse_case.length, failed_stream_handle);
+        if (rocjpeg_status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+            std::cerr << "rocJpegStreamParse with " << rejected_parse_case.name << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got "
+                      << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (check_rejected("rocJpegStreamParse rejected " + rejected_parse_case.name, ROCJPEG_STATUS_INVALID_PARAMETER) != EXIT_SUCCESS) {
+            return EXIT_FAILURE;
+        }
+    }
+
+    // A stream handle that was never parsed holds no stream either.
+    RocJpegStreamHandle unparsed_stream_handle = nullptr;
+    rocjpeg_status = rocJpegStreamCreate(&unparsed_stream_handle);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegStreamCreate: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::unique_ptr<void, decltype(&rocJpegStreamDestroy)> unparsed_stream_owner(unparsed_stream_handle, rocJpegStreamDestroy);
+    failed_stream_handle = unparsed_stream_handle;
+    stream_handles[1] = unparsed_stream_handle;
+    if (check_rejected("rocJpegStreamCreate without a parse", ROCJPEG_STATUS_INVALID_PARAMETER) != EXIT_SUCCESS) {
+        return EXIT_FAILURE;
+    }
+
+    // Parsing a valid stream into the stream handle that failed makes it usable again, and the decoder handle still decodes.
+    rocjpeg_status = rocJpegStreamParse(valid_jpeg.data(), valid_jpeg.size(), failed_stream_owner.get());
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << width << "x" << height << " flat JPEG again but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!fill_outputs()) {
+        return EXIT_FAILURE;
+    }
+    rocjpeg_status = rocJpegDecode(rocjpeg_handle_, failed_stream_owner.get(), &decode_params[1], &destinations[1]);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegDecode of the " << width << "x" << height << " flat JPEG parsed again after the failed parses: Expected ROCJPEG_STATUS_SUCCESS but got "
+                  << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (count_written(1) == 0) {
+        std::cerr << "rocJpegDecode of the " << width << "x" << height << " flat JPEG parsed again after the failed parses: Expected the output to be written" << std::endl;
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
 int RocJpegApiNegativeTests::TestInvalidGetDecoderCaps() {
     std::cout << "info: Executing negative test cases for the rocJpegGetDecoderCaps API" << std::endl;
     RocJpegDecodeCaps decode_caps = {};
@@ -4131,6 +4373,7 @@ int RocJpegApiNegativeTests::TestOddDimensionChroma() {
 int RocJpegApiNegativeTests::RunTests() {
     if (TestInvalidStreamCreate() || TestInvalidStreamParse () || TestInvalidStreamDestroy() || TestInvalidCreate() || TestInvalidDestroy() ||
         TestInvalidGetImageInfo() || TestInvalidDecode() || TestInvalidDecodeBatched() || TestUnsupportedSamplingDecode() ||
+        TestDecodeAfterFailedParse() ||
         TestComponentIdentifiers() ||
         TestInvalidGetErrorName() || TestPlanarChromaPitches() || TestInvalidGetDecoderCaps() || TestStreamParseFuzz() ||
         TestCropMatchesFullDecode() || TestOddDimensionChroma() || TestCreateKeepsCurrentDevice() || TestCrossDeviceDecode()) {

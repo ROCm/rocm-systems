@@ -79,8 +79,17 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamCreate(RocJpegStreamHandle *jpeg_stream_ha
  */
 RocJpegStatus ROCJPEGAPI rocJpegStreamParse(const unsigned char *data, size_t length, RocJpegStreamHandle jpeg_stream_handle) {
     FunctionEntryLogWithArgs(g_rocjpeg_logger, RocJpegFmtPtr(data) + ", " + ROCJPEG_TOSTR(length) + ", " + RocJpegFmtPtr(jpeg_stream_handle));
-    if (data == nullptr || jpeg_stream_handle == nullptr) {
+    if (jpeg_stream_handle == nullptr) {
         CriticalLog(g_rocjpeg_logger, "Null pointer");
+        FunctionExitLog(g_rocjpeg_logger);
+        return ROCJPEG_STATUS_INVALID_PARAMETER;
+    }
+    auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_stream_handle);
+    // A rejected request still replaces the stream the handle held, so the later calls on the handle
+    // fail as well instead of using the stream parsed before it.
+    if (data == nullptr) {
+        CriticalLog(g_rocjpeg_logger, "Null pointer");
+        rocjpeg_stream_handle->rocjpeg_stream->ResetParseResult();
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
@@ -89,10 +98,10 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamParse(const unsigned char *data, size_t le
     if (length > std::numeric_limits<uint32_t>::max()) {
         ErrorLog(g_rocjpeg_logger, "Invalid JPEG stream length (" + ROCJPEG_TOSTR(length) + " bytes): at most " +
                  ROCJPEG_TOSTR(std::numeric_limits<uint32_t>::max()) + " bytes are supported");
+        rocjpeg_stream_handle->rocjpeg_stream->ResetParseResult();
         FunctionExitLog(g_rocjpeg_logger);
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
-    auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_stream_handle);
     if (!rocjpeg_stream_handle->rocjpeg_stream->ParseJpegStream(data, static_cast<uint32_t>(length))) {
         ErrorLog(g_rocjpeg_logger, "Failed to parse JPEG stream");
         FunctionExitLog(g_rocjpeg_logger);
@@ -193,7 +202,10 @@ RocJpegStatus ROCJPEGAPI rocJpegDestroy(RocJpegHandle handle) {
  *
  * @return The RocJpegStatus indicating the success or failure of the operation.
  *         - ROCJPEG_STATUS_SUCCESS: The operation was successful.
- *         - ROCJPEG_STATUS_INVALID_PARAMETER: One or more input parameters are invalid.
+ *         - ROCJPEG_STATUS_INVALID_PARAMETER: One or more input parameters are invalid, `jpeg_stream_handle` has
+ *           not been parsed, or the last rocJpegStreamParse() call on it returned this status.
+ *         - ROCJPEG_STATUS_BAD_JPEG or ROCJPEG_STATUS_JPEG_NOT_SUPPORTED: The last rocJpegStreamParse() call on
+ *           `jpeg_stream_handle` returned this status.
  *         - ROCJPEG_STATUS_RUNTIME_ERROR: An exception occurred during the operation.
  */
 RocJpegStatus ROCJPEGAPI rocJpegGetImageInfo(RocJpegHandle handle, RocJpegStreamHandle jpeg_stream_handle, uint8_t *num_components,
