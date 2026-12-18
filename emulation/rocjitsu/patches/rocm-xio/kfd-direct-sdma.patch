@@ -1,0 +1,30 @@
+diff --git a/src/endpoints/sdma-ep/anvil.hip b/src/endpoints/sdma-ep/anvil.hip
+--- a/src/endpoints/sdma-ep/anvil.hip
++++ b/src/endpoints/sdma-ep/anvil.hip
+@@ -192,5 +192,18 @@
+                                            &localNodeId);
+-  if (status != HSA_STATUS_SUCCESS) {
+-    printf("Failure to get device info: 0x%x", status);
+-    // return status;
++  CHECK_HSA_ERROR(status);
++  // KFD's direct scheduler does not translate SDMA_BY_ENG_ID to an
++  // SDMA queue and instead allocates a compute MQD. Let it select the
++  // PCIe engine for an ordinary SDMA queue in that mode.
++  std::ifstream policy("/sys/module/amdgpu/parameters/sched_policy");
++  unsigned int schedPolicy = 0;
++  HSA_QUEUE_TYPE type = HSA_QUEUE_SDMA_BY_ENG_ID;
++  if ((policy >> schedPolicy) && schedPolicy == 2) {
++    HsaNodeProperties props{};
++    const auto nodeStatus = hsaKmtGetNodeProperties(localNodeId, &props);
++    CHECK_HSAKMT_SUCCESS(nodeStatus, "Cannot query local SDMA engines");
++    if (engineId >= props.NumSdmaEngines) {
++      throw std::runtime_error(
++        "Direct KFD scheduling requires a local PCIe SDMA engine");
++    }
++    type = HSA_QUEUE_SDMA;
+   }
+@@ -232,3 +245,3 @@
+   HSAKMT_STATUS createStatus = hsaKmtCreateQueueExt(
+-    localNodeId, HSA_QUEUE_SDMA_BY_ENG_ID, DEFAULT_QUEUE_PERCENTAGE,
++    localNodeId, type, DEFAULT_QUEUE_PERCENTAGE,
+     DEFAULT_PRIORITY, engineId, queueBuffer_, xio::sdma_ep::SDMA_QUEUE_SIZE,
