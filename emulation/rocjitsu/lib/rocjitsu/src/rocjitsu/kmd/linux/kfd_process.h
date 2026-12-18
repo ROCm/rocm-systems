@@ -1222,9 +1222,7 @@ public:
   /// @brief Runtime enable state.
   struct RuntimeState {
     bool enabled = false;
-    bool pending = false;
     uint32_t mode_mask = 0;
-    uint32_t capabilities_mask = 0;
     uint64_t r_debug = 0;
   };
 

@@ -571,15 +571,175 @@ TEST_F(KfdIoctlTest, RuntimeEnableAndDisable) {
   kfd_ioctl_runtime_enable_args args{};
   args.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
   args.r_debug = 0xfeed'beef;
+  args.capabilities_mask = KFD_RUNTIME_ENABLE_CAPS_SUPPORTS_CORE_DUMP_MASK;
 
   int rc = driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &args);
   EXPECT_EQ(rc, 0);
-  EXPECT_NE(args.capabilities_mask & KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK, 0u);
+  // rocjitsu has no runtime capability to report. The core-dump bit in
+  // particular must stay clear so ROCr writes the GPU core itself.
+  EXPECT_EQ(args.capabilities_mask, 0u);
 
   args.mode_mask = 0;
+  args.capabilities_mask = KFD_RUNTIME_ENABLE_CAPS_SUPPORTS_CORE_DUMP_MASK;
   rc = driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &args);
   EXPECT_EQ(rc, 0);
   EXPECT_EQ(args.capabilities_mask, 0u);
+}
+
+// hsa_shut_down disables the runtime and a later hsa_init enables it again, so
+// the cycle has to repeat. kfd_chardev.c's runtime_enable() refuses any state
+// but DISABLED with -EBUSY, and runtime_disable() succeeds from any state.
+TEST_F(KfdIoctlTest, RuntimeEnableDisableCycleRepeats) {
+  kfd_ioctl_runtime_enable_args enable{};
+  enable.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  kfd_ioctl_runtime_enable_args disable{};
+
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    SCOPED_TRACE(cycle);
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &enable), 0);
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &enable), -EBUSY);
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &disable), 0);
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &disable), 0);
+  }
+}
+
+// A repeated enable must leave the enabled runtime alone. rocdbgapi treats an
+// EC_PROCESS_RUNTIME whose runtime_state did not toggle as a fatal "spurious
+// runtime exception", so the refused call must raise no second one.
+TEST_F(KfdIoctlTest, RuntimeEnableWhileEnabledReturnsEBUSYWithoutEvent) {
+  const auto pid = static_cast<uint32_t>(getpid());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK | KFD_RUNTIME_ENABLE_MODE_TTMP_SAVE_MASK;
+  runtime.r_debug = 0x1000;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  const int notifier = make_debug_fd();
+  kfd_ioctl_dbg_trap_args attach{};
+  attach.pid = pid;
+  attach.op = KFD_IOC_DBG_TRAP_ENABLE;
+  attach.enable.dbg_fd = notifier;
+  attach.enable.exception_mask = KFD_EC_MASK(EC_PROCESS_RUNTIME);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &attach), 0);
+
+  const auto runtime_info = [&] {
+    kfd_runtime_info info{};
+    kfd_ioctl_dbg_trap_args query{};
+    query.pid = pid;
+    query.op = KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO;
+    query.query_exception_info.exception_code = EC_PROCESS_RUNTIME;
+    query.query_exception_info.info_ptr = reinterpret_cast<uint64_t>(&info);
+    query.query_exception_info.info_size = sizeof(info);
+    // Like rocdbgapi, consume the exception so the next transition posts again.
+    query.query_exception_info.clear_exception = 1;
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+    return info;
+  };
+  const auto pending_events = [&] {
+    uint64_t count = 0;
+    return ::read(notifier, &count, sizeof(count)) == static_cast<ssize_t>(sizeof(count));
+  };
+  EXPECT_FALSE(pending_events());
+
+  kfd_ioctl_runtime_enable_args repeat{};
+  repeat.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  repeat.r_debug = 0x2000;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &repeat), -EBUSY);
+
+  EXPECT_FALSE(pending_events());
+  kfd_ioctl_dbg_trap_args query_event{};
+  query_event.pid = pid;
+  query_event.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query_event), -EAGAIN);
+
+  // The refused call did not replace the state the first enable established.
+  kfd_runtime_info info = runtime_info();
+  EXPECT_EQ(info.runtime_state, static_cast<uint32_t>(DEBUG_RUNTIME_STATE_ENABLED));
+  EXPECT_EQ(info.r_debug, 0x1000u);
+  EXPECT_EQ(info.ttmp_setup, 1u);
+
+  // After a disable the next enable is a fresh one, and reports as such.
+  kfd_ioctl_runtime_enable_args disable{};
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &disable), 0);
+  EXPECT_TRUE(pending_events());
+  info = runtime_info();
+  EXPECT_EQ(info.runtime_state, static_cast<uint32_t>(DEBUG_RUNTIME_STATE_DISABLED));
+
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &repeat), 0);
+  EXPECT_TRUE(pending_events());
+  info = runtime_info();
+  EXPECT_EQ(info.runtime_state, static_cast<uint32_t>(DEBUG_RUNTIME_STATE_ENABLED));
+  EXPECT_EQ(info.r_debug, 0x2000u);
+  EXPECT_EQ(info.ttmp_setup, 0u);
+}
+
+// kfd_chardev.c checks the runtime state before it looks at the queues, so a
+// runtime that came up first answers -EBUSY even though queues now exist, while
+// a disabled runtime with queues already running answers -EEXIST.
+TEST_F(KfdIoctlTest, RuntimeEnableWithActiveQueuesFollowsKfdPrecedence) {
+  alignas(4096) std::array<std::byte, 8192> ring{};
+  alignas(64) std::array<uint64_t, 8> ptrs{};
+  kfd_ioctl_create_queue_args queue{};
+  queue.gpu_id = kGpuId;
+  queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  queue.ring_size = static_cast<uint32_t>(ring.size());
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&ptrs[0]);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&ptrs[1]);
+  queue.queue_percentage = 100;
+  kfd_ioctl_destroy_queue_args destroy{};
+  kfd_ioctl_runtime_enable_args enable{};
+  enable.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  kfd_ioctl_runtime_enable_args disable{};
+
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &enable), -EEXIST);
+  destroy.queue_id = queue.queue_id;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &enable), 0);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &enable), -EBUSY);
+  destroy.queue_id = queue.queue_id;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &disable), 0);
+}
+
+// kfd_ioctl() answers -ENOTTY for a number outside its command table. The old
+// default case reported success, which hid every command rocjitsu lacks.
+TEST_F(KfdIoctlTest, UnknownIoctlNumberReturnsENOTTY) {
+  std::array<uint64_t, 32> payload{};
+  for (const unsigned nr : {0x00u, 0x7fu, 0x88u, 0xffu}) {
+    SCOPED_TRACE(nr);
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOWR(nr, kfd_ioctl_get_version_args), payload.data()), -ENOTTY);
+  }
+}
+
+// Commands the real KFD serves but rocjitsu does not model. libhsakmt maps
+// -ENOTTY to HSAKMT_STATUS_NOT_SUPPORTED, e.g. for the secondary KFD context
+// (CREATE_PROCESS) and PC sampling capability queries, and nothing in ROCr's
+// normal init, HIP or debugger flows issues them.
+TEST_F(KfdIoctlTest, UnimplementedKfdCommandsReturnENOTTY) {
+  for (const unsigned long request :
+       {AMDKFD_IOC_GET_PROCESS_APERTURES, AMDKFD_IOC_SMI_EVENTS, AMDKFD_IOC_CRIU_OP,
+        AMDKFD_IOC_CREATE_PROCESS, AMDKFD_IOC_CROSS_MEMORY_COPY, AMDKFD_IOC_RLC_SPM,
+        AMDKFD_IOC_PC_SAMPLE, AMDKFD_IOC_PROFILER, AMDKFD_IOC_AIS_OP}) {
+    SCOPED_TRACE(request);
+    std::vector<uint64_t> payload((rocjitsu::ioctl_arg_size(request) + 7) / 8);
+    EXPECT_EQ(driver_->ioctl(request, payload.data()), -ENOTTY);
+  }
+}
+
+// The legacy debugger interface is a stub in kfd_chardev.c that fails with
+// -EPERM for every caller.
+TEST_F(KfdIoctlTest, DeprecatedDbgIoctlsReturnEPERM) {
+  for (const unsigned long request :
+       {AMDKFD_IOC_DBG_REGISTER_DEPRECATED, AMDKFD_IOC_DBG_UNREGISTER_DEPRECATED,
+        AMDKFD_IOC_DBG_ADDRESS_WATCH_DEPRECATED, AMDKFD_IOC_DBG_WAVE_CONTROL_DEPRECATED}) {
+    SCOPED_TRACE(request);
+    std::vector<uint64_t> payload((rocjitsu::ioctl_arg_size(request) + 7) / 8);
+    EXPECT_EQ(driver_->ioctl(request, payload.data()), -EPERM);
+  }
 }
 
 // Models the interposer's fd lifecycle: the primary KFD fd plus every dup each
