@@ -33,6 +33,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed `librocprof-sys-dl.so` exporting the symbols of the spdlog and fmt libraries it links
+  when they are external static archives, as in TheRock builds. An application that loads
+  its own spdlog or fmt no longer binds to these copies.
 - Fixed Perfetto reporting a track that conflicts with the process track for regions
   recorded by threads past the thread limit. These threads have no thread info and their
   regions were attributed to thread id 0. They now use the OS thread id.
