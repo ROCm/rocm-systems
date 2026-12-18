@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -19,8 +20,10 @@ namespace rocjitsu::detail {
 /// @returns The file contents, or failure if the path is missing, is not a regular
 /// file, or an I/O error occurs. An empty regular file succeeds with an empty vector.
 /// Reject files exceeding max_bytes before allocating the input buffer.
+/// With @p prefixes, an unrecognized file yields an empty vector after a short read.
 util::FailureOr<std::vector<char>>
-read_file_bytes(std::string_view path, size_t max_bytes = std::numeric_limits<size_t>::max());
+read_file_bytes(std::string_view path, size_t max_bytes = std::numeric_limits<size_t>::max(),
+                std::span<const std::string_view> prefixes = {});
 
 bool fits_in_bounds(uint64_t offset, uint64_t size, size_t limit);
 

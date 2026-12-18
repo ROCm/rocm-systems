@@ -1164,7 +1164,7 @@ TEST(Gfx1250ExecutionTest, SramEccD16LoadsZeroUnselectedHalf) {
   auto *wave = compute_unit->dispatch_wf(0, 0, config.sgprs_per_wf, config.vgprs_per_wf);
   ASSERT_NE(wave, nullptr);
   ASSERT_TRUE(compute_unit->sram_ecc());
-  wave->set_exec(1u);
+  wave->set_exec(3u);
 
   constexpr uint64_t kAddress = 0x1000;
   memory.write8(kAddress + 1, 0x7eu);
@@ -1176,6 +1176,7 @@ TEST(Gfx1250ExecutionTest, SramEccD16LoadsZeroUnselectedHalf) {
 
   const uint32_t vgpr_base = wave->vgpr_alloc().base;
   compute_unit->write_vgpr(vgpr_base + 33, 0, 0u);
+  compute_unit->write_vgpr(vgpr_base + 33, 1, 0x10000u); // Outside the resource.
   struct LoadCase {
     std::string_view mnemonic;
     std::array<uint32_t, 3> words;
@@ -1202,7 +1203,9 @@ TEST(Gfx1250ExecutionTest, SramEccD16LoadsZeroUnselectedHalf) {
   ASSERT_NE(decoder, nullptr);
   for (const auto &test : kLoads) {
     SCOPED_TRACE(test.mnemonic);
-    compute_unit->write_vgpr(vgpr_base + test.destination, 0, 0xdeadbeefu);
+    for (uint32_t lane = 0; lane < 3; ++lane) {
+      compute_unit->write_vgpr(vgpr_base + test.destination, lane, 0xdeadbeefu);
+    }
     std::unique_ptr<Instruction> load(decode_valid(*decoder, test.words.data()));
     ASSERT_NE(load, nullptr);
     ASSERT_EQ(std::string_view(load->mnemonic()), test.mnemonic);
@@ -1210,6 +1213,8 @@ TEST(Gfx1250ExecutionTest, SramEccD16LoadsZeroUnselectedHalf) {
     compute_unit->execute_and_route(std::move(load), *wave);
 
     EXPECT_EQ(compute_unit->read_vgpr(vgpr_base + test.destination, 0), test.expected);
+    EXPECT_EQ(compute_unit->read_vgpr(vgpr_base + test.destination, 1), 0u);
+    EXPECT_EQ(compute_unit->read_vgpr(vgpr_base + test.destination, 2), 0xdeadbeefu);
   }
 }
 

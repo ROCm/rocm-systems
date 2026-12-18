@@ -43,6 +43,20 @@ enum class DecodedMemorySpace : uint8_t {
   GDS,     ///< Device-wide global data share or streamout register.
 };
 
+/// Routing facts needed to track dependencies before the memory pipeline takes
+/// the instruction. Operand addresses and counter plans are in the routed
+/// instruction's state.
+struct RoutedMemoryIssue {
+  MemoryRoute route = MemoryRoute::UNKNOWN;
+  DecodedMemorySpace decoded_space = DecodedMemorySpace::UNKNOWN;
+  bool normalized_to_local = false;
+  uint64_t request_lane_mask = 0;
+  uint64_t flat_local_lane_mask = 0;
+  uint64_t flat_dds_lane_mask = 0;
+  uint64_t flat_local_oob_lane_mask = 0;
+  std::optional<LdsAllocationRange> lds_allocation;
+};
+
 /// @brief Report name for a route. Stable; consumers key output on it.
 constexpr const char *memory_route_name(MemoryRoute route) {
   switch (route) {

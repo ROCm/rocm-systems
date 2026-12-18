@@ -68,6 +68,20 @@ include ( utils )
 include ( hsa_common )
 include ( GNUInstallDirs )
 
+## ROCm install root, used to locate the ROCm LLVM toolchain.
+if(NOT DEFINED ROCM_PATH)
+  if(DEFINED ENV{ROCM_PATH})
+    set(ROCM_PATH "$ENV{ROCM_PATH}" CACHE STRING "ROCm installation directory.")
+  elseif(CMAKE_PREFIX_PATH)
+    list(GET CMAKE_PREFIX_PATH 0 _first_prefix_path)
+    set(ROCM_PATH "${_first_prefix_path}" CACHE STRING "ROCm installation directory.")
+    unset(_first_prefix_path)
+  else()
+    set(ROCM_PATH "${CMAKE_INSTALL_PREFIX}" CACHE STRING "ROCm installation directory.")
+  endif()
+endif()
+message(STATUS "ROCM_PATH: ${ROCM_PATH}")
+
 ## Adjust target name for static builds
 ## Original name will be an interface target that adds --whole-archive linker options around the target.
 if( NOT ${BUILD_SHARED_LIBS} )
@@ -225,6 +239,80 @@ if ( UNDEFINED_SANITIZER OR THEROCK_SANITIZER STREQUAL "UBSAN" OR DEFINED ENV{UN
   message(STATUS "hsa-runtime64: UndefinedBehaviorSanitizer (UBSAN) enabled")
 endif()
 
+## AddressSanitizer flags
+## This target compiles its ASan-specific memory handling only when the compiler
+## reports __has_feature(address_sanitizer) (SANITIZER_AMDGPU, core/inc/runtime.h).
+## Add the instrumentation flag to this target directly rather than relying on it
+## arriving through CMAKE_CXX_FLAGS, which a compiler launcher may rewrite.
+set ( HSA_ASAN_REQUESTED FALSE )
+if ( ADDRESS_SANITIZER OR THEROCK_SANITIZER STREQUAL "ASAN" OR THEROCK_SANITIZER STREQUAL "HOST_ASAN" )
+  set ( HSA_ASAN_REQUESTED TRUE )
+endif()
+
+if ( HSA_ASAN_REQUESTED )
+  set ( HSA_CXX_FLAGS ${HSA_CXX_FLAGS} -fsanitize=address -fno-omit-frame-pointer )
+  set ( HSA_SHARED_LINK_FLAGS "${HSA_SHARED_LINK_FLAGS} -fsanitize=address" )
+  ## A shared library cannot carry the static sanitizer runtime, so select the shared
+  ## one -- but only when the caller has not already made that choice, so that a build
+  ## selecting its own sanitizer runtime is not overridden into an incompatible pair.
+  if ( CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND BUILD_SHARED_LIBS )
+    ## Only these reach this library's own link step, per-config spellings included.
+    ## CMAKE_EXE_LINKER_FLAGS applies to executables, so a pin found there would make
+    ## this advertise a variant it did not actually link -- the very mismatch this
+    ## block prevents.
+    ## A multi-config generator (Ninja Multi-Config, Visual Studio, Xcode) builds every
+    ## configuration from one configure pass, and a caller can pin a different variant
+    ## per config, so the decision has to be made per config and carried with a
+    ## generator expression rather than folded into one configure-time choice. The
+    ## per-config body is a macro, not a loop body alone, so the single-config case
+    ## (CMAKE_BUILD_TYPE can legitimately be unset) still runs exactly once instead of
+    ## depending on iterating a list that is empty for that case.
+    macro ( HSA_ASAN_APPLY_FOR_CONFIG HSA_ASAN_CFG HSA_ASAN_CFG_COND )
+      string ( TOUPPER "${HSA_ASAN_CFG}" HSA_ASAN_CFG_UPPER )
+      set ( HSA_ASAN_CALLER_FLAGS
+        "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${HSA_ASAN_CFG_UPPER}} ${CMAKE_SHARED_LINKER_FLAGS} ${CMAKE_SHARED_LINKER_FLAGS_${HSA_ASAN_CFG_UPPER}}" )
+      if ( "${HSA_ASAN_CALLER_FLAGS}" MATCHES "-static-libsan" )
+        ## The caller already pinned the static runtime for this config; do not add
+        ## -shared-libsan to this config's link step, and advertise the SAME variant
+        ## on the public interface so a consumer is not handed a mismatch.
+        set ( HSA_ASAN_RUNTIME_VARIANT "-static-libsan" )
+      else()
+        set ( HSA_ASAN_RUNTIME_VARIANT "-shared-libsan" )
+        ## -shared-libasan is the legacy spelling clang still accepts for the same
+        ## runtime, so treat it as an existing pin rather than appending a duplicate.
+        if ( NOT "${HSA_ASAN_CALLER_FLAGS}" MATCHES "-shared-liba?san" )
+          target_link_options ( ${CORE_RUNTIME_TARGET} PRIVATE "$<${HSA_ASAN_CFG_COND}:-shared-libsan>" )
+        endif()
+      endif()
+      ## LINK_FLAGS is private to this library's own link step. Advertise the SAME
+      ## variant on the PUBLIC INTERFACE, gated to this one config, so a Clang
+      ## consumer naming none of its own matches it. An interface item lands last on
+      ## the consumer's link line, so last-wins also overrides a consumer that pinned
+      ## the opposite variant for this config -- which is intended, because that
+      ## pairing aborts at startup.
+      target_link_libraries ( ${CORE_RUNTIME_TARGET} INTERFACE
+        "$<$<AND:$<CXX_COMPILER_ID:Clang>,${HSA_ASAN_CFG_COND}>:${HSA_ASAN_RUNTIME_VARIANT}>" )
+    endmacro()
+
+    get_property ( HSA_ASAN_IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG )
+    if ( HSA_ASAN_IS_MULTI_CONFIG AND CMAKE_CONFIGURATION_TYPES )
+      foreach ( HSA_ASAN_ONE_CFG ${CMAKE_CONFIGURATION_TYPES} )
+        HSA_ASAN_APPLY_FOR_CONFIG ( "${HSA_ASAN_ONE_CFG}" "$<CONFIG:${HSA_ASAN_ONE_CFG}>" )
+      endforeach()
+    else()
+      ## A multi-config generator whose caller has emptied CMAKE_CONFIGURATION_TYPES
+      ## falls back to the same unconditional path as a single-config generator,
+      ## rather than silently iterating zero times like the list this replaces.
+      ## A single-config generator produces exactly one build from this configure,
+      ## so there is no per-config ambiguity to gate on; apply unconditionally
+      ## (generator-expression condition "1") rather than through $<CONFIG:...>,
+      ## which needs a non-empty name that CMAKE_BUILD_TYPE does not guarantee.
+      HSA_ASAN_APPLY_FOR_CONFIG ( "${CMAKE_BUILD_TYPE}" "1" )
+    endif()
+  endif()
+  message(STATUS "hsa-runtime64: AddressSanitizer (ASAN) enabled")
+endif()
+
 if (UNIX)
   set ( LNKSCR "hsacore.so.link" )
   set ( DRVDEF "${CMAKE_CURRENT_SOURCE_DIR}/hsacore.so.def" )
@@ -248,6 +336,13 @@ if(ENABLE_CODE_COVERAGE)
 endif()
 
 target_compile_options(${CORE_RUNTIME_TARGET} PRIVATE ${HSA_CXX_FLAGS})
+
+## SANITIZER_AMDGPU comes from __has_feature(address_sanitizer), which only Clang defines.
+if ( HSA_ASAN_REQUESTED AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
+  message(WARNING "hsa-runtime64: AddressSanitizer was requested but the ASan-specific "
+                  "allocation handling is only available with Clang. Building without it.")
+endif()
+
 #target_link_options not available prior to CMake 3.13
 set_property(TARGET ${CORE_RUNTIME_TARGET} PROPERTY LINK_FLAGS ${HSA_SHARED_LINK_FLAGS})
 ##  -------------------------  End Compiler and Linker options ----------------------------
@@ -258,6 +353,7 @@ set ( SRCS core/driver/driver.cpp
            core/util/small_heap.cpp
            core/util/timer.cpp
            core/util/flag.cpp
+           core/util/logging.cpp
            core/runtime/amd_blit_kernel.cpp
            core/runtime/amd_blit_sdma.cpp
            core/runtime/amd_cpu_agent.cpp
@@ -481,6 +577,12 @@ if( NOT ${BUILD_SHARED_LIBS} )
 
   ## Add external link requirements.
   target_link_libraries ( ${CORE_RUNTIME_NAME} INTERFACE hsakmt-staticdrm::hsakmt-staticdrm )
+  ## The archive's objects are instrumented, but LINK_FLAGS do not apply to a static
+  ## archive and are not exported. Carry the sanitizer link requirement on the public
+  ## interface so consumers do not fail on unresolved __asan_* symbols.
+  if ( HSA_ASAN_REQUESTED )
+    target_link_libraries ( ${CORE_RUNTIME_NAME} INTERFACE -fsanitize=address )
+  endif()
   if (UNIX)
     target_link_libraries ( ${CORE_RUNTIME_NAME} INTERFACE elf::elf dl pthread rt )
   else()

@@ -16,6 +16,8 @@
 /// detect a changed counter; age zero uses the legacy signaled flag. Each
 /// registered waiter latches activation independently of the auto-reset flag.
 
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -160,7 +162,7 @@ public:
   /// @param create_backing Builds the backing and returns its fd, or -1 on failure.
   ///        Called at most once per EventState, with mutex_ held.
   /// @returns The backing fd, or -1 if creation failed.
-  int ensure_backing(size_t length, const std::function<int(size_t)> &create_backing);
+  int ensure_backing(size_t length, const std::function<PrivateKfdFd(size_t)> &create_backing);
 
   /// @brief The backing fd, or -1 if none has been created. Takes mutex_.
   [[nodiscard]] int backing_fd() const;
@@ -176,9 +178,9 @@ public:
   [[nodiscard]] bool has_page() const;
 
 private:
-  int backing_fd_ = -1;  ///< Backing descriptor for the KFD signal event page.
-  void *page_ = nullptr; ///< GPU-written event mailboxes, acknowledged by interrupts.
-  size_t page_size_ = 0; ///< Size of the mapped event page in bytes.
+  PrivateKfdFd backing_fd_; ///< Backing descriptor for the KFD signal event page.
+  void *page_ = nullptr;    ///< GPU-written event mailboxes, acknowledged by interrupts.
+  size_t page_size_ = 0;    ///< Size of the mapped event page in bytes.
 
   /// One WAIT_EVENTS entry. All fields are protected by mutex_; storage belongs
   /// to the wait call and outlives its registration in the event's waiter list.

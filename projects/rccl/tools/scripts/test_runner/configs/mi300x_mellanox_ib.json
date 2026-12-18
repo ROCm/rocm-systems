@@ -43,7 +43,6 @@
       "env_variables": {
         "RCCL_DDA_ENABLE": "1",
         "RCCL_DDA_LL": "0",
-        "RCCL_DDA_IPC_LL_THRESHOLD": "0",
         "NCCL_CUMEM_ENABLE": "0"
       },
       "tests": [
@@ -59,6 +58,23 @@
           "name": "DDA_IpcUnbankedMixed_8Ranks",
           "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
           "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedBroadcast_8Ranks",
+          "description": "DDA Broadcast Simple one-shot over IPC with banked scratch off: the unbanked kernel and its trailing barrier on every root, type, placement, alignment and graph replay",
+          "test_filter": "DdaMPI_BroadcastIpc.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0",
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedMisalignedRank_8Ranks",
+          "description": "DDA IPC Simple collectives with one rank's buffers off 16-byte alignment, banked scratch off: every rank takes DDA and the odd rank runs the unaligned unbanked kernels",
+          "test_filter": "DdaIpcMPI_Simple.OneRankMisaligned",
           "env_variables": {
             "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
           }
@@ -1269,7 +1285,7 @@
         {
           "name": "DdaFabricEligibilityTest",
           "description": "Dda Fabric eligibility and block-cap tests",
-          "test_filter": "DdaFabricEligibilityTest.*:DdaFabricLL128EligibilityTest.*:DdaFabricMaxBlocksTest.*:DdaFabricScratchSizingTest.*"
+          "test_filter": "DdaFabricEligibilityTest.*:DdaFabricLL128EligibilityTest.*:DdaFabricMaxBlocksTest.*:DdaFabricRegionLayoutTest.*:DdaFabricThresholdsTest.*"
         },
         {
           "name": "CeAlltoAllvEligibilityTest",
@@ -1605,6 +1621,11 @@
         {"name": "Register.CommRegisterHandleOutput", "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)", "test_filter": "Register.CommRegisterHandleOutput"},
         {"name": "SendRecv.SinglePairs", "description": "SendRecv single pairs", "test_filter": "SendRecv.SinglePairs"},
         {"name": "SendRecv.UserBufferRegister", "description": "SendRecv user buffer register", "test_filter": "SendRecv.UserBufferRegister"},
+        {"name": "SendRecv.LegacyLLExtendsPastPerChannelThreshold", "description": "Legacy LL extends past the per-channel P2P_LL_THRESHOLD when the payload fits one LL step (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"},
+        {"name": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep", "description": "Legacy LL stays SIMPLE when the payload no longer fits one LL step (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep"},
+        {"name": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap", "description": "Legacy LL stays SIMPLE above the channel-bound cap even though one LL step still fits (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap"},
+        {"name": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits", "description": "Legacy LL extends when the LL channel plan carries exactly the payload (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits"},
+        {"name": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload", "description": "Legacy LL stays SIMPLE when the LL plan carries half the payload (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload"},
         {"name": "SendRecv.SingleRankGroupedSendRecvToSelf", "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer", "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"},
         {"name": "P2pMaxCtas", "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)", "test_filter": "P2pMaxCtas.*"},
         {"name": "GroupCall.Identical", "description": "GroupCall identical", "test_filter": "GroupCall.Identical"},
@@ -1660,6 +1681,9 @@
         {"name": "CollImplInfo.ReduceScatterMatchesDispatchLog", "description": "rcclGetCollImplInfo reports the ReduceScatter algo/proto/channels the dispatch log recorded, at every size", "test_filter": "CollImplInfo.ReduceScatterMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog", "description": "Same for ReduceScatter with buffers registered as symmetric windows (-R 2 path)", "test_filter": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled", "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM", "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"},
+        {"name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock", "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock", "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"},
+        {"name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock", "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC", "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"},
+        {"name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock", "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter", "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"},
         {"name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents", "description": "Verify a NetPlugin-only profiler mask starts no ProxyOp/ProxyStep events (NCCL 2.32.6 decoupling)", "test_filter": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents"},
         {"name": "IbTypedParam", "description": "NCCL_IB_* connection settings are typed params: AUTO/-1 named values, out-of-range rejection, boolean spellings", "test_filter": "IbTypedParam.*"},
         {"name": "ProfilerMultiPlugin", "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events", "test_filter": "ProfilerMultiPlugin.*"},
@@ -1669,7 +1693,9 @@
         {"name": "InspectorUserTag.CollRecordsCarryUserTag", "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)", "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"},
         {"name": "ProfilerBatchedBroadcast.CollEventKeepsApiParent", "description": "A batched single-root broadcast keeps its profiler activation mask, user tag and API event handles when it becomes a Broadcast task", "test_filter": "ProfilerBatchedBroadcast.CollEventKeepsApiParent"},
         {"name": "InspectorCollAlgo.CollPerfCarriesAlgoProto", "description": "NCCL 2.32.6: Inspector JSON coll_perf records carry the collective's algorithm and protocol (coll_algo/coll_proto)", "test_filter": "InspectorCollAlgo.CollPerfCarriesAlgoProto"},
-        {"name": "InspectorCollAlgo.WritesCollRecords", "description": "Inspector profiler plugin writes coll_perf records for grouped AllReduces", "test_filter": "InspectorCollAlgo.WritesCollRecords"}
+        {"name": "InspectorCollAlgo.WritesCollRecords", "description": "Inspector profiler plugin writes coll_perf records for grouped AllReduces", "test_filter": "InspectorCollAlgo.WritesCollRecords"},
+        {"name": "Nccl4pyVersion.BindingsMatchLibrary", "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl", "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"},
+        {"name": "Nccl4pyVersion.RecordsAtLeast_2_32_6", "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later", "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"}
       ]
     },
     "collimplinfo_symmetric_cumem": {
@@ -1790,7 +1816,9 @@
         {"name": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: finalize() must not run for a GIN plugin whose init() failed", "test_filter": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit"},
         {"name": "GinRmaPluginVersion.LoadsGinPluginV15", "description": "NCCL 2.32.6 GIN plugin API v15: an external GIN plugin exporting only ncclGinPlugin_v15 is loaded and initialized", "test_filter": "GinRmaPluginVersion.LoadsGinPluginV15"},
         {"name": "GinRmaPluginVersion.LoadsRmaPluginV17", "description": "NCCL 2.32.6 RMA plugin API v17: an external RMA plugin exporting only ncclRmaPlugin_v17 is loaded and initialized", "test_filter": "GinRmaPluginVersion.LoadsRmaPluginV17"},
-        {"name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13", "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path", "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"}
+        {"name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13", "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path", "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"},
+        {"name": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheGinProxy", "description": "NCCL 2.32.6 plugin connect abort flag: ncclCommAbort interrupts an RMA v17 plugin connect() blocked in RCCL's GIN proxy during comm init (2 GPUs, cuMem; skips without cuMem)", "test_filter": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheGinProxy"},
+        {"name": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheRmaProxy", "description": "NCCL 2.32.6 plugin connect abort flag: ncclCommAbort interrupts an RMA v17 plugin connect() blocked in RCCL's RMA proxy during comm init (2 GPUs, cuMem; skips without cuMem)", "test_filter": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheRmaProxy"}
       ]
     },
     "debug_tests": {
@@ -3607,6 +3635,26 @@
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcReduceScatter"
         },
         {
+          "name": "IncompleteCollective_DdaIpcSmallAllReduce",
+          "description": "Rank 7 skips a 4 KiB one-block DDA-IPC AllReduce so ranks 0-6 wait in the IPC barrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcSmallAllReduce"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcSmallReduceScatter",
+          "description": "Rank 7 skips a 32 KiB one-block DDA-IPC ReduceScatter so ranks 0-6 wait in the IPC barrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcSmallReduceScatter"
+        },
+        {
+          "name": "IncompleteCollective_DdaIpcBroadcast",
+          "description": "Rank 7 skips a 256 KiB DDA-IPC Simple Broadcast so the root and ranks 1-6 wait in the IPC barrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcast"
+        },
+        {
+          "name": "AbortDdaIpc_IncompleteCollectives",
+          "description": "Rank 7 skips DDA-IPC Simple AllReduce, ReduceScatter and Broadcast calls; ncclCommAbort must release ranks 0-6 from the IPC barrier",
+          "test_filter": "AbortDdaIpcMPITest.*"
+        },
+        {
           "name": "IncompleteCollective_DdaIpcAlltoAll",
           "description": "Rank 7 skips DDA-IPC AlltoAll so ranks 0-6 wait in IpcGpuBarrier; asserts DDA-IPC via rcclGetCollImplInfo; revoke must unblock stream sync then shrink",
           "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcAlltoAll"
@@ -4222,28 +4270,27 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
-          "name": "DDA_IpcBroadcastLLIndexData_8Ranks",
-          "description": "DDA Broadcast LL one-shot over the IPC scratch at the arch table caps, and its banks are not misread from stale Simple staging; needs RCCL_DDA_LL and RCCL_DDA_LL_THRESHOLD unset",
-          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.LLIgnoresStaleSimpleScratch:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+          "name": "DDA_IpcBroadcastIndexData_8Ranks",
+          "description": "DDA Broadcast Simple one-shot over IPC at the arch table cap, a late rank in the IPC barrier, and no LL epoch cells on an IPC comm",
+          "test_filter": "DdaIpcMPI_IndexData.Broadcast:DdaIpcMPI_IndexData.LateRankSimple:DdaIpcMPI_IndexData.InitAllocatesNoLLEpochCells"
         },
         {
-          "name": "DDA_IpcBroadcastLL_8Ranks",
-          "description": "DDA Broadcast LL one-shot over the IPC scratch: every root, in-place, unaligned and back-to-back calls up to the LL cap; the caps are cached per process",
-          "test_filter": "DdaMPI_BroadcastLL.*",
+          "name": "DDA_IpcBroadcastSimple_8Ranks",
+          "description": "DDA Broadcast Simple one-shot over IPC: every root, every type, in-place, unaligned buffers, partial 16 B lines on the ring with guard bytes, back-to-back calls and graph replays",
+          "test_filter": "DdaMPI_BroadcastIpc.*",
           "env_variables": {
-            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
-            "RCCL_DDA_BC": "1",
-            "RCCL_DDA_LL_THRESHOLD": "262144",
-            "RCCL_DDA_LL128_THRESHOLD": "4194304"
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1"
           }
         },
         {
-          "name": "DDA_IpcLLOneShots_8Ranks",
-          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus AllReduce, ReduceScatter and Broadcast LL revoke while a peer flag is pending; the IPC LL cap is cached per process and leaves Broadcast at its table cap",
-          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast",
-          "env_variables": {
-            "RCCL_DDA_IPC_LL_THRESHOLD": "2097152"
-          }
+          "name": "DDA_IpcSimpleOneShots_8Ranks",
+          "description": "DDA IPC Simple one-shots at the tuned grids, interleaved collectives on grids of 1 to 24 blocks, graph replays, and bf16 fp32 accumulation with bit-identical results on every rank",
+          "test_filter": "DdaIpcMPI_Simple.*:DdaIpcMPI_Numerics.*"
+        },
+        {
+          "name": "DDA_IpcAlltoAllIndexData_8Ranks",
+          "description": "DDA IPC AlltoAll from one block to multi-pass grids, with in-kernel staging and, past 512 KiB per peer under a lifted table cap, the host pre-copy; fp32/bf16, out-of-place and in-place, three back-to-back calls with new data each, every word checked on every rank",
+          "test_filter": "DdaIpcMPI_IndexData.AlltoAll*"
         },
         {
           "name": "DDA_IpcCommLifecycle_8Ranks",
@@ -5632,7 +5679,7 @@
         },
         {
           "name": "GIN_DeviceMPI_Timeouts",
-          "description": "Device-side timeouts over the IB proxy: flush, flushAsync + wait, waitSignal (indexed and VA), waitCounter and their C entry points",
+          "description": "Device-side timeouts over the IB proxy: flush, flushAsync + wait, waitSignal (indexed and VA), waitCounter, and all of them in one test",
           "test_filter": "GinMPIDeviceTests.Timeout_*"
         }
       ]
@@ -5917,6 +5964,11 @@
           "test_filter": "DeviceApiMPITests.Lsa_ReduceLsaCopy_OpMax:DeviceApiMPITests.Lsa_ReduceLsaCopy_OpMin"
         },
         {
+          "name": "DeviceApiMPI_ResourceBuffer",
+          "description": "Device resource buffer: ncclGetResourceBufferLsaPointer and ncclGetResourceBuffer(...).lsaPtr per LSA peer (ResourceBuffer_PeerPointerOutsideLsaTeam skips here: one LSA team spans the node; see device_api_mpi_split_lsa)",
+          "test_filter": "DeviceApiMPITests.ResourceBuffer_*"
+        },
+        {
           "name": "SymmetricKernel_ReduceScatterLL_PositionDependentData",
           "description": "Forced ReduceScatter_LL symmetric kernel with per-(rank, index) unique data; skips when the kernel is ineligible",
           "test_filter": "SymmetricKernelCorruptionTest.ReduceScatterLL_PositionDependentData"
@@ -5928,6 +5980,30 @@
           "env_variables": {
             "NCCL_SYM_CTAS": "1"
           }
+        }
+      ]
+    },
+    "device_api_mpi_split_lsa": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "HSA_NO_SCRATCH_RECLAIM": "1",
+        "NCCL_LSA_TEAM_SIZE": "2"
+      },
+      "tests": [
+        {
+          "name": "DeviceApiMPI_ResourceBuffer_SplitLsaTeam",
+          "description": "One node, 4 ranks, LSA team of 2: ncclGetResourceBufferPeerPointer reaches peers outside the LSA team through lsaPeerDelta4G. Filtered to ResourceBuffer_*: other DeviceApiMPITests take the LSA base from the node-local rank count",
+          "test_filter": "DeviceApiMPITests.ResourceBuffer_*",
+          "timeout": 300
         }
       ]
     },
@@ -7761,6 +7837,12 @@
       "name": "Device API MPI - ReduceSumCopy Different Teams [5.1e]",
       "description": "ncclLsaReduceSumCopy with different LSA sub-teams (full LSA src, innerFactor dst) on 4 co-located ranks, single node (NCCL_CUMEM_ENABLE=1)",
       "config": "device_api_mpi_different_teams",
+      "enabled": true
+    },
+    {
+      "name": "Device API MPI - Resource Buffer, Split LSA Team",
+      "description": "ncclGetResourceBufferPeerPointer to peers outside the LSA team (lsaPeerDelta4G lookup) on 4 co-located ranks with NCCL_LSA_TEAM_SIZE=2 (NCCL_CUMEM_ENABLE=1)",
+      "config": "device_api_mpi_split_lsa",
       "enabled": true
     },
     {

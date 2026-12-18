@@ -1466,7 +1466,7 @@ static int rcclP2pPolicyChannels(struct ncclComm* comm, struct ncclTaskP2p* task
     return 2;
   // The policies below target direct P2P/IPC traffic only. When P2P is disabled,
   // preserve the normal channel selection for the fallback transport.
-  if (ncclParamP2pDisable()) return -1;
+  if (rcclP2pOff(comm)) return -1;
   constexpr Policy policies[] = {
     // Two-channel full-mesh traffic has high variance on gfx110x. Keep the
     // workaround specific to AllToAll (outside the AINIC part limit above) so Gather,
@@ -2641,7 +2641,8 @@ static ncclResult_t rcclAddonCaptureOrderEnd(struct ncclComm* comm, cudaStream_t
 ncclResult_t rcclAddonLaunchBegin(struct ncclComm* comm, cudaStream_t stream, struct rcclAddonLaunchState* state) {
   state->savedDev = -1;
   state->eventOffered = false;
-  state->doneEventOrdering = rcclParamAddonDoneEventOrdering() != 0;
+  // [RCCL] An addon that shares a scratch across streams (forceDoneEventOrdering) always orders.
+  state->doneEventOrdering = state->forceDoneEventOrdering || rcclParamAddonDoneEventOrdering() != 0;
   state->capturing = false;
   state->deviceStreamAcquired = false;
   state->deviceStream = nullptr;

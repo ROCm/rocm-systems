@@ -44,9 +44,9 @@ inline bool image_depth_comparison(uint32_t function, float reference, float dep
 
 /// @brief Ray inputs and resource controls captured before a BVH memory request.
 struct BvhIntersectionAccess {
-  using Ray = rj_arith_bvh_ray;
+  using Ray = rj_internal_arith_bvh_ray;
   std::array<Ray, 64> rays{};
-  rj_arith_bvh_controls controls{};
+  rj_internal_arith_bvh_controls controls{};
 };
 
 /// A partially resident texture records the requested mip and fetch outcome per lane.

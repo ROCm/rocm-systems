@@ -132,6 +132,11 @@ RestoreEnvironmentVariable::RestoreEnvironmentVariable(const char* name)
   if (was_set_) saved_ = current;
 }
 
+RestoreEnvironmentVariable::RestoreEnvironmentVariable(const char* name, const char* value)
+    : RestoreEnvironmentVariable(name) {
+  rocrtst::SetEnv(name_.c_str(), value);
+}
+
 RestoreEnvironmentVariable::~RestoreEnvironmentVariable() {
   if (was_set_) {
     rocrtst::SetEnv(name_.c_str(), saved_.c_str());

@@ -34,18 +34,18 @@ def test_division_operands_and_guest_policy(arch, name):
     dst = ['vdst', 'sdst'] if scale else ['vdst']
     body = gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
     arch_suffix = '_gfx12' if arch == 'rdna4' else ''
-    api = 'rj_arith_' + name.lower()
-    assert_routes_to(body, api, arch_suffix)
+    func = 'rj_internal_arith_' + name.lower()
+    assert_routes_to(body, func, arch_suffix)
     assert 'vdst, a, b, c' in body
     assert ('write_wave_mask_scalar(sdst' in body) == scale
-    assert ('RJ_ARITH_ALU_ABS_A' in body) == (not scale)
+    assert ('RJ_INTERNAL_ARITH_ALU_ABS_A' in body) == (not scale)
     for flag in ['NEG_A', 'NEG_B', 'NEG_C', 'OMOD_2', 'CLAMP']:
-        assert 'RJ_ARITH_ALU_' + flag in body
+        assert 'RJ_INTERNAL_ARITH_ALU_' + flag in body
     assert 'arithmetic_flags()' in body
     if name.endswith('F16'):
         assert 'execute_float_ternary16' in body
         for letter in 'ABCD':
-            assert 'RJ_ARITH_ALU_HIGH_' + letter in body
+            assert 'RJ_INTERNAL_ARITH_ALU_HIGH_' + letter in body
     if scale:
         assert 'commit_result' in gen_division(
             context(arch, name, dst, ['a', 'b', 'c'], True, 'commit_result')
@@ -88,7 +88,7 @@ def test_generated_division_handlers_use_rj_arith(arch):
         half_fixup = match[1] == 'VDivFixupF16Vop3'
         if half_fixup:
             suffix = '_gfx12' if arch == 'rdna4' else ''
-            assert_routes_to(body, 'rj_arith_v_div_fixup_f16', suffix)
+            assert_routes_to(body, 'rj_internal_arith_v_div_fixup_f16', suffix)
             if match[2] == 'execute_modifier_impl':
                 assert 'arith::execute_dpp_ldexp_or_fixup<true>' in body
                 assert 'execute_float_ternary16' not in body
@@ -112,8 +112,10 @@ def test_cdna_fmas_guest_policy(arch, width):
     )
     suffix = 'gfx1250' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
     wide_suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
-    assert_routes_symbol(body, f'rj_arith_v_div_fmas_f{width}_w32_{suffix}')
-    assert_routes_symbol(body, f'rj_arith_v_div_fmas_f{width}_w64_{wide_suffix}')
+    assert_routes_symbol(body, f'rj_internal_arith_v_div_fmas_f{width}_w32_{suffix}')
+    assert_routes_symbol(
+        body, f'rj_internal_arith_v_div_fmas_f{width}_w64_{wide_suffix}'
+    )
     assert f'/*rdna3=*/{str(arch != "cdna5").lower()}' in body
     assert 'DivisionOperation::Fmas' in body
     assert 'vdst, a, b, c' in body
@@ -127,9 +129,11 @@ def test_cdna_scale_preserves_inactive_condition(arch, width):
         context(arch, name, ['vdst', 'sdst'], ['a', 'b', 'c'], True, 'commit_result')
     )
     scale_suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
-    assert_routes_symbol(body, f'rj_arith_v_div_scale_f{width}_w32_{scale_suffix}')
+    assert_routes_symbol(
+        body, f'rj_internal_arith_v_div_scale_f{width}_w32_{scale_suffix}'
+    )
     assert 'commit_result, /*preserve_inactive_condition=*/true' in body
-    assert 'RJ_ARITH_ALU_ABS_A' not in body
+    assert 'RJ_INTERNAL_ARITH_ALU_ABS_A' not in body
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
@@ -139,7 +143,7 @@ def test_cdna_scale_preserves_inactive_condition(arch, width):
     start = source.index(f'void VDivScaleF{width}Vop3SdstEnc::execute_impl')
     end = source.index('\n}', start)
     assert_routes_symbol(
-        source[start:end], f'rj_arith_v_div_scale_f{width}_w32_{scale_suffix}'
+        source[start:end], f'rj_internal_arith_v_div_scale_f{width}_w32_{scale_suffix}'
     )
     assert '/*preserve_inactive_condition=*/true' in source[start:end]
 
@@ -152,8 +156,10 @@ def test_cdna_fixup_policy(arch, width):
     )
     suffix = 'gfx1250' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
     wide_suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
-    assert_routes_symbol(body, f'rj_arith_v_div_fixup_f{width}_w32_{suffix}')
-    assert_routes_symbol(body, f'rj_arith_v_div_fixup_f{width}_w64_{wide_suffix}')
+    assert_routes_symbol(body, f'rj_internal_arith_v_div_fixup_f{width}_w32_{suffix}')
+    assert_routes_symbol(
+        body, f'rj_internal_arith_v_div_fixup_f{width}_w64_{wide_suffix}'
+    )
     assert f'/*rdna3=*/{str(arch != "cdna5").lower()}' in body
     if width == 16:
         # Ordinary FIXUP uses true16 writes; only LEGACY clears the other half.
@@ -168,11 +174,11 @@ def test_legacy_half_fixup_uses_cdna_policy(arch):
         context(arch, 'V_DIV_FIXUP_LEGACY_F16', ['d'], ['a', 'b', 'c'], True)
     )
     legacy_suffix = '_gfx950' if arch == 'cdna4' else ''
-    assert_routes_to(body, 'rj_arith_v_div_fixup_legacy_f16', legacy_suffix)
+    assert_routes_to(body, 'rj_internal_arith_v_div_fixup_legacy_f16', legacy_suffix)
     assert '/*rdna3=*/true' in body
     assert '/*low_dst_zeroes_high=*/true' in body
     for letter in 'ABCD':
-        assert f'RJ_ARITH_ALU_HIGH_{letter}' in body
+        assert f'RJ_INTERNAL_ARITH_ALU_HIGH_{letter}' in body
     assert (
         gen_division(
             context('cdna5', 'V_DIV_FIXUP_LEGACY_F16', ['d'], ['a', 'b', 'c'], True)
@@ -190,7 +196,7 @@ def test_older_division_selects_guest_model(arch, name):
     rdna_scale = scale and arch in ('rdna1', 'rdna2')
     suffix = ('' if scale else '_gfx10') if arch in ('rdna1', 'rdna2') else '_gfx942'
     for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
+        assert f'rj_internal_arith_{name.lower()}_w{wave}{suffix},' in body
     assert 'rdna3=*/true' in body
     assert ('preserve_inactive_condition=*/true' in body) == (scale and not rdna_scale)
     if name.endswith('F16'):
@@ -202,6 +208,6 @@ def test_older_legacy_half_fixup_clears_only_its_low_write(arch):
     body = gen_division(
         context(arch, 'V_DIV_FIXUP_LEGACY_F16', ['d'], ['a', 'b', 'c'], True)
     )
-    assert 'rj_arith_v_div_fixup_legacy_f16_w32,' in body
-    assert 'rj_arith_v_div_fixup_legacy_f16_w64,' in body
+    assert 'rj_internal_arith_v_div_fixup_legacy_f16_w32,' in body
+    assert 'rj_internal_arith_v_div_fixup_legacy_f16_w64,' in body
     assert 'low_dst_zeroes_high=*/true' in body

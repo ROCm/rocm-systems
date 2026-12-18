@@ -90,7 +90,7 @@ void check_scalar_integer(Call call, Reference reference, bool writes_scc = fals
         Word storage[] = {Word(123), Word(a), Word(456)};
         auto expected = reference(a, b, cc);
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << sample);
-        ASSERT_EQ(call(cpu | semantics, 0, storage + 1, a, b, cc, &cc), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | semantics, 0, storage + 1, a, b, cc, &cc), RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(storage[1], Word(expected.first));
         EXPECT_EQ(cc, expected.second);
         EXPECT_EQ(storage[0], Word(123));
@@ -100,7 +100,7 @@ void check_scalar_integer(Call call, Reference reference, bool writes_scc = fals
             storage[1] = Word(a);
             uint32_t initial = 0xa5000000U | uint32_t(sample & 1);
             ASSERT_EQ(call(cpu | semantics, 0, storage + 1, a, b, initial, storage + 1),
-                      RJ_ARITH_SUCCESS);
+                      RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(storage[1], expected.second);
           }
         }
