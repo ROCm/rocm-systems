@@ -9588,8 +9588,35 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2NoDdaBoundsAvgAndGrouped
         EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
         EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 1u << 20));
         ncclGroupDepth = 0;
+        // Sum that DDA declines keeps the 2M symMinR2NoDda bound too.
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat64, ncclSum, 4u << 20));          // not a DDA type
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, (4u << 20) + 2));   // shard not 16 B
+        comm->ddaDisabledAfterAbort = true;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        comm->ddaDisabledAfterAbort = false;
         comm->archThresholds = &spx;  // symMinR2NoDda left 0: symMinR2 bounds Avg too
         EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// RCCL_DDA_ENABLE=0: Sum cannot take DDA, so it keeps the 2M symMinR2NoDda bound. A separate test because the
+// param is cached on first read.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_DdaDisabledSumUsesSymMinR2NoDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_DdaDisabledSumUsesSymMinR2NoDda",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        g_loadParam = ForceParam("RCCL_DDA_ENABLE", 0);
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 32u << 20, 2u << 20);
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
+        EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 1u << 20));
         DeleteCommWithArch(comm);
       });
 }
