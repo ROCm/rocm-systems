@@ -95,6 +95,7 @@ receiving real GPU descriptors over a Unix socket.
 Usage: rocjitsu [options] -- <app> [args...]
        rocjitsu [options] --daemon
        rocjitsu --attach <id_or_path> [options] -- <app> [args...]
+       rocjitsu ps [--json]
        rocjitsu paths [--json]
        rocjitsu [options] --vfio-socket <path> [--vfio-socket <path> ...]
 ```
@@ -122,6 +123,7 @@ Usage: rocjitsu [options] -- <app> [args...]
 | `--check-vfio-user` | Exit successfully only when this binary was built with VFIO-user support. |
 | `--help`, `-h` | Print usage and exit. |
 | `--version`, `-v` | Print version, Git revision, commit date, and commit title, then exit. |
+| `ps [--json]` | List live daemon sockets in the current runtime directory. The text output shows the attach target, state, peer PID/UID/GID when available, runtime directory, and socket path. Default and named daemons use stable attach IDs when the attach syntax can name them unambiguously; invocation-scoped daemons and reserved names use their runtime path as the target. `--json` must follow `ps`, as in `rocjitsu ps --json`. |
 | `paths [--json]` | Print config/runtime search paths, the daemon socket, and `config_handoff_path`, the process-independent fallback config handoff opened by the interposer when no invocation directory is set. A launch writes its own handoff under `$ROCJITSU_INVOCATION_DIR/config_path` inside the exec'd app. `--json` must follow `paths`, as in `rocjitsu paths --json`. |
 | `--` | Separator between rocjitsu options and the target application command line. |
 
@@ -138,6 +140,10 @@ rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./app
 
 # Inspect runtime and config locations
 rocjitsu paths --json
+
+# List live daemons you can pass to --attach
+rocjitsu ps
+rocjitsu ps --json
 
 # Show launch-time CPU thread allocation without starting a VM
 rocjitsu --profile mi350x --cpu-thread-budget 8 --thread-budget-table
@@ -226,8 +232,23 @@ socket. `default` selects the current runtime directory, resolved from
 runtime directory. A path selects that runtime directory directly; for example,
 `--attach ./daemon.sock` selects a socket in the current directory while bare
 `--attach daemon.sock` is treated as a daemon ID. A path ending in `daemon.sock`
-selects its parent directory. Use `rocjitsu paths` or `rocjitsu paths --json` to
-inspect the default paths.
+selects its parent directory. Use `rocjitsu ps` to list live attach targets in
+the current runtime directory, and use `rocjitsu paths` or `rocjitsu paths
+--json` to inspect the default paths. Daemons created for a single launcher
+invocation are listed with their runtime directory path as the attach target
+because they do not have a stable bare ID. A daemon in a child directory named
+`default` is also listed by path because `--attach default` is reserved for
+the default daemon socket in the runtime directory itself. Flag-like child
+names such as `--daemon` are likewise listed by path because they would
+otherwise be parsed as launcher flags.
+
+Linux pathname Unix sockets are limited to 107 bytes. `rocjitsu ps` probes
+using the runtime-directory spelling in the current environment, so it may find
+a daemon through a short relative path or symlink even when the normalized
+display path is longer. Until attach mode uses an fd-based handoff, choose a
+physical runtime directory whose `<runtime>/daemon.sock` path fits that limit
+for clients you plan to attach; otherwise the attached application can fail
+when it first opens `/dev/kfd` with `ENAMETOOLONG`.
 
 `--attach --clear-env-vars` still uses the daemon socket selected by the
 launcher. If the child environment has no runtime-directory override, attach
@@ -261,9 +282,6 @@ after the daemon handshake it trusts the same-user socket peer in the selected
 runtime directory. A nested `rocjitsu` command still chooses its own launch
 mode: without `--attach`, it starts a new independent simulation instead of
 joining the parent daemon.
-
-A future `rocjitsu ps` command will list discoverable daemon targets; see
-ROCm/rocm-systems#16298.
 
 Batch debugger launches return ROCgdb's exit status by default. Use
 `--gdb-ex 'quit $_exitcode'` after `--gdb-ex run` when a script should receive

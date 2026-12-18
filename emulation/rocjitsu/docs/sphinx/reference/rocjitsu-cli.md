@@ -17,6 +17,7 @@ For details on how KMD emulation and the interposer layer work, see [GPU virtual
 rocjitsu [--config <config.json>|--profile <name>] [--daemon] [--] <app> [args...]
 rocjitsu --attach <id_or_path> [--config <config.json>] -- <app> [args...]
 rocjitsu [--config <config.json>|--profile <name>] [--node <id>] --vfio-socket <path> [--vfio-socket <path> ...]
+rocjitsu ps [--json]
 rocjitsu paths [--json]
 ```
 
@@ -35,6 +36,7 @@ rocjitsu paths [--json]
 | `--wait-checking <off|on|all>` | Override wait-checking for this launch without rewriting the source config. Not available with `--attach`. |
 | `--thread-budget-table` | Print engine and dispatch thread allocations for the selected config, then exit without launching an application. |
 | `--check-vfio-user` | Exit successfully only when the selected binary includes VFIO-user support. |
+| `ps [--json]` | List live daemon sockets in the current runtime directory. Text output shows the attach target, state, peer PID/UID/GID when available, runtime directory, and socket path. Default and named daemons use stable attach IDs when the attach syntax can name them unambiguously; invocation-scoped daemons and reserved names use their runtime path as the target. |
 | `paths [--json]` | Print the default runtime directory, daemon socket, and config handoff path in text or JSON form. |
 | `--help`, `-h` | Print usage information and exit. |
 | `--version`, `-v` | Print the version string and exit. |
@@ -82,7 +84,7 @@ rocjitsu --attach default -- ./app
 rocjitsu --attach /run/user/$UID/rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./app
 ```
 
-Connects to an already-running daemon. Attach mode does not create or reconfigure the daemon; the application uses the daemon machine it connects to. `--config` may validate a config for the client launch, but it does not change the running daemon. The target syntax is described in [Environment variables and attach target resolution](#socket-path-resolution).
+Connects to an already-running daemon. Attach mode does not create or reconfigure the daemon; the application uses the daemon machine it connects to. `--config` may validate a config for the client launch, but it does not change the running daemon. Use `rocjitsu ps` to list live targets in the current runtime directory. The target syntax is described in [Environment variables and attach target resolution](#socket-path-resolution).
 
 ### VFIO-user mode
 
@@ -121,6 +123,10 @@ When `--attach <id_or_path>` is used, the launcher validates one existing daemon
 2.  Any other identifier selects a subdirectory under that default runtime directory. A bare `daemon.sock` is an identifier and resolves to `<runtime>/daemon.sock/daemon.sock`.
 3.  A path selects that runtime directory directly.
 4.  A path ending in `daemon.sock` selects its parent directory. Use `--attach ./daemon.sock` to select a socket in the current directory.
+
+`rocjitsu ps` lists live sockets under the current runtime directory. The `target` column is the value to pass to `--attach`: `default` for the default daemon, a named daemon ID for direct children of the runtime directory, or the runtime directory path when no unambiguous bare ID exists. This includes invocation-scoped daemons, flag-like child names such as `--daemon`, and a child daemon directory named `default`, since `--attach default` is reserved for the daemon socket in the runtime directory itself. The runtime directory and socket path columns can also be used for explicit path attachment.
+
+Linux pathname Unix sockets are limited to 107 bytes. `rocjitsu ps` probes using the runtime-directory spelling in the current environment, so it may find a daemon through a short relative path or symlink even when the normalized display path is longer. Until attach mode uses an fd-based handoff, choose a physical runtime directory whose `<runtime>/daemon.sock` path fits that limit for clients you plan to attach; otherwise the attached application can fail when it first opens `/dev/kfd` with `ENAMETOOLONG`.
 
 The launched application receives the selected runtime directory through `ROCJITSU_INVOCATION_DIR`, so descendants that use the interposer directly connect to the same daemon. A nested `rocjitsu` command still chooses its own launch mode: without `--attach`, it starts a new independent simulation instead of joining the parent daemon. To attach a second client to a daemon started by `rocjitsu --daemon -- ./app`, pass the full path to that launch's invocation directory, for example `<runtime>/invocations/4242` for an app with PID 4242. A bare `--attach 4242` looks for a named daemon at `<runtime>/4242/daemon.sock`, and `--attach invocations/4242` resolves relative to the client's working directory. A process using the interposer without a launcher still falls back to the default socket path order above.
 
