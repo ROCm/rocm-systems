@@ -16,5 +16,10 @@ struct rj_consan_statistics {
   uint64_t reused;
   uint64_t native_submitted;
   uint64_t native_completed;
+  uint64_t max_application_callback_packets;
 };
 using rj_consan_statistics_fn = rj_consan_statistics (*)();
+
+/// @brief Run a test callback once immediately before copying a completed report.
+using rj_consan_before_snapshot_fn = void (*)(void *);
+using rj_consan_set_before_snapshot_fn = void (*)(rj_consan_before_snapshot_fn, void *);
