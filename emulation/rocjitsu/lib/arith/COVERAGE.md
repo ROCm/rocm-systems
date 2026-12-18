@@ -532,6 +532,22 @@ sparse SMFMAC entry points saturate signed accumulation per hardware pass under
 products per pass, measured on MI300A) and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense
 forms while unsuffixed shared forms preserve gfx942 behavior.
 
+gfx942 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx942`), FP32 SFU
+(`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx942`), and FP64 TRANS
+(`v_{rcp,rsq,sqrt}_f64_gfx942`) are calibrated against MI300X hardware captures
+and accept `bit_exact_strict` across register, `DPP16`, and non-prescaled `SDWA`
+encodings (including active VOP3 `mul:2`/`mul:4`/`div:2` across all eight FP32
+SFUs and `v_rcp_f16_gfx942`, active VOP3 `mul:2`/`div:2` on the remaining six
+FP16 SFUs, active `SDWA` `mul:2` across all seven FP16 and seven non-`iflag`
+FP32 SFUs with `IEEE=0` `sNaN` preservation on `v_sin_f32_gfx942` `SDWA`, and
+`bit_exact_strict_with_fp_status` on `v_{rcp,rsq,sqrt}_f64_gfx942` with
+`DX10_CLAMP`/`CLAMP`/`OMOD` `TRAPSTS` suppression and active
+`mul:2`/`mul:4`/`div:2` under RNE or input-flushed RTZ; uncaptured active `SDWA`
+`mul:4`/`div:2`, `v_rcp_iflag_f32_gfx942` `SDWA` `OMOD`, non-`rcp` FP16 VOP3
+`mul:4`, and other active FP64 roundings reject strict modes, and FP16/FP32 SFU
+entry points return `UNSUPPORTED_FP_STATUS` in
+`bit_exact_strict_with_fp_status`).
+
 gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx950`), FP64 TRANS
 (`v_{rcp,rsq,sqrt}_f64_gfx950`), and IEEE division helpers
@@ -1065,15 +1081,17 @@ The integer exponent does not receive floating-point source modifiers.
 
 ## Older native math
 
-Gfx908/gfx90a FP32 RCP, RCP_IFLAG, RSQ and SQRT use rj-arith's inherited scalar and SIMD models.
-FP32 EXP/LOG/SIN/COS also use these models on gfx908/gfx90a, as do CDNA1/2 EXP_LEGACY/LOG_LEGACY.
+Gfx908/gfx90a FP32 RCP, RCP_IFLAG, RSQ and SQRT (`_gfx908`) use rj-arith's inherited scalar and
+SIMD models. FP32 EXP/LOG/SIN/COS (`_gfx908`) also use these models on gfx908/gfx90a, as do CDNA1/2
+EXP_LEGACY/LOG_LEGACY (`_gfx908`).
 Explicit empirical semantics remain unqualified. Gfx1010/gfx1030 FP32 SQRT uses the RDNA status
 classifier with the GFX10 SDWA output policy. RDNA3.5 uses the shared FP16/FP32/FP64 math and division
 entries in both strict modes. The VM retains operand access,
 destination placement and trap delivery.
 
-The gfx942/gfx950 FP32 and FP16 native math APIs also own SDWA output controls
-in scalar, AVX2 and AVX-512 paths. FP32 SIN/RCP_IFLAG retain guest-mode output;
+The `_gfx908`/gfx942/gfx950 FP32 and `_gfx908`/gfx942/gfx950 FP16 native math APIs also own SDWA
+output controls in scalar, AVX2 and AVX-512 paths. FP32 SIN/RCP_IFLAG retain guest-mode output
+(preserving `sNaN` at `IEEE=0` on `gfx942`/`gfx950` `V_SIN_F32` while quieting NaNs on `_gfx908`);
 other FP32 math uses nearest-output scaling. FP16 finalizes an already-scaled
 half without a second multiplication. These controls do not change ordinary
 encodings, and gfx1250 does not accept the SDWA selector. See
