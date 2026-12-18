@@ -43,6 +43,7 @@ from common.common import (
     cli_search_order,
     fake_module,
     find_cli_dir,
+    load_amdsmi_interface,
     load_cli_module,
     stub_modules,
 )
@@ -51,6 +52,9 @@ _CLI_DIR = find_cli_dir(*cli_search_order(os.path.dirname(os.path.abspath(__file
 EVENT_PATH = os.path.join(_CLI_DIR, "subcommands", "event.py") if _CLI_DIR else None
 
 _NO_DATA = 996
+
+# The real interface, for its event enum and wrapper: event.py reads the enum at import.
+_REAL_INTERFACE = load_amdsmi_interface()
 
 
 class _FakeLibraryException(Exception):
@@ -74,7 +78,7 @@ def _build_fake_amdsmi():
     interface = fake_module(
         "amdsmi.amdsmi_interface",
         AmdSmiEventReader=None,  # set per-test
-        AmdSmiEvtNotificationType=object(),
+        AmdSmiEvtNotificationType=_REAL_INTERFACE.AmdSmiEvtNotificationType,
         amdsmi_wrapper=types.SimpleNamespace(AMDSMI_STATUS_NO_DATA=_NO_DATA),
     )
     exception = fake_module("amdsmi.amdsmi_exception", AmdSmiLibraryException=_FakeLibraryException)
@@ -330,6 +334,44 @@ class TestEventThreadMessageParsing(unittest.TestCase):
         for message, expected in cases.items():
             with self.subTest(message=message):
                 self.assertEqual(self._parsed_message(message), expected)
+
+    def test_text_without_a_label_is_dropped(self):
+        Common.for_unit_tests().print_func_name("")
+        cases = {"Unknown event received": {}, "PID: 1  stray": {"PID": "1"}}
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(self._parsed_message(message), expected)
+
+    def test_every_event_type_has_a_free_text_entry(self):
+        Common.for_unit_tests().print_func_name("")
+        event_types = set(_REAL_INTERFACE.AmdSmiEvtNotificationType)
+        entries = set(self.event_module._EVENT_FREE_TEXT_LABELS)
+        self.assertEqual(
+            entries,
+            event_types,
+            "Add each event type to _EVENT_FREE_TEXT_LABELS in event.py with the label of its "
+            "free-text field, or None when it has none.",
+        )
+
+    # The library's events come from amdsmi_wrapper.py, which tools/update_wrapper.sh generates
+    # from amdsmi.h (see README.md). An event added to amdsmi.h reaches this test only once the
+    # wrapper is regenerated.
+    def test_every_library_event_type_is_in_the_python_enum(self):
+        Common.for_unit_tests().print_func_name("")
+        prefix = "AMDSMI_EVT_NOTIF_"
+        aliases = {prefix + "FIRST", prefix + "LAST"}
+        library = {
+            name[len(prefix) :]
+            for name in vars(_REAL_INTERFACE.amdsmi_wrapper)
+            if name.startswith(prefix) and name not in aliases
+        }
+        python = {member.name for member in _REAL_INTERFACE.AmdSmiEvtNotificationType}
+        self.assertEqual(
+            python,
+            library,
+            "Add each AMDSMI_EVT_NOTIF_* event in amdsmi.h to AmdSmiEvtNotificationType in "
+            "amdsmi_interface.py; AmdSmiEventReader.read() drops any event that is not in it.",
+        )
 
     def test_free_text_labels_are_the_ones_the_library_reports(self):
         # Keep in step with KFD_EVENT_FMT__FreeTextLabelsAreTheOnesTheCliKnows in kfd_event_formats_test.cc.
