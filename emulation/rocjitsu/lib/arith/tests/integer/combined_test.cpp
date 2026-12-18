@@ -132,7 +132,7 @@ TEST(IntegerAddLshlU32W32, ScalarAddendAndConstantShift) {
       }
       uint32_t *d = expected;
       const uint32_t *a = scalar_lanes, *b = expected, *c = shift_lanes;
-      ASSERT_EQ(rj_internal_arith_v_add_lshl_u32_w32(cpu, mask, 0, &d, &a, &b, &c),
+      ASSERT_EQ(rj_internal_arith_v_add_lshl_u32_w32(cpu, mask, 0, d, a, b, c),
                 RJ_INTERNAL_ARITH_SUCCESS);
       ASSERT_EQ(rj_internal_arith_v_add_lshl_u32_s_v_2_w32(cpu, mask, result, scalar, result),
                 RJ_INTERNAL_ARITH_SUCCESS);

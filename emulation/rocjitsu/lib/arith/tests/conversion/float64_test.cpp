@@ -4,6 +4,7 @@
 // Tests for conversions involving FP64 and split-word VGPR results.
 
 #include "common/conversion64_reference.h"
+#include "common/registers.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
 
@@ -263,6 +264,10 @@ TEST(ConversionCvtF32F64W64Gfx12, Arithmetic) {
 // Ties, tiny values, and finite overflow distinguish all four guest rounding modes.
 // These small binary cases are exact; no host rounding-mode changes are involved.
 TEST(ConversionRounding, GuestModes) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+                             RegisterOperand<const uint32_t>, uint32_t *);
   struct Case {
     uint64_t input;
     uint32_t expected[4]; // nearest, upward, downward, toward zero
@@ -287,8 +292,8 @@ TEST(ConversionRounding, GuestModes) {
           r.v[2][lane] = 0;
         }
         uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | (uint64_t(direction) << 24);
-        auto call = half ? rj_internal_arith_v_cvt_f16_f32_w32_gfx12
-                         : rj_internal_arith_v_cvt_f32_f64_w32_gfx12;
+        auto call = half ? register_case<CaseCall32, rj_internal_arith_v_cvt_f16_f32_w32_gfx12>
+                         : register_case<CaseCall32, rj_internal_arith_v_cvt_f32_f64_w32_gfx12>;
         ASSERT_EQ(call(flags, 0xffffffffU, 0, r.v + 2, r.v, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(r.v[2][lane], test.expected[direction]) << cpu << '/' << direction;

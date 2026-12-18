@@ -57,6 +57,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -1298,6 +1299,127 @@ TEST(SystemGraphTest, ScaleUpSchematicDoesNotAdvertisePeerDiscovery) {
     EXPECT_THAT(properties, testing::HasSubstr("hive_id 0\n"));
     EXPECT_THAT(properties, testing::HasSubstr("num_sdma_xgmi_engines 0\n"));
     EXPECT_FALSE(std::filesystem::exists(node_path / "p2p_links"));
+  }
+}
+
+// With no peer links, libhsakmt targets only the owner for local VRAM.
+// When opted in, its default queue MAP includes all discovered peers.
+void check_sdma_vram_mapping(SimulatedKfd &driver, bool discoverable) {
+  const uint32_t ids[] = {driver.gpu_id_at(0), driver.gpu_id_at(1)};
+  const auto process = driver.find_process(driver.local_process_id());
+  ASSERT_TRUE(process);
+  constexpr uint32_t kWritable = KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  constexpr uint32_t kUncached = KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
+  constexpr uint32_t kPublic = KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC;
+  struct Request {
+    uint32_t policy;
+    uint32_t bytes;
+    uint32_t devices;
+  };
+  constexpr Request requests[] = {
+      {kWritable, 4096, 1},
+      {kWritable, 16 * 1024 * 1024, 1},
+      {kPublic | kWritable, 4096, 2},
+      {kPublic | kUncached, 4096, 2},
+      {kPublic | kWritable | kUncached, 4096, 2},
+  };
+  for (const auto [policy, bytes, devices] : requests) {
+    SCOPED_TRACE(policy);
+    SCOPED_TRACE(bytes);
+    kfd_ioctl_alloc_memory_of_gpu_args alloc{};
+    alloc.gpu_id = ids[0];
+    alloc.size = bytes;
+    alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | policy;
+    ASSERT_EQ(driver.ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc), 0);
+    kfd_ioctl_map_memory_to_gpu_args map{};
+    map.handle = alloc.handle;
+    map.device_ids_array_ptr = reinterpret_cast<uint64_t>(ids);
+    map.n_devices = devices;
+    const bool shared = discoverable && policy == (kPublic | kWritable | kUncached);
+    ASSERT_EQ(driver.ioctl(AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map),
+              devices == 1 || shared ? 0 : -EINVAL);
+    EXPECT_EQ(map.n_success, shared ? 2u : 1u);
+    const auto peer = process->gpu_peer_backing_grant(ids[1], alloc.va_addr, alloc.size);
+    EXPECT_EQ(peer.admission.allowed, shared);
+    if (shared) {
+      const auto owner = process->gpu_peer_backing_grant(ids[0], alloc.va_addr, alloc.size);
+      ASSERT_TRUE(peer.backing);
+      EXPECT_TRUE(peer.backing.same_backing(owner.backing));
+      EXPECT_FALSE(peer.admission.cacheable);
+      EXPECT_FALSE(owner.admission.cacheable);
+    }
+    kfd_ioctl_free_memory_of_gpu_args release{};
+    release.handle = alloc.handle;
+    ASSERT_EQ(driver.ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &release), 0);
+    EXPECT_FALSE(process->gpu_peer_backing_grant(ids[1], alloc.va_addr, alloc.size).backing);
+  }
+}
+
+TEST(SystemGraphTest, DaemonRecommendsOrdinarySdmaOnlyOnOptedInDirectFabricMesh) {
+  struct Case {
+    bool advertise;
+    bool direct;
+    unsigned engines;
+    unsigned expected_mask;
+  };
+  constexpr Case cases[] = {{false, true, 2, 0},
+                            {true, false, 2, 0},
+                            {true, true, 0, 0},
+                            {true, true, 1, 1},
+                            {true, true, 2, 2}};
+  for (const auto [advertise, direct, engines, mask] : cases) {
+    SCOPED_TRACE(advertise);
+    SCOPED_TRACE(direct);
+    SCOPED_TRACE(engines);
+    std::string json;
+    ASSERT_TRUE(system_graph_thread_test_config(json));
+    if (advertise) {
+      ASSERT_TRUE(replace_exactly_once(json, R"("nodes":[)",
+                                       R"("advertise_sdma_peer_links":true,"nodes":[)"));
+    }
+    ASSERT_TRUE(replace_exactly_once(json, R"("num_sdma_engines":0)",
+                                     R"("num_sdma_engines":)" + std::to_string(engines) +
+                                         R"(,"num_sdma_queues_per_engine":8,
+                                        "num_sdma_xgmi_engines":14,"hive_id":7)"));
+    ASSERT_TRUE(
+        replace_exactly_once(json, R"({"src":"e2","dst":"sw","link_class":"scale_up"},)", ""));
+    ASSERT_TRUE(
+        replace_exactly_once(json, R"({"src":"e5","dst":"sw","link_class":"scale_up"})",
+                             direct ? R"({"src":"e5","dst":"e9","link_class":"infinity_fabric"})"
+                                    : R"({"src":"e5","dst":"sw","link_class":"infinity_fabric"})"));
+    ASSERT_TRUE(replace_exactly_once(
+        json, R"({"src":"e9","dst":"sw","link_class":"scale_up"},)",
+        direct ? "" : R"({"src":"e9","dst":"sw","link_class":"infinity_fabric"},)"));
+    rj_vm_t *raw = nullptr;
+    ASSERT_EQ(rj_vm_create_from_string_for_node(json.c_str(), "tray7", RJ_VM_MODE_DAEMON, &raw),
+              ROCJITSU_STATUS_SUCCESS);
+    std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, &rj_vm_destroy);
+    ASSERT_EQ(vm->vm->peer_routes().routes().size(), 1u);
+    ASSERT_NO_FATAL_FAILURE(check_sdma_vram_mapping(*vm->vm->driver(), mask != 0));
+    const auto nodes = std::filesystem::path(vm->vm->driver()->topology_path()) / "nodes";
+    for (uint32_t id : {1u, 2u}) {
+      SCOPED_TRACE(id);
+      const auto node = nodes / std::to_string(id);
+      std::string properties;
+      ASSERT_TRUE(read_config_file_valid(properties, (node / "properties").string()));
+      EXPECT_THAT(properties, testing::HasSubstr("hive_id 0\n"));
+      EXPECT_THAT(properties, testing::HasSubstr("num_sdma_xgmi_engines 0\n"));
+      EXPECT_THAT(properties, testing::HasSubstr("io_links_count 1\n"));
+      if (!mask) {
+        EXPECT_THAT(properties, testing::HasSubstr("p2p_links_count 0\n"));
+        EXPECT_FALSE(std::filesystem::exists(node / "p2p_links"));
+        continue;
+      }
+      EXPECT_THAT(properties, testing::HasSubstr("p2p_links_count 1\n"));
+      std::string link;
+      ASSERT_TRUE(read_config_file_valid(link, (node / "p2p_links/0/properties").string()));
+      EXPECT_THAT(link, testing::HasSubstr("node_from " + std::to_string(id) + "\n"));
+      EXPECT_THAT(link, testing::HasSubstr("node_to " + std::to_string(3 - id) + "\n"));
+      EXPECT_THAT(link, testing::HasSubstr("type 2\n"));
+      EXPECT_THAT(link, testing::HasSubstr("flags 31\n"));
+      EXPECT_THAT(link, testing::HasSubstr("recommended_sdma_engine_id_mask " +
+                                           std::to_string(mask) + "\n"));
+    }
   }
 }
 

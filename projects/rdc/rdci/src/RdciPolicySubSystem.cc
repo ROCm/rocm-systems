@@ -35,7 +35,6 @@ namespace rdc {
 RdciPolicySubSystem::RdciPolicySubSystem() : policy_ops_(POLICY_UNKNOWN), is_group_id_set(false) {}
 
 void RdciPolicySubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
   const int POLICY_OPTION_GET = 1001;
   const int POLICY_OPTION_CLEAR = 1002;
   const int POLICY_OPTION_REG = 1003;
@@ -56,57 +55,28 @@ void RdciPolicySubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "hucr:M:T:P:A:g:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
       case 'h':
         policy_ops_ = POLICY_HELP;
         break;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 'M':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field max page needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_MAX_PAGE, std::stoi(optarg)});
+        options_.insert(
+            {POLICY_OPT_MAX_PAGE, number_arg("The field max page needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'T':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field temp needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_TEMP, std::stoi(optarg)});
+        options_.insert({POLICY_OPT_TEMP, number_arg("The field temp needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'P':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field power needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_POWER, std::stoi(optarg)});
+        options_.insert({POLICY_OPT_POWER, number_arg("The field power needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'A':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field action needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_ACTION, std::stoi(optarg)});
+        options_.insert({POLICY_OPT_ACTION, number_arg("The field action needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The field group id needs to be a number");
         is_group_id_set = true;
         break;
       case POLICY_OPTION_GET:
@@ -119,8 +89,7 @@ void RdciPolicySubSystem::parse_cmd_opts(int argc, char** argv) {
         policy_ops_ = POLICY_REGISTER;
         break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
   if (policy_ops_ == POLICY_HELP) {

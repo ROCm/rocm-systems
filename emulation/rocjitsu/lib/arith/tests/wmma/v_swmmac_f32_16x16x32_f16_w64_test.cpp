@@ -129,7 +129,7 @@ TEST(SwmmacF32F16K32W64, Arithmetic) {
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = selected_input;
           ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 10),
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v[10]),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
@@ -225,7 +225,7 @@ TEST(SwmmacF32F16W64, CapturedRegisters) {
       ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                     key == 0 ? 0 : RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2, r.v + d, r.v, r.v + 8,
-                    r.v + 32),
+                    r.v[32]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[d][0], key == 0 ? 0x4babaedfU : 0xcc879066U);
       if (key == 0) {

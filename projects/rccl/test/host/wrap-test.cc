@@ -74,7 +74,6 @@
 // src/rccl_wrap.cc, e.g. ${PROJECT_BINARY_DIR}/hipify/src/rccl_wrap.cc.
 #include WRAP_CC_PATH
 
-#include "algorithms/dda/dda_init_detail.h"  // ddaFabricScratchSizing
 #include "dev_runtime_internal.h"
 
 namespace {
@@ -536,6 +535,8 @@ TEST(WrapMicrotest, GetAlgoName_DdaFabricVariantsAllAliasToDda) {
   EXPECT_STREQ("DDA", name);
   ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_DDA_IPC, &name));
   EXPECT_STREQ("DDA-IPC", name);  // NOT aliased with the fabric variants above.
+  ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, &name));
+  EXPECT_STREQ("DDA-Hier", name);  // Its own label: the protocol column alone would read as fabric Simple.
 }
 
 // Dead code, not a coverage gap: the inner switch's `default:` (rccl_wrap.cc
@@ -6278,6 +6279,109 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_LiveModeProbesCapturingGraph) {
       });
 }
 
+// DIRECT_A2A gates in rcclSelectAllReduce. The eligibility check is scripted to pass, so each test isolates one
+// gate: symmetric, capture without RCCL_DIRECT_A2A_GRAPH=1, implicit launch order and group depth.
+namespace {
+int SelectWithDirectA2aEligible(ncclComm* comm, bool capturing) {
+  ScopedHook eligible(g_allReduceDirectA2aEligible,
+                      [](ncclComm*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                              /*stream=*/nullptr, /*query=*/true, capturing, &decision));
+  return decision.algo;
+}
+}  // namespace
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aEligibleChoosesDirectA2a) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aEligibleChoosesDirectA2a",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        ncclComm* seenComm = nullptr;
+        ScopedHook eligible(g_allReduceDirectA2aEligible,
+                            [&seenComm](ncclComm* c, size_t count, ncclDataType_t datatype, ncclRedOp_t op) {
+                              seenComm = c;
+                              EXPECT_EQ(8u, count);
+                              EXPECT_EQ(ncclFloat32, datatype);
+                              EXPECT_EQ(ncclSum, op);
+                              return true;
+                            });
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                                    /*stream=*/nullptr, /*query=*/true,
+                                                    /*graphCapturingHint=*/false, &decision));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, decision.algo);
+        EXPECT_EQ(comm, seenComm);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aIneligibleFallsThrough) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aIneligibleFallsThrough",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
+                                                    /*stream=*/nullptr, /*query=*/true,
+                                                    /*graphCapturingHint=*/false, &decision));
+        EXPECT_EQ(NCCL_ALGO_RING, decision.algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_SymmetricBeatsDirectA2a) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_SymmetricBeatsDirectA2a",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                  /*maxChannels=*/6));
+        ncclComm* comm = MakeSelectComm();
+        comm->symmetricSupport = 1;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedUnderCaptureByDefault) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aSkippedUnderCaptureByDefault",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/true));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// directA2aGraph is the value every rank agreed at init from RCCL_DIRECT_A2A_GRAPH.
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aGraphAllowsCapture) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aGraphAllowsCapture",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        comm->directA2aGraph = true;
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/true));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedInsideGroup) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllReduce_DirectA2aSkippedInsideGroup",
+      []() {
+        ncclComm* comm = MakeSelectComm();
+        ncclGroupDepth = 1;
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
+        ncclGroupDepth = 0;
+        DeleteCommWithArch(comm);
+      });
+}
+
 // ===========================================================================
 // rcclCandSearch / rcclCandSearchRecord -- rccl_decision.h.
 //
@@ -8790,6 +8894,111 @@ TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250RankScaledLL128) {
       });
 }
 
+// The hierarchical DDA AllGather window: from 32 MiB up to 16 ranks and from 16 MiB above, up to 1 GiB below 4
+// nodes and up to 512 MiB from 4 nodes.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWindow) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierWindow",
+      []() {
+        ScopedHook hierEligible(g_allGatherDdaFabricHierEligible,
+                                [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        rcclArchThresholds table = *Gfx1250Table();
+        table.ddaAgHierMinBytes = 32 * kMiB;
+        table.ddaAgHierMaxBytes = 1024 * kMiB;
+        table.ddaAgHierSmallCommMaxRanks = 16;
+        table.ddaAgHierLargeCommMinBytes = 16 * kMiB;
+        table.ddaAgHierManyNodes = 4;
+        table.ddaAgHierManyNodesMaxBytes = 512 * kMiB;
+        ncclComm* comm = MakeArDdaComm(16);
+        comm->archThresholds = &table;
+        auto isHier = [&](int nRanks, int nNodes, size_t totalBytes) {
+          comm->nRanks = nRanks;
+          comm->nNodes = nNodes;
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr,
+                                                      totalBytes / sizeof(float) / (size_t)nRanks, ncclFloat32,
+                                                      /*stream=*/nullptr, /*query=*/true,
+                                                      /*graphCapturingHint=*/false, &decision));
+          if (decision.algo != (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER) return false;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, decision.protocol);
+          EXPECT_EQ(125u, decision.nMaxChannels);  // proves ncclAllGatherDdaFabricHierBlocks ran, not a sibling
+          return true;
+        };
+        // Up to 16 ranks the window starts at 32 MiB, and fewer than 4 nodes it runs to 1 GiB.
+        EXPECT_TRUE(isHier(16, 1, 32 * kMiB));
+        EXPECT_FALSE(isHier(16, 1, 32 * kMiB - 16 * 4));
+        EXPECT_TRUE(isHier(16, 3, 1024 * kMiB));
+        EXPECT_FALSE(isHier(16, 3, 1024 * kMiB + 16 * 4));
+        // From 4 nodes it runs to 512 MiB.
+        EXPECT_TRUE(isHier(16, 4, 512 * kMiB));
+        EXPECT_FALSE(isHier(16, 4, 512 * kMiB + 16 * 4));
+        // Above 16 ranks the window starts at 16 MiB.
+        EXPECT_TRUE(isHier(32, 4, 16 * kMiB));
+        EXPECT_FALSE(isHier(32, 4, 16 * kMiB - 32 * 4));
+        // A table without a hierarchical window never takes it.
+        table.ddaAgHierMaxBytes = 0;
+        table.ddaAgHierManyNodesMaxBytes = 0;
+        EXPECT_FALSE(isHier(16, 1, 64 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Selects a 64 MiB AllGather on 16 ranks, inside the hierarchical window, with the hierarchical tier eligible.
+static int SelectAllGatherInDdaFabricHierWindow() {
+  ScopedHook hierEligible(g_allGatherDdaFabricHierEligible,
+                          [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+  rcclArchThresholds table = *Gfx1250Table();
+  table.ddaAgHierMinBytes = 32 * kMiB;
+  table.ddaAgHierMaxBytes = 1024 * kMiB;
+  ncclComm* comm = MakeArDdaComm(16);
+  comm->archThresholds = &table;
+  comm->nNodes = 1;
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr, 64 * kMiB / sizeof(float) / 16, ncclFloat32,
+                                              /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                              &decision));
+  DeleteCommWithArch(comm);
+  return decision.algo;
+}
+
+// The hierarchical window steps aside when the user sets any DDA threshold, so RCCL_DDA_*_THRESHOLD keep their
+// meaning: with all of them 0, an unregistered AllGather skips DDA as before.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToVmmThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToVmmThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToLLThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToLLThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToLL128ThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToLL128ThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL128_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+// Without an env threshold the same call takes the hierarchical tier, so the env alone turns it off above.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWithoutThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierWithoutThresholdEnv",
+      []() {
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
 // An explicit RCCL_FORCE_CE=1 still forces CE-Scratch where the table does not.
 TEST(WrapMicrotestIsolated, SelectAllGather_ExplicitForceCeForcesCeScratch) {
   RUN_ISOLATED_TEST(
@@ -10494,9 +10703,9 @@ TEST(WrapMicrotestIsolated, DdaLargeComm_FromSpxTable) {
           int nRanks;
           size_t arLL, arTwoShot, arOneShot, arLL128, rsLL;
         };
-        const Case cases[] = {{16, kMiB, 2 * kMiB, kMiB, 256 * kMiB, kMiB},
+        const Case cases[] = {{16, kMiB, 2 * kMiB, kMiB, 128 * kMiB, kMiB},
                               {32, 2 * kMiB, 2 * kMiB, 2 * kMiB, 64 * kMiB, 2 * kMiB},
-                              {64, kMiB, 2 * kMiB, kMiB, 256 * kMiB, 2 * kMiB}};
+                              {64, kMiB, 2 * kMiB, kMiB, 128 * kMiB, 2 * kMiB}};
         for (const Case& c : cases) {
           comm->nRanks = c.nRanks;
           EXPECT_EQ(c.arLL, rcclDdaLLThreshold(comm, ncclFuncAllReduce)) << c.nRanks << " ranks";
@@ -10770,12 +10979,14 @@ TEST(WrapMicrotestIsolated, DdaFabricA2aLL128Shape_FromTable) {
       });
 }
 
-// Fabric init sizes scratch from the arch table; on the SPX table each AllToAll LL128 slot must carry a 64 MiB total.
-// The slot math is ddaLL128A2AMaxPerChunkBytes: one staging area per rank in one bank.
+// On the SPX table each AllToAll LL128 slot of the default LL128 region (RCCL_DDA_FABRIC_LL128_BUFFER_SIZE) must carry
+// a 64 MiB total at every rank count. The slot math is ddaLL128A2AMaxPerChunkBytes: one staging area per rank in one
+// bank.
 TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaFabricScratch_SpxCarriesA2aLL128Ceiling",
       []() {
+        constexpr size_t kLL128RegionDefault = 576 * kMiB;  // RCCL_DDA_FABRIC_LL128_BUFFER_SIZE default
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
         ASSERT_NE(nullptr, comm->archThresholds);
@@ -10783,13 +10994,9 @@ TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
           comm->nRanks = n;
           const size_t ceiling = rcclDdaLL128Threshold(comm, ncclFuncAlltoAll);
           ASSERT_EQ(64 * kMiB, ceiling) << n;
-          // These args mirror ddaFabricScratchSizing's call in fabric_init.cu; keep the two in step.
-          const size_t scratch = nccl_dda_detail::ddaFabricScratchSizing(
-              n, /*overrideBytes=*/-1, rcclParamDdaEnable(), rcclDdaScratchPayloadCap(comm), rcclParamDdaLL(),
-              rcclParamDdaLL128(), rcclDdaLL128Threshold(comm, ncclFuncAllReduce));
-          const size_t slotWords = dda::common::ddaLL128SlotWords(dda::common::ddaBankSize(scratch), n, 1);
+          const size_t slotWords = dda::common::ddaLL128SlotWords(dda::common::ddaBankSize(kLL128RegionDefault), n, 1);
           const size_t perPeer = (ceiling + (size_t)n - 1) / (size_t)n;
-          EXPECT_GE(dda::common::ddaLL128SlotPayloadBytes(slotWords), perPeer) << n << " ranks, scratch " << scratch;
+          EXPECT_GE(dda::common::ddaLL128SlotPayloadBytes(slotWords), perPeer) << n << " ranks";
         }
         DeleteCommWithArch(comm);
       });

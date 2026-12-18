@@ -40,11 +40,9 @@ namespace rdc {
 RDCAdminServiceImpl::RDCAdminServiceImpl() {}
 
 RDCAdminServiceImpl::~RDCAdminServiceImpl() {}
-::grpc::Status RDCAdminServiceImpl::VerifyConnection(::grpc::ServerContext* context,
+::grpc::Status RDCAdminServiceImpl::VerifyConnection(::grpc::ServerContext*,
                                                      const ::rdc::VerifyConnectionRequest* request,
                                                      ::rdc::VerifyConnectionResponse* reply) {
-  (void)context;  // Quiet warning for now
-
   reply->set_echo_magic_num(request->magic_num());
   return ::grpc::Status::OK;
 }

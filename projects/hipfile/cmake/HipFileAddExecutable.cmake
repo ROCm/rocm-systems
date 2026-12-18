@@ -52,7 +52,7 @@ function(hipfile_add_executable)
     endif()
 
     if(BUILD_TESTING)
-        target_compile_definitions(${arg_NAME} PRIVATE AIS_TESTING)
+        target_compile_definitions(${arg_NAME} PRIVATE HIPFILE_TESTING)
     endif()
 
     if(CMAKE_HIP_PLATFORM STREQUAL "amd")

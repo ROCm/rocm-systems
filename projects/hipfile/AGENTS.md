@@ -62,9 +62,7 @@ working there:
   does, rather than globally.
 - **The `AIS_*` CMake options are deprecated** aliases for the `HIPFILE_*`
   ones ([`cmake/HipFileDeprecatedOptions.cmake`](cmake/HipFileDeprecatedOptions.cmake)).
-  Don't add new `AIS_*` options or new uses of the old names. The
-  `AIS_TESTING` compile definition is separate, and is still the name the
-  code uses.
+  Don't add new `AIS_*` options or new uses of the old names.
 - **rocprofiler-sdk depends on hipFile's API dispatch table.** Its
   `hipfile/abi.cpp` checks the table's layout and version with its own
   `static_assert`s, so a change to the table can break the profiler's build
@@ -165,7 +163,9 @@ Notes:
     fastpath and once with only fallback in `HIPFILE_CAPABLE_DIR`. The
     `hipfileread-cpu-visibility` tests are skipped on GPUs whose VRAM the CPU
     can't map, and `-DHIPFILE_ALLOW_SKIP_FASTPATH_TESTS=ON` also skips its
-    fastpath run where fastpath is unavailable. The stress tests can pass for
+    fastpath run where fastpath is unavailable. A build with
+    `-DHIPFILE_USE_SANITIZERS=ON` runs them without `gdb`, since
+    LeakSanitizer can't run under ptrace. The stress tests can pass for
     a while after a bug lands, so a failure may not come from the change
     you're looking at.
 
@@ -186,7 +186,7 @@ Notes:
   reaches the system and the HIP runtime through `Context<Sys>::get()` and
   `Context<Hip>::get()` (and the library's own singletons, such as
   `Context<DriverState>`, the same way). In builds with `BUILD_TESTING` on
-  (`AIS_TESTING` defined), a test replaces one with a Google Mock object for
+  (`HIPFILE_TESTING` defined), a test replaces one with a Google Mock object for
   its lifetime: the mocks in `test/amd_detail/m*.h`, such as `MSys` in
   [`msys.h`](test/amd_detail/msys.h), hold a `ContextOverride<T>` that does
   it. Some tests share process-wide state through these singletons, so each
@@ -466,12 +466,12 @@ for, so security takes priority over speed and convenience.
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
   findings get fixed, not dismissed. The exception is findings that can't be
   fixed in the code, such as the unused static functions that GoogleTest's
-  `INSTANTIATE_TEST_SUITE_P` defines, or `ais-stats` running the program it's
-  given.
+  `INSTANTIATE_TEST_SUITE_P` defines, `ais-stats` running the program it's
+  given, or anything in `third-party/`, which is fixed upstream.
   [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
-  one query in one directory at a time, before CI uploads the results. Add
-  an entry there, with the reason, only for a finding that can't be fixed in
-  the code.
+  one query in one directory at a time (every query, for `third-party/`),
+  before CI uploads the results. Add an entry there, with the reason, only
+  for a finding that can't be fixed in the code.
 
 ## Data path performance
 
@@ -569,21 +569,20 @@ warnings have their own suppression mechanism, described under
   for the files you touched. When a check reports nothing, delete its line
   for good.
 - **include-what-you-use (IWYU)**: configure with `-DHIPFILE_USE_IWYU=ON`
-  (Clang only) in a separate build directory, since it leaves out the
-  warning flags, and build; IWYU prints the `#include` lines it suggests
-  adding or removing for each file. Unlike the other checks, it doesn't have
-  to report nothing, since some of its suggestions are wrong. Make the
-  suggestions that are right for the files you touch, and ignore the ones
-  that are wrong. Fix a suggestion that names a library's internal header,
-  rather than its public one, with a mapping in a `cmake/iwyu-*.imp` file,
-  as [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's
-  own failures, so to check that IWYU ran cleanly, build through
+  (Clang only) in a separate build directory, and build; IWYU prints the
+  `#include` lines it suggests adding or removing for each file. Unlike the
+  other checks, it doesn't have to report nothing, since some of its
+  suggestions are wrong. Make the suggestions that are right for the files
+  you touch, and ignore the ones that are wrong. Fix a suggestion that
+  names a library's internal header, rather than its public one, with a
+  mapping in a `cmake/iwyu-*.imp` file, as
+  [`cmake/iwyu-libc.imp`](cmake/iwyu-libc.imp) does. CMake hides IWYU's own
+  failures, so to check that IWYU ran cleanly, build through
   [`util/iwyu-wrapper.sh`](util/iwyu-wrapper.sh) and check the result with
   [`util/check-iwyu.sh`](util/check-iwyu.sh) (the wrapper's comments show
-  how). CI:
-  [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml), which fails
-  only when IWYU itself fails, and lists its suggestions without acting on
-  them.
+  how). CI: [hipfile-iwyu.yml](../../.github/workflows/hipfile-iwyu.yml),
+  which fails only when IWYU itself fails, and lists its suggestions without
+  acting on them.
 - **Sanitizer-clean**: the unit tests must run without a report from any
   sanitizer, and any change that involves pointers, memory, or concurrency
   must be tested this way. The sanitizers work with Clang (`amdclang++` or
@@ -611,7 +610,8 @@ warnings have their own suppression mechanism, described under
   with `ASAN_OPTIONS`, `TSAN_OPTIONS`, and the rest. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
   with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
-  under ThreadSanitizer with both, and the `state_mt` stress test with
+  under AddressSanitizer and ThreadSanitizer with both, and the `state_mt`
+  stress test under ThreadSanitizer with
   `amdclang++` on an AIS runner, since it needs a GPU.
 - **Valgrind-clean.** Valgrind's memcheck finds reads of uninitialized
   memory, which the sanitizers don't look for. Run it on the unit tests in a

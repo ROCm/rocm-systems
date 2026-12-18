@@ -124,9 +124,9 @@ def test_single_vgpr_integer_bindings_match_public_signatures(name, count, kind)
         parameters = declaration[1].split(',')
         assert len(parameters) == count + 4
         assert parameters[1].strip().startswith(mask + ' ')
-        assert 'uint32_t *const *' in parameters[3]
+        assert parameters[3].strip() == 'uint32_t *d'
         for source in parameters[4:]:
-            assert 'const uint32_t *const *' in source
+            assert re.fullmatch(r'const uint32_t \*\w+', source.strip())
     sources = [f'src{i}' for i in range(count)]
     architectures = (
         ('cdna5',)

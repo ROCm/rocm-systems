@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
-
+#include "rocjitsu/vm/amdgpu/device_cache_maintenance.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
@@ -544,8 +544,8 @@ util::FailureOr<CacheMaintenanceGroupResult> DeviceCacheCoherence::acquire_cache
     std::span<const DeviceCacheDomain> domains, DeviceCacheOperation operation,
     const PreparedWritebackResolver &resolve_writeback, util::DiagnosticEmitter emit_error) {
   util::StringDiagnostic diagnostic;
-  auto leases = acquire_prepared_cache_maintenance_group(domains, operation, resolve_writeback,
-                                                         diagnostic.emitter(), {}, false);
+  auto leases = Maintenance::acquire_prepared_group(domains, operation, resolve_writeback,
+                                                    diagnostic.emitter(), {}, false);
   if (leases.failed()) {
     return emit_error.emit() << diagnostic.message();
   }
@@ -580,13 +580,13 @@ DeviceCacheCoherence::acquire_scoped_alias_maintenance_group(
     std::span<const DeviceCacheDomain> domains, std::span<const DeviceCacheAliasScope> aliases,
     const PreparedWritebackResolver &resolve_writeback,
     const CanonicalLineWitnessResolver &resolve_witness, util::DiagnosticEmitter emit_error) {
-  return acquire_scoped_alias_maintenance_group_with_budget(
-      domains, aliases, resolve_writeback, resolve_witness, kScopedAdmissionRetryBudget,
-      emit_error);
+  return Maintenance::acquire_scoped_alias_group(
+      domains, aliases, resolve_writeback, resolve_witness,
+      Maintenance::kScopedAdmissionRetryBudget, emit_error);
 }
 
 util::FailureOr<CacheMaintenanceGroupResult>
-DeviceCacheCoherence::acquire_scoped_alias_maintenance_group_with_budget(
+DeviceCacheCoherence::Maintenance::acquire_scoped_alias_group(
     std::span<const DeviceCacheDomain> domains, std::span<const DeviceCacheAliasScope> aliases,
     const PreparedWritebackResolver &resolve_writeback,
     const CanonicalLineWitnessResolver &resolve_witness,
@@ -645,9 +645,9 @@ DeviceCacheCoherence::acquire_scoped_alias_maintenance_group_with_budget(
     }
   }
   util::StringDiagnostic diagnostic;
-  auto result = acquire_prepared_cache_maintenance_group(
-      domains, DeviceCacheOperation::WritebackInvalidate, resolve_writeback, diagnostic.emitter(),
-      aliases, true, resolve_witness, admission_retry_budget);
+  auto result = acquire_prepared_group(domains, DeviceCacheOperation::WritebackInvalidate,
+                                       resolve_writeback, diagnostic.emitter(), aliases, true,
+                                       resolve_witness, admission_retry_budget);
   if (result.failed()) {
     return emit_error.emit() << diagnostic.message();
   }
@@ -655,7 +655,7 @@ DeviceCacheCoherence::acquire_scoped_alias_maintenance_group_with_budget(
 }
 
 util::FailureOr<CacheMaintenanceGroupResult>
-DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
+DeviceCacheCoherence::Maintenance::acquire_prepared_group(
     std::span<const DeviceCacheDomain> domains, DeviceCacheOperation operation,
     const PreparedWritebackResolver &resolve_writeback, util::DiagnosticEmitter emit_error,
     std::span<const DeviceCacheAliasScope> aliases, bool scoped,

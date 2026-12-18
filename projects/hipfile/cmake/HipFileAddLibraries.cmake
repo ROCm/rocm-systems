@@ -55,7 +55,7 @@ function(hipfile_add_libraries)
     endforeach()
 
     if(BUILD_TESTING)
-        target_compile_definitions(${arg_NAME} PRIVATE AIS_TESTING)
+        target_compile_definitions(${arg_NAME} PRIVATE HIPFILE_TESTING)
     endif()
 
     if(arg_DETAIL STREQUAL "nvidia")
@@ -92,7 +92,10 @@ function(hipfile_add_libraries)
         )
         target_link_libraries(${arg_NAME} PRIVATE ${CUFILE_LIBRARY})
     endif()
-    target_link_libraries(${arg_NAME} PRIVATE hip::host)
+
+    # PUBLIC, since the public header includes <hip/hip_runtime_api.h>,
+    # which needs hip::host's include directory and platform definition
+    target_link_libraries(${arg_NAME} PUBLIC hip::host)
 
     # Add link options (mainly for hardening)
     check_linker_flag(CXX "-Wl,-z,noexecstack" LINKER_SUPPORTS_NOEXECSTACK)

@@ -109,6 +109,14 @@ void ExpectNoFabricResources(const ncclComm& comm) {
   EXPECT_FALSE(comm.ddaScratchIsVmm);
   EXPECT_EQ(comm.ddaPeerPtrsDev, nullptr);
   EXPECT_EQ(comm.ddaPeerPtrsHost, nullptr);
+  EXPECT_EQ(comm.ddaFabricScratchBase, nullptr);
+  EXPECT_EQ(comm.ddaFabricScratchTotalBytes, 0u);
+  for (const ncclDdaScratchRegion* region : {&comm.ddaRegionLL, &comm.ddaRegionLL128}) {
+    EXPECT_EQ(region->self, nullptr);
+    EXPECT_EQ(region->bytes, 0u);
+    EXPECT_EQ(region->peersDev, nullptr);
+    EXPECT_EQ(region->peersHost, nullptr);
+  }
   EXPECT_EQ(comm.ddaFabricBarrierState, nullptr);
   EXPECT_EQ(comm.ddaLLEpochDev, nullptr);
   EXPECT_EQ(comm.ddaLLEpochLen, 0);
@@ -191,8 +199,12 @@ class FabricInitMicrotest : public FabricLedgerTest {
     // Host-to-host copies must land inside a tracked host block.
     g_hipMemcpy = g_hostAllocs.GuardHostCopies(g_hipMemcpy);
     g_loadParam = [this](const char* name, int64_t deftVal) {
-      const bool unset = !bufferSize_.has_value() || std::string(name) != "RCCL_DDA_FABRIC_BUFFER_SIZE";
-      return unset ? deftVal : *bufferSize_;
+      const std::string param(name);
+      const std::optional<int64_t>* size = param == "RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE"  ? &bufferSize_
+                                           : param == "RCCL_DDA_FABRIC_LL_BUFFER_SIZE"    ? &llBytes_
+                                           : param == "RCCL_DDA_FABRIC_LL128_BUFFER_SIZE" ? &ll128Bytes_
+                                                                                          : nullptr;
+      return size != nullptr && size->has_value() ? **size : deftVal;
     };
 
     comm_ = std::make_unique<ncclComm>();
@@ -240,11 +252,22 @@ class FabricInitMicrotest : public FabricLedgerTest {
   // Peers publish these block caps and this rank's scratch size.
   void SetPeerBlockCaps(std::vector<int> caps) {
     std::vector<nccl_dda_detail::DdaFabricInitInfo> infos;
-    for (int cap : caps) infos.push_back({static_cast<uint64_t>(*bufferSize_), cap, 0});
+    for (int cap : caps) infos.push_back({ScratchBytes(), cap, 0});
     SetPeerInfos(infos);
   }
 
-  std::optional<int64_t> bufferSize_ = kScratchBytes;  // RCCL_DDA_FABRIC_BUFFER_SIZE
+  // The scratch size this rank publishes: every region at its CVAR size.
+  uint64_t ScratchBytes() const {
+    const int64_t requested[nccl_dda_detail::kDdaRegionCount] = {bufferSize_.value_or(0), llBytes_.value_or(0),
+                                                                 ll128Bytes_.value_or(0)};
+    return nccl_dda_detail::ddaFabricRegionLayout(requested).total;
+  }
+
+  // Region CVARs. Only the Simple region is non-empty by default, so the scratch is kScratchBytes and the Simple
+  // region (the legacy ddaScratch fields) is the whole allocation; region tests set the others.
+  std::optional<int64_t> bufferSize_ = kScratchBytes;  // RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE
+  std::optional<int64_t> llBytes_ = 0;                 // RCCL_DDA_FABRIC_LL_BUFFER_SIZE
+  std::optional<int64_t> ll128Bytes_ = 0;              // RCCL_DDA_FABRIC_LL128_BUFFER_SIZE
   std::unique_ptr<ncclMemManager> manager_;  // outlives TearDown
   std::unique_ptr<ncclComm> comm_;
 };
@@ -298,8 +321,8 @@ INSTANTIATE_TEST_SUITE_P(
     ParamName<SkipCase>);
 
 // These checks are local (env, VMM), so a peer may still pass them. The rank
-// publishes that it cannot set up the fabric path on the first gather, and
-// every rank falls back after it.
+// publishes that it cannot set up the fabric path on the init-info gather, after
+// the region-size gather, and every rank falls back after it.
 class FabricInitLocalSkipMicrotest : public FabricInitMicrotest, public ::testing::WithParamInterface<SkipCase> {};
 
 TEST_P(FabricInitLocalSkipMicrotest, CommInit_LocallyIneligible_PublishesItThenFallsBackWithoutAllocating) {
@@ -316,7 +339,7 @@ TEST_P(FabricInitLocalSkipMicrotest, CommInit_LocallyIneligible_PublishesItThenF
 
   EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
 
-  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(gather.calls, 2);  // region sizes, then init info
   ASSERT_EQ(published.size(), 1u);
   EXPECT_EQ(published[0].scratchBytes, 0u);
   EXPECT_EQ(published[0].blocksCap, 0);
@@ -327,7 +350,7 @@ TEST_P(FabricInitLocalSkipMicrotest, CommInit_LocallyIneligible_PublishesItThenF
 
 INSTANTIATE_TEST_SUITE_P(
     FabricInitLocalSkip, FabricInitLocalSkipMicrotest,
-    ::testing::Values(SkipCase{"BufferSizeZero", [](ncclComm*, std::optional<int64_t>* bytes) { *bytes = 0; }},
+    ::testing::Values(SkipCase{"AllRegionsZero", [](ncclComm*, std::optional<int64_t>* bytes) { *bytes = 0; }},
                       SkipCase{"DdaDisabled",
                                [](ncclComm*, std::optional<int64_t>* bytes) {
                                  bytes->reset();
@@ -338,7 +361,7 @@ INSTANTIATE_TEST_SUITE_P(
     ParamName<SkipCase>);
 
 // A peer that cannot set up the fabric path, or sized its scratch differently,
-// makes this rank fall back after the first gather too, before it allocates.
+// makes this rank fall back after the init-info gather too, before it allocates.
 struct PeerInfoCase {
   const char* name;
   std::vector<nccl_dda_detail::DdaFabricInitInfo> infos;  // this rank's own slot is ignored
@@ -356,7 +379,7 @@ TEST_P(FabricInitPeerInfoMicrotest, CommInit_PeerCannotAgree_FallsBackAfterTheFi
 
   EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
 
-  EXPECT_EQ(gather.calls, 1);
+  EXPECT_EQ(gather.calls, 2);  // region sizes, then init info
   EXPECT_EQ(create.calls, 0);
   EXPECT_EQ(malloc.calls, 0);
   ExpectNoFabricState(*comm_);
@@ -377,6 +400,54 @@ INSTANTIATE_TEST_SUITE_P(
         PeerInfoCase{"PeerCapZero", {{kBytes, kCuCount, 0}, {}, {kBytes, 0, 0}, {kBytes, kCuCount, 0}}},
         PeerInfoCase{"PeerCapNegative", {{kBytes, kCuCount, 0}, {}, {kBytes, kCuCount, 0}, {kBytes, -1, 0}}}),
     ParamName<PeerInfoCase>);
+
+// ---------------------------------------------------------------------------
+// ddaFabricHierScaleIn
+// ---------------------------------------------------------------------------
+
+// Each rank is {hostHash, busId}. The partitions of one device share a host and a bus id up to its low nibble.
+int HierScaleInOf(const std::vector<std::pair<uint64_t, int64_t>>& ranks) {
+  std::vector<ncclPeerInfo> peers(ranks.size());
+  for (size_t r = 0; r < ranks.size(); ++r) {
+    peers[r].hostHash = ranks[r].first;
+    peers[r].busId = ranks[r].second;
+  }
+  auto comm = std::make_unique<ncclComm>();
+  comm->nRanks = static_cast<int>(ranks.size());
+  comm->peerInfo = peers.data();
+  return ddaFabricHierScaleIn(comm.get());
+}
+
+TEST(FabricInitHierScaleInMicrotest, EqualGroupsOfConsecutivePartitions_ReturnsRanksPerDevice) {
+  // Two hosts of two DPX devices each.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x200}, {1, 0x201},
+                           {2, 0x100}, {2, 0x101}, {2, 0x200}, {2, 0x201}}),
+            2);
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x102}, {1, 0x103},
+                           {1, 0x200}, {1, 0x201}, {1, 0x202}, {1, 0x203}}),
+            4);
+}
+
+TEST(FabricInitHierScaleInMicrotest, NotGroupedByDevice_ReturnsZero) {
+  // One rank per device (SPX).
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x200}, {1, 0x300}, {1, 0x400}}), 0);
+  // Every rank on one device.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x102}, {1, 0x103}}), 0);
+  // Groups of unequal size.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x200}, {1, 0x300}, {1, 0x301}, {1, 0x400}}), 0);
+  // Partitions of a device not consecutive.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x200}, {1, 0x101}, {1, 0x201}}), 0);
+  // Same bus id on different hosts is two devices.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {2, 0x101}, {1, 0x200}, {2, 0x201}}), 0);
+}
+
+TEST(FabricInitHierScaleInMicrotest, TooFewRanksOrNoPeerInfo_ReturnsZero) {
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}}), 0);
+  auto comm = std::make_unique<ncclComm>();
+  comm->nRanks = 8;
+  comm->peerInfo = nullptr;
+  EXPECT_EQ(ddaFabricHierScaleIn(comm.get()), 0);
+}
 
 // ---------------------------------------------------------------------------
 // ncclDdaFabricCommInit: success
@@ -423,52 +494,142 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_GathersOverTheCommsBoots
   for (void* state : gatherStates_) EXPECT_EQ(state, kBootstrap);
 }
 
-TEST_F(FabricInitCommInitMicrotest, CommInit_BufferSizeUnset_SizesScratchFromDdaPayloadCap) {
-  bufferSize_.reset();
-  g_rcclParamDdaLL = 0;
-  g_rcclParamDdaLL128 = 0;
-  // Not a page multiple.
-  constexpr size_t kPayloadCap = 3 * kPage + 100;
-  ScopedHook cap(g_rcclDdaScratchPayloadCap, [](const ncclComm*) { return kPayloadCap; });
-
+// Every region at its CVAR size, in protocol order kDdaFabricRegionGap apart at the same offsets on every rank; each
+// region's peer table points at that offset in each rank's mapping of the one scratch allocation.
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_SitAtTheirOffsetsInOneAllocation) {
+  bufferSize_ = 2 * kPage;
+  llBytes_ = kPage + 100;  // rounds up to the region granule
+  ll128Bytes_ = 4 * kPage;
   ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
 
-  EXPECT_EQ(comm_->ddaScratchBytes, kPayloadCap);
+  constexpr size_t kGap = nccl_dda_detail::kDdaFabricRegionGap;
+  char* const base = static_cast<char*>(comm_->ddaFabricScratchBase);
+  ASSERT_NE(base, nullptr);
+  EXPECT_EQ(comm_->ddaFabricScratchTotalBytes, 8 * kPage + 2 * kGap);
+  EXPECT_EQ(comm_->ddaScratch, base);
+  EXPECT_EQ(comm_->ddaScratchBytes, 2 * kPage);
+  EXPECT_EQ(comm_->ddaRegionLL.self, base + 2 * kPage + kGap);
+  EXPECT_EQ(comm_->ddaRegionLL.bytes, 2 * kPage);
+  EXPECT_EQ(comm_->ddaRegionLL128.self, base + 4 * kPage + 2 * kGap);
+  EXPECT_EQ(comm_->ddaRegionLL128.bytes, 4 * kPage);
+
+  auto* handler = comm_->ddaFabricMemHandler;
+  const struct {
+    const char* name;
+    void* peersDev;
+    void* const* peersHost;
+    size_t offset;
+  } regions[] = {{"Simple", comm_->ddaPeerPtrsDev, comm_->ddaPeerPtrsHost, 0},
+                 {"LL", comm_->ddaRegionLL.peersDev, comm_->ddaRegionLL.peersHost, 2 * kPage + kGap},
+                 {"LL128", comm_->ddaRegionLL128.peersDev, comm_->ddaRegionLL128.peersHost, 4 * kPage + 2 * kGap}};
+  for (const auto& region : regions) {
+    auto* const* dev = static_cast<void* const*>(region.peersDev);  // host stand-in
+    ASSERT_NE(dev, nullptr) << region.name;
+    ASSERT_NE(region.peersHost, nullptr) << region.name;
+    for (int i = 0; i < kNRanks; ++i) {
+      void* peerBase = base;
+      if (i != kRank) ASSERT_EQ(handler->getPeerDeviceMemPtr(i, &peerBase), ncclSuccess);
+      void* expected = static_cast<char*>(peerBase) + region.offset;
+      EXPECT_EQ(dev[i], expected) << region.name << " rank " << i;
+      EXPECT_EQ(region.peersHost[i], expected) << region.name << " rank " << i;
+    }
+  }
 }
 
-TEST_F(FabricInitCommInitMicrotest, CommInit_BufferSizeUnset_SizesScratchForTheAllReduceLL128Threshold) {
-  bufferSize_.reset();
-  g_rcclParamDdaLL = 0;
-  g_rcclParamDdaLL128 = 1;
-  constexpr size_t kPayloadCap = kPage;
-  constexpr size_t kLL128Threshold = 1024 * 1024;
-  ScopedHook cap(g_rcclDdaScratchPayloadCap, [](const ncclComm*) { return kPayloadCap; });
-  ScopedHook ll128(g_rcclDdaLL128Threshold, [](const ncclComm*, ncclFunc_t func) {
-    EXPECT_EQ(func, ncclFuncAllReduce);
-    return kLL128Threshold;
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_ZeroSizedRegionStaysEmpty) {
+  ll128Bytes_ = kPage;
+  ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+
+  EXPECT_EQ(comm_->ddaRegionLL.self, nullptr);
+  EXPECT_EQ(comm_->ddaRegionLL.bytes, 0u);
+  EXPECT_EQ(comm_->ddaRegionLL.peersDev, nullptr);
+  EXPECT_EQ(comm_->ddaRegionLL.peersHost, nullptr);
+  EXPECT_NE(comm_->ddaRegionLL128.peersDev, nullptr);
+  EXPECT_EQ(comm_->ddaFabricScratchTotalBytes,
+            static_cast<size_t>(kScratchBytes) + nccl_dda_detail::kDdaFabricRegionGap + kPage);
+}
+
+// Only the Simple region empty: the LL and LL128 tiers keep their regions and fabric DDA still comes up.
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_SimpleRegionZeroKeepsTheOthers) {
+  bufferSize_ = 0;
+  llBytes_ = kPage;
+  ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+
+  EXPECT_NE(comm_->ddaFabricMemHandler, nullptr);
+  EXPECT_EQ(comm_->ddaScratch, nullptr);
+  EXPECT_EQ(comm_->ddaScratchBytes, 0u);
+  EXPECT_EQ(comm_->ddaPeerPtrsDev, nullptr);
+  EXPECT_EQ(comm_->ddaRegionLL.self, comm_->ddaFabricScratchBase);
+  EXPECT_EQ(comm_->ddaRegionLL.bytes, kPage);
+}
+
+// A peer with a different region layout would address this rank's scratch at the wrong offsets: skip the fabric path
+// before allocating anything.
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_PeerLayoutMismatch_SkipsWithoutAllocating) {
+  auto mirror = g_bootstrapAllGather;
+  ScopedHook gather(g_bootstrapAllGather, [this, mirror](void* state, void* allData, int size) {
+    const ncclResult_t result = mirror(state, allData, size);
+    if (result == ncclSuccess && size == static_cast<int>(nccl_dda_detail::kDdaRegionCount * sizeof(uint64_t))) {
+      const int peer = PeerRanks(comm_->nRanks, comm_->rank).front();
+      static_cast<uint64_t*>(allData)[peer * nccl_dda_detail::kDdaRegionCount + nccl_dda_detail::kDdaRegionLL] +=
+          nccl_dda_detail::kDdaFabricRegionAlign;
+    }
+    return result;
   });
+  ScopedHook create(g_hipMemCreate, g_hipMemCreate);  // count only
 
-  ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+  EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
 
-  const size_t expected = nccl_dda_detail::ddaFabricScratchSizing(kNRanks, -1, 1, kPayloadCap, 0, 1, kLL128Threshold);
-  ASSERT_GT(expected, kPayloadCap);
-  EXPECT_EQ(comm_->ddaScratchBytes, expected);
+  ExpectNoFabricState(*comm_);
+  EXPECT_EQ(create.calls, 0);
 }
 
-TEST_F(FabricInitCommInitMicrotest, CommInit_BufferSizeUnset_SizesScratchForTheLLSlots) {
-  comm_->nRanks = 2;  // keeps the LL floor (2 banks * nRanks * 32 MiB) small
-  comm_->clique.size = 2;
-  bufferSize_.reset();
-  g_rcclParamDdaLL = 1;
-  g_rcclParamDdaLL128 = 0;
-  constexpr size_t kPayloadCap = kPage;
-  ScopedHook cap(g_rcclDdaScratchPayloadCap, [](const ncclComm*) { return kPayloadCap; });
+// A rank with every region disabled still joins the region-size gather, so peers that have regions see the mismatch
+// and skip instead of waiting there for it. It then skips too, without allocating.
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_EveryRegionDisabled_StillJoinsTheSizeGather) {
+  bufferSize_ = 0;
+  int sizeGathers = 0;
+  auto mirror = g_bootstrapAllGather;
+  ScopedHook gather(g_bootstrapAllGather, [this, mirror, &sizeGathers](void* state, void* allData, int size) {
+    const ncclResult_t result = mirror(state, allData, size);
+    if (result == ncclSuccess && size == static_cast<int>(nccl_dda_detail::kDdaRegionCount * sizeof(uint64_t))) {
+      ++sizeGathers;
+      for (int peer : PeerRanks(comm_->nRanks, comm_->rank)) {
+        static_cast<uint64_t*>(allData)[peer * nccl_dda_detail::kDdaRegionCount + nccl_dda_detail::kDdaRegionSimple] =
+            static_cast<uint64_t>(kScratchBytes);
+      }
+    }
+    return result;
+  });
+  ScopedHook create(g_hipMemCreate, g_hipMemCreate);  // count only
 
-  ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+  EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
 
-  const size_t expected = nccl_dda_detail::ddaFabricScratchSizing(2, -1, 1, kPayloadCap, 1, 0, 0);
-  ASSERT_GT(expected, kPayloadCap);
-  EXPECT_EQ(comm_->ddaScratchBytes, expected);
+  EXPECT_EQ(sizeGathers, 1);
+  ExpectNoFabricState(*comm_);
+  EXPECT_EQ(create.calls, 0);
+}
+
+// The other side of the same mix: this rank has regions and a peer has every region disabled. This rank sees the
+// mismatch and skips without allocating.
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_PeerWithEveryRegionDisabled_SkipsWithoutAllocating) {
+  auto mirror = g_bootstrapAllGather;
+  ScopedHook gather(g_bootstrapAllGather, [this, mirror](void* state, void* allData, int size) {
+    const ncclResult_t result = mirror(state, allData, size);
+    if (result == ncclSuccess && size == static_cast<int>(nccl_dda_detail::kDdaRegionCount * sizeof(uint64_t))) {
+      const int peer = PeerRanks(comm_->nRanks, comm_->rank).front();
+      for (int i = 0; i < nccl_dda_detail::kDdaRegionCount; ++i) {
+        static_cast<uint64_t*>(allData)[peer * nccl_dda_detail::kDdaRegionCount + i] = 0;
+      }
+    }
+    return result;
+  });
+  ScopedHook create(g_hipMemCreate, g_hipMemCreate);  // count only
+
+  EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+
+  ExpectNoFabricState(*comm_);
+  EXPECT_EQ(create.calls, 0);
 }
 
 TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_PeersMapTheWholeScratch) {
@@ -719,19 +880,20 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_PeerNotReady_FallsBackWithoutFabric
   EXPECT_TRUE(AllReleased());
 }
 
-// Bootstrap gathers of a successful init, in order: C = DdaFabricInitInfo,
-// I = sizeof(int), E = handle exchange. Init info (scratch size, block cap),
-// scratch ok, scratch exchange and its vote, barrier ok, barrier exchange and
-// its vote, ready.
-constexpr char kInitGathers[] = "CIEIIEII";
+// Bootstrap gathers of a successful init, in order: R = region sizes,
+// C = DdaFabricInitInfo, I = sizeof(int), E = handle exchange. Region sizes,
+// init info (scratch size, block cap), scratch ok, scratch exchange and its vote,
+// barrier ok, barrier exchange and its vote, ready.
+constexpr char kInitGathers[] = "RCIEIIEII";
 
-constexpr char kScratchOkFails[] = "CI";
-constexpr char kScratchExportFails[] = "CIE";  // a size-0 entry fails the exchange on every rank
-constexpr char kScratchVoteFails[] = "CIEI";
-constexpr char kBarrierOkFails[] = "CIEIII";  // then ready
-constexpr char kBarrierExportFails[] = "CIEIIEI";
+constexpr char kScratchOkFails[] = "RCI";
+constexpr char kScratchExportFails[] = "RCIE";  // a size-0 entry fails the exchange on every rank
+constexpr char kScratchVoteFails[] = "RCIEI";
+constexpr char kBarrierOkFails[] = "RCIEIII";  // then ready
+constexpr char kBarrierExportFails[] = "RCIEIIEI";
 
 std::string GatherKind(int size) {
+  if (size == static_cast<int>(nccl_dda_detail::kDdaRegionCount * sizeof(uint64_t))) return "R";
   if (size == static_cast<int>(sizeof(nccl_dda_detail::DdaFabricInitInfo))) return "C";
   return size == static_cast<int>(sizeof(int)) ? "I" : "E";
 }
@@ -739,7 +901,7 @@ std::string GatherKind(int size) {
 // Gathers when some rank publishes 0 on gather `notOkAt`. A failure inside the
 // barrier setup (its ok flag or its exchange vote) still reaches the ready gather.
 std::string GathersWhenNotOkAt(size_t notOkAt) {
-  return std::string(kInitGathers, notOkAt + 1) + (notOkAt == 4 || notOkAt == 6 ? "I" : "");
+  return std::string(kInitGathers, notOkAt + 1) + (notOkAt == 5 || notOkAt == 7 ? "I" : "");
 }
 
 TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_MakesTheAgreedGatherSequence) {
@@ -784,13 +946,13 @@ TEST_P(FabricInitPeerNotOkMicrotest, CommInit_PeerNotOk_MakesTheFailingPeersGath
   EXPECT_TRUE(AllReleased());
 }
 
-INSTANTIATE_TEST_SUITE_P(FabricInitAgreement, FabricInitPeerNotOkMicrotest, ::testing::Values(1, 3, 4, 6),
+INSTANTIATE_TEST_SUITE_P(FabricInitAgreement, FabricInitPeerNotOkMicrotest, ::testing::Values(2, 4, 5, 7),
                          [](const ::testing::TestParamInfo<size_t>& info) {
                            switch (info.param) {
-                             case 1: return std::string("ScratchOk");
-                             case 3: return std::string("ScratchExchangeVote");
-                             case 4: return std::string("BarrierFlagsOk");
-                             case 6: return std::string("BarrierExchangeVote");
+                             case 2: return std::string("ScratchOk");
+                             case 4: return std::string("ScratchExchangeVote");
+                             case 5: return std::string("BarrierFlagsOk");
+                             case 7: return std::string("BarrierExchangeVote");
                              default: return "Gather" + std::to_string(info.param);
                            }
                          });
@@ -802,7 +964,7 @@ INSTANTIATE_TEST_SUITE_P(FabricInitAgreement, FabricInitPeerNotOkMicrotest, ::te
 // Current behaviour: a failed ok gather takes the fallback path, which returns
 // ncclSuccess, so init silently continues without the fabric path.
 TEST_F(FabricInitCommInitMicrotest, CommInit_AgreementGatherFails_FallsBackWithoutFabricStateOrLeaks) {
-  constexpr size_t kScratchOkGather = 1;
+  constexpr size_t kScratchOkGather = 2;
   std::string gathers;
   auto mirror = g_bootstrapAllGather;
   ScopedHook gather(g_bootstrapAllGather, [&gathers, mirror](void* state, void* allData, int size) {
@@ -978,6 +1140,38 @@ INSTANTIATE_TEST_SUITE_P(
         FailCase{"ZeroFillSync", [] { FailFabricZeroFillSync(); }, kInitGathers}),
     ParamName<FailCase>);
 
+// A rank whose LL or LL128 peer table fails after the Simple region's tables are built still makes every gather,
+// votes not-ready, and frees the regions it built.
+class FabricInitRegionFailMicrotest : public FabricInitMicrotest, public ::testing::WithParamInterface<int> {};
+
+TEST_P(FabricInitRegionFailMicrotest, CommInit_LaterRegionTableFails_MakesTheAgreedGathersAndFreesEveryRegion) {
+  llBytes_ = kPage;
+  ll128Bytes_ = kPage;
+  // Init allocates one kPeerTableBytes table per region, Simple then LL then LL128, before the barrier's.
+  const int failAt = GetParam();
+  FailWhen(
+      g_hipMalloc,
+      [failAt, calls = 0](void**, size_t size) mutable { return size == kPeerTableBytes && ++calls == failAt; },
+      hipErrorOutOfMemory);
+  std::string gathers;
+  auto mirror = g_bootstrapAllGather;
+  ScopedHook gather(g_bootstrapAllGather, [&gathers, mirror](void* state, void* allData, int size) {
+    gathers += GatherKind(size);
+    return mirror(state, allData, size);
+  });
+
+  EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+
+  EXPECT_EQ(gathers, kInitGathers);  // the failure goes into the ready vote
+  ExpectNoFabricState(*comm_);
+  EXPECT_TRUE(AllReleased());
+}
+
+INSTANTIATE_TEST_SUITE_P(FabricInitRegionFail, FabricInitRegionFailMicrotest, ::testing::Values(2, 3),
+                         [](const ::testing::TestParamInfo<int>& info) {
+                           return std::string(info.param == 2 ? "LLPeerTable" : "LL128PeerTable");
+                         });
+
 // ---------------------------------------------------------------------------
 // ncclDdaFabricCommFini
 // ---------------------------------------------------------------------------
@@ -989,6 +1183,18 @@ TEST_F(FabricInitCommFiniMicrotest, CommFini_NullComm_ReturnsSuccess) {
 TEST_F(FabricInitCommFiniMicrotest, CommFini_AfterInit_ReleasesEverythingAndClearsFabricState) {
   ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
   ASSERT_NE(comm_->ddaScratch, nullptr);
+
+  EXPECT_EQ(ncclDdaFabricCommFini(comm_.get()), ncclSuccess);
+
+  ExpectNoFabricResources(*comm_);
+  EXPECT_TRUE(AllReleased());
+}
+
+TEST_F(FabricInitCommFiniMicrotest, CommFini_AfterInitWithEveryRegion_ReleasesEveryRegionAndTheScratch) {
+  llBytes_ = kPage;
+  ll128Bytes_ = kPage;
+  ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+  ASSERT_NE(comm_->ddaRegionLL128.peersDev, nullptr);
 
   EXPECT_EQ(ncclDdaFabricCommFini(comm_.get()), ncclSuccess);
 

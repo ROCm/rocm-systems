@@ -161,8 +161,8 @@
 /projects/rocprofiler-systems/**/.readthedocs.yaml                    @ROCm/rocprof-sys @jrmadsen @ROCm/rocm-documentation
 /projects/rocprofiler-systems/docs/                                   @ROCm/rocprof-sys @jrmadsen @ROCm/rocm-documentation
 
-/projects/rocr-runtime/**/*.md                                        @kentrussell @dayatsin-amd @ROCm/rocm-documentation
-/projects/rocr-runtime/**/*.rst                                       @kentrussell @dayatsin-amd @ROCm/rocm-documentation
+/projects/rocr-runtime/**/*.md                                        @kentrussell @dayatsin-amd @shwetagkhatri @ROCm/rocm-documentation
+/projects/rocr-runtime/**/*.rst                                       @kentrussell @dayatsin-amd @shwetagkhatri @ROCm/rocm-documentation
 /projects/rocr-runtime/**/.readthedocs.yaml                           @kentrussell @dayatsin-amd @ROCm/rocm-documentation
 
 /projects/rocdecode/**/*.md                                           @ROCm/rocdecode-docs-reviewers

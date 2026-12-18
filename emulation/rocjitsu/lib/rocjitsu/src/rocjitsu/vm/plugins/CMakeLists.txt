@@ -34,6 +34,13 @@ rj_add_object_library(
     instruction_mix/plugin.cpp
 )
 
+rj_add_object_library(
+    rocjitsu_plugin_lds_banks
+    lds_banks/plugin.cpp
+    lds_banks/bank_model.cpp
+)
+target_link_libraries(rocjitsu_plugin_lds_banks PRIVATE flatbuffers)
+
 if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     rj_add_object_library(
         rocjitsu_plugin_perfsim
@@ -166,6 +173,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # the soname from that name, so the output name must carry the hyphen too.
     rj_add_plugin_so(instruction-mix rocjitsu_plugin_instruction_mix
         ${CMAKE_CURRENT_SOURCE_DIR}/instruction_mix/plugin_export.cpp
+    )
+    rj_add_plugin_so(lds-banks rocjitsu_plugin_lds_banks
+        ${CMAKE_CURRENT_SOURCE_DIR}/lds_banks/plugin_export.cpp
     )
     if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
         rj_add_plugin_so(perfsim rocjitsu_plugin_perfsim
