@@ -3002,12 +3002,16 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
         '_gfx950'
         if arch == 'cdna4'
         else (
-            '_gfx942'
-            if older or arch == 'cdna3'
+            '_gfx908'
+            if older and not ldexp
             else (
-                '_gfx1250'
-                if legacy_preop
-                else '_gfx12' if arch in ('rdna4', 'cdna5') else ''
+                '_gfx942'
+                if older or arch == 'cdna3'
+                else (
+                    '_gfx1250'
+                    if legacy_preop
+                    else '_gfx12' if arch in ('rdna4', 'cdna5') else ''
+                )
             )
         )
     )

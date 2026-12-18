@@ -5279,7 +5279,7 @@ def test_older_trig_preop_reuses_legacy_table_alongside_ldexp(arch):
     body = gen_float64_word(
         context(arch, 'V_TRIG_PREOP_F64', ['dst'], ['src', 'selector'], is_vop3=True)
     )
-    assert_routes_to(body, 'rj_internal_arith_v_trig_preop_f64', '_gfx942')
+    assert_routes_to(body, 'rj_internal_arith_v_trig_preop_f64', '_gfx908')
     if arch in ('rdna1', 'rdna2'):
         assert_routes_to(body, 'rj_internal_arith_v_trig_preop_f64')
         assert '/*preop_rounding=*/legacy_numeric' in body

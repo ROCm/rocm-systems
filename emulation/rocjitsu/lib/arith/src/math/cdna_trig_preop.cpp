@@ -128,7 +128,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
 } // namespace
 
 // Evaluate inherited CDNA range-reduction pieces; FP status is unused.
-int rj_internal_arith_v_trig_preop_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+int rj_internal_arith_v_trig_preop_f64_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
                                                   uint32_t * /*state*/) {
@@ -136,7 +136,7 @@ int rj_internal_arith_v_trig_preop_f64_w32_gfx942(uint64_t flags, uint32_t exec_
 }
 
 // Evaluate inherited CDNA range-reduction pieces; FP status is unused.
-int rj_internal_arith_v_trig_preop_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+int rj_internal_arith_v_trig_preop_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
                                                   uint32_t * /*state*/) {

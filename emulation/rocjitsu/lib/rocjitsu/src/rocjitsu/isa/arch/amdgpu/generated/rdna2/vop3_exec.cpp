@@ -2005,9 +2005,9 @@ void VTrigPreopF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float64_word(wf,
-                                      legacy_numeric ? rj_internal_arith_v_trig_preop_f64_w32_gfx942
+                                      legacy_numeric ? rj_internal_arith_v_trig_preop_f64_w32_gfx908
                                                      : rj_internal_arith_v_trig_preop_f64_w32,
-                                      legacy_numeric ? rj_internal_arith_v_trig_preop_f64_w64_gfx942
+                                      legacy_numeric ? rj_internal_arith_v_trig_preop_f64_w64_gfx908
                                                      : rj_internal_arith_v_trig_preop_f64_w64,
                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, true,
                                       /*ldexp=*/false, /*preop_rounding=*/legacy_numeric);
