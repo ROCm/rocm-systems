@@ -327,6 +327,16 @@ ParserResult Av1VideoParser::NotifyNewSequence(Av1SequenceHeader *p_seq_header, 
 
     video_format_params_.reconfig_options = ROCDEC_RECONFIG_NEW_SURFACES;
     video_format_params_.video_signal_description = {0};
+    video_format_params_.video_signal_description.video_format =
+        5; // Unspecified, AV1 does not code it
+    video_format_params_.video_signal_description.video_full_range_flag =
+        p_seq_header->color_config.color_range;
+    video_format_params_.video_signal_description.color_primaries =
+        p_seq_header->color_config.color_primaries;
+    video_format_params_.video_signal_description.transfer_characteristics =
+        p_seq_header->color_config.transfer_characteristics;
+    video_format_params_.video_signal_description.matrix_coefficients =
+        p_seq_header->color_config.matrix_coefficients;
     video_format_params_.seqhdr_data_length = 0;
 
     // callback function with RocdecVideoFormat params filled out

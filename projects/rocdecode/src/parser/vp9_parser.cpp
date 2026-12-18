@@ -269,6 +269,21 @@ ParserResult Vp9VideoParser::NotifyNewSequence(Vp9UncompressedHeader *p_uncomp_h
 
     video_format_params_.reconfig_options = reconfig_option_;
     video_format_params_.video_signal_description = {0};
+    // VP9 codes only a color space and a range. Report the matrix coefficients
+    // of that color space in the code points AVC, HEVC and AV1 use, and leave
+    // what VP9 does not code as unspecified.
+    static constexpr uint8_t kMatrixCoefficients[8] = {
+        2, 5, 1, 6, 7, 9, 2, 0}; // indexed by color_space
+    video_format_params_.video_signal_description.video_format =
+        5; // Unspecified
+    video_format_params_.video_signal_description.video_full_range_flag =
+        p_uncomp_header->color_config.color_range;
+    video_format_params_.video_signal_description.color_primaries =
+        2; // Unspecified
+    video_format_params_.video_signal_description.transfer_characteristics =
+        2; // Unspecified
+    video_format_params_.video_signal_description.matrix_coefficients =
+        kMatrixCoefficients[p_uncomp_header->color_config.color_space & 7];
     video_format_params_.seqhdr_data_length = 0;
 
     // callback function with RocdecVideoFormat params filled out
@@ -589,6 +604,7 @@ ParserResult Vp9VideoParser::ParseUncompressedHeaderBody(uint8_t *p_stream, size
                 }                
             } else {
                 p_uncomp_header->color_config.color_space = CS_BT_601;
+                p_uncomp_header->color_config.color_range = 0;
                 p_uncomp_header->color_config.subsampling_x = 1;
                 p_uncomp_header->color_config.subsampling_y = 1;
                 p_uncomp_header->color_config.bit_depth = 8;
