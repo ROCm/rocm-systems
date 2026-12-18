@@ -44,8 +44,8 @@ template <bool Saturate> [[gnu::always_inline]] inline __m256i wmma_narrow_f16(_
 template <bool Bf16, int Lanes, bool Rdna3, bool Packed>
 [[gnu::always_inline]] inline void wmma_load_acc(__m512 (&acc)[16], uint32_t mods,
                                                  const uint32_t *const *c) {
-  const __m512i keep = _mm512_set1_epi32(mods & RJ_ARITH_WMMA_ABS_C ? INT32_MAX : -1);
-  const __m512i sign = _mm512_set1_epi32(mods & RJ_ARITH_WMMA_NEG_C ? INT32_MIN : 0);
+  const __m512i keep = _mm512_set1_epi32(mods & RJ_INTERNAL_ARITH_WMMA_ABS_C ? INT32_MAX : -1);
+  const __m512i sign = _mm512_set1_epi32(mods & RJ_INTERNAL_ARITH_WMMA_NEG_C ? INT32_MIN : 0);
   auto finalize = [&](__m512i bits) -> __m512 {
     // (bits & keep) ^ sign in one instruction (ternary logic 0x6a = C ^ (A & B)).
     return _mm512_castsi512_ps(_mm512_ternarylogic_epi32(bits, keep, sign, 0x6a));
@@ -63,7 +63,7 @@ template <bool Bf16, int Lanes, bool Rdna3, bool Packed>
       acc[row + 1] = finalize(hi);
     }
   } else {
-    const int shift = (Packed && Rdna3 && (mods & RJ_ARITH_WMMA_HIGH_C_D)) ? 16 : 0;
+    const int shift = (Packed && Rdna3 && (mods & RJ_INTERNAL_ARITH_WMMA_HIGH_C_D)) ? 16 : 0;
     // Constant row indices keep the sixteen accumulators in vector registers.
     RJ_ARITH_UNROLL(16)
     for (int row = 0; row < 16; ++row) {
@@ -100,7 +100,7 @@ template <bool Bf16, int Lanes, bool Rdna3, bool Packed, bool Saturate>
       }
     }
   } else if constexpr (Rdna3) {
-    const bool high = (mods & RJ_ARITH_WMMA_HIGH_C_D) != 0;
+    const bool high = (mods & RJ_INTERNAL_ARITH_WMMA_HIGH_C_D) != 0;
     for (int reg = 0; reg < Registers; ++reg) {
       for (int group = 0; group < Lanes / 16; ++group) {
         int row = reg * (Lanes / 16) + group;

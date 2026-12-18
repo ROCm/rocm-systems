@@ -28,18 +28,18 @@ inline void execute_legacy_multiply32(Inst &inst, Wavefront &wave, FloatBinary32
         return;
       }
       flags = float32_flags(wave, flags, true);
-      modifiers |= RJ_ARITH_ALU_SDWA;
+      modifiers |= RJ_INTERNAL_ARITH_ALU_SDWA;
       // The arithmetic entry point applies the guest-mode OMOD eligibility rule.
       if constexpr (requires { inst.sdwa_omod_; }) {
-        modifiers |= uint64_t(inst.sdwa_omod_) * RJ_ARITH_ALU_OMOD_2;
+        modifiers |= uint64_t(inst.sdwa_omod_) * RJ_INTERNAL_ARITH_ALU_OMOD_2;
       }
-      modifiers |= inst.sdwa_clamp_ ? RJ_ARITH_ALU_CLAMP : 0;
+      modifiers |= inst.sdwa_clamp_ ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
       uint32_t result[64]{}, *d = result, state = 0;
       const int error =
           wave.wf_size() == 32
-              ? wave32(flags, uint32_t(exec_mask), modifiers, &d, &a.data, &b.data, &state)
-              : wave64(flags, exec_mask, modifiers, &d, &a.data, &b.data, &state);
-      if (error != RJ_ARITH_SUCCESS) {
+              ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, b.data, &state)
+              : wave64(flags, exec_mask, modifiers, d, a.data, b.data, &state);
+      if (error != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
         return;
       }

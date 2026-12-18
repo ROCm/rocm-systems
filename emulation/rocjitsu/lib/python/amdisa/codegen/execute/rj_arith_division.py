@@ -62,29 +62,30 @@ def gen_division(ctx: ExecuteContext) -> str | None:
         }.get(arch, '')
         if arch in ('rdna1', 'rdna2') and mnemonic == 'V_DIV_FIXUP_F16':
             suffix = '_gfx10'
-        api = (
-            'rj_arith_v_div_fixup_legacy_f16' + ('_gfx950' if arch == 'cdna4' else '')
+        func = (
+            'rj_internal_arith_v_div_fixup_legacy_f16'
+            + ('_gfx950' if arch == 'cdna4' else '')
             if mnemonic == 'V_DIV_FIXUP_LEGACY_F16'
-            else 'rj_arith_v_div_fixup_f16' + suffix
+            else 'rj_internal_arith_v_div_fixup_f16' + suffix
         )
-        wide_api = api.replace('_gfx1250', '_gfx942')
+        wide_func = func.replace('_gfx1250', '_gfx942')
         terms = []
         for i, letter in enumerate('ABC'):
             terms += [
-                f'((inst_.neg & {1 << i}) ? RJ_ARITH_ALU_NEG_{letter} : 0u)',
-                f'((inst_.abs & {1 << i}) ? RJ_ARITH_ALU_ABS_{letter} : 0u)',
-                f'((opsel & {1 << i}) ? RJ_ARITH_ALU_HIGH_{letter} : 0u)',
+                f'((inst_.neg & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_NEG_{letter} : 0u)',
+                f'((inst_.abs & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_ABS_{letter} : 0u)',
+                f'((opsel & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_HIGH_{letter} : 0u)',
             ]
         terms += [
-            '((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u)',
-            '(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)',
-            '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
+            '((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)',
+            '(uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2)',
+            '(inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u)',
         ]
         return '\n'.join(
             [
                 '  const uint32_t opsel = amdgpu::vop3_opsel(inst_);',
                 '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
-                f'  amdgpu::arith::execute_float_ternary16(wf, {wave_api(api, 32)}, {wave_api(wide_api, 64)},',
+                f'  amdgpu::arith::execute_float_ternary16(wf, {wave_api(func, 32)}, {wave_api(wide_func, 64)},',
                 '      wf.cu().arithmetic_flags(), modifiers,',
                 f'      {dst[0]}, {", ".join(src)}, /*rdna3=*/{str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()},'
                 f'      /*low_dst_zeroes_high=*/{str(mnemonic == "V_DIV_FIXUP_LEGACY_F16").lower()});',
@@ -102,21 +103,21 @@ def gen_division(ctx: ExecuteContext) -> str | None:
         suffix = '' if scale else '_gfx10'
     elif inherited_scale and arch != 'cdna4':
         suffix = '_gfx942'
-    api = 'rj_arith_' + mnemonic.lower() + suffix
+    func = 'rj_internal_arith_' + mnemonic.lower() + suffix
     # gfx1250 is Wave32-only; the generic adapter still needs a typed Wave64 callback.
-    wide_api = api.replace('_gfx1250', '_gfx942')
+    wide_func = func.replace('_gfx1250', '_gfx942')
     terms = [
-        f'((inst_.neg & {1 << i}) ? RJ_ARITH_ALU_NEG_{letter} : 0u)'
+        f'((inst_.neg & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_NEG_{letter} : 0u)'
         for i, letter in enumerate("ABC")
     ]
     if not scale:
         terms += [
-            f'((inst_.abs & {1 << i}) ? RJ_ARITH_ALU_ABS_{letter} : 0u)'
+            f'((inst_.abs & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_ABS_{letter} : 0u)'
             for i, letter in enumerate("ABC")
         ]
     terms += [
-        '(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)',
-        '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
+        '(uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2)',
+        '(inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u)',
     ]
     writer = ''
     if scale:
@@ -129,7 +130,7 @@ def gen_division(ctx: ExecuteContext) -> str | None:
         [
             '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
             f'  amdgpu::arith::execute_division<{width}, amdgpu::arith::DivisionOperation::{"Scale" if scale else "Fixup" if fixup else "Fmas"}>(',
-            f'      wf, {wave_api(api, 32)}, {wave_api(wide_api, 64)},',
+            f'      wf, {wave_api(func, 32)}, {wave_api(wide_func, 64)},',
             f'      wf.cu().arithmetic_flags(), modifiers,',
             f'      {dst[0]}, {", ".join(src)},',
             f'      /*rdna3=*/{str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}'

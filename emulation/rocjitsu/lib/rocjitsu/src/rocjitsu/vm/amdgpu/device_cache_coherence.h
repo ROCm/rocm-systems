@@ -408,11 +408,6 @@ private:
     return domain ? std::shared_lock(domain->l1_access_gate_, std::try_to_lock)
                   : std::shared_lock<util::DistributedSharedMutex>{};
   }
-  [[nodiscard]] static std::unique_lock<util::DistributedSharedMutex>
-  acquire_l1_exclusive(DeviceCacheCoherence *domain) {
-    return domain ? std::unique_lock(domain->l1_access_gate_)
-                  : std::unique_lock<util::DistributedSharedMutex>{};
-  }
 
   static constexpr size_t kLocalLineEpochSlots = 8192;
   [[nodiscard]] static size_t local_line_slot(uint64_t backing_address);

@@ -45,7 +45,9 @@ Pre-built simulator configs are in `configs/`:
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
-Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
+Existing HIP test builds can retain the retired single-GPU path in `CMakeCache.txt`.
+Reconfigure with `-U RJ_HIP_TEST_CONFIG` to restore the MI350X default if that
+entry points to a retired file.
 
 `system.coherence_domains` describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
@@ -73,10 +75,29 @@ configs retain their XGMI links, hive ID, and XGMI SDMA count for
 compatibility. An explicit manifest suppresses that XGMI discovery metadata
 even when its local ScaleUp or Infinity Fabric routes execute through the
 VM-owned `PeerMemoryFabric`. Those routes model local effects behind the stock
-driver's UC PCIe peer BAR mappings; they do not establish native XGMI
-discovery or cacheable peer access. Converting a legacy config to a manifest
-therefore changes what ROCr discovers. Legacy single-GPU drivers also keep the
-old render-node routing: they claim any render minor even when their config
+driver's uncached PCIe peer BAR mappings.
+
+Explicit manifests omit KFD peer links by default. libhsakmt adds every
+GPU link to the target list for `hsaKmtMapMemoryToGPU`, even when the
+link disables general peer DMA. Leaving the links out keeps an ordinary
+cacheable VRAM allocation mapped only to its owner.
+
+For clients that need an SDMA engine recommendation, such as Iris with
+XIO, set `"advertise_sdma_peer_links": true` inside `system`. This applies
+in functional daemon mode when each local GPU has ordinary SDMA engines
+and every pair has a direct, unambiguous Infinity Fabric route. KFD then
+reports noncoherent PCIe peer links recommending engine 1, or engine 0
+when it is the only engine. The link flags disable general peer DMA and
+atomics, so ROCr omits these links when reporting peer access to HIP.
+
+With discovery enabled, the first multi-GPU map of a fresh, writable,
+uncached, daemon-backed VRAM allocation can share its backing directly.
+This lets libhsakmt map a device-side queue buffer to its discovered
+peers. For local cacheable VRAM, use `hsaKmtMapMemoryToGPUNodes` with the
+owner alone. A default map can fail because a peer needs an explicitly
+shared allocation.
+
+Legacy single-GPU drivers claim any render minor even when their config
 advertises a different one. Manifest drivers select only their configured
 render minors. The daemon handshake carries this policy to remote clients, so
 an unmatched manifest render node can never be claimed as a synthetic GPU.
@@ -431,7 +452,7 @@ and VOP3 floating-point comparisons.
 | `bit_exact_strict` | 2 | Forbidden | No |
 | `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 
-These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
+These names map directly to the corresponding `RJ_INTERNAL_ARITH_SEMANTICS_*` constants.
 Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
@@ -467,10 +488,12 @@ Loose permits numerical differences, including NaN handling and intermediate
 rounding, and skips FP status reporting. For instructions handled by rj-arith,
 strict modes reject unsupported requests rather than silently weakening their
 contract; FP status is required only for instructions to which it applies.
-For example, on RDNA4, multiplying infinity by zero with `s_mul_f32` used to
-stop the debugger when the guest enabled INVALID under `compatibility`.
-Modes 0–2 write NaN without that stop. Mode 3 reports an unsupported operand
-value because FP status is unavailable for this instruction.
+For example, on RDNA4 with INVALID enabled in `TRAP_CTRL`, multiplying
+infinity by zero with `s_mul_f32` in mode 3 writes NaN, sets the INVALID flag
+and enters the ALU exception handler once. Modes 0–2 write the same NaN without
+raising the exception. Delivery also requires `STATUS.TRAP_EN`: on a queue with
+no guest trap handler or runtime trap route, mode 3 still writes NaN and sets
+INVALID, but the debugger does not stop.
 
 The shared rocjitsu library logs the effective arithmetic policies once per VM
 initialization at info level. This includes per-CU policies, checkpoint restores
@@ -628,12 +651,9 @@ describe a physical tray, switch, bandwidth, timing, or peer-memory
 coherence. KFD peer discovery stays off until the routed data and coherence
 paths qualify separately.
 
-When the selected ROCm compiler parses `gfx1250`, its HIP runtime advertises
-that target, and its RCCL library exists, the build also produces
-`tests/hip_rccl_gfx1250_test`. This is a compilation gate for the numerically
-checked CDNA5 rank workload; its runtime payload and data checks need separate
-qualification. The registered daemon RCCL CTests still use the `gfx950`
-binary and configuration.
+The corpus builds `hip_rccl_gfx1250_test` for the CDNA5 workload and
+`hip_rccl_gfx950_test` for its two-GPU daemon cases. See the
+[system CTS build and run instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
 
 ## GWS wait budget
 

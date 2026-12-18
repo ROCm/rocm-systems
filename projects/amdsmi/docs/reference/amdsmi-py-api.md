@@ -2845,7 +2845,7 @@ Field | Content
 ---|---
 `power` |  counter for energy accumulation since last restart/gpu rest (Deprecated in ROCm 6.4)
 `energy_accumulator` |  counter for energy accumulation since last restart/gpu rest
-`counter_resolution` |  counter resolution
+`counter_resolution` |  Energy counter resolution in microjoules per count: 15.2587890625 uJ (2^-16 J)
 `timestamp` |  timestamp
 
 Exceptions that can be thrown by `amdsmi_get_energy_count` function:
@@ -3545,6 +3545,12 @@ Input parameters:
 
 Output: Temperature as integer in millidegrees Celsius
 
+Note: Setting the environment variable `RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` makes GPU
+board and baseboard sensor types on tables that use the newer sensor layout, and
+`GPUBOARD_VDDIO_HBM_B`/`D` on tables of the older layout, raise `AMDSMI_STATUS_NOT_SUPPORTED`.
+The newer layout renumbers sensor IDs, so falling back to the older map would mislabel readings;
+`VDDIO_HBM_B`/`D` are exposed only via the revisioned support.
+
 Exceptions that can be thrown by `amdsmi_get_temp_metric` function:
 
 * `AmdSmiLibraryException`
@@ -4116,7 +4122,7 @@ Output: Dictionary with fields
 `average_umc_activity` | Average umc (Universal Memory Controller) activity | %
 `average_mm_activity` | Average mm (multimedia) engine activity | %
 `average_socket_power` | Average socket power | W
-`energy_accumulator` | Energy accumulated with a 15.3 uJ resolution over 1ns | uJ
+`energy_accumulator` | Raw accumulated energy counter; each count represents 2^-16 J (15.2587890625 uJ) | counts
 `system_clock_counter` | System clock counter | ns
 `average_gfxclk_frequency` | Average gfx clock frequency | MHz
 `average_socclk_frequency` | Average soc clock frequency | MHz
@@ -5897,8 +5903,8 @@ Output:  Dictionary with fields:
 
 Field | Description
 ---|---
-`hops` | Number of hops. Not meaningful when either processor is a NIC; it reads `UINT64_MAX` then
-`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. For a NIC pair it is `AMDSMI_LINK_TYPE_PCIE` (same PCIe switch), `AMDSMI_LINK_TYPE_NUMA` (same NUMA node, different switch), `AMDSMI_LINK_TYPE_XNUMA` (different NUMA nodes) or `AMDSMI_LINK_TYPE_UNKNOWN`. Refer to the example below for more details.
+`hops` | Number of hops. 0 when both handles are the same GPU. Not meaningful when either processor is a NIC; it reads `UINT64_MAX` then
+`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. For the same GPU it is `AMDSMI_LINK_TYPE_INTERNAL`. For a NIC pair it is `AMDSMI_LINK_TYPE_PCIE` (same PCIe switch), `AMDSMI_LINK_TYPE_NUMA` (same NUMA node, different switch), `AMDSMI_LINK_TYPE_XNUMA` (different NUMA nodes) or `AMDSMI_LINK_TYPE_UNKNOWN`. Refer to the example below for more details.
 
 Exceptions that can be thrown by `amdsmi_topo_get_link_type` function:
 

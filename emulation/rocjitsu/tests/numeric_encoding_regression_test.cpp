@@ -376,22 +376,24 @@ TEST_P(Cdna2VectorRegression, MatrixInlineMinusOneAndDenormals) {
 class LegacyMathRegression : public NumericEncodingRegression {};
 
 TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
+  const bool retired_sfu =
+      GetParam() == rocjitsu::IsaFamily::Cdna3 || GetParam() == rocjitsu::IsaFamily::Cdna4;
   put(0, 0x3f800000);
-  check(vop1(cdna4::kVExpLegacyF32Vop1), 0x40000000); // exp2(1) = 2.
-  check(vop3(cdna4::kVExpLegacyF32Vop3), 0x40000000);
+  check(vop1(cdna4::kVExpLegacyF32Vop1), retired_sfu ? 0u : 0x40000000u);
+  check(vop3(cdna4::kVExpLegacyF32Vop3), retired_sfu ? 0u : 0x40000000u);
   put(0, 0x40000000);
-  check(vop1(cdna4::kVLogLegacyF32Vop1), 0x3f800000); // log2(2) = 1.
-  check(vop3(cdna4::kVLogLegacyF32Vop3), 0x3f800000);
+  check(vop1(cdna4::kVLogLegacyF32Vop1), retired_sfu ? 0u : 0x3f800000u);
+  check(vop3(cdna4::kVLogLegacyF32Vop3), retired_sfu ? 0u : 0x3f800000u);
   wave_->set_mode_raw(3u << 4);
-  put(0, 0xc3020000); // exp2(-130) flushes the output under either guest mode.
-  check(vop1(cdna4::kVExpLegacyF32Vop1), 0);
-  check(vop3(cdna4::kVExpLegacyF32Vop3), 0);
-  put(0, 0xff800000); // exp2(-infinity).
-  check(vop1(cdna4::kVExpLegacyF32Vop1), 0);
+  put(0, 0xc3020000);
+  check(vop1(cdna4::kVExpLegacyF32Vop1), retired_sfu ? 0x80000000u : 0u);
+  check(vop3(cdna4::kVExpLegacyF32Vop3), retired_sfu ? 0x80000000u : 0u);
+  put(0, 0xff800000);
+  check(vop1(cdna4::kVExpLegacyF32Vop1), retired_sfu ? 0x80000000u : 0u);
   for (uint32_t zero : {0u, 0x80000000u}) {
     put(0, zero);
-    check(vop1(cdna4::kVLogLegacyF32Vop1), 0xff800000);
-    check(vop3(cdna4::kVLogLegacyF32Vop3), 0xff800000);
+    check(vop1(cdna4::kVLogLegacyF32Vop1), retired_sfu ? zero : 0xff800000u);
+    check(vop3(cdna4::kVLogLegacyF32Vop3), retired_sfu ? zero : 0xff800000u);
   }
 }
 
@@ -648,17 +650,13 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
                 initial);
         }
       }
-      // Older gfx10 retains preserve_half_denormals=true; gfx1150 honors guest MODE like gfx1100.
-      const bool preserves_half_denorms = GetParam() != rocjitsu::IsaFamily::Rdna3_5;
+      // With both input denormal fields clear, the selected format flushes its input.
       put(0, 1);
-      put(1, 0x4b800000); // 2^24 times the smallest half gives one.
+      put(1, 0x4b800000); // FP16 A is the smallest subnormal.
       put(2, 0);
-      check({opcode, 0x0c0a0300}, preserves_half_denorms ? expected(0x3f800000, 0x3c00, 0xdeadbeef)
-                                                         : expected(0, 0, 0xdeadbeef));
-      // FP32 output honors FP32 input flushing; only gfx10 preserves FP32 inputs on half output.
-      put(1, 0x7e800000); // 2^126 times the smallest FP32 gives half encoding 2.
-      check({opcode, 0x040a0300},
-            preserves_half_denorms ? expected(0, 2, 0xdeadbeef) : expected(0, 0, 0xdeadbeef));
+      check({opcode, 0x0c0a0300}, expected(0, 0, 0xdeadbeef));
+      put(1, 0x7e800000); // Now A is FP32 subnormal in the same raw word.
+      check({opcode, 0x040a0300}, expected(0, 0, 0xdeadbeef));
       wave_->set_mode_raw(destination ? 4 : 1); // Destination-specific upward rounding.
       put(0, 0x3f800000);
       put(1, 0x3f800000);
@@ -675,7 +673,6 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
 
 TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
-  const auto arch = GetParam();
   for (auto semantics :
        {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
         ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
@@ -690,16 +687,62 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
       put(4, 0xdeadbeef);
       wave_->set_exec(exec_mask);
       wave_->set_mode_raw(0xf0);
+      wave_->set_trapsts(0x55);
       const std::array<uint32_t, 2> words{0xcc200004, 0x040a0300};
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
-      const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                        (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                         semantics == ArithmeticSemantics::BitExactStrict));
-      EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
+      ASSERT_TRUE(cu_->execute_instruction(instruction.get(), *wave_).succeeded());
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
-                exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
+                exec_mask ? 0x40400000U : 0xdeadbeefU);
+      EXPECT_EQ(wave_->trapsts(), 0x55U);
+    }
+  }
+}
+
+// gfx1250 shares RDNA4's mixed-FMA values but not its exception-status qualification.
+class Cdna5Mixed : public NumericEncodingRegression {};
+
+INSTANTIATE_TEST_SUITE_P(Gfx1250, Cdna5Mixed, testing::Values(rocjitsu::IsaFamily::Cdna5));
+
+// The decoded path chooses the entry point, so only it can witness the architecture split: RDNA4
+// reaches the qualified _gfx12 mixed FMA while gfx1250 must reach the isolated _gfx1250 one and
+// refuse an explicit FP-status request without writing the destination or EXCP state. Every other
+// mode still executes and keeps the inherited RDNA4 value.
+TEST_P(Cdna5Mixed, RejectsExplicitFpStatusWithoutDisturbingState) {
+  using amdgpu::ArithmeticSemantics;
+  for (uint16_t opcode :
+       {cdna5::kVFmaMixF32Vop3p, cdna5::kVFmaMixloF16Vop3p, cdna5::kVFmaMixhiF16Vop3p}) {
+    const uint32_t result = opcode == cdna5::kVFmaMixF32Vop3p     ? 0x40400000U
+                            : opcode == cdna5::kVFmaMixloF16Vop3p ? 0xdead4200U
+                                                                  : 0x4200beefU;
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+          ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      wave_->halt();
+      cu_->restore_arithmetic_policy({semantics});
+      wave_ = cu_->dispatch_wf(0, 0, 106, 256);
+      ASSERT_NE(wave_, nullptr);
+      for (uint64_t exec_mask : {0ULL, 1ULL}) {
+        SCOPED_TRACE(testing::Message() << "opcode=" << opcode << " semantics=" << int(semantics)
+                                        << " exec=" << exec_mask);
+        put(0, 0x3f800000);
+        put(1, 0x40000000);
+        put(2, 0x3f800000);
+        put(4, 0xdeadbeef);
+        wave_->set_exec(exec_mask);
+        wave_->set_mode_raw(0xf0);
+        wave_->set_trapsts(0x55);
+        const auto words =
+            cdna5::build_vop3p(opcode, {.vdst = 4, .src0 = 256, .src1 = 257, .src2 = 258});
+        std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
+        ASSERT_NE(instruction, nullptr);
+        const bool reject =
+            exec_mask && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+        EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
+        EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
+                  exec_mask && !reject ? result : 0xdeadbeefU);
+        EXPECT_EQ(wave_->trapsts(), 0x55U);
+      }
     }
   }
 }
@@ -1074,8 +1117,11 @@ TEST_P(OlderHalfFma, FusedFormsGuestRoundingAndHalfWrites) {
     forms.push_back(vop3_form(494, false, true)); // FMA_LEGACY_F16
     if (arch == rocjitsu::IsaFamily::Cdna1) {
       forms.push_back(vop3_form(291, true, true)); // Fused MAC_F16 VOP3, unlike gfx90a.
-      forms.push_back(
-          {{(35U << 25) | (4U << 17) | (1U << 9) | 256U, 0}, 0x3c00, 0xdead0001}); // MAC_F16 VOP2
+      // MI100 clears VDST[31:16] for v_mac_f16_e32 as for the VOP3 form.
+      forms.push_back({{(35U << 25) | (4U << 17) | (1U << 9) | 256U, 0},
+                       0x3c00,
+                       0xdead0001,
+                       true}); // MAC_F16 VOP2
     }
   } else {
     forms.push_back(vop3_form(310, true, false)); // FMAC_F16 VOP3
@@ -1550,10 +1596,9 @@ TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
         put(4, 0xdeadbeef);
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
-        const bool rejected =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
-                           semantics == ArithmeticSemantics::BitExactStrict));
+        const bool rejected = exec_mask && cdna &&
+                              (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                               semantics == ArithmeticSemantics::BitExactStrict);
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
         EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !rejected && !suppressed ? (cdna ? 0x3c00U : 0xdead3c00U)

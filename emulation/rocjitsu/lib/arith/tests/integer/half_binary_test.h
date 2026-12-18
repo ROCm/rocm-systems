@@ -23,7 +23,9 @@ void check_half_binary(Call call, HalfBinary operation) {
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode,
           [[maybe_unused]] int lane) { return integer16_reference(operation, a, b, d, mode); },
-      RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D, false);
+      RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B |
+          RJ_INTERNAL_ARITH_ALU_HIGH_D,
+      false);
 }
 
 } // namespace rocjitsu::arith::test
