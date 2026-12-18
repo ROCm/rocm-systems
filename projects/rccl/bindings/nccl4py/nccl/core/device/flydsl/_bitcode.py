@@ -7,12 +7,14 @@
 
 Three jobs, in order:
 
-1. **Find** the bitcode. ``$RCCL_DEVICE_BC`` wins, and must name a file;
+1. **Find** the bitcode. ``$RCCL_DEVICE_BC`` wins (file or directory);
    otherwise ``lib/rccl`` (where RCCL installs it), then ``lib`` (a build
-   tree), under ``$RCCL_HOME`` and then ``$ROCM_PATH``. There is no wheel
-   fallback -- unlike NVIDIA's ``nvidia-nccl-cu12``, no ROCm wheel ships
-   ``librccl_device.bc``, because ``EMIT_LLVM_IR`` is OFF by default and the
-   artifact must be built from source.
+   tree), under ``$RCCL_HOME`` and then ``$ROCM_PATH``. The device code is
+   per architecture, so under each directory ``librccl_device.<chip>.bc``
+   for the kernel's target chip is preferred over plain ``librccl_device.bc``.
+   There is no wheel fallback -- unlike NVIDIA's ``nvidia-nccl-cu12``, no
+   ROCm wheel ships ``librccl_device.bc``, because ``EMIT_LLVM_IR`` is OFF
+   by default and the artifact must be built from source.
 
 2. **Check the code object version and target** of both sides before
    anything links.  A cov mismatch does not fail at link time -- it fails
@@ -21,9 +23,9 @@ Three jobs, in order:
    lowers with ``abi=600`` (``rocdl-attach-target`` before FlyDSL 0.5.5, the
    ``#rocdl.target`` attribute from 0.5.5); ``check_abi`` and ``check_target``,
    called from ``resolve``, assert they agree and raise rather than letting a
-   doomed kernel compile.  The same goes for the target chip: the bitcode is
-   built for one ``BITCODE_LIB_ARCH``, and a gfx950 bitcode linked into a
-   gfx942 kernel links cleanly but carries the other architecture's code.
+   doomed kernel compile.  The same goes for the target chip: a gfx950
+   bitcode linked into a gfx942 kernel carries the wrong inline asm and SDMA
+   packet formats.
 
 3. **Slim** it.  This is not an optimization -- it is load-bearing, and
    without it nothing in this package works.  See ``slim_bitcode`` below.
@@ -56,6 +58,8 @@ __all__ = [
     "bitcode_target_chip",
     "flydsl_target_chip",
     "check_target",
+    "bitcode_gin_backend_mask",
+    "check_gin_backend",
     "slim_bitcode",
     "b128_store_mode",
     "resolve",
@@ -80,49 +84,61 @@ class RcclBitcodeError(RuntimeError):
 _BC_NAME = "librccl_device.bc"
 
 
-def _candidates() -> Iterable[tuple[str, Path]]:
+def _bc_names(chip: str | None) -> list[str]:
+    """File names to try in one directory, the per-arch build first."""
+    return ([f"librccl_device.{chip}.bc"] if chip else []) + [_BC_NAME]
+
+
+def _candidates(chip: str | None = None) -> Iterable[tuple[str, Path]]:
+    explicit = os.environ.get("RCCL_DEVICE_BC")
+    if explicit:
+        path = Path(explicit)
+        if path.is_dir():
+            for name in _bc_names(chip):
+                yield f"$RCCL_DEVICE_BC/{name}", path / name
+        else:
+            yield "$RCCL_DEVICE_BC", path
     # `make install` puts the bitcode in lib/rccl/ (CMakeLists.txt); a build
     # tree has it in lib/.
     for var in ("RCCL_HOME", "ROCM_PATH"):
         root = os.environ.get(var)
         if root:
-            for sub in ("lib/rccl", "lib"):
-                yield f"${var}/{sub}/{_BC_NAME}", Path(root) / sub / _BC_NAME
+            for name in _bc_names(chip):
+                for sub in ("lib/rccl", "lib"):
+                    yield f"${var}/{sub}/{name}", Path(root) / sub / name
 
 
-def find_bitcode() -> Path:
-    """Locate ``librccl_device.bc``.
+def find_bitcode(chip: str | None = None) -> Path:
+    """Locate ``librccl_device.bc``, preferring ``librccl_device.<chip>.bc``.
 
+    ``chip`` defaults to the target FlyDSL compiles for (see
+    :func:`flydsl_target_chip`); with no FlyDSL, only the plain name is tried.
     Raises with the actual build command when it cannot be found -- the
     default-OFF switch means "missing" is the expected state, not an
     exceptional one, so the error has to teach.
     """
-    explicit = os.environ.get("RCCL_DEVICE_BC")
-    if explicit:
-        if Path(explicit).is_file():
-            return Path(explicit)
-        raise RcclBitcodeError(
-            f"$RCCL_DEVICE_BC is {explicit}, which is not a file. Point it at "
-            f"{_BC_NAME}, or unset it to search lib/rccl and lib under "
-            "$RCCL_HOME and $ROCM_PATH."
-        )
-
+    if chip is None:
+        chip = flydsl_target_chip()
     tried: list[str] = []
-    for label, path in _candidates():
+    for label, path in _candidates(chip):
         tried.append(f"  {label} -> {path}")
         if path.is_file():
             return path
 
     searched = "\n".join(tried) if tried else "  (no relevant env vars set)"
+    arch = chip or "<arch>"
     raise RcclBitcodeError(
-        f"could not locate {_BC_NAME}.\n"
+        f"could not locate {_BC_NAME}"
+        + (f" for {chip}" if chip else "") + ".\n"
         f"Searched:\n{searched}\n\n"
         "RCCL does not build this by default and no ROCm wheel ships it. "
         "Build it from source:\n\n"
-        "    cmake -B build/release -DEMIT_LLVM_IR=ON "
-        "-DBITCODE_LIB_ARCH=<arch> -DGPU_TARGETS=<arch> .\n"
+        "    cmake -B build/release -DNCCL_EMIT_LLVM_IR=ON "
+        f"-DBITCODE_LIB_ARCH={arch} -DGPU_TARGETS={arch} .\n"
         "    cmake --build build/release --target llvm_ir -j $(nproc)\n\n"
-        "then point RCCL_DEVICE_BC at build/release/lib/" + _BC_NAME + ".\n"
+        "(add -DBITCODE_LIB_ARCHS=\"gfx942;gfx950;gfx1250\" for one bitcode "
+        "per MI system, and -DENABLE_ROCSHMEM_GIN=ON for the SDMA GIN "
+        "backend), then point RCCL_DEVICE_BC at build/release/lib.\n"
         "Note: the build needs llvm-dis and llvm-as, which stock ROCm 7.0.2 "
         "does not ship -- use a newer SDK."
     )
@@ -316,8 +332,8 @@ def _chip_in_ir(ir: str) -> str | None:
 def flydsl_target_chip() -> str | None:
     """The chip FlyDSL compiles for (auto-detected on this node), or None if it cannot say.
 
-    Best effort, unlike :func:`flydsl_code_object_version`: when FlyDSL
-    cannot say, :func:`check_target` has nothing to compare and passes.
+    Best effort, unlike :func:`flydsl_code_object_version`: it only picks
+    which bitcode to load, and :func:`check_target` re-checks the choice.
     The same caveat applies: FlyDSL auto-detects the chip from the node it
     runs on.
     """
@@ -354,11 +370,96 @@ def check_target(
         raise RcclBitcodeError(
             f"target mismatch: {bc} is built for {bc_chip}, FlyDSL compiles "
             f"for {target}.\n"
-            "The device code differs per architecture, so the link would "
-            "produce a wrong kernel. Rebuild the bitcode with "
-            f"-DBITCODE_LIB_ARCH={target} and point RCCL_DEVICE_BC at it."
+            "The device code differs per architecture (inline asm; SDMA "
+            "packet formats on gfx1250), so the link would produce a wrong "
+            f"kernel. Build librccl_device.{target}.bc "
+            f"(-DBITCODE_LIB_ARCHS={target}) and point RCCL_DEVICE_BC at "
+            "its directory."
         )
     return bc_chip, target
+
+
+# --------------------------------------------------------------------------
+# GIN backends compiled into the bitcode
+# --------------------------------------------------------------------------
+
+#: ncclGinType_t / NCCL_NET_DEVICE_GIN_* values; bit N of the backend mask is
+#: backend N (NCCL_GIN_BACKEND_MASK_ALL in gin_device_common.h).
+GIN_BACKEND_NAMES = {
+    2: "PROXY",
+    3: "GDAKI",
+    4: "GPI",
+    5: "EFA_GDA",
+    6: "ROCSHMEM_GDA",
+    7: "ANVIL_SDMA",
+}
+
+_MASK_FN = "ncclGin_BackendMaskAll"
+
+
+def _gin_mask_from_ir(ir: str) -> int | None:
+    """The constant ``ncclGin_BackendMaskAll`` returns, from textual IR."""
+    m = re.search(
+        r"^define[^\n]*@" + _MASK_FN + r"\(\)[^\n]*\{\n(.*?)^\}",
+        ir, re.MULTILINE | re.DOTALL,
+    )
+    if not m:
+        return None
+    ret = re.search(r"\bret i32 (-?\d+)\b", m.group(1))
+    return (int(ret.group(1)) & 0xFFFFFFFF) if ret else None
+
+
+def bitcode_gin_backend_mask(bc: Path | str | None = None) -> int:
+    """GIN backends the bitcode's device code dispatches over, as a bit mask.
+
+    ncclGinCallImpl only switches over these; a communicator whose GIN
+    backend is not among them hits ``__builtin_unreachable`` on the device.
+    """
+    bc = Path(bc) if bc is not None else find_bitcode()
+    mask = _gin_mask_from_ir(_disassemble(bc))
+    if mask is None:
+        raise RcclBitcodeError(
+            f"{bc} has no constant {_MASK_FN}(); cannot tell which GIN "
+            "backends it was compiled with. Rebuild it from this branch's "
+            "bindings/ir."
+        )
+    return mask
+
+
+def _gin_names(mask: int) -> str:
+    names = [GIN_BACKEND_NAMES.get(i, str(i)) for i in range(32) if mask >> i & 1]
+    return ", ".join(names) or "none"
+
+
+def check_gin_backend(comm_or_type, bc: Path | str | None = None, *,
+                      railed: bool = False) -> int:
+    """Assert the communicator's GIN backend is compiled into the bitcode.
+
+    ``comm_or_type`` is a :class:`nccl.core.Communicator` (its ``gin_type``,
+    or ``railed_gin_type`` with ``railed=True``) or a GIN type value.  Call it
+    on the host before launching a kernel that uses GIN: the device code
+    gives no error for a missing backend, it is undefined behavior.  Returns
+    the GIN type checked; ``NONE`` (0, no GIN) always passes.
+    """
+    if hasattr(comm_or_type, "gin_type"):
+        gin = comm_or_type.railed_gin_type if railed else comm_or_type.gin_type
+    else:
+        gin = comm_or_type
+    gin = int(gin)
+    if gin == 0:
+        return gin
+    bc = Path(bc) if bc is not None else find_bitcode()
+    mask = bitcode_gin_backend_mask(bc)
+    if not mask >> gin & 1:
+        name = GIN_BACKEND_NAMES.get(gin, str(gin))
+        hint = (" Rebuild RCCL with -DENABLE_ROCSHMEM_GIN=ON so the bitcode "
+                "carries the SDMA backend." if gin == 7 else
+                " Select a compiled backend with NCCL_GIN_TYPE.")
+        raise RcclBitcodeError(
+            f"the communicator's GIN backend {name} ({gin}) is not compiled "
+            f"into {bc} (compiled: {_gin_names(mask)}).{hint}"
+        )
+    return gin
 
 
 # --------------------------------------------------------------------------
@@ -840,7 +941,9 @@ def resolve(
     ``chip`` names the target when FlyDSL cannot report one; see
     :func:`check_target`.
     """
-    bc = find_bitcode()
+    if chip is None:
+        chip = flydsl_target_chip()
+    bc = find_bitcode(chip)
     if check:
         ir = _disassemble(bc)  # one llvm-dis run serves both checks
         check_abi(bc, ir=ir)
