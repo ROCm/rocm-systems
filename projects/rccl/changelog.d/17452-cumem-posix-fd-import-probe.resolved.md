@@ -1,0 +1,1 @@
+* Fixed `NCCL_CUMEM_ENABLE=1` crashing every rank during init on stock ROCm 7.0.2. HIP there reads the POSIX file descriptor passed to `hipMemImportFromShareableHandle` through a pointer, while RCCL passes the descriptor value, as CUDA and later ROCm releases expect. The cuMem runtime probe now detects this, logs a warning and keeps cuMem off, so RCCL uses legacy IPC.
