@@ -49,11 +49,51 @@
 #include "core/inc/amd_memory_region.h"
 #include "core/inc/driver.h"
 #include "core/inc/host_queue.h"
+#include "core/util/os.h"
 
 #include "inc/hsa_ext_image.h"
 
 namespace rocr {
 namespace AMD {
+namespace {
+
+// Size of the system memory that the driver reports for a node, or 0 if it
+// reports none.
+uint64_t ReportedSystemMemory(const core::Driver& driver, uint32_t node_id, uint32_t num_banks) {
+  std::vector<HsaMemoryProperties> mem_props(num_banks);
+  if (driver.GetMemoryProperties(node_id, mem_props) != HSA_STATUS_SUCCESS) return 0;
+  for (const auto& prop : mem_props) {
+    if (prop.SizeInBytes > 0 && prop.HeapType == HSA_HEAPTYPE_SYSTEM) return prop.SizeInBytes;
+  }
+  return 0;
+}
+
+// KFD reports system memory per NUMA node, and only for NUMA nodes that have
+// CPUs. Memory on a NUMA node without CPUs is not reported for any CPU node.
+// Returns the size of that memory if node_id is the first CPU node that
+// reports no system memory, so that it is counted once. Returns 0 otherwise.
+uint64_t UnreportedSystemMemory(const core::Driver& driver, uint32_t node_id) {
+  HsaSystemProperties sys_props;
+  if (driver.GetSystemProperties(sys_props) != HSA_STATUS_SUCCESS) return 0;
+
+  uint64_t reported = 0;
+  for (uint32_t id = 0; id < sys_props.NumNodes; ++id) {
+    HsaNodeProperties node_props;
+    if (driver.GetNodeProperties(node_props, id) != HSA_STATUS_SUCCESS) return 0;
+    if (node_props.NumCPUCores == 0) continue;
+
+    const uint64_t size = ReportedSystemMemory(driver, id, node_props.NumMemoryBanks);
+    // An earlier CPU node without system memory takes the unreported memory.
+    if (size == 0 && id < node_id) return 0;
+    reported += size;
+  }
+
+  const uint64_t total = os::HostTotalPhysicalMemory();
+  return (total > reported) ? total - reported : 0;
+}
+
+}  // namespace
+
 CpuAgent::CpuAgent(HSAuint32 node, const HsaNodeProperties& node_props,
                    core::DriverType driver_type)
     : core::Agent(core::Runtime::runtime_singleton_->AgentDriver(driver_type), node, kAmdCpuDevice),
@@ -84,6 +124,13 @@ void CpuAgent::InitRegionList() {
     system_props.VirtualBaseAddress = 0;
 
     if (system_prop != mem_props.end()) system_props = *system_prop;
+
+    // The CPUs of this node sit on a NUMA node that has no memory. Size the
+    // regions from the system memory that no CPU node reports, instead of
+    // leaving them empty.
+    if (system_props.SizeInBytes == 0) {
+      system_props.SizeInBytes = UnreportedSystemMemory(driver(), node_id());
+    }
 
     // Fine-Grain Memory
     regions_.push_back(std::make_shared<MemoryRegion>(true, false, is_apu_node, false, true, this, system_props));
