@@ -2023,6 +2023,8 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
       struct ncclTaskP2p* recv = ncclIntruQueueHead(&peers[recvRank].recvQueue);
       if (send == nullptr && recv == nullptr) continue;
 
+      ssize_t sendBytes = send ? send->bytes : -1;
+      ssize_t recvBytes = recv ? recv->bytes : -1;
       if (sendRank == comm->rank) {
         if (send != nullptr && recv == nullptr) {
           WARN("Trying to send to self without a matching recv");
@@ -2032,22 +2034,20 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
           WARN("Trying to recv to self without a matching send");
           return ncclInvalidUsage;
         }
-      }
-      ssize_t sendBytes = send ? send->bytes : -1;
-      ssize_t recvBytes = recv ? recv->bytes : -1;
-      if (sendRank == comm->rank) {
-        if (sendBytes > recvBytes) {
-          WARN("Mismatch between send and recv bytes to self: sending %zd bytes, but receiving only %zd bytes",
-               sendBytes, recvBytes);
-          return ncclInvalidUsage;
-        }
-        // The device copies sendBytes into the recv buffer; partition the recv side the same way.
-        if (sendBytes < recvBytes) {
+        if (sendBytes != recvBytes) {
+          // An in-place copy leaves the buffer as it is once both sides are partitioned alike.
+          if (sendBytes > recvBytes && send->buff != recv->buff) {
+            WARN("Mismatch between send and recv bytes to self: sending %zd bytes, but receiving only %zd bytes",
+                 sendBytes, recvBytes);
+            return ncclInvalidUsage;
+          }
+          ssize_t copyBytes = std::min(sendBytes, recvBytes);
           INFO(NCCL_P2P,
-               "Mismatch between send and recv bytes to self: sending %zd bytes into a %zd byte receive, the rest of "
-               "the receive buffer is left unchanged",
-               sendBytes, recvBytes);
-          recvBytes = sendBytes;
+               "Mismatch between send and recv bytes to self: sending %zd bytes, receiving %zd bytes; only the first "
+               "%zd bytes of the receive buffer are written",
+               sendBytes, recvBytes, copyBytes);
+          // The device copies sendBytes into the recv buffer and partitions each side by its own size.
+          sendBytes = recvBytes = copyBytes;
         }
       }
       void* sendBuff = send ? send->buff : nullptr;
