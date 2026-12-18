@@ -72,6 +72,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
 - Fixed a child process `fork`ed from a profiled application sometimes never returning from `fork()` and outliving the application with `/dev/kfd` open, most often when it was `fork`ed while `rocprofv3` was writing output after a termination signal. GPU use in a `fork`ed child that does not `exec` remains unsupported.
 - Fixed host-trap PC samples on gfx90a not being attributed to their dispatches when PC sampling is configured after the application created queues, for example with `rocprofiler_force_configure` or attach.
+- PC sampling reports `ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE` when the KFD driver does not implement the PC sampling ioctl (`ENOTTY`), as it already did for `EOPNOTSUPP`.
 
 ### Known issues
 
