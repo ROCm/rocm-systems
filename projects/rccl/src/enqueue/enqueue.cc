@@ -3419,10 +3419,32 @@ static void initCollCostTable(float** collCostTable) {
   }
 }
 
+// Per-call selection mask (a bit is a tuning id; general row = a * NCCL_NUM_PROTOCOLS + p); empty = automatic.
+// NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL win (forced[]); functions past NCCL_NUM_FUNCTIONS have no forced[] entry.
+static rcclTuningMask algSelMask(const struct ncclComm* comm, ncclFunc_t func, const rcclTuningMask& algMask) {
+  if ((int)func >= NCCL_NUM_FUNCTIONS || comm->tuningContext.forced[func]) return rcclTuningMask();
+  return algMask;
+}
+
+// The general rows the selection holds this call to; empty for automatic selection, including the force=0 fallback.
+static rcclTuningMask algSelRows(const struct ncclComm* comm, const struct ncclTaskColl* info,
+                                 float (*table)[NCCL_NUM_PROTOCOLS]) {
+  rcclTuningMask rows = algSelMask(comm, info->func, info->algMask) & NCCL_TUNING_MASK_GENERAL_KERNELS;
+  for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
+    for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
+      if (rows.test(a * NCCL_NUM_PROTOCOLS + p) && table[a][p] >= 0.0) return rows;
+    }
+  }
+  return rcclTuningMask();
+}
+
+// Whether the selection lets this call run (algorithm, protocol). RCCL's arch overrides ask this first.
+static bool algSelAllows(const rcclTuningMask& rows, int algorithm, int protocol) {
+  return rows.none() || rows.test(algorithm * NCCL_NUM_PROTOCOLS + protocol);
+}
+
 // numPipeOps: number of pipelined ops. Can be greater than 1 in aggregation mode. Used to adjust latency.
-// Narrowing the table here does not bind the whole pipeline: getAlgoInfo's arch windows and
-// rcclUpdateCollectiveProtocol (rccl_wrap.cc) rewrite the choice after this returns, a tuner plugin may
-// refill a blanked cell, and a CE/DDA backend is picked in rcclSelect*() before the task exists.
+// RCCL's tuning after this filter stays inside the selection (topoGetAlgoInfo, getAlgoInfo, taskAppend's CE routes).
 static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskColl* info, size_t nBytes,
                                         int collNetSupport, int nvlsSupport, int numPipeOps, int userAlgoInput,
                                         float** collCostTable) {
@@ -3438,12 +3460,14 @@ static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskCo
     return ncclSuccess;
   }
 
-  // Per-call algSelection mask. A registry mask bit IS its tuning id, so a general row sits at
-  // (a * NCCL_NUM_PROTOCOLS + p); see src/config/algorithm_registry.cc.
-  // NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL set forced[] and win here, as in ncclMakeSymmetricTaskList.
-  // RCCL_OVERRIDE_* do not, and getAlgoInfo drops their error, so a blanked cell loses the override.
-  rcclTuningMask effAlgMask = comm->tuningContext.forced[info->func] ? rcclTuningMask() : info->algMask;
+  // RCCL_OVERRIDE_* do not win over the selection: getAlgoInfo drops their error, so a blanked cell loses it.
+  rcclTuningMask effAlgMask = algSelMask(comm, info->func, info->algMask);
   rcclTuningMask generalMask = effAlgMask & NCCL_TUNING_MASK_GENERAL_KERNELS;
+  // A symmetric-only selection that reaches the general path cannot run; as in NCCL, fail it when forced.
+  if (effAlgMask.any() && generalMask.none() && info->forceAlgSelection) {
+    WARN("algSelection names only symmetric kernel(s), which cannot run this %s", ncclFuncToString(info->func));
+    return ncclInvalidArgument;
+  }
   // Naming a row per call is as explicit as naming it in NCCL_ALGO or NCCL_PROTO, so it lifts the
   // same heuristic gates those env vars lift. Otherwise one selection string succeeds at 1 MiB and
   // fails at 4 MiB, or works only on an all-XGMI node.
@@ -3503,17 +3527,11 @@ static ncclResult_t updateCollCostTable(struct ncclComm* comm, struct ncclTaskCo
     }
   }
 
-  // Apply the filter. A symmetric-only selection ("SYMK_LL") names no general row; leave the table
-  // as the fallback the symmetric scheduler declines to.
+  // Apply the filter. A symmetric-only selection with force off names no general row: leave the table automatic.
   if (generalMask.any()) {
-    // Decide before blanking. `>= 0.0`, not `!= IGNORE`: the fp8 relegation above scales a -1.0
-    // sentinel cell to -1024.0, and topoGetAlgoInfo's argmin accepts only a non-negative time.
-    bool anyLeft = false;
-    for (int a = 0; a < NCCL_NUM_ALGORITHMS; a++) {
-      for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
-        if (algNamed(a, p) && table[a][p] >= 0.0) anyLeft = true;
-      }
-    }
+    // Decide before blanking. algSelRows tests `>= 0.0`, not `!= IGNORE`: the fp8 relegation above scales a
+    // -1.0 sentinel cell to -1024.0, and topoGetAlgoInfo's argmin accepts only a non-negative time.
+    const bool anyLeft = algSelRows(comm, info, table).any();
     // Every named row is ineligible here (NVLS_SIMPLE without NVLS). nccl.h.in makes that an error
     // by default; with force off the contract is automatic selection, so leave the table alone.
     if (!anyLeft && info->forceAlgSelection) {
@@ -3585,12 +3603,20 @@ static ncclResult_t topoGetAlgoInfo(struct ncclComm* comm, struct ncclTaskColl* 
          ncclDatatypeToString(info->datatype), ncclAlgoEnvStr, ncclProtoEnvStr);
     return (algoEnv || protoEnv) ? ncclInvalidUsage : ncclInternalError;
   }
+  // A per-call algSelection, if any. RCCL's tuning below may refine the choice only inside it.
+  const rcclTuningMask selRows = algSelRows(comm, info, table);
   // Honor Tuner config if available
   int remoteFlushChannels = 0;
   if (!isTunerMatchFound && info->algorithm != NCCL_ALGO_PAT) {
     rcclUpdateCollectiveAlgorithm(comm, nBytes, info, table);
     rcclUpdateCollectiveProtocol(comm, nBytes, info, table);
     remoteFlushChannels = rcclUpdateRemoteFlushAlgoProto(comm, nBytes, info, table);
+    // These arch tunings check NCCL_ALGO/NCCL_PROTO only: undo a move outside the selection, with its channels.
+    if (!algSelAllows(selRows, info->algorithm, info->protocol)) {
+      info->algorithm = algorithm;
+      info->protocol = protocol;
+      remoteFlushChannels = 0;
+    }
   }
   rcclSetPipelining(comm, nBytes, info);
   if (simInfo) simInfo->estimatedTime = time;
@@ -3683,15 +3709,18 @@ static ncclResult_t topoGetAlgoInfo(struct ncclComm* comm, struct ncclTaskColl* 
     if (!userTuneInput) {
       // always respect user settings
       if (nBytes <= 2200008) {
-        info->protocol = NCCL_PROTO_LL;
-        info->algorithm = NCCL_ALGO_TREE;
-        info->nMaxChannels = std::min(24, comm->nChannels);
-      } else {
+        if (algSelAllows(selRows, NCCL_ALGO_TREE, NCCL_PROTO_LL)) {
+          info->protocol = NCCL_PROTO_LL;
+          info->algorithm = NCCL_ALGO_TREE;
+          info->nMaxChannels = std::min(24, comm->nChannels);
+        }
+      } else if (algSelAllows(selRows, NCCL_ALGO_RING, NCCL_PROTO_SIMPLE)) {
         info->protocol = NCCL_PROTO_SIMPLE;
         info->algorithm = NCCL_ALGO_RING;
       }
     }
-  } else if (info->func == ncclFuncAllReduce && comm->topo->treeDefined == 1) {
+  } else if (info->func == ncclFuncAllReduce && comm->topo->treeDefined == 1 &&
+             algSelAllows(selRows, NCCL_ALGO_TREE, info->protocol)) {
     info->algorithm = NCCL_ALGO_TREE;
 #ifdef ENABLE_WARP_SPEED
     nc = std::min(nc, 64); // Tree uses at most 64 channels as we don't support WarpSpeed Tree.
@@ -3778,6 +3807,8 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
   initCollCostTable((float**)collCostTable);
   NCCLCHECK(updateCollCostTable(comm, info, nBytes, collNetSupport, nvlsSupport, numPipeOps, userAlgoInput,
                                 (float**)collCostTable));
+  // A per-call algSelection, if any. The arch overrides below apply only inside it.
+  const rcclTuningMask selRows = algSelRows(comm, info, collCostTable);
   if (comm->tuner != NULL) {
     NCCLCHECK(ncclRegFind(comm, info->sendbuff, sendbuffSize, &regSendBuf));
     NCCLCHECK(ncclRegFind(comm, info->recvbuff, recvbuffSize, &regRecvBuf));
@@ -3804,7 +3835,8 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     // override algo, tree doesn't work with fewer than 64 bytes
     size_t sizePerRank = rcclGetSizePerRank(info->func, nBytes, comm->nRanks);
     if (!userAlgoInput && IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950") && comm->nNodes == 1 &&
-        (info->func == ncclFuncAllReduce) && sizePerRank >= 64 && sizePerRank <= 262144) {
+        (info->func == ncclFuncAllReduce) && sizePerRank >= 64 && sizePerRank <= 262144 &&
+        algSelAllows(selRows, NCCL_ALGO_TREE, NCCL_PROTO_LL)) {
       info->algorithm = NCCL_ALGO_TREE;
       info->protocol = NCCL_PROTO_LL;
     }
@@ -3812,7 +3844,8 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     if (!userAlgoInput &&
         (IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1200") ||
          IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1201")) &&
-        comm->nNodes == 1 && (info->func == ncclFuncAllReduce)) {
+        comm->nNodes == 1 && (info->func == ncclFuncAllReduce) &&
+        algSelAllows(selRows, NCCL_ALGO_RING, info->protocol)) {
       info->algorithm = NCCL_ALGO_RING; // for Navi RING algo always performs better than Tree based on data.
     }
 
@@ -3855,6 +3888,17 @@ rccl_static ncclResult_t getAlgoInfo(struct ncclComm* comm, struct ncclTaskColl*
     info->algorithm = NCCL_ALGO_RING;
     info->protocol = NCCL_PROTO_SIMPLE;
     info->nWarps = comm->maxThreads[info->algorithm][info->protocol] / comm->WarpSize;
+  }
+
+  // A pair outside the selection here came from a tuner plugin or an env override; fail it when forced.
+  if (!algSelAllows(selRows, info->algorithm, info->protocol)) {
+    if (info->forceAlgSelection) {
+      WARN("algSelection cannot be honored for %s: %s/%s would run", ncclFuncToString(info->func),
+           ncclAlgoToString(info->algorithm), ncclProtoToString(info->protocol));
+      return ncclInvalidArgument;
+    }
+    INFO(NCCL_TUNING, "algSelection: %s runs %s/%s outside the selection (forceAlgSelection=0)",
+         ncclFuncToString(info->func), ncclAlgoToString(info->algorithm), ncclProtoToString(info->protocol));
   }
   return ncclSuccess;
 }
@@ -5230,6 +5274,10 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
     // rejects it when forceAlgSelection is set, else logs and falls back to automatic.
     rcclTuningMask algMask{};
     NCCLCHECK(ncclCollConfigGetAlgMask(&info->collConfig, info->coll, &algMask));
+    // A selection keeps the call off RCCL's automatic CE routes. As in NCCL, CTA policy ZERO (the explicit CE
+    // request) and NCCL_ALGO/NCCL_PROTO/NCCL_SYM_KERNEL still win over it.
+    const bool selectionClosesCe =
+        algSelMask(comm, info->coll, algMask).any() && !(comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO);
 
     if (info->datatype == ncclFloat8e4m3 || info->datatype == ncclFloat8e5m2) {
       if (comm->minCompCap < 90 && info->coll != ncclFuncAllGather && info->coll != ncclFuncBroadcast &&
@@ -5363,6 +5411,8 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
       // Append CE collective task if CE is supported and requested by user
       bool CeScratchAvailable =
         !ceCapturing && ncclCeScratchAvailable(comm, info->coll, info->op, info->datatype, winRegType);
+      // Without CTA policy ZERO, hierarchical CE and CE ReduceScatter are already off; close the automatic routes.
+      if (selectionClosesCe) ceAvailable = CeScratchAvailable = ceAllReduceFits = false;
       // Uncapped sym-window CE AllReduce (-R 2), without flipping whole comm to CE mode.
       // CE ReduceScatter always stages through ceARTmpBuf, so it does not use this path.
       bool ceArSymRegistered =
@@ -5597,6 +5647,11 @@ ncclResult_t ncclEnqueueCommCheck(struct ncclComm* comm, const char* opName) {
   }
   if (COMPILER_ATOMIC_LOAD(&comm->revokedFlag, std::memory_order_acquire) != 0) {
     WARN("%s: communicator was revoked", opName);
+    return ncclGroupErrCheck(ncclInvalidUsage);
+  }
+  // Finalize and destroy free the peer buffers and proxy resources; a launch after either would fault on the GPU.
+  if (comm->finalizeCalled || COMPILER_ATOMIC_LOAD(&comm->destroyFlag, std::memory_order_acquire) != 0) {
+    WARN("%s: communicator was finalized or destroyed", opName);
     return ncclGroupErrCheck(ncclInvalidUsage);
   }
   // A comm whose init or grow job has not finished passes CommCheck while the job still writes the fields callers

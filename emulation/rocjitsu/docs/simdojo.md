@@ -11,7 +11,8 @@ event loop via the `Functional<Base>` mixin.
 | File | Purpose |
 |------|---------|
 | `sim_types.h` | Tick, ComponentID, LinkID, PortID, PartitionID, ExitReason, ExitStatus |
-| `event_queue.h` | Event, EventQueueEntry, EventQueue, CrossPartitionQueue |
+| `event.h` | EventType, EventHandler, Event |
+| `event_queue.h` | EventQueueEntry, EventQueue, CrossPartitionQueue |
 | `message.h` | MessageHeader, Message (with uintptr_t payload), MessageQueue |
 | `node.h` | Node identity, parent and hierarchical path |
 | `component.h` | Component and CompositeComponent own ports and child components |
