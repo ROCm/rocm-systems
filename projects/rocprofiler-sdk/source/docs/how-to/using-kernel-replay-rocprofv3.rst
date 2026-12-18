@@ -301,6 +301,13 @@ The mean counts only passes that contain that counter. For a run without kernel 
 rows are untagged, so ``counters_collection`` keeps its existing columns and continues to report
 the sum across hardware instances.
 
+Range replay
+============
+
+``--replay-mode range`` and ``--replay-mode range-host`` repeat a marked phase instead of one
+dispatch. Commands, the memory and GPU-execution diagrams, and the host-replay contract are in
+:ref:`using-range-replay-rocprofv3`. That page starts from application replay.
+
 When to use kernel replay
 =========================
 
