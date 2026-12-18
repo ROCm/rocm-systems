@@ -760,6 +760,7 @@ size_t Image::Format::getNumChannels() const {
   switch (image_channel_order) {
     case CL_RG:
     case CL_RA:
+    case CL_sRG:
       return 2;
 
     case CL_RGB:
@@ -887,6 +888,8 @@ bool Image::Format::isValid() const {
     case CL_sRGBx:
     case CL_sRGBA:
     case CL_sBGRA:
+    case CL_sR:
+    case CL_sRG:
       switch (image_channel_data_type) {
         case CL_UNORM_INT8:
           break;

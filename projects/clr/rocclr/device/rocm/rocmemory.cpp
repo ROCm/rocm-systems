@@ -1436,6 +1436,8 @@ static constexpr ChannelOrderMap kChannelOrderMapping[] = {
     {CL_sRGBA, HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA},
     {CL_sBGRA, HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA},
     {CL_ABGR, HSA_EXT_IMAGE_CHANNEL_ORDER_ABGR},
+    {CL_sR, HSA_EXT_IMAGE_CHANNEL_ORDER_SR},
+    {CL_sRG, HSA_EXT_IMAGE_CHANNEL_ORDER_SRG},
 };
 
 static constexpr ChannelTypeMap kChannelTypeMapping[] = {
