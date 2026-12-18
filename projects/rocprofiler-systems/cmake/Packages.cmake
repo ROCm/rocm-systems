@@ -460,7 +460,6 @@ if(ROCPROFSYS_BUILD_DYNINST)
 
     set(DYNINST_OPTION_PREFIX ON)
     set(DYNINST_BUILD_DOCS OFF)
-    set(DYNINST_BUILD_RTLIB OFF)
     set(DYNINST_QUIET_CONFIG ON CACHE BOOL "Suppress dyninst cmake messages")
     set(DYNINST_BUILD_PARSE_THAT OFF CACHE BOOL "Build dyninst parseThat executable")
     set(DYNINST_BUILD_SHARED_LIBS ON CACHE BOOL "Build shared dyninst libraries")
@@ -546,6 +545,7 @@ if(ROCPROFSYS_BUILD_DYNINST)
         dynDwarf
         dynElf
         dyninstAPI
+        dyninstAPI_RT
         instructionAPI
         parseAPI
         patchAPI
@@ -560,6 +560,8 @@ if(ROCPROFSYS_BUILD_DYNINST)
             endif()
         endif()
     endforeach()
+
+    include(DyninstRuntime)
 
     target_link_libraries(rocprofiler-systems-dyninst INTERFACE Dyninst::Dyninst)
 else()
