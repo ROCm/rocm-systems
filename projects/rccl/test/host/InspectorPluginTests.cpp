@@ -75,6 +75,7 @@ int test_inspectorGetOrCreateFileHandleAndWrite(void* dumper,
                                                 const char* filename,
                                                 uint64_t currentTime,
                                                 const char* text);
+long test_jsonOpenAppendTell(const char* path);
 int test_inspectorStateDumpJSON(void* dumper, const char* outputRoot);
 int test_inspectorResultSuccess(void);
 int test_inspectorResultFileOpenError(void);
@@ -101,6 +102,11 @@ int PermsOf(const std::string& path) {
   struct stat st {};
   if (stat(path.c_str(), &st) != 0) return -1;
   return static_cast<int>(st.st_mode & 07777);
+}
+
+bool IsSymlink(const std::string& path) {
+  struct stat st {};
+  return lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
 }
 
 std::string ReadFile(const std::string& path) {
@@ -191,7 +197,10 @@ TEST_F(InspectorOutputFileTest,
   const int opened = test_inspectorGetOrCreateFileHandle(
       dumper.get(), "uuid0", link.c_str(), /*currentTime=*/1);
 
-  EXPECT_EQ(opened, 0) << "opened through a symlink";
+  // The link is unlinked and replaced by a regular file; the target is never
+  // opened.
+  EXPECT_EQ(opened, 1);
+  EXPECT_FALSE(IsSymlink(link)) << "path still names the symlink";
   EXPECT_EQ(ReadFile(target), "original contents\n") << "target was truncated";
   EXPECT_EQ(PermsOf(target), 0600) << "target permissions were widened";
 }
@@ -225,16 +234,16 @@ TEST_F(InspectorOutputFileTest,
   ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/0);
   const int res = test_inspectorStateDumpJSON(dumper.get(), root_.c_str());
 
-  EXPECT_EQ(res, test_inspectorResultFileOpenError())
-      << "opened through a symlink";
+  EXPECT_EQ(res, test_inspectorResultSuccess());
+  EXPECT_FALSE(IsSymlink(link)) << "path still names the symlink";
   EXPECT_EQ(ReadFile(target), "original contents\n") << "target was truncated";
   EXPECT_EQ(PermsOf(target), 0600) << "target permissions were widened";
 }
 
 // --- Pre-existing paths that are not a private regular file ---------------
-// O_NOFOLLOW rejects a symlink and nothing else. These pin the rest of the
-// contract: anything already at the output path that the job does not solely
-// own must be refused rather than written through.
+// When truncating, whatever is at the output path is unlinked and recreated,
+// so these pin that the old inode is never written through and a FIFO never
+// blocks the open.
 
 TEST_F(InspectorOutputFileTest,
        GetOrCreateFileHandle_HardlinkAtOutputPath_LeavesTargetIntact) {
@@ -251,7 +260,9 @@ TEST_F(InspectorOutputFileTest,
   const int opened = test_inspectorGetOrCreateFileHandle(
       dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1);
 
-  EXPECT_EQ(opened, 0) << "opened through a hardlink";
+  // The hardlink name is removed and replaced; the other name is untouched.
+  EXPECT_EQ(opened, 1);
+  EXPECT_EQ(ReadFile(path), "") << "hardlink name was not replaced";
   EXPECT_EQ(ReadFile(target), "original contents\n") << "target was clobbered";
 }
 
@@ -266,8 +277,10 @@ TEST_F(InspectorOutputFileTest,
   ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/0);
   const int res = test_inspectorStateDumpJSON(dumper.get(), root_.c_str());
 
-  EXPECT_EQ(res, test_inspectorResultFileOpenError())
-      << "opened through a hardlink";
+  EXPECT_EQ(res, test_inspectorResultSuccess());
+  EXPECT_EQ(ReadFile(JsonOutputPathFor(root_)).find("original"),
+            std::string::npos)
+      << "hardlink name was not replaced";
   EXPECT_EQ(ReadFile(target), "original contents\n") << "target was clobbered";
 }
 
@@ -297,7 +310,12 @@ TEST_F(InspectorOutputFileTest,
     if (readEnd >= 0) close(readEnd);
   }
 
-  EXPECT_EQ(opened.get(), 0) << "opened a FIFO at the output path";
+  // The FIFO is unlinked and replaced by a regular file, so the open succeeds
+  // without ever blocking on it.
+  EXPECT_EQ(opened.get(), 1);
+  struct stat st;
+  ASSERT_EQ(stat(path.c_str(), &st), 0);
+  EXPECT_TRUE(S_ISREG(st.st_mode)) << "FIFO was not replaced";
 }
 
 TEST_F(InspectorOutputFileTest,
@@ -353,6 +371,15 @@ TEST_F(InspectorOutputFileTest,
             1);
 
   EXPECT_EQ(PermsOf(path), 0644);
+}
+
+TEST_F(InspectorOutputFileTest, OpenForAppend_ExistingContent_StreamStartsAtEnd) {
+  // The Prometheus writer uses ftell() == 0 to decide whether to write the
+  // HELP/TYPE header, so the stream must report the real size.
+  const std::string path = root_ + "/append.prom";
+  WriteFile(path, "# HELP existing\n");
+
+  EXPECT_EQ(test_jsonOpenAppendTell(path.c_str()), 16);
 }
 
 TEST_F(InspectorOutputFileTest,

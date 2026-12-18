@@ -119,6 +119,13 @@ FILE* jsonOpenOutputFile(const char* outfile, bool append) {
     return NULL;
   }
 
+  // fdopen() does not seek to the end when the fd already has O_APPEND, and
+  // callers use ftell() == 0 to mean "empty file".
+  if (append && lseek(fd, 0, SEEK_END) < 0) {
+    jsonCloseKeepingErrno(fd);
+    return NULL;
+  }
+
   FILE* fp = fdopen(fd, append ? "a" : "w");
   if (fp == NULL) {
     jsonCloseKeepingErrno(fd);

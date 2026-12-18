@@ -147,6 +147,16 @@ int test_inspectorGetOrCreateFileHandleAndWrite(void* dumper,
   return (fputs(text, f) >= 0 && fflush(f) == 0) ? 1 : 0;
 }
 
+// Opens `path` in append mode and returns ftell() of the stream, or -1 if the
+// open failed.
+long test_jsonOpenAppendTell(const char* path) {
+  FILE* f = jsonOpenOutputFile(path, /*append=*/true);
+  if (f == nullptr) return -1;
+  const long pos = ftell(f);
+  fclose(f);
+  return pos;
+}
+
 int test_inspectorStateDumpJSON(void* dumper, const char* outputRoot) {
   return static_cast<int>(
       static_cast<inspectorDumpThread*>(dumper)->inspectorStateDumpJSON(
