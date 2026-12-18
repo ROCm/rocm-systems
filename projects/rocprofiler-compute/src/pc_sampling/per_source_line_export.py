@@ -43,6 +43,9 @@ BASE_COLUMNS = (
     "Stall count",
     "Wave occupancy percent",
     "Active thread percent",
+    "Hole percent",
+    "Active percent",
+    "Hotspot percent",
 )
 TRAILING_COLUMNS = ("ISA references",)
 

@@ -6,7 +6,8 @@ PC sampling CSV export.
 
 Names the per-kernel ISA files, records where each instruction is written in
 them, builds CSV headers with one column per stall reason, and writes rows that
-arrive grouped by file into one CSV file per group.
+arrive grouped by file into one CSV file per group. Also writes the debug
+comparison of instruction types.
 """
 
 import csv
@@ -15,7 +16,10 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple
 
+import pandas as pd
+
 STALL_COLUMN_PREFIX = "Stall "
+INSTRUCTION_TYPE_COMPARISON_FILE_NAME = "debug_pc_sampling_instruction_types.csv"
 
 # Characters a short name can hold that a path component should not. `_` is
 # not in the safe set, so consecutive underscores are collapsed into one.
@@ -98,6 +102,17 @@ def write_grouped_csv_files(
             writer.writerows(format_file_rows(file_key, file_rows))
         file_count += 1
     return file_count
+
+
+def write_instruction_type_comparison(
+    output_directory: Path, comparison: pd.DataFrame
+) -> Path:
+    """Write the debug comparison of instruction types into the analyze output
+    folder, and return the path of the file."""
+    output_directory.mkdir(parents=True, exist_ok=True)
+    comparison_path = output_directory / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    comparison.to_csv(comparison_path, index=False)
+    return comparison_path
 
 
 def _sanitize_short_name(short_name: Optional[str]) -> Optional[str]:

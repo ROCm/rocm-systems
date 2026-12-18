@@ -8,15 +8,18 @@ import sys
 from abc import abstractmethod
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, List, Optional, Set, TextIO
+from typing import Any, Dict, List, Optional, Set, TextIO
 
 import pandas as pd
 
+from pc_sampling.instruction_type_comparison import compare_instruction_types
 from pc_sampling.pc_samples import (
-    PcSamples,
+    WorkloadPcSamples,
     load_pc_samples,
     process_pc_sampling_kernel_traces,
 )
+from pc_sampling.pc_sampling_analysis import ProcessRecord
+from pc_sampling.pc_sampling_csv_export import write_instruction_type_comparison
 from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from utils import file_io, parser, schema
@@ -68,6 +71,7 @@ class OmniAnalyze_Base:
         self._arch_configs: dict[str, schema.ArchConfig] = {}
         self._output: Optional[TextIO] = None
         self.__socs: Optional[dict[str, OmniSoC_Base]] = None
+        self._analyze_output_name: Optional[str] = None
 
     def get_args(self) -> argparse.Namespace:
         return self.__args
@@ -105,22 +109,61 @@ class OmniAnalyze_Base:
             self.pc_sampling_collected(), config.get("filter_blocks", [])
         )
 
-    def load_collected_pc_samples(self, workload_path: str) -> List[PcSamples]:
-        """Return the PC samples of a workload, or none if not collected."""
+    def analyze_output_name(self) -> str:
+        """Return the name of the analyze output files, chosen once per run.
+
+        It is --output-name, or rocprof_compute_<uuid>.
+        """
+        if self._analyze_output_name is None:
+            self._analyze_output_name = (
+                self.get_args().output_name or f"rocprof_compute_{get_uuid()}"
+            )
+        return self._analyze_output_name
+
+    def load_collected_pc_samples(self, workload_path: str) -> WorkloadPcSamples:
+        """Return the PC samples of a workload, with no processes when PC
+        sampling was not collected."""
+        gpu_arch = self._runs[workload_path].sys_info.iloc[0]["gpu_arch"]
         if not self.pc_sampling_collected():
-            return []
-        return load_pc_samples(str(workload_path))
+            return WorkloadPcSamples(gpu_arch=gpu_arch, processes=[])
+        return load_pc_samples(str(workload_path), gpu_arch)
+
+    def write_pc_sampling_debug_files(
+        self, process_records_per_workload: Dict[str, List[ProcessRecord]]
+    ) -> None:
+        """Write the instruction type comparison of every workload when
+        --debug-pc-sampling-instruction-types is given."""
+        if not self.get_args().debug_pc_sampling_instruction_types:
+            return
+        comparison = pd.concat(
+            [
+                compare_instruction_types(
+                    workload_path,
+                    process_records,
+                    self._runs[workload_path].sys_info.iloc[0]["gpu_arch"],
+                )
+                for workload_path, process_records in (
+                    process_records_per_workload.items()
+                )
+            ],
+            ignore_index=True,
+        )
+        comparison_path = write_instruction_type_comparison(
+            Path(self.analyze_output_name()), comparison
+        )
+        console_warning("analysis", f"Created file: {comparison_path}")
 
     def build_pc_sampling_only_workload(
         self,
         workload: schema.Workload,
         dir_path: str,
         args: argparse.Namespace,
-        pc_samples: List[PcSamples],
+        pc_samples: WorkloadPcSamples,
+        process_records: List[ProcessRecord],
         pc_sampling_method: Optional[str],
     ) -> None:
         """Build dispatch scaffolding and tables for a run without counters."""
-        workload.raw_pmc = process_pc_sampling_kernel_traces(pc_samples)
+        workload.raw_pmc = process_pc_sampling_kernel_traces(pc_samples.processes)
         workload.raw_pmc = workload.raw_pmc.rename(
             columns={"Dispatch_Id": "Dispatch_ID"}
         )
@@ -135,7 +178,10 @@ class OmniAnalyze_Base:
         workload.dfs[parser.PMC_DISPATCH_INFO_TABLE_ID] = dispatch_info_df
         parser.load_non_mertrics_table(workload, dir_path)
         workload.pc_sampling = parser.load_pc_sampling_data(
-            workload, pc_samples, pc_sampling_method, num_rows=args.pc_sampling_rows
+            workload,
+            process_records,
+            pc_sampling_method,
+            num_rows=args.pc_sampling_rows,
         )
         parser.nullify_unevaluated_metric_values(workload)
 
@@ -352,8 +398,7 @@ class OmniAnalyze_Base:
 
         # initalize output file
         if args.output_format == "txt":
-            output_filename = args.output_name or f"rocprof_compute_{get_uuid()}"
-            output_filename += ".txt"
+            output_filename = f"{self.analyze_output_name()}.txt"
             self._output = open(output_filename, "w+", encoding="utf-8")
             console_warning("analysis", f"Created file: {output_filename}")
         elif args.output_format == "stdout":

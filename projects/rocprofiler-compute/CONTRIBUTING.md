@@ -530,6 +530,10 @@ When you bump `VERSION`, set `version` in each stored test workload
 `workload-version-check` pre-commit hook (`tools/validate_workload_versions.py`)
 fails until they match.
 
+## Analyze Output
+
+Profile mode writes the workload folder, and analyze only reads it. Every file that analyze writes, debug files included, goes under the analyze output name (`--output-name`, or `rocprof_compute_<uuid>`), never into the workload folder.
+
 ## Profile Mode Dependency Policy
 
 Profile mode code should not use non-standard Python libraries.
