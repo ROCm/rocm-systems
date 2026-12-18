@@ -71,6 +71,12 @@ if [ -z "$ASIC_NAME" ] && command -v amd-smi >/dev/null 2>&1; then
     fi
 fi
 
+# A CI job routed to one gfx target picks its filter by that target, not by the first GPU found:
+# a host can own several GPU models. No mapping means the global blacklist.
+if [ -n "${AMDSMI_TEST_GFX:-}" ]; then
+    ASIC_NAME="${GFX_TO_ASIC[$AMDSMI_TEST_GFX]:-}"
+fi
+
 # ---------- Virtualization detection ----------
 VIRT_MODE=""
 virt_file=$(find /sys/class/drm/card*/device/ -name 'current_virtualization_mode' 2>/dev/null | head -1)
