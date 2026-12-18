@@ -26,8 +26,10 @@ match. Used by CI after it installs the hipFile packages.
 
 Removes the CodeQL results for findings that can't be fixed in the code, such
 as the unused static functions that GoogleTest's `INSTANTIATE_TEST_SUITE_P`
-defines, from SARIF files before CI uploads them. Each exclusion covers one query in one
-directory, and the script says why each one is there. Used by CI.
+defines and anything in `third-party/`, from SARIF files before CI uploads
+them. Each exclusion covers one query in one directory, or every query in a
+directory of vendored code, and the script says why each one is there. Used
+by CI.
 
 ## files-changed.sh
 

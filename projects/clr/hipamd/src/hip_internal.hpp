@@ -410,6 +410,8 @@ namespace hip {
 
     /// Creates the hip stream object, including AMD host queue
     bool Create();
+    /// Acquire mapped storage for an immediate batch copy without waiting for the stream.
+    std::shared_ptr<amd::Buffer> AcquireBatchStorage(amd::Context& context, size_t bytes);
     /// Get device ID associated with the current stream
     int DeviceId() const;
     /// Get HIP device associated with the stream
@@ -548,6 +550,8 @@ namespace hip {
 
   private:
     ~Stream();
+
+    std::shared_ptr<amd::Buffer> smallBatchStorage_;  //!< Protected by lock_.
 
     //! Null-stream signal this stream waits on; retained so HwQueueTracker won't re-arm it.
     std::atomic<void*> blocked_on_signal_{nullptr};

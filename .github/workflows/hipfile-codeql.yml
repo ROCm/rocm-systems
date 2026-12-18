@@ -154,8 +154,8 @@ jobs:
           output: ${{ env.AIS_CODEQL_SARIF_DIR }}
 
       - name: Filter CodeQL results
-        # Drops the findings that GoogleTest's macros cause in the tests. The
-        # script lists them and says why.
+        # Drops the findings that can't be fixed in hipFile's code, such as
+        # those in third-party code. The script lists them and says why.
         shell: bash
         run: |
           python3 projects/hipfile/util/codeql-filter-sarif.py "${AIS_CODEQL_SARIF_DIR}"/*.sarif
