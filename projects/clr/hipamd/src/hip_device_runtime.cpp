@@ -8,6 +8,7 @@
 
 #include "hip_internal.hpp"
 #include "hip_platform.hpp"
+#include "hip_graph_internal.hpp"
 
 namespace hip {
 
@@ -635,6 +636,9 @@ hipError_t hipDeviceGetSharedMemConfig(hipSharedMemConfig* pConfig) {
 hipError_t hipDeviceReset(void) {
   HIP_INIT_API(hipDeviceReset);
 
+  // Destroyed execs whose last launch is still in flight, or whose destroy was deferred, still use
+  // the pools and streams that Reset() deletes.
+  hip::GraphExecBase::WaitDestroys(hip::getCurrentDevice()->deviceId(), true);
   hip::getCurrentDevice()->Reset();
 
   HIP_RETURN(hipSuccess);
