@@ -31,7 +31,10 @@
 #include <cstdio>
 #include <cstdlib>
 
-constexpr uint64_t kPerfRangeId = 0xEEF00D;
+constexpr uint64_t    kPerfRangeId      = 0xEEF00D;
+constexpr uint64_t    kPerfFastPathId   = 0xEEF00E;
+constexpr const char* kPerfRangeName    = "rr_perf_range";
+constexpr const char* kPerfFastPathName = "rr_perf_fastpath";
 
 #define RR_CHECK(...)                                                                              \
     do                                                                                             \

@@ -22,11 +22,12 @@
 
 // Tool half of the range replay benchmark workload.
 //
-// Asks for RR_PERF_PASSES passes (the application's own execution counts as pass 0) and for host
-// replay, then checks at exit that every range it saw was replayed and that the number of PASS
-// callbacks is the number the timing assumes. A range the SDK declined would otherwise make the
-// benchmark time the application and report it as replay overhead, so a decline aborts the run
-// instead of producing a number.
+// Asks for RR_PERF_PASSES passes (the application's own execution counts as pass 0) for both the
+// primary function-based ROCTx range ("rr_perf_range") and the comparison macro-based range
+// (kPerfRangeId), then checks at exit that every target range it saw was replayed and that the
+// number of PASS callbacks matches the timing assumptions. A range the SDK declined would otherwise
+// make the benchmark time the application and report it as replay overhead, so a decline aborts the
+// run instead of producing a number.
 
 #include "client.hpp"
 
@@ -35,9 +36,46 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <type_traits>
 
 namespace
 {
+template <typename T, typename = void>
+struct has_host_replay_field : std::false_type
+{};
+
+template <typename T>
+struct has_host_replay_field<T, std::void_t<decltype(std::declval<T&>().host_replay)>>
+: std::true_type
+{};
+
+template <typename T, typename = void>
+struct has_range_name_field : std::false_type
+{};
+
+template <typename T>
+struct has_range_name_field<T, std::void_t<decltype(std::declval<T&>().range_name)>>
+: std::true_type
+{};
+
+template <typename DataT>
+void
+set_host_replay_if_present(DataT* data)
+{
+    if constexpr(has_host_replay_field<DataT>::value) data->host_replay = 1;
+}
+
+template <typename DataT>
+const char*
+get_range_name_if_present(const DataT* data)
+{
+    if constexpr(has_range_name_field<DataT>::value)
+        return data->range_name;
+    else
+        return nullptr;
+}
+
 uint64_t
 pass_count_from_env()
 {
@@ -60,6 +98,10 @@ rocprofiler_context_id_t g_ctx{0};
 std::atomic<uint64_t> g_passes{0};
 std::atomic<uint64_t> g_closes{0};
 std::atomic<uint64_t> g_replayed{0};
+std::atomic<uint64_t> g_roctx_closes{0};
+std::atomic<uint64_t> g_roctx_replayed{0};
+std::atomic<uint64_t> g_macro_closes{0};
+std::atomic<uint64_t> g_macro_replayed{0};
 std::atomic<uint64_t> g_dispatches{0};
 std::atomic<uint64_t> g_divergence{0};
 
@@ -72,18 +114,30 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
     if(record.phase != ROCPROFILER_CALLBACK_PHASE_ENTER) return;
 
     auto* data = static_cast<rocprofiler_callback_tracing_range_replay_data_t*>(record.payload);
-    if(data->range_id != kPerfRangeId) return;
+    if(data == nullptr) return;
+
+    const char* range_name = get_range_name_if_present(data);
+    const bool  is_roctx = (range_name != nullptr && std::strcmp(range_name, kPerfRangeName) == 0);
+    const bool  is_macro = (range_name == nullptr && data->range_id == kPerfRangeId);
+    if(!is_roctx && !is_macro) return;
 
     switch(record.operation)
     {
         case ROCPROFILER_RANGE_REPLAY_CONFIG:
             data->pass_count_cb = pass_count;
-            data->host_replay   = 1;
+            set_host_replay_if_present(data);
             break;
         case ROCPROFILER_RANGE_REPLAY_PASS: g_passes.fetch_add(1); break;
         case ROCPROFILER_RANGE_REPLAY_CLOSE:
             g_closes.fetch_add(1);
-            if(data->status == ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED) g_replayed.fetch_add(1);
+            if(is_roctx) g_roctx_closes.fetch_add(1);
+            if(is_macro) g_macro_closes.fetch_add(1);
+            if(data->status == ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED)
+            {
+                g_replayed.fetch_add(1);
+                if(is_roctx) g_roctx_replayed.fetch_add(1);
+                if(is_macro) g_macro_replayed.fetch_add(1);
+            }
             g_dispatches.fetch_add(data->dispatch_count);
             g_divergence.fetch_add(data->divergence_count);
             break;
@@ -104,17 +158,26 @@ tool_init(rocprofiler_client_finalize_t, void*)
 void
 tool_fini(void*)
 {
-    const auto closes   = g_closes.load();
-    const auto replayed = g_replayed.load();
-    const auto passes   = g_passes.load();
+    const auto closes         = g_closes.load();
+    const auto replayed       = g_replayed.load();
+    const auto passes         = g_passes.load();
+    const auto roctx_closes   = g_roctx_closes.load();
+    const auto roctx_replayed = g_roctx_replayed.load();
+    const auto macro_closes   = g_macro_closes.load();
+    const auto macro_replayed = g_macro_replayed.load();
 
     fprintf(stderr,
             "[rr-perf-client] passes_requested=%lu ranges=%lu replayed=%lu pass_callbacks=%lu "
+            "roctx_ranges=%lu roctx_replayed=%lu macro_ranges=%lu macro_replayed=%lu "
             "dispatches=%lu divergence=%lu\n",
             static_cast<unsigned long>(kPasses),
             static_cast<unsigned long>(closes),
             static_cast<unsigned long>(replayed),
             static_cast<unsigned long>(passes),
+            static_cast<unsigned long>(roctx_closes),
+            static_cast<unsigned long>(roctx_replayed),
+            static_cast<unsigned long>(macro_closes),
+            static_cast<unsigned long>(macro_replayed),
             static_cast<unsigned long>(g_dispatches.load()),
             static_cast<unsigned long>(g_divergence.load()));
 

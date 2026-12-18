@@ -10,7 +10,7 @@
 #   ranges x tracked footprint x passes
 #
 # and the saving is proportional to how many dispatches fall inside a range. The sweeps below vary
-# each of those terms on one workload, range-replay-perf, whose arguments are
+# each of those terms on one workload, range-replay-perf, whose positional arguments are
 #
 #   ballast_mb  dispatches-per-range  ranges  warmup
 #
@@ -22,11 +22,18 @@
 # other modes add counter collection. counters_1 and counters_4 are named so --filter-rocprofv3
 # selects one of them.
 #
-# The ranges are host-replay ranges: each extra pass siglongjmps back to the top of the range and
-# runs the application's own code again, so the pass count is the tool's decision and not the
-# number of --pmc options. Collecting more groups does not add passes, which makes the difference
-# between counters_1 and counters_4 the cost of counter collection during a replay and not of more
-# replay.
+# Frontends:
+#   roctx (primary, default)  Function-based roctxRangePushA / roctxRangePop / roctxTrackHostMemory.
+#                             On x86-64 Linux, roctxRangePushA binds to the returns_twice
+#                             roctxRangePushAReplayable stub, avoiding unconditional sigsetjmp on
+#                             the zero-replay fast path.
+#   macro (comparison option) ROCPROFILER_RANGE_REPLAY_HOST_BEGIN / rocprofiler_range_replay_end
+#                             (guarded by ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO).
+#   both                      Runs roctx and macro back-to-back on identical GPU + tracked host
+#                             memory workloads and reports the macro-vs-roctx delta.
+#
+# The notool-fastpath job runs without the client and without rocprofv3 (baseline only) to measure
+# zero-replay overhead of roctxRangePushAReplayable vs. plain roctxRangePushA vs. the macro path.
 #
 # RR_PERF_PASSES counts the application's own execution as pass 0 and must be 2 or more. A pass
 # count of 1 records the range and never re-executes it, which times the application instead of
@@ -66,11 +73,13 @@ defaults:
   environment: &range_env
     ROCP_TOOL_LIBRARIES: librange-replay-perf-client.so
     RR_PERF_PASSES: "4"
+    RR_PERF_FRONTEND: "roctx"
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Pass-count axis: same range, more passes. Wall time should grow roughly linearly in the
-  # passes; the snapshot and restore are paid once per range regardless.
+  # Pass-count axis: same range, more passes (primary function-based roctx frontend). Wall time
+  # should grow roughly linearly in the passes; the snapshot and restore are paid once per range
+  # regardless.
   # ---------------------------------------------------------------------------
   - name: range-passes-2
     group: [range-replay, pass-sweep]
@@ -126,14 +135,55 @@ jobs:
     command: [range-replay-perf, 64, 32, 2, 1]
 
   # ---------------------------------------------------------------------------
+  # Frontend comparison axis: primary function-based ROCTx (roctxRangePushA / roctxRangePop /
+  # roctxTrackHostMemory) vs. macro-based ROCPROFILER_RANGE_REPLAY_HOST_BEGIN at identical
+  # footprint, dispatch count, range count, and pass count. range-frontend-both runs both back to
+  # back in one process and reports the macro-vs-roctx delta directly.
+  # ---------------------------------------------------------------------------
+  - name: range-frontend-roctx
+    group: [range-replay, frontend-comparison]
+    command: [range-replay-perf, 64, 8, 2, 1, --frontend, roctx]
+    environment:
+      <<: *range_env
+      RR_PERF_FRONTEND: "roctx"
+
+  - name: range-frontend-macro
+    group: [range-replay, frontend-comparison]
+    command: [range-replay-perf, 64, 8, 2, 1, --frontend, macro]
+    environment:
+      <<: *range_env
+      RR_PERF_FRONTEND: "macro"
+
+  - name: range-frontend-both
+    group: [range-replay, frontend-comparison]
+    command: [range-replay-perf, 64, 8, 2, 1, --frontend, both]
+    environment:
+      <<: *range_env
+      RR_PERF_FRONTEND: "both"
+
+  # ---------------------------------------------------------------------------
+  # No-tool fast-path overhead: zero-replay cost of roctxRangePushAReplayable vs. plain
+  # roctxRangePushA vs. the macro sigsetjmp path when no range-replay tool is loaded. Runs under
+  # baseline only (no rocprofv3, no client).
+  # ---------------------------------------------------------------------------
+  - name: range-notool-fastpath
+    group: [range-replay, notool-fastpath]
+    command: [range-replay-perf, 32, 1, 1, 0, --mode, notool-fastpath, --fastpath-iters, 200000]
+    benchmark: [baseline]
+    rocprofv3: {}
+    environment:
+      RR_PERF_USE_RANGE: "0"
+      RR_PERF_MODE: "notool-fastpath"
+
+  # ---------------------------------------------------------------------------
   # Kernel replay reference: the dispatch sweep again, with no range and kernel replay collecting
   # one counter group. Each dispatch is snapshotted and replayed on its own, so these are the
   # numbers the range-dispatches-* jobs are meant to come in under as the range gets longer. The
   # client is not loaded and the application issues its dispatches without opening a range. They
-# carry their own rocprofv3 configuration, kernel_replay_1_group, so a run that selects the
-# range-replay jobs with --filter-rocprofv3 counters_1 does not run them; name both to compare:
-#
-#   --filter-rocprofv3 counters_1 kernel_replay_1_group
+  # carry their own rocprofv3 configuration, kernel_replay_1_group, so a run that selects the
+  # range-replay jobs with --filter-rocprofv3 counters_1 does not run them; name both to compare:
+  #
+  #   --filter-rocprofv3 counters_1 kernel_replay_1_group
   # ---------------------------------------------------------------------------
   - name: kernel-replay-reference-dispatches-1
     group: [range-replay, kernel-replay-reference]

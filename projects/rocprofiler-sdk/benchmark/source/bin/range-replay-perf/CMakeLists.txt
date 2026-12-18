@@ -12,6 +12,8 @@ if(NOT rocprofiler-sdk_FOUND)
 endif()
 
 include(CheckIncludeFileCXX)
+include(CheckCXXSourceCompiles)
+
 get_target_property(_RR_SDK_INCLUDES rocprofiler-sdk::rocprofiler-sdk-headers
                     INTERFACE_INCLUDE_DIRECTORIES)
 set(CMAKE_REQUIRED_INCLUDES ${_RR_SDK_INCLUDES})
@@ -50,6 +52,53 @@ endforeach()
 
 find_package(Threads REQUIRED)
 
+# Detect optional rocprofiler-sdk-roctx and whether roctx.h provides the replay-aware
+# function-based range replay API (roctxRangePushAReplayable + roctxTrackHostMemory).
+# Compilation succeeds against both current and updated roctx.h.
+find_package(rocprofiler-sdk-roctx QUIET)
+set(ROCPROFILER_BENCHMARK_HAS_ROCTX 0)
+set(ROCPROFILER_BENCHMARK_HAS_ROCTX_RANGE_REPLAY 0)
+
+if(rocprofiler-sdk-roctx_FOUND AND TARGET rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+    set(ROCPROFILER_BENCHMARK_HAS_ROCTX 1)
+    set(_RR_ROCTX_INCLUDES "")
+    foreach(_TGT rocprofiler-sdk-roctx::rocprofiler-sdk-roctx-headers
+                 rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+        if(TARGET ${_TGT})
+            get_target_property(_INC ${_TGT} INTERFACE_INCLUDE_DIRECTORIES)
+            if(_INC)
+                list(APPEND _RR_ROCTX_INCLUDES ${_INC})
+            endif()
+        endif()
+    endforeach()
+
+    set(CMAKE_REQUIRED_INCLUDES ${_RR_ROCTX_INCLUDES})
+    set(_RR_SAVED_TRY_COMPILE_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    check_cxx_source_compiles(
+        "
+        #include <rocprofiler-sdk-roctx/roctx.h>
+        void check_roctx_range_replay()
+        {
+            int x = 0;
+            roctxTrackHostMemory(&x, sizeof(x));
+            (void) roctxRangePushA(\"check\");
+            (void) roctxRangePop();
+        }
+        "
+        _RR_HAS_ROCTX_RANGE_REPLAY)
+    if(_RR_SAVED_TRY_COMPILE_TYPE)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE "${_RR_SAVED_TRY_COMPILE_TYPE}")
+    else()
+        unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
+    endif()
+    unset(CMAKE_REQUIRED_INCLUDES)
+
+    if(_RR_HAS_ROCTX_RANGE_REPLAY)
+        set(ROCPROFILER_BENCHMARK_HAS_ROCTX_RANGE_REPLAY 1)
+    endif()
+endif()
+
 # The tool that asks for the passes. Loaded through ROCP_TOOL_LIBRARIES by the benchmark
 # spec.
 add_library(range-replay-perf-client SHARED)
@@ -57,14 +106,29 @@ target_sources(range-replay-perf-client PRIVATE client.cpp client.hpp)
 target_include_directories(range-replay-perf-client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(range-replay-perf-client PRIVATE rocprofiler-sdk::rocprofiler-sdk)
 
-# The application resolves the range entry points with dlsym and links only the headers;
-# see the comment at the top of main.cpp for why it does not link the SDK.
+# The application links rocprofiler-sdk-roctx directly for the primary function-based
+# frontend when available, and resolves the macro comparison entry points with dlsym while
+# linking only SDK headers (see main.cpp for why it does not link librocprofiler-sdk).
 set_source_files_properties(main.cpp PROPERTIES LANGUAGE HIP)
+set_source_files_properties(roctx_plain_helper.cpp PROPERTIES COMPILE_DEFINITIONS
+                                                              ROCTX_DISABLE_RANGE_REPLAY)
+
 add_executable(range-replay-perf)
-target_sources(range-replay-perf PRIVATE main.cpp client.hpp)
+target_sources(range-replay-perf PRIVATE main.cpp roctx_plain_helper.cpp
+                                         roctx_plain_helper.hpp client.hpp)
 target_include_directories(range-replay-perf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(
+    range-replay-perf
+    PRIVATE
+        ROCPROFILER_BENCHMARK_HAS_ROCTX=${ROCPROFILER_BENCHMARK_HAS_ROCTX}
+        ROCPROFILER_BENCHMARK_HAS_ROCTX_RANGE_REPLAY=${ROCPROFILER_BENCHMARK_HAS_ROCTX_RANGE_REPLAY}
+    )
 target_link_libraries(range-replay-perf PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
                                                 Threads::Threads ${CMAKE_DL_LIBS})
+if(ROCPROFILER_BENCHMARK_HAS_ROCTX)
+    target_link_libraries(range-replay-perf
+                          PRIVATE rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+endif()
 add_dependencies(range-replay-perf range-replay-perf-client)
 
 install(

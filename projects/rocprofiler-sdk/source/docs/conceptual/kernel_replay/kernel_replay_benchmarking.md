@@ -111,11 +111,14 @@ with it, and synchronization is the common case.
 `kernel-replay.yaml` therefore sweeps how many dispatches the application enqueues between
 synchronizations. That axis is worth measuring on its own -- it determines how much a workload loses
 to the per-dispatch drain -- and it is the axis range replay changes. `range-replay.yaml` measures
-range replay along the same axes, on a workload built for it, and reruns its dispatch sweep under
-kernel replay with no range so the two are compared on identical footprints and dispatch counts.
-Range replay also declines for a documented set of reasons, so the benchmark's tool aborts the run
-if any range was declined: a run that declined everything and a run that worked perfectly are the
-same wall time, and a decline must not be recorded as replay overhead.
+range replay along the same axes using the primary function-based ROCTx frontend
+(`roctxRangePushA` / `roctxRangePop` / `roctxTrackHostMemory`), compares it against the
+macro-based `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` side option and the zero-replay no-tool fast
+path, and reruns its dispatch sweep under kernel replay with no range so the two are compared on
+identical footprints and dispatch counts. Range replay also declines for a documented set of
+reasons, so the benchmark's tool aborts the run if any range was declined: a run that declined
+everything and a run that worked perfectly are the same wall time, and a decline must not be
+recorded as replay overhead.
 
 ## See also
 
