@@ -16,7 +16,6 @@
 #include <cassert>
 #include <cctype>
 #include <cerrno>
-#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
