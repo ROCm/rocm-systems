@@ -606,15 +606,41 @@ jobs:
             --output "${ROCJITSU_BUILD_DIR}/Testing/ConSanRequired" \
             --jobs "${ROCJITSU_CORPUS_WORKERS}"
 
-      - name: Upload ConSan coverage and process evidence
+      - name: Upload ConSan coverage
         if: always() && (matrix.name == 'release' || matrix.name == 'ubsan-gcc')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: consan-${{ matrix.name }}
-          path: |
-            ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSanRequired
-            ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSan
+          path: ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSanRequired
           if-no-files-found: error
+          retention-days: 7
+
+      # Each ConSan end-to-end test leaves its commands, output and any hang
+      # report in its own directory, about 80 MB for a whole run. Keep only
+      # the directories that do not record a pass (0) or skip (77), including
+      # those of drivers that record no status or were killed first.
+      - name: Collect ConSan evidence of failed tests
+        if: failure() && (matrix.name == 'release' || matrix.name == 'ubsan-gcc')
+        shell: bash
+        run: |
+          shopt -s nullglob
+          failed="${ROCJITSU_BUILD_DIR}/Testing/ConSanFailed"
+          mkdir -p "${failed}"
+          for directory in "${ROCJITSU_BUILD_DIR}"/Testing/ConSan/*/; do
+            status="$(jq -r '.status // empty' "${directory}result.json" 2>/dev/null || true)"
+            if [[ "${status}" != 0 && "${status}" != 77 ]]; then
+              cp -a "${directory}" "${failed}/"
+            fi
+          done
+          du -sh "${failed}"
+
+      - name: Upload ConSan process evidence
+        if: failure() && (matrix.name == 'release' || matrix.name == 'ubsan-gcc')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: consan-evidence-${{ matrix.name }}
+          path: ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSanFailed
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Test Python API
