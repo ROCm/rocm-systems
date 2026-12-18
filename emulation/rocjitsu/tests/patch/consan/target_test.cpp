@@ -1189,10 +1189,15 @@ TEST_P(ConSanTargetStatic, WorkgroupXyzPreservesDescriptorAndRejectsOtherInputMo
       EXPECT_EQ(kernels.front().descriptor.kernel_code_properties,
                 kernel.descriptor.kernel_code_properties);
 
-      EXPECT_TRUE(build_image_entry_program(original, target, entry, error, {}, FlatPolicy::Likely,
-                                            ScopeKind::ExecutionTrace)
-                      .failed());
-      EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
+      const FailureOr<InputProgram> trace = build_image_entry_program(
+          original, target, entry, error, {}, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+      if (target.id == 1250 && !packed) {
+        ASSERT_TRUE(trace.succeeded()) << error.message;
+        EXPECT_EQ(trace.value().scope, ScopeKind::ExecutionTrace);
+      } else {
+        EXPECT_TRUE(trace.failed());
+        EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
+      }
 
       const auto expect_rejected = [&](const kd::kernel_descriptor_t &descriptor) {
         std::vector<uint8_t> changed = original;
