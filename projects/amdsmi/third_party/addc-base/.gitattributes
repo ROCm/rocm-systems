@@ -1,0 +1,3 @@
+# Byte-identical to upstream on every platform, so Git never converts their line endings.
+/upstream/** -text
+/nlohmann_json/** -text
