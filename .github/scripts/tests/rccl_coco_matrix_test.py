@@ -30,6 +30,7 @@ class ScheduledRunsTest(unittest.TestCase):
         self.assertIn("crusoe-rccl-perf-nightly", jobs)
         self.assertIn("crusoe-rccl-unit-nightly", jobs)
         self.assertIn("crusoe-rccl-gin-unit-nightly", jobs)
+        self.assertIn("crusoe-vllm-pd-transfer", jobs)
         self.assertNotIn("ruby64-rccl-perf-weekly", jobs)
 
     def test_weekly_emits_only_weekly_jobs(self):
