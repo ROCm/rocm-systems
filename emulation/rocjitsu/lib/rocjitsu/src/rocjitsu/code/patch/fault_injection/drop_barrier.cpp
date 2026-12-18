@@ -32,6 +32,8 @@ struct FaultBarrierRecord {
   std::vector<StaticBarrier> barriers;
   std::vector<PhysicalDropSite> sites;
   FaultMutationError physical_error;
+  std::vector<NamedBarrierLifecycle> lifecycles;
+  FaultMutationError named_error;
   std::weak_ptr<const AmdGpuCodeObject> source;
   FaultMutationError error; // Kernel-local qualification failure; siblings may still be usable.
 };
@@ -47,6 +49,13 @@ std::span<const StaticBarrier> FaultBarrierInventory::barriers() const {
     return {};
   }
   return record_->barriers;
+}
+
+std::span<const NamedBarrierLifecycle> FaultBarrierInventory::named_lifecycles() const {
+  if (profile_ != DropProfile::Named) {
+    return {};
+  }
+  return record_->lifecycles;
 }
 
 std::span<const PhysicalDropSite> FaultBarrierInventory::physical_sites() const {
@@ -94,30 +103,38 @@ FailureOr<DropBarrierSelection> select_drop_barrier(const FaultBarrierInventory 
                                                     FaultMutationError &error) {
   error = {};
   const std::shared_ptr<const FaultBarrierRecord> &record = inventory.record_;
-  if (!record || record->source.expired() || inventory.profile_ != DropProfile::Logical) {
+  if (!record || record->source.expired() || inventory.profile_ == DropProfile::Physical) {
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "expired or unbound inventory");
   }
+  const bool named = inventory.profile_ == DropProfile::Named;
   // TODO(hanchung): Add a better barrier-selection heuristic while preserving explicit selection
   // and reproducibility.
   if (selector.exact) {
-    if (selector.exact->physical_site_ || selector.exact->record_.lock() != record) {
+    if (selector.exact->physical_site_ || selector.exact->lifecycle_.has_value() != named ||
+        selector.exact->record_.lock() != record) {
       return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                    "exact selector belongs to another source or kernel");
     }
     return *selector.exact;
   }
-  if (record->barriers.empty()) {
+  const size_t count = named ? record->lifecycles.size() : record->barriers.size();
+  if (count == 0) {
     return reject_fault_mutation(error, FaultMutationErrorCode::NoCandidates,
                                  "no complete qualified barriers");
   }
-  if (selector.ordinal >= record->barriers.size()) {
+  if (selector.ordinal >= count) {
     return reject_fault_mutation(error, FaultMutationErrorCode::OrdinalOutOfRange,
                                  "logical barrier ordinal out of range");
   }
   DropBarrierSelection selection;
   selection.owner_ = record->owner;
-  selection.barrier_ = record->barriers[selector.ordinal];
+  if (named) {
+    selection.lifecycle_ = record->lifecycles[selector.ordinal];
+    selection.barrier_ = selection.lifecycle_->pair;
+  } else {
+    selection.barrier_ = record->barriers[selector.ordinal];
+  }
   selection.source_ = record->source;
   selection.record_ = record;
   selection.ordinal_ = selector.ordinal;
@@ -134,8 +151,8 @@ FailureOr<DropBarrierSelection> select_drop_barrier_group(const DropBarrierSelec
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "both barriers must belong to the same live kernel inventory");
   }
-  if (primary.physical_site_ || companion.physical_site_ || primary.companion_ordinal_ ||
-      companion.companion_ordinal_) {
+  if (primary.lifecycle_ || companion.lifecycle_ || primary.physical_site_ ||
+      companion.physical_site_ || primary.companion_ordinal_ || companion.companion_ordinal_) {
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "a Drop group requires two individual barriers");
   }
@@ -177,11 +194,85 @@ std::vector<FaultMutationCapability> fault_mutation_capabilities() {
              .admission = "shared DBI ELF admission; file-backed text/descriptors; exact kernel; "
                           "independent siblings; closed direct CFG; complete builtin barrier or "
                           "ordered exact group of two",
-             .physical_forms = physical});
+             .physical_forms = physical,
+             .named_drop = family.family == IsaFamily::Cdna5});
       }
     }
   }
   return capabilities;
+}
+
+// A single block iterator cannot cross a branch target or another block boundary.
+// CDNA5 SOP1 init/join/signal use SSRC0[7:0] = 128 + ID and zero SDST[22:16].
+// Check the whole word to exclude aliases. SOPP wait carries the ID directly in
+// SIMM16, while leave has fixed-zero SIMM16 and refers to the last join.
+FaultMutationError qualify_named_lifecycles(const FaultSourceFacts &facts,
+                                            std::vector<NamedBarrierLifecycle> &lifecycles) {
+  std::vector<NamedBarrierLifecycle> runs;
+  for (const BasicBlock *block : facts.blocks) {
+    const InstructionList &instructions = block->instructions();
+    InstructionList::ConstIterator cursor = instructions.begin();
+    while (cursor != instructions.end()) {
+      const Instruction &init = *cursor;
+      const std::string_view name = init.mnemonic();
+      if (!init.is_barrier() && name.find("barrier") == std::string_view::npos) {
+        ++cursor;
+        continue;
+      }
+      uint64_t offset = init.src_loc();
+      const uint32_t id = init.raw_encoding()[0] - 0xbe805180u;
+      if (name != "s_barrier_init" || id < 1 || id > 16) {
+        return {.code = FaultMutationErrorCode::UnsupportedForm,
+                .offset = offset,
+                .message = "expected canonical immediate named barrier init with ID 1..16"};
+      }
+      auto consume = [&](std::string_view opcode, uint32_t word, StaticBarrierMember &member) {
+        const InstructionBoundaries::Entry *entry = facts.boundaries->find(offset);
+        if (cursor == instructions.end()) {
+          return false;
+        }
+        const Instruction &inst = *cursor;
+        if (inst.src_loc() != offset || !entry || entry->size != 4 || entry->clause ||
+            entry->clause_member || inst.size() != 4 || inst.mnemonic() != opcode ||
+            inst.raw_encoding()[0] != word) {
+          return false;
+        }
+        member.offset = offset;
+        member.bytes.resize(4);
+        std::memcpy(member.bytes.data(), inst.raw_encoding(), 4);
+        offset += 4;
+        ++cursor;
+        return true;
+      };
+      NamedBarrierLifecycle run;
+      run.pair = {.form = StaticBarrierForm::NamedSplitPair,
+                  .block_offset = block->start_offset(),
+                  .barrier_id = static_cast<int32_t>(id),
+                  .scope = StaticBarrierScope::Workgroup,
+                  .members = std::vector<StaticBarrierMember>(2)};
+      if (!consume("s_barrier_init", 0xbe805180u + id, run.init)) {
+        return {.code = FaultMutationErrorCode::UnsupportedForm,
+                .offset = offset,
+                .message = "invalid named barrier init boundary"};
+      }
+      StaticBarrierMember join;
+      while (consume("s_barrier_join", 0xbe805280u + id, join)) {
+        run.joins.push_back(std::move(join));
+      }
+      if (run.joins.empty() ||
+          !consume("s_barrier_signal", 0xbe804e80u + id, run.pair.members[0]) ||
+          !consume("s_barrier_wait", 0xbf940000u + id, run.pair.members[1]) ||
+          !consume("s_barrier_leave", 0xbf950000u, run.leave)) {
+        return {.code = FaultMutationErrorCode::IncompleteSelection,
+                .offset = offset,
+                .message = "expected contiguous matching joins, signal, wait and fixed-zero leave"};
+      }
+      runs.push_back(std::move(run));
+    }
+  }
+  std::ranges::sort(runs, {}, [](const NamedBarrierLifecycle &run) { return run.init.offset; });
+  lifecycles = std::move(runs);
+  return {};
 }
 
 namespace {
@@ -276,6 +367,7 @@ void FaultMutationContext::qualify_drop() const {
                        .offset = 0,
                        .message = "descriptor wave mode is not admitted by this barrier family"};
       record->physical_error = record->error;
+      record->named_error = record->error;
     } else {
       StaticBarrierError barrier_error;
       FailureOr<std::vector<StaticBarrier>> barriers =
@@ -293,6 +385,14 @@ void FaultMutationContext::qualify_drop() const {
         });
       }
       qualify_physical(facts, target_facts->family, *record);
+      if (target_facts->family != IsaFamily::Cdna5 ||
+          facts.owner.entry.starts_with("__amd_rocclr_")) {
+        record->named_error = {.code = FaultMutationErrorCode::UnsupportedForm,
+                               .offset = 0,
+                               .message = "named Drop requires a CDNA5 user kernel"};
+      } else {
+        record->named_error = qualify_named_lifecycles(facts, record->lifecycles);
+      }
     }
     state_->kernels.push_back(std::move(record));
   }
@@ -303,7 +403,8 @@ FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationConte
                                                         FaultMutationError &error,
                                                         DropProfile profile) {
   error = {};
-  if (profile != DropProfile::Logical && profile != DropProfile::Physical) {
+  if (profile != DropProfile::Logical && profile != DropProfile::Physical &&
+      profile != DropProfile::Named) {
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "unknown Drop profile");
   }
@@ -351,7 +452,9 @@ FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationConte
       kernels, [&](const std::shared_ptr<const FaultBarrierRecord> &candidate) {
         return candidate->owner.entry == entry;
       });
-  error = profile == DropProfile::Physical ? record->physical_error : record->error;
+  error = profile == DropProfile::Named      ? record->named_error
+          : profile == DropProfile::Physical ? record->physical_error
+                                             : record->error;
   if (error.code != FaultMutationErrorCode::None) {
     return Result::failure();
   }
@@ -375,7 +478,10 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
   assert(record);
   const PhysicalDropSite *site =
       selection.physical_site_ ? &record->sites[selection.ordinal_] : nullptr;
-  const StaticBarrier *barrier = site ? nullptr : &record->barriers[selection.ordinal_];
+  const StaticBarrier *barrier = site ? nullptr
+                                 : selection.lifecycle_
+                                     ? &record->lifecycles[selection.ordinal_].pair
+                                     : &record->barriers[selection.ordinal_];
   const IsaTargetDescriptor *target =
       default_isa_target_registry().find(context.source().target_id());
   // Only successful analyze/discover can produce a bound selection. That path
@@ -454,6 +560,11 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
   if (site) {
     result.assumptions.front() =
         "Static mutation affects every executed occurrence of the selected instruction.";
+  }
+  if (selection.lifecycle()) {
+    result.assumptions.emplace_back(
+        "Named Drop does not verify that the kernel descriptor allocates the selected ID, "
+        "that dispatch uses multi-wave workgroups, or that M0 holds a valid participant count.");
   }
   if (site && site->peer_offset) {
     result.assumptions.emplace_back(kDestructiveDropWarning);

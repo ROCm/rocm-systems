@@ -138,6 +138,25 @@ including other barriers, remain intact. The result retains both sequences in
 two singleton instructions or four split-pair members. `physical_edit_count`
 counts those source instructions. A failure in either sequence returns no mutant.
 
+For a named Drop, pass `DropProfile::Named` to `discover_drop_barriers` and
+inspect `named_lifecycles()`. CDNA5 wave32 user kernels must contain only
+canonical named barriers. Each run consists of an immediate init (ID 1–16),
+one or more joins, signal, wait and fixed-zero leave. All instructions must
+be contiguous in one block outside clauses. All ID operands must match.
+The last join identifies the barrier for leave. The default logical profile
+rejects named runs. The named profile excludes dynamic IDs (including IDs
+read from M0), mixed barrier forms and `__amd_rocclr_` helpers.
+
+Even with an immediate ID, `s_barrier_init` reads the participant count
+from M0 bits 22–16. Offline qualification does not check that this count
+is valid, that the kernel descriptor allocates the selected ID, or that
+the dispatch uses multi-wave workgroups.
+
+Use `select_drop_barrier` with a named ordinal or exact named handle.
+The selection retains the full proof in `lifecycle()`. Only the signal and
+wait in `barrier()` are replaced (one logical mutation, two physical edits).
+Named selections cannot participate in groups or physical half-drops.
+
 For a physical Drop, pass `DropProfile::Physical` as the fourth argument to
 `discover_drop_barriers` and inspect `physical_sites()`. On RDNA4 and CDNA5
 each qualified same-block builtin pair contributes two sites in source order.
@@ -350,7 +369,7 @@ independent sibling kernels available. Failures in the shared structural or
 ownership checks reject the whole image profile, including unknown flow in an
 unselected owner.
 
-A split pair must complete in the same basic block, although ordinary
+A builtin split pair must complete in the same basic block, although ordinary
 instructions may separate its members. Partial, interleaved, cross-block,
 named/dynamic/lifecycle and `signal_isfirst` forms, as well as barriers inside
 clauses, are rejected. A direct loop can contain a qualified static barrier;
@@ -595,6 +614,11 @@ instead of assigning them a logical ordinal, including when an admitted user
 barrier follows them. CDNA5 cluster ID -3 remains admitted subject to the
 dispatch assumptions described above; listing or mutation does not establish
 that cluster semantics are active.
+
+Use `--named --list` to inspect lifecycle offsets. With `--named`, `--exact`
+selects the signal offset and `--ordinal` counts named pairs in signal order.
+For example, `--named --exact 8` drops the signal and wait at offsets 8 and
+12 in a run starting at 0 with one join.
 
 Use `--physical --list` to list physical ordinals, exact offsets, forms and IDs.
 For a split pair the listing also shows the peer offset and required opt-in.

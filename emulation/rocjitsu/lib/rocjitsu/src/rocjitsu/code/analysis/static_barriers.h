@@ -17,7 +17,7 @@ namespace rocjitsu {
 class BasicBlock;
 class InstructionBoundaries;
 
-enum class StaticBarrierForm { BuiltinSplitPair, FullSingleton };
+enum class StaticBarrierForm { BuiltinSplitPair, FullSingleton, NamedSplitPair };
 
 enum class StaticBarrierScope { Workgroup, Cluster };
 enum class StaticBarrierErrorCode { None, UnsupportedForm, IncompleteBarrier };
@@ -41,7 +41,7 @@ class StaticBarrier {
 public:
   StaticBarrierForm form = StaticBarrierForm::BuiltinSplitPair;
   uint64_t block_offset = 0; // Containing block's start in .text-relative bytes.
-  int32_t barrier_id = 0;    // Semantic builtin ID, not operand encoding; -1 for a full singleton.
+  int32_t barrier_id = 0;    // Semantic barrier ID, not operand encoding; -1 for a full singleton.
   StaticBarrierScope scope = StaticBarrierScope::Workgroup;
   std::vector<StaticBarrierMember> members;
   bool operator==(const StaticBarrier &) const = default;
