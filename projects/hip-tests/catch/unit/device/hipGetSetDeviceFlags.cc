@@ -5,10 +5,13 @@
  */
 
 #include <hip_test_common.hh>
+#include <atomic>
+#include <chrono>
 #include <iterator>
 #include <vector>
 #include <mutex>
 #include <condition_variable>
+#include <thread>
 
 /**
  * @addtogroup hipGetDeviceFlags hipGetDeviceFlags
@@ -228,4 +231,87 @@ HIP_TEST_CASE(Unit_hipGetSetDeviceFlags_InvalidFlag) {
                                             0xFFFF);
   CAPTURE(invalidFlag);
   HIP_CHECK_ERROR(hipSetDeviceFlags(invalidFlag), hipErrorInvalidValue);
+}
+
+static __global__ void IncrementValue(int* value) { *value += 1; }
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Change the scheduling flags after a stream has run work, then queue kernels and host
+ *    functions on that blocking stream and kernels on the null stream, which have to wait for it.
+ *    Everything completes, also after the flags change back and forth (rocm-systems#18141: after
+ *    a change to hipDeviceScheduleBlockingSync the completion callbacks were lost and the next
+ *    synchronization hung).
+ * Test source
+ * ------------------------
+ *  - unit/device/hipGetSetDeviceFlags.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 5.2
+ */
+HIP_TEST_CASE(Unit_hipSetDeviceFlags_ChangeScheduleAfterStreamUse) {
+  unsigned int saved_flags = 0;
+  HIP_CHECK(hipGetDeviceFlags(&saved_flags));
+  struct RestoreFlags {
+    unsigned int flags;
+    ~RestoreFlags() { static_cast<void>(hipSetDeviceFlags(flags)); }
+  } restore{saved_flags};
+
+  const unsigned int initial = GENERATE(hipDeviceScheduleSpin, hipDeviceScheduleBlockingSync);
+  const unsigned int changed =
+      initial == hipDeviceScheduleSpin ? hipDeviceScheduleBlockingSync : hipDeviceScheduleSpin;
+  HIP_CHECK(hipSetDeviceFlags(initial));
+
+  // No resource guards: if a completion is lost the stream never drains, and a guard's destructor
+  // would then hang instead of the test failing.
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  int* value = nullptr;
+  HIP_CHECK(hipMalloc(&value, sizeof(int)));
+  HIP_CHECK(hipMemsetAsync(value, 0, sizeof(int), stream));
+  HIP_CHECK(hipMemsetAsync(value, 0, sizeof(int), nullptr));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  // Static: a callback that runs late must not touch a finished test's stack
+  static std::atomic<int> callbacks;
+  callbacks = 0;
+  // More iterations than the stream has signals, so signals are reused after each change
+  constexpr int kIterations = 100;
+  int expected = 0;
+  for (const unsigned int flags : {changed, initial, changed}) {
+    CAPTURE(initial, flags);
+    HIP_CHECK(hipSetDeviceFlags(flags));
+    for (int i = 0; i < kIterations; ++i) {
+      IncrementValue<<<1, 1, 0, stream>>>(value);
+      HIP_CHECK(hipGetLastError());
+      HIP_CHECK(hipLaunchHostFunc(
+          stream, [](void*) { callbacks.fetch_add(1, std::memory_order_relaxed); }, nullptr));
+      // The null stream waits for the blocking stream before this kernel runs
+      IncrementValue<<<1, 1, 0, nullptr>>>(value);
+      HIP_CHECK(hipGetLastError());
+      expected += 2;
+    }
+
+    hipEvent_t done = nullptr;
+    HIP_CHECK(hipEventCreate(&done));
+    HIP_CHECK(hipEventRecord(done, nullptr));
+    hipError_t done_status = hipErrorNotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (done_status == hipErrorNotReady && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      done_status = hipEventQuery(done);
+    }
+    REQUIRE(done_status == hipSuccess);
+    HIP_CHECK(hipEventDestroy(done));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    REQUIRE(callbacks.load() == expected / 2);
+
+    int result = 0;
+    HIP_CHECK(hipMemcpy(&result, value, sizeof(int), hipMemcpyDeviceToHost));
+    REQUIRE(result == expected);
+  }
+
+  HIP_CHECK(hipFree(value));
+  HIP_CHECK(hipStreamDestroy(stream));
 }
