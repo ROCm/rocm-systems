@@ -404,6 +404,15 @@ static_assert(NCCL_PAT_MULTI_RPN_NWORKERS + WARP_SIZE < NCCL_MAX_NTHREADS,
 #define NCCL_PAT_MULTI_RPN_NWORKERS 256
 #endif
 
+// [RCCL] Device NVLS support. No AMD target has NVLS: HIP builds the pre-CUDA-12.1 stub of ncclNvlsInit,
+// so nvlsSupport stays 0, and host selection never picks multi-rank-per-node PAT (ncclPatEnable needs
+// nNodes == nRanks and the PAT tuner drops !isOneRPN without NVLS). Its device branches compile out.
+#if defined(__HIP_PLATFORM_AMD__)
+#define RCCL_DEVICE_NVLS 0
+#else
+#define RCCL_DEVICE_NVLS 1
+#endif
+
 // Threads per PAT worker group: whole warps, with nworkers split across parallelFactor groups.
 static __host__ __device__ constexpr int patWorkerGroupSize(int nworkers, int warpSize, int parallelFactor) {
   return nworkers / (warpSize * parallelFactor) * warpSize;
