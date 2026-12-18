@@ -20,16 +20,30 @@
 
 #include "rocmwrap.h"
 
-// hipMemLocationTypeHost is undeclared without the CMake host probe; outside the gate the shim is harmless (HOST == 2).
+// HostNuma is undeclared without the CMake host probe; outside the gate the shim is harmless.
 #if !NCCL_CUMEM_HOST_GATE
-#ifndef hipMemLocationTypeHost
-#define hipMemLocationTypeHost (static_cast<hipMemLocationType>(2))
+#ifndef hipMemLocationTypeHostNuma
+#define hipMemLocationTypeHostNuma (static_cast<hipMemLocationType>(3))
 #endif
 #endif
 
 // Shared by hybrid, RMA and CE tests. Not gated on a transport backend.
 namespace RCCLTestHelpers
 {
+
+// Host VMM segments are requested as HostNuma on the GPU's host NUMA node, as RCCL allocates them.
+constexpr hipMemLocationType kVmmHostLoc = hipMemLocationTypeHostNuma;
+
+// Applies to requested locations only; the library classifiers handle handles read back from the runtime.
+inline bool IsVmmHostLoc(hipMemLocationType t) { return t == kVmmHostLoc; }
+
+// Falls back to node 0 where RCCL's self-test turns host cuMem off, so a missing node does not skip the test.
+inline int HostNumaIdOf(int dev)
+{
+    int id = -1;
+    if (hipDeviceGetAttribute(&id, hipDeviceAttributeHostNumaId, dev) != hipSuccess) (void)hipGetLastError();
+    return id < 0 ? 0 : id;
+}
 
 // Unmap, release, and free a reserved VA. `segSizes` wins when non-empty;
 // otherwise each mapped handle is `uniformSegSize` bytes.
@@ -105,7 +119,7 @@ inline hipMemAllocationProp MakeVmmProp(hipMemLocationType locType, int locId, b
     prop.type                            = hipMemAllocationTypePinned;
     prop.location.type                   = locType;
     prop.location.id                     = locId;
-    if (locType == hipMemLocationTypeHost)
+    if (IsVmmHostLoc(locType))
         prop.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
     else
         prop.requestedHandleType = handleType != kVmmDefaultHandleType ? handleType : DefaultDeviceVmmHandleType(locId);
@@ -200,9 +214,10 @@ inline bool AllocSegmentedVmm(int dev, const std::vector<VmmSegSpec>& specs, Mul
     if (out == nullptr || specs.empty()) return fail(VmmSegStep::Setup, -1, hipErrorInvalidValue);
     *out = MultiSegmentVmmBuffer{};
 
-    auto propOf = [dev](const VmmSegSpec& spec) {
-        const bool host = spec.loc == hipMemLocationTypeHost;
-        return MakeVmmProp(spec.loc, host ? 0 : dev, /*gpuDirectRdma=*/!host, spec.handleType);
+    const int hostNumaId = HostNumaIdOf(dev);
+    auto propOf = [&](const VmmSegSpec& spec) {
+        const bool host = IsVmmHostLoc(spec.loc);
+        return MakeVmmProp(spec.loc, host ? hostNumaId : dev, /*gpuDirectRdma=*/!host, spec.handleType);
     };
     size_t granularity = 0;
     bool anyHost = false;
@@ -213,7 +228,7 @@ inline bool AllocSegmentedVmm(int dev, const std::vector<VmmSegSpec>& specs, Mul
         const hipError_t err = hipMemGetAllocationGranularity(&g, &prop, hipMemAllocationGranularityMinimum);
         if (err != hipSuccess || g == 0) return fail(VmmSegStep::Setup, -1, err);
         granularity = std::max(granularity, g);
-        anyHost = anyHost || spec.loc == hipMemLocationTypeHost;
+        anyHost = anyHost || IsVmmHostLoc(spec.loc);
     }
     if (alignment == 0) alignment = granularity;
     if (alignment % granularity != 0) return fail(VmmSegStep::Setup, -1, hipErrorInvalidValue);
@@ -273,14 +288,15 @@ inline bool AllocSegmentedVmm(int dev, const std::vector<VmmSegSpec>& specs, Mul
 
     // Best-effort unless required: callers touch host segments only through hipMemcpy/hipMemset.
     hipMemAccessDesc hostAccess = {};
-    hostAccess.location.type    = hipMemLocationTypeHost;
-    hostAccess.location.id      = 0;
     hostAccess.flags            = hipMemAccessFlagsProtReadWrite;
     off = 0;
     for (int s = 0; s < nSegments; ++s)
     {
-        if (specs[s].loc == hipMemLocationTypeHost)
+        if (IsVmmHostLoc(specs[s].loc))
         {
+            // The id names the CPU node being granted access, so an imported segment uses this rank's node.
+            hostAccess.location.type = specs[s].loc;
+            hostAccess.location.id   = hostNumaId;
             const hipError_t err = hipMemSetAccess(segVa(off), segSizes[s], &hostAccess, 1);
             if (err != hipSuccess)
             {
@@ -312,13 +328,13 @@ inline bool AllocSegmentedVmm(int dev, const std::vector<size_t>& segBytes, Mult
     return AllocSegmentedVmm(dev, specs, out);
 }
 
-// DeepEP ElasticSymmetricMemory without hybrid import: [GPU][CPU] in one 2 MiB-aligned VA.
+// Elastic buffer without hybrid import: [GPU][CPU] in one 2 MiB-aligned VA.
 inline bool AllocDeepEpElasticVmm(int dev, size_t gpuBytes, size_t cpuBytes, MultiSegmentVmmBuffer* out)
 {
     constexpr size_t kDeepEpAlignment = 2u * 1024 * 1024;
     if (gpuBytes == 0 || cpuBytes == 0 || gpuBytes % kDeepEpAlignment != 0 || cpuBytes % kDeepEpAlignment != 0)
         return false;
-    return AllocSegmentedVmm(dev, {{gpuBytes}, {cpuBytes, hipMemLocationTypeHost}}, out, kDeepEpAlignment);
+    return AllocSegmentedVmm(dev, {{gpuBytes}, {cpuBytes, kVmmHostLoc}}, out, kDeepEpAlignment);
 }
 
 // Map `nSegments` granularity-rounded segments of `segBytes` each contiguously on `dev`.

@@ -473,6 +473,7 @@ set(SRC_FILES
   include/rccl_common.h
   include/rccl_decision.h
   include/rccl_float8.h
+  include/rccl_proxy_host_mem.h
   include/rccl_vars.h
   include/recorder.h
   include/register.h
@@ -481,7 +482,6 @@ set(SRC_FILES
   include/rma/rma.h
   include/rma/rma_ce.h
   include/rma/rma_proxy.h
-  include/rma/rma_proxy_mem.h
   include/rocmwrap.h
   include/roctx.h
   include/scheduler.h

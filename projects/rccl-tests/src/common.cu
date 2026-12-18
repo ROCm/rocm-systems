@@ -1045,21 +1045,27 @@ static testResult_t getLayoutGeometry(int dev, LayoutGeometry* g) {
 #if RCCL_TESTS_HIP_MEM_LOCATION_HOST
   if (g->nHost > 0) {
     hipMemAllocationProp& hostProp = g->hostProp;
+    // Request host segments on the GPU's host NUMA node, as RCCL's ncclCuMemHostAlloc does.
+    int numaId = -1;
+    if (hipDeviceGetAttribute(&numaId, hipDeviceAttributeHostNumaId, dev) != hipSuccess) (void)hipGetLastError();
     hostProp.type = hipMemAllocationTypePinned;
-    hostProp.location.type = hipMemLocationTypeHost;
-    hostProp.location.id = 0;
+    hostProp.location.type = hipMemLocationTypeHostNuma;
+    hostProp.location.id = numaId < 0 ? 0 : numaId;
     hostProp.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
     size_t hostGran = 0;
+    // Some runtimes (HIP 7.2) declare HostNuma but reject it; skip like RCCL, whose self-test turns host cuMem off.
     if (hipMemGetAllocationGranularity(&hostGran, &hostProp, hipMemAllocationGranularityMinimum) != hipSuccess
         || hostGran == 0) {
-      fprintf(stderr, "hipMemGetAllocationGranularity failed for host memory\n");
-      return testCudaError;
+      (void)hipGetLastError();
+      fprintf(stderr, "elastic host segments need a HIP with host VMM (the runtime rejected "
+              "hipMemLocationTypeHostNuma on node %d for device %d)\n", hostProp.location.id, dev);
+      return testNotImplemented;
     }
     if (hostGran > g->gran) g->gran = hostGran;
   }
 #else
   if (g->nHost > 0) {
-    fprintf(stderr, "elastic host segments need a HIP with host VMM (hipMemLocationTypeHost)\n");
+    fprintf(stderr, "elastic host segments need a HIP with host VMM (hipMemLocationTypeHostNuma)\n");
     return testNotImplemented;
   }
 #endif
@@ -1078,6 +1084,7 @@ struct LayoutBacking {
   size_t gpuSegs = 0;
   size_t hostSegs = 0;
   bool lastHost = false;
+  int hostNumaNode = -1;  // HostNuma id read back from the host segments; -1 for none, -2 for another type
   size_t registered = 0;  // ranges RCCL accepted for registration
 };
 
@@ -1130,6 +1137,9 @@ static testResult_t allocVmmRange(size_t minBytes, void** out, LayoutBacking* ba
       return testCudaError;
     }
     backing->lastHost = got.location.type != hipMemLocationTypeDevice;
+#if RCCL_TESTS_HIP_MEM_LOCATION_HOST
+    if (isHost) backing->hostNumaNode = got.location.type == hipMemLocationTypeHostNuma ? got.location.id : -2;
+#endif
     if (backing->lastHost) backing->hostSegs++; else backing->gpuSegs++;
   }
   backing->ranges++;
@@ -1298,9 +1308,13 @@ static testResult_t allocLayoutGpu(ncclComm_t comm, void** sendbuff, void** recv
   }
   // Main thread only, one line per GPU it allocates, so a large job does not repeat it on every rank.
   if (is_main_thread) {
+    int dev = 0;
+    char busId[32] = "unknown";
+    CUDACHECK(cudaGetDevice(&dev));
+    if (hipDeviceGetPCIBusId(busId, sizeof(busId), dev) != hipSuccess) (void)hipGetLastError();
     printf("# buffer_layout_backing ranges %zu gpu_segments %zu host_segments %zu last_segment %s "
-           "registered_ranges %zu\n", backing.ranges, backing.gpuSegs, backing.hostSegs,
-           backing.lastHost ? "host" : "device", backing.registered);
+           "registered_ranges %zu host_numa_node %d pci_bus_id %s\n", backing.ranges, backing.gpuSegs,
+           backing.hostSegs, backing.lastHost ? "host" : "device", backing.registered, backing.hostNumaNode, busId);
   }
   if (datacheck && expected) TESTCHECK(allocDefaultOne(expected, expectBytes + pad));
   if (bias && test_bias) {

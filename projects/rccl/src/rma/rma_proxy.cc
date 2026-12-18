@@ -20,14 +20,15 @@
 #include "rma/rma_proxy.h"
 #include "dev_runtime.h"
 #include "os.h"
+#include "rccl_proxy_host_mem.h"
 
 extern int64_t ncclParamDmaBufEnable();
 extern int64_t ncclParamIbDataDirect();
 
 NCCL_PARAM(RmaProxyDumpSignal, "RMA_PROXY_DUMP_SIGNAL", -1);
 NCCL_PARAM(RmaProxyQueueSize, "RMA_PROXY_QUEUE_SIZE", -1);
-// [RCCL] Off by default: cpuAccessSignals/flush buffers may be host memory whose
-// dmabuf export fails (INVALID_AGENT) on ROCm; opt in via NCCL_RMA_USE_DMABUF=1.
+// [RCCL] Off by default: GPU signal and flush buffers' dmabuf export may fail (INVALID_AGENT) on ROCm; opt in via
+// NCCL_RMA_USE_DMABUF=1. Host cuMem signals ignore it and always register through DMA-BUF.
 RCCL_PARAM(RmaProxyUseDMABUF, "RMA_USE_DMABUF", 0);
 
 // [RCCL] Applies the RMA_USE_DMABUF=0 default only where the NIC takes GPU VAs; without NCCL_PTR_CUDA
@@ -146,7 +147,7 @@ fail:
 static ncclResult_t ncclRmaProxyRegMrSym(ncclRma_t* rmaComm, void* rmaCollComm, ncclNetProperties_t props, void* addr,
                                          size_t size, int type, int mr_flags, void** mhandle, bool sym_buffer = false) {
   if (type == NCCL_PTR_HOST) {
-    NCCLCHECK(rmaComm->regMrSym(rmaCollComm, addr, size, type, mr_flags, mhandle));
+    NCCLCHECK(rcclProxyRegHostMrSym(rmaComm, rmaCollComm, props.ptrSupport, addr, size, mr_flags, mhandle));  // RCCL
   } else if (type == NCCL_PTR_CUDA) {
     ncclResult_t dmabufResult = ncclInvalidUsage;
     if (ncclParamDmaBufEnable() && (props.ptrSupport & NCCL_PTR_DMABUF)) {
@@ -256,17 +257,21 @@ static ncclResult_t ncclRmaProxyCtxAllocGraph(struct ncclComm* comm, ncclRma_t* 
   // The clean up in case of failure will be done by the ncclRmaProxyDestroyContext function invoked by the caller.
   size_t signalSlots = (size_t)comm->nRanks * comm->config.numRmaSig;
   size_t signalsBufSize = signalSlots * sizeof(uint64_t);
-  // [RCCL] Strip DMA-BUF like ncclRmaProxyCtxAlloc: cpuAccessSignals may be
-  // host memory (GDRCopy off), whose dmabuf export fails (INVALID_AGENT).
   ncclNetProperties_t props_tmp = rmaProxyCtx->props;
-  rcclRmaProxyStripDmaBuf(&props_tmp);
   // Allocate the CPU-accessible signal for graph capture and then register the memory region with the RMA plugin.
-  NCCLCHECK(allocMemCPUAccessible(&rmaProxyCtx->cpuAccessSignals, &rmaProxyCtx->cpuAccessSignalsDev, signalSlots, 0,
-                                  &rmaProxyCtx->cpuAccessSignalsGdrHandle, comm->memManager));
+  NCCLCHECK(rcclProxyAllocNicHostBuf(rmaComm, props_tmp.ptrSupport, &rmaProxyCtx->cpuAccessSignals,
+                                     &rmaProxyCtx->cpuAccessSignalsDev, signalSlots,
+                                     &rmaProxyCtx->cpuAccessSignalsGdrHandle, comm->memManager));
   int cpuAccessSignalsType = (rmaProxyCtx->cpuAccessSignalsGdrHandle != NULL) ? NCCL_PTR_CUDA : NCCL_PTR_HOST;
-  NCCLCHECK(ncclRmaProxyRegMrSym(rmaComm, rmaProxyCtx->rmaCollComm, props_tmp, rmaProxyCtx->cpuAccessSignalsDev,
-                                 signalsBufSize, cpuAccessSignalsType, NCCL_NET_MR_FLAG_FORCE_SO,
-                                 &rmaProxyCtx->cpuAccessSignalsMhandle));
+  // [RCCL] Strip DMA-BUF like ncclRmaProxyCtxAlloc for GDRCopy memory; host memory picks its path in the helpers.
+  if (cpuAccessSignalsType == NCCL_PTR_CUDA) rcclRmaProxyStripDmaBuf(&props_tmp);
+  NCCLCHECK(rcclProxyRegNicHostBuf(&rmaProxyCtx->cpuAccessSignals, &rmaProxyCtx->cpuAccessSignalsDev, signalSlots,
+                                   rmaProxyCtx->cpuAccessSignalsGdrHandle, [&](uint64_t* buf) {
+                                     return ncclRmaProxyRegMrSym(rmaComm, rmaProxyCtx->rmaCollComm, props_tmp, buf,
+                                                                 signalsBufSize, cpuAccessSignalsType,
+                                                                 NCCL_NET_MR_FLAG_FORCE_SO,
+                                                                 &rmaProxyCtx->cpuAccessSignalsMhandle);
+                                   }));  // RCCL
   // Allocate the host buffer to track the expected values of the signals
   NCCLCHECK(ncclCalloc(&rmaProxyCtx->cpuAccessSignalsHost, signalsBufSize));
 
@@ -419,7 +424,7 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
     rmaComm->deregMrSym(ctx->rmaCollComm, ctx->cpuAccessSignalsMhandle);
   }
   if (ctx->cpuAccessSignals) {
-    freeMemCPUAccessible(ctx->cpuAccessSignals, ctx->cpuAccessSignalsGdrHandle, ctx->comm->memManager);
+    NCCLCHECK(rcclProxyFreeNicHostBuf(ctx->cpuAccessSignals, ctx->cpuAccessSignalsGdrHandle, ctx->comm->memManager));
   }
 
   // Free host signals buffers

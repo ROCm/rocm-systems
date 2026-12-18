@@ -589,48 +589,59 @@ TEST_F(AllocMicrotest, HostCalloc_Failures) {
 
 #if NCCL_CUMEM_HOST_GATE
 
-// In this arm the ncclCuMemHostAlloc macro expands to an ncclCuMemHostAllocDebug nothing declares, so
-// the tests below call the function by its parenthesized name and the KnownBug test pins the macro.
-template <typename P>
-constexpr auto HostAllocDebugDeclared(P ptr) -> decltype(ncclCuMemHostAllocDebug(ptr, nullptr, 1, "", 0, ""), true) {
-  return true;
-}
-constexpr bool HostAllocDebugDeclared(...) { return false; }
 #define ALLOC_TEST_STR(...) #__VA_ARGS__
 #define ALLOC_TEST_EXPANDED(...) ALLOC_TEST_STR(__VA_ARGS__)
 
-// Pins AICOMRCCL-3047; a fix flips this pin.
-TEST_F(AllocMicrotest, CuMemHostAlloc_KnownBug_MacroNamesAnUndeclaredFunction) {
+// AICOMRCCL-3047: the macro must expand to the debug function this arm declares.
+TEST_F(AllocMicrotest, CuMemHostAlloc_MacroNamesTheDeclaredDebugFunction) {
   const std::string expansion = ALLOC_TEST_EXPANDED(ncclCuMemHostAlloc(p, h, n));
   EXPECT_EQ(expansion.rfind("ncclCuMemHostAllocDebug(", 0), 0u) << expansion;
-  EXPECT_FALSE(HostAllocDebugDeclared(static_cast<void**>(nullptr)));
 }
 
 TEST_F(AllocMicrotest, CuMemHostAlloc_MapsHostMemoryForTheDeviceAndTheCpu) {
   void* p = nullptr;
   hipMemGenericAllocationHandle_t h = nullptr;
-  ASSERT_EQ((ncclCuMemHostAlloc)(&p, &h, 100), ncclSuccess);
+  ASSERT_EQ(ncclCuMemHostAlloc(&p, &h, 100), ncclSuccess);
   EXPECT_EQ(p, Va());
   EXPECT_EQ(h, kHandle);
-  EXPECT_EQ(prop_.location.type, hipMemLocationTypeHost);
+  // The fixture's NUMA query reports none (-1), which falls back to node 0.
+  EXPECT_EQ(prop_.location.type, hipMemLocationTypeHostNuma);
   EXPECT_EQ(prop_.location.id, 0);
   EXPECT_EQ(sizes_["create"], kGran);
-  EXPECT_EQ(Count("deviceGet"), 0);
-  EXPECT_EQ(Count("numa"), 0);
+  EXPECT_EQ(Count("deviceGet"), 1);
+  EXPECT_EQ(Count("numa"), 1);
   EXPECT_EQ(access_, (std::vector<std::pair<hipMemLocationType, int>>{{hipMemLocationTypeDevice, kDev},
-                                                                       {hipMemLocationTypeHost, 0}}));
+                                                                       {hipMemLocationTypeHostNuma, 0}}));
   ASSERT_EQ(ncclCuMemHostFree(p), ncclSuccess);
   EXPECT_EQ(Count("release"), 2);
   EXPECT_EQ(addressFrees_.back(), std::make_pair(p, segment_));
   EXPECT_EQ(ncclCuMemHostFree(nullptr), ncclSuccess);
 }
 
+TEST_F(AllocMicrotest, CuMemHostAlloc_UsesTheGpuHostNumaNode) {
+  hipDeviceAttribute_t queried{};
+  g_hipDeviceGetAttribute = [&](int* v, hipDeviceAttribute_t attr, int dev) {
+    queried = attr;
+    EXPECT_EQ(dev, kHipDev);
+    *v = 1;
+    return Call("numa");
+  };
+  void* p = nullptr;
+  ASSERT_EQ(ncclCuMemHostAlloc(&p, nullptr, 100), ncclSuccess);
+  EXPECT_EQ(queried, hipDeviceAttributeHostNumaId);
+  EXPECT_EQ(createProp_.type, kVmmType);
+  EXPECT_EQ(createProp_.location.type, hipMemLocationTypeHostNuma);
+  EXPECT_EQ(createProp_.location.id, 1);
+  EXPECT_EQ(access_, (std::vector<std::pair<hipMemLocationType, int>>{{hipMemLocationTypeDevice, kDev},
+                                                                       {hipMemLocationTypeHostNuma, 1}}));
+  ASSERT_EQ(ncclCuMemHostFree(p), ncclSuccess);
+}
+
 TEST_F(AllocMicrotest, CuMemHostAlloc_FailuresUnwind) {
   void* untouched = Va(1);
-  // AMD skips cuDeviceGet and the NUMA query, so only these steps can fail before the create.
-  for (const char* step : {"getDevice", "granularity"}) {
+  for (const char* step : {"getDevice", "deviceGet", "numa", "granularity"}) {
     failing_ = {step};
-    EXPECT_EQ((ncclCuMemHostAlloc)(&untouched, nullptr, 1), ncclUnhandledCudaError) << step;
+    EXPECT_EQ(ncclCuMemHostAlloc(&untouched, nullptr, 1), ncclUnhandledCudaError) << step;
     EXPECT_EQ(untouched, Va(1)) << step;
   }
   const std::vector<std::pair<std::string, std::vector<std::string>>> cases = {
@@ -644,7 +655,7 @@ TEST_F(AllocMicrotest, CuMemHostAlloc_FailuresUnwind) {
     failing_ = {c.first};
     calls_.clear();
     void* p = Va();
-    EXPECT_EQ((ncclCuMemHostAlloc)(&p, nullptr, 1), ncclUnhandledCudaError);
+    EXPECT_EQ(ncclCuMemHostAlloc(&p, nullptr, 1), ncclUnhandledCudaError);
     EXPECT_EQ(p, nullptr);
     std::vector<std::string> undo(std::find(calls_.begin(), calls_.end(), c.first) + 1, calls_.end());
     undo.erase(std::remove(undo.begin(), undo.end(), "access"), undo.end());
@@ -955,6 +966,12 @@ TEST_F(AllocMicrotest, GetAddressRange_ProbesForSysmemUntilFound) {
 #if NCCL_CUMEM_HOST_GATE
   EXPECT_TRUE(sysmem);
   EXPECT_EQ(Count("retain"), 1);  // no more probing once a host segment is seen
+  for (hipMemLocationType loc : {hipMemLocationTypeHostNuma, hipMemLocationTypeHostNumaCurrent}) {
+    handleLocation_ = loc;
+    sysmem = false;
+    ASSERT_EQ(ncclCuMemGetAddressRange(Va(), 2 * kGran, &base, &total, nullptr, &sysmem), ncclSuccess);
+    EXPECT_TRUE(sysmem) << loc;
+  }
 #else
   EXPECT_FALSE(sysmem);  // host VMM segments only exist inside the host gate
 #endif

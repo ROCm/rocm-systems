@@ -750,11 +750,25 @@ function(rccl_standalone_setup)
   check_cxx_source_compiles("
     #include <hip/hip_runtime_api.h>
     int main() {
-      hipMemLocationType t = hipMemLocationTypeHost;
+      hipMemLocationType t = hipMemLocationTypeHostNuma;
+      t = hipMemLocationTypeHost;
+      t = hipMemLocationTypeHostNumaCurrent;
       (void)t;
       return 0;
     }
   " HIP_MEM_LOCATION_TYPE_HOST)
+  # Mirrors src/CMakeLists.txt's HIP_VMM_UNCACHED_MEMORY, which in-build tests inherit from rccl.
+  check_cxx_source_compiles("
+    #include <hip/hip_runtime_api.h>
+    #if !(HIP_VERSION >= 71260540 || (HIP_VERSION >= 70051831 && HIP_VERSION < 70060000))
+    #error no uncached VMM
+    #endif
+    int main() {
+      hipMemAllocationType t = hipMemAllocationTypeUncached;
+      (void)t;
+      return 0;
+    }
+  " HIP_VMM_UNCACHED_MEMORY_SUPPORTED)
   set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
   if(HIP_FABRIC_API_FUNC AND HIP_FABRIC_HANDLE_TYPE)
     set(HIP_FABRIC_API ON)
@@ -908,6 +922,7 @@ function(rccl_standalone_setup)
     $<$<BOOL:${AMDSMI_HEADER_HAS_FABRIC_TELEMETRY}>:AMDSMI_HEADER_HAS_FABRIC_TELEMETRY>
     $<$<BOOL:${HIP_FABRIC_API}>:HIP_FABRIC_API>
     $<$<BOOL:${HIP_MEM_LOCATION_TYPE_HOST}>:RCCL_HIP_MEM_LOCATION_HOST_SUPPORTED>
+    $<$<BOOL:${HIP_VMM_UNCACHED_MEMORY_SUPPORTED}>:HIP_VMM_UNCACHED_MEMORY>
     PARENT_SCOPE)
   set(_MICRO_AMDSMI_DEF USE_AMDSMI PARENT_SCOPE)
   set(_MICRO_LINK_NO_PIE "${_micro_link_no_pie}" PARENT_SCOPE)
@@ -1299,18 +1314,6 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroCpuset cpuset-test.cc
 
 include("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/host_tests.cmake")
 
-include("${CMAKE_CURRENT_LIST_DIR}/rma/host_tests.cmake")
-
-# ---------------------------------------------------------------------------
-# rccl-UnitTestsMicroDebug -- src/debug.cc
-# ---------------------------------------------------------------------------
-rccl_add_unit_micro_binary(rccl-UnitTestsMicroDebug debug-test.cc
-  OBJECT_PREFIX rccl-root-obj)
-target_compile_definitions(rccl-UnitTestsMicroDebug PRIVATE
-  DEBUG_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/debug.cc")
-
-include("${CMAKE_CURRENT_LIST_DIR}/scheduler/host_tests.cmake")
-
 # In-build, RCCL_CUMEM_DMABUF_EXPORT_SUPPORTED arrives with rccl's own compile definitions; standalone
 # repeats the top-level probe, so rocmwrap.h's NCCL_CUMEM_DMABUF_EXPORT_GATE matches what rccl compiles.
 set(_MICRO_DMABUF_EXPORT_DEF "")
@@ -1326,6 +1329,18 @@ if(NOT BUILD_TESTS)
     set(_MICRO_DMABUF_EXPORT_DEF RCCL_CUMEM_DMABUF_EXPORT_SUPPORTED)
   endif()
 endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/rma/host_tests.cmake")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroDebug -- src/debug.cc
+# ---------------------------------------------------------------------------
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroDebug debug-test.cc
+  OBJECT_PREFIX rccl-root-obj)
+target_compile_definitions(rccl-UnitTestsMicroDebug PRIVATE
+  DEBUG_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/debug.cc")
+
+include("${CMAKE_CURRENT_LIST_DIR}/scheduler/host_tests.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/gin/host_tests.cmake")
 

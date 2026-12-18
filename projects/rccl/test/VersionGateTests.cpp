@@ -78,7 +78,7 @@ static_assert(NCCL_CUMEM_DMABUF_EXPORT_GATE ==
                   NCCL_CUMEM_DMABUF_EXPORT_GATE_FOR(NCCL_CUMEM_DMABUF_EXPORT_PROBE, HIP_VERSION),
               "the build's gate is no longer the parameterized gate for (probe, HIP_VERSION)");
 
-// The host VMM gate needs the hipMemLocationTypeHost probe too: stock ROCm 7.0.2
+// The host VMM gate needs the hipMemLocationTypeHostNuma probe too: stock ROCm 7.0.2
 // reports the backport's HIP_VERSION but does not declare the host location types.
 static_assert(NCCL_CUMEM_HOST_GATE_FOR(1, ROCM_VER_7_0_2_1), "backport headers inside the window must gate on");
 static_assert(!NCCL_CUMEM_HOST_GATE_FOR(0, ROCM_VER_7_0_2_1),

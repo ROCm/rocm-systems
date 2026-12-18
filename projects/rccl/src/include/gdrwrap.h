@@ -403,23 +403,17 @@ static ncclResult_t allocMemCPUAccessible(T **ptr, T **devPtr, size_t nelem, int
   if (ncclGdrCopy && !forceHost) {
     NCCLCHECK(ncclGdrCudaCalloc(ptr, devPtr, nelem, gdrHandle, manager));
   } else {
-#if !defined(__HIP_PLATFORM_AMD__) && ! defined(__HIPCC__)
     if (ncclCuMemHostEnable()) {
-      NCCLCHECK(ncclCuMemHostAlloc((void **)ptr, NULL, nelem * sizeof(T)));
+      // RCCL: persistent RMA descriptors allocate here while the user stream is capturing; HIP needs relaxed mode.
+      cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+      CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+      ncclResult_t res = ncclCuMemHostAlloc((void **)ptr, NULL, nelem * sizeof(T));
+      CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
+      NCCLCHECK(res);
       memset((void *)*ptr, 0, nelem * sizeof(T));
     } else {
       NCCLCHECK(ncclCudaHostCalloc(ptr, nelem));
     }
-#else
-    // RCCL: Persistent RMA proxy descriptors are allocated while the user stream is
-    // capturing; hipHostMalloc is rejected there unless the thread is relaxed.
-    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
-    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
-    cudaError_t hostErr = hipHostMalloc((void **)ptr, nelem * sizeof(T));
-    CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
-    CUDACHECK(hostErr);
-    memset((void *)*ptr, 0, nelem * sizeof(T));
-#endif
     *devPtr = *ptr;
     if (gdrHandle) *gdrHandle = NULL;  // Mark as host allocated by nulling GDR handle
   }
@@ -432,21 +426,15 @@ static ncclResult_t freeMemCPUAccessible(T *ptr, void *gdrHandle, struct ncclMem
   if (gdrHandle != NULL) {
     // If a GDR handle exists, it was GDR memory
     NCCLCHECK(ncclGdrCudaFree(gdrHandle, manager));
-#if !defined(__HIP_PLATFORM_AMD__) && ! defined(__HIPCC__)
   } else if (ncclCuMemHostEnable()) {
-    NCCLCHECK(ncclCuMemHostFree(ptr));
-  } else {
-    NCCLCHECK(ncclCudaHostFree(ptr));
-#else
-  } else {  // Otherwise, it was host memory (or GDR was off)
-    // RCCL: hipHostFree is also rejected while the user stream is capturing
-    // unless the thread is relaxed, matching the allocation path.
+    // RCCL: freed under capture too, so relaxed like the allocation.
     cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
     CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
-    cudaError_t hostErr = hipHostFree(ptr);
+    ncclResult_t res = ncclCuMemHostFree(ptr);
     CUDACHECK(cudaThreadExchangeStreamCaptureMode(&mode));
-    CUDACHECK(hostErr);
-#endif
+    NCCLCHECK(res);
+  } else {
+    NCCLCHECK(ncclCudaHostFree(ptr));
   }
   return ncclSuccess;
 }

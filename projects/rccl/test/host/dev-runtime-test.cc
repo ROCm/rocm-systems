@@ -190,10 +190,10 @@ static const hipMemLocationType kLocHost = static_cast<hipMemLocationType>(2);
 #endif
 
 // ---------------------------------------------------------------------------
-// ncclSymIsHostSegment: host-NUMA on CUDA; on AMD, also plain host inside
-// NCCL_CUMEM_HOST_VERSION_SUPPORTED. HOST_NUMA is not sysmem on AMD yet.
+// ncclSymIsHostSegment: host-NUMA on CUDA; on AMD inside NCCL_CUMEM_HOST_GATE,
+// every host location type. Outside the gate AMD has no host VMM segments.
 
-#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__HIP_PLATFORM_AMD__) && !NCCL_CUMEM_HOST_GATE
 TEST(SymIsHostSegment, HostNuma_ReturnsFalse) {
   EXPECT_FALSE(ncclSymIsHostSegment(kLocHostNuma));
 }
@@ -204,9 +204,14 @@ TEST(SymIsHostSegment, HostNuma_ReturnsTrue) {
 #endif
 
 #if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
-// Branch: AMD allocates host segments as plain host, so they count as sysmem.
+// AMD allocates HostNuma, but an imported handle can read back as plain host.
 TEST(SymIsHostSegment, Host_ReturnsTrue) {
   EXPECT_TRUE(ncclSymIsHostSegment(kLocHost));
+}
+
+// A user can allocate on the calling thread's node; that is CPU memory too.
+TEST(SymIsHostSegment, HostNumaCurrent_ReturnsTrue) {
+  EXPECT_TRUE(ncclSymIsHostSegment(hipMemLocationTypeHostNumaCurrent));
 }
 #else
 // Without the AMD host-VMM arm compiled in, plain host is not a sysmem segment.
@@ -1450,7 +1455,7 @@ TEST_F(SymImportAndMapForRankTest, RemoteRank_ImportsInsteadOfReusing) {
 // Branch: the second clause of reuseLocal -- remote rank, param on, CPU-backed
 // segment -- so the caller's handle is reused without an import.
 TEST_F(SymImportAndMapForRankTest, RemoteHostSegmentWithReuseParam_ReusesHandles) {
-  messages[1 * kMaxSegments].type = kLocHost;
+  messages[1 * kMaxSegments].type = kLocHostNuma;
   ScopedHook loadParam(g_loadParam, ReuseSysmemHandlesOn());
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t*, void*, hipMemAllocationHandleType) { return hipSuccess; });
@@ -1464,8 +1469,8 @@ TEST_F(SymImportAndMapForRankTest, RemoteHostSegmentWithReuseParam_ReusesHandles
 // A peer host segment past this rank's handle array must be imported. Reusing
 // memHandles[segment] there reads off the end of the local allocation.
 TEST_F(SymImportAndMapForRankTest, RemoteHostSegmentPastLocalHandles_Imports) {
-  messages[1 * kMaxSegments].type = kLocHost;
-  messages[1 * kMaxSegments + 1].type = kLocHost;
+  messages[1 * kMaxSegments].type = kLocHostNuma;
+  messages[1 * kMaxSegments + 1].type = kLocHostNuma;
   ScopedHook loadParam(g_loadParam, ReuseSysmemHandlesOn());
   ScopedHook import(g_hipMemImportFromShareableHandle,
                     [](hipMemGenericAllocationHandle_t* h, void*, hipMemAllocationHandleType) {
@@ -1979,7 +1984,7 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_NoHostSegmentOrReuseOff_SkipsExchange)
     SCOPED_TRACE(hasSysmem ? "host segment, reuse off" : "no host segment, reuse on");
     mem.globalHasSysmemSegment = hasSysmem;
     ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", hasSysmem ? 0 : 1));
-    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
     ScopedHook gather(g_devrBootstrapIntraNodeAllGather, [](void*, int*, int, int, void*, int) { return ncclSuccess; });
     ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
 
@@ -1992,7 +1997,7 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyWindow_NoHostSegmentOrReuseOff_SkipsExchange)
 }
 
 #if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
-// Off the host-VMM compile gate ncclSymIsHostSegment(kLocHost) is false.
+// Off the host-VMM compile gate ncclSymIsHostSegment(kLocHostNuma) is false.
 TEST_F(SymMemoryMapLsaTest, SingleHostOwnerBesideImportedDevice_Succeeds) {
   ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
     return std::string(env) == "SYM_REUSE_SYSMEM_HANDLES" ? 1 : deftVal;
@@ -2001,7 +2006,7 @@ TEST_F(SymMemoryMapLsaTest, SingleHostOwnerBesideImportedDevice_Succeeds) {
                    [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
                      if (prop) {
                        *prop = hipMemAllocationProp{};
-                       prop->location.type = kLocHost;
+                       prop->location.type = kLocHostNuma;
                      }
                      return hipSuccess;
                    });
@@ -2041,9 +2046,9 @@ TEST_F(SymMemoryMapLsaTest, MixedOwnersOnPeerOnlySegment_RecordsInvalidUsage) {
                     [](void*, int*, int, int, void* buf, int) {
                       auto* msgs = static_cast<symLsaMessage*>(buf);
                       const int maxSegments = 2;
-                      msgs[1 * maxSegments + 1].type = kLocHost;
+                      msgs[1 * maxSegments + 1].type = kLocHostNuma;
                       msgs[1 * maxSegments + 1].segmentSize = 4096;
-                      msgs[2 * maxSegments + 1].type = kLocHost;
+                      msgs[2 * maxSegments + 1].type = kLocHostNuma;
                       msgs[2 * maxSegments + 1].segmentSize = 4096;
                       msgs[3 * maxSegments + 1].type = hipMemLocationTypeDevice;
                       msgs[3 * maxSegments + 1].segmentSize = 4096;
@@ -2066,14 +2071,14 @@ TEST_F(SymMemoryMapLsaTest, AllHostOwnersWithReuseParam_Succeeds) {
                    [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
                      if (prop) {
                        *prop = hipMemAllocationProp{};
-                       prop->location.type = kLocHost;
+                       prop->location.type = kLocHostNuma;
                      }
                      return hipSuccess;
                    });
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
                     [](void*, int*, int, int, void* buf, int) {
                       auto* msgs = static_cast<symLsaMessage*>(buf);
-                      msgs[1].type = kLocHost;
+                      msgs[1].type = kLocHostNuma;
                       msgs[1].segmentSize = 4096;
                       return ncclSuccess;
                     });
@@ -2087,7 +2092,7 @@ TEST_F(SymMemoryMapLsaTest, AllHostOwnersWithReuseParam_Succeeds) {
 // peer's fd is fetched.
 TEST_F(SymMemoryMapLsaTest, HostOwner_DoesNotFetchFd) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
 
@@ -2101,7 +2106,7 @@ TEST_F(SymMemoryMapLsaTest, HostOwner_DoesNotFetchFd) {
 TEST_F(SymMemoryMapLsaTest, ReuseOff_DoesNotFetchOwnerFd) {
   ASSERT_EQ(pipe(pipeFds), 0);
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, -1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, -1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd());
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2115,7 +2120,7 @@ TEST_F(SymMemoryMapLsaTest, NonPosixHandle_DoesNotFetchOwnerFd) {
   ncclCuMemHandleType = kMemHandleTypeNonPosix;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, -1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, -1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2130,7 +2135,7 @@ TEST_F(SymMemoryMapLsaTest, ImportedHostSegment_PublishesOwnerFd) {
   ASSERT_EQ(pipe(pipeFds), 0);
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd());
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
@@ -2158,7 +2163,7 @@ TEST_F(SymMemoryMapLsaTest, ImportedHostSegment_PublishesOwnerFd) {
 TEST_F(SymMemoryMapLsaTest, OwnerFdFetchFails_ReportsFailureWithoutKeepingFd) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
@@ -2176,7 +2181,7 @@ TEST_F(SymMemoryMapLsaTest, HostOwnerOnAnotherHost_MapsWithoutFetchingOwnerFd) {
   peers[1].hostHash = 1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
@@ -2190,8 +2195,8 @@ TEST_F(SymMemoryMapLsaTest, HostOwnerOnAnotherHost_MapsWithoutFetchingOwnerFd) {
 // every rank.
 TEST_F(SymMemoryMapLsaTest, HostSegmentOnAnotherHostWithoutReuse_Refused) {
   peers[1].hostHash = 1;
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, -1}}));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, -1}}));
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2205,7 +2210,7 @@ TEST_F(SymMemoryMapLsaTest, LocalExport_KeepsOwnFd) {
   ASSERT_EQ(pipe(pipeFds), 0);
   int exported = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
@@ -2221,7 +2226,7 @@ TEST_F(SymMemoryMapLsaTest, LocalExport_KeepsOwnFd) {
 // Only SYM_REUSE_SYSMEM_HANDLES consumes the owner's fd, so with it off nothing is exported.
 TEST_F(SymMemoryMapLsaTest, ReuseSysmemOff_DoesNotExportOwnerFd) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 0));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipSuccess));
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
 
@@ -2238,9 +2243,9 @@ TEST_F(SymMemoryMapLsaTest, SecondExporter_KeepsOwnFd) {
   ASSERT_EQ(pipe(pipeFds), 0);
   int exported = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2258,7 +2263,7 @@ TEST_F(SymMemoryMapLsaTest, Importer_NoExporterSkipsProxy) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
-                    PeerSegments({{1, kLocHost, 0}, {2, hipMemLocationTypeDevice, -1}}));
+                    PeerSegments({{1, kLocHostNuma, 0}, {2, hipMemLocationTypeDevice, -1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2274,9 +2279,9 @@ TEST_F(SymMemoryMapLsaTest, NegativeExportFd_BorrowsTheOneExporter) {
   ASSERT_EQ(pipe(pipeFds), 0);
   int asked = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportWrites(-1));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2296,9 +2301,9 @@ TEST_F(SymMemoryMapLsaTest, ExportFails_SeveralHostOwnersImportNothing) {
   ASSERT_EQ(pipe(pipeFds), 0);
   int asked = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}, {1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHostNuma, 1}, {1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2308,7 +2313,7 @@ TEST_F(SymMemoryMapLsaTest, ExportFails_SeveralHostOwnersImportNothing) {
   EXPECT_EQ(mem.hostOwnerFds, nullptr);
 }
 
-// DeepEP hybrid: this rank and one peer import the owner's host handle, so neither can export it. Both may read
+// Hybrid buffer: this rank and one peer import the owner's host handle, so neither can export it. Both may read
 // as host, but only the owner exports, so this rank imports the owner's fd.
 TEST_F(SymMemoryMapLsaTest, ExportFails_OneExporterAmongHostImportersImportsItsFd) {
   const int ranks[] = {5, 6, 7};
@@ -2316,9 +2321,9 @@ TEST_F(SymMemoryMapLsaTest, ExportFails_OneExporterAmongHostImportersImportsItsF
   ASSERT_EQ(pipe(pipeFds), 0);
   int asked = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}, {1, kLocHost, 0}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHostNuma, 1}, {1, kLocHostNuma, 0}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2339,7 +2344,7 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_ImporterFetchesTheOwnersFd) {
   int asked = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
   ScopedHook map(g_hipMemMap, [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
@@ -2364,7 +2369,7 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_CreatorKeepsOwnFd) {
   ASSERT_EQ(pipe(pipeFds), 0);
   int exported = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
@@ -2389,7 +2394,7 @@ TEST_F(SymMemoryMapLsaTest, GinOnlyHybrid_DoesNotExportNonPosixHandle) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
   ScopedHook map(g_hipMemMap, [](void*, size_t, size_t, hipMemGenericAllocationHandle_t, unsigned long long) {
     return hipSuccess;
@@ -2412,7 +2417,7 @@ TEST_F(SymMemoryMapLsaTest, LsaHybrid_FailedNonPosixExportFailsTheWindow) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
   ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(hipMemLocationTypeDevice));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
 
   const ncclResult_t ret = symMemoryMapLsa(comm, &mem);
@@ -2430,9 +2435,9 @@ TEST_F(SymMemoryMapLsaTest, ExportFails_OtherHostExporterDoesNotBlockTheSameHost
   ASSERT_EQ(pipe(pipeFds), 0);
   int asked = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorInvalidValue));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHost, 1}, {1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{0, kLocHostNuma, 1}, {1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd(&asked));
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
@@ -2450,9 +2455,9 @@ TEST_F(SymMemoryMapLsaTest, LocalFdTableAllocFails_CreatorFailsTheWindowInsteadO
   ASSERT_EQ(pipe(pipeFds), 0);
   int exported = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
-  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHost, 1}}));
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, kLocHostNuma, 1}}));
   ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FetchReturnsPipeFd());
   ScopedHook barrier(g_devrBootstrapIntraNodeBarrier, [](void*, int*, int, int, int) { return ncclSuccess; });
 
@@ -3197,11 +3202,7 @@ TEST_F(SymMemoryRegisterGinElasticTest, AgreeingRanks_RegistersOneWindowPerSegme
                    [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
                      if (prop) {
                        *prop = hipMemAllocationProp{};
-#if defined(__HIP_PLATFORM_AMD__) && NCCL_CUMEM_HOST_GATE
-                       prop->location.type = kLocHost;
-#else
                        prop->location.type = kLocHostNuma;
-#endif
                      }
                      return hipSuccess;
                    });
@@ -3305,7 +3306,7 @@ TEST_F(SymMemoryRegisterGinElasticTest, SingleHostSegment_RequiresDmabuf) {
                    [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
                      if (prop) {
                        *prop = hipMemAllocationProp{};
-                       prop->location.type = kLocHost;
+                       prop->location.type = kLocHostNuma;
                      }
                      return hipSuccess;
                    });
@@ -3342,7 +3343,7 @@ TEST_F(SymMemoryRegisterGinElasticTest, HostSegment_DmabufDisabled_FailsClosed) 
                    [](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
                      if (prop) {
                        *prop = hipMemAllocationProp{};
-                       prop->location.type = kLocHost;
+                       prop->location.type = kLocHostNuma;
                      }
                      return hipSuccess;
                    });
@@ -4216,7 +4217,7 @@ TEST_F(SymMemoryObtainRegisterTest, OwnerFd_PublishedByObtainAndClosedByDestroy)
   ASSERT_EQ(pipe(pipeFds), 0);
   int exported = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
   ScopedHook lsaGather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
   ScopedHook gather(g_devrBootstrapAllGather, GatherReporting({{1, true, 4096}, {1, false, 4096}}));
@@ -4246,7 +4247,7 @@ TEST_F(SymMemoryObtainRegisterTest, PeerOwnerFdFailure_ClosesTheLocalOwnerFd) {
   ASSERT_EQ(pipe(pipeFds), 0);
   int exported = -1;
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHostNuma));
   ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportsDupOf(&pipeFds[1], &exported));
   ScopedHook lsaGather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
   auto hybrid = GatherReporting({{1, true, 4096}, {1, false, 4096}});
@@ -6702,7 +6703,7 @@ TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenReje
                    [&](hipMemAllocationProp* prop, hipMemGenericAllocationHandle_t) {
                      if (prop) {
                        *prop = hipMemAllocationProp{};
-                       prop->location.type = propCalls == 0 ? hipMemLocationTypeDevice : kLocHost;
+                       prop->location.type = propCalls == 0 ? hipMemLocationTypeDevice : kLocHostNuma;
                      }
                      propCalls++;
                      return hipSuccess;
@@ -7001,7 +7002,7 @@ TEST_F(DevrWindowRegisterInGroupSymTest, CountedWindowWithCommSupport_RegistersA
 #if NCCL_CUMEM_HOST_GATE
 TEST_F(DevrWindowRegisterInGroupSymTest, SysmemSegmentWithoutElasticParam_ReturnsInvalidArgument) {
   ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, SegmentsOfType(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, SegmentsOfType(kLocHostNuma));
   ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
     return std::string(env) == "ELASTIC_BUFFER_REGISTER" ? 0 : deftVal;
   });
@@ -7018,7 +7019,7 @@ TEST_F(DevrWindowRegisterInGroupSymTest, SysmemSegmentWithoutElasticParam_Return
 // than masked: outside the window the registration is rejected outright.
 TEST_F(DevrWindowRegisterInGroupSymTest, SysmemSegmentWithElasticParam_Registers) {
   ScopedHook range(g_hipMemGetAddressRange, AddressRangeOf(4096));
-  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, SegmentsOfType(kLocHost));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, SegmentsOfType(kLocHostNuma));
 
   ncclWindow_t out = nullptr;
   ASSERT_EQ(ncclDevrWindowRegisterInGroup(comm, kUserPtr, 4096, 0, &out), ncclSuccess);

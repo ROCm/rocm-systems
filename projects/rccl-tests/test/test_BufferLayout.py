@@ -60,11 +60,18 @@ def backing_lines(out):
     for l in out.splitlines():
         if l.startswith("# buffer_layout_backing "):
             m = re.search(
-                r"ranges (\d+) gpu_segments (\d+) host_segments (\d+) last_segment (\w+) registered_ranges (\d+)$",
-                l)
+                r"ranges (\d+) gpu_segments (\d+) host_segments (\d+) last_segment (\w+) registered_ranges (\d+) "
+                r"host_numa_node (-?\d+) pci_bus_id (\S+)$", l)
             assert m, l
-            found.append((int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5))))
+            found.append((int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5)),
+                          int(m.group(6)), m.group(7)))
     return found
+
+
+# The GPU's host NUMA node from sysfs; a GPU without one (-1) gets node 0, as RCCL and the layout request it.
+def gpu_numa_node(bus_id):
+    with open("/sys/bus/pci/devices/%s/numa_node" % bus_id.lower()) as f:
+        return max(int(f.read()), 0)
 
 
 def find_key(node, key):
@@ -112,12 +119,29 @@ def test_BufferLayoutRuns(layout, register, tmp_path):
     # Every range has 4 segments, the last one host memory for elastic. With -R 1 or -R 2 every range is registered.
     backing = backing_lines(out)
     assert len(backing) == int(layout_gpus)
-    for ranges, gpu, hst, last, registered in backing:
+    for ranges, gpu, hst, last, registered, numa_node, bus_id in backing:
         assert ranges > 0
         assert gpu == (4 - int(host)) * ranges
         assert hst == int(host) * ranges
         assert last == ("host" if layout == "elastic" else "device")
         assert registered == (0 if register == "0" else ranges)
+        # Host segments report the GPU's HostNuma node; -2 means another location type, -1 no host segment.
+        assert numa_node == (gpu_numa_node(bus_id) if layout == "elastic" else -1), bus_id
+    assert "# Out of bounds values : 0 OK" in out
+
+
+# Every GPU, so GPUs on more than one NUMA node each request host segments on their own node.
+def test_BufferLayoutElasticNumaNodePerGpu():
+    rc, out = run(["-g", str(ngpus), "-b", "8", "-e", "64K", "-f", "8", "-R", "0",
+                   "--buffer_layout", "elastic", "--nsegments", "4", "--host_segments", "1"])
+    if no_host_vmm in out:
+        pytest.skip("HIP without host VMM")
+    print(out)
+    assert rc == 0
+    backing = backing_lines(out)
+    assert len(backing) == ngpus
+    for _, _, _, _, _, numa_node, bus_id in backing:
+        assert numa_node == gpu_numa_node(bus_id), bus_id
     assert "# Out of bounds values : 0 OK" in out
 
 
@@ -147,7 +171,7 @@ def test_BufferLayoutParallelInitJson(tmp_path):
     # With -p 1 each thread allocates and registers its own ranges.
     backing = backing_lines(out)
     assert len(backing) == int(layout_gpus)
-    for ranges, _, _, _, registered in backing:
+    for ranges, _, _, _, registered, _, _ in backing:
         assert ranges > 0 and registered == ranges
     # The per-size lines precede the result table.
     header = out.index("#       size")

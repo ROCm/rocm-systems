@@ -141,7 +141,8 @@ HIPCUFLAGS += -x hip -D__HIP_PLATFORM_AMD__ -D__HIPCC__ $(DEVICE_LIB_PATH) $(GPU
 hip_probe = $(shell printf '%s\n' '$(_hash)include <hip/hip_runtime_api.h>' 'int main() { $(2) return 0; }' | \
   $(HIPCC) -x hip --cuda-host-only -nogpulib -D__HIP_PLATFORM_AMD__ -I$(ROCM_PATH)/include -fsyntax-only - \
   >/dev/null 2>&1 && echo -D$(1)=1)
-HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_MEM_LOCATION_HOST,hipMemLocationType t = hipMemLocationTypeHost; (void)t;)
+HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_MEM_LOCATION_HOST, \
+  hipMemLocationType t = hipMemLocationTypeHostNuma; (void)t;)
 HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_VMM_UNCACHED, \
   hipMemAllocationType t = hipMemAllocationTypeUncached; (void)t;)
 HIPCUFLAGS += $(call hip_probe,RCCL_TESTS_HIP_FABRIC_HANDLE,hipMemFabricHandle_t h; (void)h; \

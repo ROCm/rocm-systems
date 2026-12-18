@@ -3109,6 +3109,7 @@ TEST_F(InitMicrotest, CommFree_StopsProfilerThreadBeforeFreeingTheBuffersItPolls
     if (p == &pinnedProfilerBuffer) order.push_back("freePinnedProfilerBuffer");
     return hipSuccess;
   });
+  g_hipAsyncOpsResult = hipSuccess;  // hipThreadExchangeStreamCaptureMode, around ncclCudaHostFree's hipHostFree
   ScopedHook pluginFinalize(g_ncclProfilerPluginFinalize, [&](struct ncclComm*) {
     order.push_back("profilerPluginFinalize");
     return ncclSuccess;
@@ -5649,6 +5650,7 @@ TEST_F(InitMicrotest, DestructorFnCudaHostFree_PassesTheObjectPointerToTheHostFr
     freed = p;
     return hipSuccess;
   });
+  g_hipAsyncOpsResult = hipSuccess;  // hipThreadExchangeStreamCaptureMode, around ncclCudaHostFree's hipHostFree
   EXPECT_EQ(ncclSuccess, ncclDestructorFnCudaHostFree(c.get()->destructorHead));
   EXPECT_EQ(1, hostFree.calls);
   EXPECT_EQ(&obj, freed);
@@ -7315,6 +7317,7 @@ TEST_F(InitMicrotest, CommFree_LastAbortFlagReference_ReleasesFlagStorage) {
   *abortRefCount = 1;
   ASSERT_NO_FATAL_FAILURE(Teardown_MakeFreeableComm(&comm, abortFlag, abortRefCount));
   comm->abortFlagDev = static_cast<uint32_t*>(::calloc(1, sizeof(uint32_t)));
+  g_hipAsyncOpsResult = hipSuccess;  // hipThreadExchangeStreamCaptureMode, around ncclCudaHostFree's hipHostFree
 
   std::vector<void*> released;
   {
