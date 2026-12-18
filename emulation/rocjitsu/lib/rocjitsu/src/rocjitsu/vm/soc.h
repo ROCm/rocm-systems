@@ -39,6 +39,10 @@
 #include <utility>
 #include <vector>
 
+namespace simdojo {
+class Topology;
+} // namespace simdojo
+
 namespace rocjitsu {
 namespace kmd {
 class KmdDeviceOps;
