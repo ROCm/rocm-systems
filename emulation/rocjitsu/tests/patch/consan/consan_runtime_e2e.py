@@ -32,11 +32,9 @@ ROW_EXHAUSTED = 4
 RUN_TIMEOUT_SECONDS = 60
 GDB_TIMEOUT_SECONDS = 30
 
-# prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) lets gdb attach to a hung command
-# when Yama restricts ptrace to ancestors. The permission survives exec, but
-# processes that the command forks do not inherit it.
+# Yama lets the named tracer and its descendants attach. Naming the driver
+# allows the gdb process it launches.
 PR_SET_PTRACER = 0x59616D61
-PR_SET_PTRACER_ANY = ctypes.c_ulong(-1)
 
 REPEATED_RECORDING_SECOND_LANES = {
     'recording_distinct_lanes': 1,
@@ -329,8 +327,9 @@ def uniform_store_masks(wave_size):
     return (3 << 62, 1 << 63) if wave_size == 64 else (3, 1)
 
 
-def allow_any_tracer():
-    ctypes.CDLL(None).prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0)
+def allow_driver_tracer():
+    driver_pid = ctypes.c_ulong(os.getppid())
+    ctypes.CDLL(None).prctl(PR_SET_PTRACER, driver_pid, 0, 0, 0)
 
 
 def read_proc(path):
@@ -490,7 +489,7 @@ class Driver:
             # Killing the command can leave a partial multibyte character.
             errors='backslashreplace',
             start_new_session=True,
-            preexec_fn=allow_any_tracer,
+            preexec_fn=allow_driver_tracer,
         ) as process:
             try:
                 stdout, stderr = process.communicate(timeout=RUN_TIMEOUT_SECONDS)
