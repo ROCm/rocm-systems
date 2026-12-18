@@ -34,11 +34,6 @@
 #    undef MoveMemory
 #endif
 
-namespace aql_profile
-{
-class Pm4Factory;
-}
-
 #include <vector>
 #include <atomic>
 #include <mutex>
@@ -244,9 +239,7 @@ public:
     }
 
     std::vector<EventRequest>& GetEvents() { return events; }
-    void                       CopyEvents(const aqlprofile_pmc_event_t*  events,
-                                          size_t                         count,
-                                          const aql_profile::Pm4Factory* pm4_factory = nullptr);
+    void                       CopyEvents(const aqlprofile_pmc_event_t* events, size_t count);
 
 protected:
     std::vector<EventRequest> events;

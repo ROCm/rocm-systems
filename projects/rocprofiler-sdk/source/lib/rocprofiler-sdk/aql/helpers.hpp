@@ -47,10 +47,6 @@ get_query_info(rocprofiler_agent_id_t agent, const counters::Metric& metric);
 uint32_t
 get_block_counters(rocprofiler_agent_id_t agent, const aqlprofile_pmc_event_t& event);
 
-// Query AQLPROFILE_INFO_COUNTER_BLOCK from aqlprofile: the block whose counters the event uses
-hsa_ven_amd_aqlprofile_block_name_t
-get_counter_block(rocprofiler_agent_id_t agent, const aqlprofile_pmc_event_t& event);
-
 // Query dimimension ids for counter event. Returns AQLProfiler ID -> extent
 rocprofiler_status_t
 get_dim_info(rocprofiler_agent_id_t   agent,

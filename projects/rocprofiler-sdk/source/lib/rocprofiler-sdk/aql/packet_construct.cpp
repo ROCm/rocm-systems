@@ -39,40 +39,6 @@ struct AQLProfileMetric
     std::vector<aqlprofile_pmc_event_t> events;
 };
 
-namespace
-{
-using block_count_map_t =
-    std::map<std::pair<hsa_ven_amd_aqlprofile_block_name_t, uint32_t>, int64_t>;
-
-// SP counters are programmed through SQ counter registers, so they also use up the SQ budget.
-void
-add_sp_to_sq_count(block_count_map_t& counter_count)
-{
-    constexpr auto sp_block =
-        static_cast<hsa_ven_amd_aqlprofile_block_name_t>(AQLPROFILE_BLOCK_NAME_SP);
-    for(const auto& [block, count] : counter_count)
-    {
-        if(block.first != sp_block) continue;
-        auto sq_block = std::make_pair(HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ, block.second);
-        if(auto* sq_count = common::get_val(counter_count, sq_block)) *sq_count += count;
-    }
-}
-
-// Count the event against the block whose counter registers it is programmed on.
-void
-count_event(rocprofiler_agent_id_t agent,
-            aqlprofile_pmc_event_t event,
-            block_count_map_t&     counter_count,
-            block_count_map_t&     max_allowed)
-{
-    event.block_name      = get_counter_block(agent, event);
-    auto block_pair       = std::make_pair(event.block_name, event.block_index);
-    auto [iter, inserted] = counter_count.emplace(block_pair, 0);
-    iter->second++;
-    if(inserted) max_allowed.emplace(block_pair, get_block_counters(agent, event));
-}
-}  // namespace
-
 CounterPacketConstruct::CounterPacketConstruct(rocprofiler_agent_id_t               agent,
                                                const std::vector<counters::Metric>& metrics)
 : _agent(agent)
@@ -315,9 +281,25 @@ CounterPacketConstruct::can_collect()
     for(auto& metric : _metrics)
     {
         for(auto& instance : metric.events)
-            count_event(_agent, instance, counter_count, max_allowed);
+        {
+            auto block_pair       = std::make_pair(instance.block_name, instance.block_index);
+            auto [iter, inserted] = counter_count.emplace(block_pair, 0);
+            iter->second++;
+            if(inserted)
+            {
+                max_allowed.emplace(block_pair, get_block_counters(_agent, instance));
+            }
+        }
     }
-    add_sp_to_sq_count(counter_count);
+
+    // SP counters are programmed through SQ counter registers, so they also use up the SQ budget.
+    for(const auto& [block_pair, count] : counter_count)
+    {
+        if(block_pair.first != static_cast<int>(AQLPROFILE_BLOCK_NAME_SP)) continue;
+        const auto sq_block =
+            std::make_pair(HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ, block_pair.second);
+        if(auto* sq_count = common::get_val(counter_count, sq_block)) *sq_count += count;
+    }
 
     // Check if the block count > max count
     for(auto& [block_name, count] : counter_count)
@@ -453,9 +435,16 @@ spm_can_collect(const rocprofiler_agent_id_t agent_id, const std::vector<counter
     for(auto& metric : _metrics)
     {
         for(auto& instance : metric.events)
-            count_event(agent_id, instance, counter_count, max_allowed);
+        {
+            auto block_pair       = std::make_pair(instance.block_name, instance.block_index);
+            auto [iter, inserted] = counter_count.emplace(block_pair, 0);
+            iter->second++;
+            if(inserted)
+            {
+                max_allowed.emplace(block_pair, get_block_counters(agent_id, instance));
+            }
+        }
     }
-    add_sp_to_sq_count(counter_count);
 
     // Check if the block count > max count
     for(auto& [block_name, count] : counter_count)

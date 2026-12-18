@@ -95,11 +95,7 @@ GetCounter(Pm4Factory*                                    pm4_factory,
            std::map<block_des_t, uint32_t, lt_block_des>& index_map,
            int                                            num_sp_events)
 {
-    // SP selects on the SQ block are allocated like SP block events, on the SP counters.
-    const uint32_t      block_name = pm4_factory->IsSqSpEvent(event)
-                                         ? static_cast<uint32_t>(AQLPROFILE_BLOCK_NAME_SP)
-                                         : static_cast<uint32_t>(event.block_name);
-    const GpuBlockInfo* block_info = pm4_factory->GetBlockInfo(block_name);
+    const GpuBlockInfo* block_info = pm4_factory->GetBlockInfo(event.block_name);
     const block_des_t   block_des  = {block_info->id, event.block_index};
     const auto          ret        = index_map.insert({block_des, 0});
     auto                reg_index  = ret.first->second;
@@ -110,10 +106,6 @@ GetCounter(Pm4Factory*                                    pm4_factory,
         event.bInternal = true;
         return {visible_id, reg_index, block_des, block_info};
     }
-
-    // ACCUM_PREV reads the previous SQ counter, which is not the SP counter backing an SP event.
-    if(event.flags.raw && pm4_factory->IsSqSpEvent(event))
-        throw std::runtime_error("SQ counter flags are not supported for SP events");
 
     if(event.flags.raw)
     {
@@ -131,7 +123,7 @@ GetCounter(Pm4Factory*                                    pm4_factory,
         }
     }
 
-    if(block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ)
+    if(event.block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ)
     {
         if(reg_index < num_sp_events)
             reg_index = 2 * reg_index + 1;
@@ -154,8 +146,7 @@ CountersVec(std::vector<EventRequest>& events, Pm4Factory* pm4_factory)
 
     int num_sp_events = 0;
     for(auto& event : events)
-        num_sp_events +=
-            int(event.block_name) == AQLPROFILE_BLOCK_NAME_SP || pm4_factory->IsSqSpEvent(event);
+        num_sp_events += int(event.block_name) == AQLPROFILE_BLOCK_NAME_SP;
 
     for(auto& event : events)
         vec.push_back(GetCounter(pm4_factory, event, index_map, num_sp_events));
@@ -317,13 +308,13 @@ _internal_aqlprofile_pmc_create_packets(aqlprofile_handle_t*                 han
     pm4_builder::CmdBuffer commands;
     auto                   memorymgr =
         std::make_shared<CounterMemoryManager>(profile.agent, alloc_cb, dealloc_cb, userdata);
-    aql_profile::Pm4Factory* pm4_factory = aql_profile::Pm4Factory::Create(profile.agent);
-    memorymgr->CopyEvents(profile.events, profile.event_count, pm4_factory);
+    memorymgr->CopyEvents(profile.events, profile.event_count);
 
     pm4_builder::CmdBuffer read_cmd;
     pm4_builder::CmdBuffer start_cmd;
     pm4_builder::CmdBuffer stop_cmd;
 
+    aql_profile::Pm4Factory*           pm4_factory = aql_profile::Pm4Factory::Create(profile.agent);
     const pm4_builder::counters_vector countersVec =
         CountersVec(memorymgr->GetEvents(), pm4_factory);
 
@@ -626,16 +617,6 @@ aqlprofile_get_pmc_info(const aqlprofile_pmc_profile_t* profile,
             {
                 *reinterpret_cast<uint32_t*>(value) =
                     pm4_factory->GetBlockInfo(&profile->events[0])->counter_count;
-            }
-            break;
-            case AQLPROFILE_INFO_COUNTER_BLOCK:
-            {
-                if(!profile->events || profile->event_count == 0 || !value)
-                    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-                const auto& event                   = profile->events[0];
-                *reinterpret_cast<uint32_t*>(value) = pm4_factory->IsSqSpEvent(event)
-                                                          ? AQLPROFILE_BLOCK_NAME_SP
-                                                          : static_cast<uint32_t>(event.block_name);
             }
             break;
             default: return HSA_STATUS_ERROR_INVALID_ARGUMENT;

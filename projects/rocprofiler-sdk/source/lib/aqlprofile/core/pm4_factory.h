@@ -265,9 +265,6 @@ public:
     virtual int GetAccumHiID() const { throw HSA_STATUS_ERROR_INVALID_ARGUMENT; };
     virtual int GetSQGAccumID() const { throw HSA_STATUS_ERROR_INVALID_ARGUMENT; };
 
-    // An SQ event that the hardware counts in the SP, so it can only use SP counter registers.
-    virtual bool IsSqSpEvent(const aqlprofile_pmc_event_t&) const { return false; }
-
     // Return GPU id for a given gfxip string. Pure mapping function; the
     // instance-side GetGpuId() above returns the cached value resolved by
     // this lookup at factory-construction time. Exposed for callers that

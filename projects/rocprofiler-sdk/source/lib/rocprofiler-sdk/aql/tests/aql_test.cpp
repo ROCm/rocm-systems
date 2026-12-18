@@ -147,9 +147,6 @@ TEST(aql_profile, too_many_counters)
 
 TEST(aql_profile, sp_counters_share_sq_counters)
 {
-#if defined(ROCPROFILER_EXTERNAL_AQLPROFILE) && ROCPROFILER_EXTERNAL_AQLPROFILE
-    GTEST_SKIP() << "Requires the bundled AQLProfile SP counter placement";
-#endif
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     rocprofiler::test_init();
     auto agents = rocprofiler::hsa::get_queue_controller()->get_supported_agents();
@@ -182,21 +179,6 @@ TEST(aql_profile, sp_counters_share_sq_counters)
 
         metrics.push_back(metric("SQ", 8));
         EXPECT_EQ(CounterPacketConstruct(agent_id, metrics).can_collect(),
-                  ROCPROFILER_STATUS_ERROR_EXCEEDS_HW_LIMIT);
-
-        // SP selects on the SQ block are limited the same way as SP-block counters.
-        std::vector<rocprofiler::counters::Metric> sq_sp_metrics{};
-        for(uint32_t event : {940, 941, 942, 943})
-            sq_sp_metrics.push_back(metric("SQ", event));
-        EXPECT_EQ(CounterPacketConstruct(agent_id, sq_sp_metrics).can_collect(),
-                  ROCPROFILER_STATUS_SUCCESS);
-
-        sq_sp_metrics.push_back(metric("SP", 944));
-        EXPECT_EQ(CounterPacketConstruct(agent_id, sq_sp_metrics).can_collect(),
-                  ROCPROFILER_STATUS_ERROR_EXCEEDS_HW_LIMIT);
-
-        sq_sp_metrics.back() = metric("SQ", 944);
-        EXPECT_EQ(CounterPacketConstruct(agent_id, sq_sp_metrics).can_collect(),
                   ROCPROFILER_STATUS_ERROR_EXCEEDS_HW_LIMIT);
     }
     hsa_shut_down();

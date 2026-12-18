@@ -527,9 +527,6 @@ resolve_spm_depth(aql_profile::Pm4Factory*      pm4_factory,
         }
     };
 
-    // SPM counter allocation does not place SP events on the SP-capable SQ counters.
-    if(pm4_factory->IsSqSpEvent(event)) return false;
-
     const auto requested_depth = static_cast<aqlprofile_spm_depth_t>(event.flags.spm_flags.depth);
     const bool is_gfx9_sq      = (pm4_factory->GetGpuId() <= aql_profile::GFX10_GPU_ID &&
                              event.block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ);

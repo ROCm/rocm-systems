@@ -1224,7 +1224,7 @@ TEST_F(AqlProfileV2ApiTest, PmcGfx12SqHasEightCounters)
     }
 }
 
-TEST_F(AqlProfileV2ApiTest, PmcGfx125xSqSpEventsUseSpSlots)
+TEST_F(AqlProfileV2ApiTest, PmcGfx125xSpEventsUseSpSlots)
 {
     for(const auto* gfxip : {"gfx1250", "gfx1251"})
     {
@@ -1303,104 +1303,17 @@ TEST_F(AqlProfileV2ApiTest, PmcGfx125xSqSpEventsUseSpSlots)
             return selects;
         };
 
-        using select_map_t = std::map<uint32_t, uint32_t>;
+        // SP events only count from SQ_PERFCOUNTER0/4/8/12_SELECT; SQ events fill the selects
+        // in between.
+        EXPECT_EQ(sq_selects({sq(4), sp(940), sq(128), sp(942)}),
+                  (std::map<uint32_t, uint32_t>{{0, 940}, {2, 4}, {4, 942}, {6, 128}}));
 
-        // SP selects on the SQ block go to the SP-capable SQ_PERFCOUNTER0/4/8/12 and SQ events
-        // fill the odd logical counters in between.
-        EXPECT_EQ(sq_selects({sq(4), sq(128), sq(942), sq(943), sq(944)}),
-                  (select_map_t{{0, 942}, {2, 4}, {4, 943}, {6, 128}, {8, 944}}));
-
-        // SP-block events and SP selects on the SQ block share the same four SP slots.
-        EXPECT_EQ(sq_selects({sq(4), sp(940), sq(942)}),
-                  (select_map_t{{0, 940}, {2, 4}, {4, 942}}));
-
-        // Selects outside the SP range keep the plain SQ placement.
-        EXPECT_EQ(sq_selects({sq(4), sq(706), sq(1022)}),
-                  (select_map_t{{0, 4}, {2, 706}, {4, 1022}}));
-
-        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sq(940), sq(941), sq(942), sp(943)}, nullptr),
+        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sp(940), sp(941), sp(942), sp(943)}, nullptr),
                   HSA_STATUS_SUCCESS);
-        EXPECT_EQ(create({sq(940), sq(941), sq(942), sq(943), sp(944)}, nullptr), HSA_STATUS_ERROR);
-        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sq(8), sq(940), sq(941), sq(942), sq(943)},
+        EXPECT_EQ(create({sp(940), sp(941), sp(942), sp(943), sp(944)}, nullptr), HSA_STATUS_ERROR);
+        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sq(8), sp(940), sp(941), sp(942), sp(943)},
                          nullptr),
                   HSA_STATUS_ERROR);
-
-        const auto counter_block = [&](aqlprofile_pmc_event_t ev) {
-            uint32_t                       block = 0;
-            const aqlprofile_pmc_profile_t query{agent, &ev, 1};
-            EXPECT_EQ(aqlprofile_get_pmc_info(&query, AQLPROFILE_INFO_COUNTER_BLOCK, &block),
-                      HSA_STATUS_SUCCESS);
-            return block;
-        };
-        EXPECT_EQ(counter_block(sq(942)), uint32_t{AQLPROFILE_BLOCK_NAME_SP});
-        EXPECT_EQ(counter_block(sp(940)), uint32_t{AQLPROFILE_BLOCK_NAME_SP});
-        EXPECT_EQ(counter_block(sq(4)), uint32_t{HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ});
-        EXPECT_EQ(counter_block(sq(1022)), uint32_t{HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ});
-
-        uint32_t                       block = 0;
-        const auto                     ev    = sq(942);
-        const aqlprofile_pmc_profile_t no_events{agent, nullptr, 0};
-        const aqlprofile_pmc_profile_t one_event{agent, &ev, 1};
-        EXPECT_EQ(aqlprofile_get_pmc_info(&no_events, AQLPROFILE_INFO_COUNTER_BLOCK, &block),
-                  HSA_STATUS_ERROR_INVALID_ARGUMENT);
-        EXPECT_EQ(aqlprofile_get_pmc_info(&one_event, AQLPROFILE_INFO_COUNTER_BLOCK, nullptr),
-                  HSA_STATUS_ERROR_INVALID_ARGUMENT);
-
-        // ACCUM_PREV would read the SQ counter before the SP slot, not the SP event.
-        auto accumulated                 = sq(941);
-        accumulated.flags.sq_flags.accum = AQLPROFILE_ACCUMULATION_LO_RES;
-        EXPECT_EQ(create({sq(940), accumulated}, nullptr), HSA_STATUS_ERROR);
-
-        if(std::string_view{gfxip} == "gfx1250")
-        {
-            EXPECT_TRUE(aqlprofile_spm_is_event_supported(agent, sq(4)));
-            EXPECT_FALSE(aqlprofile_spm_is_event_supported(agent, sq(942)));
-        }
-    }
-}
-
-TEST_F(AqlProfileV2ApiTest, PmcSqSpSelectsOnlyUseSpSlotsOnGfx125x)
-{
-    for(const auto* gfxip : {"gfx1200", "gfx1201", "gfx942"})
-    {
-        SCOPED_TRACE(gfxip);
-        aqlprofile_agent_info_v1_t info{};
-        info.agent_gfxip          = gfxip;
-        info.xcc_num              = 1;
-        info.se_num               = 4;
-        info.cu_num               = 64;
-        info.shader_arrays_per_se = 2;
-        info.domain               = 0;
-        info.location_id          = 0x1234;
-        auto agent                = aql_profile::RegisterAgent(&info);
-
-        std::vector<aqlprofile_pmc_event_t> events(5);
-        for(uint32_t i = 0; i < events.size(); ++i)
-        {
-            events[i].block_name = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ;
-            events[i].event_id   = 940 + i;
-        }
-
-        uint32_t                       block = 0;
-        const aqlprofile_pmc_profile_t query{agent, events.data(), 1};
-        ASSERT_EQ(aqlprofile_get_pmc_info(&query, AQLPROFILE_INFO_COUNTER_BLOCK, &block),
-                  HSA_STATUS_SUCCESS);
-        EXPECT_EQ(block, uint32_t{HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ});
-
-        // Five selects in the gfx125x SP range are only limited by the SQ counter count here.
-        aqlprofile_handle_t            handle{};
-        aqlprofile_pmc_aql_packets_t   packets{};
-        const aqlprofile_pmc_profile_t profile{
-            agent, events.data(), static_cast<uint32_t>(events.size())};
-        ASSERT_EQ(aqlprofile_pmc_create_packets(&handle,
-                                                &packets,
-                                                profile,
-                                                memory_alloc_mock,
-                                                memory_dealloc_mock,
-                                                memory_copy_mock,
-                                                nullptr),
-                  HSA_STATUS_SUCCESS);
-        aqlprofile_pmc_delete_packets(handle);
     }
 }
 
