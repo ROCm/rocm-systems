@@ -978,4 +978,45 @@ namespace RcclUnitTesting
       EXPECT_EQ(ncclInvalidArgument, ncclGroupEnd());
     });
   }
+
+  // With a real comm, a NULL count or displacement array must be rejected before the NVTX payload and the size loop
+  // read it. This runs with ROCTX compiled in, so it covers the payload guards that host microtests cannot reach.
+  TEST(AlltoAllv, NullArrayReturnsInvalidArgument)
+  {
+    RUN_ISOLATED_TEST("AlltoAllv_NullArrayReturnsInvalidArgument", []()
+    {
+      int devs[1] = {0};
+      ncclComm_t comm = nullptr;
+      ASSERT_EQ(ncclSuccess, ncclCommInitAll(&comm, 1, devs));
+      ASSERT_EQ(hipSuccess, hipSetDevice(0));
+
+      void* sendbuff = nullptr;
+      void* recvbuff = nullptr;
+      ASSERT_EQ(hipSuccess, hipMalloc(&sendbuff, 16 * sizeof(float)));
+      ASSERT_EQ(hipSuccess, hipMalloc(&recvbuff, 16 * sizeof(float)));
+      hipStream_t stream = nullptr;
+      ASSERT_EQ(hipSuccess, hipStreamCreate(&stream));
+
+      size_t const counts[1] = {16};
+      size_t const displs[1] = {0};
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAlltoAllv(sendbuff, nullptr, displs, recvbuff, counts, displs, ncclFloat32, comm, stream));
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAlltoAllv(sendbuff, counts, nullptr, recvbuff, counts, displs, ncclFloat32, comm, stream));
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAlltoAllv(sendbuff, counts, displs, recvbuff, nullptr, displs, ncclFloat32, comm, stream));
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAlltoAllv(sendbuff, counts, displs, recvbuff, counts, nullptr, ncclFloat32, comm, stream));
+
+      ASSERT_EQ(ncclSuccess, ncclGroupStart());
+      EXPECT_EQ(ncclInvalidArgument,
+                ncclAlltoAllv(sendbuff, nullptr, displs, recvbuff, counts, displs, ncclFloat32, comm, stream));
+      EXPECT_EQ(ncclInvalidArgument, ncclGroupEnd());
+
+      ASSERT_EQ(hipSuccess, hipStreamDestroy(stream));
+      ASSERT_EQ(hipSuccess, hipFree(sendbuff));
+      ASSERT_EQ(hipSuccess, hipFree(recvbuff));
+      ASSERT_EQ(ncclSuccess, ncclCommDestroy(comm));
+    });
+  }
 }
