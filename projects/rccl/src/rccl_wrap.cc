@@ -1224,10 +1224,15 @@ inline size_t rcclArSymMaxR2CapTab(const rcclArchThresholds* table, bool graphMo
 
 // R2 symmetric-kernel lower-bound per collective.  Below this size DDA is
 // faster than symk; symk is suppressed so DDA can win.  0 = no suppression.
-inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func) {
+// nRanks > 0 lets a large comm scale the bound by symMinR2LargeCommPerRank.
+inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func, int nRanks = 0) {
   const int64_t param = rcclParamSymKMinBytes();
   if (param >= 0) return (size_t)param;
   if (table == nullptr) return 0;
+  const size_t perRank = funcThresholdFromTable(table->symMinR2LargeCommPerRank, func);
+  if (perRank != 0 && nRanks > 0 && rcclDdaLargeComm(table, nRanks)) {
+    return std::min((size_t)nRanks * perRank, table->rankScaledMaxBytes);
+  }
   return funcThresholdFromTable(table->symMinR2, func);
 }
 
@@ -2941,7 +2946,7 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
                                     datatype, recvcount, rsSendWin, rsRecvWin);
     // The DDA tiers take ungrouped ncclSum only; other calls compare symk against Ring (symMinR2NoDda).
     const bool rsDdaCanTake = op == ncclSum && ncclGroupDepth == 0;
-    const size_t rsSymMinR2 = rsDdaCanTake ? rcclSymMinR2CapTab(archTable, ncclFuncReduceScatter)
+    const size_t rsSymMinR2 = rsDdaCanTake ? rcclSymMinR2CapTab(archTable, ncclFuncReduceScatter, comm->nRanks)
                                            : rcclSymMinR2NoDdaCapTab(archTable, ncclFuncReduceScatter);
     const bool symSuppressedByMin = symkRequested && rsSymMinR2 > 0 && totalBytes < rsSymMinR2;
     // rsRecvRegistered dropped: isSymmetricKernelRequestedWin requires both windows

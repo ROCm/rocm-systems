@@ -330,8 +330,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaLLMax = {
     16ULL*1024,          // [0] Broadcast       -- LL beats Ring 1.9x to 16K at 16 ranks (128K at 8)
     0,                   // [1] Reduce          -- not used
-    256ULL*1024,         // [2] AllGather       -- LL128 beats LL 1.2-1.3x at 512K on 16/32 ranks; LL wins to
-                         //                        256K on 8. Total, not rank-scaled (DPX)
+    512ULL*1024,         // [2] AllGather       -- below 8 ranks; from 8 ranks ddaLLMaxPerRank and the
+                         //                        large-comm entry set the cap (DPX)
     1ULL*1024*1024,      // [3] ReduceScatter   -- LL beats LL128 to 1M on 4-16 ranks (DPX)
     32ULL*1024*1024,     // [4] AllReduce
     0,                   // [5] SendRecv        -- not used
@@ -488,6 +488,18 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
     0,                    // [7] Recv            -- 0 = use symMinR2
     0,                    // [8] AlltoAll        -- 0 = use symMinR2
   },
+  .symMinR2LargeCommPerRank = {
+    0,                    // [0] Broadcast       -- 0 = use symMinR2
+    0,                    // [1] Reduce          -- 0 = use symMinR2
+    0,                    // [2] AllGather       -- 0 = use symMinR2
+    1ULL*1024*1024,       // [3] ReduceScatter   -- 16 and 32 ranks: DDA beats symk to 512K/rank, symk wins from
+                          //                        1M/rank; 8 ranks keeps symMinR2, where Ring beats symk (DPX)
+    0,                    // [4] AllReduce       -- 0 = use symMinR2
+    0,                    // [5] SendRecv        -- 0 = use symMinR2
+    0,                    // [6] Send            -- 0 = use symMinR2
+    0,                    // [7] Recv            -- 0 = use symMinR2
+    0,                    // [8] AlltoAll        -- 0 = use symMinR2
+  },
   .agHierSymMinR2 = 16ULL*1024*1024,
   .agHierSymMaxR2 = kThreshUnlimited,
   .arHierSymMinR2 = 8ULL*1024*1024,
@@ -503,7 +515,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaLLMaxPerRank = {
     0,                   // [0] Broadcast      -- not used
     0,                   // [1] Reduce          -- not used
-    0,                   // [2] AllGather       -- ddaLLMax total (DPX)
+    64ULL*1024,          // [2] AllGather       -- 8 ranks: LL beats LL128 to 512K (+12% at 512K) (DPX)
     0,                   // [3] ReduceScatter   -- ddaLLMax total, and LL runs to 2M from 32 ranks
                          //                        (ddaRsLLLargeComm*) (DPX)
     1ULL*1024*1024,      // [4] AllReduce       -- LL two-shot beats LL128 1.4-1.9x to 8M/16M/32M/64M
@@ -548,6 +560,10 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaArRegCapturePerRankBytes = 0,
   .ddaArRegEagerMinShardBytes = 0,
   .ddaArRegEagerMaxShardBytes = 0,
+  // From 16 ranks the AllGather LL/LL128 crossover falls faster than 1/nRanks (512K at 8 ranks, 256K at 16/32).
+  .ddaLargeCommMinRanks = 16,
+  .ddaLargeCommMaxRanks = 1024,
+  .ddaLargeCommLLMaxPerRank = {0, 0, 8ULL*1024, 0, 0, 0, 0, 0, 0},           // [2] AG 128K at 16, 256K at 32
   // VMM peaks at 128 / 128 / 64 / 32 blocks on 8 / 16 / 32 / 64 ranks.
   .ddaVmmBlockBudget = 2048,
   .ddaVmmMinBlocks = 32,

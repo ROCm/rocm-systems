@@ -102,6 +102,9 @@ struct rcclArchThresholds {
   // symMinR2 for calls the DDA tiers cannot take (ReduceScatter: non-Sum ops and grouped calls), where symk's
   // alternative is Ring rather than DDA. 0 means use symMinR2.
   size_t symMinR2NoDda[RCCL_DDA_FUNC_COUNT];
+  // On ddaLargeComm comms (see ddaLargeCommMinRanks), a non-zero entry replaces symMinR2 with nRanks times it
+  // (clipped to rankScaledMaxBytes), for a symk/DDA crossover that scales with rank count. 0 = use symMinR2.
+  size_t symMinR2LargeCommPerRank[RCCL_DDA_FUNC_COUNT];
   // AllGather only. R2 sizes, total bytes, where symk runs if the cost model picks a TDM kernel,
   // whatever symMinR2 / symMaxR2 say. symTdmMaxR2Graph applies under graph capture. 0 = no window, and no
   // cross-tray AllGather rules.
