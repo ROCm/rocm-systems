@@ -20,6 +20,11 @@ conversion code. For up to 8 GPUs no two readings of one GPU are equal and no
 reading repeats across GPUs (`test_fake_readings_are_distinct` checks this), so
 a value shown for the wrong GPU or the wrong field fails the comparison.
 
+The accumulated counters of `amdsmi_get_gpu_metrics_info` grow with time
+instead. Among them, every 10 ms GPU `g` counts `g + 1` PCIe NAKs sent, twice as
+many NAKs received and three times as many link recoveries, so that a job sees
+them grow.
+
 ## Environment
 
 | Variable | Effect |
@@ -44,7 +49,7 @@ a value shown for the wrong GPU or the wrong field fails the comparison.
 | `RDC_FAKE_NUM_FREQ=n` | every clock frequency table has `n` levels (0 to 33) and no current level (`current` is `UINT32_MAX`, as amd-smi reports when the driver marks no level current) |
 | `RDC_FAKE_PROCS=n` | `n` compute processes (0 to 1024), pid `1000 + i` on the one GPU `i % RDC_FAKE_GPUS` (a GPU index, not a partition). As with amd-smi, a list too small for every process gets `AMDSMI_STATUS_INSUFFICIENT_SIZE` and process IDs only, and `amdsmi_get_gpu_compute_process_gpus` with a NULL list gets `AMDSMI_STATUS_INVAL` |
 | `RDC_FAKE_PROCS_GROW=1` | one more process on every `amdsmi_get_gpu_compute_process_info` call, as when processes start between the count call and the fill call; `amdsmi_get_gpu_compute_process_gpus` knows the processes of the last list (the first `RDC_FAKE_PROCS` before any list call) |
-| `RDC_FAKE_COUNTER_RESET=1` | the energy, activity, PCIe bandwidth, XGMI data, utilization and violation accumulators and the XGMI event counters restart from 0 when the `RDC_FAKE_ARM` file first exists, as after a GPU reset; needs `RDC_FAKE_ARM` |
+| `RDC_FAKE_COUNTER_RESET=1` | the energy, activity, PCIe bandwidth, PCIe NAK and recovery, XGMI data, utilization and violation accumulators and the XGMI event counters restart from 0 when the `RDC_FAKE_ARM` file first exists, as after a GPU reset; needs `RDC_FAKE_ARM` |
 | `RDC_FAKE_VERSION_BUILD_NULL=1` | `amdsmi_get_lib_version` returns a NULL build string |
 | `RDC_FAKE_LONG_STRINGS=1` | `amdsmi_get_gpu_asic_info` fills the whole market name and ASIC serial buffers, with no NUL |
 | `RDC_FAKE_GFXCLK_HOLES=n` | the first `n` (0 to 8) `current_gfxclks` of `amdsmi_get_gpu_metrics_info` are not available (`UINT16_MAX`); the others hold the GPU's clock |

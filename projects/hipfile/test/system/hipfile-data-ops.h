@@ -5,13 +5,14 @@
 
 #pragma once
 
+#include "hipfile-span.h"
 #include "hipfile-warnings.h"
 #include "hipfile.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <fcntl.h>
 #include <hip/hip_runtime_api.h>
 #include <sys/types.h>
@@ -37,6 +38,11 @@ private:
 };
 
 struct HipFileDataOps {
+    static bool isZero(uint8_t byte)
+    {
+        return byte == 0;
+    }
+
     static bool isGpuMemory(void *mem)
     {
         hipPointerAttribute_t attrs;
@@ -86,7 +92,8 @@ struct HipFileDataOps {
             mem2 = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem2) +
                                             static_cast<uintptr_t>(mem2_offset));
         }
-        assert(std::memcmp(mem1, mem2, region_size) == 0);
+        assert(std::ranges::equal(hipFile::spanFromPointer(static_cast<const uint8_t *>(mem1), region_size),
+                                  hipFile::spanFromPointer(static_cast<const uint8_t *>(mem2), region_size)));
     }
 
     static void assertFileAndMemoryRegionsMatch(void *mem, hoff_t mem_offset, int fd, hoff_t fd_offset,
@@ -113,9 +120,8 @@ struct HipFileDataOps {
             mem = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem) +
                                            static_cast<uintptr_t>(mem_offset));
         }
-        for (size_t i = 0; i < region_size; ++i) {
-            assert(reinterpret_cast<uint8_t *>(mem)[i] == 0);
-        }
+        assert(std::ranges::all_of(hipFile::spanFromPointer(static_cast<const uint8_t *>(mem), region_size),
+                                   isZero));
     }
 
     static void assertZeroedFileRegion(int fd, hoff_t fd_offset, size_t region_size)
@@ -124,9 +130,7 @@ struct HipFileDataOps {
         auto    file_region = std::vector<uint8_t>(region_size);
         ssize_t rv          = pread(fd, file_region.data(), region_size, fd_offset);
         assert(rv > 0 && static_cast<size_t>(rv) == region_size);
-        for (size_t i = 0; i < region_size; ++i) {
-            assert(file_region.data()[i] == 0);
-        }
+        assert(std::ranges::all_of(file_region, isZero));
     }
 
     static void randomizeMemoryRegion(void *mem, hoff_t offset, size_t region_size)
@@ -163,8 +167,10 @@ struct HipFileDataOps {
             assert(hipStreamSynchronize(staticHipStream()) == hipSuccess);
         }
         else {
-            memset(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(mem) + static_cast<size_t>(offset)),
-                   0, region_size);
+            const size_t start{static_cast<size_t>(offset)};
+            std::ranges::fill(
+                hipFile::spanFromPointer(static_cast<uint8_t *>(mem), start + region_size).subspan(start),
+                uint8_t{0});
         }
     }
 

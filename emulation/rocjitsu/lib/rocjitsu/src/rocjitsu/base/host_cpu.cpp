@@ -6,9 +6,9 @@
 namespace rocjitsu {
 uint64_t resolve_host_cpu_flags(const char *level) {
   if (level) {
-    return rj_cpu_init_flags(level);
+    return rj_internal_cpu_init_flags(level);
   }
-  static const uint64_t native = rj_cpu_init_flags(nullptr);
+  static const uint64_t native = rj_internal_cpu_init_flags(nullptr);
   return native;
 }
 } // namespace rocjitsu

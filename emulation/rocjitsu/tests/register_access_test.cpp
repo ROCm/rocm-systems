@@ -1836,7 +1836,7 @@ TEST(RegisterAccessTest, CdnaValuDiscardFollowsTheBankForEveryDestinationRegiste
   }
 }
 
-TEST(RegisterAccessTest, RdnaValuDiscardAtIssueDependsOnTargetAndAllocation) {
+TEST(RegisterAccessTest, RdnaValuDiscardAtIssueUsesTheWaveAllocation) {
   for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2, IsaFamily::Rdna3, IsaFamily::Rdna3_5,
                     IsaFamily::Rdna4}) {
     SCOPED_TRACE(arch);
@@ -1844,13 +1844,11 @@ TEST(RegisterAccessTest, RdnaValuDiscardAtIssueDependsOnTargetAndAllocation) {
     ASSERT_NE(fx.wf, nullptr);
     auto decoder = Decoder::create(arch);
     ASSERT_NE(decoder, nullptr);
-    const bool checks =
-        arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2 || arch == IsaFamily::Rdna3_5;
     for (uint32_t reg : {7u, 8u}) {
       const uint32_t mov[] = {0x7e000300u | (reg << 17), 0}; // v_mov_b32 vREG, v0
       auto decoded = decoder->decode(mov);
       ASSERT_TRUE(decoded.succeeded());
-      EXPECT_EQ(fx.wf->discards_valu_result(*decoded.value()), checks && reg >= 8);
+      EXPECT_EQ(fx.wf->discards_valu_result(*decoded.value()), reg >= 8);
     }
   }
 }
@@ -2820,7 +2818,7 @@ TEST(RegisterAccessTest, PrivateStoragePartialAliasKeepsLaneOrder) {
   for (int i = 0; i < 64; ++i) {
     words[i] = i + 1;
   }
-  amdgpu::VgprStorage storage(words, 64, false, rj_cpu_init_flags(nullptr));
+  amdgpu::VgprStorage storage(words, 64, false, rj_internal_cpu_init_flags(nullptr));
   storage.store_chunk(1, 63, words, (uint64_t{1} << 62) - 1);
   for (int i = 0; i < 63; ++i) {
     EXPECT_EQ(words[i], 1U);
@@ -2830,7 +2828,7 @@ TEST(RegisterAccessTest, PrivateStoragePartialAliasKeepsLaneOrder) {
 
 // Shared VGPR halves mirror whole words, including bytes preserved by a partial write.
 TEST(RegisterAccessTest, SharedStorageWindowMatchesOrderedLaneWrites) {
-  const uint64_t cpu = rj_cpu_init_flags(nullptr);
+  const uint64_t cpu = rj_internal_cpu_init_flags(nullptr);
   for (uint32_t lane_base : {0U, 7U, 31U, 32U, 47U}) {
     for (uint32_t count : {1U, 3U, 17U, 64U - lane_base}) {
       if (count > 64 - lane_base) {

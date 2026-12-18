@@ -71,9 +71,10 @@ inline int32_t logarithm(uint32_t norm, int exponent) {
   return (exponent - 11 + leading) * 256 + int32_t(log);
 }
 // Align and quantize the two screen derivatives, retaining axis norm carry bits.
-inline rj_arith_image_footprint footprint_2d(double xu, double xv, double yu, double yv,
-                                             uint32_t width, uint32_t height,
-                                             const int32_t *rounding_directions) {
+inline rj_internal_arith_image_footprint footprint_2d(double xu, double xv, double yu, double yv,
+                                                      uint32_t width, uint32_t height,
+                                                      const int32_t *rounding_directions,
+                                                      int min_exponent) {
   const Array<double, 4> gradients{xu, xv, yu, yv};
   const Array<double, 2> largest{maximum(__builtin_fabs(xu), __builtin_fabs(yu)),
                                  maximum(__builtin_fabs(xv), __builtin_fabs(yv))};
@@ -105,9 +106,10 @@ inline rj_arith_image_footprint footprint_2d(double xu, double xv, double yu, do
           __builtin_floor(__builtin_copysign(significand, gradients[i]) * extent_mantissa + 0.5);
     }
   }
-  const int exponent = largest[0] == 0   ? exponents[1]
-                       : largest[1] == 0 ? exponents[0]
-                                         : maximum(exponents[0], exponents[1]);
+  const int largest_exponent = largest[0] == 0   ? exponents[1]
+                               : largest[1] == 0 ? exponents[0]
+                                                 : maximum(exponents[0], exponents[1]);
+  const int exponent = maximum(largest_exponent, min_exponent);
   Array<int32_t, 4> fixed{};
   for (int i = 0; i < gradients.size(); ++i) {
     fixed[i] =
@@ -125,8 +127,9 @@ inline rj_arith_image_footprint footprint_2d(double xu, double xv, double yu, do
 }
 
 // Quantize volume derivatives before the nested XY/Z norms.
-inline rj_arith_image_footprint footprint_3d(const rj_arith_image_gradients &input,
-                                             const uint32_t *extents) {
+inline rj_internal_arith_image_footprint
+footprint_3d(const rj_internal_arith_image_gradients &input, const uint32_t *extents,
+             int min_exponent) {
   const auto &screen_dx = input.dx;
   const auto &screen_dy = input.dy;
   constexpr int dimensions = 3;
@@ -150,7 +153,7 @@ inline rj_arith_image_footprint footprint_3d(const rj_arith_image_gradients &inp
   }
   Array<int, 3> exponents{};
   Array<double, 6> scaled{};
-  int exponent = INT32_MIN;
+  int exponent = min_exponent;
   for (int coordinate = 0; coordinate < dimensions; ++coordinate) {
     if (largest_gradient[coordinate] == 0) {
       continue;
@@ -193,15 +196,16 @@ inline double finite_gradient(double value) {
                                   : value;
 }
 // Compute a 1D/2D/3D footprint; normalized extents have already been resolved.
-inline rj_arith_image_footprint footprint(const rj_arith_image_gradients &input,
-                                          const uint32_t *extents, int dimensions) {
+inline rj_internal_arith_image_footprint footprint(const rj_internal_arith_image_gradients &input,
+                                                   const uint32_t *extents, int dimensions,
+                                                   int min_exponent = INT32_MIN) {
   if (dimensions == 3) {
-    return footprint_3d(input, extents);
+    return footprint_3d(input, extents, min_exponent);
   }
   return footprint_2d(
       finite_gradient(input.dx[0]), dimensions == 1 ? 0 : finite_gradient(input.dx[1]),
       finite_gradient(input.dy[0]), dimensions == 1 ? 0 : finite_gradient(input.dy[1]), extents[0],
-      dimensions == 1 ? 1 : extents[1], input.rounding);
+      dimensions == 1 ? 1 : extents[1], input.rounding, min_exponent);
 }
 // Remap a fractional mip according to the decoded sampler performance controls.
 inline uint32_t mip_fraction(uint32_t fraction, uint32_t perf_mip, uint32_t perf_mod) {

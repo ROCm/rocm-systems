@@ -200,6 +200,15 @@ public:
   /// @returns An ExitStatus describing why the simulation stopped.
   ExitStatus run();
 
+  /// @brief Run with one WorkerScope on the stack of each partition thread.
+  /// For a single partition the calling thread runs the worker loop.
+  template <typename WorkerScope> ExitStatus run_with_worker_scope() {
+    return run_workers([](SimulationEngine &engine, PartitionID id) {
+      WorkerScope scope;
+      engine.worker_loop(id);
+    });
+  }
+
   /// @brief Block until run() (or step()'s first call) has completed component
   /// startup.
   ///
@@ -361,6 +370,8 @@ public:
   void schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message = nullptr);
 
 private:
+  ExitStatus run_workers(void (*run_worker)(SimulationEngine &, PartitionID));
+
   /// @brief Worker loop executed by each partition thread.
   void worker_loop(PartitionID partition_id);
 

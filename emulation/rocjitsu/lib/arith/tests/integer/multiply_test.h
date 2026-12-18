@@ -21,9 +21,10 @@ void check_multiply(Call call, Multiply operation) {
       call,
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode, [[maybe_unused]] int lane) {
-        return integer_mul_reference(operation, a, b, mode & RJ_ARITH_ALU_CLAMP);
+        return integer_mul_reference(operation, a, b, mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
       },
-      operation == Multiply::I24 || operation == Multiply::U24 ? RJ_ARITH_ALU_CLAMP : 0, false);
+      operation == Multiply::I24 || operation == Multiply::U24 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0,
+      false);
 }
 
 } // namespace rocjitsu::arith::test

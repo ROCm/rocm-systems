@@ -81,7 +81,8 @@ classify_lds_race_instruction(const Instruction &instruction, rocjitsu::IsaFamil
                               uint32_t allocated_sgprs = 0);
 [[nodiscard]] FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error,
                                                       bool has_barriers,
-                                                      uint32_t quota = kAddressGroupsPerSite);
+                                                      uint32_t quota = kAddressGroupsPerSite,
+                                                      bool publication = false);
 
 /// @brief Check decoded LDS multiplicity and original bytes independently of emission.
 [[nodiscard]] Result validate_lds_race_accesses(const InputProgram &program,
