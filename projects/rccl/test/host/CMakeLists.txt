@@ -1092,6 +1092,7 @@ set(_MICRO_ROOT_TEST_DEFS
   COMM_DUMP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/commDump.cc"
   DEV_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime.cc"
   DEV_RUNTIME_SEGMENTS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime_segments.cc"
+  GENK_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/genk_runtime.cc"
   GROUP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/group.cc"
   RCCL_DEV_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/rccl_dev_runtime.cc"
   SYM_KERNELS_HOST_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/gensrc/symmetric/sym_kernels_host.cc"
@@ -1134,6 +1135,10 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroDevRuntime dev-runtime-test.cc ${_
     RCCL_COLLECTIVE_STUBS_OMIT_P2P     # p2p_tmp.cc is compiled real
     RCCL_COLLECTIVE_STUBS_OMIT_RMA     # rma.cc is compiled real
     RCCL_COLLECTIVE_STUBS_OMIT_RMA_CE) # and rma_ce.cc
+
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroGenkRuntime genk-runtime-test.cc ${_MICRO_ROOT_TEST_ARGS}
+  SOURCES
+    fakes/nccl_fakes.cc)
 
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroGroup group-test.cc ${_MICRO_ROOT_TEST_ARGS}
   SOURCES
