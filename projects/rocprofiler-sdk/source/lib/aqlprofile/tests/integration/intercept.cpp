@@ -47,8 +47,8 @@
     }
 
 extern "C" {
-const uint32_t HSA_AMD_TOOL_PRIORITY       = 25;
-HsaApiTable*   AQLPROFILE_V2_HSA_API_TABLE = nullptr;
+[[maybe_unused]] extern const uint32_t HSA_AMD_TOOL_PRIORITY       = 25;
+HsaApiTable*                           AQLPROFILE_V2_HSA_API_TABLE = nullptr;
 }
 decltype(hsa_amd_profiling_set_profiler_enabled)* hsa_amd_profiling_set_profiler_enabled_fn =
     nullptr;

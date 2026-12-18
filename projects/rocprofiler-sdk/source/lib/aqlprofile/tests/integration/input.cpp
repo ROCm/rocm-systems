@@ -222,7 +222,7 @@ get_test_input_yaml()
             exit(-1);
         }
 
-        TestInput input{};
+        TestInput parsed_input{};
 
         auto jobs = root["jobs"];
         if(!jobs)
@@ -243,9 +243,9 @@ get_test_input_yaml()
         }
 
         for(size_t i = 0; i < jobs.size(); ++i)
-            input.jobs.push_back(parse_job(jobs[i], i));
+            parsed_input.jobs.push_back(parse_job(jobs[i], i));
 
-        return input;
+        return parsed_input;
     }();
 
     return input;
