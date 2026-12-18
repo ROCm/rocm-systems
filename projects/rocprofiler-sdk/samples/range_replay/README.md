@@ -87,7 +87,7 @@ Function-based (`roctx_main.cpp`):
 int host_acc = 0;
 roctxTrackHostMemory(&host_acc, sizeof(host_acc));
 
-roctxRangePushA("step_chain");
+roctxRangePushAReplayable("step_chain");
 {
     for(uint64_t add = 1; add <= kRangeDispatches; ++add)
     {
@@ -98,6 +98,10 @@ roctxRangePushA("step_chain");
 }
 roctxRangePop();
 ```
+
+Plain `roctxRangePushA` remains the stable marker symbol (safe for Kokkos connectors / interposers).
+Define `-DROCTX_RANGE_REPLAY_ALIAS` only if a translation unit wants the C name
+`roctxRangePushA` rebound to the replayable symbol; prefer the explicit call above.
 
 Macro-based (`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`, or the `dlsym` equivalent in `main.cpp`):
 
@@ -122,14 +126,14 @@ rocprofiler_range_replay_end();
 
 ### Comparison and trade-offs
 
-| Aspect | Function-based (`roctxRangePushA` / `roctxRangePop`) | Macro-based (`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`) |
+| Aspect | Function-based (`roctxRangePushAReplayable` / `roctxRangePop`) | Macro-based (`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`) |
 |---|---|---|
 | Application header | `<rocprofiler-sdk-roctx/roctx.h>` only | `<rocprofiler-sdk/experimental/range_replay.h>` |
 | Application link / `dlsym` | Links `librocprofiler-sdk-roctx.so` directly (no HIP conflict) | Must either link `librocprofiler-sdk.so` or `dlsym` symbols from the preloaded tool |
 | Range identification in tool | `data->range_name` (human-readable ROCTx label) + deterministic FNV-1a `data->range_id` | Numeric `data->range_id` only (`data->range_name == nullptr`) |
 | Host memory tracking | `roctxTrackHostMemory(ptr, size)` (no-op when no tool is attached) | `rocprofiler_range_replay_host_track_memory(ptr, size)` |
-| Old binaries / opt-out safety | Callers built with older `roctx.h` or `-DROCTX_DISABLE_RANGE_REPLAY` bind to plain `roctxRangePushA` and are **never** replayed | Explicit opt-in at each call site |
-| Wrapper / Python / Kokkos bindings | Define `#define ROCTX_DISABLE_RANGE_REPLAY` before `<rocprofiler-sdk-roctx/roctx.h>` when `Push` returns before `Pop` | Not affected (only explicit call sites arm a jump buffer) |
+| Old binaries / opt-out safety | Plain `roctxRangePushA` is never replayed; only `roctxRangePushAReplayable` (or opt-in `ROCTX_RANGE_REPLAY_ALIAS`) arms a jump buffer | Explicit opt-in at each call site |
+| Wrapper / Python / Kokkos bindings | Safe by default (plain `roctxRangePushA`). Keep `#define ROCTX_DISABLE_RANGE_REPLAY` if a TU also sets `ROCTX_RANGE_REPLAY_ALIAS` | Not affected (only explicit call sites arm a jump buffer) |
 | Architecture / compiler support | x86-64 Linux with GCC or Clang (`roctx_stub.S` + `returns_twice`); degrades cleanly to plain marker push elsewhere | Portable POSIX `sigsetjmp` / `siglongjmp` |
 | C++ RAII & local variables | Compiler sees `__attribute__((returns_twice))` and preserves live locals read across passes; locals modified inside the range that must persist across passes still need `volatile` (or tracked host memory); place C++ objects inside a `{ ... }` block between `Push` and `Pop` so destructors run cleanly on every pass | Requires `volatile` for locals modified after `sigsetjmp` and read after `siglongjmp`; same `{ ... }` block rule for RAII |
 | Macro removability | Preferred user-facing front-end | Guarded by `#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)` so the macro can be retired cleanly without breaking callers that migrate to ROCTx |

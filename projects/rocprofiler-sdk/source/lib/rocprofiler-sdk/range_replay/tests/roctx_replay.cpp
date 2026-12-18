@@ -191,7 +191,7 @@ run_replayable_workload(int* data, int* extra_data, outcome_t& out)
     ++out.setup_runs;
     roctxRangePop();
 
-    const int pass = roctxRangePushA("timestep");
+    const int pass = roctxRangePushAReplayable("timestep");
     {
         // Registered inside pass 0; ignored on passes 1..N-1.
         roctxTrackHostMemory(extra_data, sizeof(int));
@@ -344,9 +344,9 @@ TEST(range_replay_roctx, range_name_propagates_through_pass_and_close_callbacks)
 
 TEST(range_replay_roctx, stub_replay_roundtrip_nested_disabled_and_multithreaded)
 {
-    // Exercise lazy initialization when roctxRangePushA (via roctxRangePushAReplayable) is the
-    // very first ROCTx call in the process, before any tool attaches.
-    EXPECT_EQ(roctxRangePushA("pre-init-outer"), 0);
+    // Exercise lazy initialization when roctxRangePushAReplayable is the very first ROCTx call
+    // in the process, before any tool attaches.
+    EXPECT_EQ(roctxRangePushAReplayable("pre-init-outer"), 0);
     EXPECT_EQ(roctxRangePushA("pre-init-inner"), 1);
     EXPECT_EQ(roctxRangePop(), 1);
     EXPECT_EQ(roctxRangePop(), 0);
