@@ -50,6 +50,7 @@
 #include "rocjitsu/vm/amdgpu/cu/texel_byte_range.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
+#include "simdojo/sim/simulation.h"
 #include "util/bit.h"
 #include "util/log.h"
 
@@ -114,6 +115,26 @@ void InstructionComputeUnitView::export_shader_outputs(Wavefront &wf, uint8_t ta
     }
   });
   handler(wf, packet);
+}
+
+simdojo::Tick InstructionComputeUnitView::simulation_tick() const {
+  const auto *sim = engine();
+  return sim ? sim->global_time() : 0;
+}
+
+uint64_t ComputeUnitCore::model_realtime_timestamp() const {
+  const auto *sim = engine();
+  return model_realtime_origin_ + (sim ? sim->global_time() : 0);
+}
+
+simdojo::Tick ComputeUnitCore::current_partition_tick() const {
+  return engine()->context(partition_id()).current_tick();
+}
+
+void ComputeUnitCore::schedule_resume_event(simdojo::Event &event) {
+  if (engine()) {
+    engine()->schedule_event_now(&event);
+  }
 }
 
 std::optional<uint32_t> ComputeUnitCore::xcc_id() const { return physical_xcc_id_; }
@@ -1802,37 +1823,6 @@ bool ComputeUnitCore::named_barrier_leave(Wavefront &wf) {
     finish_barrier_round(barrier, wf.dispatch_id(), wf.wg_id(), kNamedBarrierBit, id);
   }
   return barrier.member_count == 0;
-}
-
-// Global Wave Sync (GWS) is device-global and shared across the CUs that run a
-// dispatch; all state and scheduling policy live in GwsDevice (see its class doc
-// in gws_device.h for the authoritative description). These forward to the store
-// this CU participates in.
-void ComputeUnitCore::gws_init(Wavefront &wf, uint32_t rid, uint32_t count) {
-  gws_device_->init(wf, rid, count);
-}
-
-void ComputeUnitCore::gws_barrier_arrive(Wavefront &wf, uint32_t rid, uint32_t count) {
-  if (!gws_device_->barrier_arrive(*this, wf, rid, count)) {
-    wf.gws_wait_rid_ = rid;
-    fail_gws_wait(wf, "GWS barrier used before initialization");
-  }
-}
-
-void ComputeUnitCore::gws_sema_v(Wavefront &wf, uint32_t rid) {
-  gws_device_->sema_v(*this, wf, rid);
-}
-
-void ComputeUnitCore::gws_sema_p(Wavefront &wf, uint32_t rid) {
-  gws_device_->sema_p(*this, wf, rid);
-}
-
-void ComputeUnitCore::gws_sema_br(Wavefront &wf, uint32_t rid, uint32_t count) {
-  gws_device_->sema_br(*this, wf, rid, count);
-}
-
-void ComputeUnitCore::gws_sema_release_all(Wavefront &wf, uint32_t rid) {
-  gws_device_->sema_release_all(*this, wf, rid);
 }
 
 void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
@@ -4849,6 +4839,19 @@ template <bool EnableAsync, bool RetainedSync>
 ComputeUnitCore::IssueOutcome
 ComputeUnitCore::issue_instruction(Wavefront *active, InstructionVmSnapshot *&snapshot_slot) {
   return issue_instruction_impl<false>(active, snapshot_slot);
+}
+
+void ComputeUnitCore::flush_all(uint32_t vmid) {
+  std::lock_guard lock(wave_state_mutex_);
+  util::Logger::vm([&](auto &os) {
+    if (l1_vector_.store_count() > 0) {
+      os << std::format("CU {}@{} L1 stores: total={} active={} l2_writes={}", this->name(),
+                        reinterpret_cast<uintptr_t>(this), l1_vector_.store_count(),
+                        l1_vector_.store_active_count(), l1_vector_.store_l2_writes());
+    }
+  });
+  flush_l1(vmid);
+  l2_->flush_all(vmid);
 }
 
 void ComputeUnitCore::set_statistics(const stats::ScopeHandle &scope) {
