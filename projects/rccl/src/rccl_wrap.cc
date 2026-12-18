@@ -2936,14 +2936,20 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
                             archTable == rcclGetArchThresholds(comm->archName, RCCL_TUNING_PARTITION_DPX);
     // gfx1250 DPX: symk fp8 Sum runs at 2-40% of the DDA / ring paths from 2M to 4G on 8-32 ranks. fp8 Avg keeps
     // symk: its ring path pre-scales in fp8.
-    const bool rsSymkFp8Excluded =
-      rsDpxTable && op == ncclSum && (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2);
+    // An explicit RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES window is the user's choice and wins.
+    const bool rsSymkFp8Excluded = rsDpxTable && op == ncclSum &&
+                                   (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) &&
+                                   rcclParamSymKMinBytes() < 0 && rcclParamSymKMaxBytes() < 0;
     const bool symkRequested =
       !rsSymkFp8Excluded && (op == ncclSum || op == ncclAvg) &&
       isSymmetricKernelRequestedWin(comm, ncclFuncReduceScatter, (op == ncclAvg) ? (int)ncclDevSumPostDiv : (int)ncclDevSum,
                                     datatype, recvcount, rsSendWin, rsRecvWin);
-    // The DDA tiers take ungrouped ncclSum only; other calls compare symk against Ring (symMinR2NoDda).
-    const bool rsDdaCanTake = op == ncclSum && ncclGroupDepth == 0;
+    // The DDA tiers take ungrouped ncclSum of a supported type and 16-byte shards, on comms with DDA fabric (not
+    // split children); other calls compare symk against Ring (symMinR2NoDda).
+    const bool rsDdaCanTake = op == ncclSum && ncclGroupDepth == 0 && rcclParamDdaEnable() &&
+                              !comm->ddaDisabledAfterAbort && comm->ddaFabricMemHandler != nullptr &&
+                              rcclDdaDatatypeSupported(comm, datatype) &&
+                              (recvcount * ncclTypeSize(datatype)) % 16 == 0;
     const size_t rsSymMinR2 = rsDdaCanTake ? rcclSymMinR2CapTab(archTable, ncclFuncReduceScatter, comm->nRanks)
                                            : rcclSymMinR2NoDdaCapTab(archTable, ncclFuncReduceScatter);
     const bool symSuppressedByMin = symkRequested && rsSymMinR2 > 0 && totalBytes < rsSymMinR2;

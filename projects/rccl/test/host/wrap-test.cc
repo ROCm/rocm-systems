@@ -9578,6 +9578,8 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2NoDdaBoundsAvgAndGrouped
         g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = &dpx;
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));  // no DDA fabric: 2M
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);  // DDA can take Sum
         EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 4u << 20));
         EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclSum, 64u << 20));
         EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
@@ -9607,6 +9609,7 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymKMinBytesEnvOverridesSymMinR2
         comm->archThresholds = &dpx;
         EXPECT_NE(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 4u << 20));
         EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclBfloat16, ncclAvg, 64u << 20));
+        EXPECT_EQ(kRsSymmetric, SelectRsSymAlgo(comm, ncclFloat8e4m3, ncclSum, 64u << 20));  // explicit window wins
         DeleteCommWithArch(comm);
       });
 }
@@ -9648,6 +9651,7 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2LargeCommPerRankScalesWi
         g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = &dpx;
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);  // DDA can take Sum
         auto algo = [&](size_t totalBytes) {
           rcclCollDecision decision{};
           EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr,
@@ -9668,15 +9672,13 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2LargeCommPerRankScalesWi
       });
 }
 
-// The AllGather LL cap: total below rankScaledMinRanks, nRanks x ddaLLMaxPerRank at 8, and nRanks x the large-comm
-// entry from ddaLargeCommMinRanks.
+// The AllGather LL cap: the total below ddaLargeCommMinRanks, nRanks x the large-comm entry from it.
 TEST(WrapMicrotestIsolated, DdaTierCaps_AllGatherLLLargeCommPerRank) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaTierCaps_AllGatherLLLargeCommPerRank",
       []() {
         static rcclArchThresholds t{};
         t.ddaLLMax[ncclFuncAllGather] = 512 * kKiB;
-        t.ddaLLMaxPerRank[ncclFuncAllGather] = 64 * kKiB;
         t.ddaLargeCommLLMaxPerRank[ncclFuncAllGather] = 8 * kKiB;
         t.rankScaledMinRanks = 8;
         t.rankScaledMaxBytes = 256 * kMiB;
@@ -9686,7 +9688,7 @@ TEST(WrapMicrotestIsolated, DdaTierCaps_AllGatherLLLargeCommPerRank) {
         comm->archThresholds = &t;
         comm->nRanks = 4;
         EXPECT_EQ(512 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
-        comm->nRanks = 8;
+        comm->nRanks = 12;
         EXPECT_EQ(512 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
         comm->nRanks = 16;
         EXPECT_EQ(128 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
@@ -9898,9 +9900,10 @@ TEST(WrapMicrotestIsolated, Gfx1250DpxTable_AllGatherLLCapAndReduceScatterSymkBo
         g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = dpx;
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = dpx;
-        // 12 ranks: 12 x ddaLLMaxPerRank (64K), the one count where it differs from the 512K total.
+        comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);  // DDA can take Sum
+        // The 512K total holds below the large-comm range (12 ranks included); from 16, nRanks x 8K.
         const std::pair<int, size_t> agLLCap[] = {
-            {4, 512 * kKiB}, {8, 512 * kKiB}, {12, 768 * kKiB}, {16, 128 * kKiB}, {32, 256 * kKiB}};
+            {4, 512 * kKiB}, {8, 512 * kKiB}, {12, 512 * kKiB}, {16, 128 * kKiB}, {32, 256 * kKiB}};
         for (const auto& [nRanks, cap] : agLLCap) {
           comm->nRanks = nRanks;
           EXPECT_EQ(cap, rcclDdaLLThreshold(comm, ncclFuncAllGather)) << nRanks << " ranks";

@@ -330,8 +330,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaLLMax = {
     16ULL*1024,          // [0] Broadcast       -- LL beats Ring 1.9x to 16K at 16 ranks (128K at 8)
     0,                   // [1] Reduce          -- not used
-    512ULL*1024,         // [2] AllGather       -- below 8 ranks; from 8 ranks ddaLLMaxPerRank and the
-                         //                        large-comm entry set the cap (DPX)
+    512ULL*1024,         // [2] AllGather       -- below 16 ranks (LL beats LL128 to 512K on 8); from 16 the
+                         //                        large-comm entry sets the cap (DPX)
     1ULL*1024*1024,      // [3] ReduceScatter   -- LL beats LL128 to 1M on 4-16 ranks (DPX)
     32ULL*1024*1024,     // [4] AllReduce
     0,                   // [5] SendRecv        -- not used
@@ -515,7 +515,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaLLMaxPerRank = {
     0,                   // [0] Broadcast      -- not used
     0,                   // [1] Reduce          -- not used
-    64ULL*1024,          // [2] AllGather       -- 8 ranks: LL beats LL128 to 512K (+12% at 512K) (DPX)
+    0,                   // [2] AllGather       -- ddaLLMax total below the large-comm range (DPX)
     0,                   // [3] ReduceScatter   -- ddaLLMax total, and LL runs to 2M from 32 ranks
                          //                        (ddaRsLLLargeComm*) (DPX)
     1ULL*1024*1024,      // [4] AllReduce       -- LL two-shot beats LL128 1.4-1.9x to 8M/16M/32M/64M
