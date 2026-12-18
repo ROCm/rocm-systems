@@ -77,6 +77,9 @@ RocJpegDecoder::~RocJpegDecoder() {
             ErrorLog(g_rocjpeg_logger, "Failed to destroy the HIP stream!");
         }
     }
+    if (hsa_agent_probe_ != nullptr) {
+        (void)hipFree(hsa_agent_probe_);
+    }
 }
 
 /**
@@ -558,6 +561,9 @@ RocJpegStatus RocJpegDecoder::FinalizeSubBatches(const VASurfaceID *surface_ids,
             }
         }
 
+        // Check the kernels' destinations only now that pass 2 has issued every copy of this group, because a copy can
+        // map memory of another device that a kernel then writes (see CheckKernelDestinations).
+        CHECK_ROCJPEG(CheckKernelDestinations());
         // One batched launch per kernel type for everything collected in this group.
         CHECK_ROCJPEG(LaunchBatchedParams());
 
@@ -864,6 +870,150 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
 }
 
 /**
+ * @brief Returns the runtime agent of device_id_, which is looked up when first needed, and again on later calls while
+ *        allocating on device_id_ fails. Its handle is 0 if the lookup failed.
+ *
+ * The agent is the one that the runtime reports as the owner of memory allocated on device_id_, so a byte is allocated
+ * to find it, in a decode that launches kernels, as their parameter buffers are. The byte is kept, as those buffers
+ * are, until the decoder is destroyed, because hipFree waits for every stream of the device. The caller must have made
+ * device_id_ current.
+ */
+hsa_agent_t RocJpegDecoder::GetHsaAgent() {
+    if (hsa_agent_.handle == 0 && hsa_agent_probe_ == nullptr) {
+        const hipError_t pending_error = hipPeekAtLastError();
+        if (hipMalloc(&hsa_agent_probe_, 1) != hipSuccess) {
+            // Try again on the next call. Clear the error, which the application did not cause, unless the application
+            // had an error that it has not read yet, which the failed call replaced: then an error stays pending.
+            hsa_agent_probe_ = nullptr;
+            if (pending_error == hipSuccess) {
+                (void)hipGetLastError();
+            }
+        } else {
+            hsa_amd_pointer_info_t info = {};
+            info.size = sizeof(info);
+            if (hsa_amd_pointer_info(hsa_agent_probe_, &info, nullptr, nullptr, nullptr) == HSA_STATUS_SUCCESS &&
+                (info.type == HSA_EXT_POINTER_TYPE_HSA || info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM)) {
+                hsa_agent_ = info.agentOwner;
+            }
+        }
+        if (hsa_agent_.handle == 0) {
+            WarningLog(g_rocjpeg_logger, "Failed to find the runtime agent of device_id " + ROCJPEG_TOSTR(device_id_) + ", so destinations on other devices are not checked");
+        }
+    }
+    return hsa_agent_;
+}
+
+/**
+ * @brief Checks that device_id_ can write the destination channels recorded for the current group.
+ *
+ * A kernel on device_id_ that writes memory of another device that is not mapped for device_id_ faults the GPU, which
+ * loses the HIP context, or its writes are lost. Memory allocated with hipMalloc is mapped for device_id_ once peer
+ * access to its device is enabled. Memory that the runtime maps with its virtual memory functions, as it does by
+ * default for memory pools and always for hipMemMap, is mapped for the devices given access with hipMemPoolSetAccess or
+ * hipMemSetAccess, possibly read-only, and enabling peer access maps only such memory that exists by then. When the
+ * devices are peers, a copy into the memory, or into other memory in the same allocation block, can map it too. As
+ * whether it is mapped depends on this history, the runtime is asked which agents can access each channel in memory of
+ * another device and, for memory that it maps with its virtual memory functions, whether device_id_ may write it,
+ * instead of rejecting all of them. Only device memory that the runtime allocated is checked, at the start of each
+ * channel. Other memory, and all memory if the agent of device_id_ cannot be found, is left to the kernels.
+ */
+RocJpegStatus RocJpegDecoder::CheckKernelDestinations() {
+    // With a single device, no destination can be in memory of another device.
+    if (kernel_destinations_.empty() || num_devices_ < 2) {
+        return ROCJPEG_STATUS_SUCCESS;
+    }
+    const hsa_agent_t agent = GetHsaAgent();
+    if (agent.handle == 0) {
+        return ROCJPEG_STATUS_SUCCESS;
+    }
+    for (const auto &kernel_destination : kernel_destinations_) {
+        const RocJpegImage *destination = kernel_destination.first;
+        for (int c = 0; c < ROCJPEG_MAX_COMPONENT; c++) {
+            const void *channel = destination->channel[c];
+            if (!(kernel_destination.second & (1u << c)) || channel == nullptr) {
+                continue;
+            }
+            // The runtime is asked first: unlike a HIP pointer query, a failed query leaves no error for the
+            // application to find.
+            hsa_amd_pointer_info_t info = {};
+            info.size = sizeof(info);
+            if (hsa_amd_pointer_info(channel, &info, nullptr, nullptr, nullptr) != HSA_STATUS_SUCCESS ||
+                (info.type != HSA_EXT_POINTER_TYPE_HSA && info.type != HSA_EXT_POINTER_TYPE_HSA_VMEM) ||
+                info.agentOwner.handle == agent.handle) {
+                continue;
+            }
+            // Only memory that another GPU owns is checked.
+            hsa_device_type_t owner_type = HSA_DEVICE_TYPE_CPU;
+            if (hsa_agent_get_info(info.agentOwner, HSA_AGENT_INFO_DEVICE, &owner_type) != HSA_STATUS_SUCCESS ||
+                owner_type != HSA_DEVICE_TYPE_GPU) {
+                continue;
+            }
+            // Without the list of agents that can access the memory, the channel cannot be checked, and a kernel that
+            // writes it could fault the GPU, so the decode fails instead. The query above, without the list, succeeded,
+            // so a failure here is most likely the runtime failing to allocate the list.
+            uint32_t num_agents = 0;
+            hsa_agent_t *agents = nullptr;
+            const hsa_status_t list_status = hsa_amd_pointer_info(channel, &info, malloc, &num_agents, &agents);
+            if (list_status != HSA_STATUS_SUCCESS) {
+                free(agents);
+                ErrorLog(g_rocjpeg_logger, "Failed to find which devices can access destination channel " + ROCJPEG_TOSTR(c) +
+                                           ", hsa_amd_pointer_info returned " + ROCJPEG_TOSTR(static_cast<int>(list_status)));
+                return list_status == HSA_STATUS_ERROR_OUT_OF_RESOURCES ? ROCJPEG_STATUS_OUTOF_MEMORY : ROCJPEG_STATUS_RUNTIME_ERROR;
+            }
+            // A successful query that lists no agents means that no agent can access the memory.
+            bool writable = std::any_of(agents, agents + num_agents, [agent](const hsa_agent_t &accessible_agent) {
+                return accessible_agent.handle == agent.handle;
+            });
+            free(agents);
+            // Memory that the runtime maps with its virtual memory functions can be mapped read-only for device_id_.
+            hsa_access_permission_t permissions = HSA_ACCESS_PERMISSION_RW;
+            if (writable && info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM &&
+                hsa_amd_vmem_get_access(const_cast<void *>(channel), &permissions, agent) == HSA_STATUS_SUCCESS &&
+                (permissions & HSA_ACCESS_PERMISSION_WO) == 0) {
+                writable = false;
+            }
+            if (writable) {
+                continue;
+            }
+            // Name the device for the log, unless the application has a HIP error that it has not read yet, which a HIP
+            // call that fails here would replace. Clear an error that such a call sets, which the application did not
+            // cause.
+            int owner_device = -1;
+            int can_access_peer = 0;
+            if (hipPeekAtLastError() == hipSuccess) {
+                hipPointerAttribute_t attributes = {};
+                bool hip_failed = hipPointerGetAttributes(&attributes, channel) != hipSuccess;
+                if (!hip_failed && attributes.type == hipMemoryTypeDevice) {
+                    owner_device = attributes.device;
+                    hip_failed = hipDeviceCanAccessPeer(&can_access_peer, device_id_, owner_device) != hipSuccess;
+                }
+                if (hip_failed) {
+                    can_access_peer = 0;
+                    (void)hipGetLastError();
+                }
+            }
+            const std::string handle_device = "device " + ROCJPEG_TOSTR(device_id_);
+            std::string message = "Destination channel " + ROCJPEG_TOSTR(c) + " is in memory of " +
+                                  (owner_device >= 0 ? "device " + ROCJPEG_TOSTR(owner_device) : std::string("another device")) +
+                                  ", which " + handle_device + " of this decoder cannot write. ";
+            if (!can_access_peer) {
+                message += "Allocate the destination on " + handle_device;
+            } else if (info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM) {
+                message += "Give " + handle_device + " read-write access to it with hipMemPoolSetAccess() if it is from a " +
+                           "memory pool, or with hipMemSetAccess() if it is mapped with hipMemMap(), or allocate the " +
+                           "destination on " + handle_device;
+            } else {
+                message += "Call hipDeviceEnablePeerAccess(" + ROCJPEG_TOSTR(owner_device) + ", 0) with " + handle_device +
+                           " current, or allocate the destination on " + handle_device;
+            }
+            ErrorLog(g_rocjpeg_logger, message);
+            return ROCJPEG_STATUS_INVALID_PARAMETER;
+        }
+    }
+    return ROCJPEG_STATUS_SUCCESS;
+}
+
+/**
  * @brief Copies a channel from the `hip_interop_dev_mem` to the `destination` image.
  *
  * This function copies the channel specified by `channel_index` from the `hip_interop_dev_mem` to the `destination` image.
@@ -900,6 +1050,7 @@ RocJpegStatus RocJpegDecoder::CopyChannel(HipInteropDeviceMem& hip_interop_dev_m
                     if (left & 1) {
                         // An odd left edge is the second pixel of a YUYV macropixel. Copying from there would pair
                         // each luma sample with the wrong chroma, so a kernel repacks the macropixels instead.
+                        AddKernelDestination(destination, 1u << channel_index);
                         YUYVOddLeftBatchParams bp;
                         bp.dst_width                 = channel_width;
                         bp.dst_height                = channel_height;
@@ -1036,6 +1187,7 @@ RocJpegStatus RocJpegDecoder::GetChromaHeight(uint32_t surface_format, uint16_t 
  * @brief Clears every batched-param scratch buffer at the start of a group.
  */
 void RocJpegDecoder::ResetBatchedParams() {
+    kernel_destinations_.clear();
     b_rgba_rgb_.Reset();
     b_yuyv_yuvp_.Reset();
     b_nv12_uvp_.Reset();
@@ -1107,6 +1259,7 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGB(HipInteropDeviceMem& m
     if (mem.surface_format == VA_FOURCC_444P || mem.surface_format == VA_FOURCC_422V ||
         mem.surface_format == VA_FOURCC_YUY2 || mem.surface_format == VA_FOURCC_NV12 ||
         mem.surface_format == VA_FOURCC_Y800) {
+        AddKernelDestination(destination, 0x1);
         YUVToRGBBatchParams bp{};
         bp.dst_image                            = destination->channel[0];
         bp.dst_image_stride_in_bytes            = destination->pitch[0];
@@ -1152,6 +1305,7 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGB(HipInteropDeviceMem& m
     }
     switch (mem.surface_format) {
         case VA_FOURCC_RGBA: {
+            AddKernelDestination(destination, 0x1);
             RGBAToRGBBatchParams bp;
             bp.dst_width                 = picture_width;
             bp.dst_height                = picture_height;
@@ -1210,6 +1364,7 @@ RocJpegStatus RocJpegDecoder::AccumulateColorConvertToRGBPlanar(HipInteropDevice
     if (mem.surface_format == VA_FOURCC_444P || mem.surface_format == VA_FOURCC_422V ||
         mem.surface_format == VA_FOURCC_YUY2 || mem.surface_format == VA_FOURCC_NV12 ||
         mem.surface_format == VA_FOURCC_Y800) {
+        AddKernelDestination(destination, 0x7);
         YUVToRGBPlanarBatchParams bp{};
         bp.dst_image_r                          = destination->channel[0];
         bp.dst_image_g                          = destination->channel[1];
@@ -1303,6 +1458,7 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
         chroma_width = picture_width >> 1;
     }
     if (mem.surface_format == VA_FOURCC_YUY2) {
+        AddKernelDestination(destination, 0x7);
         PackedYUYVToPlanarYUVBatchParams bp;
         bp.dst_height                  = picture_height;
         bp.destination_y               = destination->channel[0];
@@ -1325,6 +1481,7 @@ RocJpegStatus RocJpegDecoder::AccumulatePlanarYUVOutputFormat(HipInteropDeviceMe
         // Copy Luma
         CHECK_ROCJPEG(CopyChannel(mem, picture_width, picture_height, 0, destination, decode_params, is_roi_valid));
         if (mem.surface_format == VA_FOURCC_NV12) {
+            AddKernelDestination(destination, 0x6);
             uint32_t uv_width  = chroma_width;
             uint32_t uv_height = chroma_height;
             InterleavedUVToPlanarUVBatchParams bp;
@@ -1361,6 +1518,7 @@ RocJpegStatus RocJpegDecoder::AccumulateYOutputFormat(HipInteropDeviceMem& mem, 
             int16_t left = decode_params->crop_rectangle.left * 2;
             roi_offset = top * mem.pitch[0] + left;
         }
+        AddKernelDestination(destination, 0x1);
         YFromPackedYUYVBatchParams bp;
         bp.dst_height                = picture_height;
         bp.destination_y             = destination->channel[0];

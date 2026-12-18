@@ -76,6 +76,28 @@ THE SOFTWARE.
  * device unchanged, whether it succeeds or fails, in both directions and from
  * a new thread that never selected a device.
  *
+ * TestInaccessibleDestinationDecode, also skipped unless at least two GPUs are
+ * visible, decodes with a handle on one GPU into memory of another GPU without
+ * peer access. A decode to an output that rocJPEG writes with a kernel must
+ * fail with ROCJPEG_STATUS_INVALID_PARAMETER or succeed with the right output,
+ * a decode to an output written with copies only must succeed with it, and
+ * the handle must keep working. Where the GPUs are peers, a copy into memory
+ * of the other GPU makes that memory accessible to the handle's GPU, so
+ * decodes into memory that a copy wrote first, in the same decode, an earlier
+ * one or, with at least two JPEG cores, for another image of the same batch,
+ * must still succeed with the right output. Once peer access is enabled,
+ * every decode must, and a decode into memory from a new memory pool or
+ * mapped with hipMemMap must fail with ROCJPEG_STATUS_INVALID_PARAMETER or
+ * succeed with the right output until the handle's GPU is given read-write
+ * access, even with read-only access, and succeed with it after. A decode into
+ * a mapping that no GPU can access yet must fail with
+ * ROCJPEG_STATUS_INVALID_PARAMETER. Both directions run, as in
+ * TestCrossDeviceDecode.
+ * The decodes run in a child process of the test, because a kernel writing
+ * memory that its GPU cannot access can fault the GPU, which loses the HIP
+ * context of the process, or hang; the test fails if the child fails, is
+ * killed by a signal or has not finished within a time limit.
+ *
  * It also checks the chroma of images with an odd width or height
  * (TestOddDimensionChroma): rocJpegGetImageInfo must report the chroma sizes
  * rounded up, the YUV planar output must fill planes of those sizes, including
@@ -87,6 +109,48 @@ class RocJpegApiNegativeTests {
         RocJpegApiNegativeTests();
         ~RocJpegApiNegativeTests();
         int RunTests();
+
+        /**
+         * @brief The argument that starts the test executable as the child process of TestInaccessibleDestinationDecode.
+         *
+         * It is followed by the handle device, the destination device and the process ID of the test, and main()
+         * then returns RunInaccessibleDestinationChild(handle device, destination device, process ID) instead of
+         * running the tests.
+         */
+        static constexpr const char *kInaccessibleDestinationChildArg = "--inaccessible-destination-child";
+
+        /** @brief The exit code of a child process of TestInaccessibleDestinationDecode that skipped its direction. */
+        static constexpr int kChildSkipped = 77;
+
+        /**
+         * @brief Runs the decodes of TestInaccessibleDestinationDecode for one direction, in the child process.
+         *
+         * Each output is first decoded into memory of handle_device, as the reference. A handle device that cannot
+         * create the handle or decode the RGB reference skips the direction, and an output whose reference decode
+         * fails is skipped. Every output is then decoded with each decode API into memory of destination_device,
+         * with each plane in an allocation of its own that shares no memory block with another, without peer
+         * access: a decode to an output that rocJPEG writes with a kernel must fail with
+         * ROCJPEG_STATUS_INVALID_PARAMETER or match the reference, and a decode to an output written with copies only
+         * must match it. Where HIP cannot copy into memory of destination_device on handle_device, only RGB, which
+         * rocJPEG always writes with a kernel, is decoded. A decode into memory of handle_device must then still match
+         * the reference. If handle_device can access memory of destination_device at all, decodes into new memory of
+         * destination_device that a copy wrote first, in the same decode, an earlier decode or, with at least two JPEG
+         * cores, for another image of the same batch, must then match the reference without peer access. Once peer
+         * access is enabled, every output must match the reference, and a decode into memory from a new memory pool
+         * or mapped with hipMemMap must fail with ROCJPEG_STATUS_INVALID_PARAMETER or match the reference until
+         * handle_device is given read-write access, even with read-only access, and match it after. A decode into a
+         * mapping that no device can access yet must fail with ROCJPEG_STATUS_INVALID_PARAMETER. No decode after the
+         * reference decodes may leave a HIP error pending.
+         *
+         * @param handle_device The device the decoder handle is created on.
+         * @param destination_device The device the output buffers are allocated on.
+         * @param parent_pid The process ID of the test that started the child process. The child process fails if
+         *        its parent is another process, as when the test was killed before the child process could arrange to
+         *        be killed with it.
+         * @return EXIT_SUCCESS when every decode behaves as described, kChildSkipped when the direction is skipped,
+         *         EXIT_FAILURE otherwise.
+         */
+        static int RunInaccessibleDestinationChild(int handle_device, int destination_device, long parent_pid);
     private:
         int TestInvalidStreamCreate();
         int TestInvalidStreamParse();
@@ -106,6 +170,7 @@ class RocJpegApiNegativeTests {
         int TestCreateKeepsCurrentDevice();
         int TestCrossDeviceDecode();
         int TestOddDimensionChroma();
+        int TestInaccessibleDestinationDecode();
 
         /**
          * @brief Parses a stream out of an exactly sized heap allocation.
