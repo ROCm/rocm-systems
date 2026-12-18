@@ -307,9 +307,10 @@ TEST(range_replay_roctx, range_name_propagates_through_pass_and_close_callbacks)
         trc::callback_context_data{&ctx, rocprofiler_callback_tracing_record_t{}});
     plan.close_correlation_ids.emplace(&ctx, trc::empty_user_data);
 
-    auto pass_state = rr::pass_context_state_t{};
-    pass_state.contexts.emplace_back(
-        trc::callback_context_data{&ctx, rocprofiler_callback_tracing_record_t{}});
+    auto pass_state    = rr::pass_context_state_t{};
+    auto pass_rec      = rocprofiler_callback_tracing_record_t{};
+    pass_rec.operation = ROCPROFILER_RANGE_REPLAY_PASS;
+    pass_state.contexts.emplace_back(trc::callback_context_data{&ctx, pass_rec});
     pass_state.external_correlation_ids.emplace(&ctx, trc::empty_user_data);
 
     rr::execute_pass_phase_exit(plan, 1, rocprofiler_agent_id_t{.handle = 0}, 1, pass_state);
