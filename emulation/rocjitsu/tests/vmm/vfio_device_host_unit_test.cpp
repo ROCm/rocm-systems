@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
+#include "rocjitsu/vm/amdgpu/gfx9/page_table.h"
 #include "scoped_temp.h"
 #include "vfio_host_test_client.h"
 
+#include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
+#include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
@@ -271,15 +274,35 @@ private:
 };
 
 // The topology owns the routes and their ports for the lifetime of the hosts.
-rocjitsu::PeerMemoryFabric &
-wire_grant_routes(simdojo::Topology &topology,
-                  std::vector<rocjitsu::config::SystemPeerRoute> routes) {
-  auto fabric = rocjitsu::PeerMemoryFabric::create(std::move(routes));
+rocjitsu::PeerMemoryFabric &wire_grant_fabric(simdojo::Topology &topology,
+                                              std::unique_ptr<rocjitsu::PeerMemoryFabric> fabric) {
   auto &endpoint = *fabric;
   topology.set_root(std::move(fabric));
   endpoint.wire(topology, simdojo::ExecMode::FUNCTIONAL);
   return endpoint;
 }
+
+rocjitsu::PeerMemoryFabric &
+wire_grant_routes(simdojo::Topology &topology,
+                  std::vector<rocjitsu::config::SystemPeerRoute> routes) {
+  return wire_grant_fabric(topology, rocjitsu::PeerMemoryFabric::create(std::move(routes)));
+}
+
+class ScopedPrimaryEngine {
+public:
+  explicit ScopedPrimaryEngine(simdojo::SimulationEngine &engine) : engine_(engine) {
+    engine_.register_as_primary();
+  }
+  ~ScopedPrimaryEngine() {
+    engine_.primary_release();
+    engine_.shutdown();
+  }
+  ScopedPrimaryEngine(const ScopedPrimaryEngine &) = delete;
+  ScopedPrimaryEngine &operator=(const ScopedPrimaryEngine &) = delete;
+
+private:
+  simdojo::SimulationEngine &engine_;
+};
 
 class MappedGrantPair {
 public:
@@ -491,16 +514,21 @@ public:
       : HostPciMemory(pair.owner_host()), fd_(pair.owner().fd()), fd_offset_(fd_offset),
         domain_(std::move(domain)), l2_("owner-l2", domain_) {}
 
-  bool initialize() {
+  bool initialize(rocjitsu::amdgpu::GfxVmConfig config = rocjitsu::amdgpu::kGc121PageTable) {
+    vm_.configure_page_tables(config);
     constexpr uint64_t root = 0x3000;
-    // A valid local, cacheable GFX12 leaf at the root maps VA zero to BAR offset zero.
-    constexpr uint64_t pte = (uint64_t{1} << 63) | 0x61;
+    // A local RW leaf at the root maps VA zero to BAR offset zero.
+    const uint64_t pte = config == rocjitsu::amdgpu::kGc9PageTable
+                             ? (uint64_t{1} << 54) | (uint64_t{1} << 57) | 0x61
+                             : (uint64_t{1} << 63) | (uint64_t{2} << 54) | 0x61;
     if (::pwrite(fd_, &pte, sizeof(pte), fd_offset_ + root) != sizeof(pte)) {
       return false;
     }
     auto physical = std::make_shared<rocjitsu::PciPhysicalMemoryAccess>(*this);
     access_ = vm_.snapshot(vm_.register_gfx_address_space(7, root | 1, std::move(physical)));
     l2_.set_gpu_vm(&vm_);
+    l2_.set_legacy_maintenance_memory(&legacy_backing_);
+    l2_.set_legacy_maintenance_vm(&vm_);
     return access_.has_value();
   }
 
@@ -525,7 +553,8 @@ private:
   int fd_;
   uint64_t fd_offset_;
   std::shared_ptr<rocjitsu::amdgpu::DeviceCacheCoherence> domain_;
-  rocjitsu::amdgpu::GpuVm vm_{rocjitsu::amdgpu::kGc121PageTable};
+  rocjitsu::amdgpu::GpuVm vm_;
+  rocjitsu::amdgpu::GpuMemory legacy_backing_{"owner-cache-maintenance"};
   rocjitsu::amdgpu::L2Cache l2_;
   std::optional<rocjitsu::amdgpu::GpuVmAccess> access_;
 };
@@ -1518,6 +1547,150 @@ TEST(VfioTargetGrants, ConcurrentHostDetachDrainsSharedAdmittedEffect) {
   owner_detach.get();
 }
 
+class Gfx950SnoopedPeer : public testing::TestWithParam<rocjitsu::config::SystemLinkClass> {};
+
+TEST_P(Gfx950SnoopedPeer, UsesOnlyALiveInfinityFabricRouteAndRechecksTheLeaf) {
+  using rocjitsu::amdgpu::DeviceCacheCoherence;
+  using rocjitsu::amdgpu::GfxPageTableTranslator;
+  using rocjitsu::amdgpu::GfxVmConfig;
+  using rocjitsu::amdgpu::GpuVm;
+  using rocjitsu::amdgpu::VmAccessOutcome;
+  using rocjitsu::amdgpu::VmTransferToken;
+  constexpr uint64_t kRoot = 0x1000'0000;
+  constexpr uint64_t kPeer = 0x3000'0000;
+  constexpr uint64_t kOffset = 0x100;
+  constexpr uint64_t kSnoop = 4;
+  constexpr uint64_t kNc = kPeer | 1 | 2 | kSnoop | 32 | 64;
+  constexpr uint64_t kRw = kNc | (uint64_t{1} << 57);
+  constexpr uint64_t kCc = kNc | (uint64_t{2} << 57);
+  simdojo::SimulationEngine engine({.num_threads = 1});
+  auto requester_domain = std::make_shared<DeviceCacheCoherence>();
+  auto domain = std::make_shared<DeviceCacheCoherence>();
+  auto fabric = rocjitsu::PeerMemoryFabric::create(
+      {{"g0", "g1", 0, 202, {"g0", "g1"}, {GetParam()}}}, {requester_domain, domain});
+  ASSERT_NE(fabric, nullptr);
+  auto *endpoint = &wire_grant_fabric(engine.topology(), std::move(fabric));
+  ASSERT_TRUE(engine.create().succeeded());
+  ScopedPrimaryEngine primary(engine);
+
+  MappedGrantPair pair({.requester_gpu_id = 0,
+                        .owner_fd_offset = 0x1000,
+                        .owner_pcie = {.atomic_completer_32 = true, .atomic_completer_64 = true},
+                        .fabric = endpoint});
+  ASSERT_TRUE(pair.built());
+  rocjitsu::test::VfioUserClient requester;
+  rocjitsu::test::VfioUserClient owner;
+  ASSERT_TRUE(pair.attach(requester, owner));
+  ASSERT_TRUE(program_peer_bar0(owner, kPeer));
+  ScopedFd tables(::memfd_create("rj-gfx950-peer", 0));
+  ASSERT_GE(tables.get(), 0);
+  ASSERT_EQ(::ftruncate(tables.get(), 0x3000), 0);
+  const auto install = [&](off_t offset, uint64_t value) {
+    return ::pwrite(tables.get(), &value, sizeof(value), offset) == sizeof(value);
+  };
+  ASSERT_TRUE(install(0, (kRoot + 0x1000) | 3));
+  ASSERT_TRUE(install(0x1000, (kRoot + 0x2000) | 3));
+  ASSERT_TRUE(install(0x2000, kNc));
+  ASSERT_TRUE(requester.dma_map(kRoot, 0x3000, tables.get(), 0));
+  ASSERT_TRUE(requester.dma_map(kPeer, 0x1000, -1, 0));
+  ASSERT_TRUE(finish_protocol_request(requester));
+  auto &host = pair.requester_host();
+  HostPciMemory memory(host);
+  auto physical = std::make_shared<rocjitsu::PciPhysicalMemoryAccess>(memory);
+  auto translator = std::make_shared<GfxPageTableTranslator>(physical, kRoot | 3,
+                                                             rocjitsu::amdgpu::kGc9PageTable);
+  GpuVm vm;
+  const auto handle = vm.register_address_space(7, translator, physical);
+  ASSERT_TRUE(handle);
+  auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  VmTransferToken token;
+  std::size_t completed = 0;
+  const auto payload =
+      std::bit_cast<std::array<std::byte, 16>>(std::array<uint64_t, 2>{0x1111, 0x2222});
+  const auto write = [&] { return access->write(kOffset, payload, completed, token); };
+  const auto finish = [&](auto operation) {
+    auto outcome = VmAccessOutcome::Unavailable;
+    for (int step = 0; step < 16 && outcome == VmAccessOutcome::Unavailable; ++step) {
+      EXPECT_TRUE(engine.step());
+      outcome = operation();
+    }
+    return outcome;
+  };
+
+  if (GetParam() == rocjitsu::config::SystemLinkClass::ScaleUp) {
+    EXPECT_EQ(write(), VmAccessOutcome::Faulted);
+    std::array<std::byte, 16> bytes{};
+    EXPECT_EQ(access->read(kOffset, bytes, completed, token), VmAccessOutcome::Faulted);
+    EXPECT_EQ(completed, 0u);
+    EXPECT_FALSE(token.pending());
+    EXPECT_EQ(endpoint->diagnostics().effects, 0u);
+    return;
+  }
+  for (const auto pte : {kNc & ~kSnoop, kRw, kCc, kNc & ~uint64_t{64}}) {
+    ASSERT_TRUE(install(0x2000, pte));
+    EXPECT_EQ(write(), VmAccessOutcome::Faulted);
+    EXPECT_EQ(completed, 0u);
+    ASSERT_TRUE(install(0x2000, kNc));
+    ASSERT_EQ(write(), VmAccessOutcome::Unavailable);
+    ASSERT_TRUE(token.pending());
+    ASSERT_TRUE(install(0x2000, pte));
+    EXPECT_EQ(finish(write), VmAccessOutcome::Revoked);
+    EXPECT_EQ(completed, 0u);
+  }
+  EXPECT_EQ(endpoint->diagnostics().effects, 0u);
+  ASSERT_TRUE(install(0x2000, kNc));
+  ASSERT_EQ(write(), VmAccessOutcome::Unavailable);
+  ASSERT_EQ(finish(write), VmAccessOutcome::Complete);
+  ASSERT_EQ(completed, payload.size());
+
+  // Atomics bypass the deferred transfer. A successful mutation must
+  // invalidate the owner's translated line at its BAR-relative offset.
+  OwnerCache cache(pair, 0x1000, domain);
+  ASSERT_TRUE(cache.initialize(rocjitsu::amdgpu::kGc9PageTable));
+  cache.expect_value(kOffset, 0x1111);
+  const auto reads = cache.backing_reads();
+  cache.expect_value(kOffset, 0x1111);
+  EXPECT_EQ(cache.backing_reads(), reads);
+  const auto before = domain->current_local_line_epoch(kOffset);
+  ASSERT_TRUE(install(0x2000, kNc & ~uint64_t{64}));
+  const auto denied = access->compare_exchange(kOffset, 8, 0x1111, 0x3333);
+  EXPECT_EQ(denied.outcome, VmAccessOutcome::Faulted);
+  EXPECT_FALSE(denied.exchanged);
+  EXPECT_EQ(domain->current_local_line_epoch(kOffset), before);
+
+  // RW is rejected by the deferred path above. Synchronous CAS still
+  // checks translation permissions and the owner's atomic route.
+  ASSERT_TRUE(install(0x2000, kRw));
+  const auto hit = access->compare_exchange(kOffset, 8, 0x1111, 0x3333);
+  ASSERT_EQ(hit.outcome, VmAccessOutcome::Complete);
+  EXPECT_TRUE(hit.exchanged);
+  cache.expect_value(kOffset, 0x3333);
+  EXPECT_EQ(hit.observed, 0x1111u);
+  const auto after = domain->current_local_line_epoch(kOffset);
+  EXPECT_NE(before, after);
+  ASSERT_TRUE(install(0x2000, kNc));
+  const auto miss = access->compare_exchange(kOffset, 8, 0x1111, 0);
+  ASSERT_EQ(miss.outcome, VmAccessOutcome::Complete);
+  EXPECT_FALSE(miss.exchanged);
+  EXPECT_EQ(miss.observed, 0x3333u);
+  EXPECT_EQ(domain->current_local_line_epoch(kOffset), after);
+  EXPECT_EQ(access->atomic_store(kOffset, 8, 0x1111), VmAccessOutcome::Complete);
+  EXPECT_NE(domain->current_local_line_epoch(kOffset), after);
+
+  completed = 0;
+  std::array<std::byte, 16> bytes{};
+  auto read = [&] { return access->read(kOffset, bytes, completed, token); };
+  ASSERT_EQ(read(), VmAccessOutcome::Unavailable);
+  EXPECT_EQ(finish(read), VmAccessOutcome::Complete);
+  EXPECT_EQ(bytes, payload);
+  EXPECT_EQ(endpoint->diagnostics().effects, 2u);
+}
+
+INSTANTIATE_TEST_SUITE_P(LinkClass, Gfx950SnoopedPeer,
+                         testing::Values(rocjitsu::config::SystemLinkClass::InfinityFabric,
+                                         rocjitsu::config::SystemLinkClass::ScaleUp));
+
 TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) {
   using rocjitsu::amdgpu::VmAccessOutcome;
   constexpr uint64_t kPageTableIova = 0x1000'0000;
@@ -1527,23 +1700,12 @@ TEST(VfioTargetGrants, Gfx12GartPeerReadWriteUsesFabricWithStockPageTableWalks) 
   constexpr uint64_t kFdOffset = 0x1000;
   constexpr uint64_t kPteFlags = (uint64_t{1} << 63) | 1 | 2 | 4 | 32 | 64;
   simdojo::SimulationEngine engine({.num_threads = 1});
-  auto root = std::make_unique<simdojo::CompositeComponent>("root");
   auto fabric = rocjitsu::PeerMemoryFabric::create(
       std::vector<rocjitsu::config::SystemPeerRoute>{{"g0", "g1", 0, 202, {"e0", "switch", "e1"}}});
   ASSERT_NE(fabric, nullptr);
-  auto *endpoint = fabric.get();
-  root->add_child(std::move(fabric));
-  engine.topology().set_root(std::move(root));
-  endpoint->wire(engine.topology(), simdojo::ExecMode::FUNCTIONAL);
+  auto *endpoint = &wire_grant_fabric(engine.topology(), std::move(fabric));
   ASSERT_TRUE(engine.create().succeeded());
-  engine.register_as_primary();
-  struct StopEngine {
-    simdojo::SimulationEngine &engine;
-    ~StopEngine() {
-      engine.primary_release();
-      engine.shutdown();
-    }
-  } stop{engine};
+  ScopedPrimaryEngine primary(engine);
 
   MappedGrantPair pair({.requester_gpu_id = 0, .owner_fd_offset = kFdOffset, .fabric = endpoint});
   ASSERT_TRUE(pair.built());
