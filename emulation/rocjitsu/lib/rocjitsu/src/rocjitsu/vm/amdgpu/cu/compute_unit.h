@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/stats/compute_statistics.h"
 #include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
@@ -3128,7 +3129,7 @@ public:
     auto &reg = vgpr_file_[reg_idx];
     reg[lane] = val;
     if constexpr (Isa::WF_SIZE_MAX == 64) {
-      if (this->arch() == IsaFamily::Rdna1 || this->arch() == IsaFamily::Rdna2) {
+      if (arch_is_rdna(this->arch())) {
         const Wavefront *wf = vgpr_owner(reg_idx);
         if (wf && wf->shared_vgprs().contains(reg_idx)) {
           reg[lane ^ 32] = val;

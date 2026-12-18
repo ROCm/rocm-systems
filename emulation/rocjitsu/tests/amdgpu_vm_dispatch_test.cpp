@@ -2098,7 +2098,10 @@ TEST(RdnaDispatchTest, ReportsVgprOverflowToTheRuntimeWithoutRetiringThePacket) 
   constexpr uint64_t kExceptionStatus = 0x6000;
   constexpr uint64_t kCompletionSignal = 0x7000;
   constexpr uint32_t kExceptionEvent = 42;
-  for (const uint32_t vgprs : {192u, 200u}) {
+  for (const auto &[vgprs, status_address] :
+       {std::pair{192u, kExceptionStatus}, std::pair{200u, kExceptionStatus},
+        std::pair{200u, uint64_t{0}}}) {
+    SCOPED_TRACE(status_address);
     SCOPED_TRACE(vgprs);
     VmFixture fixture;
     ASSERT_NO_FATAL_FAILURE(
@@ -2124,7 +2127,8 @@ TEST(RdnaDispatchTest, ReportsVgprOverflowToTheRuntimeWithoutRetiringThePacket) 
     queue.write_ptr_va = test::AqlQueue::DEFAULT_WRITE_PTR_ADDR;
     queue.doorbell_va = test::AqlQueue::DEFAULT_DOORBELL_ADDR;
     queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
-    queue.exception_status_va = kExceptionStatus;
+    queue.uses_kfd_queue_abi = true;
+    queue.exception_status_va = status_address;
     queue.exception_event_id = kExceptionEvent;
     queue.exception_event_sink = owner.sink();
     fixture.cp()->register_queue(queue);
@@ -2140,8 +2144,10 @@ TEST(RdnaDispatchTest, ReportsVgprOverflowToTheRuntimeWithoutRetiringThePacket) 
       }
     }
     const bool fits = vgprs == 192;
-    EXPECT_EQ(events, fits ? 0u : 1u);
-    EXPECT_EQ(fixture.cp()->queue_exception_suspended_for_test(1, 0), !fits);
+    const bool reports_error = !fits && status_address != 0;
+    EXPECT_EQ(fixture.engine->exit_code(), 0);
+    EXPECT_EQ(events, reports_error ? 1u : 0u);
+    EXPECT_EQ(fixture.cp()->queue_exception_suspended_for_test(1, 0), reports_error);
     EXPECT_EQ(fixture.cp()->queue_faulted_for_test(1, 0), !fits);
     EXPECT_EQ(fixture.cp()->dispatched_workgroups(), fits ? 1u : 0u);
     EXPECT_EQ(fixture.mem()->read64(queue.read_ptr_va), fits ? 1u : 0u);

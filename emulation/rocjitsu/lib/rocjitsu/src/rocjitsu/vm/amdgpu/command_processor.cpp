@@ -5533,8 +5533,10 @@ uint64_t CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::
       assert(false && "fixed-size AQL processor requested additional packet bytes");
     } else {
       queue.faulted = true;
+      // Without a status word the runtime cannot receive the exception.
+      // Keep the fault local to this queue in that case.
       if (result.diagnostic == AqlPacketDiagnostic::VgprCapacityExceeded &&
-          (queue.exception_status_va || queue.uses_kfd_queue_abi)) {
+          queue.exception_status_va != 0) {
         // Leave the rejected packet in the ring. Its completion signal must
         // never be mistaken for a successful dispatch.
         queue.fetch_cursor = process_limit;
