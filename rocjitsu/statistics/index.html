@@ -2246,7 +2246,7 @@ work before cancelling it. The local preload launcher finishes export after
 HIP/ROCr finalizers, even when those runtimes retain KFD references until process
 exit. Explicit <code>rj_vm_request_exit()</code> calls still represent interruptions.</p>
 <h2 id="library-ownership">Library ownership<a class="headerlink" href="#library-ownership" title="Permanent link">&para;</a></h2>
-<p><code>lib/util/include/util/statistics.h</code> contains both owner-local accumulators and
+<p><code>lib/util/include/util/statistics.h</code> exposes both owner-local accumulators and
 the reusable registry API in the <code>stats</code> namespace: <code>stats::Session</code>,
 <code>stats::Scope</code>, and registered counters, current values, histograms, and summaries.
 The registry and JSONL writer are header-only too; consumers link the <code>util</code>
@@ -2264,9 +2264,11 @@ Cache, compute, and execution adapters stay in core because they define modeled
 events and bind to the simulator's existing event paths. The rocjitsu adapter
 preserves the <code>rocjitsu.statistics.v1</code> format consumed by the offline converter.</p>
 <h2 id="adding-a-producer">Adding a producer<a class="headerlink" href="#adding-a-producer" title="Permanent link">&para;</a></h2>
-<p>Include <code>util/statistics.h</code> for accumulators and registered metric handles. Core
-components that need common output bind handles from <code>SoC::statistics()</code> during
-setup:</p>
+<p>Use <code>util/statistics_metrics.h</code> in headers that only accumulate samples or
+update registered metrics. Include <code>util/statistics.h</code> where producers register
+metrics or write descriptors and samples. Core
+components that bind handles from <code>SoC::statistics()</code> also include
+<code>rocjitsu/stats/statistics.h</code> in the implementation that performs setup.</p>
 <div class="highlight"><pre><span></span><code><span class="n">stats</span><span class="o">::</span><span class="n">CounterHandle</span><span class="w"> </span><span class="n">events</span><span class="p">;</span>
 <span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="o">&amp;</span><span class="n">session</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">soc</span><span class="p">.</span><span class="n">statistics</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
 <span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="k">auto</span><span class="w"> </span><span class="n">scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">session</span><span class="o">-&gt;</span><span class="n">value</span><span class="p">.</span><span class="n">scope</span><span class="p">(</span><span class="s">"example"</span><span class="p">,</span><span class="w"> </span><span class="n">soc</span><span class="p">.</span><span class="n">statistics_gpu_index</span><span class="p">()))</span>
