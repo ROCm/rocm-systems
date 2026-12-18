@@ -5,7 +5,6 @@
  ************************************************************************/
 #include "TestBed.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
-#include "common/TestChecks.hpp"
 
 #include <glob.h>
 #include <unistd.h>
@@ -1292,30 +1291,30 @@ namespace RcclUnitTesting
       int devs[kRanks] = {0, 1};
       ncclComm_t comms[kRanks];
       ASSERT_EQ(ncclCommInitAll(comms, kRanks, devs), ncclSuccess);
-      HIP_CHECK(hipSetDevice(devs[0]));
+      ASSERT_EQ(hipSetDevice(devs[0]), hipSuccess);
       hipStream_t stream;
-      HIP_CHECK(hipStreamCreate(&stream));
+      ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
       void* send = nullptr;
       void* recv = nullptr;
-      HIP_CHECK(hipMalloc(&send, kSendCount * sizeof(float)));
-      HIP_CHECK(hipMalloc(&recv, guardedBytes));
-      HIP_CHECK(hipMemset(send, 0, kSendCount * sizeof(float)));
-      HIP_CHECK(hipMemset(recv, kGuardByte, guardedBytes));
+      ASSERT_EQ(hipMalloc(&send, kSendCount * sizeof(float)), hipSuccess);
+      ASSERT_EQ(hipMalloc(&recv, guardedBytes), hipSuccess);
+      ASSERT_EQ(hipMemset(send, 0, kSendCount * sizeof(float)), hipSuccess);
+      ASSERT_EQ(hipMemset(recv, kGuardByte, guardedBytes), hipSuccess);
 
       ASSERT_EQ(ncclGroupStart(), ncclSuccess);
       ASSERT_EQ(ncclSend(send, kSendCount, ncclFloat32, 0, comms[0], stream), ncclSuccess);
       ASSERT_EQ(ncclRecv(recv, kRecvCount, ncclFloat32, 0, comms[0], stream), ncclSuccess);
       EXPECT_EQ(ncclGroupEnd(), ncclInvalidUsage);
-      HIP_CHECK(hipStreamSynchronize(stream));
+      ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
 
       std::vector<uint8_t> out(guardedBytes);
-      HIP_CHECK(hipMemcpy(out.data(), recv, guardedBytes, hipMemcpyDeviceToHost));
+      ASSERT_EQ(hipMemcpy(out.data(), recv, guardedBytes, hipMemcpyDeviceToHost), hipSuccess);
       EXPECT_EQ(std::count(out.begin(), out.end(), kGuardByte), std::ptrdiff_t(guardedBytes))
           << "the rejected group wrote into the receive buffer or past it";
 
-      HIP_EXPECT(hipFree(send));
-      HIP_EXPECT(hipFree(recv));
-      HIP_EXPECT(hipStreamDestroy(stream));
+      EXPECT_EQ(hipFree(send), hipSuccess);
+      EXPECT_EQ(hipFree(recv), hipSuccess);
+      EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
       for (ncclComm_t comm : comms) EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
     }).withNumGpus(2).withEnvironment({{"NCCL_DEBUG", "WARN"}}).withTimeout(std::chrono::seconds(60)));
   }
