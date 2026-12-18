@@ -65,9 +65,9 @@ void SRoundModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_round_mode(wf.cu().arithmetic_flags(), 0,
-                                           uint16_t(simm16.encoding_value()), &mode);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_round_mode(wf.cu().arithmetic_flags(), 0,
+                                                    uint16_t(simm16.encoding_value()), &mode);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -80,9 +80,9 @@ void SDenormModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_denorm_mode(wf.cu().arithmetic_flags(), 0,
-                                            uint16_t(simm16.encoding_value()), &mode);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_denorm_mode(wf.cu().arithmetic_flags(), 0,
+                                                     uint16_t(simm16.encoding_value()), &mode);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;

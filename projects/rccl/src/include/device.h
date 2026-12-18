@@ -971,6 +971,24 @@ ncclResult_t ncclLaunchOneRank(void* dst, void const* src, size_t nElts, struct 
                                ncclDataType_t type, cudaStream_t stream, cudaEvent_t launchCompletionEvent,
                                void const* acc = nullptr);
 
+// [RCCL] Kernels of the fp8 ReduceScatter summed in float (see rcclFp8WidenedReduceScatter). type is ncclFloat8e4m3
+// or ncclFloat8e5m2, in the device's own encoding (FNUZ on gfx942); every fp8 result is rounded once, without
+// saturation where the device has HIP's fp8 types.
+// Flat path. Widen: dst[r * chunk + i] = float(src[r * rowStride + i]) for r < nRows, i < chunk.
+// Narrow: dst[i] = fp8(src[i] / divisor) for i < n. divisor is nRanks for avg, 1 for sum: a correctly rounded divide,
+// unlike a multiply by a rounded 1/nRanks, keeps an exact tie a tie.
+ncclResult_t rcclLaunchFp8Widen(float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                ncclDataType_t type, cudaStream_t stream);
+ncclResult_t rcclLaunchFp8Narrow(void* dst, float const* src, size_t n, float divisor, ncclDataType_t type,
+                                 cudaStream_t stream);
+// Two-level path. SumSlices: dst[i] = sum over s < nSlices of float(src[s * n + i]) (src is fp8).
+// SumNarrow: dst[i] = fp8(sum over s < nSlices of slice s / divisor), slice `self` read from selfSrc[i] and the others
+// from src[s * n + i].
+ncclResult_t rcclLaunchFp8SumSlices(float* dst, void const* src, size_t nSlices, size_t n, ncclDataType_t type,
+                                    cudaStream_t stream);
+ncclResult_t rcclLaunchFp8SumNarrow(void* dst, float const* src, float const* selfSrc, size_t self, size_t nSlices,
+                                    size_t n, float divisor, ncclDataType_t type, cudaStream_t stream);
+
 // `ncclNvlsSupported()` needs to be in sync with "func_valid" in "src/device/generate.py"
 inline bool ncclNvlsSupported(int devRedOp, int type) {
   switch (type) {

@@ -115,6 +115,25 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
+        set(_publication_cases
+            publication
+            publication_no_release
+            publication_wrong_token
+            publication_vcc_store
+        )
+        if(_gfx12 OR _legacy)
+            list(APPEND _publication_cases publication_earlier_ds_wait)
+        endif()
+        if(_gfx12)
+            list(
+                APPEND _publication_cases
+                publication_addend_load
+                publication_outcome_load
+            )
+        endif()
+        if(_gpu STREQUAL "gfx1201" AND _wave_size EQUAL 64)
+            list(APPEND _publication_cases publication_upper_exec)
+        endif()
         set(_pipeline_cases)
         set(_tensor_cases)
         set(_transfer_cases)
@@ -126,6 +145,11 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
+            list(
+                APPEND _publication_cases
+                publication_wmma_addend
+                publication_wmma_addend_spaced
+            )
             set(_pipeline_cases
                 tensor_pipeline_full
                 tensor_pipeline_partial
@@ -183,12 +207,14 @@ foreach(
                 13
                 14
                 unknown-environment
+                versioned-architecture
                 distant-entry
                 site-stores
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
                 ${_transfer_cases}
+                ${_publication_cases}
                 ${_pipeline_cases}
                 ${_tensor_cases}
                 ${_target_recording_cases}
@@ -219,7 +245,39 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _pipeline_cases)
+            if(_case STREQUAL "versioned-architecture")
+                # Newer producers spell gfx942 as amdgpu9.42 and gfx90a as amdgpu9.0a.
+                string(REGEX REPLACE "^gfx(.+)(..)$" "\\1.\\2" _version ${_gpu})
+                set(_case_number 1)
+                set(_metadata_option
+                    -DCONSAN_METADATA_TARGET="amdgpu${_version}-amd-amdhsa-unknown-${_gpu}"
+                )
+            endif()
+            if(_case IN_LIST _publication_cases)
+                set(_case_number 1)
+                set(_includes fixtures/lds_fixture_macros.s)
+                set(_fixture_name ${_case})
+                set(_source fixtures/publication.s)
+                if(_case STREQUAL "publication_no_release")
+                    set(_case_number 2)
+                elseif(_case STREQUAL "publication_wrong_token")
+                    set(_case_number 3)
+                elseif(_case STREQUAL "publication_vcc_store")
+                    set(_case_number 4)
+                elseif(_case STREQUAL "publication_earlier_ds_wait")
+                    set(_case_number 5)
+                elseif(_case STREQUAL "publication_addend_load")
+                    set(_case_number 6)
+                elseif(_case STREQUAL "publication_wmma_addend")
+                    set(_case_number 7)
+                elseif(_case STREQUAL "publication_wmma_addend_spaced")
+                    set(_case_number 8)
+                elseif(_case STREQUAL "publication_outcome_load")
+                    set(_case_number 9)
+                elseif(_case STREQUAL "publication_upper_exec")
+                    set(_case_number 10)
+                endif()
+            elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
@@ -987,7 +1045,39 @@ foreach(
             5
             6
         )
+        foreach(_version IN ITEMS 4 5 6)
+            list(
+                APPEND _group_cases
+                wg-xyz-v${_version}
+                packed-xyz-v${_version}
+            )
+        endforeach()
+        if(_gpu STREQUAL "gfx1100" AND _wave_size EQUAL 32)
+            list(APPEND _group_cases packed-xyz-v5-user13)
+        endif()
         foreach(_case IN LISTS _group_cases)
+            if(_case MATCHES "^(wg|packed)-xyz-v([456])(-user13)?$")
+                set(_version ${CMAKE_MATCH_2})
+                if(CMAKE_MATCH_1 STREQUAL "packed")
+                    set(_workitem_mode 2)
+                else()
+                    set(_workitem_mode 0)
+                endif()
+                set(_group_options
+                    -mcode-object-version=${_version}
+                    -DCONSAN_CODE_OBJECT_VERSION=${_version}
+                    -DCONSAN_GROUP_CASE=1
+                    -DCONSAN_XYZ_WORKITEM_MODE=${_workitem_mode}
+                )
+                if(CMAKE_MATCH_3)
+                    list(APPEND _group_options -DCONSAN_USER_SGPRS=13)
+                endif()
+            else()
+                set(_group_options
+                    -mcode-object-version=5
+                    -DCONSAN_GROUP_CASE=${_case}
+                )
+            endif()
             set(_object ${_directory}/group-${_case}.o)
             set(_image ${_directory}/group-${_case}.hsaco)
             add_custom_command(
@@ -995,10 +1085,10 @@ foreach(
                 COMMAND
                     ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x
                     assembler-with-cpp -P -target amdgcn-amd-amdhsa
-                    -mcpu=${_gpu} -mcode-object-version=5 ${_wave_size_options}
+                    -mcpu=${_gpu} ${_group_options} ${_wave_size_options}
                     -DCONSAN_TARGET="amdgcn-amd-amdhsa--${_gpu}"
                     -DCONSAN_WAVE_SIZE=${_wave_size} -DCONSAN_LEGACY=${_legacy}
-                    -DCONSAN_GFX12=${_gfx12} -DCONSAN_GROUP_CASE=${_case} -c
+                    -DCONSAN_GFX12=${_gfx12} -c
                     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/workgroup_lds.s -o
                     ${_object}
                 DEPENDS fixtures/workgroup_lds.s ${AMDCXX}

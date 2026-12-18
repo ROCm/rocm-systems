@@ -10,9 +10,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/register_allocation.h"
@@ -77,6 +77,24 @@ enum class WfState : uint8_t {
   EXPORT_WAIT, ///< Waiting for export-buffer allocation.
   PARAM_WAIT,  ///< Waiting for pixel parameters to arrive in LDS.
   MEMORY_TRAP, ///< An enabled address violation completed; trap before the next issue.
+  /// Placed but not yet launched, on a CU whose holds_placed_waves() is true.
+  /// The wave holds its slot, registers, LDS and barrier membership, so it
+  /// counts as resident for occupancy and workgroup admission, but it is not
+  /// runnable: nothing fetches for it or issues it until
+  /// ComputeUnitCore::launch_wave() moves it to RUNNING. Elsewhere it is a
+  /// resident wave that has not executed an instruction:
+  /// - The debugger and queue suspension pause it with their own flags, which
+  ///   are independent of this state; it issues once both launched and resumed.
+  /// - CWSR leaves it resident and in this state across save and restore, so
+  ///   its holder still launches it. A simulator checkpoint restores it as
+  ///   RUNNING, since a wave that has not launched has its initial state.
+  /// - Dispatch abort, queue close and cluster rollback free it like any
+  ///   resident wave and send its CU workgroup_withdrawn() for its workgroup;
+  ///   launch_wave() then returns false for it.
+  /// - It is not a GWS producer its CU can run. While the CU's other waves only
+  ///   wait at barriers, which it stays a member of, or on GWS, the CU ends its
+  ///   functional quantum after each step rather than spin until the launch.
+  PRE_LAUNCH,
 };
 
 /// @brief Execution failures returned to the CU for exception delivery or diagnostics.
@@ -211,9 +229,9 @@ public:
       status_raw_ = val;
       return;
     }
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     status_raw_ = val;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -454,6 +472,10 @@ public:
 
   /// @brief Read the packed architectural state of a barrier.
   uint32_t barrier_state(int32_t barrier_id) const;
+
+  /// @brief Execute S_GET_BARRIER_STATE, which also reports the read to
+  /// plugins (see ComputeUnitCore::read_barrier_state).
+  uint32_t read_barrier_state(int32_t barrier_id);
 
   uint8_t checkpoint_waiting_barrier() const {
     return waiting_barrier_bit_ == kNoBarrierWait ? 0 : waiting_barrier_bit_;
@@ -814,10 +836,10 @@ public:
   /// Thresholds installed by the current wait instruction.
   const WaitTarget &wait_target() const { return wait_target_; }
 
-  /// @brief Words the encoding of one issued instruction can have: the CU's
-  /// fetch window and the one further word an RDNA1/2 MIMG can need.
-  static constexpr size_t kMaxIssuedEncodingWords =
-      InstructionCache::kFetchBytes / sizeof(uint32_t) + 1;
+  /// @brief Maximum encoding length of an issued instruction in words.
+  /// The issue record and snapshot both cover the CU fetch window
+  /// and the optional extra word of an RDNA1/2 MIMG instruction.
+  static constexpr size_t kMaxIssuedEncodingWords = InstructionSnapshot::kMaxWords;
 
   /// @brief Start the record of what this wave's next instruction charges
   /// and executes; see ComputeUnitCore::issue_charges() and
@@ -1019,6 +1041,11 @@ public:
     lds_source_read_.bytes = 0;
     exec_written_words_ = 0;
   }
+
+  /// Request the after-execute observers for this instruction, independent of their flag masks.
+  void request_plugin_after_execute() const { pending_plugin_after_execute_ = true; }
+  bool plugin_after_execute_requested() const { return pending_plugin_after_execute_; }
+  bool take_plugin_after_execute() { return std::exchange(pending_plugin_after_execute_, false); }
 
   /// EXEC words actually written by this instruction, even when the values agree.
   std::optional<RegisterRef> instruction_exec_write() const {
@@ -1238,12 +1265,12 @@ public:
   /// scheduler skips it so the CU can go quiescent without retiring the wave.
   bool debug_halted() const { return debug_halted_; }
   void set_debug_halted(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     debug_halted_ = v;
     if (v) {
       clause_remaining_ = 0;
     }
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1253,9 +1280,9 @@ public:
   /// but unlike debug_halted it does not imply an architectural stop reason.
   bool debug_suspended() const { return debug_suspended_; }
   void set_debug_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     debug_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1265,9 +1292,9 @@ public:
   /// debugger or CWSR resume clear an active runtime pause.
   bool runtime_suspended() const { return runtime_suspended_; }
   void set_runtime_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     runtime_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1629,6 +1656,8 @@ protected:
   Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size, uint32_t max_wf_size,
             uint32_t max_sgprs, uint32_t max_vgprs, bool mode_has_gpr_idx_en);
 
+  /// Whether the CU may issue this wave once any wait it is in clears.
+  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
   void update_state_counts(WfState previous);
   void update_activity_counts(bool was_active, bool was_runnable);
   bool activity_tracked_ = false;
@@ -1818,6 +1847,8 @@ private:
   std::vector<uint8_t> hot_hook_subscriptions_;
   uint32_t hot_hook_observer_count_ = 0;
   bool hot_hook_subscriptions_valid_ = false;
+  bool hot_hook_observes_register_hazards_ = false;
+  mutable bool pending_plugin_after_execute_ = false;
   mutable bool observing_lds_direct_read_ = false;
   uint64_t ready_cycle_ = 0;
   uint64_t last_prefetch_line_ = ~uint64_t{0};

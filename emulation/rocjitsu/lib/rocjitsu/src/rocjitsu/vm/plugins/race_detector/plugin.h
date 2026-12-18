@@ -14,6 +14,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/register_hazard_observation.h"
+#include "rocjitsu/vm/plugins/workgroup_trace.h"
 
 #include <compare>
 #include <cstddef>
@@ -148,12 +149,14 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuTrapEntryObserver,
                            public AmdgpuImplicitMemoryWaitObserver,
                            public AmdgpuRegisterHazardObserver,
+                           public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
                            public AmdgpuMemoryCancellationObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
   ///        [2, kTraceHistorySize] and boolean lds_waw (default false).
+  ///        trace selects a dispatch and workgroup, with optional event filters.
   ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
@@ -163,7 +166,7 @@ public:
   bool observes_vgpr_reads() const override { return false; }
   bool observes_vgpr_writes() const override { return false; }
   bool observes_scalar_register_writes() const override { return false; }
-  bool observes_memory_routing() const override { return true; }
+  uint64_t after_execute_instruction_flags() const override { return WAITCNT | SOFTWARE_TRAP; }
   bool observes_tensor_dma_issue() const override { return true; }
   bool observes_lds_barrier_arrival() const override { return true; }
   /// Skip waves without race state, including slots between a halt and the
@@ -185,8 +188,8 @@ public:
                               const amdgpu::Wavefront &wf) override;
   void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) override;
-  void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
-                                  const Instruction &inst, amdgpu::Wavefront &wf) override;
+  void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access, const Instruction &inst,
+                                 amdgpu::Wavefront &wf) override;
 
   bool observes_lds_direct_reads() const override { return true; }
   void onAmdgpuLdsDirectRead(const amdgpu::Wavefront &wf, uint32_t address, uint32_t bytes,
@@ -208,6 +211,7 @@ public:
   void onAmdgpuImplicitMemoryWait(amdgpu::Wavefront &wf, const amdgpu::WaitFields &fields) override;
 
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
+  void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
 
   void onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefront *> notified,
                                      std::span<amdgpu::Wavefront *> armed,
@@ -221,6 +225,19 @@ private:
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
   bool lds_waw_ = false;
+  enum TraceEvent : uint8_t { TraceLds = 1, TraceWait = 2, TraceBarrier = 4, TraceInstruction = 8 };
+  static constexpr uint8_t kDefaultTraceEvents = TraceLds | TraceWait | TraceBarrier;
+  std::optional<TraceWorkgroup> workgroup_trace_;
+  uint8_t trace_events_ = kDefaultTraceEvents;
+
+  bool traces(const amdgpu::Wavefront &wf) const {
+    return workgroup_trace_ && workgroup_trace_->matches(wf);
+  }
+  bool traces(const amdgpu::Wavefront &wf, TraceEvent event) const {
+    return (trace_events_ & event) && traces(wf);
+  }
+  void writeLdsTrace(const amdgpu::Wavefront &wf, WaveId wave, const Instruction &inst,
+                     std::string_view access, const IntervalSet &intervals);
 
   struct RegisterSite {
     uint64_t producer_pc;

@@ -9,7 +9,7 @@
 
 #include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/component.h"
-#include "simdojo/sim/event_queue.h"
+#include "simdojo/sim/event.h"
 
 #include <algorithm>
 #include <cstdint>

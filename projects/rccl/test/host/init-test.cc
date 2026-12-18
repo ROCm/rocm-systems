@@ -2720,6 +2720,14 @@ TEST_F(InitMicrotest, CommInitAll_NegativeNdev_ReturnsInvalidArgument) {
   ncclComm_t comms[1] = {};
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, -1, nullptr));
 }
+TEST_F(InitMicrotest, CommInitAll_ZeroNdev_ReturnsInvalidArgument) {
+  // ROCM-36343: ndev == 0 used to pass validation and then read the never-written comms[0].
+  ncclComm_t comms[1] = {};
+  int devlist[1] = {0};
+  EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 0, nullptr));
+  EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 0, devlist));
+  EXPECT_EQ(nullptr, comms[0]);
+}
 TEST_F(InitMicrotest, CommInitAll_NullComms_ReturnsInvalidArgument) {
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(nullptr, 2, nullptr));
 }
@@ -7533,6 +7541,81 @@ TEST_F(InitMicrotest, CommDestroySync_InitStateSuccess_SetsDeviceStopsProxyAndDe
   EXPECT_EQ(1, proxyStop.calls);
 }
 
+// The fp8 ReduceScatter summed in float reads its scratch on the user's stream, which the hostStream/deviceStream syncs
+// do not cover; its launches record doneEvent last, so destroy waits on doneEvent before commFree frees the scratch.
+TEST_F(InitMicrotest, CommDestroySync_WaitsForDoneEventBeforeTheFp8RsScratchIsFreed) {
+  Teardown_LifecycleComm c;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipSuccess; });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+  hipEvent_t waited = nullptr;
+  hipError_t syncResult = hipSuccess;
+  ScopedHook eventSync(g_hipEventSynchronize, [&](hipEvent_t ev) {
+    waited = ev;
+    return syncResult;
+  });
+  const hipEvent_t done = reinterpret_cast<hipEvent_t>(0x4020);
+  c.get()->doneEvent = done;
+
+  // No scratch was ever allocated: nothing to wait for.
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(0, eventSync.calls);
+
+  int scratch = 0;
+  c.get()->fp8RsWidenScratch = &scratch;
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(1, eventSync.calls);
+  EXPECT_EQ(done, waited);
+
+  // A failed wait is only logged, like the other teardown syncs here, and destroy goes on.
+  syncResult = hipErrorLaunchFailure;
+  Teardown_RunDestroySync(c.get());
+  EXPECT_EQ(2, eventSync.calls);
+  EXPECT_EQ(3, proxyStop.calls);
+
+  // An abort does not wait on the user's stream.
+  *c.get()->abortFlag = 1;
+  Teardown_RunDestroySync(c.get());
+  EXPECT_EQ(2, eventSync.calls);
+  c.get()->fp8RsWidenScratch = nullptr;
+  c.get()->doneEvent = nullptr;
+}
+
+// DIRECT_A2A reads directA2aScratch on the user's stream too, and its launches record doneEvent last, so destroy
+// waits on the same event before commFree frees that scratch.
+TEST_F(InitMicrotest, CommDestroySync_WaitsForDoneEventBeforeTheDirectA2aScratchIsFreed) {
+  Teardown_LifecycleComm c;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipSuccess; });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+  hipEvent_t waited = nullptr;
+  ScopedHook eventSync(g_hipEventSynchronize, [&](hipEvent_t ev) {
+    waited = ev;
+    return hipSuccess;
+  });
+  const hipEvent_t done = reinterpret_cast<hipEvent_t>(0x4030);
+  c.get()->doneEvent = done;
+
+  // No scratch was ever allocated: nothing to wait for.
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(0, eventSync.calls);
+
+  int scratch = 0;
+  c.get()->directA2aScratch = &scratch;
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(1, eventSync.calls);
+  EXPECT_EQ(done, waited);
+
+  // An abort does not wait on the user's stream.
+  *c.get()->abortFlag = 1;
+  Teardown_RunDestroySync(c.get());
+  EXPECT_EQ(1, eventSync.calls);
+  c.get()->directA2aScratch = nullptr;
+  c.get()->doneEvent = nullptr;
+}
+
 // Ranks may destroy finalized comms in any order, so finalizing a parent also finalizes its host-hierarchical children:
 // commFree then destroys them without entering their host barriers.
 TEST_F(InitMicrotest, CommDestroySync_FinalizesTheHostHierChildren) {
@@ -8650,6 +8733,99 @@ TEST_F(InitMicrotest, CommFree_BothTempBuffers_ReleasesTempBuffBeforeTheHierarch
   EXPECT_EQ(nullptr, comm->tempBuff);
   EXPECT_EQ(nullptr, comm->hierarchicalTempBuffer);
   ::free(comm);
+}
+
+// commFree releases the fp8 widened ReduceScatter scratch.
+TEST_F(InitMicrotest, CommFree_Fp8RsWidenScratch_ReleasesTheScratch) {
+  ncclComm* comm = nullptr;
+  uint32_t abortFlag = 0;
+  int abortRef = 2;
+  ASSERT_NO_FATAL_FAILURE(Teardown_MakeFreeableComm(&comm, &abortFlag, &abortRef));
+  int untracked = 0;
+  Dtor_ReleasedManager mgr(&untracked);
+  comm->memManager = mgr.get();
+  int first = 0;
+  comm->fp8RsWidenScratch = &first;
+  comm->fp8RsWidenScratchBytes = size_t(2) << 20;
+
+  Teardown_DeviceFreeSpy spy(comm);
+  EXPECT_EQ(ncclSuccess, commFree(comm));
+  EXPECT_EQ(std::vector<void*>({&first}), spy.freed());
+  EXPECT_EQ(0u, comm->fp8RsWidenScratchBytes);
+  EXPECT_EQ(nullptr, comm->fp8RsWidenScratch);
+  ::free(comm);
+}
+
+// rcclFp8RsWidenAllocScratch / rcclFp8RsWidenScratch / rcclFp8RsWidenReleaseScratch, the production functions: the
+// scratch is allocated once (in relaxed capture mode, like every ncclCudaMalloc), a call gets it back without
+// allocating, and a call that needs more than the agreed size is an error, never an allocation.
+TEST_F(InitMicrotest, Fp8RsWidenScratch_AllocatedOnceReturnedToCallsAndReleased) {
+  auto comm = std::make_unique<ncclComm>();
+  std::vector<std::pair<void*, size_t>> allocs;
+  ScopedHook allocation(g_hipExtMallocWithFlags, [&](void** ptr, size_t bytes, unsigned) {
+    *ptr = std::malloc(bytes);
+    allocs.push_back({*ptr, bytes});
+    return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
+  });
+  std::vector<hipStreamCaptureMode> modes;
+  ScopedHook captureMode(g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* mode) {
+    modes.push_back(*mode);
+    return hipSuccess;
+  });
+  std::vector<void*> freed;
+  ScopedHook memRange(g_hipMemGetAddressRange, [](hipDeviceptr_t* base, std::size_t* size, hipDeviceptr_t) {
+    if (base) *base = reinterpret_cast<hipDeviceptr_t>(Dtor_kNotABaseAddress);
+    if (size) *size = 0;
+    return hipSuccess;
+  });
+  ScopedHook deviceFree(g_hipFree, [&](void* p) {
+    freed.push_back(p);
+    return hipSuccess;
+  });
+
+  // No scratch: a call is an error.
+  comm->fp8RsWidenScratchMax = size_t(2) << 20;
+  float* scratch = nullptr;
+  EXPECT_EQ(ncclInternalError, rcclFp8RsWidenScratch(comm.get(), 1000, &scratch));
+
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenAllocScratch(comm.get(), size_t(3) << 20));
+  ASSERT_EQ(1u, allocs.size());
+  EXPECT_EQ(size_t(3) << 20, allocs[0].second);
+  EXPECT_EQ(size_t(3) << 20, comm->fp8RsWidenScratchBytes);
+  ASSERT_FALSE(modes.empty());
+  EXPECT_EQ(hipStreamCaptureModeRelaxed, modes[0]);
+
+  // Calls up to the agreed size (2 MiB, below this rank's 3 MiB) get the buffer; nothing is allocated.
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), 1000, &scratch));
+  EXPECT_EQ(allocs[0].first, static_cast<void*>(scratch));
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenScratch(comm.get(), size_t(2) << 20, &scratch));
+  EXPECT_EQ(allocs[0].first, static_cast<void*>(scratch));
+  // Above the agreed size: an error on every rank (the agreed size is the same everywhere), even though this rank's
+  // buffer would fit it.
+  EXPECT_EQ(ncclInternalError, rcclFp8RsWidenScratch(comm.get(), (size_t(2) << 20) + 1, &scratch));
+  EXPECT_EQ(1u, allocs.size());
+
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenReleaseScratch(comm.get()));
+  EXPECT_EQ(std::vector<void*>{allocs[0].first}, freed);
+  EXPECT_EQ(nullptr, comm->fp8RsWidenScratch);
+  EXPECT_EQ(0u, comm->fp8RsWidenScratchBytes);
+  // Releasing again is a no-op.
+  ASSERT_EQ(ncclSuccess, rcclFp8RsWidenReleaseScratch(comm.get()));
+  EXPECT_EQ(1u, freed.size());
+  for (auto& a : allocs) std::free(a.first);
+}
+
+// A failed allocation is reported and leaves the comm without scratch.
+TEST_F(InitMicrotest, Fp8RsWidenScratch_FailedAllocationLeavesNoScratch) {
+  auto comm = std::make_unique<ncclComm>();
+  ScopedHook allocation(g_hipExtMallocWithFlags, [](void** ptr, size_t, unsigned) {
+    *ptr = nullptr;
+    return hipErrorOutOfMemory;
+  });
+  ScopedHook captureMode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode*) { return hipSuccess; });
+  EXPECT_NE(ncclSuccess, rcclFp8RsWidenAllocScratch(comm.get(), size_t(1) << 20));
+  EXPECT_EQ(nullptr, comm->fp8RsWidenScratch);
+  EXPECT_EQ(0u, comm->fp8RsWidenScratchBytes);
 }
 
 TEST_F(InitMicrotest, CommFree_HierarchicalSubComms_DestroysIntraThenInter) {
@@ -12161,6 +12337,10 @@ struct Tr_AllGatherInfo {
   int ceReducePerChunk;
   int ceReduceNumStagingSlots;
   bool blocking;
+  // fp8 widened ReduceScatter limits, agreed across ranks (rcclAgreeFp8RsWiden).
+  int64_t fp8RsWidenMinRanks;
+  int64_t fp8RsWidenScratchMb;
+  bool fp8RsWidenScratchFailed;
   bool pivotA2AEnabled;
   bool ll128Enabled;
   char hostname[128];
@@ -12304,6 +12484,197 @@ TEST_F(InitMicrotest, InitTransportsRank_PeerAccessGranted_ProbesEveryOrderedPai
   EXPECT_EQ(kNRanks * (kNRanks - 1), canAccess.calls);
   EXPECT_EQ(kNRanks * (kNRanks - 1), g_ncclTopoGetLinkTypeCalls);
   EXPECT_EQ(1, seenMaxInter) << "init.cc:1834 passes an explicit 1, not graph.h:90's default";
+}
+
+// --- fp8 widened ReduceScatter limits, agreed across ranks after AllGather3 ---
+
+// Ranks that disagree end up with the same, safest values: the highest threshold and the smallest scratch.
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenLimitsAreAgreedAcrossRanks) {
+  // Widening is off by default; every rank opts in at 16 except rank 1.
+  g_rcclParamFp8RsWidenMinRanks = 16;
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r == 1) row.fp8RsWidenMinRanks = 32;
+    if (r == 2) row.fp8RsWidenScratchMb = 16;
+    if (r == 3) row.fp8RsWidenScratchMb = 512;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(32, c.get()->fp8RsWidenMinRanks);
+  EXPECT_EQ(size_t(16) << 20, c.get()->fp8RsWidenScratchMax);
+}
+
+// The fp8 ReduceScatter's two-level path is decided once, from the node layout and the peers' processes: allowed with
+// one rank per process, ruled out when any process holds two ranks (rcclFp8RsWidenTwoLevelAllowed itself is tested in
+// wrap-test.cc).
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenTwoLevelNeedsOneRankPerProcess) {
+  for (int sharedProc : {0, 1}) {
+    SCOPED_TRACE(sharedProc);
+    TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+    Tr_ReachAllGather3(c, "gfx900");
+    g_hipDeviceGetPCIBusIdResult = hipSuccess;
+    std::vector<PeerSpec> specs(4);
+    if (sharedProc) specs[2].proc = 7, specs[3].proc = 7;  // ranks 2 and 3 in one other process
+    const auto gathers = Tr_InstallGathers(c, specs);
+    EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+    EXPECT_EQ(sharedProc == 0, c.get()->fp8RsWidenTwoLevel);
+  }
+}
+
+// One rank leaving widening off turns it off everywhere; this rank's own opt-in does not win.
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenIsOffWhenAnyRankTurnsItOff) {
+  g_rcclParamFp8RsWidenMinRanks = 16;
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  const auto gathers =
+      Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) { if (r == 2) row.fp8RsWidenMinRanks = 0; });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, c.get()->fp8RsWidenMinRanks);
+  EXPECT_EQ(size_t(64) << 20, c.get()->fp8RsWidenScratchMax);  // the default
+}
+
+// An opted-in rank allocates the fp8 ReduceScatter scratch at init, before AllGather3, so every rank learns in the
+// exchange whether every rank has it; no call allocates it later. RCCL_FP8_RS_WIDEN_SCRATCH_MB=3 gives the scratch a
+// size no other init allocation has, so the fakes can tell it apart.
+namespace {
+struct Fp8InitScratchFakes {
+  static constexpr size_t kScratchBytes = size_t(3) << 20;
+  std::vector<void*> scratch;  // scratch allocations, in order
+  std::vector<void*> other;
+  std::vector<void*> freed;
+  bool failScratch = false;
+  Fp8InitScratchFakes() { g_rcclParamFp8RsWidenScratchMb = 3; }
+  ScopedHook<hipError_t(void**, size_t, unsigned)> alloc{
+      g_hipExtMallocWithFlags, [this](void** ptr, size_t bytes, unsigned) {
+        const bool isScratch = bytes == kScratchBytes;
+        *ptr = isScratch && failScratch ? nullptr : std::malloc(bytes);
+        if (*ptr != nullptr) (isScratch ? scratch : other).push_back(*ptr);
+        return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
+      }};
+  ScopedHook<hipError_t(hipStreamCaptureMode*)> captureMode{g_hipThreadExchangeStreamCaptureMode,
+                                                            [](hipStreamCaptureMode*) { return hipSuccess; }};
+  ScopedHook<hipError_t(hipDeviceptr_t*, std::size_t*, hipDeviceptr_t)> memRange{
+      g_hipMemGetAddressRange, [](hipDeviceptr_t* base, std::size_t* size, hipDeviceptr_t) {
+        if (base) *base = reinterpret_cast<hipDeviceptr_t>(Dtor_kNotABaseAddress);
+        if (size) *size = 0;
+        return hipSuccess;
+      }};
+  ScopedHook<hipError_t(void*)> devFree{g_hipFree, [this](void* p) {
+                                          freed.push_back(p);
+                                          return hipSuccess;
+                                        }};
+  bool freedScratch(void* p) const { return std::find(freed.begin(), freed.end(), p) != freed.end(); }
+  ~Fp8InitScratchFakes() {
+    for (void* p : scratch) std::free(p);
+    for (void* p : other) {
+      if (std::find(freed.begin(), freed.end(), p) != freed.end()) std::free(p);
+    }
+  }
+};
+}  // namespace
+
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenOptInAllocatesTheScratchBeforeTheExchange) {
+  g_rcclParamFp8RsWidenMinRanks = 2;
+  Fp8InitScratchFakes fakes;
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  size_t scratchAtExchange = SIZE_MAX;
+  bool sentFailed = true;
+  const auto gathers = Tr_InstallGathers(c, {}, [&](int r, Tr_AllGatherInfo& row) {
+    if (r == 0) {
+      scratchAtExchange = fakes.scratch.size();
+      sentFailed = row.fp8RsWidenScratchFailed;
+    }
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(1u, scratchAtExchange);
+  EXPECT_FALSE(sentFailed);
+  ASSERT_EQ(1u, fakes.scratch.size());
+  EXPECT_EQ(2, c.get()->fp8RsWidenMinRanks);
+  EXPECT_EQ(fakes.scratch[0], c.get()->fp8RsWidenScratch);
+  EXPECT_EQ(Fp8InitScratchFakes::kScratchBytes, c.get()->fp8RsWidenScratchBytes);
+  EXPECT_EQ(Fp8InitScratchFakes::kScratchBytes, c.get()->fp8RsWidenScratchMax);
+  EXPECT_FALSE(fakes.freedScratch(fakes.scratch[0]));
+  // A call then finds the scratch in place: no new allocation.
+  float* buf = nullptr;
+  EXPECT_EQ(ncclSuccess, rcclFp8RsWidenScratch(c.get(), Fp8InitScratchFakes::kScratchBytes, &buf));
+  EXPECT_EQ(fakes.scratch[0], static_cast<void*>(buf));
+  EXPECT_EQ(1u, fakes.scratch.size());
+  EXPECT_EQ(ncclSuccess, rcclFp8RsWidenReleaseScratch(c.get()));
+}
+
+// Below its own threshold a rank does not allocate (and the agreed result is off).
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenBelowTheThresholdAllocatesNothing) {
+  g_rcclParamFp8RsWidenMinRanks = 8;
+  Fp8InitScratchFakes fakes;
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  const auto gathers = Tr_InstallGathers(c);
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_TRUE(fakes.scratch.empty());
+  EXPECT_EQ(nullptr, c.get()->fp8RsWidenScratch);
+}
+
+// A rank that cannot allocate reports it in the exchange, so every rank turns the path off together instead of one
+// rank failing inside a call while its peers wait.
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenScratchAllocationFailureTurnsItOffEverywhere) {
+  g_rcclParamFp8RsWidenMinRanks = 2;
+  Fp8InitScratchFakes fakes;
+  fakes.failScratch = true;
+  int lastErrorReads = 0;
+  ScopedHook lastError(g_hipGetLastError, [&] {
+    lastErrorReads++;
+    return hipSuccess;
+  });
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  bool sentFailed = false;
+  const auto gathers = Tr_InstallGathers(c, {}, [&](int r, Tr_AllGatherInfo& row) {
+    if (r == 0) sentFailed = row.fp8RsWidenScratchFailed;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_TRUE(sentFailed);
+  EXPECT_EQ(0, c.get()->fp8RsWidenMinRanks);
+  EXPECT_EQ(nullptr, c.get()->fp8RsWidenScratch);
+  EXPECT_GE(lastErrorReads, 1);  // the failed allocation's error is cleared
+}
+
+// Another rank's failure turns it off here too, and the scratch this rank allocated is released.
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenPeerAllocationFailureReleasesTheScratch) {
+  g_rcclParamFp8RsWidenMinRanks = 2;
+  Fp8InitScratchFakes fakes;
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  const auto gathers =
+      Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) { if (r == 3) row.fp8RsWidenScratchFailed = true; });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, c.get()->fp8RsWidenMinRanks);
+  ASSERT_EQ(1u, fakes.scratch.size());
+  EXPECT_TRUE(fakes.freedScratch(fakes.scratch[0]));
+  EXPECT_EQ(nullptr, c.get()->fp8RsWidenScratch);
+}
+
+// Opted in here but turned off by another rank's setting: the scratch allocated before the exchange is released.
+TEST_F(InitMicrotest, InitTransportsRank_Fp8RsWidenOffAfterTheExchangeReleasesTheScratch) {
+  g_rcclParamFp8RsWidenMinRanks = 2;
+  Fp8InitScratchFakes fakes;
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  g_hipDeviceGetPCIBusIdResult = hipSuccess;
+  const auto gathers =
+      Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) { if (r == 2) row.fp8RsWidenMinRanks = 0; });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, c.get()->fp8RsWidenMinRanks);
+  ASSERT_EQ(1u, fakes.scratch.size());
+  EXPECT_TRUE(fakes.freedScratch(fakes.scratch[0]));
+  EXPECT_EQ(nullptr, c.get()->fp8RsWidenScratch);
+  EXPECT_EQ(0u, c.get()->fp8RsWidenScratchBytes);
 }
 
 // Only this rank's busId disagrees, and i == j skips it, so :1823 breaks on the second row rather than the first.

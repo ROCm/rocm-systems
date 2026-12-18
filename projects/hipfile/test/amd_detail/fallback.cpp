@@ -10,6 +10,7 @@
 #include "file.h"
 #include "hip.h"
 #include "hipfile.h"
+#include "hipfile-span.h"
 #include "hipfile-test.h"
 #include "hipfile-warnings.h"
 #include "io.h"
@@ -22,18 +23,19 @@
 #include "msys.h"
 #include "state.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
 #include <cerrno>
 #include <climits>
 #include <cstdint>
-#include <cstring>
 #include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
@@ -117,7 +119,8 @@ struct FallbackIo : public HipFileOpened {
     {
         (void)kind;
         (void)stream;
-        memcpy(dst, src, count);
+        std::ranges::copy(spanFromPointer(static_cast<const uint8_t *>(src), count),
+                          spanFromPointer(static_cast<uint8_t *>(dst), count).begin());
         return hipSuccess;
     }
 };
@@ -329,8 +332,8 @@ struct FallbackWrite : public FallbackIo {
             file_data.resize(uoffset + count);
         }
 
-        if (count > 0)
-            memcpy(file_data.data() + uoffset, buf, count);
+        std::ranges::copy(spanFromPointer(static_cast<const uint8_t *>(buf), count),
+                          std::span{file_data}.subspan(uoffset).begin());
 
         return static_cast<ssize_t>(count);
     }
@@ -548,8 +551,8 @@ struct FallbackRead : public FallbackIo {
             count = file_data.size() - uoffset;
         }
 
-        if (count > 0)
-            memcpy(buf, file_data.data() + uoffset, count);
+        std::ranges::copy(std::span{file_data}.subspan(uoffset, count),
+                          spanFromPointer(static_cast<uint8_t *>(buf), count).begin());
 
         return static_cast<ssize_t>(count);
     }

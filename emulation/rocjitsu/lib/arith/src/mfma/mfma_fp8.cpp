@@ -33,7 +33,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   using namespace rocjitsu::arith;
 
   if (int error = validate(flags, controls & ~0x3ffULL,
-                           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+                           kMatrixIgnoredFpFlags | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
   // Only the captured gfx942 forms with default source controls are qualified.
@@ -42,150 +42,166 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       constexpr MfmaGfx942Format format =
           Bf8A ? (Bf8B ? MfmaGfx942Format::Bf8Bf8 : MfmaGfx942Format::Bf8Fp8)
                : (Bf8B ? MfmaGfx942Format::Fp8Bf8 : MfmaGfx942Format::Fp8Fp8);
-      const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
+      const bool no_inf_nan = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
         mfma_gfx942_exact_x86_64_v4<format, M, K, 1>(d, a, b, c);
-        return RJ_ARITH_SUCCESS;
+        return RJ_INTERNAL_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
         mfma_gfx942_exact_x86_64_v3<format, M, K, 1>(d, a, b, c);
-        return RJ_ARITH_SUCCESS;
+        return RJ_INTERNAL_ARITH_SUCCESS;
       }
 #endif
       mfma_gfx942_exact(format, M, K, 1, no_inf_nan, d, a, b, c);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4) &&
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_ZEN4) &&
       mfma_fp8_x86_64_v4_bf16<M, K, Bf8A, Bf8B, Fnuz>(controls, d, a, b, c)) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     mfma_fp8_x86_64_v4<M, K, Bf8A, Bf8B, Fnuz>(controls, d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     mfma_fp8_x86_64_v3<M, K, Bf8A, Bf8B, Fnuz>(controls, d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   evaluate_scalar<M, K, Bf8A, Bf8B, Fnuz>(controls, d, a, b, c);
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
 // Evaluate 16x16x32 MFMA with FNUZ FP8/FP8 factors.
-int rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<16, 32, false, false, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 16x16x32 MFMA with OCP FP8/FP8 factors.
-int rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<16, 32, false, false, false>(flags, controls, d, a, b, c);
 }
 // Evaluate 16x16x32 MFMA with FNUZ FP8/BF8 factors.
-int rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<16, 32, false, true, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 16x16x32 MFMA with OCP FP8/BF8 factors.
-int rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<16, 32, false, true, false>(flags, controls, d, a, b, c);
 }
 // Evaluate 16x16x32 MFMA with FNUZ BF8/FP8 factors.
-int rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<16, 32, true, false, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 16x16x32 MFMA with OCP BF8/FP8 factors.
-int rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<16, 32, true, false, false>(flags, controls, d, a, b, c);
 }
 // Evaluate 16x16x32 MFMA with FNUZ BF8/BF8 factors.
-int rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<16, 32, true, true, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 16x16x32 MFMA with OCP BF8/BF8 factors.
-int rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<16, 32, true, true, false>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with FNUZ FP8/FP8 factors.
-int rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<32, 16, false, false, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with OCP FP8/FP8 factors.
-int rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<32, 16, false, false, false>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with FNUZ FP8/BF8 factors.
-int rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<32, 16, false, true, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with OCP FP8/BF8 factors.
-int rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<32, 16, false, true, false>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with FNUZ BF8/FP8 factors.
-int rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<32, 16, true, false, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with OCP BF8/FP8 factors.
-int rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<32, 16, true, false, false>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with FNUZ BF8/BF8 factors.
-int rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64(uint64_t flags, uint64_t controls,
+                                                      uint32_t *const *d, const uint32_t *const *a,
+                                                      const uint32_t *const *b,
+                                                      const uint32_t *const *c) {
   return evaluate<32, 16, true, true, true>(flags, controls, d, a, b, c);
 }
 // Evaluate 32x32x16 MFMA with OCP BF8/BF8 factors.
-int rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
+int rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950(uint64_t flags, uint64_t controls,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *const *b,
+                                                             const uint32_t *const *c) {
   return evaluate<32, 16, true, true, false>(flags, controls, d, a, b, c);
 }

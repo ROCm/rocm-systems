@@ -252,6 +252,50 @@ that dispatch. The structured `RACE` header and `END_RACE` delimiter let
 tools consume individual reports as they are emitted, including in runs
 that exit before the plugin writes its summary.
 
+## Trace a workgroup
+
+To follow LDS accesses, waits, and barriers across every wave of one workgroup,
+add a `trace` object to the race plugin configuration:
+
+```json
+{
+  "wait_checking": "on",
+  "require_all_plugins": true,
+  "plugins": {
+    "race": { "trace": { "dispatch": 2, "workgroup": 0 } }
+  }
+}
+```
+
+Use the `dispatch` ID from the `RACE` header. The command processor assigns it
+when it admits a packet, and each XCD has its own ID sequence. The ID follows
+the dispatch through workgroup scheduling and completion. Across runs it can
+vary if the command processor admits packets from independent queues in a
+different order, the runtime submits different packets, or the XCD topology
+changes. To reuse an ID from a report, keep the launch sequence and device
+configuration the same.
+`workgroup` is the zero-based linear workgroup ID. Both selectors are
+unsigned 32-bit integers.
+
+The race plugin writes `TRACE` lines to the same sink as its `RACE` reports.
+Each instruction record has the workgroup-local wave index, PC, and EXEC.
+LDS ranges are half-open intervals in the CU's LDS backing. A pair of
+nonadjacent accesses can print `ranges=[0,4),[16,20)`. Routed ranges describe
+the requested LDS bytes at issue. Barrier signal and pass records show when
+those events occurred and identify the barrier round, including when a wave
+passes its wait later. The `barrier` filter records barrier-state reads, DS
+barrier-arrive instructions, and Global Wave Sync (GWS) operations at issue.
+A `barrier_arrive` record shows an LDS barrier-cell update when it takes
+effect, with its source, cell byte range, and whether it completed the phase.
+This includes arrivals triggered by tensor DMA completion. Tensor DMA uses a
+descriptor to compute its LDS ranges at issue, independently of EXEC. A
+transfer can have empty ranges and still occupy a TENSORcnt slot.
+
+The optional `events` array defaults to `["lds", "wait", "barrier"]`. Use
+`["wait", "barrier"]` for just synchronization, or add `"instruction"` to see
+every instruction, including those without an LDS byte record. Omitting
+`trace` disables these records.
+
 ## What is a race?
 
 A race occurs when the value read from a register or LDS memory is 'ambiguous'
@@ -465,6 +509,46 @@ These rules describe the detector's explicit signal/wait model. Other
 protocols, such as polling a publication flag or a necessary reduction of a
 named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
 not recognized as handoffs by this model.
+
+A wave can also observe signals without waiting. Bits 22:16 of the state
+returned by `s_get_barrier_state` give the number of signals the round in
+progress has counted (CDNA5 ISA 5.6, Table 22). A wave that reads the count
+acquires what those signals released, as passing the wait acquires a completed
+round. This recognizes a consumer that polls for a producer's arrival before
+supplying its own.
+
+```asm
+; wave 0, producer
+    ds_store_b32 v0, v1
+    s_wait_dscnt 0
+    s_barrier_signal 1
+    s_barrier_wait 1
+
+; wave 1, consumer
+poll:
+    s_get_barrier_state s0, 1
+    s_wait_kmcnt 0
+    s_and_b32 s0, s0, 0x7f0000
+    s_cmp_lg_u32 s0, 0x10000
+    s_cbranch_scc1 poll
+
+    ds_load_b32 v2, v0  ; ordered
+    s_barrier_signal 1
+    s_barrier_wait 1
+```
+
+Named barrier 1 has member count two, so the round cannot complete, and the
+count cannot reset, until wave 1 signals after its load. A count of one
+therefore identifies wave 0's signal, which followed its completed store. If
+wave 0 signalled before `s_wait_dscnt 0`, the same count would not order the
+store, and the load is reported.
+
+Only the reading wave acquires, and only the signals counted when it reads.
+A count read before the producer's signal acquires nothing, and a signal
+from another producer counted after the read is not acquired. A read of a
+count that a completion has reset acquires nothing either. Reads of a cluster
+barrier's count do not acquire, because ordering between workgroups is not
+modeled.
 
 The ordering recorded by a counted barrier depends on which signals reached
 its threshold in this execution. For example, A and B each complete a write
@@ -962,6 +1046,12 @@ The original
   mode except unaligned (CDNA5 ISA 3.3.4.1), but the ISA does not say whether
   async copies follow that rule, so neither the emulator nor the detector
   applies it to them.
+
+- **Barrier signal counts**: a wave acquires the counted signals when its
+  `s_get_barrier_state` executes, whether or not it then waits for the result
+  and tests the count. A wave that reads the count, ignores it and uses the
+  data is reported only if the read ran before the producer's signal, which
+  depends on how the simulator interleaves the waves.
 
 - **LDS barrier cells**:
   - A wave acquires a cell's completed phases when it reads the cell, whether
