@@ -1103,12 +1103,20 @@ class SetValueCommands:
                 if error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED:
                     # NOT_SUPPORTED covers both "unsupported on this
                     # device/platform" and a driver-enforced parameter
-                    # dependency (e.g. ramp-down requires PS already enabled);
-                    # the CLI does not special-case which one failed.
+                    # dependency; host_control_enabled is common enough to
+                    # call out by name when it's the culprit.
+                    host_control_hint = ""
+                    try:
+                        if not amdsmi_interface.amdsmi_get_power_stabilization_info(args.gpu)[
+                            "host_control_enabled"
+                        ]:
+                            host_control_hint = "; host control is currently disabled"
+                    except amdsmi_exception.AmdSmiLibraryException:
+                        pass
                     out = (
                         f"[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set {field_name} to "
                         f"{value}: not supported on this device or platform, a "
-                        "dependent setting may be unmet"
+                        f"dependent setting may be unmet{host_control_hint}"
                     )
                 elif error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
                     out = (
