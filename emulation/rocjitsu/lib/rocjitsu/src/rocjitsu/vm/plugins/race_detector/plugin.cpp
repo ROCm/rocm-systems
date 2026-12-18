@@ -172,6 +172,21 @@ bool is_buffer_load(const Instruction &inst) {
          inst.amdgpu_memory_kind() == amdgpu::MemoryKind::Load;
 }
 
+// Return the operand that preserves every LDS word for a non-returning atomic
+// (CDNA5 ISA 11.2.1). Another wave order could change the word seen at issue.
+std::optional<uint32_t> cdna5_ds_identity(amdgpu::Operation operation) {
+  switch (operation) {
+  case amdgpu::Operation::DS_OR_B32:
+  case amdgpu::Operation::DS_XOR_B32:
+  case amdgpu::Operation::DS_ADD_U32:
+    return 0;
+  case amdgpu::Operation::DS_AND_B32:
+    return 0xffffffffu;
+  default:
+    return std::nullopt;
+  }
+}
+
 /// Ordinary buffer loads retain their counter slot when TYPE suppresses data.
 /// Other mismatched VBUFFER operations remain conservatively uncounted pending
 /// validation of their counter behavior; that omission can cause false positives.
@@ -1342,11 +1357,12 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
                  ? d.elem_size
                  : 0;
     };
-    const bool checkZeroOr = d.atomic_op == amdgpu::AtomicOp::OR &&
-                             arch == rocjitsu::IsaFamily::Cdna5 &&
-                             inst.amdgpu_operation() == amdgpu::Operation::DS_OR_B32 &&
-                             d.store_data.size() == wf.wf_size() * sizeof(uint32_t);
-    uint64_t zeroOrLanes = 0;
+    std::optional<uint32_t> identity;
+    if (ldsAccess.read_modify_write && arch == rocjitsu::IsaFamily::Cdna5 &&
+        d.store_data.size() == wf.wf_size() * sizeof(uint32_t)) {
+      identity = cdna5_ds_identity(inst.amdgpu_operation());
+    }
+    uint64_t identityLanes = 0;
     const bool secondAccess = d.has_second_ds_address(wf.cu().arch(), ldsMask);
     IntervalSet src2Reads;
     const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr,
@@ -1385,13 +1401,12 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
           continue;
         }
         laneBytes[set][lane] = static_cast<uint32_t>(bytes);
-        // A non-returning OR of zero neither changes the word nor exposes its old
-        // value (CDNA5 ISA 11.2.1). Keep the access for ordering, not data conflicts.
-        if (checkZeroOr && atomicWidth(address, bytes)) {
+        // Identity lanes still count for ordering and tracing, but not data conflicts.
+        if (identity && atomicWidth(address, bytes) == sizeof(uint32_t)) {
           uint32_t operand;
           std::memcpy(&operand, d.store_data.data() + lane * sizeof(operand), sizeof(operand));
-          if (operand == 0) {
-            zeroOrLanes |= uint64_t{1} << lane;
+          if (operand == *identity) {
+            identityLanes |= uint64_t{1} << lane;
             continue;
           }
         }
@@ -1402,18 +1417,17 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
       }
     }
     intervals.finalize();
-    ldsAccess.has_access_outside_intervals = zeroOrLanes != 0;
+    ldsAccess.has_access_outside_intervals = identityLanes != 0;
     const auto conflictBytes = [&](size_t set, uint32_t lane) {
-      return zeroOrLanes & (uint64_t{1} << lane) ? 0 : static_cast<int>(laneBytes[set][lane]);
+      return identityLanes & (uint64_t{1} << lane) ? 0 : static_cast<int>(laneBytes[set][lane]);
     };
     if (traces(wf, TraceLds)) {
       const auto direction = ldsAccess.read_modify_write ? "read_write"
                              : d.is_load                 ? "read"
                                                          : "write";
-      if (zeroOrLanes != 0) {
-        // The trace includes every physical DS access, including zero OR lanes.
+      if (identityLanes != 0) {
         IntervalSet traceRanges = intervals;
-        for (uint64_t lanes = zeroOrLanes; lanes; lanes &= lanes - 1) {
+        for (uint64_t lanes = identityLanes; lanes; lanes &= lanes - 1) {
           const unsigned lane = std::countr_zero(lanes);
           const auto address = d.per_lane_addr[lane];
           traceRanges.append(static_cast<int>(address),
