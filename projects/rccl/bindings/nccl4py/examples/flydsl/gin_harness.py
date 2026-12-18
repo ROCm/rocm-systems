@@ -522,7 +522,8 @@ def pattern(rank: int, nbytes: int, device) -> torch.Tensor:
 class GinRank:
     """One rank's communicator, window, device communicator and scratch."""
 
-    def __init__(self, rank: int, nranks: int, uid, slot_bytes: int, backend: str):
+    def __init__(self, rank: int, nranks: int, uid, slot_bytes: int, backend: str,
+                 world_gin_barriers: int = 0):
         self.rank, self.nranks, self.slot = rank, nranks, slot_bytes
         self.device = torch.device("cuda", rank % torch.cuda.device_count())
         torch.cuda.set_device(self.device)
@@ -547,6 +548,7 @@ class GinRank:
                 gin_context_count=1,
                 gin_signal_count=NUM_SIGNALS,
                 gin_counter_count=1,
+                world_gin_barrier_count=world_gin_barriers or None,
             )
         else:
             reqs = nccl.NCCLDevCommRequirements()
