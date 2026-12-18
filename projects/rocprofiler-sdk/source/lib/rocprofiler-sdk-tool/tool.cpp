@@ -3488,7 +3488,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         rocprofiler_callback_tracing_cb_t   callback = nullptr;
     };
 
-    for(auto&& itr : {callback_service_config{tool::get_config().kernel_trace,
+    for(auto&& itr : {callback_service_config{tool::get_config().kernel_trace &&
+                                                  !tool::get_config().kernel_trace_fast_path,
                                               ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
                                               dummy_callback_tracing_callback},
                       callback_service_config{tool::get_config().memory_copy_trace,
@@ -3760,110 +3761,118 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         if(!defer_counter_start) start_context(counter_collection_ctx, "SPM counter collection");
     }
 
-    // The ROCTx region stack is only read by set_kernel_rename_and_stream_correlation_id for
-    // kernel dispatch records, and the tracing wraps every ROCTx mark/range call, so only enable
-    // it when one of those records is collected.
-    const auto& rename_cfg         = tool::get_config();
-    const bool  needs_roctx_region = rename_cfg.kernel_rename || rename_cfg.kernel_trace ||
-                                    rename_cfg.counter_collection ||
-                                    rename_cfg.spm_counter_collection || rename_cfg.kernel_replay;
-    if(needs_roctx_region && core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API))
+    // Lite trace rejects MARKER_CORE_RANGE_API, HIP_STREAM, HIP_GRAPH, and
+    // RUNTIME_INITIALIZATION. kernel_trace is true while lite is on, so the
+    // predicates below would otherwise configure those kinds and fatal.
+    if(!tool::get_config().lite_trace)
     {
-        auto rename_ctx            = rocprofiler_context_id_t{0};
-        auto marker_core_api_kinds = std::array<rocprofiler_tracing_operation_t, 2>{
-            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxMarkA,
-            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA,
-        };
+        // The ROCTx region stack is only read by set_kernel_rename_and_stream_correlation_id for
+        // kernel dispatch records, and the tracing wraps every ROCTx mark/range call, so only
+        // enable it when one of those records is collected.
+        const auto& rename_cfg = tool::get_config();
+        const bool  needs_roctx_region =
+            rename_cfg.kernel_rename || rename_cfg.kernel_trace || rename_cfg.counter_collection ||
+            rename_cfg.spm_counter_collection || rename_cfg.kernel_replay;
+        if(needs_roctx_region &&
+           core_supports_kind(ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API))
+        {
+            auto rename_ctx            = rocprofiler_context_id_t{0};
+            auto marker_core_api_kinds = std::array<rocprofiler_tracing_operation_t, 2>{
+                ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxMarkA,
+                ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA,
+            };
 
-        ROCPROFILER_CALL(rocprofiler_create_context(&rename_ctx), "failed to create context");
+            ROCPROFILER_CALL(rocprofiler_create_context(&rename_ctx), "failed to create context");
 
-        ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
-                                                 rename_ctx,
-                                                 ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API,
-                                                 marker_core_api_kinds.data(),
-                                                 marker_core_api_kinds.size(),
-                                                 callbacks.kernel_rename,
-                                                 nullptr),
-                                             ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API),
-                         "callback tracing service failed to configure");
+            ROCPROFILER_CALL(
+                skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
+                                        rename_ctx,
+                                        ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API,
+                                        marker_core_api_kinds.data(),
+                                        marker_core_api_kinds.size(),
+                                        callbacks.kernel_rename,
+                                        nullptr),
+                                    ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API),
+                "callback tracing service failed to configure");
 
-        start_context(rename_ctx, "kernel rename");
-    }
+            start_context(rename_ctx, "kernel rename");
+        }
 
-    // Track stream ID information via callback service. The stream stack is only read by
-    // set_kernel_rename_and_stream_correlation_id for the records below, and the tracing wraps
-    // every HIP function taking a stream, so only enable it when one of those is collected.
-    const auto& cfg              = tool::get_config();
-    const bool  needs_stream_ids = cfg.kernel_trace || cfg.memory_copy_trace ||
-                                  cfg.memory_allocation_trace || cfg.hip_runtime_api_trace ||
-                                  cfg.hip_event_trace || cfg.counter_collection ||
-                                  cfg.spm_counter_collection || cfg.kernel_replay;
-    if(needs_stream_ids && core_supports_kind(ROCPROFILER_CALLBACK_TRACING_HIP_STREAM))
-    {
-        auto hip_stream_display_ctx = rocprofiler_context_id_t{0};
+        // Track stream ID information via callback service. The stream stack is only read by
+        // set_kernel_rename_and_stream_correlation_id for the records below, and the tracing wraps
+        // every HIP function taking a stream, so only enable it when one of those is collected.
+        const auto& cfg              = tool::get_config();
+        const bool  needs_stream_ids = cfg.kernel_trace || cfg.memory_copy_trace ||
+                                      cfg.memory_allocation_trace || cfg.hip_runtime_api_trace ||
+                                      cfg.hip_event_trace || cfg.counter_collection ||
+                                      cfg.spm_counter_collection || cfg.kernel_replay;
+        if(needs_stream_ids && core_supports_kind(ROCPROFILER_CALLBACK_TRACING_HIP_STREAM))
+        {
+            auto hip_stream_display_ctx = rocprofiler_context_id_t{0};
 
-        ROCPROFILER_CALL(rocprofiler_create_context(&hip_stream_display_ctx),
-                         "failed to create hip stream context");
+            ROCPROFILER_CALL(rocprofiler_create_context(&hip_stream_display_ctx),
+                             "failed to create hip stream context");
 
-        ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
-                                                 hip_stream_display_ctx,
-                                                 ROCPROFILER_CALLBACK_TRACING_HIP_STREAM,
-                                                 nullptr,
-                                                 0,
-                                                 callbacks.hip_stream,
-                                                 nullptr),
-                                             ROCPROFILER_CALLBACK_TRACING_HIP_STREAM),
-                         "hip stream tracing configure failed");
+            ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
+                                                     hip_stream_display_ctx,
+                                                     ROCPROFILER_CALLBACK_TRACING_HIP_STREAM,
+                                                     nullptr,
+                                                     0,
+                                                     callbacks.hip_stream,
+                                                     nullptr),
+                                                 ROCPROFILER_CALLBACK_TRACING_HIP_STREAM),
+                             "hip stream tracing configure failed");
 
-        start_context(hip_stream_display_ctx, "hip stream");
-    }
+            start_context(hip_stream_display_ctx, "hip stream");
+        }
 
-    // Enable HIP graph attribution whenever any consumer can carry graph-attributed records:
-    // kernel-dispatch / memory-copy / hip-graph tracing. The per-thread stack push/pop is
-    // cheap and the alternative leaves graph_exec_id/graph_node_id empty on KERNEL_DISPATCH
-    // and MEMORY_COPY records even though the data is available.
-    if((tool::get_config().hip_graph_trace || tool::get_config().kernel_trace ||
-        tool::get_config().memory_copy_trace) &&
-       core_supports_kind(ROCPROFILER_CALLBACK_TRACING_HIP_GRAPH))
-    {
-        auto hip_graph_display_ctx = rocprofiler_context_id_t{0};
+        // Enable HIP graph attribution whenever any consumer can carry graph-attributed records:
+        // kernel-dispatch / memory-copy / hip-graph tracing. The per-thread stack push/pop is
+        // cheap and the alternative leaves graph_exec_id/graph_node_id empty on KERNEL_DISPATCH
+        // and MEMORY_COPY records even though the data is available.
+        if((tool::get_config().hip_graph_trace || tool::get_config().kernel_trace ||
+            tool::get_config().memory_copy_trace) &&
+           core_supports_kind(ROCPROFILER_CALLBACK_TRACING_HIP_GRAPH))
+        {
+            auto hip_graph_display_ctx = rocprofiler_context_id_t{0};
 
-        ROCPROFILER_CALL(rocprofiler_create_context(&hip_graph_display_ctx),
-                         "failed to create hip graph context");
+            ROCPROFILER_CALL(rocprofiler_create_context(&hip_graph_display_ctx),
+                             "failed to create hip graph context");
 
-        ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
-                                                 hip_graph_display_ctx,
-                                                 ROCPROFILER_CALLBACK_TRACING_HIP_GRAPH,
-                                                 nullptr,
-                                                 0,
-                                                 callbacks.hip_graph,
-                                                 nullptr),
-                                             ROCPROFILER_CALLBACK_TRACING_HIP_GRAPH),
-                         "hip graph tracing configure failed");
+            ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
+                                                     hip_graph_display_ctx,
+                                                     ROCPROFILER_CALLBACK_TRACING_HIP_GRAPH,
+                                                     nullptr,
+                                                     0,
+                                                     callbacks.hip_graph,
+                                                     nullptr),
+                                                 ROCPROFILER_CALLBACK_TRACING_HIP_GRAPH),
+                             "hip graph tracing configure failed");
 
-        start_context(hip_graph_display_ctx, "hip graph");
-    }
+            start_context(hip_graph_display_ctx, "hip graph");
+        }
 
-    // Track if HIP runtime has been initialized via runtime_intialization service
-    if(core_supports_kind(ROCPROFILER_CALLBACK_TRACING_RUNTIME_INITIALIZATION))
-    {
-        auto runtime_initialization_ctx = rocprofiler_context_id_t{0};
+        // Track if HIP runtime has been initialized via runtime_intialization service
+        if(core_supports_kind(ROCPROFILER_CALLBACK_TRACING_RUNTIME_INITIALIZATION))
+        {
+            auto runtime_initialization_ctx = rocprofiler_context_id_t{0};
 
-        ROCPROFILER_CALL(rocprofiler_create_context(&runtime_initialization_ctx),
-                         "failed to create runtime initialization context");
+            ROCPROFILER_CALL(rocprofiler_create_context(&runtime_initialization_ctx),
+                             "failed to create runtime initialization context");
 
-        ROCPROFILER_CALL(
-            skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
-                                    runtime_initialization_ctx,
-                                    ROCPROFILER_CALLBACK_TRACING_RUNTIME_INITIALIZATION,
-                                    nullptr,
-                                    0,
-                                    runtime_initialization_callback,
-                                    nullptr),
-                                ROCPROFILER_CALLBACK_TRACING_RUNTIME_INITIALIZATION),
-            "runtime initialization tracing configure failed");
+            ROCPROFILER_CALL(
+                skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
+                                        runtime_initialization_ctx,
+                                        ROCPROFILER_CALLBACK_TRACING_RUNTIME_INITIALIZATION,
+                                        nullptr,
+                                        0,
+                                        runtime_initialization_callback,
+                                        nullptr),
+                                    ROCPROFILER_CALLBACK_TRACING_RUNTIME_INITIALIZATION),
+                "runtime initialization tracing configure failed");
 
-        start_context(runtime_initialization_ctx, "runtime initialization");
+            start_context(runtime_initialization_ctx, "runtime initialization");
+        }
     }
 
     // Kernel replay: collect every --pmc counter group within a single application run by replaying
@@ -3893,7 +3902,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         start_context(kernel_replay_ctx, "kernel replay");
     }
 
-    if(tool::get_config().benchmark_mode != tool::config::benchmark::execution_profile)
+    if(tool::get_config().benchmark_mode != tool::config::benchmark::execution_profile &&
+       !tool::get_config().lite_trace)
     {
         auto external_corr_id_request_kinds =
             std::vector<rocprofiler_external_correlation_id_request_kind_t>{};
@@ -4417,8 +4427,13 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
                              rocjpeg_output.get_generator());
     }
 
-    if(tool::get_config().rocpd_output && outdata.num_output > 0 &&
-       outdata.num_bytes >= tool::get_config().minimum_output_bytes)
+    const auto force_fast_rocpd_output =
+        (tool::get_config().kernel_trace && tool::get_config().kernel_trace_fast_path &&
+         tool::get_config().rocpd_output);
+
+    if(tool::get_config().rocpd_output &&
+       ((outdata.num_output > 0 && outdata.num_bytes >= tool::get_config().minimum_output_bytes) ||
+        force_fast_rocpd_output))
     {
         tool::write_rocpd(tool::get_config(),
                           *tool_metadata,
