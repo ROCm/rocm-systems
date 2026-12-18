@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/config/checkpoint.h"
+#include "rocjitsu/code/kernel_descriptor_rsrc3.h"
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/gfx10_checkpoint_resources.h"
@@ -793,10 +794,8 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           }
           if (!gfx10) {
             record.add_num_vgprs(w->num_vgprs());
-            if (cu->arch() == IsaFamily::Rdna3 || cu->arch() == IsaFamily::Rdna3_5) {
-              record.add_gfx11_shared_vgprs(w->shared_vgprs().count);
-            }
           }
+          record.add_shared_vgpr_count(w->shared_vgprs().count);
           if (cdna4 || cdna3_wave || cu->arch() == rocjitsu::IsaFamily::Cdna2) {
             record.add_accum_vgpr_base(w->accum_vgpr_base());
           }
@@ -1293,11 +1292,11 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
 
           const uint32_t wave_size =
               wf_state->kernel_wave_size() == 0 ? cu->wf_size() : wf_state->kernel_wave_size();
-          const uint32_t shared = wf_state->gfx11_shared_vgprs();
-          if (shared && ((cu->arch() != IsaFamily::Rdna3 && cu->arch() != IsaFamily::Rdna3_5) ||
-                         wave_size != 64 || shared % 8 || shared > 120 || shared >= num_vgprs ||
-                         num_vgprs > 256)) {
-            return emit_error.emit() << "Invalid GFX11 checkpoint shared VGPR allocation";
+          const uint32_t shared = wf_state->shared_vgpr_count();
+          if (shared &&
+              (!rsrc3_layout_has_shared_vgpr_count(rsrc3_layout(cu->arch())) || wave_size != 64 ||
+               shared % 8 || shared > 120 || shared >= num_vgprs || num_vgprs > 256)) {
+            return emit_error.emit() << "Invalid checkpoint shared VGPR allocation";
           }
           const flatbuffers::Optional<uint32_t> scratch_id = wf_state->shader_engine_scratch_id();
           // A CU that keeps fixed scratch IDs could hand the restored wave's

@@ -39,7 +39,6 @@ table Gfx10WaveResources {
   queue_packet_id: uint;
   vgpr_count: uint;
   self_halted: bool;
-  shared_vgpr_count: uint;
 }
 
 table Gfx10CuResources {
@@ -175,7 +174,7 @@ table WavefrontState {
   // refuses such a wave, and restoring refuses the field, because restored
   // CUs keep fixed IDs.
   shader_engine_scratch_id: uint32 = null;
-  gfx11_shared_vgprs: uint32; // Upper VGPRs shared by both halves of a Wave64.
+  shared_vgpr_count: uint32; // Upper VGPRs shared by both halves of a Wave64.
 }
 
 /// Serialized state of a compute unit.
