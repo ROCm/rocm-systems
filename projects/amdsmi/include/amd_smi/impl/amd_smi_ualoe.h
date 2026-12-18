@@ -28,10 +28,8 @@ amdsmi_status_t get_physical_acc_id_from_ualoe(amd::smi::AMDSmiGPUDevice* device
  *  fabric, so it reports the same physical identifier as UALink-equipped
  *  hardware.
  *
- *  @note Gated on @p has_ualink rather than physical_acc_id's UINT32_MAX
- *  sentinel, since a UALoE session that merely failed to open on
- *  fabric-equipped hardware also leaves that sentinel and must not be
- *  mistaken for "no fabric".
+ *  @note Gated on @p has_ualink, not physical_acc_id's UINT32_MAX sentinel, so
+ *  a UALoE session that merely failed to open is not mistaken for "no fabric".
  *
  *  @param[in] has_ualink Whether the device has a UALink fabric; see
  *  AMDSmiGPUDevice::device_has_ualink().
