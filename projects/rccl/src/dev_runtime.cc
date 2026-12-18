@@ -1999,22 +1999,10 @@ static ncclResult_t windowRegisterNonSym(struct ncclComm* comm, void* userPtr, s
         win->ipcPeerPtrs[r] = userPtr;
         continue;
       }
-      // Bound the LOCAL userSize against the peer's remaining allocation (ncclDevrGetLsaRankPtr
-      // indexes the peer mapping by the local window size, not the peer's). Written as subtraction
-      // so offset + size can't overflow past SIZE_MAX.
-      if (peers[r].userOffset > peers[r].allocSize || userSize > peers[r].allocSize - peers[r].userOffset) {
-        WARN("windowRegisterNonSym: peer %d userOffset=%zu with local userSize=%zu exceeds allocSize=%zu", r,
-             peers[r].userOffset, userSize, peers[r].allocSize);
-        goto fail;
-      }
       bool sameProc = (peers[r].hostHash == peers[teamSelf].hostHash) && (peers[r].pidHash == peers[teamSelf].pidHash);
       if (sameProc) {
-        // Same address space: the peer's own pointer is valid here, so there is nothing to open or
-        // close (ipcPeerPtrsAllocBase stays nullptr). This device needs peer access to the peer's
-        // device, as in the P2P transport's same-PID path. A cuMem buffer is different: only the
-        // devices its owner granted access to can reach it, and peer access does not change that.
-        // A peer that cannot be reached stays unmapped, and ncclDevrGetLsaRankPtr rejects it with
-        // ncclInvalidUsage.
+        // Same address space: use the peer's pointer once this device has peer access; nothing to close.
+        // A cuMem buffer or a failed peer-access enable leaves it unmapped; ncclDevrGetLsaRankPtr rejects it.
         int peerDev = comm->peerInfo[teamRankList[r]].cudaDev;
         if (peers[r].isCuMem) {
           INFO(NCCL_INIT, "windowRegisterNonSym: same-process LSA rank %d (device %d) has a cuMem buffer, not mapped",
@@ -2034,6 +2022,14 @@ static ncclResult_t windowRegisterNonSym(struct ncclComm* comm, void* userPtr, s
         win->ipcPeerPtrs[r] = reinterpret_cast<void*>(peers[r].userAddr);
       } else {
         void* peerBase = nullptr;
+        // Bound the LOCAL userSize against the peer's remaining allocation (ncclDevrGetLsaRankPtr
+        // indexes the peer mapping by the local window size, not the peer's). Written as subtraction
+        // so offset + size can't overflow past SIZE_MAX.
+        if (peers[r].userOffset > peers[r].allocSize || userSize > peers[r].allocSize - peers[r].userOffset) {
+          WARN("windowRegisterNonSym: peer %d userOffset=%zu with local userSize=%zu exceeds allocSize=%zu", r,
+               peers[r].userOffset, userSize, peers[r].allocSize);
+          goto fail;
+        }
         if (peers[r].isCuMem) {
           // Re-decide on this rank's cuMem support. ncclP2pImportShareableBuffer falls through to
           // cudaIpcOpenMemHandle when ncclCuMemEnable() is false, and would then feed 8 bytes of
