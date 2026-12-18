@@ -4,6 +4,7 @@
 
 """Exercise corpus orchestration without compiling or launching GPU programs."""
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,42 @@ import tempfile
 import unittest
 
 SOURCE_DIR = Path(__file__).resolve().parents[2]
+
+
+class IrisConfigTest(unittest.TestCase):
+    def test_direct_links_cover_each_pair_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "config.json"
+            for target in ("gfx942", "gfx950", "gfx1250"):
+                for ranks in (2, 8):
+                    with self.subTest(target=target, ranks=ranks):
+                        subprocess.run(
+                            [
+                                sys.executable,
+                                str(SOURCE_DIR / "scripts/make-iris-config.py"),
+                                "--target",
+                                target,
+                                "--ranks",
+                                str(ranks),
+                                "--output",
+                                str(output),
+                            ],
+                            check=True,
+                        )
+                        system = json.loads(output.read_text())["system"]
+                        gpus = [gpu["id"] for gpu in system["nodes"][0]["gpus"]]
+                        self.assertEqual(len(set(gpus)), ranks)
+                        endpoints = {ep["id"]: ep["gpu"] for ep in system["endpoints"]}
+                        self.assertCountEqual(endpoints.values(), gpus)
+                        pairs = []
+                        for link in system["links"]:
+                            self.assertEqual(link["link_class"], "infinity_fabric")
+                            pairs.append(
+                                frozenset(endpoints[link[k]] for k in ("src", "dst"))
+                            )
+                        self.assertCountEqual(
+                            pairs, map(frozenset, itertools.combinations(gpus, 2))
+                        )
 
 
 class RunCorpusTests(unittest.TestCase):
