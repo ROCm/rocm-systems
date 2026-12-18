@@ -5,8 +5,8 @@
 
 These tests deliberately avoid anything that requires root, a build env, or
 network access -- they cover argument parsing, /etc/os-release detection,
-package-manager/format inference, package globbing, the wheel build command
-and the summarize step.
+package-manager/format inference, package globbing, the Clang compiler
+check, the wheel build command and the summarize step.
 
 Run with:  python3 -m unittest discover -s projects/amdsmi/tests/amdsmi_build
 """
@@ -14,9 +14,12 @@ Run with:  python3 -m unittest discover -s projects/amdsmi/tests/amdsmi_build
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -178,6 +181,189 @@ class LocatePackageTests(unittest.TestCase):
                 rab.locate_package(Path(td), "deb")
 
 
+def _write_tool(directory: Path, name: str, body: str = "exit 0") -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    tool = directory / name
+    tool.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    tool.chmod(0o755)
+
+
+class ClangToolchainPresentTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.bin = Path(self.tmpdir.name) / "bin"
+        self.bin.mkdir()
+
+    def _present(self, **extra_env) -> bool:
+        env = {k: v for k, v in os.environ.items() if k not in ("CC", "CXX")}
+        env["PATH"] = str(self.bin)
+        env.update(extra_env)
+        with mock.patch.dict(os.environ, env, clear=True):
+            return rab.clang_toolchain_present()
+
+    def test_amdclang_on_path_alone_is_not_enough(self):
+        # CMake looks for amdclang only under ROCm's LLVM, so even a working
+        # amdclang++ on PATH does not count (the CI images carry ccache links
+        # by that name).
+        _write_tool(self.bin, "amdclang++")
+        _write_tool(self.bin, "amdclang")
+        self.assertFalse(self._present())
+
+    def test_system_clang_pair_is_present(self):
+        _write_tool(self.bin, "clang++")
+        _write_tool(self.bin, "clang")
+        self.assertTrue(self._present())
+
+    def test_clang_without_c_driver_is_missing(self):
+        _write_tool(self.bin, "clang++")
+        self.assertFalse(self._present())
+
+    def test_clang_pair_that_does_not_run_is_missing(self):
+        _write_tool(self.bin, "clang++", "exit 1")
+        _write_tool(self.bin, "clang", "exit 1")
+        self.assertFalse(self._present())
+
+    def test_hipconfig_without_a_path_searches_path(self):
+        _write_tool(self.bin, "hipconfig", "true")
+        _write_tool(self.bin, "clang++")
+        _write_tool(self.bin, "clang")
+        self.assertTrue(self._present())
+
+    def test_cc_cxx_from_environment_skip_the_search(self):
+        self.assertTrue(self._present(CC="gcc", CXX="g++"))
+
+    def test_hipconfig_path_that_is_not_a_directory_searches_path(self):
+        # A stale HIP_PATH makes hipconfig print a directory that is gone.
+        _write_tool(self.bin, "clang++")
+        _write_tool(self.bin, "clang")
+        a_file = Path(self.tmpdir.name) / "file"
+        a_file.write_text("", encoding="utf-8")
+        for path in (Path(self.tmpdir.name) / "gone", a_file):
+            with self.subTest(path=path):
+                _write_tool(self.bin, "hipconfig", f"echo {path}")
+                self.assertTrue(self._present())
+
+    def test_rocm_install_searches_only_rocm_llvm(self):
+        rocm = Path(self.tmpdir.name) / "rocm"
+        rocm.mkdir()
+        _write_tool(self.bin, "hipconfig", f"echo {rocm}")
+        _write_tool(self.bin, "clang++")
+        _write_tool(self.bin, "clang")
+        self.assertFalse(self._present())
+        llvm_bin = rocm / "lib" / "llvm" / "bin"
+        _write_tool(llvm_bin, "amdclang++", "exit 1")
+        _write_tool(llvm_bin, "amdclang", "exit 1")
+        self.assertFalse(self._present())
+        _write_tool(llvm_bin, "clang++")
+        _write_tool(llvm_bin, "clang")
+        self.assertTrue(self._present())
+        _write_tool(llvm_bin, "amdclang++")
+        _write_tool(llvm_bin, "amdclang")
+        self.assertTrue(self._present())
+
+
+class InstallClangTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.bin = Path(self.tmpdir.name) / "bin"
+        self.bin.mkdir()
+        self.cfg = types.SimpleNamespace(
+            package_manager="apt", refresh_apt=False, retries=1, log_dir=Path(self.tmpdir.name)
+        )
+
+    def _install(self) -> mock.MagicMock:
+        env = {k: v for k, v in os.environ.items() if k not in ("CC", "CXX")}
+        env["PATH"] = str(self.bin)
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(rab, "run_command") as run_command:
+                rab.install_clang(self.cfg)
+        return run_command
+
+    def test_installs_distro_clang_when_none_works(self):
+        _write_tool(self.bin, "amdclang++", "exit 1")
+        _write_tool(self.bin, "amdclang", "exit 1")
+        run_command = self._install()
+        run_command.assert_called_once()
+        self.assertEqual(
+            run_command.call_args[0][0],
+            ["apt-get", "install", "-y", "--no-install-recommends", "clang"],
+        )
+
+    def test_dnf_installs_clang_with_the_shared_prefix(self):
+        self.cfg.package_manager = "dnf"
+        run_command = self._install()
+        run_command.assert_called_once()
+        self.assertEqual(
+            run_command.call_args[0][0],
+            ["dnf", "install", "-y", "--setopt=skip_if_unavailable=True", "clang"],
+        )
+
+    def test_skips_install_when_rocm_lacks_llvm(self):
+        # CMake searches only ROCm's LLVM once hipconfig finds ROCm.
+        (Path(self.tmpdir.name) / "rocm").mkdir()
+        _write_tool(self.bin, "hipconfig", f"echo {self.tmpdir.name}/rocm")
+        self._install().assert_not_called()
+
+    def test_installs_clang_when_hipconfig_path_is_not_a_directory(self):
+        _write_tool(self.bin, "hipconfig", f"echo {self.tmpdir.name}/gone")
+        self._install().assert_called_once()
+
+
+class CheckHardeningFlagsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.build = Path(self.tmpdir.name)
+
+    def _check(self, entries=None) -> str:
+        """Run the check; return its log, or raise what it raises."""
+        if entries is not None:
+            database = self.build / "compile_commands.json"
+            database.write_text(json.dumps(entries), encoding="utf-8")
+        try:
+            rab.check_hardening_flags(self.build, self.build / "logs")
+        finally:
+            log = self.build / "logs" / "check-hardening-flags.log"
+            self.log = log.read_text(encoding="utf-8") if log.exists() else ""
+        return self.log
+
+    def _entries(self, command):
+        return [
+            {"file": "/src/projects/amdsmi/src/amd_smi/amd_smi_utils.cc", "command": "c++ -c"},
+            {"file": "/src/projects/amdsmi/src/amd_smi/amd_smi.cc", "command": command},
+        ]
+
+    def test_passes_with_the_stack_protector(self):
+        log = self._check(self._entries("g++ -O2 -fstack-protector-all -Wcast-align -c x.cc"))
+        self.assertTrue(log.startswith("OK"))
+
+    def test_fails_without_it(self):
+        # What GCC builds compiled with while each flag had its own export, plus
+        # the weaker -fstack-protector-strong that distro flags often add.
+        with self.assertRaises(rab.CommandError):
+            self._check(
+                self._entries("g++ -fstack-protector-strong -Werror=stringop-overflow -c x.cc")
+            )
+        self.assertIn("no -fstack-protector-all", self.log)
+
+    def test_fails_without_amd_smi_cc_or_a_compile_database(self):
+        with self.assertRaises(rab.CommandError):
+            self._check()
+        self.assertIn("cannot read", self.log)
+        with self.assertRaises(rab.CommandError):
+            self._check([])
+        self.assertIn("no entry for src/amd_smi/amd_smi.cc", self.log)
+
+    def test_reads_the_arguments_form(self):
+        entry = {
+            "file": "/src/src/amd_smi/amd_smi.cc",
+            "arguments": ["c++", "-fstack-protector-all"],
+        }
+        self.assertTrue(self._check([entry]).startswith("OK"))
+
+
 class SummarizeTests(unittest.TestCase):
     def test_pass_case(self):
         with tempfile.TemporaryDirectory() as td:
@@ -257,7 +443,7 @@ class SummarizeTests(unittest.TestCase):
 
 
 class BuildWheelTests(unittest.TestCase):
-    def _build_commands(self, version_info, setuptools_major=84):
+    def _build_commands(self, version_info, setuptools_major=84, check_error=None):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
         tmp = Path(tmpdir.name)
@@ -281,13 +467,19 @@ class BuildWheelTests(unittest.TestCase):
             upgrade_from=None,
             python_interpreters=None,
         )
-        commands = {}
+        commands = self.commands = {}
 
         def record(cmd, *, name, **_kwargs):
             commands[name] = list(cmd)
 
+        def check(build_dir, _log_dir):
+            commands["check-hardening-flags"] = [str(build_dir)]
+            if check_error:
+                raise check_error
+
         for patcher in (
             mock.patch.object(rab, "run_command", record),
+            mock.patch.object(rab, "check_hardening_flags", check),
             mock.patch.object(rab, "_mark_safe_git_dir"),
             mock.patch.object(rab, "setuptools_major", return_value=setuptools_major),
             mock.patch.object(rab, "sys", SimpleNamespace(version_info=version_info)),
@@ -296,6 +488,18 @@ class BuildWheelTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         rab.build_amdsmi(cfg)
         return commands
+
+    def test_build_checks_the_hardening_flags_between_configure_and_make(self):
+        names = list(self._build_commands((3, 12, 0)))
+        self.assertLess(names.index("cmake-configure"), names.index("check-hardening-flags"))
+        self.assertLess(names.index("check-hardening-flags"), names.index("make"))
+
+    def test_build_stops_when_the_hardening_check_fails(self):
+        error = rab.CommandError("check-hardening-flags", ["check_hardening_flags"], 1, Path("x"))
+        with self.assertRaises(rab.CommandError):
+            self._build_commands((3, 12, 0), check_error=error)
+        self.assertIn("check-hardening-flags", self.commands)
+        self.assertNotIn("make", self.commands)
 
     def test_wheel_build_uses_new_enough_installed_setuptools(self):
         wheel_cmd = self._build_commands((3, 12, 0), setuptools_major=84)["python-wheel"]
