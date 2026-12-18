@@ -94,6 +94,7 @@ class TesterArguments {
   unsigned coal_coef              = 64;
   unsigned op_type                = 0;
   unsigned shmem_context          = rocshmem::ROCSHMEM_CTX_WG_PRIVATE;
+  bool default_ctx                = false;
   AddrMode addr_mode              = AddrMode::PerBlock;
   enum UserBufType local_buf_type = USER_BUF_TYPE_HEAP;
 
