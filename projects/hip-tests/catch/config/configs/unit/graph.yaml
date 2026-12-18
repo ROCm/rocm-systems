@@ -1312,6 +1312,12 @@ graph:
   Unit_hipGraphAddMemsetNode_Positive_2DPadding:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddMemsetNode_Positive_2DExactSize:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAddMemsetNode_Negative_2DTooSmall:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddMemsetNode_Negative_Parameters:
     <<: *level_default
     tags: [node]

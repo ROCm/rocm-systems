@@ -4223,16 +4223,21 @@ hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
     return hipErrorInvalidValue;
   }
 
-  size_t discardOffset = 0;
-  amd::Memory* memObj = getMemoryObject(hip::getCurrentDevice(), pNodeParams->dst, discardOffset);
+  size_t offset = 0;
+  amd::Memory* memObj = getMemoryObject(hip::getCurrentDevice(), pNodeParams->dst, offset);
   if (memObj != nullptr) {
     // Validate Mem Access in case of VMM Memory
     if (!memObj->ValidateMemAccess(*hip::getCurrentDevice()->devices()[0], true)) {
       return hipErrorUnknown;
     }
 
-    if ((pNodeParams->pitch * pNodeParams->height) > memObj->getSize()) {
-      return hipErrorInvalidValue;
+    if (pNodeParams->height > 1) {
+      const size_t available = memObj->getSize() - offset;
+      const size_t rowBytes = pNodeParams->width * pNodeParams->elementSize;
+      if (pNodeParams->width > available / pNodeParams->elementSize ||
+          pNodeParams->pitch > (available - rowBytes) / (pNodeParams->height - 1)) {
+        return hipErrorInvalidValue;
+      }
     }
   }
 
