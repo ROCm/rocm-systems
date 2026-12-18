@@ -927,8 +927,10 @@ class TestCliBase(unittest.TestCase):
                         # will get default gpu_index=0
                         pass
 
-                # Remove all --gpu for all sub_args except for the first sub_arg
-                if cmd and found_sub_arg:
+                # Remove all --gpu for all sub_args except for the first sub_arg. A multi-GPU
+                # set sweep keeps --gpu N, so each GPU answers for its own values; --gpu all,
+                # a BDF or a UUID reach the same GPUs as no --gpu or --gpu 0.
+                if cmd and found_sub_arg and not (multi_gpu and gpu_index.isdigit()):
                     sub_arg = items[2]
                     if sub_arg != found_sub_arg:
                         # Whole word matches only: i.e. remove "--gpu", not "--gpureset"
