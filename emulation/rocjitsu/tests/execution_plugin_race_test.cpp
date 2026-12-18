@@ -560,7 +560,7 @@ protected:
   }
 };
 
-class Gfx1250DsOrRaceTest : public TensorDmaRaceTest {
+class Gfx1250DsAtomicRaceTest : public TensorDmaRaceTest {
 protected:
   uint32_t base;
 
@@ -579,7 +579,7 @@ protected:
     uint32_t operand;
   };
 
-  void issue_or(std::initializer_list<Lane> lanes, bool returning = false) {
+  void issue_atomic(uint16_t opcode, std::initializer_list<Lane> lanes, uint8_t vdst = 0) {
     auto &wave = *waves[0];
     ASSERT_LE(lanes.size(), wave.wf_size());
     wave.set_exec((uint64_t{1} << lanes.size()) - 1);
@@ -589,8 +589,7 @@ protected:
       wave.debug_write_vgpr(1, lane, operand);
       ++lane;
     }
-    const auto words = returning ? cdna5::build_vds(cdna5::kDsOrRtnB32Vds, {.data0 = 1, .vdst = 8})
-                                 : cdna5::build_vds(cdna5::kDsOrB32Vds, {.data0 = 1});
+    const auto words = cdna5::build_vds(opcode, {.data0 = 1, .vdst = vdst});
     ASSERT_NO_FATAL_FAILURE(issue_ds(wave, words));
   }
 
@@ -604,73 +603,112 @@ protected:
                                                              wave),
               VmAccessOutcome::Complete);
   }
+
+  // Applying the atomic to the initial word changes nothing, but applying it
+  // after the competing store changes the stored word back to the initial one.
+  void check_store_order(uint16_t opcode, uint32_t initial, uint32_t stored) {
+    auto &lds = waves[0]->lds();
+    const auto store = cdna5::build_vds(cdna5::kDsStoreB32Vds, {.data0 = 1});
+    waves[1]->debug_write_vgpr(0, 0, 0);
+    waves[1]->debug_write_vgpr(1, 0, stored);
+
+    lds.write32(base, initial);
+    ASSERT_NO_FATAL_FAILURE(issue_atomic(opcode, {{0, 1}}));
+    EXPECT_EQ(lds.read32(base), initial);
+    ASSERT_NO_FATAL_FAILURE(issue_ds(*waves[1], store));
+    EXPECT_EQ(lds.read32(base), stored);
+    EXPECT_NE(sink->str().find("write-after-read (WAR)"), std::string::npos) << sink->str();
+
+    lds.write32(base + 4, initial);
+    waves[1]->debug_write_vgpr(0, 0, 4);
+    ASSERT_NO_FATAL_FAILURE(issue_ds(*waves[1], store));
+    ASSERT_NO_FATAL_FAILURE(issue_atomic(opcode, {{4, 1}}));
+    EXPECT_EQ(lds.read32(base + 4), initial);
+    EXPECT_NE(sink->str().find("read-after-write (RAW)"), std::string::npos) << sink->str();
+  }
 };
 
-TEST_F(Gfx1250DsOrRaceTest, ZeroDoesNotConflictWithDsOrTensorWritesInEitherOrder) {
+TEST_F(Gfx1250DsAtomicRaceTest, OrOfOneCanDependOnStoreOrder) {
+  check_store_order(cdna5::kDsOrB32Vds, /*initial=*/7, /*stored=*/6);
+}
+
+TEST_F(Gfx1250DsAtomicRaceTest, AndOfOneCanDependOnStoreOrder) {
+  check_store_order(cdna5::kDsAndB32Vds, /*initial=*/1, /*stored=*/3);
+}
+
+TEST_F(Gfx1250DsAtomicRaceTest, ZeroIsNotAlwaysAnIdentity) {
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(cdna5::kDsAndB32Vds, {{0, 0}}));
+  EXPECT_TRUE(ds_read(1, base));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(cdna5::kDsAddF32Vds, {{4, 0}}));
+  EXPECT_TRUE(ds_read(1, base + 4));
+}
+
+struct DsAtomicIdentity {
+  const char *mnemonic;
+  uint16_t opcode;
+  uint16_t returning_opcode;
+  uint32_t identity;
+};
+
+constexpr DsAtomicIdentity kDsAtomicIdentities[] = {
+    {"ds_or_b32", cdna5::kDsOrB32Vds, cdna5::kDsOrRtnB32Vds, 0},
+    {"ds_xor_b32", cdna5::kDsXorB32Vds, cdna5::kDsXorRtnB32Vds, 0},
+    {"ds_and_b32", cdna5::kDsAndB32Vds, cdna5::kDsAndRtnB32Vds, 0xffffffffu},
+    {"ds_add_u32", cdna5::kDsAddU32Vds, cdna5::kDsAddRtnU32Vds, 0},
+};
+
+class Gfx1250DsIdentityRaceTest : public Gfx1250DsAtomicRaceTest,
+                                  public ::testing::WithParamInterface<DsAtomicIdentity> {};
+
+TEST_P(Gfx1250DsIdentityRaceTest, DoesNotConflictWithDsOrTensorWritesInEitherOrder) {
+  const auto &op = GetParam();
   ASSERT_FALSE(ds_write(1, base));
   ASSERT_FALSE(tensor_load(1, {{base + 4, 4}}));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}, {4, 0}, {8, 0}, {12, 0}}));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(
+      op.opcode, {{0, op.identity}, {4, op.identity}, {8, op.identity}, {12, op.identity}}));
   EXPECT_FALSE(ds_write(1, base + 8));
   EXPECT_FALSE(tensor_load(1, {{base + 12, 4}}));
   EXPECT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
 }
 
-TEST_F(Gfx1250DsOrRaceTest, OnlyZeroLanesAreIgnored) {
+TEST_P(Gfx1250DsIdentityRaceTest, OnlyIdentityLanesAreIgnored) {
+  const auto &op = GetParam();
   ASSERT_FALSE(ds_write(1, base));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}, {4, 0x80000000}}));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(op.opcode, {{0, op.identity}, {4, 0x80000000}}));
   EXPECT_FALSE(ds_read(1, base));
   ASSERT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
   EXPECT_TRUE(ds_read(1, base + 4));
 
   ASSERT_FALSE(tensor_load(1, {{base + 8, 8}}));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{8, 0}, {12, 1}}));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(op.opcode, {{8, op.identity}, {12, 1}}));
   EXPECT_NE(sink->str().find(std::format("reg={} wave=0 lane=1", base + 12)), std::string::npos)
       << sink->str();
 }
 
-TEST_F(Gfx1250DsOrRaceTest, OrOfOneCanDependOnStoreOrder) {
-  auto &lds = waves[0]->lds();
-  const auto store = cdna5::build_vds(cdna5::kDsStoreB32Vds, {.data0 = 1});
-  waves[1]->debug_write_vgpr(0, 0, 0);
-  waves[1]->debug_write_vgpr(1, 0, 6);
-
-  lds.write32(base, 7);
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 1}}));
-  EXPECT_EQ(lds.read32(base), 7u);
-  ASSERT_NO_FATAL_FAILURE(issue_ds(*waves[1], store));
-  EXPECT_EQ(lds.read32(base), 6u);
-  EXPECT_NE(sink->str().find("write-after-read (WAR)"), std::string::npos) << sink->str();
-
-  lds.write32(base + 4, 7);
-  waves[1]->debug_write_vgpr(0, 0, 4);
-  ASSERT_NO_FATAL_FAILURE(issue_ds(*waves[1], store));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{4, 1}}));
-  EXPECT_EQ(lds.read32(base + 4), 7u);
-  EXPECT_NE(sink->str().find("read-after-write (RAW)"), std::string::npos) << sink->str();
-}
-
-TEST_F(Gfx1250DsOrRaceTest, ReturningZeroStillReadsInEitherOrder) {
+TEST_P(Gfx1250DsIdentityRaceTest, ReturningIdentityStillReadsInEitherOrder) {
+  const auto &op = GetParam();
   ASSERT_FALSE(ds_write(1, base));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}, /*returning=*/true));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(op.returning_opcode, {{0, op.identity}}, /*vdst=*/8));
   EXPECT_NE(sink->str().find("read-after-write (RAW)"), std::string::npos) << sink->str();
-  ASSERT_NO_FATAL_FAILURE(issue_or({{4, 0}}, /*returning=*/true));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(op.returning_opcode, {{4, op.identity}}, /*vdst=*/8));
   EXPECT_TRUE(tensor_load(1, {{base + 4, 4}}));
   EXPECT_NE(sink->str().find("write-after-read (WAR)"), std::string::npos) << sink->str();
 }
 
-TEST_F(Gfx1250DsOrRaceTest, ZeroDoesNotHideAnEarlierStoreToTheSameWord) {
+TEST_P(Gfx1250DsIdentityRaceTest, DoesNotHideAnEarlierStoreToTheSameWord) {
   ASSERT_FALSE(ds_write(0, base));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(GetParam().opcode, {{0, GetParam().identity}}));
   wait_dscnt(0);
   EXPECT_TRUE(ds_read(1, base));
   EXPECT_NE(sink->str().find("Conflict: transfer from VGPRs into LDS"), std::string::npos)
       << sink->str();
 }
 
-TEST_F(Gfx1250DsOrRaceTest, ZeroCompletesAtWaitButIsReleasedToPeersAtBarrier) {
+TEST_P(Gfx1250DsIdentityRaceTest, CompletesAtWaitButIsReleasedToPeersAtBarrier) {
   const auto &events = detector().events();
   const EventId id{events.totalAllocated()};
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}));
+  const Lane lane{0, GetParam().identity};
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(GetParam().opcode, {lane, lane, lane, lane, lane, lane}));
   ASSERT_TRUE(events.contains(id));
   EXPECT_EQ(events.status(id), EventStatus::ACTIVE);
   EXPECT_EQ(detector().liveLdsReadEvents(), 0u);
@@ -683,9 +721,9 @@ TEST_F(Gfx1250DsOrRaceTest, ZeroCompletesAtWaitButIsReleasedToPeersAtBarrier) {
   EXPECT_TRUE(!events.contains(id) || events.status(id) == EventStatus::RETIRED);
 }
 
-TEST_F(Gfx1250DsOrRaceTest, ZeroKeepsItsDscntSlotWithoutOrderingOtherAccesses) {
+TEST_P(Gfx1250DsIdentityRaceTest, KeepsItsDscntSlotWithoutOrderingOtherAccesses) {
   ASSERT_FALSE(ds_write(0, base));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(GetParam().opcode, {{0, GetParam().identity}}));
   ASSERT_FALSE(ds_write(0, base + 4));
   execute_wait(*fixture.plugin_group_, *waves[0], 0xbfc60002u); // s_wait_dscnt 2.
   barrier();
@@ -693,26 +731,36 @@ TEST_F(Gfx1250DsOrRaceTest, ZeroKeepsItsDscntSlotWithoutOrderingOtherAccesses) {
   EXPECT_TRUE(ds_read(1, base + 4));
 }
 
-class Gfx1250DsOrWorkgroupTraceTest : public Gfx1250DsOrRaceTest {
+INSTANTIATE_TEST_SUITE_P(IntegerAtomics, Gfx1250DsIdentityRaceTest,
+                         ::testing::ValuesIn(kDsAtomicIdentities),
+                         [](const auto &info) { return info.param.mnemonic; });
+
+class Gfx1250DsIdentityWorkgroupTraceTest : public Gfx1250DsIdentityRaceTest {
 protected:
-  Gfx1250DsOrWorkgroupTraceTest() {
+  Gfx1250DsIdentityWorkgroupTraceTest() {
     plugin_config = R"({"lds_waw":true,"trace":{"dispatch":1,"workgroup":0,"events":["lds"]}})";
   }
 };
 
-TEST_F(Gfx1250DsOrWorkgroupTraceTest, IncludesZeroOperandLanes) {
+TEST_P(Gfx1250DsIdentityWorkgroupTraceTest, IncludesIdentityLanes) {
+  const auto &op = GetParam();
   ASSERT_FALSE(ds_write(1, base));
   const size_t previous = sink->str().size();
-  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}));
-  ASSERT_NO_FATAL_FAILURE(issue_or({{8, 1}, {12, 0}}));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(op.opcode, {{0, op.identity}}));
+  ASSERT_NO_FATAL_FAILURE(issue_atomic(op.opcode, {{8, 1}, {12, op.identity}}));
   EXPECT_FALSE(has_race_since(previous)) << sink->str();
   for (const auto &range :
        {std::format("[{},{})", base, base + 4), std::format("[{},{})", base + 8, base + 16)}) {
-    EXPECT_NE(sink->str().find("event=lds access=read_write ranges=" + range + " inst=ds_or_b32"),
-              std::string::npos)
+    EXPECT_NE(
+        sink->str().find("event=lds access=read_write ranges=" + range + " inst=" + op.mnemonic),
+        std::string::npos)
         << sink->str();
   }
 }
+
+INSTANTIATE_TEST_SUITE_P(IntegerAtomics, Gfx1250DsIdentityWorkgroupTraceTest,
+                         ::testing::ValuesIn(kDsAtomicIdentities),
+                         [](const auto &info) { return info.param.mnemonic; });
 
 // A reported race suppresses later reports involving either instruction, so
 // each retirement check uses a transfer that has not raced yet; the unwaited

@@ -315,12 +315,19 @@ races. Some examples:
    the same address without an intervening `s_barrier`. The read may see stale
    data because the write may not have completed from the reader's perspective.
 
-On CDNA5, the detector treats an aligned `ds_or_b32` with a zero operand as
-having no observable LDS data effect (CDNA5 ISA 11.2.1). The atomic writes
-back the same word and returns no value. This is checked per lane using the
-operand captured at issue, not the current contents of LDS. Nonzero lanes
-and `ds_or_rtn_b32` still participate in race checks. The instruction still
-counts on `DScnt` and does not synchronize waves.
+On CDNA5, the detector excludes the following naturally aligned atomic
+accesses from LDS data conflicts (CDNA5 ISA 11.2.1):
+
+- `ds_or_b32`, `ds_xor_b32` and `ds_add_u32` with zero
+- `ds_and_b32` with `0xffffffff` (all bits set)
+
+These operations leave every possible LDS word unchanged and return no value.
+The detector checks each lane's operand at issue, not the current contents of
+LDS. For example, AND with 1 leaves 1 unchanged but would change 3 to 1, so
+it still participates in race checks. Returning atomics also participate
+because they expose the old value. The LDS trace includes the addresses of
+all accessed lanes. The instruction still counts on `DScnt` and does not
+synchronize waves.
 
 ## LDS write-after-write reporting
 
