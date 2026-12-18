@@ -5708,8 +5708,8 @@ TEST(InterposerDupTest, RemoteOpenAvoidsPendingTargets) {
   EXPECT_EQ(close(first), 0);
 }
 
-// A private factory cannot depend on a live standard slot when a
-// native close has already started and may detach it at any moment.
+// Private acquisition distinguishes a paused numeric close from libc
+// stream closes that can independently detach a standard slot.
 void check_closing_output() {
   const auto acquire = reinterpret_cast<int (*)(void (*)(int, void *), void *)>(
       dlsym(RTLD_DEFAULT, "rj_interposer_test_private_acquisition"));
@@ -5751,11 +5751,12 @@ void check_closing_output() {
   hook([](int, void *arg) { (*static_cast<decltype(closing) *>(arg))(); }, &closing);
   EXPECT_EQ(close(STDOUT_FILENO), 0);
   EXPECT_EQ(dup2(saved, STDOUT_FILENO), STDOUT_FILENO);
-  EXPECT_EQ(error, EBUSY);
-  EXPECT_FALSE(created);
+  EXPECT_EQ(error, 0);
+  EXPECT_TRUE(created);
+  created = false;
 
-  // An independent close may take a moment to enter the kernel.
-  // Unlike the reentrant call above, acquisition can wait for it.
+  // An independent numeric close may not have entered the kernel yet.
+  // Acquisition waits for that other thread to finish.
   std::barrier closing_now(2);
   std::jthread clobber([&] {
     hook(
@@ -6267,6 +6268,56 @@ TEST(InterposerDupTest, GuestStartupDuringNativeFifoWait) {
 
 TEST(InterposerDupTest, StartupDuringNativeFifoWait) {
   check_startup_during_native_fifo_wait(true);
+}
+
+TEST(InterposerDupTest, KfdAllocationDuringStandardClose) {
+  const auto hook = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  ASSERT_NE(hook, nullptr);
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  ASSERT_EQ(fflush(nullptr), 0);
+  for (const int standard : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO}) {
+    const int saved = fcntl(standard, F_DUPFD_CLOEXEC, 3);
+    ASSERT_GE(saved, 3);
+    struct stat original = {};
+    ASSERT_EQ(fstat(standard, &original), 0);
+    kfd_ioctl_alloc_memory_of_gpu_args alloc = {
+        .va_addr = 0,
+        .size = 4096,
+        .handle = 0,
+        .mmap_offset = 0,
+        .gpu_id = gpu_id,
+        .flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE,
+    };
+    int observed = -1;
+    int allocated = -1;
+    int error = 0;
+    bool retained = false;
+    auto allocate = [&](int fd) {
+      observed = fd;
+      allocated = ioctl(kfd, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &alloc);
+      error = errno;
+      struct stat current = {};
+      retained = fstat(standard, &current) == 0 && current.st_dev == original.st_dev &&
+                 current.st_ino == original.st_ino;
+    };
+    hook([](int fd, void *arg) { (*static_cast<decltype(allocate) *>(arg))(fd); }, &allocate);
+    const int closed = close(standard);
+    const int restored = dup2(saved, standard);
+    EXPECT_EQ(close(saved), 0);
+    ASSERT_EQ(restored, standard);
+    EXPECT_EQ(closed, 0);
+    EXPECT_EQ(observed, standard);
+    EXPECT_TRUE(retained);
+    EXPECT_EQ(allocated, 0) << strerror(error);
+    if (allocated == 0) {
+      kfd_ioctl_free_memory_of_gpu_args freed = {.handle = alloc.handle};
+      EXPECT_EQ(ioctl(kfd, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &freed), 0);
+    }
+  }
+  EXPECT_EQ(close(kfd), 0);
 }
 
 TEST(InterposerDupTest, ProducersAvoidPendingTargets) {

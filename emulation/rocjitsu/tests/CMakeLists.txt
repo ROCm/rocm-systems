@@ -4732,6 +4732,7 @@ set(_rj_hook_interposer_cases
     FixedDupTracksReusedSourceAndTarget
     FixedDupPreservesInstalledSyncFile
     GuestExportAvoidsPendingTarget
+    KfdAllocationDuringStandardClose
     ProducersAvoidPendingTargets
     StartupDuringNativeFifoWait
     FixedDupObservesFirstPrimeImportOfSource
@@ -4934,6 +4935,7 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
             FopenOfSameInodeRetiresPendingClose
             FixedDupTracksReusedSourceAndTarget
             FixedDupPreservesInstalledSyncFile
+            KfdAllocationDuringStandardClose
             ProducersAvoidPendingTargets
             StartupDuringNativeFifoWait
             FixedDupObservesFirstPrimeImportOfSource

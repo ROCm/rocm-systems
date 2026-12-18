@@ -1160,13 +1160,17 @@ inline bool PrivateKfdFd::can_guard_stdio(bool &unstable, bool observer) {
       s->check_detached();
       if (s->fd < 0)
         continue;
-      // A recursive or ambiguous close has no independent detachment
-      // we can observe. In particular, pclose may be waiting for a
-      // child after two overlapping closes invalidated its stamp.
-      if (!s->closing_live_stdio || (!observer && pthread_equal(s->thread, pthread_self()))) {
+      // An ambiguous close cannot prove slot ownership. Libc may
+      // already have detached a slot before a recursive call returns.
+      const bool closing_here = pthread_equal(s->thread, pthread_self()) != 0;
+      if (!s->closing_live_stdio || (!observer && closing_here && s->inside_libc)) {
         errno = EBUSY;
         return false;
       }
+      // A numeric close cannot reach its native call until this
+      // same-thread factory returns, so its live slot stays occupied.
+      if (!observer && closing_here)
+        continue;
       if (s->inside_libc || observer)
         unstable = true;
       else
