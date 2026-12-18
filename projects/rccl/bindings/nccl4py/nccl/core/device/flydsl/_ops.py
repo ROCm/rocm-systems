@@ -179,6 +179,10 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": ["uint64"], "ret": "int32", "pure": True, "section": "A",
         "requires_fix": True,
     },
+    "devcomm_sizeof": {
+        "symbol": "ncclDevComm_sizeof",
+        "args": [], "ret": "uint64", "pure": True, "section": "A",
+    },
 
     # -- [D] flat scalar-ABI shims ----------------------------------------
     #

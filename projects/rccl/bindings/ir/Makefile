@@ -198,6 +198,7 @@ RCCL_IR_NAMED_API += ncclDevComm_Rank
 RCCL_IR_NAMED_API += ncclDevComm_NRanks
 RCCL_IR_NAMED_API += ncclDevComm_LsaRank
 RCCL_IR_NAMED_API += ncclDevComm_LsaSize
+RCCL_IR_NAMED_API += ncclDevComm_sizeof
 RCCL_IR_NAMED_API += ncclDevComm_WorldTeam_NRanks_P
 RCCL_IR_NAMED_API += ncclDevComm_WorldTeam_Rank_P
 RCCL_IR_NAMED_API += ncclDevComm_WorldTeam_Stride_P

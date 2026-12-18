@@ -287,6 +287,7 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclDevComm_NRanks
     ncclDevComm_LsaRank
     ncclDevComm_LsaSize
+    ncclDevComm_sizeof
     ncclDevComm_WorldTeam_NRanks_P
     ncclDevComm_WorldTeam_Rank_P
     ncclDevComm_WorldTeam_Stride_P

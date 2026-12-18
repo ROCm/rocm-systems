@@ -127,6 +127,9 @@ NCCL_IR_EXPORT int                  ncclDevComm_Rank(ncclDevComm const* comm)   
 NCCL_IR_EXPORT int                  ncclDevComm_NRanks(ncclDevComm const* comm)               { return comm->nRanks; }
 NCCL_IR_EXPORT int                  ncclDevComm_LsaRank(ncclDevComm const* comm)              { return comm->lsaRank; }
 NCCL_IR_EXPORT int                  ncclDevComm_LsaSize(ncclDevComm const* comm)              { return comm->lsaSize; }
+/* Bindings copy the host ncclDevComm into device memory by their own struct
+   layout; this lets them check that layout is not smaller than RCCL's. */
+NCCL_IR_EXPORT unsigned long long   ncclDevComm_sizeof()                                      { return (unsigned long long)sizeof(ncclDevComm); }
 NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE ncclLsaBarrierHandle ncclDevComm_LsaBarrier(ncclDevComm const* comm)            { return comm->lsaBarrier; }
 NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE ncclGinBarrierHandle ncclDevComm_RailGinBarrier(ncclDevComm const* comm)        { return comm->railGinBarrier; }
 NCCL_IR_EXTERN_C NCCL_DEVICE_INLINE ncclLsaBarrierHandle ncclDevComm_HybridLsaBarrier(ncclDevComm const* comm)      { return comm->hybridLsaBarrier; }
