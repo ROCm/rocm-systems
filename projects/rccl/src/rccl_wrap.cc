@@ -1228,11 +1228,23 @@ inline size_t rcclArSymMaxR2CapTab(const rcclArchThresholds* table, bool graphMo
 
 // R2 symmetric-kernel lower-bound per collective.  Below this size DDA is
 // faster than symk; symk is suppressed so DDA can win.  0 = no suppression.
-inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func) {
+// nRanks > 0 lets a large comm scale the bound by symMinR2LargeCommPerRank.
+inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t func, int nRanks = 0) {
   const int64_t param = rcclParamSymKMinBytes();
   if (param >= 0) return (size_t)param;
   if (table == nullptr) return 0;
+  const size_t perRank = funcThresholdFromTable(table->symMinR2LargeCommPerRank, func);
+  if (perRank != 0 && nRanks > 0 && rcclDdaLargeComm(table, nRanks)) {
+    return std::min((size_t)nRanks * perRank, table->rankScaledMaxBytes);
+  }
   return funcThresholdFromTable(table->symMinR2, func);
+}
+
+// symMinR2 for a call the DDA tiers cannot take: the table's symMinR2NoDda entry, else symMinR2.
+inline size_t rcclSymMinR2NoDdaCapTab(const rcclArchThresholds* table, ncclFunc_t func) {
+  const size_t noDda = table != nullptr ? funcThresholdFromTable(table->symMinR2NoDda, func) : 0;
+  if (rcclParamSymKMinBytes() < 0 && noDda != 0) return noDda;
+  return rcclSymMinR2CapTab(table, func);
 }
 
 // Where the hierarchical LSA AllGather kernel runs, the table's hierarchical window replaces the
@@ -2932,11 +2944,27 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
     ncclSymRegType_t rsWinRegType;
     NCCLCHECK(ncclGetSymRegType(rsSendWin, rsRecvWin, &rsWinRegType));
     const rcclArchThresholds* const archTable = extAlgoArchTable(comm);
+    // gfx942/gfx950 resolve one table for every partition, so match the arch too.
+    const bool rsDpxTable = archTable != nullptr && IsArchMatch(comm->archName, "gfx1250") &&
+                            archTable == rcclGetArchThresholds(comm->archName, RCCL_TUNING_PARTITION_DPX);
+    // gfx1250 DPX: symk fp8 Sum runs at 2-40% of the DDA / ring paths from 2M to 4G on 8-32 ranks. fp8 Avg keeps
+    // symk: its ring path pre-scales in fp8.
+    // An explicit RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES window is the user's choice and wins.
+    const bool rsSymkFp8Excluded = rsDpxTable && op == ncclSum &&
+                                   (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) &&
+                                   rcclParamSymKMinBytes() < 0 && rcclParamSymKMaxBytes() < 0;
     const bool symkRequested =
-      (op == ncclSum || op == ncclAvg) &&
+      !rsSymkFp8Excluded && (op == ncclSum || op == ncclAvg) &&
       isSymmetricKernelRequestedWin(comm, ncclFuncReduceScatter, (op == ncclAvg) ? (int)ncclDevSumPostDiv : (int)ncclDevSum,
                                     datatype, recvcount, rsSendWin, rsRecvWin);
-    const size_t rsSymMinR2 = rcclSymMinR2CapTab(archTable, ncclFuncReduceScatter);
+    // The DDA tiers take ungrouped ncclSum of a supported type and 16-byte shards, on comms with DDA fabric (not
+    // split children); other calls compare symk against Ring (symMinR2NoDda).
+    const bool rsDdaCanTake = op == ncclSum && ncclGroupDepth == 0 && rcclParamDdaEnable() &&
+                              !comm->ddaDisabledAfterAbort && comm->ddaFabricMemHandler != nullptr &&
+                              rcclDdaDatatypeSupported(comm, datatype) &&
+                              (recvcount * ncclTypeSize(datatype)) % 16 == 0;
+    const size_t rsSymMinR2 = rsDdaCanTake ? rcclSymMinR2CapTab(archTable, ncclFuncReduceScatter, comm->nRanks)
+                                           : rcclSymMinR2NoDdaCapTab(archTable, ncclFuncReduceScatter);
     const bool symSuppressedByMin = symkRequested && rsSymMinR2 > 0 && totalBytes < rsSymMinR2;
     // rsRecvRegistered dropped: isSymmetricKernelRequestedWin requires both windows
     // to carry NCCL_WIN_COLL_SYMMETRIC, so symkRequested=true implies recv registered.
@@ -3007,7 +3035,7 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
         }
         // The entry gate now admits the widest tier, so VMM re-checks its own cap.
         // On gfx1250 SPX this tier runs only on rank-scaled comms (ddaVmmMaxPerRank[RS]); the
-        // DPX table's ddaVmmMax total sits under the LL tier except at 8 ranks.
+        // DPX table's ddaVmmMax total sits under the LL128 tier from 8 ranks; there VMM runs only if LL128 declines.
         if (rsDdaVmmMax != 0 && totalBytes <= rsDdaVmmMax &&
             ncclReduceScatterDdaFabricEligible(comm, sendbuff, recvbuff, recvcount, datatype, op)) {
           decision->algo = RCCL_DDA_FABRIC_VMM;
