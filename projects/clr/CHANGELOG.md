@@ -20,6 +20,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* Fixed `hipFree`, `hipHostFree`, `hipDeviceSynchronize`, `hipStreamSynchronize(0)` and the other calls that synchronize all streams of a device also waiting for work that other threads submitted during the call. They now wait only for the work submitted before the call, as with CUDA, so while other threads keep their streams busy such a call waits about as long as the busiest stream instead of the sum of the streams' busy times.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 

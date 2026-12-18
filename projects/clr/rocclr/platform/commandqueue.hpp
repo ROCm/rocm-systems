@@ -230,6 +230,14 @@ class HostQueue : public CommandQueue {
   //! Finish all queued commands
   void finish(bool cpu_wait = false);
 
+  //! First half of finish(): returns the retained command whose completion finishes the queue's
+  //! work so far (a new marker if needed), or nullptr if there is nothing to wait for. May force
+  //! cpu_wait on. With marker_cpu_wait false, a new marker doesn't wait for the GPU in enqueue()
+  Command* SubmitFinish(bool& cpu_wait, bool marker_cpu_wait = true);
+
+  //! Second half of finish(): waits for the command SubmitFinish() returned and releases it
+  void WaitFinish(Command* command, bool cpu_wait);
+
   //! Wait until finish of one command
   void finishCommand(Command* command);
 

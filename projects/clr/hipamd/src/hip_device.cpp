@@ -301,9 +301,47 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
       }
     }
   }
+  // Take the busy streams' tails before waiting for any of them. Finishing the streams one by one
+  // would also wait for what other threads submit to the later streams meanwhile: about the sum
+  // of the streams' busy times instead of the longest one.
+  // 1. Split the streams. One with nothing pending at this check is finished right away (no work
+  // to wait for; finish() may only add a fence marker), a busy one is kept in its order
+  std::vector<hip::Stream*> busy;
+  busy.reserve(streams.size());
   for (auto* stream : streams) {
-    stream->finish(cpu_wait);
-    stream->release();
+    amd::Command* last = stream->getLastQueuedCommand(true);
+    const bool pending = (last != nullptr) && (last->status() != CL_COMPLETE);
+    if (last != nullptr) {
+      last->release();
+    }
+    if (pending) {
+      busy.push_back(stream);
+    } else {
+      stream->finish(cpu_wait);
+      stream->release();
+    }
+  }
+  // 2. Take every busy stream's tail, then wait for each. Only the last tail's marker keeps
+  // finish()'s CPU wait: with direct dispatch that marker waits in enqueue() and completes its
+  // batch on this thread, so it must come after the other tails. With one busy stream this is
+  // finish()
+  struct Tail {
+    amd::Command* command;
+    bool cpu_wait;
+  };
+  std::vector<Tail> tails;
+  tails.reserve(busy.size());
+  for (size_t i = 0; i < busy.size(); ++i) {
+    bool stream_cpu_wait = cpu_wait;
+    const bool last_tail = (i + 1 == busy.size());
+    amd::Command* command = busy[i]->SubmitFinish(stream_cpu_wait, /*marker_cpu_wait=*/last_tail);
+    tails.push_back({command, stream_cpu_wait});
+  }
+  for (size_t i = 0; i < busy.size(); ++i) {
+    if (tails[i].command != nullptr) {
+      busy[i]->WaitFinish(tails[i].command, tails[i].cpu_wait);
+    }
+    busy[i]->release();
   }
   // Release freed memory for all memory pools on the device
   ReleaseFreedMemory();

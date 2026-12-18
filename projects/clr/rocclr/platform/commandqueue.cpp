@@ -158,6 +158,13 @@ void HostQueue::finishCommand(Command* command) {
 }
 
 void HostQueue::finish(bool cpu_wait) {
+  Command* command = SubmitFinish(cpu_wait);
+  if (command != nullptr) {
+    WaitFinish(command, cpu_wait);
+  }
+}
+
+Command* HostQueue::SubmitFinish(bool& cpu_wait, bool marker_cpu_wait) {
   Command* command = nullptr;
   size_t minBatchSize = 0;
 
@@ -167,12 +174,12 @@ void HostQueue::finish(bool cpu_wait) {
     command = getLastQueuedCommand(true);
     if (command == nullptr) {
       ClPrint(LOG_DEBUG, LOG_CMD, "No command awaiting completion on host");
-      return;
+      return nullptr;
     }
 
     if (!AMD_DIRECT_DISPATCH && !Os::isThreadAlive(thread_)) {
       command->release();
-      return;
+      return nullptr;
     }
 
     // Force blocking wait if requested. That allows to avoid a build up of unreleased CPU commands
@@ -207,22 +214,23 @@ void HostQueue::finish(bool cpu_wait) {
     } else {
       markerCpuWait = vdev()->QueuedAsyncHandlers().load() == 0;
     }
-    command = new Marker(*this, false, nullWaitList, nullptr, markerCpuWait);
+    command = new Marker(*this, false, nullWaitList, nullptr, markerCpuWait && marker_cpu_wait);
     if (command == NULL) {
-      return;
+      return nullptr;
     }
     command->enqueue();
   }
+  return command;
+}
 
+void HostQueue::WaitFinish(Command* command, bool cpu_wait) {
   // Check HW status of the ROCclr event. Note: not all ROCclr modes support HW status. A marker
   // with CPU wait has already completed its batch, itself included, when enqueue returns.
   static constexpr bool kWaitCompletion = true;
   if (cpu_wait || ((command->status() != CL_COMPLETE) &&
                    !device().IsHwEventReady(command->event(), kWaitCompletion, GetSyncPolicy()))) {
     ClPrint(LOG_DETAIL_DEBUG, LOG_CMD,
-            "No HW event or batch size is less than %zu, "
-            "await command completion",
-            minBatchSize);
+            "cpu_wait %d or HW event not ready, await command completion", cpu_wait);
     command->awaitCompletion();
   }
   if (IS_HIP) {
