@@ -30,11 +30,51 @@ set(UNIT_TEST_SOURCES
     thread_pool_test.cpp
     track_window_test.cpp
     track_file_store_test.cpp
+    build_mode_test.cpp
+    fakes_fidelity_test.cpp
+    trace_formats_test.cpp
+    format_source_defaults_test.cpp
+    file_probe_test.cpp
+    cache_directory_test.cpp
+    rocpd_probe_test.cpp
+    trace_trim_test.cpp
+    rocpd_source_test.cpp
+    reader_catalog_memory_activity_test.cpp
+    reader_catalog_data_test.cpp
+    ph_ctx_detail_test.cpp
+    c_api_detail_test.cpp
 )
 
 # These tests read schema 2 traces, so they need the schema 2 reader compiled in.
 if(PROFILER_HUB_ENABLE_ROCPD_V2)
     list(APPEND UNIT_TEST_SOURCES rocpd_v2_reader_test.cpp)
+endif()
+
+# Kineto suites are named Kineto*, so `ctest -R '^Kineto'` finds none on a build with
+# Kineto off. A file that holds a suite that must also run with Kineto off is listed
+# above and wraps its Kineto suites in #if PROFILER_HUB_ENABLE_PYTORCH_KINETO.
+if(PROFILER_HUB_ENABLE_PYTORCH_KINETO)
+    list(
+        APPEND UNIT_TEST_SOURCES
+        kineto_data_test.cpp
+        kineto_probe_test.cpp
+        kineto_probe_io_test.cpp
+        kineto_loader_test.cpp
+        kineto_loader_io_test.cpp
+        category_class_test.cpp
+        kineto_store_test.cpp
+        kineto_catalog_test.cpp
+        kineto_store_data_test.cpp
+        pytorch_source_tracks_test.cpp
+        pytorch_source_tracks_fake_test.cpp
+        pytorch_source_details_test.cpp
+        pytorch_source_details_fake_test.cpp
+        pytorch_source_table_test.cpp
+        pytorch_source_table_fake_test.cpp
+        kineto_ctx_test.cpp
+        kineto_c_api_test.cpp
+        kineto_topology_test.cpp
+    )
 endif()
 
 add_executable(profiler-hub_unit_tests ${UNIT_TEST_SOURCES})
@@ -58,6 +98,11 @@ target_link_libraries(
         nlohmann_json::nlohmann_json
         Threads::Threads
 )
+
+# The tests write gzip traces with zlib. Without Kineto the unit tests do not link it.
+if(PROFILER_HUB_ENABLE_PYTORCH_KINETO)
+    target_link_libraries(profiler-hub_unit_tests PRIVATE ZLIB::ZLIB)
+endif()
 
 set(ROCPD_DB_PATH ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rocpd.db)
 
@@ -88,6 +133,12 @@ target_compile_definitions(
         $<$<COMPILE_LANGUAGE:CXX>:PROFILER_HUB_VERSION_MAJOR=${profiler-hub_VERSION_MAJOR}>
         $<$<COMPILE_LANGUAGE:CXX>:PROFILER_HUB_VERSION_MINOR=${profiler-hub_VERSION_MINOR}>
         $<$<COMPILE_LANGUAGE:CXX>:PROFILER_HUB_VERSION_PATCH=${profiler-hub_VERSION_PATCH}>
+)
+
+target_compile_definitions(
+    profiler-hub_unit_tests
+    PRIVATE
+        PROFILER_HUB_ENABLE_PYTORCH_KINETO=$<BOOL:${PROFILER_HUB_ENABLE_PYTORCH_KINETO}>
 )
 
 add_dependencies(profiler-hub_unit_tests profiler-hub)
@@ -123,9 +174,19 @@ if(PROFILER_HUB_ENABLE_COVERAGE)
     profiler_hub_add_coverage_flags(profiler-hub_unit_tests)
 endif()
 
+# The committed Kineto traces reach the tests through the environment, in both build
+# modes. A test fails, and does not skip, when the variable is unset.
+get_filename_component(
+    KINETO_TEST_DATA_DIR
+    ${CMAKE_CURRENT_SOURCE_DIR}/../data/kineto
+    ABSOLUTE
+)
+
 gtest_discover_tests(
     profiler-hub_unit_tests
     DISCOVERY_MODE PRE_TEST
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    PROPERTIES LABELS "unit"
+    PROPERTIES
+        LABELS "unit"
+        ENVIRONMENT "KINETO_TEST_DATA_DIR=${KINETO_TEST_DATA_DIR}"
 )
