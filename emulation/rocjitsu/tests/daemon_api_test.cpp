@@ -642,7 +642,7 @@ bool wait_for_peer_child(pid_t &child, int &status) {
 }
 
 constexpr const char *kPeerManifest = R"({
-    "config_version": 1,
+    "config_version": 2,
     "vm":{"arch":"cdna5","gpu":{"device":{
       "gpu_id":1250,"gfx_target_version":120500,"unique_id":1250,
       "num_sdma_engines":1,"num_sdma_queues_per_engine":8}}},
@@ -1444,7 +1444,7 @@ TEST(DaemonApi, RejectedRemoteReplacementLeavesBackingAndLocalDoorbellIntact) {
 
 TEST(DaemonApi, OneGpuManifestHandshakeMatchesOnlySelectedRenderMinor) {
   constexpr const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "vm":{"arch":"cdna5","gpu":{"device":{
       "gpu_id":1250,"gfx_target_version":120500,"unique_id":1250,
       "num_sdma_engines":0}}},
@@ -1484,7 +1484,7 @@ TEST(DaemonApi, OneGpuManifestHandshakeMatchesOnlySelectedRenderMinor) {
 
 TEST(DaemonApi, PeerIpcMapUnmapAcrossDistinctClientPids) {
   constexpr const char *json = R"({
-    "config_version": 1,
+    "config_version": 2,
     "vm":{"arch":"cdna5","gpu":{"device":{
       "gpu_id":1250,"gfx_target_version":120500,"unique_id":1250,
       "num_sdma_engines":1,"num_sdma_queues_per_engine":1}}},

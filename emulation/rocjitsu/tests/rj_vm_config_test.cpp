@@ -48,7 +48,7 @@ using Vm = std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)>;
 
 std::string small_config(bool replicated, std::string_view system_fields = {}) {
   return std::string(R"({
-    "config_version": 1,
+    "config_version": 2,
     "max_ticks":100,"num_threads":1,"cpu_dispatch_threads":1,
     "vm":{"arch":"cdna5","gpu":{)") +
          (replicated ? R"("num_gpus":2,)" : "") +
@@ -434,7 +434,7 @@ TEST(VmConfigApi, InvalidArgumentsLeaveOutputsUntouched) {
             ROCJITSU_STATUS_INVALID_ARGUMENT);
   EXPECT_EQ(rj_vm_config_create_from_string("{", &sentinel), ROCJITSU_STATUS_INVALID_ARGUMENT);
   EXPECT_EQ(rj_vm_config_create_from_string("{}", &sentinel), ROCJITSU_STATUS_INVALID_ARGUMENT);
-  EXPECT_EQ(rj_vm_config_create_from_string(R"({"config_version":1})", &sentinel),
+  EXPECT_EQ(rj_vm_config_create_from_string(R"({"config_version":2})", &sentinel),
             ROCJITSU_STATUS_UNSUPPORTED);
   EXPECT_EQ(sentinel, reinterpret_cast<rj_vm_config_t *>(uintptr_t{1}));
 
@@ -470,13 +470,7 @@ TEST(VmConfigApi, ArithmeticPolicyIsLoggedOnceAtInfoAndSilentAtWarn) {
     ~RestoreLevel() { util::Logger::set_runtime_level(saved); }
   } restore;
   auto json = small_config(false);
-  constexpr std::string_view cus = R"({"name":"cu[0:4]","type":"compute_unit"})";
-  const auto pos = json.find(cus);
-  ASSERT_NE(pos, std::string::npos);
-  json.replace(pos, cus.size(), R"({"name":"cu[0:2]","type":"compute_unit",
-    "config":[{"key":"arithmetic_semantics","value":"bit_exact_strict"}]},
-    {"name":"cu[2:4]","type":"compute_unit",
-    "config":[{"key":"arithmetic_semantics","value":"loose"}]})");
+  json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_strict"},)");
   for (auto level : {util::Logger::Level::WARN, util::Logger::Level::INFO}) {
     util::Logger::set_runtime_level(level);
     testing::internal::CaptureStderr();
@@ -488,7 +482,7 @@ TEST(VmConfigApi, ArithmeticPolicyIsLoggedOnceAtInfoAndSilentAtWarn) {
     if (level == util::Logger::Level::WARN) {
       EXPECT_EQ(output.find("CPU arithmetic semantics:"), std::string::npos);
     } else {
-      const std::string message = "CPU arithmetic semantics: loose, bit_exact_strict";
+      const std::string message = "CPU arithmetic semantics: bit_exact_strict";
       const auto first = output.find(message);
       ASSERT_NE(first, std::string::npos) << output;
       EXPECT_EQ(output.find(message, first + message.size()), std::string::npos);

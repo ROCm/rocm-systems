@@ -392,7 +392,7 @@ assert not rocjitsu.run(lambda: importlib.util.find_spec('parent_only_framework'
 
     def test_bad_config_and_missing_launcher(self):
         with self.assertRaises(rocjitsu.WorkerError):
-            rocjitsu.Session({"config_version": 1, "not_a_config_field": 1})
+            rocjitsu.Session({"config_version": 2, "not_a_config_field": 1})
         with tempfile.TemporaryDirectory() as directory:
             with (
                 mock.patch.object(sys, "prefix", directory),
@@ -791,7 +791,7 @@ finally:
             self.assertTrue(session.closed)
         with self.assertRaises(rocjitsu.WorkerError) as caught:
             rocjitsu.Session(
-                {"config_version": 1, "vm": {"arch": "invalid_arch"}},
+                {"config_version": 2, "vm": {"arch": "invalid_arch"}},
                 capture_output=True,
             )
         self.assertIn("arch", caught.exception.stderr)

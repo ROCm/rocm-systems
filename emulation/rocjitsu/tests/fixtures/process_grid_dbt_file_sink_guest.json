@@ -1,5 +1,5 @@
 {
-  "config_version": 1,
+  "config_version": 2,
   "dbt_guest": {
     "enabled": true,
     "guest_isa": "gfx950",
