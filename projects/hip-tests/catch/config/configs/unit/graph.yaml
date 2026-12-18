@@ -20,6 +20,9 @@ graph:
     tags: [node]
   Unit_hipGraph_ConcurrentConstruct_LaunchDropSmoke:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: long-running test; needs to be re-triaged."
     tags: [node]
   Unit_hipGraphAddDependencies_Positive_Functional:
     <<: *level_default
@@ -89,6 +92,9 @@ graph:
     tags: [lifecycle, P0]
   Unit_hipGraph_SimpleGraphWithKernel:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: timeout; needs to be re-triaged."
     tags: [exec]
   Unit_hipGraphAddMemcpyNode_Positive_Basic:
     <<: *level_default
@@ -193,6 +199,9 @@ graph:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddHostNode_BasicFunc:
+    <<: *level_default
+    tags: [node]
+  Unit_hipGraphAddHostNode_CallbackRunsEveryLaunch:
     <<: *level_default
     tags: [node]
   Unit_hipGraphAddMemcpyNodeFromSymbol_Negative:
@@ -698,6 +707,9 @@ graph:
     tags: [query]
   Unit_hipGraphExecMemcpyNodeSetParams_Positive_Basic:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "ROCM-35993 - 2D/3D device-to-device graph memcpy nodes on host-accessible memory fail hipGraphInstantiate since develop #15472; re-enable once the fix lands."
     tags: [exec]
   Unit_hipGraphExecMemcpyNodeSetParams_Negative_Parameters:
     <<: *level_default
@@ -1031,6 +1043,9 @@ graph:
     tags: [node]
   Unit_hipGraphMemcpyBatchNode_Positive_DisabledCopyAtAttributeBoundary:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphMemcpyBatchNode_Positive_NodeSetParams:
     <<: *level_2
@@ -1076,9 +1091,15 @@ graph:
     tags: [node]
   Unit_hipGraphExtMemcpyBatchNode_Positive_AsymmetricSwap:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphExtMemcpyBatchNode_Positive_WaitSignal:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphExtMemcpyBatchNode_Positive_IntoCapturingGraph:
     <<: *level_2
@@ -1386,6 +1407,9 @@ graph:
     tags: [exec]
   Unit_hipGraphLaunch_SdmaMemcpyOrderedAfterProducer:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [exec]
   Unit_hipGraphLaunch_SdmaMemcpyOrderedAfterProducer_Child:
     <<: *level_2
@@ -1537,6 +1561,9 @@ graph:
   Unit_hipLaunchHostFunc_KernelWritesManagedMem_HostNodeReads:
     <<: *level_default
     tags: [capture, managed_memory]
+  Unit_hipLaunchHostFunc_CallbackRunsEveryLaunch:
+    <<: *level_default
+    tags: [capture]
   Unit_hipUserObjectCreate_Functional_1:
     <<: *level_default
     tags: [userobj]
@@ -1965,9 +1992,6 @@ graph:
     tags: [query]
   Unit_hipDrvGraphMemcpyNodeSetParams_Positive_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - gfx1201 (amd_wsl) fails: false -> false; needs to be re-triaged"
     tags: [node]
   Unit_hipDrvGraphMemcpyNodeSetParams_Positive_Array:
     <<: *level_default
@@ -1989,9 +2013,15 @@ graph:
     tags: [query]
   Unit_hipDeviceGetGraphMemAttribute_Functional:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [query]
   Unit_hipDeviceGetGraphMemAttribute_Functional_Multi_Device:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [query]
   Unit_hipDeviceGetGraphMemAttribute_Negative:
     <<: *level_default
@@ -2118,36 +2148,63 @@ graph:
   Unit_hipEventQuery_SameThread_RelaxedCapture: *level_default
   Unit_hipGraphAllocNodeMemReuse_SameStream_SameSizes:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_SameStream_DifferentSizes_NoReuse:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_RepeatedLaunches:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_MemoryTrim:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_ExplicitAllocFreeNodes_SameSize:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_ExplicitAllocFreeNodes_DifferentSizes:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_MallocWithoutFree_NoReuse:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
+      targets: [amd_windows, gfx1251]
+      reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock. AIRUNTIME-3293 - gfx1251 test failure."
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_DifferentStreams_Reuse:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_MemSteal_Remap:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunch:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
   Unit_hipGraphAllocNodeMemReuse_CaptureEscapedUseAfterDestroy:
     <<: *level_default

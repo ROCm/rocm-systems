@@ -23,15 +23,17 @@ void dot(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint
          const uint32_t *b, const uint32_t *c) {
   __m512i select_a{}, select_b{};
   if (instruction_flags & kDotHalfSelection) {
-    select_a = _mm512_broadcast_i64x4(packed_integer_selection(
-        instruction_flags & RJ_ARITH_DOT_LO_A_HIGH, instruction_flags & RJ_ARITH_DOT_HI_A_LOW));
-    select_b = _mm512_broadcast_i64x4(packed_integer_selection(
-        instruction_flags & RJ_ARITH_DOT_LO_B_HIGH, instruction_flags & RJ_ARITH_DOT_HI_B_LOW));
+    select_a = _mm512_broadcast_i64x4(
+        packed_integer_selection(instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH,
+                                 instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW));
+    select_b = _mm512_broadcast_i64x4(
+        packed_integer_selection(instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH,
+                                 instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW));
   }
   const auto sign_a = _mm512_set1_epi32(
-      !Unsigned && (instruction_flags & RJ_ARITH_DOT_SIGNED_A) ? 1 << (Bits - 1) : 0);
+      !Unsigned && (instruction_flags & RJ_INTERNAL_ARITH_DOT_SIGNED_A) ? 1 << (Bits - 1) : 0);
   const auto sign_b = _mm512_set1_epi32(
-      !Unsigned && (instruction_flags & RJ_ARITH_DOT_SIGNED_B) ? 1 << (Bits - 1) : 0);
+      !Unsigned && (instruction_flags & RJ_INTERNAL_ARITH_DOT_SIGNED_B) ? 1 << (Bits - 1) : 0);
   const auto fields = _mm512_set1_epi32(((1 << Bits) - 1) * 0x10001);
   const auto bias_a = _mm512_or_si512(sign_a, _mm512_slli_epi32(sign_a, 16));
   const auto bias_b = _mm512_or_si512(sign_b, _mm512_slli_epi32(sign_b, 16));
@@ -55,7 +57,7 @@ void dot(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint
       sum = _mm512_add_epi32(sum, _mm512_madd_epi16(x, y));
     }
     auto result = _mm512_add_epi32(acc, sum);
-    if (instruction_flags & RJ_ARITH_DOT_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_DOT_CLAMP) {
       if constexpr (Unsigned) {
         auto overflow = _mm512_cmpgt_epu32_mask(acc, result);
         result = _mm512_mask_mov_epi32(result, overflow, _mm512_set1_epi32(-1));
@@ -77,14 +79,16 @@ void dot16(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const ui
            const uint32_t *b, const uint32_t *c) {
   __m512i select_a{}, select_b{};
   if (instruction_flags & kDotHalfSelection) {
-    select_a = _mm512_broadcast_i64x4(packed_integer_selection(
-        instruction_flags & RJ_ARITH_DOT_LO_A_HIGH, instruction_flags & RJ_ARITH_DOT_HI_A_LOW));
-    select_b = _mm512_broadcast_i64x4(packed_integer_selection(
-        instruction_flags & RJ_ARITH_DOT_LO_B_HIGH, instruction_flags & RJ_ARITH_DOT_HI_B_LOW));
+    select_a = _mm512_broadcast_i64x4(
+        packed_integer_selection(instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH,
+                                 instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW));
+    select_b = _mm512_broadcast_i64x4(
+        packed_integer_selection(instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH,
+                                 instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW));
   }
   // Without saturation only the low 32 bits matter, so full-width vector multiplies
   // avoid the widening needed below without changing signed or unsigned wrapping.
-  if (!(instruction_flags & RJ_ARITH_DOT_CLAMP)) {
+  if (!(instruction_flags & RJ_INTERNAL_ARITH_DOT_CLAMP)) {
     for (int lane = 0; lane < 32; lane += 16) {
       auto va = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane));
       auto vb = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane));
@@ -151,7 +155,7 @@ void dot16(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const ui
     auto sum =
         _mm512_add_epi64(widen(vc), _mm512_add_epi64(product(widen(low(va)), widen(low(vb))),
                                                      product(widen(high(va)), widen(high(vb)))));
-    if (instruction_flags & RJ_ARITH_DOT_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_DOT_CLAMP) {
       const auto upper = _mm512_set1_epi64(Unsigned ? int64_t(UINT32_MAX) : INT32_MAX);
       sum = _mm512_min_epi64(sum, upper);
       if constexpr (!Unsigned) {

@@ -324,8 +324,9 @@ public:
   /// @details Decoded operands are immutable after construction, except for
   /// temporary read delegation through ScopedOperandDelegate on the execution
   /// thread. The decoded instruction must not execute concurrently while bound.
-  /// Decoded instructions without active DynamicInstState may be reused across
-  /// waves. Executors must read register values,
+  /// Completed heap-allocated decodes may outlive the decoder and CU that
+  /// produced them and run on other CUs of the same ISA family and target.
+  /// Do not retain references to an issuing CU or wave. Read register values,
   /// EXEC and other execution state from the current context, and restore any
   /// temporary operand delegates before returning. Put persistent per-issue
   /// state in DynamicInstState; retire_data() must hide completed state before

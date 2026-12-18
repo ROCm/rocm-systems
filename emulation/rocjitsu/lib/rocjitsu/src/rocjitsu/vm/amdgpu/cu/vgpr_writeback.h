@@ -71,27 +71,27 @@ constexpr uint32_t array_format(const DstFormat &f) {
   if (f.elem_size == 4) {
     switch (f.num_elems) {
     case 1:
-      return RJ_ARRAY_WB_B32;
+      return RJ_INTERNAL_ARRAY_WB_B32;
     case 2:
-      return RJ_ARRAY_WB_B64;
+      return RJ_INTERNAL_ARRAY_WB_B64;
     case 3:
-      return RJ_ARRAY_WB_B96;
+      return RJ_INTERNAL_ARRAY_WB_B96;
     default:
-      return RJ_ARRAY_WB_B128;
+      return RJ_INTERNAL_ARRAY_WB_B128;
     }
   }
   if (f.elem_size == 1) {
     if (f.d16_hi)
-      return f.sign_extend ? RJ_ARRAY_WB_D16_HI_I8 : RJ_ARRAY_WB_D16_HI_U8;
+      return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_D16_HI_I8 : RJ_INTERNAL_ARRAY_WB_D16_HI_U8;
     if (f.d16_lo)
-      return f.sign_extend ? RJ_ARRAY_WB_D16_LO_I8 : RJ_ARRAY_WB_D16_LO_U8;
-    return f.sign_extend ? RJ_ARRAY_WB_I8 : RJ_ARRAY_WB_U8;
+      return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_D16_LO_I8 : RJ_INTERNAL_ARRAY_WB_D16_LO_U8;
+    return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_I8 : RJ_INTERNAL_ARRAY_WB_U8;
   }
   if (f.d16_hi)
-    return RJ_ARRAY_WB_D16_HI_B16;
+    return RJ_INTERNAL_ARRAY_WB_D16_HI_B16;
   if (f.d16_lo)
-    return RJ_ARRAY_WB_D16_LO_B16;
-  return f.sign_extend ? RJ_ARRAY_WB_I16 : RJ_ARRAY_WB_U16;
+    return RJ_INTERNAL_ARRAY_WB_D16_LO_B16;
+  return f.sign_extend ? RJ_INTERNAL_ARRAY_WB_I16 : RJ_INTERNAL_ARRAY_WB_U16;
 }
 
 /// @brief Write the lanes in @p exec, lane-major, to their destination VGPRs.

@@ -3170,15 +3170,15 @@ void DsLoadAddtidB32Ds::execute_impl(amdgpu::Wavefront &wf) {
 void DsPermuteB32Ds::execute_impl(amdgpu::Wavefront &wf) {
   const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
   amdgpu::arith::execute_ds_permute<false, false>(
-      wf, rj_arith_ds_permute_b32_w32, rj_arith_ds_permute_b32_w64, wf.cu().arithmetic_flags(),
-      vdst, addr, data0, offset);
+      wf, rj_internal_arith_ds_permute_b32_w32, rj_internal_arith_ds_permute_b32_w64,
+      wf.cu().arithmetic_flags(), vdst, addr, data0, offset);
 }
 
 void DsBpermuteB32Ds::execute_impl(amdgpu::Wavefront &wf) {
   const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
   amdgpu::arith::execute_ds_permute<true, false>(
-      wf, rj_arith_ds_bpermute_b32_w32, rj_arith_ds_bpermute_b32_w64, wf.cu().arithmetic_flags(),
-      vdst, addr, data0, offset);
+      wf, rj_internal_arith_ds_bpermute_b32_w32, rj_internal_arith_ds_bpermute_b32_w64,
+      wf.cu().arithmetic_flags(), vdst, addr, data0, offset);
 }
 
 void DsStoreB96Ds::execute_impl(amdgpu::Wavefront &wf) {

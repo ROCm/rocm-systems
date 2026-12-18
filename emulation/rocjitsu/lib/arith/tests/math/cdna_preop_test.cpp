@@ -65,8 +65,9 @@ template <int Lanes, bool Gfx1250, typename Call> void check(Call call) {
     for (int exponent : {0, 1077, 1100, 1967, 1968, 1969, 2000, 2047}) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (int omod = 0; omod < 4; ++omod) {
-          for (uint64_t fp : {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE}) {
+          for (uint64_t fp :
+               {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
             for (int destination : {0, 3}) {
               Registers<5, Lanes> input;
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -77,20 +78,21 @@ template <int Lanes, bool Gfx1250, typename Call> void check(Call call) {
               auto actual = input;
               constexpr Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
               uint32_t state = 0x55;
-              const uint64_t flags =
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp | (uint64_t(rounding) << 24);
-              const uint64_t mode = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 | RJ_ARITH_ALU_ABS_A |
-                                    RJ_ARITH_ALU_NEG_A |
-                                    (destination == 3 ? RJ_ARITH_ALU_CLAMP : 0);
-              ASSERT_EQ(call(flags, exec_mask, mode, actual.v + destination, actual.v, actual.v + 2,
+              const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp |
+                                     (uint64_t(rounding) << 24);
+              const uint64_t mode = uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+                                    RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                                    (destination == 3 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
+              ASSERT_EQ(call(flags, exec_mask, mode, actual.v + destination, actual.v, actual.v[2],
                              &state),
-                        RJ_ARITH_SUCCESS);
+                        RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(state, 0x55U);
               actual.expect_preserved(input, destination, 2);
-              const int effective = Gfx1250 || ((fp & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
-                                                !(fp & RJ_ARITH_FP_IEEE_MODE))
-                                        ? omod
-                                        : 0;
+              const int effective =
+                  Gfx1250 || ((fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+                              !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE))
+                      ? omod
+                      : 0;
               for (int lane = 0; lane < Lanes; ++lane) {
                 if (!(exec_mask & (Mask(1) << lane))) {
                   EXPECT_EQ(actual.v[destination][lane], input.v[destination][lane]);
@@ -108,23 +110,27 @@ template <int Lanes, bool Gfx1250, typename Call> void check(Call call) {
       }
     }
   }
-  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr, nullptr,
-                 nullptr, nullptr),
-            RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-  EXPECT_EQ(call(0, Mask(0), 0, nullptr, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
+  EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr,
+                 nullptr, nullptr, nullptr),
+            RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+  EXPECT_EQ(call(0, Mask(0), 0, nullptr, nullptr, nullptr, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(call(0, Mask(0), 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 } // namespace
 
-TEST(CdnaTrigPreop, Gfx942Wave32) { check<32, false>(rj_arith_v_trig_preop_f64_w32_gfx942); }
-TEST(CdnaTrigPreop, Gfx942Wave64) { check<64, false>(rj_arith_v_trig_preop_f64_w64_gfx942); }
-TEST(CdnaTrigPreop, Gfx1250) { check<32, true>(rj_arith_v_trig_preop_f64_w32_gfx1250); }
+TEST(CdnaTrigPreop, Gfx942Wave32) {
+  check<32, false>(rj_internal_arith_v_trig_preop_f64_w32_gfx942);
+}
+TEST(CdnaTrigPreop, Gfx942Wave64) {
+  check<64, false>(rj_internal_arith_v_trig_preop_f64_w64_gfx942);
+}
+TEST(CdnaTrigPreop, Gfx1250) { check<32, true>(rj_internal_arith_v_trig_preop_f64_w32_gfx1250); }
 
 // Exhaust all exponent/selector pairs against the scalar encoding; vary scaling and rounding.
 TEST(CdnaTrigPreop, SimdMatchesScalarWindows) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    if (cpu == RJ_CPU_BASELINE) {
+    if (cpu == RJ_INTERNAL_CPU_BASELINE) {
       continue;
     }
     for (int exponent = 0; exponent < 2048; ++exponent) {
@@ -136,13 +142,13 @@ TEST(CdnaTrigPreop, SimdMatchesScalarWindows) {
       for (int omod = 0; omod < 4; ++omod) {
         auto expected = input, actual = input;
         const uint64_t flags =
-            RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(exponent % 4) << 24);
-        const uint64_t mode = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2;
-        ASSERT_EQ(rj_arith_v_trig_preop_f64_w32_gfx1250(flags, ~0U, mode, expected.v + 3,
-                                                        expected.v, expected.v + 2, nullptr),
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(exponent % 4) << 24);
+        const uint64_t mode = uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2;
+        ASSERT_EQ(rj_internal_arith_v_trig_preop_f64_w32_gfx1250(
+                      flags, ~0U, mode, expected.v + 3, expected.v, expected.v[2], nullptr),
                   0);
-        ASSERT_EQ(rj_arith_v_trig_preop_f64_w32_gfx1250(flags | cpu, ~0U, mode, actual.v + 3,
-                                                        actual.v, actual.v + 2, nullptr),
+        ASSERT_EQ(rj_internal_arith_v_trig_preop_f64_w32_gfx1250(
+                      flags | cpu, ~0U, mode, actual.v + 3, actual.v, actual.v[2], nullptr),
                   0);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(actual.v[3][lane], expected.v[3][lane]) << exponent << ':' << lane;

@@ -35,8 +35,6 @@ namespace rdc {
 RdciGroupSubSystem::RdciGroupSubSystem() : group_ops_(GROUP_UNKNOWN), is_group_set_(false) {}
 
 void RdciGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
-  const int JSON_OPTIONS = 1001;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"help", optional_argument, nullptr, 'h'},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -54,27 +52,14 @@ void RdciGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "hluic:g:a:d:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
-      case JSON_OPTIONS:
-        set_json_output(true);
-        break;
       case 'h':
         group_ops_ = GROUP_HELP;
         return;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 'l':
         group_ops_ = GROUP_LIST;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         is_group_set_ = true;
         break;
       case 'c':
@@ -93,16 +78,11 @@ void RdciGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
       case 'd':
         group_ops_ = GROUP_DELETE;
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         is_group_set_ = true;
         break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 
@@ -218,37 +198,10 @@ void RdciGroupSubSystem::process() {
                                                        std::to_string(group_id_list[i]));
         }
 
-        if (!is_json_output()) {
-          std::cout << group_id_list[i] << "\t" << rdc_escape_text(group_info.group_name, false)
-                    << "\t\t";
-        } else {
-          json_group_ids += "{\"group_id\": \"";
-          json_group_ids += std::to_string(group_id_list[i]);
-          json_group_ids += "\", \"group_name\": \"";
-          json_group_ids += rdc_escape_text(group_info.group_name, true);
-          json_group_ids += "\", \"gpu_indexes\": [";
-        }
-        for (uint32_t j = 0; j < group_info.count; j++) {
-          if (!is_json_output()) {
-            std::cout << group_info.entity_ids[j];
-          } else {
-            json_group_ids += std::to_string(group_info.entity_ids[j]);
-          }
-          if (j < group_info.count - 1) {
-            if (!is_json_output()) {
-              std::cout << ",";
-            } else {
-              json_group_ids += ",";
-            }
-          }
-        }
-        if (!is_json_output()) {
-          std::cout << std::endl;
-        } else {
-          json_group_ids += "]}";
-          if (i != count - 1) {
-            json_group_ids += ",";
-          }
+        list_row(group_id_list[i], group_info.group_name, group_info.entity_ids, group_info.count,
+                 "gpu_indexes", &json_group_ids);
+        if (is_json_output() && i != count - 1) {
+          json_group_ids += ",";
         }
       }
       if (is_json_output()) {

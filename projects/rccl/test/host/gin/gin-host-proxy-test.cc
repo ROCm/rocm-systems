@@ -298,6 +298,13 @@ TEST_F(GinHostProxyMicrotest, GetGinProperties_SupportsStrongAndVaSignals) {
   EXPECT_TRUE(props.supportsVASignals);
 }
 
+TEST_F(GinHostProxyMicrotest, GetGinProperties_ReportsTheDefaultBarrier) {
+  ncclGinProperties_t props{};
+  props.barrierOptions = NCCL_GIN_BARRIER_SIGNAL_EFFICIENT;
+  ASSERT_EQ(ncclSuccess, ncclGinProxy.getGinProperties(&props));
+  EXPECT_EQ(NCCL_GIN_BARRIER_DEFAULT, props.barrierOptions);
+}
+
 TEST_F(GinHostProxyMicrotest, ListenConnectClose_WrapThePluginComms) {
   rma_.maxRecvs = 4;
   ASSERT_EQ(ncclSuccess, ListenAndConnect(/*nRanks=*/2));

@@ -60,8 +60,19 @@ public:
                                           const amdgpu::WaitFields &fields) = 0;
 };
 
+/// Observe the routing and instruction state needed to track dependencies.
+/// Implementing this interface subscribes the plugin to routed issues for its
+/// hot-hook waves, without constructing a memory traffic observation.
+/// All arguments are borrowed for the duration of the callback.
+class AmdgpuRoutedMemoryIssueObserver {
+public:
+  virtual ~AmdgpuRoutedMemoryIssueObserver() = default;
+  virtual void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &issue,
+                                         const Instruction &inst, amdgpu::Wavefront &wf) = 0;
+};
+
 /// @brief Reports cancellation of an individual previously routed memory issue.
-/// @details Delivery requires observes_memory_routing() and a matching hot-hook subscription
+/// @details Requires either routed-memory hook and a matching hot-hook subscription
 /// for the wavefront. The instruction and wavefront are borrowed for this call, which precedes
 /// deletion of the cancelled instruction. Whole-wave cancellation uses
 /// ExecutionPlugin::onAmdgpuWavefrontCancelled() for cleanup.
@@ -78,6 +89,21 @@ class AmdgpuMixedFlatLdsObserver {
 public:
   virtual ~AmdgpuMixedFlatLdsObserver() = default;
   virtual void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
+};
+
+/// @brief Observes a load into LDS (buffer or global with LDS destination, an
+/// async load, or a tensor load) right after it has written its bytes to the
+/// wave's LDS.
+/// @details Requires memory-routing observation and a matching wave hot-hook
+/// subscription. If the plugin also observes issue, both callbacks name the
+/// same instruction. Writeback is reported before the load's wait counters
+/// complete and before any tensor DMA barrier arrival. Cluster multicast
+/// writes through the multicast engine bypass this callback. The instruction
+/// and wavefront are borrowed for the duration of the callback.
+class AmdgpuLdsDestinationWriteObserver {
+public:
+  virtual ~AmdgpuLdsDestinationWriteObserver() = default;
+  virtual void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
 };
 
 /// Observes conditional image returns after translation succeeds, before shader execution resumes.
@@ -177,6 +203,12 @@ public:
   /// capabilities once when the plugin is added.
   virtual bool observes_before_execute_instruction() const { return true; }
   virtual bool observes_after_execute_instruction() const { return true; }
+  static constexpr uint64_t kAllAfterExecuteInstructions = ~uint64_t{0};
+  /// @brief Instructions with any of these flags fire onAmdgpuAfterExecuteInstruction().
+  /// @details The default includes instructions with no flags.
+  /// Wavefront::request_plugin_after_execute() fires the hook for all after-execute
+  /// observers on the current wave, regardless of their masks.
+  virtual uint64_t after_execute_instruction_flags() const { return kAllAfterExecuteInstructions; }
   virtual bool observes_async_instruction_issued() const { return true; }
   virtual bool observes_memory_instruction_routing() const { return true; }
   virtual bool observes_vgpr_reads() const { return true; }
@@ -471,6 +503,15 @@ public:
   /// requires_serial_hot_hooks() returns true.
   virtual void onAmdgpuBarrierSignaled(const amdgpu::Wavefront & /*wf*/,
                                        const BarrierRound & /*round*/) {}
+
+  /// Called when s_get_barrier_state reads a workgroup or named barrier while
+  /// `round` has counted signals, after onAmdgpuBarrierSignaled() for each of
+  /// them. The round has not completed: its completion resets the count. A
+  /// wave that sees the count has observed those signals, without passing a
+  /// wait. Reads of a cluster barrier, and of a count of zero, are not
+  /// reported. Same threading as onAmdgpuBarrierSignaled().
+  virtual void onAmdgpuBarrierStateRead(const amdgpu::Wavefront & /*wf*/,
+                                        const BarrierRound & /*round*/) {}
 
   /// Called when `round` completes. `notified` lists every wave the round
   /// notified, as onAmdgpuBarrierResolved() does. `armed` lists those whose

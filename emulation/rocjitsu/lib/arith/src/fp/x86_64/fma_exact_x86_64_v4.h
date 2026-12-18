@@ -31,17 +31,17 @@ namespace {
 // Apply source modifiers and guest input flushing; mark unsupported fast-path lanes in bad.
 [[maybe_unused]] inline __m512 prepare_fma_input(__m512i x, uint64_t flags, uint32_t mode, int src,
                                                  __mmask16 &bad) {
-  if (mode & (RJ_ARITH_ALU_ABS_A << src)) {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << src)) {
     x = _mm512_and_si512(x, _mm512_set1_epi32(0x7fffffff));
   }
-  if (mode & (RJ_ARITH_ALU_NEG_A << src)) {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << src)) {
     x = _mm512_xor_si512(x, _mm512_set1_epi32(0x80000000U));
   }
   auto m = _mm512_and_si512(x, _mm512_set1_epi32(0x7fffffff));
   auto sub = _mm512_cmplt_epu32_mask(m, _mm512_set1_epi32(0x00800000)) &
              _mm512_cmpneq_epi32_mask(m, _mm512_setzero_si512());
   bad |= _mm512_cmpge_epu32_mask(m, _mm512_set1_epi32(0x7f800000));
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     x = _mm512_mask_and_epi32(x, sub, x, _mm512_set1_epi32(0x80000000U));
   } else {
     bad |= sub;
@@ -103,7 +103,7 @@ namespace {
 // The caller repairs flagged nonfinite/tiny cases with the inherited scalar model.
 [[gnu::always_inline]] inline __m512i fma_result(__m512 aa, __m512 bb, __m512 cc, uint64_t flags,
                                                  uint32_t mode, __mmask16 &bad) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   auto result = fused(aa, bb, cc, rounding);
   auto u = _mm512_castps_si512(result), m = _mm512_and_si512(u, _mm512_set1_epi32(0x7fffffff));
   auto zeros = _mm512_cmpeq_epi32_mask(m, _mm512_setzero_si512());
@@ -113,7 +113,7 @@ namespace {
   if (((mode >> 6) & 3) != 0) {
     u = scale_fma_result(u, mode, rounding);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     u = _mm512_mask_mov_epi32(u, _mm512_movepi32_mask(u), _mm512_setzero_si512());
     u = _mm512_min_epu32(u, _mm512_set1_epi32(0x3f800000));
   }
@@ -128,18 +128,18 @@ inline __m512i fma_nan_operands(__m512i result, __m512 a, __m512 b, __m512 c, ui
   auto cn = _mm512_fpclass_ps_mask(c, 0x81);
   // A raw FP32 subnormal also counts as zero when guest input flushing is enabled.
   const auto is_zero = [flags](__m512 value) {
-    return flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS ? _mm512_fpclass_ps_mask(value, 0x26)
-                                                     : _mm512_fpclass_ps_mask(value, 0x06);
+    return flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS ? _mm512_fpclass_ps_mask(value, 0x26)
+                                                              : _mm512_fpclass_ps_mask(value, 0x06);
   };
   auto invalid_product = (is_zero(a) & _mm512_fpclass_ps_mask(b, 0x18)) |
                          (is_zero(b) & _mm512_fpclass_ps_mask(a, 0x18));
   auto nan = __mmask16(bad & (an | bn | cn) & ~invalid_product);
   auto chosen = _mm512_mask_mov_ps(_mm512_mask_mov_ps(c, bn, b), an, a);
   auto bits = _mm512_castps_si512(chosen);
-  if (!rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE)) {
+  if (!rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
     bits = _mm512_or_si512(bits, _mm512_set1_epi32(0x00400000));
   }
-  if ((mode & RJ_ARITH_ALU_CLAMP) && !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
     bits = _mm512_setzero_si512();
   }
   bad &= ~nan;
@@ -200,17 +200,17 @@ inline __m512i fma_nan_operands(__m512i result, __m512 a, __m512 b, __m512 c, ui
 // Apply guest overflow, output-denormal, and CLAMP rules to narrowed FP16 FMA results.
 [[gnu::always_inline]] inline __m512i finish_half_fma(__m512i half, __m512i odd, uint64_t flags,
                                                       uint32_t mode) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
-  if (flags & RJ_ARITH_FP16_OVFL) {
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
+  if (flags & RJ_INTERNAL_ARITH_FP16_OVFL) {
     auto infinity = _mm512_cmpeq_epi32_mask(_mm512_and_si512(half, _mm512_set1_epi32(0x7fff)),
                                             _mm512_set1_epi32(0x7c00));
     half = _mm512_mask_sub_epi32(half, infinity, half, _mm512_set1_epi32(1));
   }
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     auto flush = half_fma_tiny_mask(half, odd, rounding);
     half = _mm512_mask_and_epi32(half, flush, half, _mm512_set1_epi32(0x8000));
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     auto negative = _mm512_test_epi32_mask(half, _mm512_set1_epi32(0x8000));
     half = _mm512_mask_mov_epi32(half, negative, _mm512_setzero_si512());
     half = _mm512_min_epu32(half, _mm512_set1_epi32(0x3c00));
