@@ -6,6 +6,18 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ## ROCm Systems Profiler 1.12.0 for ROCm 10.4 (unreleased)
 
+### Removed
+
+- The `ROCPROFSYS_CI` setting and the `--ci` option of `rocprof-sys-run` and
+  `rocprof-sys-sample`. Passing `--ci` is now an unknown-argument error. A configuration
+  file that still contains `ROCPROFSYS_CI` fails at startup with
+  `Unknown setting 'ROCPROFSYS_CI'`; remove that line from the file.
+- The CI timeout watchdog and its `ROCPROFSYS_CI_TIMEOUT`, `ROCPROFSYS_CI_TIMEOUT_COUNT`
+  and `ROCPROFSYS_CI_TIMEOUT_OVERRIDE` environment variables.
+- The `ROCPROFSYS_BUILD_CI` CMake option. CMake no
+  longer reads the `ROCPROFSYS_CI` environment variable to choose option defaults, so
+  `ROCPROFSYS_BUILD_TESTING` and `ROCPROFSYS_BUILD_EXAMPLES` must be enabled explicitly.
+
 ### Resolved issues
 
 - Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled

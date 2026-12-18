@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <future>
+#include <memory>
 
 namespace rocprofsys
 {
@@ -22,10 +23,9 @@ struct pthread_create_gotcha : tim::component::base<pthread_create_gotcha, void>
 {
     static constexpr size_t gotcha_capacity = 1;
 
-    using routine_t       = void* (*) (void*);
-    using wrappee_t       = int (*)(pthread_t*, const pthread_attr_t*, routine_t, void*);
-    using promise_t       = std::shared_ptr<std::promise<void>>;
-    using native_handle_t = std::thread::native_handle_type;
+    using routine_t = void* (*) (void*);
+    using wrappee_t = int (*)(pthread_t*, const pthread_attr_t*, routine_t, void*);
+    using promise_t = std::shared_ptr<std::promise<void>>;
 
     struct wrapper_config
     {
@@ -67,8 +67,6 @@ struct pthread_create_gotcha : tim::component::base<pthread_create_gotcha, void>
 
 private:
     friend struct ::rocprofsys::pthread_gotcha;
-
-    static std::set<native_handle_t> get_native_handles();
 
     // Gates only the pthread_create call's own region (see
     // operator()) - never the thread_info::init/sampler-setup path in

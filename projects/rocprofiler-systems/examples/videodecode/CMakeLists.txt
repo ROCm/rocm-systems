@@ -36,13 +36,6 @@ set(CMAKE_BUILD_TYPE "RelWithDebInfo")
 string(REPLACE " " ";" _FLAGS "${CMAKE_CXX_FLAGS_DEBUG}")
 
 function(videodecode_message _MSG_TYPE)
-    if(
-        "${CMAKE_PROJECT_NAME}" STREQUAL "rocprofiler-systems"
-        AND "$ENV{ROCPROFSYS_CI}"
-        AND "${_MSG_TYPE}" MATCHES "WARNING"
-    )
-        set(_MSG_TYPE STATUS) # don't generate warnings during CI
-    endif()
     if("${CMAKE_PROJECT_NAME}" STREQUAL "rocprofiler-systems")
         rocprofiler_systems_message(${_MSG_TYPE} ${ARGN})
     else()

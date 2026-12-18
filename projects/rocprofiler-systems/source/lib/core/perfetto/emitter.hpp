@@ -177,17 +177,6 @@ get_perfetto_track(track_names_t& track_uuids, CategoryT, FuncT&& desc_generator
         track_uuids.emplace(uuid, name);
     }
 
-#if defined(ROCPROFSYS_CI) && ROCPROFSYS_CI > 0
-    auto name = std::forward<FuncT>(desc_generator)(std::forward<Args>(args)...);
-    if(track_uuids.at(uuid) != name)
-    {
-        throw std::runtime_error(
-            fmt::format("Error! Multiple invocations of UUID {} produced different "
-                        "descriptions: \"{}\" and \"{}\"",
-                        uuid, track_uuids.at(uuid), name));
-    }
-#endif
-
     return TrackT(uuid, get_active_process_track());
 }
 

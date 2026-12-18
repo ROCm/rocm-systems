@@ -1329,10 +1329,6 @@ def _emit_ctest_header_block() -> list[str]:
         '    message(FATAL_ERROR "Cannot find test package. Set ROCPROFSYS_TEST_DIR=/path/to/rocprofsys-tests.pyz")',
         "endif()",
         "",
-        "if(DEFINED ENV{ROCPROFSYS_CI_TIMEOUT})",
-        '    set(_ROCPROFSYS_CI_TIMEOUT "$ENV{ROCPROFSYS_CI_TIMEOUT}")',
-        "endif()",
-        "",
     ]
 
 
@@ -1370,23 +1366,20 @@ def _emit_cleanup_block() -> list[str]:
     ]
 
 
+def _get_test_timeout(item: pytest.Item) -> int:
+    """Timeout in seconds from the ``timeout`` marker, else ``DEFAULT_TIMEOUT``."""
+    timeout_marker = item.get_closest_marker("timeout")
+    if timeout_marker and timeout_marker.args:
+        return int(timeout_marker.args[0])
+    return DEFAULT_TIMEOUT
+
+
 def _emit_test_timeout_block(
     item: pytest.Item, timeout_buffer: int = CTEST_TIMEOUT_BUFFER
 ) -> list[str]:
-    """One CMake block: set ``_TEST_TIMEOUT`` from ``ROCPROFSYS_CI_TIMEOUT`` or pytest timeout (+ buffer)."""
-    timeout_marker = item.get_closest_marker("timeout")
-    timeout = (
-        int(timeout_marker.args[0])
-        if timeout_marker and timeout_marker.args
-        else DEFAULT_TIMEOUT
-    )
-    default_timeout = timeout + timeout_buffer
+    """One CMake block: set ``_TEST_TIMEOUT`` from the pytest timeout marker (+ buffer)."""
     return [
-        "if(DEFINED _ROCPROFSYS_CI_TIMEOUT)",
-        f'    math(EXPR _TEST_TIMEOUT "${{_ROCPROFSYS_CI_TIMEOUT}} + {timeout_buffer}")',
-        "else()",
-        f"    set(_TEST_TIMEOUT {default_timeout})",
-        "endif()",
+        f"set(_TEST_TIMEOUT {_get_test_timeout(item) + timeout_buffer})",
         "",
     ]
 
@@ -2294,7 +2287,7 @@ def create_config_file(test_output_dir) -> Path:
     """
     # Settings that should only be in environment, not config files
     env_only_pattern = re.compile(
-        r"ROCPROFSYS_(CI|CI_TIMEOUT|MODE|USE_MPIP|DEBUG_[A-Z_]+|"
+        r"ROCPROFSYS_(MODE|USE_MPIP|DEBUG_[A-Z_]+|"
         r"FORCE_ROCPROFILER_INIT|DEFAULT_MIN_INSTRUCTIONS|MONOCHROME|VERBOSE)$"
     )
 
@@ -2649,19 +2642,8 @@ def run_test(
 
         env = env.copy() if env else {}
 
-        # Timeout: ROCPROFSYS_CI_TIMEOUT env, else @pytest.mark.timeout, else default
-        ci_timeout_env = os.environ.get("ROCPROFSYS_CI_TIMEOUT")
-        if ci_timeout_env is not None:
-            # Shell-exported value: drives the subprocess timeout below and is
-            # already carried by the user env layer. Do NOT echo it into the
-            # test layer, or it would mask the real base default in dumps.
-            timeout = int(ci_timeout_env)
-        elif request.node.get_closest_marker("timeout"):
-            timeout = request.node.get_closest_marker("timeout").args[0]
-            env["ROCPROFSYS_CI_TIMEOUT"] = str(timeout)
-        else:
-            timeout = 300
-            env["ROCPROFSYS_CI_TIMEOUT"] = str(timeout)
+        # Timeout: @pytest.mark.timeout, else default
+        timeout = _get_test_timeout(request.node)
 
         # Verify that MPI is available for "mpi_optional" tests
         if (

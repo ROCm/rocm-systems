@@ -113,9 +113,7 @@ bool   simulate                     = false;
 bool   include_uninstr              = false;
 bool   include_internal_linked_libs = false;
 int verbose_level = rocprofsys::get_env<int>(rocprofsys::env_vars::VERBOSE_INSTRUMENT, 0);
-int num_log_entries = rocprofsys::get_env<int>(
-    rocprofsys::env_vars::LOG_COUNT,
-    rocprofsys::get_env<bool>(rocprofsys::env_vars::CI, false) ? 20 : 50);
+int num_log_entries     = rocprofsys::get_env<int>(rocprofsys::env_vars::LOG_COUNT, 50);
 string_t main_fname     = "main";
 string_t argv0          = {};
 string_t cmdv0          = {};

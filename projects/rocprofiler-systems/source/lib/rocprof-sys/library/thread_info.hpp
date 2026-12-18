@@ -70,7 +70,6 @@ struct thread_info
 {
     using index_data_t    = std::optional<thread_index_data>;
     using lifetime_data_t = std::pair<std::uint64_t, std::uint64_t>;
-    using native_handle_t = std::thread::native_handle_type;
 
     ~thread_info()                  = default;
     thread_info(const thread_info&) = delete;
@@ -97,11 +96,8 @@ struct thread_info
     static size_t                            get_initialized_thread();
     static const std::optional<thread_info>& init(bool _offset = false);
     static const std::optional<thread_info>& get();
-    static const std::optional<thread_info>& get(native_handle_t&);
-    static const std::optional<thread_info>& get(native_handle_t&&);
     static const std::optional<thread_info>& get(std::thread::id);
     static const std::optional<thread_info>& get(std::int64_t _tid, ThreadIdType _type);
-    // note: get(native_handle_t) overloaded to & and && to prevent implicit conversion
 
     bool                is_offset    = false;
     const std::int64_t* causal_count = nullptr;

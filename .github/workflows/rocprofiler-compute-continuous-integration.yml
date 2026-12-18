@@ -80,7 +80,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ROCPROFSYS_CI: ON
   # ROCM_PATH is discovered from the venv at runtime, see "Install nightly ROCm
   # and PyTorch wheels".
   ROCM_VENV: "/opt/rocm-venv"

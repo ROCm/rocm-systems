@@ -39,8 +39,7 @@ if(ROCPROFSYS_USE_CCACHE)
 endif()
 
 rocprofiler_systems_add_option(
-    ROCPROFSYS_BUILD_DEVELOPER "Extra build flags for development like -Werror"
-    ${ROCPROFSYS_BUILD_CI}
+    ROCPROFSYS_BUILD_DEVELOPER "Extra build flags for development like -Werror" OFF
 )
 rocprofiler_systems_add_option(ROCPROFSYS_BUILD_RELEASE
     "Build with minimal debug line info" OFF
@@ -97,12 +96,6 @@ if(ROCPROFSYS_USE_SANITIZER)
     rocprofiler_systems_add_feature(
         ROCPROFSYS_SANITIZER_TYPE
         "Sanitizer type, e.g. leak, thread, address, memory, etc."
-    )
-endif()
-
-if(ROCPROFSYS_BUILD_CI)
-    rocprofiler_systems_target_compile_definitions(${LIBNAME}-compile-options
-        INTERFACE ROCPROFSYS_CI
     )
 endif()
 
