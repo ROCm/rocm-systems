@@ -276,6 +276,7 @@ endif()
 rocprofiler_add_integration_execute_test(
     test-range-replay-host-roctx-perf-notool
     COMMAND $<TARGET_FILE:range-replay-host-perf-testapp>
+    DEPENDS range-replay-host-perf-testapp
     TIMEOUT 120
     LABELS "integration-tests;range-replay"
     ENVIRONMENT "RR_PERF_MODE=notool"
