@@ -151,11 +151,13 @@ rocprofiler_range_replay_begin(uint64_t range_id)
     return ROCPROFILER_STATUS_SUCCESS;
 }
 
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
 void*
 rocprofiler_range_replay_host_jmpbuf(void)
 {
     return ::rocprofiler::range_replay::host_jmpbuf();
 }
+#endif
 
 rocprofiler_status_t
 rocprofiler_range_replay_host_track_memory(void* ptr, uint64_t size)

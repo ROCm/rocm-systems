@@ -196,6 +196,10 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
 rocprofiler_status_t
 rocprofiler_range_replay_begin(uint64_t range_id) ROCPROFILER_API;
 
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
+// Temporary: the macro front-end is planned for removal in favor of the roctx function-call
+// front-end. Remove this block, the accessor, and the macro's samples and tests together.
+
 /**
  * @brief Jump buffer used by @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.
  *
@@ -233,14 +237,16 @@ rocprofiler_range_replay_host_jmpbuf(void) ROCPROFILER_API;
  *    macro and before end on every pass, using the runtime's supported completion mechanisms
  *    (for example, HIP device synchronization on every participating device).
  */
-#define ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status_out)                                  \
-    do                                                                                             \
-    {                                                                                              \
-        if(sigsetjmp(*(sigjmp_buf*) rocprofiler_range_replay_host_jmpbuf(), 1) == 0)               \
-            (status_out) = rocprofiler_range_replay_begin(range_id);                               \
-        else                                                                                       \
-            (status_out) = ROCPROFILER_STATUS_SUCCESS;                                             \
-    } while(0)
+#    define ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status_out)                              \
+        do                                                                                         \
+        {                                                                                          \
+            if(sigsetjmp(*(sigjmp_buf*) rocprofiler_range_replay_host_jmpbuf(), 1) == 0)           \
+                (status_out) = rocprofiler_range_replay_begin(range_id);                           \
+            else                                                                                   \
+                (status_out) = ROCPROFILER_STATUS_SUCCESS;                                         \
+        } while(0)
+
+#endif
 
 /**
  * @brief Register host memory that a host-replay range reads and writes.
