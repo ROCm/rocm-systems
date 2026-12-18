@@ -13,11 +13,13 @@
 #include <cstring>
 #include <future>
 #include <numeric>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include <hip_test_common.hh>
 #include <hip_test_defgroups.hh>
+#include <hip_test_process.hh>
 #include <resource_guards.hh>
 #include "batch_source_lifetime_common.hh"
 #include "stream_copy_gate.hh"
@@ -33,6 +35,9 @@ namespace {
 
 constexpr size_t kSmallCopySize = 4 * 1024;
 constexpr int kPatternValue = 0x42;
+
+// Catch2's exit code when every selected test skipped; the SKIP_RETURN_CODE ctest is given.
+constexpr int kCatchAllSkipped = 4;
 
 void RequireDeviceFilled(const void* ptr, size_t size, int expected) {
   std::vector<int> result(size / sizeof(int));
@@ -1505,6 +1510,154 @@ HIP_TEST_CASE(Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer) {
     const int expected = pattern(1 - dev, kIters);
     CHECK(std::all_of(out.begin(), out.end(), [=](int v) { return v == expected; }));
   }
+
+  cleanup();
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - A peer copy with a wait and a signal runs when the topology recommends no SDMA engine for
+ *   the peer, as on a partitioned MI300/MI350 or on gfx90a. The engine fallen back to must
+ *   still be a P2P engine; a host-facing one is rejected on the executing device, which drops
+ *   the whole batch after hipExtMemcpyBatchAsync has returned hipSuccess. The child empties
+ *   the recommendation on any machine with HSA_ENABLE_SDMA_RECOMMENDED_ENG=0.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipExtMemcpyBatchAsync.cc
+ */
+HIP_TEST_CASE(Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer_NoRecommendedEngine) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  int canAccess01 = 0, canAccess10 = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&canAccess01, 0, 1));
+  HIP_CHECK(hipDeviceCanAccessPeer(&canAccess10, 1, 0));
+  if (!canAccess01 || !canAccess10) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPeerAccessUnavailable);
+  }
+
+  hip::SpawnProc proc(getSelfExePath());
+  proc.setEnv("HSA_ENABLE_SDMA_RECOMMENDED_ENG", "0");
+  const int status =
+      proc.run("Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer_NoRecommendedEngine_Child");
+  if (status == kCatchAllSkipped) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSdmaWaitSignalUnsupported);
+  }
+  REQUIRE(status == 0);
+}
+
+/**
+ * Child of Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer_NoRecommendedEngine, not meant to run on
+ * its own: it needs HSA_ENABLE_SDMA_RECOMMENDED_ENG=0 from the parent.
+ */
+HIP_TEST_CASE(Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer_NoRecommendedEngine_Child) {
+  const char* recEng = std::getenv("HSA_ENABLE_SDMA_RECOMMENDED_ENG");
+  if (recEng == nullptr || std::string(recEng) != "0") {
+    HIP_SKIP_TEST("Only run by Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer_NoRecommendedEngine.");
+  }
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  int canAccess01 = 0, canAccess10 = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&canAccess01, 0, 1));
+  HIP_CHECK(hipDeviceCanAccessPeer(&canAccess10, 1, 0));
+  if (!canAccess01 || !canAccess10) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPeerAccessUnavailable);
+  }
+
+  const size_t numElements = kSmallCopySize / sizeof(int);
+  for (int dev = 0; dev < 2; ++dev) {
+    HIP_CHECK(hipSetDevice(dev));
+    const hipError_t err = hipDeviceEnablePeerAccess(1 - dev, 0);
+    if (err != hipErrorPeerAccessAlreadyEnabled) HIP_CHECK(err);
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  int* peerDst = nullptr;
+  HIP_CHECK(hipMalloc(&peerDst, kSmallCopySize));
+  HIP_CHECK(hipMemset(peerDst, 0, kSmallCopySize));
+
+  HIP_CHECK(hipSetDevice(0));
+  int* src = nullptr;
+  uint64_t* gate = nullptr;
+  uint64_t* signalled = nullptr;
+  HIP_CHECK(hipMalloc(&src, kSmallCopySize));
+  HIP_CHECK(hipExtMallocWithFlags(reinterpret_cast<void**>(&gate), sizeof(uint64_t),
+                                  hipDeviceMallocFinegrained));
+  HIP_CHECK(hipExtMallocWithFlags(reinterpret_cast<void**>(&signalled), sizeof(uint64_t),
+                                  hipDeviceMallocFinegrained));
+  HIP_CHECK(hipMemsetD32(reinterpret_cast<hipDeviceptr_t>(src), kPatternValue, numElements));
+  HIP_CHECK(hipMemset(gate, 0, sizeof(uint64_t)));
+  HIP_CHECK(hipMemset(signalled, 0, sizeof(uint64_t)));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipStream_t stream, gateStream;
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+  HIP_CHECK(hipStreamCreateWithFlags(&gateStream, hipStreamNonBlocking));
+
+  auto cleanup = [&]() {
+    HIP_CHECK(hipStreamDestroy(gateStream));
+    HIP_CHECK(hipStreamDestroy(stream));
+    HIP_CHECK(hipFree(signalled));
+    HIP_CHECK(hipFree(gate));
+    HIP_CHECK(hipFree(src));
+    HIP_CHECK(hipFree(peerDst));
+    for (int dev = 0; dev < 2; ++dev) {
+      HIP_CHECK(hipSetDevice(dev));
+      HIP_CHECK(hipDeviceDisablePeerAccess(1 - dev));
+    }
+    HIP_CHECK(hipSetDevice(0));
+  };
+
+  hipExtMemcpyWait wait{};
+  wait.addr = gate;
+  wait.value = 1;
+  wait.mask = 0xffffffffull;
+  wait.compareOp = hipExtMemcpyWaitGe;
+  hipExtMemcpySignal signal{};
+  signal.addr = signalled;
+  signal.data = 1;
+  signal.signalOp = hipExtMemcpySignalWrite;
+  hipExtMemcpyAttributes attr{};
+  attr.srcAccessOrder = hipMemcpySrcAccessOrderStream;
+  size_t attrsIdxs[] = {0};
+  size_t sizes[] = {kSmallCopySize};
+  void* dsts[] = {peerDst};
+  void* srcs[] = {src};
+
+  const hipError_t err = hipExtMemcpyBatchAsync(dsts, srcs, sizes, nullptr, &wait, &signal, 1,
+                                                &attr, attrsIdxs, 1, stream);
+  if (err == hipErrorNotSupported) {
+    (void)hipGetLastError();
+    cleanup();
+    HIP_SKIP_TEST(HipTest::SkipReason::kSdmaWaitSignalUnsupported);
+  }
+  HIP_CHECK(err);
+
+  // Nothing opens the gate yet, so a copy that armed its wait cannot have run.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(hipStreamQuery(stream) == hipErrorNotReady);
+  (void)hipGetLastError();
+
+  hipLaunchKernelGGL(releaseFlags, dim3(1), dim3(1), 0, gateStream, gate, gate, gate, gate,
+                     uint64_t{1});
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipStreamSynchronize(gateStream));
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  bool done = hipStreamQuery(stream) == hipSuccess;
+  while (!done && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    done = hipStreamQuery(stream) == hipSuccess;
+  }
+  (void)hipGetLastError();
+  REQUIRE(done);
+
+  uint64_t signalledValue = 0;
+  HIP_CHECK(hipMemcpy(&signalledValue, signalled, sizeof(uint64_t), hipMemcpyDeviceToHost));
+  CHECK(signalledValue == 1);
+  RequireDeviceFilled(peerDst, kSmallCopySize, kPatternValue);
 
   cleanup();
 }
