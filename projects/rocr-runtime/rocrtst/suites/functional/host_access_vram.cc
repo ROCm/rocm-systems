@@ -335,8 +335,10 @@ void HostAccessVram::KernargDispatch(hsa_agent_t cpu, hsa_agent_t gpu,
               << "VRAM at " << kernargs << std::endl;
   }
 
-  ASSERT_EQ(hsa_signal_destroy(done), HSA_STATUS_SUCCESS);
+  // After a timeout the dispatch may still be running: it writes `done` and reads the buffers.
+  // Destroy the queue first so nothing on the GPU still references them when they are released.
   ASSERT_EQ(hsa_queue_destroy(queue), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(hsa_signal_destroy(done), HSA_STATUS_SUCCESS);
   for (int* s : srcs) ASSERT_EQ(hsa_amd_memory_pool_free(s), HSA_STATUS_SUCCESS);
   ASSERT_EQ(hsa_amd_memory_pool_free(dst), HSA_STATUS_SUCCESS);
   ASSERT_EQ(hsa_amd_memory_pool_free(kernargs), HSA_STATUS_SUCCESS);
