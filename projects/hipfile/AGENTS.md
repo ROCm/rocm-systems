@@ -62,9 +62,7 @@ working there:
   does, rather than globally.
 - **The `AIS_*` CMake options are deprecated** aliases for the `HIPFILE_*`
   ones ([`cmake/HipFileDeprecatedOptions.cmake`](cmake/HipFileDeprecatedOptions.cmake)).
-  Don't add new `AIS_*` options or new uses of the old names. The
-  `AIS_TESTING` compile definition is separate, and is still the name the
-  code uses.
+  Don't add new `AIS_*` options or new uses of the old names.
 - **rocprofiler-sdk depends on hipFile's API dispatch table.** Its
   `hipfile/abi.cpp` checks the table's layout and version with its own
   `static_assert`s, so a change to the table can break the profiler's build
@@ -188,7 +186,7 @@ Notes:
   reaches the system and the HIP runtime through `Context<Sys>::get()` and
   `Context<Hip>::get()` (and the library's own singletons, such as
   `Context<DriverState>`, the same way). In builds with `BUILD_TESTING` on
-  (`AIS_TESTING` defined), a test replaces one with a Google Mock object for
+  (`HIPFILE_TESTING` defined), a test replaces one with a Google Mock object for
   its lifetime: the mocks in `test/amd_detail/m*.h`, such as `MSys` in
   [`msys.h`](test/amd_detail/msys.h), hold a `ContextOverride<T>` that does
   it. Some tests share process-wide state through these singletons, so each
@@ -468,12 +466,12 @@ for, so security takes priority over speed and convenience.
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
   findings get fixed, not dismissed. The exception is findings that can't be
   fixed in the code, such as the unused static functions that GoogleTest's
-  `INSTANTIATE_TEST_SUITE_P` defines, or `ais-stats` running the program it's
-  given.
+  `INSTANTIATE_TEST_SUITE_P` defines, `ais-stats` running the program it's
+  given, or anything in `third-party/`, which is fixed upstream.
   [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
-  one query in one directory at a time, before CI uploads the results. Add
-  an entry there, with the reason, only for a finding that can't be fixed in
-  the code.
+  one query in one directory at a time (every query, for `third-party/`),
+  before CI uploads the results. Add an entry there, with the reason, only
+  for a finding that can't be fixed in the code.
 
 ## Data path performance
 

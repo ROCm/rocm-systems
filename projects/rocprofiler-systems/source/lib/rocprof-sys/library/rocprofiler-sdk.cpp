@@ -35,6 +35,7 @@
 #include "library/rocprofiler-sdk/domain_service.hpp"
 #include "library/rocprofiler-sdk/fwd.hpp"
 #include "library/rocprofiler-sdk/types.hpp"
+#include "library/runtime.hpp"
 #include "library/tracing.hpp"
 #include "rocprofiler-sdk.hpp"
 

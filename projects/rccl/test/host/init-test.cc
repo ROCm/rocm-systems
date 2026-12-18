@@ -7582,6 +7582,40 @@ TEST_F(InitMicrotest, CommDestroySync_WaitsForDoneEventBeforeTheFp8RsScratchIsFr
   c.get()->doneEvent = nullptr;
 }
 
+// DIRECT_A2A reads directA2aScratch on the user's stream too, and its launches record doneEvent last, so destroy
+// waits on the same event before commFree frees that scratch.
+TEST_F(InitMicrotest, CommDestroySync_WaitsForDoneEventBeforeTheDirectA2aScratchIsFreed) {
+  Teardown_LifecycleComm c;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipSuccess; });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+  hipEvent_t waited = nullptr;
+  ScopedHook eventSync(g_hipEventSynchronize, [&](hipEvent_t ev) {
+    waited = ev;
+    return hipSuccess;
+  });
+  const hipEvent_t done = reinterpret_cast<hipEvent_t>(0x4030);
+  c.get()->doneEvent = done;
+
+  // No scratch was ever allocated: nothing to wait for.
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(0, eventSync.calls);
+
+  int scratch = 0;
+  c.get()->directA2aScratch = &scratch;
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(1, eventSync.calls);
+  EXPECT_EQ(done, waited);
+
+  // An abort does not wait on the user's stream.
+  *c.get()->abortFlag = 1;
+  Teardown_RunDestroySync(c.get());
+  EXPECT_EQ(1, eventSync.calls);
+  c.get()->directA2aScratch = nullptr;
+  c.get()->doneEvent = nullptr;
+}
+
 // Ranks may destroy finalized comms in any order, so finalizing a parent also finalizes its host-hierarchical children:
 // commFree then destroys them without entering their host barriers.
 TEST_F(InitMicrotest, CommDestroySync_FinalizesTheHostHierChildren) {
