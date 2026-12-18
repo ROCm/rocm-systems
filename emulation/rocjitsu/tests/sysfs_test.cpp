@@ -521,7 +521,7 @@ TEST(SysfsTopologyTest, R9700PublishesComputeIpDiscoveryVersions) {
   }
 }
 
-TEST(SysfsTopologyTest, CdnaAndRdna35PublishComputeIpDiscoveryVersions) {
+TEST(SysfsTopologyTest, ProfilesPublishComputeIpDiscoveryVersions) {
   struct Profile {
     const char *filename;
     uint32_t num_xcc;
@@ -530,6 +530,7 @@ TEST(SysfsTopologyTest, CdnaAndRdna35PublishComputeIpDiscoveryVersions) {
   const Profile profiles[] = {
       {"gfx942_cdna3_kmd.json", 8, {{{11, 9, 4, 3}, {42, 4, 4, 2}, {108, 7, 9, 0}}}},
       {"gfx950_mi350x_kmd.json", 8, {{{11, 9, 5, 0}, {42, 4, 4, 5}, {108, 7, 9, 0}}}},
+      {"gfx1036_granite_ridge.json", 1, {{{11, 10, 3, 6}, {42, 5, 2, 6}, {108, 7, 3, 0}}}},
       {"gfx1151_8060s.json", 1, {{{11, 11, 5, 1}, {42, 6, 1, 1}, {108, 7, 11, 1}}}},
   };
   for (const auto &profile : profiles) {

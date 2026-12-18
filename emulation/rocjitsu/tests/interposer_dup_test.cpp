@@ -6679,6 +6679,31 @@ TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+TEST(InterposerDrmTest, GraniteRidgeReportsIntegratedGpuProperties) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_amdgpu_info_device device{};
+  ASSERT_TRUE(query_drm_device_info(drm, &device));
+  EXPECT_EQ(device.device_id, 0x13c0u);
+  EXPECT_EQ(device.external_rev, 2u);
+  EXPECT_NE(device.ids_flags & AMDGPU_IDS_FLAGS_FUSION, 0u);
+  EXPECT_EQ(device.num_shader_engines, 1u);
+  EXPECT_EQ(device.num_shader_arrays_per_engine, 1u);
+  EXPECT_EQ(device.cu_active_number, 2u);
+  EXPECT_EQ(device.cu_bitmap[0][0], 3u);
+  EXPECT_EQ(device.num_shader_visible_vgprs, 1024u);
+  EXPECT_EQ(device.num_tcc_blocks, 2u);
+  EXPECT_EQ(device.gl2c_cache_size, 256u);
+  EXPECT_EQ(device.num_rb_pipes, 1u);
+  EXPECT_EQ(device.enabled_rb_pipes_mask, 1u);
+  EXPECT_EQ(device.vram_type, AMDGPU_VRAM_TYPE_DDR5);
+  EXPECT_EQ(device.vram_bit_width, 128u);
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);

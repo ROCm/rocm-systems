@@ -2550,6 +2550,33 @@ TEST(ConfigLoaderTest, LoadGfx10RadeonConfigs) {
   }
 }
 
+TEST(ConfigLoaderTest, GraniteRidgeUsesTwoComputeUnitsAndOneShaderArray) {
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config(test::config_path("gfx1036_granite_ridge.json"), loaded));
+  EXPECT_EQ(loaded.target, ROCJITSU_CODE_TARGET_GFX1036);
+  const auto &device = loaded.device;
+  EXPECT_EQ(device.gfx_target_version, 100306u);
+  EXPECT_EQ(device.device_id, 0x13c0u);
+  EXPECT_EQ(device.family_id, 149u);
+  EXPECT_EQ(device.simd_count, 4u);
+  EXPECT_EQ(device.simd_per_cu, 2u);
+  EXPECT_EQ(device.num_shader_arrays_per_engine, 1u);
+  EXPECT_EQ(device.num_cu_per_sh, 2u);
+  EXPECT_EQ(device.local_mem_size, 2ULL << 30);
+  EXPECT_EQ(device.lds_size_kb, 64u);
+  ASSERT_NE(loaded.soc(), nullptr);
+  EXPECT_EQ(loaded.soc()->arch(), rocjitsu::IsaFamily::Rdna2);
+  ASSERT_EQ(loaded.soc()->num_xcds(), 1u);
+  const auto *xcd = loaded.soc()->xcd(0);
+  ASSERT_EQ(xcd->num_shader_engines(), 1u);
+  const auto *engine = xcd->shader_engine(0);
+  ASSERT_EQ(engine->num_compute_units(), 2u);
+  for (const auto *cu : engine->compute_units()) {
+    EXPECT_EQ(cu->cus_per_shader_array(), 2u);
+    EXPECT_EQ(cu->image_address_config().gb_addr_config, 0x42u);
+  }
+}
+
 TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
   config::LoadedConfig rdna4;
   ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1201_r9700.json", rdna4));

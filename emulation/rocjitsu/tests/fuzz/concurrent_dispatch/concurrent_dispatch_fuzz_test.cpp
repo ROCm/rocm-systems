@@ -147,6 +147,7 @@ TEST(ConcurrentDispatchFuzzTest, CanonicalProgramsUseTargetSpecificFlatBaseAndWa
       break;
     case execution_fuzz::FuzzTarget::Gfx1010:
     case execution_fuzz::FuzzTarget::Gfx1030:
+    case execution_fuzz::FuzzTarget::Gfx1036:
       expected_words = {0xdcc80000, 0x007d0200, 0xbf8c0000, 0xbbfd0000};
       break;
     case execution_fuzz::FuzzTarget::Gfx1100:

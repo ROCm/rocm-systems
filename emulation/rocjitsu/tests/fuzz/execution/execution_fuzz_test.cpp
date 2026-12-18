@@ -53,7 +53,7 @@ util::FailureOr<std::optional<uint64_t>> find_generated_kernel_seed(FuzzTarget t
 TEST(ExecutionFuzzTargetTest, NamesCoverEveryExecutionTarget) {
   constexpr std::array<std::string_view, static_cast<size_t>(FuzzTarget::Count)> expected = {
       "gfx908",  "gfx90a",  "gfx942",  "gfx950",  "gfx1010", "gfx1030", "gfx1100",
-      "gfx1150", "gfx1200", "gfx1201", "gfx1250", "gfx1251", "gfx1151"};
+      "gfx1150", "gfx1200", "gfx1201", "gfx1250", "gfx1251", "gfx1151", "gfx1036"};
   for (uint8_t index = 0; index < static_cast<uint8_t>(FuzzTarget::Count); ++index) {
     const FuzzTarget target = *indexed_target(index);
     EXPECT_EQ(target_name(target), expected[index]);
@@ -476,7 +476,12 @@ TEST(ExecutionFuzzInputTest, EntryMutationsStayWithinThePrefix) {
   constexpr size_t short_size = 64;
   constexpr size_t mutation_end = kHeaderSize + 32;
   bool saw_mutation = false;
-  for (uint64_t seed : {258u, 259u, 261u, 262u, 263u}) {
+  // Bit 8 selects prefix mutations. Skip raw bytes and generated kernels,
+  // whose seed ranges change as targets are added.
+  for (uint64_t seed = 256; seed < 288; ++seed) {
+    if ((seed & 7) == 0) {
+      continue;
+    }
     SCOPED_TRACE(seed);
     const util::FailureOr<std::vector<uint8_t>> maybe_small =
         random_input(seed, short_size, FuzzTarget::Gfx942);
@@ -486,6 +491,9 @@ TEST(ExecutionFuzzInputTest, EntryMutationsStayWithinThePrefix) {
         random_input(seed, kMaxInputSize, FuzzTarget::Gfx942);
     ASSERT_TRUE(maybe_large.succeeded());
     const std::vector<uint8_t> large = maybe_large.value();
+    if (large[1] & kWaitCheckingBit) {
+      continue;
+    }
     saw_mutation |= !std::equal(small.begin() + kHeaderSize, small.begin() + mutation_end,
                                 large.begin() + kHeaderSize);
     EXPECT_TRUE(

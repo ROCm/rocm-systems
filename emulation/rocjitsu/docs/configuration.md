@@ -39,9 +39,14 @@ Pre-built simulator configs are in `configs/`:
 | `gfx1251_synthetic.json` | Minimal synthetic gfx1251 topology for functional simulation; not a product model |
 | `gfx1010_rx5700xt.json` | Radeon RX 5700 XT (RDNA1), 40 active compute units |
 | `gfx1030_rx6800xt.json` | Radeon RX 6800 XT (RDNA2), 72 active compute units |
+| `gfx1036_granite_ridge.json` | Granite Ridge integrated Radeon Graphics (RDNA2), 2 compute units and a 2 GiB framebuffer |
 | `gfx1100_w7900.json` | Single RDNA3 GPU (standalone simulation) |
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
+
+The Granite Ridge profile models the 2 GiB of CPU-visible VRAM reported by DRM.
+The simulator uses that size for its GPU memory pool. The native APU also
+exposes shared system memory through KFD, which this profile does not model.
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 

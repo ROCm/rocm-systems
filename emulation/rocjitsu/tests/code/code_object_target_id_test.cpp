@@ -322,6 +322,7 @@ TEST(GfxCodeObjectTargets, AddedConcreteTargetsSupportCodeObjectApis) {
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX908, ROCJITSU_CODE_TARGET_GFX908},
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1010, ROCJITSU_CODE_TARGET_GFX1010},
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1030, ROCJITSU_CODE_TARGET_GFX1030},
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1036, ROCJITSU_CODE_TARGET_GFX1036},
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1150, ROCJITSU_CODE_TARGET_GFX1150},
   };
   for (const auto &[machine, target] : targets) {
