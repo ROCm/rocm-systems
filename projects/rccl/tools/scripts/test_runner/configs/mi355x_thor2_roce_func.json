@@ -4786,6 +4786,140 @@
       ]
     },
 
+    "gin_allgather_2x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 2,
+      "num_ranks": 4,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "AllGather_Symmetric",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric"
+        },
+        {
+          "name": "AllGather_Symmetric_InPlace",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric_InPlace"
+        },
+        {
+          "name": "AllGather_RailRing_ByteTail",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
+        }
+      ]
+    },
+    "gin_allgather_3x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 3,
+      "num_ranks": 6,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "AllGather_Symmetric",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric"
+        },
+        {
+          "name": "AllGather_Symmetric_InPlace",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric_InPlace"
+        },
+        {
+          "name": "AllGather_RailRing_ByteTail",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
+        }
+      ]
+    },
+    "gin_profiler_2x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 2,
+      "num_ranks": 4,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "GinAllGatherPhases",
+          "test_filter": "ProfilerKernelChMPITest.GinAllGatherPhases"
+        }
+      ]
+    },
+    "gin_device_get_flush": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_GetFlush_Visibility",
+          "description": "gin.flush makes prior gets visible in the same kernel (8 B - 4 MiB)",
+          "test_filter": "GinMPIDeviceTests.GetFlush_Visibility"
+        },
+        {
+          "name": "GIN_GetFlushAsyncWait_Visibility",
+          "description": "gin.flushAsync + gin.wait makes prior gets visible in the same kernel",
+          "test_filter": "GinMPIDeviceTests.GetFlushAsyncWait_Visibility"
+        },
+        {
+          "name": "GIN_GetFlush_ConcurrentBlocks",
+          "description": "8 CTAs get + flush concurrently on one GIN context",
+          "test_filter": "GinMPIDeviceTests.GetFlush_ConcurrentBlocks"
+        },
+        {
+          "name": "GIN_PutBurst_LocalCounter",
+          "description": "256-put burst through the GIN proxy",
+          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter"
+        },
+        {
+          "name": "GIN_PutBurst_LocalCounter_PollBatch1",
+          "description": "256-put burst through the GIN proxy, one GFD per peer per progress iteration",
+          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter",
+          "env_variables": {
+            "NCCL_GIN_PROXY_POLL_BATCH": "1"
+          }
+        }
+      ]
+    },
     "simple_allgatherv": {
       "extends": "default",
       "is_gtest": true,
@@ -4915,52 +5049,6 @@
         "RCCL_DIRECT_ALLGATHER_DISABLE": "1",
         "RCCL_DIRECT_REDUCE_SCATTER_DISABLE": "1"
       }
-    },
-    "gin_device_get_flush": {
-      "extends": "default",
-      "is_gtest": true,
-      "binary": "rccl-UnitTestsMPI",
-      "num_ranks": 2,
-      "num_nodes": 2,
-      "num_gpus": 1,
-      "timeout": 600,
-      "env_variables": {
-        "NCCL_GIN_TYPE": "2",
-        "NCCL_GIN_ENABLE": "1",
-        "NCCL_CUMEM_ENABLE": "1",
-        "NCCL_DMABUF_ENABLE": "1",
-        "NCCL_ENV_PLUGIN": "none"
-      },
-      "tests": [
-        {
-          "name": "GIN_GetFlush_Visibility",
-          "description": "gin.flush makes prior gets visible in the same kernel (8 B - 4 MiB)",
-          "test_filter": "GinMPIDeviceTests.GetFlush_Visibility"
-        },
-        {
-          "name": "GIN_GetFlushAsyncWait_Visibility",
-          "description": "gin.flushAsync + gin.wait makes prior gets visible in the same kernel",
-          "test_filter": "GinMPIDeviceTests.GetFlushAsyncWait_Visibility"
-        },
-        {
-          "name": "GIN_GetFlush_ConcurrentBlocks",
-          "description": "8 CTAs get + flush concurrently on one GIN context",
-          "test_filter": "GinMPIDeviceTests.GetFlush_ConcurrentBlocks"
-        },
-        {
-          "name": "GIN_PutBurst_LocalCounter",
-          "description": "256-put burst through the GIN proxy",
-          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter"
-        },
-        {
-          "name": "GIN_PutBurst_LocalCounter_PollBatch1",
-          "description": "256-put burst through the GIN proxy, one GFD per peer per progress iteration",
-          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter",
-          "env_variables": {
-            "NCCL_GIN_PROXY_POLL_BATCH": "1"
-          }
-        }
-      ]
     },
     "net_ib_transfer_max_msg": {
       "extends": "net_ib_transfer",
@@ -6749,6 +6837,24 @@
       "name": "GIN Device MPI - Get/Flush Visibility (1 MiB post cap)",
       "description": "GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE=1 MiB",
       "config": "gin_device_get_flush_max_msg",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather - 2 Nodes x 2 Ranks",
+      "description": "Check collective data and the selected symmetric kernel",
+      "config": "gin_allgather_2x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather - 3 Nodes x 2 Ranks",
+      "description": "Check collective data and the selected symmetric kernel",
+      "config": "gin_allgather_3x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather Profiler - 2 Nodes x 2 Ranks",
+      "description": "Check collective data and balanced kernel-phase records",
+      "config": "gin_profiler_2x2",
       "enabled": true
     },
     {
