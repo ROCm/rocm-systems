@@ -354,6 +354,69 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_prefetches_match_the_last_issuer_at_each_byte() {
+        // Three bytes admit splits, disjoint tails, adjacency and containment.
+        // Native memory and pending requests can share a destination, so
+        // retirement must track worker identity independently of the agent.
+        const RANGES: [(usize, usize); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+        let check = |state: &PendingPrefetches, bytes: &[Option<(u64, u64)>; 3]| {
+            let visible = bytes.map(|byte| byte.map_or(1, |(_, agent)| agent));
+            for (start, end) in RANGES {
+                let uniform = visible[start..end]
+                    .iter()
+                    .all(|&agent| agent == visible[start]);
+                let expected = if uniform { visible[start] } else { 0 };
+                let actual = state
+                    .query(start as u64, (end - start) as u64, |base, size| {
+                        let lo = usize::try_from(base).unwrap();
+                        let hi = usize::try_from(base + size).unwrap();
+                        assert!(start <= lo && lo < hi && hi <= end);
+                        assert!(bytes[lo..hi].iter().all(Option::is_none));
+                        Ok(HsaAgent { handle: 1 })
+                    })
+                    .unwrap();
+                assert_eq!(actual.handle, expected, "{bytes:?}, {start}..{end}");
+            }
+        };
+
+        // Each digit chooses one interval and one of two destinations.
+        let choices = RANGES.len() * 2;
+        for history in 0..choices.pow(3) {
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let mut state = PendingPrefetches::default();
+                let mut bytes = [None; 3];
+                let mut workers = [0; 3];
+                let mut remaining = history;
+                for worker in &mut workers {
+                    let choice = remaining % choices;
+                    remaining /= choices;
+                    let (start, end) = RANGES[choice / 2];
+                    let agent = 1 + (choice % 2) as u64;
+                    *worker = issue(&mut state, start as u64, (end - start) as u64, agent);
+                    bytes[start..end].fill(Some((*worker, agent)));
+                    check(&state, &bytes);
+                }
+                for index in order {
+                    state.retire(workers[index]);
+                    for byte in &mut bytes {
+                        if byte.is_some_and(|(worker, _)| worker == workers[index]) {
+                            *byte = None;
+                        }
+                    }
+                    check(&state, &bytes);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn one_request_replaces_multiple_ranges_without_claiming_their_tails() {
         let mut state = PendingPrefetches::default();
         let first = issue(&mut state, 0x1000, 0x2000, 1);

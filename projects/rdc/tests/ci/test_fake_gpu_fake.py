@@ -400,7 +400,7 @@ print(json.dumps({"count": [st1, count], "small": [st2, n.value], "third": [befo
     assert out["small_pids"] == [1000, 1001] and out["small_cus"] == [0, 0]
     assert out["big"] == [AMDSMI_STATUS_SUCCESS, 4]
     assert out["big_pids"] == [1000, 1001, 1002, 1003]
-    assert min(out["big_cus"]) >= 1, "RDC skips a process that occupies no CU"
+    assert min(out["big_cus"]) >= 1, "a fake process occupies CUs, which RDC counts as GPU use"
 
 
 def test_process_gpus_count_and_fill_like_amdsmi(fake):

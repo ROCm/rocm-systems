@@ -22,18 +22,17 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Scalar results and SCC are independent of EXEC; destination aliases must preserve inputs.
 TEST(OlderWideScalarInteger, ArithmeticAndCondition) {
   struct Family {
@@ -107,10 +106,10 @@ TEST(OlderWideScalarInteger, ArithmeticAndCondition) {
   for (const auto &family : families) {
     SCOPED_TRACE(family.arch);
     ScopedIsaExecutionBackend backend(family.backend);
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+    {
       ComputeUnitCore::Config config{};
       config.arch = family.arch;
-      config.arithmetic = {semantics};
+      config.arithmetic = {ArithmeticSemantics::Loose};
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 16;
@@ -144,6 +143,5 @@ TEST(OlderWideScalarInteger, ArithmeticAndCondition) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

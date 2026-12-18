@@ -210,6 +210,18 @@ TEST_F(MemoryBandwidthTest, NotAvailableWhenTheAccumulatorGoesBack) {
   EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
 }
 
+// amd-smi copies the accumulator from a 32-bit driver field, where UINT32_MAX means not
+// available. That value never changes: taken as data, it gave a rate of 0 from the second
+// sample on, and so a bandwidth of 0 for a GPU without an instantaneous activity.
+TEST_F(MemoryBandwidthTest, NotAvailableWhenTheAccumulatorIsTheThirtyTwoBitMarker) {
+  const uint64_t marker = std::numeric_limits<uint32_t>::max();
+  g_gpu.metrics.mem_activity_acc = marker;
+  rdc_field_value value;
+  EXPECT_EQ(fetch_second(2000, marker, &value), RDC_ST_SMI_ERROR);
+  EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+  EXPECT_EQ(value.value.l_int, 0);
+}
+
 // The ECC getters look the GPU up again after fetch_smi_field() did. A GPU that is no longer
 // listed in between reads as not found, which the getter returns instead of calling AMD SMI
 // with no handle.

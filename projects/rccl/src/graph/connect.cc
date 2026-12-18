@@ -13,6 +13,9 @@
 #include "rings.h"
 #include "topo.h"
 #include "bootstrap.h"
+#if !defined(TOPO_EXPL)
+#include "bootstrap_agree.h"
+#endif
 #include "rccl_graph_gen.h"
 
 #include <stdio.h>      // For NULL and
@@ -30,14 +33,7 @@ ncclResult_t ncclTopoReconcileGrowChannels(struct ncclComm* comm, int* value) {
   (void)value;
   return ncclSuccess;
 #else
-  int* perRank = NULL;
-  NCCLCHECK(ncclCalloc(&perRank, comm->nRanks));
-  perRank[comm->rank] = *value;
-  ncclResult_t ret = bootstrapAllGather(comm->bootstrap, perRank, sizeof(int));
-  if (ret == ncclSuccess)
-    for (int r = 0; r < comm->nRanks; r++) *value = std::min(*value, perRank[r]);
-  free(perRank);
-  return ret;
+  return ncclBootstrapAllReduceMin(comm, value);
 #endif
 }
 
@@ -143,7 +139,7 @@ ncclResult_t ncclTopoPreset(struct ncclComm* comm, struct ncclTopoGraph* (&graph
 
   const bool isGfx_110x_120x = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx110") ||
                                IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx120");
-  const bool p2pDisabled = ncclParamP2pDisable();
+  const bool p2pDisabled = rcclP2pOff(comm);
   const bool intraGraphGen = rcclParamIntraGraphGen() || (p2pDisabled && isGfx_110x_120x);
   const bool interGraphGen = rcclParamInterGraphGen();
   const bool disableRingDiversity = isGfx_110x_120x && !p2pDisabled;

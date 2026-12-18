@@ -29,6 +29,9 @@ using argument_parser = tim::argparse::argument_parser;
  *       exit code in domain_flag_state::early_exit; the caller short-circuits
  *       after parser.parse_args() returns.
  *
+ * @note --preset only records its name in domain_flag_state::active_preset_name; the
+ *       caller applies the preset after parse_args() so that other options override it.
+ *
  * @tparam EnvUpdater Callable with signature void(std::string_view key, std::string_view
  * val)
  *
@@ -59,26 +62,8 @@ register_preset_and_domain_arguments(argument_parser& parser, std::string_view t
             "For custom configs, provide a path containing '/' or ending with '.json'")
         .max_count(1)
         .dtype("string")
-        .action([&state, env_updater](argument_parser& parser_ref) mutable {
-            auto const preset = parser_ref.get<std::string>("preset");
-            if(preset.empty())
-            {
-                return;
-            }
-            state.active_preset_name = preset;
-            auto settings            = state.registry.get_settings(preset);
-            if(settings)
-            {
-                for(const auto& [key, val] : *settings)
-                {
-                    env_updater(key, val);
-                }
-            }
-            else
-            {
-                std::cerr << "[rocprof-sys] WARNING: Could not load preset '" << preset
-                          << "'. Check preset name or file path.\n";
-            }
+        .action([&state](argument_parser& parser_ref) {
+            state.active_preset_name = parser_ref.get<std::string>("preset");
         });
 
     parser

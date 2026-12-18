@@ -470,18 +470,34 @@ impl DrmImportedSystem {
 
     pub(crate) fn export_dma_buf(&self) -> Result<DmaBuf, Error> {
         self.check()?;
-        self.memory
+        let backing = self
+            .memory
             .as_ref()
             .ok_or_else(|| error(ErrorKind::Internal, "system import lost its backing"))?
-            .export_dma_buf()
+            .export_dma_buf()?;
+        // The descriptor names the full object. Preserve the logical origin
+        // of this import when reporting which bytes belong to the caller.
+        let mut info = backing.info();
+        info.source_offset = self.source_offset;
+        Ok(DmaBuf::new(backing.into_fd(), info))
     }
 
     pub(crate) fn free(&mut self) -> Result<(), Error> {
         self.freeing = true;
-        while let Some(mapping) = self.mappings.last_mut() {
+        // Each VM can detach independently. Preserve the common address and
+        // backing until every detach succeeds, even if the caller cannot retry.
+        let mut first_error = None;
+        for index in (0..self.mappings.len()).rev() {
+            let mapping = &mut self.mappings[index];
             mapping.retiring = true;
-            mapping.mapping.free()?;
-            self.mappings.pop();
+            if let Err(error) = mapping.mapping.free() {
+                first_error.get_or_insert(error);
+            } else {
+                self.mappings.remove(index);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         if let Some(host) = &mut self.host {
             host.free()?;
@@ -552,35 +568,49 @@ mod tests {
         file
     }
 
+    fn node(index: usize) -> sysfs::KfdNode {
+        sysfs::KfdNode {
+            debug: sysfs::KfdDebugProperties::default(),
+            host_atomics: false,
+            node: u32::try_from(index).unwrap() + 1,
+            gpu_id: u32::try_from(index).unwrap() + 42,
+            render_minor: Some(u32::try_from(index).unwrap() + 128),
+            unique_id: Some(index as u64 + 123),
+            identity: [u8::try_from(index).unwrap(); 16],
+            queues: sysfs::KfdQueueProperties {
+                gfx_target: 120_001,
+                target_profile: crate::topology::GpuTargetProfile::Gfx1201,
+                xcc_count: 1,
+                ..sysfs::KfdQueueProperties::default()
+            },
+            local_memory_bytes: 1 << 30,
+            public_memory_bytes: 0,
+        }
+    }
+
     fn fixtures() -> [Shared<DeviceVm>; 2] {
+        fixtures_with_info(page(), 42, uapi::GTT)
+    }
+
+    fn fixtures_with_info(size: u64, gpu_id: u32, flags: u32) -> [Shared<DeviceVm>; 2] {
         let kfd = Shared::new(connection::Kfd::with_hook(
             File::open("/dev/null").unwrap(),
-            Arc::new(|call| {
-                if let connection::Call::Wait(args, _) = call {
-                    args.result = uapi::WAIT_TIMEOUT;
+            Arc::new(move |call| {
+                match call {
+                    connection::Call::Wait(args, _) => args.result = uapi::WAIT_TIMEOUT,
+                    connection::Call::DmaBufInfo(args, _) => {
+                        args.size = size;
+                        args.gpu_id = gpu_id;
+                        args.flags = flags;
+                    }
+                    _ => (),
                 }
                 Ok(())
             }),
         ))
         .unwrap();
         std::array::from_fn(|index| {
-            let node = sysfs::KfdNode {
-                debug: sysfs::KfdDebugProperties::default(),
-                host_atomics: false,
-                node: u32::try_from(index).unwrap() + 1,
-                gpu_id: u32::try_from(index).unwrap() + 42,
-                render_minor: Some(u32::try_from(index).unwrap() + 128),
-                unique_id: Some(index as u64 + 123),
-                identity: [u8::try_from(index).unwrap(); 16],
-                queues: sysfs::KfdQueueProperties {
-                    gfx_target: 120_001,
-                    target_profile: crate::topology::GpuTargetProfile::Gfx1201,
-                    xcc_count: 1,
-                    ..sysfs::KfdQueueProperties::default()
-                },
-                local_memory_bytes: 1 << 30,
-                public_memory_bytes: 0,
-            };
+            let node = node(index);
             let mut vm = memory::queue_fixture(kfd.clone(), backing(), node);
             Shared::get_mut(&mut vm).unwrap().system_dma_buf_import = true;
             vm
@@ -600,6 +630,225 @@ mod tests {
             page(),
             DeviceAccess::READ | DeviceAccess::WRITE,
         )
+    }
+
+    fn coherent_gtt() -> drm::GemCreateInfo {
+        drm::GemCreateInfo {
+            size: page(),
+            alignment: page(),
+            domains: drm::GEM_DOMAIN_GTT,
+            flags: drm::GEM_CREATE_COHERENT | drm::GEM_CREATE_UNCACHED,
+        }
+    }
+
+    #[test]
+    fn system_import_requires_matching_kfd_and_drm_facts_before_mapping() {
+        use drm::TestCall::{GemInfo, ImportGem, ListGems, OpenRender};
+        let source = backing();
+        let import = |owner: Shared<DeviceVm>| {
+            DrmImportedSystem::create(
+                owner,
+                std::iter::empty(),
+                source.as_raw_fd(),
+                0,
+                page(),
+                page(),
+                DeviceAccess::READ,
+            )
+        };
+        for (size, gpu, flags, expected) in [
+            (page(), 43, uapi::GTT, ErrorKind::Unsupported),
+            (page(), 42, uapi::VRAM, ErrorKind::Unsupported),
+            (page() * 2, 42, uapi::GTT, ErrorKind::DriverContract),
+        ] {
+            let [owner, _] = fixtures_with_info(size, gpu, flags);
+            drm::with_script([], || {
+                assert_eq!(import(owner).err().unwrap().kind(), expected);
+            });
+        }
+
+        let [owner, _] = fixtures();
+        let good = coherent_gtt();
+        let qualify = |info| [OpenRender(128), ImportGem(17), GemInfo(17, info)];
+        for info in [
+            drm::GemCreateInfo {
+                size: page() * 2,
+                ..good
+            },
+            drm::GemCreateInfo { domains: 0, ..good },
+            drm::GemCreateInfo {
+                flags: drm::GEM_CREATE_COHERENT,
+                ..good
+            },
+            drm::GemCreateInfo {
+                flags: good.flags | drm::GEM_CREATE_NO_CPU_ACCESS,
+                ..good
+            },
+        ] {
+            drm::with_script(qualify(info), || {
+                assert_eq!(
+                    import(owner.clone()).err().unwrap().kind(),
+                    ErrorKind::Unsupported
+                );
+            });
+        }
+
+        // A foreign PRIME attachment and a disappeared handle have different
+        // meanings even though the backing flags alone would qualify both.
+        for (entries, expected) in [
+            (&[(17_u32, true)], ErrorKind::Unsupported),
+            (&[(18, false)], ErrorKind::DriverContract),
+        ] {
+            drm::with_script(
+                qualify(good)
+                    .into_iter()
+                    .chain([ListGems(entries), ListGems(entries)]),
+                || {
+                    assert_eq!(import(owner.clone()).err().unwrap().kind(), expected);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn growing_handle_snapshot_is_retried_before_publishing_system_import() {
+        use super::super::{DeviceState, LinuxKfdDriver};
+        use drm::TestCall::*;
+        let [owner, _] = fixtures_with_info(page(), 42, uapi::GTT | uapi::PUBLIC);
+        let device = DeviceState {
+            vm: owner.clone(),
+            native: node(0),
+            asic_family_id: 0,
+            gpu_counter_frequency_hz: 0,
+        };
+        let driver = LinuxKfdDriver::new();
+        let source = backing();
+        let import = |devices: &[&DeviceState], offset, size, permissions| {
+            driver.import_system_dma_buf(
+                devices,
+                source.as_raw_fd(),
+                offset,
+                size,
+                page(),
+                permissions,
+            )
+        };
+        for result in [
+            import(&[], 0, page(), DeviceAccess::READ),
+            import(&[&device], page(), 1, DeviceAccess::READ),
+            import(&[&device], 0, 1, DeviceAccess::WRITE),
+        ] {
+            assert_eq!(result.err().unwrap().kind(), ErrorKind::InvalidArgument);
+        }
+        drm::with_script(
+            [
+                OpenRender(128),
+                ImportGem(17),
+                GemInfo(17, coherent_gtt()),
+                ListGems(&[(8, true)]),
+                ListGems(&[(8, true), (17, false)]),
+                ListGems(&[(8, true), (17, false)]),
+                ImportGem(24),
+                CreateSyncobj(3),
+                Map(Ok(())),
+                Wait(Ok(())),
+                Unmap(Ok(())),
+                Wait(Ok(())),
+                CloseGem(Ok(())),
+                DestroySyncobj,
+            ],
+            || {
+                let mut allocation =
+                    import(&[&device, &device], 0, 17, DeviceAccess::READ).unwrap();
+                assert_eq!(allocation.cached_info().size, 17);
+                assert_eq!(allocation.cached_info().native_size, page());
+                assert!(allocation.export_ipc_memory().is_err());
+                assert!(allocation.signal_event_page_handle(&owner).is_err());
+                assert!(allocation.retain_signal_event_page().is_err());
+                allocation.set_access(&[&owner]).unwrap();
+                allocation.free().unwrap();
+                owner
+                    .vmem
+                    .lock()
+                    .unwrap()
+                    .close(owner.render().unwrap())
+                    .unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn reexport_preserves_the_logical_origin_and_owns_the_full_backing() {
+        use super::super::LinuxAllocation;
+        use drm::TestCall::{CloseGem, CreateSyncobj, DestroySyncobj, ImportGem, Map, Unmap, Wait};
+        use std::os::unix::fs::FileExt;
+
+        let [owner, other] = fixtures();
+        let source = backing();
+        source.set_len(2 * page()).unwrap();
+        source.write_all_at(&[0x5a], page()).unwrap();
+        let memory = KfdVirtualMemory::import(source.as_raw_fd()).unwrap();
+        drop(source);
+        let address =
+            KfdVirtualAddress::reserve(owner.address_range(), 2 * page(), page(), 0).unwrap();
+        let exported = drm::with_script(
+            [
+                ImportGem(11),
+                CreateSyncobj(1),
+                Map(Ok(())),
+                Wait(Ok(())),
+                Unmap(Ok(())),
+                Wait(Ok(())),
+                CloseGem(Ok(())),
+                DestroySyncobj,
+            ],
+            || {
+                let mapped = DrmImportedSystem::map_backing(
+                    owner.clone(),
+                    std::slice::from_ref(&owner),
+                    memory,
+                    address,
+                    page(),
+                    17,
+                    DeviceAccess::READ,
+                )
+                .unwrap();
+                let mut allocation = LinuxAllocation::DrmImportedSystem(mapped);
+                let info = allocation.cached_info();
+                let view = allocation.diagnostic_memory().unwrap();
+                assert_eq!(view.address(), allocation.device_address(&owner).unwrap());
+                assert_eq!(view.size(), 17);
+                assert_eq!(view.host_address(), info.host_address);
+                assert!(allocation.is_owned_by(&owner));
+                assert!(allocation.device_address(&other).is_err());
+                let exported = allocation.export_dma_buf().unwrap();
+                assert_eq!(
+                    exported.info().physical_backing_id,
+                    info.physical_backing_id
+                );
+                allocation.free().unwrap();
+                assert!(allocation.export_dma_buf().is_err());
+                assert!(allocation.diagnostic_memory().is_err());
+                owner
+                    .vmem
+                    .lock()
+                    .unwrap()
+                    .close(owner.render().unwrap())
+                    .unwrap();
+                exported
+            },
+        );
+
+        // The descriptor still names the full object after both owners retire.
+        // A caller must be able to find the first logical byte from its metadata.
+        let info = exported.info();
+        assert_eq!(info.byte_length, 2 * page());
+        assert_eq!(info.source_offset, page());
+        let mut first = [0];
+        File::from(exported.into_fd())
+            .read_exact_at(&mut first, info.source_offset)
+            .unwrap();
+        assert_eq!(first, [0x5a]);
     }
 
     #[test]
@@ -648,6 +897,67 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn system_import_free_attempts_each_vm_and_retries_only_unfinished_work() {
+        use super::super::errno;
+        use drm::TestCall::*;
+
+        for both_fail in [false, true] {
+            let devices = fixtures();
+            let mut imported = drm::with_script(
+                [
+                    ImportGem(11),
+                    CreateSyncobj(1),
+                    Map(Ok(())),
+                    Wait(Ok(())),
+                    ImportGem(22),
+                    CreateSyncobj(2),
+                    Map(Ok(())),
+                    Wait(Ok(())),
+                ],
+                || mapped(&devices).unwrap(),
+            );
+
+            let mut calls = vec![Unmap(Ok(())), Wait(Err(errno::EIO)), Unmap(Ok(()))];
+            if both_fail {
+                calls.push(Wait(Err(errno::EINVAL)));
+            } else {
+                calls.extend([Wait(Ok(())), CloseGem(Ok(()))]);
+            }
+            let error = drm::with_script(calls, || imported.free().unwrap_err());
+            assert_eq!(
+                error.native_status().unwrap().errno_code(),
+                Some(errno::EIO)
+            );
+            assert_eq!(imported.mappings.len(), if both_fail { 2 } else { 1 });
+            assert!(imported.mappings.iter().all(|entry| entry.retiring));
+            assert!(imported.host.is_some());
+            assert!(imported.address.is_some());
+            assert!(imported.memory.is_some());
+
+            // The outstanding UNMAPs were submitted. Resume their waits without replay.
+            let mut retry = vec![Wait(Ok(())), CloseGem(Ok(()))];
+            if both_fail {
+                retry.extend([Wait(Ok(())), CloseGem(Ok(()))]);
+            }
+            retry.extend([DestroySyncobj, DestroySyncobj]);
+            drm::with_script(retry, || {
+                imported.free().unwrap();
+                assert!(imported.host.is_none());
+                assert!(imported.address.is_none());
+                assert!(imported.memory.is_none());
+                for device in &devices {
+                    device
+                        .vmem
+                        .lock()
+                        .unwrap()
+                        .close(device.render().unwrap())
+                        .unwrap();
+                }
+            });
+        }
     }
 
     #[test]

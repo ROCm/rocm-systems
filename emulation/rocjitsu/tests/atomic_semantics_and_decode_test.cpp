@@ -35,12 +35,12 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/atomic_op.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
 #include "util/result.h"
 #include <algorithm>
@@ -143,6 +143,170 @@ public:
   amdgpu::Wavefront *wave = nullptr;
   uint32_t base = 0;
 };
+TEST(AtomicSemanticsAndDecode, Gfx1250LdsCtsReturnsAndExceptionalFloatResults) {
+  InstructionPolicyMachine machine(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  struct Case {
+    uint16_t opcode;
+    uint32_t initial;
+    uint32_t source;
+    uint32_t expected;
+  };
+  // Returning atomics expose the old bits even when the stored result changes.
+  constexpr Case kCases[] = {
+      {cdna5::kDsAddRtnU32Vds, 41u, 1u, 42u},
+      // When both F32 inputs are NaNs, DATA0 wins and is quieted.
+      {cdna5::kDsAddRtnF32Vds, 0x7f812345u, 0x7f854321u, 0x7fc54321u},
+      // MinNum selects -0 and MaxNum selects +0 from a mixed-sign zero pair.
+      {cdna5::kDsMinNumRtnF32Vds, 0x80000000u, 0u, 0x80000000u},
+      {cdna5::kDsMaxNumRtnF32Vds, 0u, 0x80000000u, 0u},
+  };
+  constexpr uint32_t kAddress = 0x100;
+  amdgpu::LocalMemPipeline pipeline;
+  for (const Case &test_case : kCases) {
+    SCOPED_TRACE(testing::Message() << "opcode=" << test_case.opcode);
+    machine.wave->lds().write32(kAddress, test_case.initial);
+    machine.wave->set_mode_raw(0xf0);
+    machine.cu->write_vgpr(machine.base, 0, test_case.source);
+    machine.cu->write_vgpr(machine.base + 4, 0, kAddress);
+    machine.cu->write_vgpr(machine.base + 6, 0, 0xdeadbeef);
+    const auto words = cdna5::build_vds(test_case.opcode, {.addr = 4, .data0 = 0, .vdst = 6});
+    std::unique_ptr<Instruction> instruction(decode_valid(*machine.decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    ASSERT_TRUE(machine.cu->execute_instruction(instruction.get(), *machine.wave).succeeded());
+    pipeline.issue(instruction.release(), *machine.wave);
+    EXPECT_EQ(machine.cu->read_vgpr(machine.base + 6, 0), test_case.initial);
+    EXPECT_EQ(machine.wave->lds().read32(kAddress), test_case.expected);
+  }
+}
+
+TEST(AtomicSemanticsAndDecode, Gfx1250GlobalCtsReturnsAndExceptionalFloatResults) {
+  InstructionPolicyMachine machine(IsaFamily::Cdna5);
+  ASSERT_NE(machine.wave, nullptr);
+  constexpr struct {
+    uint16_t opcode;
+    uint32_t initial;
+    uint32_t source;
+    uint32_t expected;
+  } kCases[] = {
+      {cdna5::kGlobalAtomicAddF32Vglobal, 0x80000000u, 0x80000000u, 0x80000000u},
+      {cdna5::kGlobalAtomicAddF32Vglobal, 0x7f800000u, 0xff800000u, 0xffc00000u},
+      {cdna5::kGlobalAtomicMinNumF32Vglobal, 0x3f800000u, 0x7fc12345u, 0x3f800000u},
+      {cdna5::kGlobalAtomicMaxNumF32Vglobal, 0u, 0x80000000u, 0u},
+      {cdna5::kGlobalAtomicMaxNumF32Vglobal, 0u, 1u, 1u},
+  };
+  for (const auto &test_case : kCases) {
+    SCOPED_TRACE(testing::Message() << "opcode=" << test_case.opcode << std::hex << " initial="
+                                    << test_case.initial << " source=" << test_case.source);
+    const auto words = cdna5::build_vglobal(
+        test_case.opcode, {.saddr = 4, .vdst = 6, .scope = 2, .th = 1, .vsrc = 0, .vaddr = 4});
+    auto stored = machine.global(words, test_case.initial, test_case.source, /*buffer=*/false);
+    ASSERT_TRUE(stored.succeeded());
+    EXPECT_EQ(stored.value(), test_case.expected);
+  }
+}
+
+TEST(AtomicSemanticsAndDecode, NativeGlobalF64AddAccumulatesAllContendingLanes) {
+  for (const auto arch : {IsaFamily::Cdna3, IsaFamily::Cdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<int>(arch));
+    InstructionPolicyMachine machine(arch);
+    ASSERT_NE(machine.wave, nullptr);
+    constexpr uint64_t kAddress = 0x1000;
+    const auto scalar = machine.wave->sgpr_alloc().base;
+    machine.cu->write_sgpr(scalar + 4, kAddress);
+    machine.cu->write_sgpr(scalar + 5, 0);
+    machine.wave->set_exec(machine.wave->wf_size() == 64 ? UINT64_MAX : UINT32_MAX);
+    machine.memory.write64(kAddress, std::bit_cast<uint64_t>(2.0));
+    double expected = 2.0;
+    for (uint32_t lane = 0; lane < machine.wave->wf_size(); ++lane) {
+      const double contribution = int(lane % 8) - 3;
+      const auto bits = std::bit_cast<uint64_t>(contribution);
+      machine.cu->write_vgpr(machine.base, lane, uint32_t(bits));
+      machine.cu->write_vgpr(machine.base + 1, lane, uint32_t(bits >> 32));
+      machine.cu->write_vgpr(machine.base + 4, lane, 0);
+      expected += contribution;
+    }
+    std::array<uint32_t, 3> words{};
+    if (arch == IsaFamily::Cdna5) {
+      words = cdna5::build_vglobal(cdna5::kGlobalAtomicAddF64Vglobal,
+                                   {.saddr = 4, .scope = 2, .vsrc = 0, .vaddr = 4});
+    } else if (arch == IsaFamily::Cdna3) {
+      const auto encoding = cdna3::build_flat(cdna3::kFlatAtomicAddF64Flat,
+                                              {.seg = 2, .addr = 4, .data = 0, .saddr = 4});
+      std::ranges::copy(encoding, words.begin());
+    } else {
+      const auto encoding = cdna4::build_flat(cdna4::kFlatAtomicAddF64Flat,
+                                              {.seg = 2, .addr = 4, .data = 0, .saddr = 4});
+      std::ranges::copy(encoding, words.begin());
+    }
+    std::unique_ptr<Instruction> instruction(decode_valid(*machine.decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    ASSERT_TRUE(machine.cu->execute_instruction(instruction.get(), *machine.wave).succeeded());
+    amdgpu::L1VectorCache l1(&machine.cache);
+    amdgpu::GlobalMemPipeline pipeline(&l1, &machine.cache);
+    ASSERT_EQ(pipeline.issue(instruction.release(), *machine.wave),
+              amdgpu::VmAccessOutcome::Complete);
+    l1.flush_all();
+    machine.cache.flush_all();
+    EXPECT_EQ(machine.memory.read64(kAddress), std::bit_cast<uint64_t>(expected));
+  }
+}
+
+TEST(AtomicSemanticsAndDecode, Gfx1250ContendedAddReturnsPermutation) {
+  InstructionPolicyMachine machine(IsaFamily::Cdna5);
+  ASSERT_NE(machine.wave, nullptr);
+  ASSERT_EQ(machine.wave->wf_size(), 32u);
+  constexpr uint32_t kAddress = 0x1000;
+  constexpr uint32_t kInitial = 100;
+  const auto scalar = machine.wave->sgpr_alloc().base;
+  machine.cu->write_sgpr(scalar + 4, kAddress);
+  machine.cu->write_sgpr(scalar + 5, 0);
+  machine.wave->set_exec(UINT32_MAX);
+  for (bool lds : {false, true}) {
+    SCOPED_TRACE(lds);
+    machine.memory.write32(kAddress, kInitial);
+    machine.wave->lds().write32(0, kInitial);
+    for (uint32_t lane = 0; lane < 32; ++lane) {
+      machine.cu->write_vgpr(machine.base, lane, 1);
+      machine.cu->write_vgpr(machine.base + 4, lane, 0);
+      machine.cu->write_vgpr(machine.base + 6, lane, 0xdeadbeef);
+    }
+    std::array<uint32_t, 3> words{};
+    if (lds) {
+      const auto encoding =
+          cdna5::build_vds(cdna5::kDsAddRtnU32Vds, {.addr = 4, .data0 = 0, .vdst = 6});
+      std::ranges::copy(encoding, words.begin());
+    } else {
+      words =
+          cdna5::build_vglobal(cdna5::kGlobalAtomicAddU32Vglobal,
+                               {.saddr = 4, .vdst = 6, .scope = 2, .th = 1, .vsrc = 0, .vaddr = 4});
+    }
+    std::unique_ptr<Instruction> instruction(decode_valid(*machine.decoder, words.data()));
+    ASSERT_NE(instruction, nullptr);
+    ASSERT_TRUE(machine.cu->execute_instruction(instruction.get(), *machine.wave).succeeded());
+    if (lds) {
+      amdgpu::LocalMemPipeline pipeline;
+      pipeline.issue(instruction.release(), *machine.wave);
+    } else {
+      amdgpu::L1VectorCache l1(&machine.cache);
+      amdgpu::GlobalMemPipeline pipeline(&l1, &machine.cache);
+      ASSERT_EQ(pipeline.issue(instruction.release(), *machine.wave),
+                amdgpu::VmAccessOutcome::Complete);
+      l1.flush_all();
+      machine.cache.flush_all();
+    }
+    EXPECT_EQ(lds ? machine.wave->lds().read32(0) : machine.memory.read32(kAddress), kInitial + 32);
+    std::array<uint32_t, 32> returned{};
+    for (uint32_t lane = 0; lane < returned.size(); ++lane) {
+      returned[lane] = machine.cu->read_vgpr(machine.base + 6, lane);
+    }
+    std::ranges::sort(returned);
+    for (uint32_t lane = 0; lane < returned.size(); ++lane) {
+      EXPECT_EQ(returned[lane], kInitial + lane);
+    }
+  }
+}
+
 TEST(AtomicSemanticsAndDecode, RejectsInvalidFixtureInstruction) {
   InstructionPolicyMachine machine(rocjitsu::IsaFamily::Cdna5);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());

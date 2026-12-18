@@ -1,0 +1,11 @@
+# ThreadSanitizer suppressions for hipFile
+#
+# The ROCm runtime isn't built with ThreadSanitizer, so TSAN can't see how it
+# synchronizes its own threads. When one runtime thread frees memory that
+# another allocated, TSAN reports the free as a data race.
+#
+# called_from_lib makes TSAN ignore the calls a library makes to the functions
+# TSAN intercepts, such as operator new and delete, and to nothing else.
+# Unlike race:, it doesn't hide a race in hipFile's code because the stack
+# passes through the library, as it does in a callback the runtime runs.
+called_from_lib:libhsa-runtime64.so

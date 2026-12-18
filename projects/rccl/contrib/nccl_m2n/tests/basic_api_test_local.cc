@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -483,6 +484,121 @@ TEST(LocalRankProgressTest, CollectiveSectionsAdmitPeerRanks) {
   EXPECT_EQ(1, reduced[1]);
   EXPECT_EQ(cudaSuccess, cudaResults[0]);
   EXPECT_EQ(cudaSuccess, cudaResults[1]);
+}
+
+constexpr int kUniformCheckRanks = 2;
+
+/* Runs call on every local rank at once, each on its own device and stream
+ * under the API lock, and returns each rank's result. */
+static void runOnLocalRanks(const std::function<ncclResult_t(int rank, cudaStream_t stream)>& call,
+                            ncclResult_t (&results)[kUniformCheckRanks],
+                            cudaError_t (&cudaResults)[kUniformCheckRanks]) {
+  std::atomic<int> ready{0};
+  std::atomic<bool> start{false};
+  std::thread threads[kUniformCheckRanks];
+  for (int rank = 0; rank < kUniformCheckRanks; rank++) {
+    threads[rank] = std::thread([&, rank] {
+      cudaResults[rank] = cudaSetDevice(rank);
+      cudaStream_t stream = nullptr;
+      if (cudaResults[rank] == cudaSuccess) {
+        cudaResults[rank] = cudaStreamCreate(&stream);
+      }
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      if (cudaResults[rank] == cudaSuccess) {
+        M2nApiLock apiLock;
+        results[rank] = call(rank, stream);
+        cudaResults[rank] = cudaStreamDestroy(stream);
+      }
+    });
+  }
+  while (ready.load(std::memory_order_acquire) != kUniformCheckRanks) {
+    std::this_thread::yield();
+  }
+  start.store(true, std::memory_order_release);
+  for (auto& thread : threads) {
+    thread.join();
+  }
+}
+
+/* A control-slot count that differs between ranks must fail on every rank, so
+ * no rank goes on to build a pool its peers will not match. */
+TEST(LocalRankProgressTest, RankUniformCheckRejectsDifferingValuesOnEveryRank) {
+  if (gCli.filter == nullptr || strcmp(gCli.filter, "local_collective_progress") != 0) {
+    GTEST_SKIP() << "run with --filter local_collective_progress";
+  }
+  if (gWorldSize != kUniformCheckRanks) {
+    GTEST_SKIP() << "requires exactly two local ranks";
+  }
+
+  ncclResult_t results[kUniformCheckRanks] = {};
+  cudaError_t cudaResults[kUniformCheckRanks] = {};
+  const int differing[kUniformCheckRanks] = {32, 128};
+  runOnLocalRanks(
+    [&](int rank, cudaStream_t stream) {
+      return reshardCheckRankUniformInt(gComms[rank], stream, differing[rank], rank, "NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+    },
+    results, cudaResults);
+  for (int rank = 0; rank < kUniformCheckRanks; rank++) {
+    EXPECT_EQ(ncclInvalidArgument, results[rank]) << "rank " << rank;
+    EXPECT_EQ(cudaSuccess, cudaResults[rank]) << "rank " << rank;
+  }
+
+  const int matching[kUniformCheckRanks] = {128, 128};
+  runOnLocalRanks(
+    [&](int rank, cudaStream_t stream) {
+      return reshardCheckRankUniformInt(gComms[rank], stream, matching[rank], rank, "NCCL_RESHARD_PIPE_CONTROL_SLOTS");
+    },
+    results, cudaResults);
+  for (int rank = 0; rank < kUniformCheckRanks; rank++) {
+    EXPECT_EQ(ncclSuccess, results[rank]) << "rank " << rank;
+    EXPECT_EQ(cudaSuccess, cudaResults[rank]) << "rank " << rank;
+  }
+}
+
+/* The PIPE pool runs the same agreement before it allocates, so differing
+ * control-slot counts fail on every rank and no rank gets a pool. */
+TEST(LocalRankProgressTest, StagingPoolRejectsDifferingControlSlotsOnEveryRank) {
+  if (gCli.filter == nullptr || strcmp(gCli.filter, "local_collective_progress") != 0) {
+    GTEST_SKIP() << "run with --filter local_collective_progress";
+  }
+  if (gWorldSize != kUniformCheckRanks) {
+    GTEST_SKIP() << "requires exactly two local ranks";
+  }
+
+  constexpr uint64_t kPoolKey = 0x51075ull;
+  ncclResult_t results[kUniformCheckRanks] = {};
+  cudaError_t cudaResults[kUniformCheckRanks] = {};
+  StagingBufferState* states[kUniformCheckRanks] = {};
+  const int differing[kUniformCheckRanks] = {32, 128};
+  runOnLocalRanks(
+    [&](int rank, cudaStream_t stream) {
+      return ensureStagingBufferPool(gComms[rank], kPoolKey, stream, 1, 1, differing[rank],
+                                     /*checkControlSlotsAgree=*/true, &states[rank]);
+    },
+    results, cudaResults);
+  for (int rank = 0; rank < kUniformCheckRanks; rank++) {
+    EXPECT_EQ(ncclInvalidArgument, results[rank]) << "rank " << rank;
+    EXPECT_EQ(nullptr, states[rank]) << "rank " << rank;
+    EXPECT_EQ(cudaSuccess, cudaResults[rank]) << "rank " << rank;
+  }
+
+  const int matching[kUniformCheckRanks] = {32, 32};
+  runOnLocalRanks(
+    [&](int rank, cudaStream_t stream) {
+      ncclResult_t result = ensureStagingBufferPool(gComms[rank], kPoolKey, stream, 1, 1, matching[rank],
+                                                    /*checkControlSlotsAgree=*/true, &states[rank]);
+      if (result == ncclSuccess) result = stagingBufferPoolRecordEvent(gComms[rank], kPoolKey, stream);
+      return result;
+    },
+    results, cudaResults);
+  for (int rank = 0; rank < kUniformCheckRanks; rank++) {
+    EXPECT_EQ(ncclSuccess, results[rank]) << "rank " << rank;
+    EXPECT_NE(nullptr, states[rank]) << "rank " << rank;
+    EXPECT_EQ(cudaSuccess, cudaResults[rank]) << "rank " << rank;
+  }
 }
 
 /* A failed record leaves work possibly already enqueued, so the stream is

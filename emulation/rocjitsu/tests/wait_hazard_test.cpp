@@ -11,10 +11,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
@@ -129,18 +129,17 @@ public:
   }
   bool ready() const { return state_ != nullptr; }
   static bool supports(CounterDomain domain) { return domain.race.has_value(); }
-  void load(CounterDomain domain, unsigned reg, bool unordered = false, uint64_t lanes = 1,
-            uint8_t bytes = 0xf) {
-    const uint64_t pc = 0x100 + reg * 4;
+  void load(CounterDomain domain, unsigned key, bool unordered = false) {
     const auto order = unordered ? MemoryOrderClass::UNORDERED : MemoryOrderClass::VMEM;
     const std::array obligations{MemoryCounterObligation{*domain.race, order}};
-    state_->registerEvent(testInstruction(pc, kProbeWord), MemoryEventType::GLOBAL_TO_VGPR, {reg},
-                          lanes, bytes, obligations, order);
+    const std::array ranges{LdsByteRange{key * 4, 4}};
+    state_->registerLdsRangeEvent(testInstruction(0x100 + key * 4, kProbeWord),
+                                  MemoryEventType::GLOBAL_TO_LDS, ranges, obligations, order);
   }
   void counter_only(CounterDomain domain) {
     const std::array obligations{MemoryCounterObligation{*domain.race, MemoryOrderClass::VMEM}};
-    state_->registerEvent(testInstruction(0x800, kProbeWord), MemoryEventType::VGPR_TO_GLOBAL, {},
-                          1, 0xf, obligations, MemoryOrderClass::VMEM);
+    state_->registerEvent(testInstruction(0x800, kProbeWord), MemoryEventType::VGPR_TO_GLOBAL,
+                          obligations, MemoryOrderClass::VMEM);
   }
   void wait(uint32_t word) { wait(std::span<const uint32_t>(&word, 1)); }
   void wait(std::span<const uint32_t> words) {
@@ -151,7 +150,7 @@ public:
     });
   }
   void expect_drained() const { EXPECT_TRUE(state_->getWaveMemoryEvents().empty()); }
-  bool reports(unsigned reg, uint64_t lanes = 1, uint8_t bytes = 0xf, bool write = false) {
+  bool reports(unsigned reg) {
     const auto before = sink_->str().size();
     wave_->pc = 0x1000 + reg * 4;
     auto decoder = Decoder::create(cu_->arch());
@@ -161,11 +160,7 @@ public:
       return false;
     }
     plugins_->onAmdgpuBeforeExecuteInstruction(wave_->pc, *probe.value(), *wave_);
-    if (write) {
-      plugins_->onAmdgpuWriteVgprLanes(wave_, wave_->vgpr_alloc().base + reg, lanes, bytes);
-    } else {
-      plugins_->onAmdgpuReadVgprLanes(wave_, wave_->vgpr_alloc().base + reg, lanes, bytes);
-    }
+    state_->getDetector()->validateRead(reg * 4, WaveId{0}, 0, 4, MemoryOrderClass::UNORDERED);
     return sink_->str().size() != before;
   }
 
@@ -437,10 +432,25 @@ TYPED_TEST(WaitHazardTest, UpperImmediateBitsAreIgnoredBeforeCheckingTheSentinel
         backend.load(c.counter, 5);
         backend.load(c.counter, 6);
         backend.wait(c.opcode | upper | count);
-        EXPECT_EQ(backend.reports(5, 1, 0xf, true), count == c.mask);
-        EXPECT_EQ(backend.reports(6, 1, 0xf, true), count != 0);
+        EXPECT_EQ(backend.reports(5), count == c.mask);
+        EXPECT_EQ(backend.reports(6), count != 0);
       }
     }
+  }
+}
+
+TYPED_TEST(WaitHazardTest, AluDependencyWaitLeavesMemoryLoadPending) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    const bool legacy = arch == rocjitsu::IsaFamily::Rdna3;
+    TypeParam backend(arch);
+    ASSERT_TRUE(backend.ready());
+    backend.load(kLoad, 5);
+    backend.wait(0xbf880000u); // s_waitcnt_depctr 0 or s_wait_alu 0
+    EXPECT_TRUE(backend.reports(5));
+    backend.wait(legacy ? 0xbf890000u : 0xbfc00000u);
+    backend.expect_drained();
   }
 }
 
@@ -524,8 +534,8 @@ TYPED_TEST(WaitHazardTest, UnorderedResultRequiresAZeroWait) {
   }
 }
 
-TYPED_TEST(WaitHazardTest, RegisterLanesAndBytesKeepIndependentReadiness) {
-  TypeParam backend(rocjitsu::IsaFamily::Cdna5);
+TEST(WaitHazardCoreTest, RegisterLanesAndBytesKeepIndependentReadiness) {
+  CoreWaitBackend backend(rocjitsu::IsaFamily::Cdna5);
   ASSERT_TRUE(backend.ready());
   backend.load(kLoad, 5, false, 1, 0x3);
   EXPECT_FALSE(backend.reports(5, 2, 0xf));

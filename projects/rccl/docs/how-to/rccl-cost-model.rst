@@ -381,6 +381,31 @@ and the cost model picks the cheapest member of that set.
    Process-wide overrides such as ``NCCL_ALGO``, ``NCCL_PROTO``, and ``NCCL_SYM_KERNEL`` take
    precedence over a per-call ``algSelection`` for any collective they force.
 
+Single-node Broadcast Ring LL ceiling
+=====================================
+
+On gfx950 and gfx942, a table-driven ceiling can change a Ring Simple Broadcast
+choice to Ring LL. It applies to two through eight ranks, one per unpartitioned
+GPU, with all-pairs XGMI and P2P enabled. Other communicators keep the tuning
+model. Existing LL and LL128 choices are not changed, and Ring LL must remain
+available in the call's cost table.
+
+The ceiling is 4 KiB times the ring channel count times ``(ranks - 1)`` squared,
+capped at 16 MiB, on gfx950. On gfx942 it is 768 bytes times
+``(ring channels * (ranks - 1))`` to the power 1.5, capped at 5 MiB. The channel
+count is the ``coll channels`` value in the ``NCCL_DEBUG=INFO`` initialization
+log. Channel and CTA settings therefore affect the computed ceiling.
+
+Use ``NCCL_PROTO=LL`` and ``NCCL_PROTO=Simple`` in separate processes for matched
+protocol measurements. Use ``RCCL_DDA_ENABLE=0`` when the comparison should
+exclude the separate DDA path. There is no additional threshold override.
+Explicit protocol selection and a matching tuner-plugin choice take precedence.
+
+The ceiling also applies to registered buffers. Ring LL does not use the Simple
+protocol's IPC user-buffer registration path, so registration alone does not
+guarantee zero-copy behavior or a performance improvement. Compare registered
+and unregistered buffers separately when validating a new setup.
+
 Related environment variables
 =============================
 

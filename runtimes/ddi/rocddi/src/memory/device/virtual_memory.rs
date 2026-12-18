@@ -204,7 +204,7 @@ where
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn with_locked_host_intervals_for_test<R>(&self, test: impl FnOnce() -> R) -> R {
         let _held = self
             .host_intervals

@@ -85,12 +85,14 @@ groups:
     - rocrtstFunc.Concurrent_Init_Shutdown_Test
     - rocrtstFunc.Concurrent_Shutdown
     - rocrtstFunc.Reference_Count
+    - rocrtstFunc.PcSamplingExtensionTable
     - rocrtstFunc.Max_Reference_Count
     - rocrtstFunc.Signal_Destroy_Concurrently
     - rocrtstFunc.Signal_Max_Consumer
     - rocrtstFunc.Signal_Create_Concurrently
     - rocrtstFunc.Memory_Available
     - rocrtstPerf.Memory_Async_Copy
+    - rocrtstPerf.Memory_Async_Copy_Blit
 
   Extended:
     - rocrtstNeg.Memory_Negative_Tests
@@ -98,7 +100,6 @@ groups:
     - rocrtstNeg.Queue_Validation_InvalidGroupMemory
     - rocrtstNeg.Queue_Validation_InvalidKernelObject
     - rocrtstNeg.Queue_Validation_InvalidPacket
-    - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
 
   Atomics:
     - rocrtstFunc.Memory_Atomic_Add_Test
@@ -127,6 +128,7 @@ groups:
     - rocrtstFunc.Signal_Batch_Negative
     - rocrtstFunc.Signal_Batch_Negative_InterruptDisabled
     - rocrtstFunc.Signal_Batch_Agent_Queries
+    - rocrtstFunc.Signal_Batch_Arena_Sharing
     - rocrtstFunc.Signal_Handle_Hints
 
   Performance:
@@ -158,12 +160,15 @@ platforms:
     allowed_groups: ["*"]
     blocked_tests:
       - rocrtstFunc.IPC
-      - rocrtstFunc.DISABLED_Signal_Kernel_Set
-      - rocrtstFunc.DISABLED_Signal_Kernel_Multi_Set
-      - rocrtstFunc.DISABLED_Signal_Kernel_Wait
-      - rocrtstFunc.DISABLED_Signal_Kernel_Multi_Wait
-      - rocrtstFunc.DISABLED_Aql_Barrier_Bit_Set
-      - rocrtstFunc.DISABLED_Aql_Barrier_Bit_Not_Set
+      - rocrtstFunc.IPC_ServerRestart
+      - rocrtstFunc.IPC_FreeBeforeDetach
+      - rocrtstFunc.IPC_RepeatedHandle
+      - rocrtstFunc.Signal_Kernel_Set
+      - rocrtstFunc.Signal_Kernel_Multi_Set
+      - rocrtstFunc.Signal_Kernel_Wait
+      - rocrtstFunc.Signal_Kernel_Multi_Wait
+      - rocrtstFunc.Aql_Barrier_Bit_Set
+      - rocrtstFunc.Aql_Barrier_Bit_Not_Set
       - rocrtstFunc.Memory_Max_Mem
       - rocrtstFunc.Memory_Available
       - rocrtstFunc.Memory_Atomic_Add_Test
@@ -176,9 +181,13 @@ platforms:
       - rocrtstFunc.Memory_Atomic_Inc_Test
       - rocrtstFunc.Memory_Atomic_Dec_Test
       - rocrtstFunc.Memory_Atomic_Xchg_Test
-      - rocrtstFunc.DISABLED_DebugBasicTests
+      - rocrtstFunc.DebugBasicTests
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Debugger
+      - rocrtstFunc.TrapHandler_IllegalInstruction
+      - rocrtstFunc.TrapHandler_MemoryViolation
+      - rocrtstFunc.TrapHandler_ApertureViolation
       - rocrtstFunc.Memory_Alignment_Test
       - rocrtstFunc.Deallocation_Notifier_Test
       - rocrtstFunc.AgentPropertiesTests
@@ -194,6 +203,7 @@ platforms:
       - rocrtstFunc.VirtMemory_GPUtoHostAccess_Test
       - rocrtstFunc.VirtMemory_Interprocess_DevicePool_Test
       - rocrtstFunc.VirtMemory_Interprocess_HostPool_Test
+      - rocrtstFunc.VirtMemory_Interprocess_PeerGpu_HostAccess_Test
       - rocrtstFunc.Filter_Devices_Test
       - rocrtstFunc.GpuCoreDump_DefaultPattern
       - rocrtstFunc.GpuCoreDump_CustomPattern
@@ -214,7 +224,6 @@ platforms:
       - rocrtstNeg.Queue_Validation_InvalidGroupMemory
       - rocrtstNeg.Queue_Validation_InvalidKernelObject
       - rocrtstNeg.Queue_Validation_InvalidPacket
-      - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
       - rocrtstStress.Memory_Concurrent_Allocate_Test
       - rocrtstStress.Memory_Concurrent_Free_Test
       - rocrtstStress.Memory_Concurrent_Pool_Info_Test
@@ -225,6 +234,9 @@ platforms:
       # the device, which is too slow on an emulator.
       - rocrtstFunc.MemoryCopyEngine_*
       - rocrtstFunc.Scratch_*
+      # rocrtstFunc.BatchCopyDepSignalLimit_* is intentionally NOT blocked:
+      # fixed small buffers, no per-CU scratch, so the cost reason above
+      # does not apply, and it is the regression test for the dep-signal fix.
       # Exercises the WSL/DXG thunk's heap VA reservations; that backend does
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
@@ -236,14 +248,26 @@ platforms:
       - rocrtstFunc.Memory_Max_Mem
       - rocrtstFunc.Memory_Available  # Uses max & available mem; not accurate
       - rocrtstPerf.Memory_Async_Copy # NUMA topology test; may be skipped on single-node systems
+      - rocrtstPerf.Memory_Async_Copy_Blit
       # These negative tests require device exceptions to call
       # error callback. It doesn't currently do this.
       - rocrtstNeg.*
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Debugger
+      - rocrtstFunc.TrapHandler_IllegalInstruction
+      - rocrtstFunc.TrapHandler_MemoryViolation
+      - rocrtstFunc.TrapHandler_ApertureViolation
       # Reads host KFD sysfs directly; under FFM model mode (HSA_MODEL_TOPOLOGY)
       # that path is absent and the model exposes only DoorbellType 2 GPUs, so
       # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure
       # logic) still runs on FFM.
       - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest
+      # HSA_DEVICE_MEM_NO_HOST_ACCESS tests need the kernel to map device memory
+      # PROT_NONE on the CPU. Under FFM model mode the model owns the backing
+      # memory and the CPU can still read and write it, so the Enabled test's
+      # CPU probes never fault. The Default test passes but checks nothing a
+      # real host mapping would.
+      - rocrtstFunc.Device_Mem_No_Host_Access_Default_Test
+      - rocrtstFunc.Device_Mem_No_Host_Access_Enabled_Test
 

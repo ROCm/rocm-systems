@@ -53,8 +53,9 @@ def test_iteration_multiplexing(binary_handler_profile_rocprof_compute):
 )
 def test_iteration_multiplexing_deterministic_counter_accuracy(
     binary_handler_profile_rocprof_compute,
+    soc,
 ):
-    skip_unsupported_roofline_soc()
+    skip_unsupported_roofline_soc(soc)
 
     # These metrics should cover the deterministic counters being checked
     # Block 4 (roofline) included to verify roofline counters under multiplexing
@@ -116,7 +117,7 @@ def test_iteration_multiplexing_stochastic_counter_accuracy(
     binary_handler_profile_rocprof_compute,
     soc,
 ):
-    skip_unsupported_roofline_soc()
+    skip_unsupported_roofline_soc(soc)
 
     if not soc or ("MI300" not in soc and "MI350" not in soc):
         pytest.skip("Skipping stochastic iteration multiplexing for non-CDNA socs.")
@@ -251,9 +252,10 @@ def test_iteration_multiplexing_insufficient_dispatches(
 def test_iteration_multiplexing_roofline(
     binary_handler_profile_rocprof_compute,
     binary_handler_analyze_rocprof_compute,
+    soc,
 ):
     """Verify roofline analysis on iteration-multiplexed profiling data."""
-    skip_unsupported_roofline_soc()
+    skip_unsupported_roofline_soc(soc)
 
     options = [
         "--block",

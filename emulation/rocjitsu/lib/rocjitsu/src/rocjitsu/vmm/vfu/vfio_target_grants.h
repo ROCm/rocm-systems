@@ -104,10 +104,11 @@ public:
     std::shared_ptr<std::byte> mapped_bytes;
     std::shared_ptr<amdgpu::VmTransferEffectGate> effect_gate;
 
-    [[nodiscard]] amdgpu::GpuBackingRange retain_backing_range() const noexcept {
-      return {owner_gpu_id, simdojo::RetainedMemoryRange::from_mapping(mapped_bytes, backing_id,
-                                                                       backing_offset, length)};
-    }
+    /// @brief Keep the granted bytes alive for an effect that completes later.
+    /// @details The bytes are the owner's mapped aperture, which its VMM also
+    /// maps, so the range copies them through util/shared_memory.h rather than
+    /// handing out the mapping for plain copies.
+    [[nodiscard]] amdgpu::GpuBackingRange retain_backing_range() const noexcept;
   };
 
   enum class PeerKind : uint8_t {
@@ -124,7 +125,17 @@ public:
   /// Classify an entire physical step before any effect. Exactly one live BAR
   /// grant must cover a peer request; partial or overlapping spans are denied.
   [[nodiscard]] PeerPreparation prepare_peer(uint32_t requester, uint64_t requester_generation,
-                                             uint64_t iova, std::size_t length, bool to_guest);
+                                             uint64_t iova, std::size_t length, bool to_guest) {
+    return prepare_access(requester, requester_generation, iova, length,
+                          to_guest ? simdojo::DmaAccess::Write : simdojo::DmaAccess::Read, false);
+  }
+  /// A compare/exchange needs both rights from the same map. The owner must
+  /// also advertise completion for the requested operand width.
+  [[nodiscard]] PeerPreparation prepare_atomic(uint32_t requester, uint64_t requester_generation,
+                                               uint64_t iova, uint32_t width,
+                                               simdojo::DmaAccess access) {
+    return prepare_access(requester, requester_generation, iova, width, access, true);
+  }
   /// Retain every live target grant sharing a canonical backing line with the
   /// exact snapshot. A zero backing ID retains only that snapshot's grant.
   [[nodiscard]] amdgpu::MemoryIngressAdmission admit_peer(const PeerSnapshot &snapshot);
@@ -155,6 +166,10 @@ public:
                                       uint64_t iova, std::size_t length, bool to_guest);
 
 private:
+  [[nodiscard]] PeerPreparation prepare_access(uint32_t requester, uint64_t requester_generation,
+                                               uint64_t iova, std::size_t length,
+                                               simdojo::DmaAccess access, bool atomic);
+
   /// Insert a grant only after libvfio-user has inserted the exact DMA region.
   /// Returns the requester's generation for its matching unregister callback.
   [[nodiscard]] std::optional<uint64_t> register_map(uint32_t requester, const MapRequest &request);
@@ -162,6 +177,7 @@ private:
 
   struct Grant {
     MapRequest map;
+    simdojo::PcieSpec owner_pcie;
     uint64_t requester_generation = 0;
     uint64_t owner_generation = 0;
     // Keep the canonical coordinate separate from the BAR-relative map.
@@ -179,8 +195,8 @@ private:
   };
 
   [[nodiscard]] amdgpu::MemoryIngressPermit
-  retain_effect(std::optional<amdgpu::VmTransferEffectGate::Permit> permit, uint32_t requester,
-                uint32_t owner);
+  retain_effect(const std::shared_ptr<amdgpu::VmTransferEffectGate> &gate,
+                amdgpu::VmTransferEffectGate::Permit permit, uint32_t requester, uint32_t owner);
 
   using IovaKey = std::pair<uint32_t, uint64_t>;
   using SessionKey = std::pair<uint32_t, uint64_t>;
