@@ -3396,6 +3396,20 @@ static void QueryVmemPointerInfo(void* addr, hsa_agent_t expected_owner) {
   if (accessible != nullptr) free(accessible);
 }
 
+// True when KFD reports the exported dmabuf is not VRAM-backed. A device pool can be
+// GTT-backed (e.g. on APUs), and ROCr then resolves the import to system memory.
+static bool DmaBufIsHostBacked(int dmabuf_fd) {
+  if (rocrtst::isWslEnvironment()) return false;
+  kfd_ioctl_get_dmabuf_info_args args = {};
+  args.dmabuf_fd = dmabuf_fd;
+  const int kfd_fd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
+  if (kfd_fd < 0) return false;
+  const bool host_backed = ioctl(kfd_fd, AMDKFD_IOC_GET_DMABUF_INFO, &args) == 0 &&
+                           !(args.flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM);
+  close(kfd_fd);
+  return host_backed;
+}
+
 // Asks the imported handle itself which device backs it. Uses hsa_amd_vmem_get_vmem_info
 // rather than pointer_info, so the check is independent of the pointer_info under test.
 [[nodiscard]] static bool VmemImportResolvedAgent(hsa_amd_vmem_alloc_handle_t imported_handle,
@@ -3476,6 +3490,7 @@ void VirtMemoryTestBasic::DmaBufImportedHandlePointerInfo(hsa_agent_t gpu_agent,
   int dmabuf_fd = -1;
   ASSERT_SUCCESS(hsa_amd_vmem_export_shareable_handle(&dmabuf_fd, exported_handle, 0));
   ASSERT_GE(dmabuf_fd, 0);
+  const bool host_backed = DmaBufIsHostBacked(dmabuf_fd);
 
   hsa_amd_vmem_alloc_handle_t imported_handle;
   ASSERT_SUCCESS(hsa_amd_vmem_import_shareable_handle(dmabuf_fd, &imported_handle));
@@ -3494,7 +3509,12 @@ void VirtMemoryTestBasic::DmaBufImportedHandlePointerInfo(hsa_agent_t gpu_agent,
   }
   hsa_agent_t resolved_agent = {};
   const bool placement_known = VmemImportResolvedAgent(imported_handle, &resolved_agent);
-  if (placement_known) {
+  if (placement_known && host_backed) {
+    hsa_device_type_t resolved_type = HSA_DEVICE_TYPE_GPU;
+    EXPECT_SUCCESS(hsa_agent_get_info(resolved_agent, HSA_AGENT_INFO_DEVICE, &resolved_type));
+    EXPECT_EQ(resolved_type, HSA_DEVICE_TYPE_CPU)
+        << "GTT-backed import resolved to a device other than system memory";
+  } else if (placement_known) {
     EXPECT_EQ(resolved_agent.handle, gpu_agent.handle)
         << "imported handle resolved to a device other than the exporter";
   } else if (verbosity() > 0) {
@@ -3685,15 +3705,8 @@ void VirtMemoryTestBasic::ImportedAllocInfoForPool(hsa_amd_memory_pool_t pool,
 
   /* A device pool can be GTT-backed (e.g. on APUs); expect the owner matching
    * the backing KFD reports for the exported buffer. */
-  if (expected_owner == HSA_DEVICE_TYPE_GPU && !rocrtst::isWslEnvironment()) {
-    kfd_ioctl_get_dmabuf_info_args args = {};
-    args.dmabuf_fd = dmabuf_fd;
-    const int kfd_fd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
-    if (kfd_fd >= 0 && ioctl(kfd_fd, AMDKFD_IOC_GET_DMABUF_INFO, &args) == 0 &&
-        !(args.flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM)) {
-      expected_owner = HSA_DEVICE_TYPE_CPU;
-    }
-    if (kfd_fd >= 0) close(kfd_fd);
+  if (expected_owner == HSA_DEVICE_TYPE_GPU && DmaBufIsHostBacked(dmabuf_fd)) {
+    expected_owner = HSA_DEVICE_TYPE_CPU;
   }
 
   hsa_amd_vmem_alloc_handle_t imported_handle;
