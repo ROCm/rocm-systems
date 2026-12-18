@@ -201,11 +201,13 @@ discover_text_function_symbol_ranges(const AmdGpuCodeObject &object);
 /// The strict discover_text_function_symbol_ranges() query continues to exclude zero-only entries.
 /// An unreadable or incomplete symbol-record table makes this entire query return empty: a missing
 /// entry could change an inferred boundary even when another symbol table is readable.
+/// For padding classification, reject_invalid also rejects the entire inventory
+/// if any text function has a misaligned or out-of-bounds entry or size.
 ///
 /// @returns Value extents, or an empty vector for an invalid object, multiple `.text` sections,
 /// no readable symbol table, or no qualifying symbol.
 [[nodiscard]] std::vector<TextFunctionSymbolExtent>
-discover_text_function_symbol_extents(const AmdGpuCodeObject &object);
+discover_text_function_symbol_extents(const AmdGpuCodeObject &object, bool reject_invalid = false);
 
 /// @brief `.text`-relative offsets of every sized `STT_FUNC` symbol in the code object.
 ///

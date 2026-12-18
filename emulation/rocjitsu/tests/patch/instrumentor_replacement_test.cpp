@@ -16,6 +16,7 @@
 #include "rocjitsu/code/builders/spill_builders.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
+#include "rocjitsu/code/relocation_function_table.h"
 #include "rocjitsu/code/text_padding.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
@@ -24,6 +25,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/operand_types.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/legacy_memory_displacement_encoded_fields.h"
@@ -1926,10 +1928,10 @@ TEST(InstrumentorReplacement, FullTextFactsRetainClauseMembershipAcrossUnreachab
   EXPECT_EQ(result.edit_error->offset, 12u);
 }
 
-std::vector<uint8_t> make_rdna4_function_alignment_elf(const std::vector<uint32_t> &words,
-                                                       size_t first_function_words = 1,
-                                                       size_t second_entry_word = 2,
-                                                       int foreign_kind = 0) {
+std::vector<uint8_t> make_function_alignment_elf(IsaFamily arch, const std::vector<uint32_t> &words,
+                                                 size_t first_function_words = 1,
+                                                 size_t second_entry_word = 2,
+                                                 int foreign_kind = 0) {
   std::vector<uint8_t> image =
       test_support::make_minimal_amdgpu_elf_with_two_kernels_and_function_pointers(
           words, second_entry_word,
@@ -1937,7 +1939,8 @@ std::vector<uint8_t> make_rdna4_function_alignment_elf(const std::vector<uint32_
            {.offset_word = 2, .words = words.size() - 2}});
   Elf64_Ehdr header = {};
   std::memcpy(&header, image.data(), sizeof(header));
-  header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1201;
+  header.e_flags =
+      arch == IsaFamily::Rdna3 ? EF_AMDGPU_MACH_AMDGCN_GFX1100 : EF_AMDGPU_MACH_AMDGCN_GFX1201;
   std::memcpy(image.data(), &header, sizeof(header));
   if (foreign_kind == 0) {
     return image;
@@ -1968,7 +1971,6 @@ std::vector<uint8_t> make_rdna4_function_alignment_elf(const std::vector<uint32_
       section.sh_size = 0;
     }
   }
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
   const uint32_t end = build_s_endpgm(arch).value();
   std::array<uint32_t, 4> foreign_words = {end, build_s_nop(0, arch).value(), end, end};
   if (foreign_kind == 2) {
@@ -1993,15 +1995,14 @@ std::vector<uint8_t> make_rdna4_function_alignment_elf(const std::vector<uint32_
   return image;
 }
 
-TEST(InstrumentorReplacement, SizedRdna4FunctionAlignmentSurvivesColdWarmQueryAndForkPaths) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
+void check_function_alignment_routes(IsaFamily arch) {
   const uint32_t end = build_s_endpgm(arch).value();
   const uint32_t nop = build_s_nop(0, arch).value();
   const uint32_t body = build_s_nop(1, arch).value();
   const uint32_t call = build_s_call_b64(30, 1, arch).value();
   for (const uint32_t first : {end, call}) {
     SCOPED_TRACE(first);
-    const std::vector<uint8_t> image = make_rdna4_function_alignment_elf({first, 0, nop, nop, end});
+    const std::vector<uint8_t> image = make_function_alignment_elf(arch, {first, 0, nop, nop, end});
     const std::vector<uint8_t> pristine = image;
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
@@ -2050,8 +2051,7 @@ TEST(InstrumentorReplacement, SizedRdna4FunctionAlignmentSurvivesColdWarmQueryAn
   }
 }
 
-TEST(InstrumentorReplacement, Rdna4FunctionAlignmentDoesNotHideExecutableBytesOrReferences) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
+void check_function_alignment_rejections(IsaFamily arch) {
   const uint32_t end = build_s_endpgm(arch).value();
   const uint32_t nop = build_s_nop(0, arch).value();
   const uint32_t ret = build_s_setpc_b64(30, arch).value();
@@ -2073,7 +2073,7 @@ TEST(InstrumentorReplacement, Rdna4FunctionAlignmentDoesNotHideExecutableBytesOr
     SCOPED_TRACE(index);
     const Case &test_case = cases[index];
     const std::vector<uint8_t> image =
-        make_rdna4_function_alignment_elf(test_case.words, test_case.first_size, test_case.entry);
+        make_function_alignment_elf(arch, test_case.words, test_case.first_size, test_case.entry);
     const std::vector<uint8_t> pristine = image;
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
@@ -2111,14 +2111,13 @@ TEST(InstrumentorReplacement, Rdna4FunctionAlignmentDoesNotHideExecutableBytesOr
   }
 }
 
-TEST(InstrumentorReplacement, TextFunctionAlignmentDoesNotApplyToForeignSectionOffsets) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4;
+void check_foreign_alignment_offsets(IsaFamily arch) {
   const uint32_t end = build_s_endpgm(arch).value();
   const uint32_t nop = build_s_nop(0, arch).value();
   for (int foreign_kind = 1; foreign_kind <= 3; ++foreign_kind) {
     SCOPED_TRACE(foreign_kind);
     const std::vector<uint8_t> image =
-        make_rdna4_function_alignment_elf({end, 0, nop, end}, 1, 2, foreign_kind);
+        make_function_alignment_elf(arch, {end, 0, nop, end}, 1, 2, foreign_kind);
     const std::vector<uint8_t> pristine = image;
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
@@ -2142,6 +2141,134 @@ TEST(InstrumentorReplacement, TextFunctionAlignmentDoesNotApplyToForeignSectionO
       expect_no_output(result);
     }
     EXPECT_TRUE(test::source_image_matches(source, pristine));
+  }
+}
+
+TEST(InstrumentorReplacement, SizedRdna4FunctionAlignmentSurvivesColdWarmQueryAndForkPaths) {
+  check_function_alignment_routes(IsaFamily::Rdna4);
+}
+
+TEST(InstrumentorReplacement, SizedRdna3FunctionAlignmentSurvivesColdWarmQueryAndForkPaths) {
+  check_function_alignment_routes(IsaFamily::Rdna3);
+}
+
+TEST(InstrumentorReplacement, Rdna4FunctionAlignmentDoesNotHideExecutableBytesOrReferences) {
+  check_function_alignment_rejections(IsaFamily::Rdna4);
+}
+
+TEST(InstrumentorReplacement, Rdna3FunctionAlignmentDoesNotHideExecutableBytesOrReferences) {
+  check_function_alignment_rejections(IsaFamily::Rdna3);
+}
+
+TEST(InstrumentorReplacement, TextFunctionAlignmentDoesNotApplyToForeignSectionOffsets) {
+  check_foreign_alignment_offsets(IsaFamily::Rdna4);
+}
+
+TEST(InstrumentorReplacement, Rdna3TextFunctionAlignmentDoesNotApplyToForeignSectionOffsets) {
+  check_foreign_alignment_offsets(IsaFamily::Rdna3);
+}
+
+TEST(InstrumentorReplacement, Gfx1100AlignmentRequiresUnambiguousSizedFunctions) {
+  constexpr IsaFamily arch = IsaFamily::Rdna3;
+  const uint32_t end = build_s_endpgm(arch).value();
+  const uint32_t nop = build_s_nop(0, arch).value();
+  const uint32_t move = build_s_mov_b32(0, rdna3::OPR_SRC_SRC_LITERAL, arch).value();
+  struct Case {
+    test_support::TestTextFunction extra;
+    uint32_t last_gap_word = 0;
+    bool accepted = false;
+  };
+  const std::array<Case, 5> cases = {
+      // An unsized alias with a unique explicit size preserves the gap.
+      Case{.extra = {.offset_word = 0, .words = 0}, .accepted = true},
+      Case{.extra = {.offset_word = 1, .words = 0}}, Case{.extra = {.offset_word = 0, .words = 2}},
+      Case{.extra = {.offset_word = 0, .words = 7}},
+      Case{.extra = {.offset_word = 0, .words = 1}, .last_gap_word = nop}};
+  for (const Case &item : cases) {
+    SCOPED_TRACE(item.extra.offset_word);
+    SCOPED_TRACE(item.extra.words);
+    std::vector<uint8_t> image =
+        test_support::make_minimal_amdgpu_elf_with_two_kernels_and_function_pointers(
+            {end, 0, item.last_gap_word, move, 0, end}, 3,
+            {{.offset_word = 0, .words = 1}, item.extra, {.offset_word = 3, .words = 3}});
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, image.data(), sizeof(header));
+    header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1100;
+    std::memcpy(image.data(), &header, sizeof(header));
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    const TextAlignmentGaps gaps(source, arch);
+    EXPECT_EQ(gaps.contains(4), item.accepted);
+    EXPECT_FALSE(gaps.contains(16));
+    Instrumentor instrumentor(source, arch);
+    TextEditError error;
+    const InstructionBoundaries *facts = instrumentor.instruction_boundaries(error);
+    if (!item.accepted) {
+      EXPECT_EQ(facts, nullptr);
+      EXPECT_TRUE(instrumentor.fork(error).failed());
+      continue;
+    }
+    ASSERT_NE(facts, nullptr) << error.message;
+    EXPECT_EQ(facts->find(4), nullptr);
+    EXPECT_EQ(facts->find(8), nullptr);
+    ASSERT_NE(facts->find(12), nullptr);
+    EXPECT_EQ(facts->find(12)->size, 8u);
+    EXPECT_EQ(facts->find(16), nullptr);
+  }
+}
+
+TEST(InstrumentorReplacement, Gfx1100AlignmentRejectsMalformedFunctionBoundaries) {
+  constexpr IsaFamily arch = IsaFamily::Rdna3;
+  const uint32_t end = build_s_endpgm(arch).value();
+  std::vector<uint8_t> image =
+      test_support::make_minimal_amdgpu_elf_with_two_kernels_and_function_pointers(
+          {end, 0, 0, end}, 3,
+          {{.offset_word = 0, .words = 1},
+           {.offset_word = 3, .words = 1},
+           {.offset_word = 1, .words = 1}});
+  Elf64_Ehdr header = {};
+  std::memcpy(&header, image.data(), sizeof(header));
+  header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1100;
+  std::memcpy(image.data(), &header, sizeof(header));
+  const AmdGpuCodeObject original(image.data(), image.size());
+  ASSERT_TRUE(original.is_valid());
+  const Section &text = *original.text_sections().front();
+  const std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
+  const std::vector<Elf64_Shdr>::const_iterator symbols =
+      std::ranges::find(sections, SHT_SYMTAB, &Elf64_Shdr::sh_type);
+  ASSERT_NE(symbols, sections.end());
+  // The third function follows the null symbol, two descriptors and two sized functions.
+  const uint64_t extra_offset = symbols->sh_offset + 5 * sizeof(Elf64_Sym);
+  Elf64_Sym extra = {};
+  std::memcpy(&extra, image.data() + extra_offset, sizeof(extra));
+  ASSERT_EQ(elf_symbol_type(extra.st_info), kElfSymbolTypeFunc);
+  ASSERT_EQ(extra.st_value, text.vaddr() + 4);
+
+  struct Case {
+    uint64_t offset;
+    uint64_t size;
+  };
+  for (const Case item : {Case{.offset = 5, .size = 4}, Case{.offset = 4, .size = 3},
+                          Case{.offset = text.size(), .size = 0}}) {
+    SCOPED_TRACE(item.offset);
+    std::vector<uint8_t> candidate = image;
+    extra.st_value = text.vaddr() + item.offset;
+    extra.st_size = item.size;
+    std::memcpy(candidate.data() + extra_offset, &extra, sizeof(extra));
+    const AmdGpuCodeObject source(candidate.data(), candidate.size());
+    ASSERT_TRUE(source.is_valid());
+    // Ordinary discovery still returns the two valid functions. Padding needs
+    // stronger evidence because a discarded entry could lie inside the gap.
+    const std::vector<TextFunctionSymbolExtent> extents =
+        discover_text_function_symbol_extents(source);
+    ASSERT_EQ(extents.size(), 2u);
+    EXPECT_EQ(extents[0].range.start_offset, 0u);
+    EXPECT_EQ(extents[1].range.start_offset, 12u);
+    EXPECT_TRUE(discover_text_function_symbol_extents(source, /*reject_invalid=*/true).empty());
+    EXPECT_FALSE(TextAlignmentGaps(source, arch).contains(4));
+    Instrumentor instrumentor(source, arch);
+    TextEditError error;
+    EXPECT_EQ(instrumentor.instruction_boundaries(error), nullptr);
   }
 }
 
