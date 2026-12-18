@@ -3376,10 +3376,6 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
-      - gfx1100
-      - gfx1101
-      - gfx1102
-      - gfx1103
       expression: reduce(SPI_CSN_WAVE,sum)
   - name: SQ_INST_CYCLES_LDS_sum
     description: ''
