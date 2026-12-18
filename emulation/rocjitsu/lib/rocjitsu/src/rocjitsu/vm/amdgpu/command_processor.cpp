@@ -3607,7 +3607,7 @@ void CommandProcessor::service_pm4_ring(ComputeQueueRecord &queue, simdojo::Tick
       queue.fanout_replica || queue.faulted || queue.command_retry_pending) {
     return;
   }
-  auto outcome = queue.read_pointer_journal.publish();
+  auto outcome = queue.publish_pm4_read_pointer();
   if (outcome == VmAccessOutcome::Unavailable) {
     queue.command_retry_pending = true;
     arm_stall_recheck(now);
@@ -4124,6 +4124,7 @@ void CommandProcessor::fetch_pm4(ComputeQueueRecord &queue, Pm4DispatchState &qs
           .arch = cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_[0]->config().arch,
           .xcc_id = scratch_xcc_id_,
           .flush_caches = [this, &queue] { return flush_gpu_caches(queue.address_space); },
+          .flush_all_caches = [this] { return flush_gpu_caches(); },
           .dispatch =
               [this, &queue, &qs](const std::array<uint32_t, 4> &dimensions,
                                   util::DiagnosticEmitter emit_error) {
