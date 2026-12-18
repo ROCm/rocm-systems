@@ -322,7 +322,7 @@ TEST_F(InspectorOutputFileTest,
 }
 
 TEST_F(InspectorOutputFileTest,
-       GetOrCreateFileHandle_PreCreatedFileOwnedByAnotherUser_IsRefused) {
+       GetOrCreateFileHandle_PreCreatedFileOwnedByAnotherUser_IsReplaced) {
   if (geteuid() != 0) GTEST_SKIP() << "needs root to chown";
   const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
   WriteFile(path, "original contents\n");
@@ -332,8 +332,13 @@ TEST_F(InspectorOutputFileTest,
   const int opened = test_inspectorGetOrCreateFileHandle(
       dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1);
 
-  EXPECT_EQ(opened, 0) << "opened a file owned by another user";
-  EXPECT_EQ(ReadFile(path), "original contents\n") << "file was clobbered";
+  // A leftover file from another uid (e.g. nobody on a squashed export) must
+  // not block the next run: it is unlinked and recreated as ours.
+  EXPECT_EQ(opened, 1) << "blocked by a leftover file owned by another user";
+  EXPECT_EQ(ReadFile(path), "");
+  struct stat st;
+  ASSERT_EQ(stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_uid, geteuid());
 }
 
 TEST_F(InspectorOutputFileTest,

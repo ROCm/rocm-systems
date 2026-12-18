@@ -59,13 +59,18 @@ FILE* jsonOpenOutputFile(const char* outfile, bool append) {
   // so no ownership check is needed (it would wrongly reject files created on
   // root_squash/all_squash exports) and we set the mode explicitly so that it
   // does not depend on the umask. If the file already exists, reopen it
-  // without O_CREAT and validate it. Retry once if it vanishes in between.
+  // without O_CREAT and validate it. When truncating (!append) the old file
+  // is not wanted, so it is unlinked and recreated instead; this stops a
+  // leftover file owned by another uid (e.g. nobody on a squashed export)
+  // from blocking every later run. Retry once if the path changes in between.
   int fd = -1;
   bool created = false;
   for (int attempt = 0; attempt < 2 && fd < 0; attempt++) {
     fd = open(outfile, flags | O_CREAT | O_EXCL, 0644);
     if (fd >= 0) {
       created = true;
+    } else if (errno == EEXIST && !append) {
+      if (unlink(outfile) != 0 && errno != ENOENT) return NULL;
     } else if (errno == EEXIST) {
       fd = open(outfile, flags);
       if (fd < 0 && errno != ENOENT) return NULL;
