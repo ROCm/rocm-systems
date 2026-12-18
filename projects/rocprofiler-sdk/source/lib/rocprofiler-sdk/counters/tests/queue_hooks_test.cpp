@@ -492,7 +492,7 @@ TEST(counters_queue_hooks, destroy_queue_keeps_entry_visible_during_runtime_dest
     ASSERT_TRUE(agent.get_rocp_agent());
     const auto expected_agent_id = agent.get_rocp_agent()->id;
 
-    constexpr uint64_t kQueueId = 88;
+    constexpr uint64_t kQueueId       = 88;
     auto               fake_hsa_queue = hsa_queue_t{};
     fake_hsa_queue.id                 = kQueueId;
     auto fq = std::make_unique<hsa::QueueHooksFakeQueue>(agent, rocprofiler_queue_id_t{kQueueId});
@@ -501,11 +501,11 @@ TEST(counters_queue_hooks, destroy_queue_keeps_entry_visible_during_runtime_dest
 
     struct ProbeState
     {
-        hsa::QueueController*  controller    = nullptr;
-        hsa_queue_t*           expected_q    = nullptr;
-        bool                   called        = false;
-        bool                   found_in_cb   = false;
-        rocprofiler_agent_id_t resolved_id   = {.handle = 0};
+        hsa::QueueController*  controller  = nullptr;
+        hsa_queue_t*           expected_q  = nullptr;
+        bool                   called      = false;
+        bool                   found_in_cb = false;
+        rocprofiler_agent_id_t resolved_id = {.handle = 0};
     };
     static ProbeState* active_probe = nullptr;
     ProbeState         probe{controller, &fake_hsa_queue};

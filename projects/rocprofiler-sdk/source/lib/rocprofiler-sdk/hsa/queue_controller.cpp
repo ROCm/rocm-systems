@@ -556,7 +556,7 @@ QueueController::destroy_queue(hsa_queue_t* id)
 }
 
 hsa_status_t
-QueueController::destroy_queue(hsa_queue_t*                                id,
+QueueController::destroy_queue(hsa_queue_t*                                 id,
                                decltype(CoreApiTable::hsa_queue_destroy_fn) destroy_fn)
 {
     if(!id) return (destroy_fn != nullptr) ? destroy_fn(id) : HSA_STATUS_SUCCESS;
