@@ -52,7 +52,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 
-if (BUILD_CODE_COVERAGE)
+if (CLR_BUILD_CODE_COVERAGE)
   if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "Code coverage only supports Clang. Not ${CMAKE_CXX_COMPILER_ID}")
   endif()
