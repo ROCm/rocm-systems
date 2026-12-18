@@ -362,8 +362,8 @@ def hipFileReadAsync(uintptr_t handle, uintptr_t buffer_base,
     stream before reading ``io.bytes_done``.
 
     Returns ``(err, extra)``: ``err == 0`` on a successful submit;
-    otherwise ``err`` is ``hipFileOpError_t`` and ``extra`` is
-    ``hipError_t`` (when ``err == hipFileHipDriverError``) or ``errno``.
+    otherwise ``err`` is ``hipFileOpError_t``, and ``extra`` is the
+    ``hipError_t`` when ``err == hipFileHipDriverError`` and 0 otherwise.
     """
     cdef _c.hipFileError_t e
     cdef int extra = 0
@@ -379,9 +379,6 @@ def hipFileReadAsync(uintptr_t handle, uintptr_t buffer_base,
         if <int>e.err != <int>_c.hipFileSuccess:
             if <int>e.err == <int>_c.hipFileHipDriverError:
                 extra = <int>e.hip_drv_err
-            elif <int>e.err == -1:
-                # errno is only meaningful for a POSIX/C error (err == -1).
-                extra = errno
     return (<int>e.err, extra)
 
 
@@ -403,24 +400,19 @@ def hipFileWriteAsync(uintptr_t handle, uintptr_t buffer_base,
         if <int>e.err != <int>_c.hipFileSuccess:
             if <int>e.err == <int>_c.hipFileHipDriverError:
                 extra = <int>e.hip_drv_err
-            elif <int>e.err == -1:
-                # errno is only meaningful for a POSIX/C error (err == -1).
-                extra = errno
     return (<int>e.err, extra)
 
 
 def hipFileStreamRegister(uintptr_t stream_handle, unsigned flags=0):
-    """Wrapper for ``hipFileStreamRegister``. Register a CUDA/HIP stream
-    before submitting any async I/O to it. Returns the ``(err, extra)``
-    tuple (``err == 0`` on success)."""
+    """Wrapper for ``hipFileStreamRegister``. Registering a CUDA/HIP stream
+    is optional and only improves the performance of async I/O on it.
+    Returns the ``(err, extra)`` tuple (``err == 0`` on success)."""
     cdef _c.hipFileError_t e
     cdef int extra = 0
     with nogil:
         e = _c.hipFileStreamRegister(<_c.hipStream_t>stream_handle, flags)
         if <int>e.err == <int>_c.hipFileHipDriverError:
             extra = <int>e.hip_drv_err
-        elif <int>e.err == -1:
-            extra = errno  # POSIX/C error
     return (<int>e.err, extra)
 
 
@@ -432,8 +424,6 @@ def hipFileStreamDeregister(uintptr_t stream_handle):
         e = _c.hipFileStreamDeregister(<_c.hipStream_t>stream_handle)
         if <int>e.err == <int>_c.hipFileHipDriverError:
             extra = <int>e.hip_drv_err
-        elif <int>e.err == -1:
-            extra = errno  # POSIX/C error
     return (<int>e.err, extra)
 
 
