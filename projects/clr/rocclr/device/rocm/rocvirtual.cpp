@@ -3990,6 +3990,13 @@ void VirtualGPU::ReleaseHwQueue() {
     return;
   }
 
+  // Skip a queue a thread is waiting on in CompleteCpuWait(), as try_lock() failed when that wait
+  // held the execution() lock. Otherwise IsQueueIdle() reads the pending signal (in device memory
+  // by default) while holding the lock the waiting thread needs next.
+  if (cpu_waits_in_progress_.load(std::memory_order_relaxed) > 0) {
+    return;
+  }
+
   // Try to release queue to the pool of active queues.
   // Use tryLock() since this may be called from the HsaAmdSignalHandler
   // and blocking here could cause deadlock
@@ -6681,6 +6688,12 @@ void VirtualGPU::submitMarker(amd::Marker& vcmd) {
 void VirtualGPU::CompleteCpuWait(amd::Command& cmd) {
   auto* signal = reinterpret_cast<ProfilingSignal*>(cmd.HwEvent());
   assert((signal != nullptr) && "Marker with CPU wait must have a HW event!");
+
+  // ReleaseHwQueue() skips this queue until the batch is complete. Counted here rather than in
+  // submitMarker(): without AMD_DIRECT_DISPATCH only submitMarker() runs
+  cpu_waits_in_progress_.fetch_add(1, std::memory_order_relaxed);
+  MAKE_SCOPE_GUARD(cpu_wait_mark,
+                   [this]() { cpu_waits_in_progress_.fetch_sub(1, std::memory_order_relaxed); });
 
   // Wait without the execution() lock. The marker holds a reference to the signal,
   // so the tracker can't reuse it in the meantime
