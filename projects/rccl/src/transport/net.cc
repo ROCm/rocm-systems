@@ -1917,11 +1917,19 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
   map->cudaDev = resources->pxnDev >= 0 ? resources->pxnDev : proxyState->cudaDev;
   map->sharedPoolRank = resources->sharedPoolRank;
   // A relayed receive allocates on a GPU whose pooled side stream belongs to a communicator that does not wait
-  // for this connect: the relay's own, when it serves another rank, of its process or not (RCCL_PXN_RECV=2),
-  // or the one of the staging GPU (RCCL_PXN_RECV=1). Hold that stream, which its owner could otherwise
-  // destroy during the allocations below.
+  // for this connect, and which could destroy that stream during the allocations below.
+  // The relay that serves another rank, of its process or not (RCCL_PXN_RECV=2), holds the stream of its own
+  // GPU and creates it when its process has none.
+  // A rank that stages on the relay GPU (RCCL_PXN_RECV=1) holds the stream of that GPU only when its process
+  // has one, and otherwise allocates on streams of its own: a process without a communicator on the relay GPU
+  // must not open a pooled stream there for each of its connects.
   std::optional<ncclSideStreamScope> relayStream;
-  if (resources->pxnRemote || resources->pxnDev >= 0) relayStream.emplace(map->cudaDev);
+  std::optional<ncclSideStreamPin> stagingStream;
+  if (resources->pxnRemote) {
+    relayStream.emplace(map->cudaDev);
+  } else if (resources->pxnDev >= 0) {
+    stagingStream.emplace(map->cudaDev);
+  }
 
   if (resources->shared == 0) { // Only allocate dedicated buffers for ring/tree, not for p2p
     for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
@@ -2001,6 +2009,7 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
     }
   }
   relayStream.reset();
+  stagingStream.reset();
   // Control structures (head/tail, FIFO, flush sequence) stay with the receiving GPU.
   pxnScope.leave();
   if (map->sameProcess) {

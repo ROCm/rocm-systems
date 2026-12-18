@@ -7021,6 +7021,13 @@ class NetRecvPxnProxyConnectMicrotest : public NetRecvProxyConnectMicrotest {
   std::vector<int> streamCreateDevs_;
   std::vector<uint64_t> streamRefsAtShareableAlloc_, streamRefsAtDevAlloc_;
   std::function<void()> duringShareableAlloc_, duringDevAlloc_;
+  // The streams an allocation creates for itself when it finds no pooled one, the stream every device
+  // allocation zeroes its buffer on, and what the rest of the process does when the next device allocation
+  // starts, before it looks for a stream.
+  static inline const hipStream_t kOwnStream = reinterpret_cast<hipStream_t>(0x0A11);
+  int ownStreamCreates_ = 0, ownStreamDestroys_ = 0;
+  std::vector<hipStream_t> zeroStreams_;
+  std::function<void()> beforeDevAlloc_;
 
   // Every device has a bus id of its own (0000:<dev + 1>:00.0), so every device has a pool entry of its own.
   static int64_t BusIdOf(int dev) { return static_cast<int64_t>(dev + 1) << 12; }
@@ -7086,7 +7093,23 @@ class NetRecvPxnProxyConnectMicrotest : public NetRecvProxyConnectMicrotest {
     };
     g_hipStreamDestroy = [this](hipStream_t stream) {
       if (stream == kPooledStream) ++streamDestroys_;
+      if (stream == kOwnStream) ++ownStreamDestroys_;
       return hipSuccess;
+    };
+    g_hipStreamCreateWithFlags = [this](hipStream_t* stream, unsigned) {
+      if (g_hipStreamCreateResult != hipSuccess) return g_hipStreamCreateResult;
+      ++ownStreamCreates_;
+      *stream = kOwnStream;
+      return hipSuccess;
+    };
+    g_hipMemsetAsync = [this](void*, int, size_t, hipStream_t stream) {
+      zeroStreams_.push_back(stream);
+      return g_hipAsyncOpsResult;
+    };
+    // A device allocation swaps the capture mode first, then looks for the pooled stream.
+    g_hipThreadExchangeStreamCaptureMode = [this](hipStreamCaptureMode*) {
+      if (beforeDevAlloc_) std::exchange(beforeDevAlloc_, nullptr)();
+      return g_hipAsyncOpsResult;
     };
     // The control block a proxy shares with a client in another process.
     g_shmAllocateShareableBuffer = [this](size_t n, bool, void*, void** h, void** d) {
@@ -7106,10 +7129,12 @@ class NetRecvPxnProxyConnectMicrotest : public NetRecvProxyConnectMicrotest {
     };
   }
 
-  // No connect may leave a reference on a side stream behind, on any device.
+  // No connect may leave a reference on a side stream behind, on any device, nor keep the thread off the pool.
   void TearDown() override {
     EXPECT_TRUE(sideStream.empty());
     sideStream.clear();
+    EXPECT_FALSE(sideStreamKeepOff);
+    sideStreamKeepOff = false;
     NetRecvProxyConnectMicrotest::TearDown();
   }
 
@@ -7508,20 +7533,72 @@ TEST_F(NetRecvPxnProxyConnectMicrotest, RemoteInTheSameProcess_HoldsTheSideStrea
   EXPECT_EQ(streamDestroys_, 2);
 }
 
-// RCCL_PXN_RECV=1 allocates on the staging GPU, whose pooled stream belongs to the communicator of that GPU:
-// the receiving rank keeps a stream of that device, created there, for as long as it allocates on it.
-TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_HoldsTheSideStreamOfTheStagingGpuWhileItAllocates) {
+// RCCL_PXN_RECV=1 allocates on the staging GPU, whose pooled stream belongs to the communicator of that GPU.
+// A process without a communicator on that GPU has no stream there, and the receiving rank creates none:
+// every allocation zeroes its buffer on a stream of its own.
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_NoSideStreamOfTheStagingGpu_CreatesNoneAndUsesItsOwn) {
   AddLocalRelay(/*shared=*/1, /*pxnDev=*/3);
   AddLocalRelay(/*shared=*/0, /*pxnDev=*/3);
 
   for (size_t i = 0; i < 2; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
 
   EXPECT_EQ(devAllocDevs_, (std::vector<int>{3, 3}));
-  EXPECT_EQ(streamRefsAtDevAlloc_, (std::vector<uint64_t>{1, 1}));
-  EXPECT_EQ(streamCreateDevs_, (std::vector<int>{3, 3}));
-  EXPECT_EQ(streamDestroys_, 2);  // no stream outlives its connect
-  EXPECT_EQ(SideStreamRefs(3), 0u);
+  EXPECT_EQ(streamRefsAtDevAlloc_, (std::vector<uint64_t>{0, 0}));
+  EXPECT_EQ(streamCreates_, 0);
+  EXPECT_EQ(zeroStreams_, (std::vector<hipStream_t>{kOwnStream, kOwnStream}));
+  EXPECT_EQ(ownStreamCreates_, 2);
+  EXPECT_EQ(ownStreamDestroys_, 2);
+}
+
+// The communicator of the staging GPU holds its stream: the receiving rank keeps a reference on it for as
+// long as it allocates there, and allocates on it.
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_HoldsTheSideStreamOfTheStagingGpuWhileItAllocates) {
+  AddLocalRelay(/*shared=*/1, /*pxnDev=*/3);
+  AddLocalRelay(/*shared=*/0, /*pxnDev=*/3);
+  ASSERT_EQ(ncclSideStreamAcquire(3), ncclSuccess);
+
+  for (size_t i = 0; i < 2; i++) ASSERT_EQ(Connect(i), ncclSuccess) << i;
+
+  EXPECT_EQ(devAllocDevs_, (std::vector<int>{3, 3}));
+  EXPECT_EQ(streamRefsAtDevAlloc_, (std::vector<uint64_t>{2, 2}));
+  EXPECT_EQ(zeroStreams_, (std::vector<hipStream_t>{kPooledStream, kPooledStream}));
+  EXPECT_EQ(streamCreates_, 1);  // the one its owner created
+  EXPECT_EQ(ownStreamCreates_, 0);
+  EXPECT_EQ(streamDestroys_, 0);
+  EXPECT_EQ(SideStreamRefs(3), 1u);          // left to its owner
   EXPECT_EQ(SideStreamRefs(kProxyDev), 0u);  // the stream of the proxy's own device is not touched
+  ASSERT_EQ(ncclSideStreamRelease(3), ncclSuccess);
+}
+
+// The communicator of the staging GPU starts a burst of its own connects after the receiving rank found no
+// stream, and ends it in the middle of an allocation of that rank: the allocation must not be on the stream of
+// that burst.
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_StreamCreatedAndDestroyedByItsOwnerMeanwhileIsNotUsed) {
+  AddLocalRelay(/*shared=*/0, /*pxnDev=*/3);
+  beforeDevAlloc_ = [] { ASSERT_EQ(ncclSideStreamAcquire(3), ncclSuccess); };
+  duringDevAlloc_ = [] { ASSERT_EQ(ncclSideStreamRelease(3), ncclSuccess); };
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_EQ(streamRefsAtDevAlloc_, std::vector<uint64_t>{1});  // the burst of the owner was under way
+  EXPECT_EQ(streamCreates_, 1);
+  EXPECT_EQ(streamDestroys_, 1);
+  EXPECT_EQ(zeroStreams_, std::vector<hipStream_t>{kOwnStream});
+}
+
+// Keeping off the pool ends with the allocations on the staging GPU: the next receive of the thread that is
+// not relayed uses the stream of its communicator again.
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_ThreadUsesThePoolAgainAfterTheConnect) {
+  AddLocalRelay(/*shared=*/0, /*pxnDev=*/3);
+  AddRecvConn(/*shared=*/0, /*useGdr=*/1);
+  ASSERT_EQ(Connect(0), ncclSuccess);
+  EXPECT_FALSE(sideStreamKeepOff);
+  ASSERT_EQ(ncclSideStreamAcquire(kProxyDev), ncclSuccess);
+
+  ASSERT_EQ(Connect(1), ncclSuccess);
+
+  EXPECT_EQ(zeroStreams_, (std::vector<hipStream_t>{kOwnStream, kPooledStream}));
+  ASSERT_EQ(ncclSideStreamRelease(kProxyDev), ncclSuccess);
 }
 
 // The communicator of the staging GPU ends a burst of its own connects, which releases the stream, in the
@@ -7546,13 +7623,25 @@ TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_StreamReleasedByItsOwnerMeanw
 
 TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_FailedAllocationGivesTheSideStreamBack) {
   AddLocalRelay(/*shared=*/0, /*pxnDev=*/3);
+  ASSERT_EQ(ncclSideStreamAcquire(3), ncclSuccess);
   ScopedHook fail(g_hipExtMallocWithFlags, [](void**, size_t, unsigned) { return hipErrorOutOfMemory; });
 
   EXPECT_NE(Connect(), ncclSuccess);
 
-  EXPECT_EQ(streamCreates_, 1);
-  EXPECT_EQ(streamDestroys_, 1);
-  EXPECT_EQ(SideStreamRefs(3), 0u);
+  EXPECT_EQ(SideStreamRefs(3), 1u);
+  EXPECT_EQ(streamDestroys_, 0);
+  EXPECT_EQ(g_currentDevice, kProxyDev);
+  ASSERT_EQ(ncclSideStreamRelease(3), ncclSuccess);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_FailedAllocationWithoutASideStream_ThreadUsesThePoolAgain) {
+  AddLocalRelay(/*shared=*/0, /*pxnDev=*/3);
+  ScopedHook fail(g_hipExtMallocWithFlags, [](void**, size_t, unsigned) { return hipErrorOutOfMemory; });
+
+  EXPECT_NE(Connect(), ncclSuccess);
+
+  EXPECT_FALSE(sideStreamKeepOff);
+  EXPECT_EQ(streamCreates_, 0);
   EXPECT_EQ(g_currentDevice, kProxyDev);
 }
 
@@ -7568,6 +7657,17 @@ TEST_F(NetRecvPxnProxyConnectMicrotest, NotRelayed_DoesNotTakeTheSideStream) {
   EXPECT_EQ(streamRefsAtDevAlloc_, (std::vector<uint64_t>{0, 0}));
   EXPECT_EQ(streamCreates_, 0);
   EXPECT_EQ(streamDestroys_, 0);
+}
+
+TEST_F(NetRecvPxnProxyConnectMicrotest, NotRelayed_AllocatesOnTheSideStreamOfItsCommunicatorWithoutAReference) {
+  AddRecvConn(/*shared=*/0, /*useGdr=*/1);
+  ASSERT_EQ(ncclSideStreamAcquire(kProxyDev), ncclSuccess);
+
+  ASSERT_EQ(Connect(), ncclSuccess);
+
+  EXPECT_EQ(streamRefsAtDevAlloc_, std::vector<uint64_t>{1});
+  EXPECT_EQ(zeroStreams_, std::vector<hipStream_t>{kPooledStream});
+  ASSERT_EQ(ncclSideStreamRelease(kProxyDev), ncclSuccess);
 }
 
 // --- The proxy side: recvProxyFree
