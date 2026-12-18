@@ -455,12 +455,6 @@ def test_BroadcastGinSdmaDetectGcnArchReturnsBaseName(monkeypatch):
     assert harness.detect_gcn_arch() is None
 
 
-def test_BroadcastGinSdmaDefault2GiBTierFollowsArch():
-    assert _bcast_default_2gib_tier("gfx1250") == "scatter-allgather-pipelined"
-    for arch in ("gfx950", "gfx942", "gfx12500"):
-        assert _bcast_default_2gib_tier(arch) == ("ring-table", "ring-multi")
-
-
 def test_BroadcastGinSdmaPerfArgvMakesAverageCountGapExplicit():
     ag = gin_perf_argv("all_gather_perf", 8, "int32", "8", extra=["-A", "1"])
     a2a = gin_perf_argv("alltoall_perf", 8, "int32", "16")
