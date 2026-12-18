@@ -1201,6 +1201,48 @@ protected:
     installed_ = true;
   }
 
+  void configure_native_only_catalog() {
+    ASSERT_NO_FATAL_FAILURE(configure_catalog(false));
+    EXPECT_EQ(finish_(), 0);
+    unload_();
+    installed_ = false;
+    ApplicationImage &image = catalog_.images.front();
+    image.kind = ApplicationImageKind::Native;
+    image.path = (std::filesystem::path(image.path) / "original.hsaco").string();
+    image.selection_profile = {};
+    image.capture_path.clear();
+    const FailureOr<std::vector<uint8_t>> encoded = encode_application_catalog(catalog_);
+    ASSERT_TRUE(encoded.succeeded());
+    std::ofstream file(catalog_path_, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
+    file.close();
+    ASSERT_TRUE(file);
+    const FailureOr<NativeImageInventory> inventory =
+        inspect_native_image(originals_[0], "gfx1100");
+    ASSERT_TRUE(inventory.succeeded());
+    executable_facts_[7].entries = inventory.value().entries;
+    initialize_api();
+    ASSERT_TRUE(load_(&table_, 0, 0, nullptr));
+    installed_ = true;
+  }
+
+  void expect_native_dispatch_without_capture() {
+    EXPECT_EQ(loaded_image_, originals_[0]);
+    ASSERT_TRUE(create_queue_and_signal());
+    hsa_kernel_dispatch_packet_t packet = dispatch_packet({}, 128);
+    packet.kernel_object = 0x123400 + 7 * 0x10000;
+    packet.group_segment_size =
+        executable_facts_.at(7).entries.front().binding.original_group_bytes;
+    handler_(&packet, 1, 0, handler_context_, application_writer);
+    EXPECT_EQ(application_packets_.size(), 1u);
+    EXPECT_EQ(drain_(), 0);
+    EXPECT_EQ(finish_(), 0);
+    EXPECT_EQ(statistics_().submitted, 0u);
+    EXPECT_EQ(statistics_().native_submitted, 1u);
+    EXPECT_EQ(statistics_().native_completed, 1u);
+    EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+  }
+
   bool bind_image(size_t image, uint64_t executable) {
     hsa_code_object_reader_t reader = {};
     return core_.hsa_code_object_reader_create_from_memory_fn(
@@ -1365,42 +1407,30 @@ TEST_F(ConSanCatalogHsaPlugin, FrozenButUnexecutedSelectedImageHasNoInventedExec
   EXPECT_FALSE(std::filesystem::exists(capture_paths_[1]));
 }
 
-TEST_F(ConSanCatalogHsaPlugin, NativeOnlyCatalogAdmitsExactOriginalWithoutSelectedCapture) {
-  configure_catalog(false);
-  EXPECT_EQ(finish_(), 0);
-  unload_();
-  installed_ = false;
-  ApplicationImage &image = catalog_.images.front();
-  image.kind = ApplicationImageKind::Native;
-  image.path = (std::filesystem::path(image.path) / "original.hsaco").string();
-  image.selection_profile = {};
-  image.capture_path.clear();
-  const FailureOr<std::vector<uint8_t>> encoded = encode_application_catalog(catalog_);
-  ASSERT_TRUE(encoded.succeeded());
-  std::ofstream file(catalog_path_, std::ios::binary | std::ios::trunc);
-  file.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
-  file.close();
-  ASSERT_TRUE(file);
-  const FailureOr<NativeImageInventory> inventory = inspect_native_image(originals_[0], "gfx1100");
-  ASSERT_TRUE(inventory.succeeded());
-  executable_facts_[7].entries = inventory.value().entries;
-  initialize_api();
-  ASSERT_TRUE(load_(&table_, 0, 0, nullptr));
-  installed_ = true;
+TEST_F(ConSanCatalogHsaPlugin, NativeOnlyCatalogAdmitsOriginalFromMemory) {
+  ASSERT_NO_FATAL_FAILURE(configure_native_only_catalog());
   ASSERT_TRUE(bind_image(0, 7));
-  EXPECT_EQ(loaded_image_, originals_[0]);
-  ASSERT_TRUE(create_queue_and_signal());
-  hsa_kernel_dispatch_packet_t packet = dispatch_packet({}, 128);
-  packet.kernel_object = 0x123400 + 7 * 0x10000;
-  packet.group_segment_size = inventory.value().entries.front().binding.original_group_bytes;
-  handler_(&packet, 1, 0, handler_context_, application_writer);
-  EXPECT_EQ(application_packets_.size(), 1u);
-  EXPECT_EQ(drain_(), 0);
-  EXPECT_EQ(finish_(), 0);
-  EXPECT_EQ(statistics_().submitted, 0u);
-  EXPECT_EQ(statistics_().native_submitted, 1u);
-  EXPECT_EQ(statistics_().native_completed, 1u);
-  EXPECT_FALSE(std::filesystem::exists(capture_paths_[0]));
+  expect_native_dispatch_without_capture();
+}
+
+TEST_F(ConSanCatalogHsaPlugin, NativeOnlyCatalogAdmitsExactOriginalWithoutSelectedCapture) {
+  ASSERT_NO_FATAL_FAILURE(configure_native_only_catalog());
+  const RegionReader create = region_reader();
+  ASSERT_NE(create, nullptr);
+  constexpr size_t offset = 19;
+  const std::filesystem::path path = region_file(offset, 23);
+  std::unique_ptr<std::FILE, decltype(&close_file)> file(std::fopen(path.c_str(), "rb"),
+                                                         close_file);
+  ASSERT_NE(file, nullptr);
+  ASSERT_EQ(create(::fileno(file.get()), offset, originals_[0].size(), &reader_),
+            HSA_STATUS_SUCCESS);
+  // ROCclr closes the descriptor before passing the reader to the executable loader.
+  file.reset();
+  ASSERT_EQ(core_.hsa_executable_load_agent_code_object_fn({7}, {1}, reader_, nullptr, nullptr),
+            HSA_STATUS_SUCCESS);
+  ASSERT_EQ(core_.hsa_code_object_reader_destroy_fn(reader_), HSA_STATUS_SUCCESS);
+  ASSERT_EQ(core_.hsa_executable_freeze_fn({7}, nullptr), HSA_STATUS_SUCCESS);
+  expect_native_dispatch_without_capture();
 }
 
 TEST_F(ConSanCatalogHsaPlugin, UnlistedOriginalRunsNativelyWithOneExplicitCoverageWarning) {
