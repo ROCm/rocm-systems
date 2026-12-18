@@ -46,13 +46,7 @@ NCCL_DEVICE_INLINE void ipcStore16(char* d, const IpcChunk16& v) {
 
 }  // namespace detail
 
-// IPC load/store path for transfers below the SDMA threshold (and Get without
-// a queue). A load issued after a store to a peer waits until the peer has
-// acknowledged that store, so a load/store loop pays one round trip per store.
-// This loads the remainder and up to eight 16-byte chunks before storing any
-// of them: one round trip per eight chunks. Separate variables rather than an
-// array: an array can stay in scratch, and reading it back before each store
-// stalls like any other load.
+// Loads up to 128 B before any store: a load after a peer store waits for its ack. Scalars, not an array (scratch).
 NCCL_DEVICE_INLINE void ipcPut(void* dst, const void* src, size_t bytes) {
   using detail::IpcChunk16;
   using detail::ipcLoad16;

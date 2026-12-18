@@ -57,9 +57,7 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
   }
 }
 
-// Covers the 128-byte loop (none, one, many iterations), every tail of 1 to 7
-// 16-byte chunks, every remainder bit and misaligned ends; the guard bytes
-// around dst must stay untouched.
+// Guard bytes around dst must stay untouched.
 TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
   constexpr int kGuard = 32;
   constexpr int kMax = 1024 + 37;
