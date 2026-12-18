@@ -213,6 +213,7 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   ncclDdaScratchRegion regions[kDdaRegionCount] = {};
   DdaFabricBarrierState* barrierState = nullptr;
   uint32_t* epochDev = nullptr;
+  uint64_t* readMarksDev = nullptr;
   std::vector<void*> h_ptrs(nRanks, nullptr);
   const size_t epochLen = ddaLLEpochCount(nRanks, nBlocksMax);
   ncclResult_t res = ncclSuccess;
@@ -281,6 +282,9 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
     // Zeroed epoch cells make the first device-derived LL flag 1.
     ready = ready && cudaOk(cudaMalloc(&epochDev, epochLen * sizeof(uint32_t)), "epoch alloc") &&
             cudaOk(cudaMemsetAsync(epochDev, 0, epochLen * sizeof(uint32_t), zeroStream), "epoch memset");
+    // Zeroed read marks never equal a flag (>= 1).
+    ready = ready && cudaOk(cudaMalloc(&readMarksDev, dda::common::kDdaReadMarkBytes), "read-mark alloc") &&
+            cudaOk(cudaMemsetAsync(readMarksDev, 0, dda::common::kDdaReadMarkBytes, zeroStream), "read-mark memset");
     // Fills must land before any rank's first LL kernel (and before `fail` frees scratch); the allgather orders ranks.
     if (zeroStream != nullptr) {
       ready = cudaOk(cudaStreamSynchronize(zeroStream), "zero-fill sync") && ready;
@@ -314,6 +318,7 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
   comm->ddaHierScaleIn = ddaFabricHierScaleIn(comm);
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = (int)epochLen;
+  comm->ddaReadMarksDev = readMarksDev;
   INFO(NCCL_INIT,
        "ncclDdaFabricCommInit: nRanks %d, scratch %zu bytes (vmm, gfx1250 fabric path; Simple %zu, LL %zu, "
        "LL128 %zu), FabricGpuBarrier nBlocks=%d, peer tables on device",
@@ -327,6 +332,9 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
 fail:
   if (barrierState != nullptr) {
     delete barrierState;
+  }
+  if (readMarksDev != nullptr) {
+    CUDACHECKIGNORE(cudaFree(readMarksDev));
   }
   if (epochDev != nullptr) {
     CUDACHECKIGNORE(cudaFree(epochDev));
@@ -361,6 +369,8 @@ ncclResult_t ncclDdaFabricCommFini(ncclComm* comm) {
   CUDACHECKIGNORE(cudaFree(comm->ddaLLEpochDev));
   comm->ddaLLEpochDev = nullptr;
   comm->ddaLLEpochLen = 0;
+  CUDACHECKIGNORE(cudaFree(comm->ddaReadMarksDev));
+  comm->ddaReadMarksDev = nullptr;
   comm->ddaHierScaleIn = 0;
   // Destroying the fabric handler unmaps/frees the imported peer scratch buffers.
   if (comm->ddaFabricMemHandler != nullptr) {
