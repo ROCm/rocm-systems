@@ -70,6 +70,9 @@ constexpr uint32_t kIndirectMemorySelect = 0x80000000;
 /// @brief Address bit at which the high index register begins.
 constexpr unsigned kIndirectHighShift = 31;
 
+/// @brief Instantiate one model per block at instance zero.
+/// @details The SDMA model owns both engines and validates the discovered
+/// register segments before claiming the second engine's registers.
 constexpr uint8_t kModelledInstance = 0;
 
 /// @brief GFX CP end-of-pipe interrupt identifiers consumed by KFD.
@@ -764,7 +767,7 @@ void GpuPciDevice::enqueue_vm_fault_interrupt(uint32_t process_id, uint64_t addr
         std::format("{}: cannot deliver a VM fault for process {}", name(), process_id));
     return;
   }
-  // Both GC 9.5 and GC 12.1 deliver a compute fault through UTCL2.
+  // GC 9.4.3, GC 9.5 and GC 12.1 deliver a compute fault through UTCL2.
   // The VM access result does not distinguish a missing page from a permission
   // failure, so leave the ring's fault-reason bits clear rather than claiming
   // either cause. KFD still signals a device-memory-violation event.
@@ -1050,8 +1053,8 @@ GpuPciDevice::make_sdma_callbacks(const amdgpu::SdmaQueueContext &context) {
           IpRegisterWindow(registers_, nbif->register_bases, "SDMA HDP"));
     }
   }
-  const bool user_rlc = sdma_user_queues_ && context.process_id != 0;
-  if (user_rlc) {
+  const bool direct_user_queue = sdma_user_queues_ && context.process_id != 0;
+  if (direct_user_queue) {
     // A missing register poll hook denotes an already satisfied wait.
     // Explicitly reject privileged MMIO from a user ring instead.
     callbacks.read_register = [](uint32_t) { return amdgpu::SdmaPacketRegisterReadResult{}; };
@@ -1068,7 +1071,7 @@ GpuPciDevice::make_sdma_callbacks(const amdgpu::SdmaQueueContext &context) {
           .outcome;
     };
   }
-  const uint8_t ring_id = user_rlc ? sdma_user_queues_->ring_id(context.queue_id) : 0;
+  const uint8_t ring_id = direct_user_queue ? sdma_user_queues_->ring_id(context.queue_id) : 0;
   callbacks.deliver_interrupt = [state, process_id = context.process_id, ring_id,
                                  engine_id = context.engine_id](uint32_t data) {
     return state

@@ -11,6 +11,7 @@ set(RJ_IP_DISCOVERY_SOURCES
     gfx1250/discovery_profile.cpp
     gfx9/atom_bios.cpp
     gfx9/discovery_profile.cpp
+    gfx942/discovery_profile.cpp
     gfx950/discovery_profile.cpp
 )
 
@@ -37,6 +38,7 @@ set(RJ_PCI_SOURCES
     gfx9/nbif_partition_registers.cpp
     hqd_block_model.cpp
     sdma_user_queue_block_model.cpp
+    gfx942/smuio.cpp
 )
 
 # The GPU model shares its video memory with a guest through a file descriptor,

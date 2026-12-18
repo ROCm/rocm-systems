@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/amdgpu/pci/gpu_generation_registry.h"
 
 #include "rocjitsu/vm/amdgpu/pci/gfx1250/profile.h"
+#include "rocjitsu/vm/amdgpu/pci/gfx942/profile.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx950/profile.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@ namespace {
 /// Discovery also runs in offline tools. PCI register behavior is selected
 /// separately by the target's block profile when constructing a device.
 constexpr GpuGenerationDescriptor kGenerations[] = {
+    kGfx942Generation,
     kGfx950Generation,
     kGfx1250Generation,
 };

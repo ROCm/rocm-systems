@@ -220,6 +220,29 @@ Observer callbacks, reset, and deferred-work draining must not run while the
 libvfio-user `vfu_mutex_` is held, because those paths can re-enter transport or
 simulation services.
 
+The generation registry selects a named discovery profile for each PCI target.
+The GC, ATHUB and SDMA records in that profile select the register frontends.
+
+| ISA target | Compute queue setup | Process address space | User SDMA setup |
+|---|---|---|---|
+| gfx942 | GC 9.4.3 HQD registers | ATHUB 1.8.0 VMID/PASID mapping | SDMA 4.4.2 RLC registers |
+| gfx950 | GC 9.5.0 HQD registers | ATHUB 2.1.0 VMID/PASID mapping | SDMA 4.4.5 RLC registers |
+| gfx1250 | GC 12.1.0 MES | MES supplies the PASID and page-table root | MES supplies an SDMA 7.1 MQD |
+
+The shared HQD and SDMA user-queue models live in `pci/`. Their GFX9
+register layouts live in `pci/gfx9/`.
+The gfx942 package register lives in `pci/gfx942/`. On gfx1250, GC 12.1.0
+selects the kernel HQD and MES control register layout in `pci/gfx1250/`.
+The common PCI MES adapter uses that layout to expose the kernel ring and
+publish its cursors. ATHUB 4.1.0 participates in discovery on this target.
+An unknown GC revision has no queue frontend.
+
+The shared MES engine in `amdgpu/mes/` owns queue lifetime, process address
+spaces and completion retries. Its v12 firmware decoder translates scheduler
+frames into queue operations. The v12 MQD reader uses the HQD fields common
+to the GC 12.0 and 12.1 descriptors and the SDMA ring fields shared with
+the register frontends.
+
 The PCI models are adapters over the shared `GpuVm`, `CommandProcessor`, MES,
 `SdmaQueueScheduler`, and CU objects. They must not grow alternate CP/MES/SDMA
 execution models; new PCI-visible behavior should terminate at the narrow MMIO,

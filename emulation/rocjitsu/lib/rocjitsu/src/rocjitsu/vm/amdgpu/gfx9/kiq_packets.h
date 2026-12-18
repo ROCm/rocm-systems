@@ -15,9 +15,10 @@ constexpr std::optional<uint16_t> invalidate_pasid(std::span<const uint32_t> wor
   return static_cast<uint16_t>(words[0] >> 5);
 }
 
-// The kernel queue reserves no VMIDs, queues, cleaner or GDS resources.
+// Direct scheduling reserves no VMIDs, queues, OAC or GDS. The optional
+// cleaner address uses 48 bits in units of 256 bytes.
 constexpr bool accepts_resources(std::span<const uint32_t> words) {
-  return words.size() == 7 && !words[0] && !words[1] && !words[2] && !words[3] && !words[4] &&
+  return words.size() == 7 && !words[0] && !words[1] && !words[2] && !(words[4] & ~0xffu) &&
          !words[5] && !words[6];
 }
 inline constexpr Pm4KernelPacketFormat kGfx9KiqPackets{invalidate_pasid, accepts_resources};

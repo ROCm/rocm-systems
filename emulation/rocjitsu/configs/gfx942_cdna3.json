@@ -25,7 +25,8 @@
           {"hardware_id": 108, "major": 7, "minor": 9, "revision": 0}
         ],
         "vendor_id": 4098,
-        "device_id": 29856,
+        "device_id": 29857,
+        "revision_id": 1,
         "family_id": 146,
         "unique_id": 0,
         "marketing_name": "AMD Instinct MI300X",
