@@ -356,9 +356,18 @@ typedef enum {
 #define MAX_EVENT_NOTIFICATION_MSG_SIZE 256
 
 /**
- * Event notification data returned from event notification API. The message lists the event's
- * fields as "label: value" pairs. A field the kernel did not send, as older kernels do for some
- * events, reads "N/A".
+ * @brief Event notification data returned from event notification API
+ *
+ * @details The message lists the event's fields as "label: value" pairs separated by two spaces:
+ * \code
+ * PID: 6699  task name: myapp
+ * \endcode
+ * - A field the kernel does not send, as on older kernels, reads "N/A".
+ * - The text fields "task name", "task" and "reset cause" come last, may contain two spaces and
+ *   are empty, not "N/A", when not sent.
+ * - To parse, a text field's value is everything after the first "<label>: ". Split the fields
+ *   before it at two spaces.
+ * - An event type the library does not know reads "Unknown event received".
  */
 typedef struct {
   uint32_t dv_ind;                                //!< Index of device that corresponds to the event
