@@ -115,7 +115,15 @@ hsa_status_t rocm_hsa_agent_callback(hsa_agent_t agent, [[maybe_unused]] void* d
   return status;
 }
 
+// Set by rocm_init, reset by rocm_fini. RO with unique-ID initialization
+// calls rocm_init twice in one rocshmem_init*.
+static bool rocm_initialized = false;
+
 int rocm_init() {
+  if (rocm_initialized) {
+    return 0;
+  }
+
   hsa_status_t status{hsa_init()};
 
   if (status != HSA_STATUS_SUCCESS) {
@@ -132,7 +140,21 @@ int rocm_init() {
 
   device_properties_init();
 
+  rocm_initialized = true;
   return 0;
+}
+
+void rocm_fini() {
+  if (!rocm_initialized) {
+    return;
+  }
+
+  gpu_agents.clear();
+  cpu_agents.clear();
+  device_properties.clear();
+  hsa_shut_down();
+
+  rocm_initialized = false;
 }
 
 void rocm_memory_lock_to_fine_grain(void* ptr, size_t size, void** gpu_ptr, int gpu_id) {

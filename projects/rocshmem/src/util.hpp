@@ -653,6 +653,8 @@ __host__ __device__ static bool is_ptr_in_range(uintptr_t ptr_a, size_t len_a, u
 
 int rocm_init();
 
+void rocm_fini();
+
 void rocm_memory_lock_to_fine_grain(void* ptr, size_t size, void** gpu_ptr, int gpu_id);
 
 }  // namespace rocshmem
