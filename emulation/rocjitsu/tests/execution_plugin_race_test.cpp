@@ -15046,6 +15046,11 @@ protected:
       kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress, kFlushAddress};
 };
 
+class LdsFlushWawTest : public LdsFlushTest {
+protected:
+  LdsFlushWawTest() { plugin_config = R"({"lds_flush":true,"lds_waw":true})"; }
+};
+
 TEST_F(LdsFlushTest, StoreWaitThenTensorStoreNeedsFlush) {
   ds_write(0, 32);
   wait_dscnt(0);
@@ -15241,7 +15246,7 @@ TEST_F(LdsFlushTest, StoreHandedOffThroughABarrierCellNeedsAFlush) {
 
 // The plugin reports each pair of copy and store once per dispatch, and again
 // when a dispatch ID is reused after its dispatch ends.
-TEST_F(LdsFlushTest, ReusedDispatchIdReportsAgain) {
+TEST_F(LdsFlushWawTest, ReusedDispatchIdReportsAgain) {
   const uint64_t start = waves[0]->pc;
   const auto store_then_copy = [&](int wave, uint32_t dispatch) {
     waves[wave]->set_dispatch_id(dispatch);
@@ -15340,7 +15345,7 @@ TEST_F(LdsFlushTest, PartlyOverwrittenStoreIsCheckedOnlyForItsOtherBytes) {
   EXPECT_EQ(reports(first), 1u);
 }
 
-TEST_F(LdsFlushTest, OwnStoreWithoutWaitNeedsFlush) {
+TEST_F(LdsFlushWawTest, OwnStoreWithoutWaitNeedsFlush) {
   ds_write(0, 32);
   tensor_load(0, {{.address = 32, .bytes = 16}});
   EXPECT_EQ(reports(0), 1u);
@@ -15375,14 +15380,30 @@ TEST_F(LdsFlushTest, AsyncStoreAfterStoreNeedsFlush) {
   EXPECT_EQ(reports(0), 1u);
 }
 
-TEST_F(LdsFlushTest, AsyncLoadOverStoreNeedsFlush) {
+TEST_F(LdsFlushTest, LoadsToLdsDoNotReportMissingFlushWithoutWaw) {
+  ds_write(0, 32);
+  ds_write(0, 64);
+  wait_dscnt(0);
+  async_load(0, 32);
+  tensor_load(0, {{.address = 64, .bytes = 16}});
+  EXPECT_EQ(reports(0), 0u);
+}
+
+TEST_F(TensorDmaRaceTest, LdsWawAloneDoesNotEnableFlushReports) {
+  ds_write(0, 32);
+  wait_dscnt(0);
+  tensor_load(0, {{.address = 32, .bytes = 16}});
+  EXPECT_EQ(sink->str().find("MISSING_FLUSH"), std::string::npos);
+}
+
+TEST_F(LdsFlushWawTest, AsyncLoadOverStoreNeedsFlush) {
   ds_write(0, 32);
   wait_dscnt(0);
   async_load(0, 32);
   EXPECT_EQ(reports(0), 1u);
 }
 
-TEST_F(LdsFlushTest, TensorLoadOverStoreNeedsFlush) {
+TEST_F(LdsFlushWawTest, TensorLoadOverStoreNeedsFlush) {
   ds_write(0, 32);
   wait_dscnt(0);
   tensor_load(0, {{.address = 32, .bytes = 16}});

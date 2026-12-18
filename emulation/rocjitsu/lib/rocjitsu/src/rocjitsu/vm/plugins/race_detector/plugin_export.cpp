@@ -18,4 +18,4 @@ ROCJITSU_DEFINE_PLUGIN(rocjitsu::plugins::race_detector::RaceDetectorPlugin, "ra
                        "trace":{"type":"object","optional":true,
                        "description":"Trace one dispatch and workgroup, with optional event filters."},
                        "lds_flush":{"type":"boolean","default":false,
-                       "description":"On CDNA 5, report a tensor or asynchronous copy of LDS bytes stored by an earlier DS or FLAT write, when no LDS flush is ordered between the write and the copy."}})")
+                       "description":"On CDNA 5, report missing LDS flushes between DS or FLAT writes and tensor or asynchronous stores from LDS. To also check loads into LDS, enable lds_waw."}})")

@@ -1472,8 +1472,8 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
           }
         }
       }
-      IntervalSet flush_bytes;
-      if (detector->ldsFlush()) {
+      if (lds_waw_ && detector->ldsFlush()) {
+        IntervalSet flush_bytes;
         for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
           const auto bytes =
               validLaneMask & (1ULL << lane)
@@ -1694,7 +1694,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   s->tensor_transfer = rs->registerLdsRangeEvent(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
       ranges, obligations, memoryOrder);
-  if (detector->ldsFlush() && s->tensor_transfer.isValid()) {
+  if (detector->ldsFlush() && (!issue.is_load || lds_waw_) && s->tensor_transfer.isValid()) {
     check_lds_flush(wf, instruction, detector->events().ldsIntervals(s->tensor_transfer));
   }
 }

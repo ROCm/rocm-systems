@@ -333,9 +333,10 @@ Enable LDS write-after-write checking with:
 { "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_waw": true } } }
 ```
 
-LDS read-after-write and write-after-read checks and register race checks
-remain enabled regardless of this option. The detector continues tracking
-LDS writes for those checks.
+The `lds_waw` option also controls write-after-write reports in the
+[LDS flush check](#lds-flush-reporting). LDS read-after-write and
+write-after-read checks and register race checks remain enabled regardless of
+this option. The detector continues tracking LDS writes for those checks.
 
 ## LDS flush reporting
 
@@ -350,13 +351,17 @@ flush. It does not add up active lanes across instructions, even when all the
 ORs target the same dword. Any other instruction that writes LDS, such as an OR
 from other lanes, an OR of a nonzero value or a FLAT atomic, is a write.
 
-With the `lds_flush` option enabled, the plugin reports a tensor or asynchronous
-copy that accesses LDS bytes stored by an earlier DS or FLAT write, when no
-flush is ordered between the write and the copy. A write by the copying wave is
-earlier when it issued before the copy; a write by another wave, when a barrier
-or an LDS barrier cell orders it before the copy. A write by another wave that
-no barrier or barrier cell orders before the copy is a race, which the race
-checks report. A flush by the writing wave is ordered after the wave's earlier
+With `lds_flush` enabled, the plugin reports a tensor or asynchronous store
+from LDS to global memory if it reads bytes written by a DS or FLAT instruction
+without an intervening flush. To also check loads from global memory into LDS,
+enable `lds_waw`: these loads overwrite the earlier write's bytes. Neither
+option enables the other.
+
+Within a wave, the check considers writes issued before the copy. A write by
+another wave must be ordered before the copy by a barrier or an LDS barrier
+cell. Otherwise the two accesses race.
+
+A flush by the writing wave is ordered after the wave's earlier
 writes; a flush by another wave needs a barrier or barrier cell between the
 write and the flush. A flush is ordered before a copy by the flushing wave once
 a DS wait completes it, and before a copy by another wave once a barrier or
@@ -366,11 +371,11 @@ not after the later one races with the later write. The race checks report that
 race, except a write-after-write race with a tensor or asynchronous load, which
 they report only with `lds_waw` enabled. The check applies to the LDS of the
 workgroup that issues the copy on CDNA 5; it does not check the LDS of a peer
-workgroup that a cluster load multicasts to. It is off by default; enable it
-with:
+workgroup that a cluster load multicasts to. Both options are off by default.
+To check both directions:
 
 ```json
-{ "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true } } }
+{ "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true, "lds_waw": true } } }
 ```
 
 Each finding is a `MISSING_FLUSH` block ending with `END_MISSING_FLUSH`. Its
