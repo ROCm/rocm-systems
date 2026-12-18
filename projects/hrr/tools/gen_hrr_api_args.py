@@ -2499,9 +2499,13 @@ def _ret_type_to_error_value(ret: str) -> Optional[str]:
     return '0'
 
 
-def _is_output_ptr_param(param: Param) -> bool:
+def _is_output_ptr_param(entry: ApiEntry, param: Param) -> bool:
     """True if this param is an output pointer (T** or handle type* or int-typedef*)."""
     t = param.raw_type.strip()
+    # Compiler registration hooks take the cookie returned by __hipRegisterFatBinary.
+    # It identifies the module slot without exposing the slot's contents.
+    if entry.table == "compiler" and param.name == "modules":
+        return False
     # A single-level pointer to const is something the API reads, whatever it
     # points at. Without this, a `const hipGraphNode_t*` dependency array reads
     # as an output handle and both ends treat an array as one node.
@@ -2796,7 +2800,7 @@ def generate_shim(entry: ApiEntry) -> str:
                 name = p.name or f"p{unnamed}"
                 if not p.name: unnamed += 1
                 ft = normalise_field_type(p.raw_type)
-                if _is_output_ptr_param(p):
+                if _is_output_ptr_param(entry, p):
                     output_params.append((p, name, ft))
                 else:
                     _fill_param(lines, p, name, ft)
@@ -2829,7 +2833,7 @@ def generate_shim(entry: ApiEntry) -> str:
                 name = p.name or f"p{unnamed}"
                 if not p.name: unnamed += 1
                 ft = normalise_field_type(p.raw_type)
-                if _is_output_ptr_param(p):
+                if _is_output_ptr_param(entry, p):
                     output_params.append((p, name, ft))
                 else:
                     _fill_param(lines, p, name, ft)
@@ -3336,7 +3340,7 @@ def _playback_arg(entry: ApiEntry, p: Param, name: str,
     """Return the expression to pass to the real HIP API during playback."""
     t = p.raw_type.strip()
     base = _get_base_type(t)
-    is_output = _is_output_ptr_param(p)
+    is_output = _is_output_ptr_param(entry, p)
 
     # A declared out buffer — the recorded address belongs to the capturing
     # process, so the callee writes into a local of the right size instead.

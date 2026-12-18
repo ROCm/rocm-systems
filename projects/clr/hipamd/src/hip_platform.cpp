@@ -202,30 +202,28 @@ void** __hipRegisterFatBinary(const void* data) {
     return nullptr;
   }
 
-  bool success = false;
-  hip::FatBinaryInfo** fat_binary_info = nullptr;
-
-  // Check for HIPK magic (kpack'd binary with external device code)
+  const void* fat_binary_data{};
   if (fbwrapper->magic == symbols::kHipkMagic) {
-    // For HIPK binaries, fbwrapper->binary points to msgpack metadata
-    // Route through AddKpackBinary which will error if ROCM_KPACK_ENABLED=OFF
-    fat_binary_info = PlatformState::Instance().StatCO().AddKpackBinary(fbwrapper->binary, data, success);
+    // The HIPK wrapper identifies the bundle in the file; the metadata alone does not.
+    fat_binary_data = data;
   } else if (fbwrapper->magic == __hipFatMAGIC2) {
-    // Normal HIPF path
-    fat_binary_info = PlatformState::Instance().StatCO().AddFatBinary(fbwrapper->binary, success);
+    fat_binary_data = fbwrapper->binary;
   } else {
     LogPrintfError("Cannot Register fat binary. Invalid FatMagic: 0x%x", fbwrapper->magic);
     return nullptr;
   }
 
-  return success ? reinterpret_cast<void**>(fat_binary_info) : nullptr;
+  return reinterpret_cast<void**>(PlatformState::Instance().StatCO().AddFatBinary(fat_binary_data));
 }
 
 // ================================================================================================
 void __hipRegisterFunction(void** modules, const void* hostFunction, char* deviceFunction,
                            const char* deviceName, unsigned int threadLimit, uint3* tid, uint3* bid,
                            dim3* blockDim, dim3* gridDim, int* wSize) {
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
+  if (modules == nullptr) {
+    return;
+  }
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
 
   static const bool enable_deferred_loading = []() {
     const char* var = getenv("HIP_ENABLE_DEFERRED_LOADING");
@@ -263,7 +261,10 @@ void __hipRegisterVar(void** modules,       // The device modules containing cod
                       size_t size,          // Size of the variable
                       int constant,         // Whether this variable is constant
                       int global) {         // Unknown, always 0
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
+  if (modules == nullptr) {
+    return;
+  }
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Variable,
                                    size, fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
@@ -277,7 +278,10 @@ void __hipRegisterSurface(
     char* hostVar,        // Variable name in host code
     char* deviceVar,      // Variable name in device code
     int type, int ext) {
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
+  if (modules == nullptr) {
+    return;
+  }
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Surface,
                                    sizeof(surfaceReference), fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
@@ -286,12 +290,16 @@ void __hipRegisterSurface(
 
 // ================================================================================================
 void __hipRegisterManagedVar(
-    void* hipModule,  // Pointer to hip module returned from __hipRegisterFatbinary
-    void** pointer,   // Pointer to a chunk of managed memory with size \p size and alignment \p
-                      // align HIP runtime allocates such managed memory and assign it to \p pointer
-    void* init_value,  // Initial value to be copied into \p pointer
+    void* hipModule,   // Pointer to hip module returned from __hipRegisterFatbinary
+    void** pointer,    // Host accesses to the variable go through this pointer.
+    void* init_value,  // The compiler's initialized host variable.
     const char* name,  // Name of the variable in code object
     size_t size, unsigned align) {
+  if (hipModule == nullptr) {
+    // No device image was registered. The original storage lives until the library unloads.
+    *pointer = init_value;
+    return;
+  }
   static const bool enable_deferred_loading = []() {
 #ifdef _WIN32  // Don't defer loading for windows
     return false;
@@ -302,7 +310,7 @@ void __hipRegisterManagedVar(
   }();
 
   hip::Var* var_ptr = new hip::Var(std::string(name), hip::Var::DeviceVarKind::DVK_Managed, pointer,
-                                   size, align, reinterpret_cast<hip::FatBinaryInfo**>(hipModule));
+                                   size, align, reinterpret_cast<hip::FatBinarySlot*>(hipModule));
 
   if (enable_deferred_loading) {
     *pointer = amd::Os::reserveMemory(0, size, align, amd::Os::MEM_PROT_RW);
@@ -337,7 +345,10 @@ void __hipRegisterTexture(
     char* hostVar,        // Variable name in host code
     char* deviceVar,      // Variable name in device code
     int type, int norm, int ext) {
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
+  if (modules == nullptr) {
+    return;
+  }
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Texture,
                                    sizeof(textureReference), fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
@@ -346,7 +357,10 @@ void __hipRegisterTexture(
 
 // ================================================================================================
 void __hipUnregisterFatBinary(void** modules) {
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
+  if (modules == nullptr) {
+    return;
+  }
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
   static std::once_flag unregister_device_sync;
   // If SKIP ABORT is set and GPU is in error, dont need to sync streams.
   if (!HIP_SKIP_ABORT_ON_GPU_ERROR || !amd::Device::IsGPUInError()) {

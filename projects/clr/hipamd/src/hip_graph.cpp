@@ -1604,7 +1604,7 @@ hipError_t hipGraphAddKernelNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       (numDependencies > 0 && pDependencies == nullptr) || pNodeParams->func == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hip::GraphNode* node;
+  hip::GraphNode* node = nullptr;
   hipError_t status =
       ihipGraphAddKernelNode(&node, reinterpret_cast<hip::Graph*>(graph),
                              reinterpret_cast<hip::GraphNode* const*>(pDependencies),

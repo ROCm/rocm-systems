@@ -51,7 +51,7 @@ FatBinaryInfo::FatBinaryInfo(const char* fname, const void* image)
     fname_ = std::string();
   }
 
-  dev_programs_.resize(g_devices.size(), nullptr);
+  dev_programs_.resize(g_devices.size());
 }
 
 FatBinaryInfo::FatBinaryInfo(KpackParams kpack_params)
@@ -60,14 +60,12 @@ FatBinaryInfo::FatBinaryInfo(KpackParams kpack_params)
 }
 
 FatBinaryInfo::~FatBinaryInfo() {
-  // Release per device fat bin info.
-  for (size_t dev_id = 0; dev_id < dev_programs_.size(); dev_id++) {
-    if (dev_programs_[dev_id] != nullptr) {
-      dev_programs_[dev_id]->release();
-      dev_programs_[dev_id] = nullptr;
+  // Programs borrow the code object buffers freed below.
+  for (const auto& dev_program : dev_programs_) {
+    if (dev_program.program_ != nullptr) {
+      dev_program.program_->release();
     }
   }
-  // Release Code object allocations
   for (const auto& i : code_obj_allocations_) {
     if (kpack_params_.has_value()) {
       // Kpack-allocated code objects must be freed via kpack API
@@ -813,25 +811,6 @@ hipError_t FatBinaryInfo::ExtractKpackBinary(const std::vector<hip::Device*>& de
     devices_by_isa[device->devices()[0]->isa().isaName()].push_back(device);
   }
 
-  std::vector<int> registered_device_ids;
-  registered_device_ids.reserve(devices.size());
-  std::vector<void*> loaded_code_objects;
-  loaded_code_objects.reserve(devices_by_isa.size());
-
-  // Device and kpack code object cleanup method for error cases
-  auto rollback_kpack_state = [&]() {
-    for (int device_id : registered_device_ids) {
-      if (dev_programs_[device_id] != nullptr) {
-        dev_programs_[device_id]->release();
-        dev_programs_[device_id] = nullptr;
-      }
-    }
-    for (void* code_object : loaded_code_objects) {
-      code_obj_allocations_.erase(code_object);
-      kpack_free_code_object(code_object);
-    }
-  };
-
   for (const auto& [device_name, matching_devices] : devices_by_isa) {
     std::vector<std::string> arch_list;
     // Architecture names
@@ -880,31 +859,27 @@ hipError_t FatBinaryInfo::ExtractKpackBinary(const std::vector<hip::Device*>& de
           "Failed to load device type specific kpack object for ISA %s, err: %d, "
           "host binary: %s",
           device_name.c_str(), err, params.binary_path.c_str());
-      rollback_kpack_state();
       return hipErrorInvalidImage;
     }
 
-    loaded_code_objects.push_back(code_object);
     code_obj_allocations_.insert(code_object);
 
     // Add device type specific kpack code object buffer for each similar type of device.
     // The kpack buffer is shared by devices with the same ISA and is not
     // backed by a file on disk, so no fd is passed.
     for (auto device : matching_devices) {
-      registered_device_ids.push_back(device->deviceId());
       hipError_t hip_err =
           AddDevProgram(device, code_object, code_object_size, amd::Os::FDescInit());
       if (hip_err != hipSuccess) {
         LogPrintfError(
             "Could not add device type specific kpack object for %s, device id: %d, err: %d",
             device_name.c_str(), device->deviceId(), hip_err);
-        rollback_kpack_state();
         return hip_err;
       }
     }
   }
 
-  if (loaded_code_objects.empty()) {
+  if (code_obj_allocations_.empty()) {
     // Return an error if no device-specific kpack code object was found for any device.
     LogPrintfError(
         "Could not find device type specific kpack code objects for any available device from "
@@ -922,7 +897,6 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
   int devID = device->deviceId();
   amd::Context* ctx = device->asContext();
   amd::Program* program = new amd::Program(*ctx);
-  dev_programs_[devID] = program;
   if (program == nullptr) {
     return hipErrorOutOfMemory;
   }
@@ -948,32 +922,33 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
       program->addDeviceProgram(*ctx->devices()[0], binary_image, binary_size, false, nullptr,
                                 nullptr, out_fdesc, out_foffset, uri_)) {
     if (out_fdesc != amd::Os::FDescInit()) amd::Os::CloseFileHandle(out_fdesc);
+    program->release();
     return hipErrorInvalidKernelFile;
   }
+  dev_programs_[devID].program_ = program;
   return hipSuccess;
 }
 
 hipError_t FatBinaryInfo::BuildProgram(const int device_id) {
-  // Check for Device Id bounds and empty program to return gracefully
   DeviceIdCheck(device_id);
+  std::scoped_lock lock(fb_lock_);
 
-  if (dev_programs_[device_id] == nullptr) {
+  auto& [program, status] = dev_programs_[device_id];
+  if (program == nullptr) {
     return hipErrorInvalidKernelFile;
   }
 
-  // If Program was already built skip this step and return success
-  if (dev_programs_[device_id]->IsProgramBuilt(*g_devices[device_id]->devices()[0]) == false) {
-    constexpr bool kOptionChangeable = true;
-    constexpr bool kNewDevProg = false;
-    if (CL_SUCCESS != dev_programs_[device_id]->build(g_devices[device_id]->devices(), nullptr,
-                                                      nullptr, nullptr, kOptionChangeable,
-                                                      kNewDevProg)) {
-      return hipErrorNoBinaryForGpu;
-    }
-    if (!dev_programs_[device_id]->load()) {
-      return hipErrorNoBinaryForGpu;
-    }
+  if (status.has_value()) {
+    return *status;
   }
-  return hipSuccess;
+
+  // Kernel handles are initialized by load(), after build() publishes the symbols.
+  constexpr bool kOptionChangeable = true;
+  constexpr bool kNewDevProg = false;
+  const bool built = program->build(g_devices[device_id]->devices(), nullptr, nullptr, nullptr,
+                                    kOptionChangeable, kNewDevProg) == CL_SUCCESS;
+  // Loading consumes resources such as the binary's file descriptor even on some failure paths.
+  status = built && program->load() ? hipSuccess : hipErrorNoBinaryForGpu;
+  return *status;
 }
 }  // namespace hip

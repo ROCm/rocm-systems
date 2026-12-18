@@ -166,12 +166,9 @@ class StatCO : public CodeObject {
   explicit StatCO(const PlatformState& owner);
   virtual ~StatCO();
 
-  // Add/Remove/Digest Fat Binaries passed to us from "__hipRegisterFatBinary"
-  FatBinaryInfo** AddFatBinary(const void* data, bool& success);
-  FatBinaryInfo** AddKpackBinary(const void* hipk_metadata, const void* wrapper_addr,
-                                 bool& success);
-  hipError_t RemoveFatBinary(FatBinaryInfo** module);
-  hipError_t DigestFatBinary(const void* data, FatBinaryInfo*& programs);
+  // Add/Remove Fat Binaries passed to us from "__hipRegisterFatBinary"
+  FatBinarySlot* AddFatBinary(const void* data);
+  hipError_t RemoveFatBinary(FatBinarySlot* module);
   void RemoveAllFatBinaries();
 
   // Register vars/funcs given to use from __hipRegister[Var/Func/ManagedVar]
@@ -207,21 +204,24 @@ class StatCO : public CodeObject {
   void ForEachGlobalVar(void (*cb)(const void*, const char*, size_t, const void*));
 
  private:
+  //! Caller holds sclock_.
+  hipError_t DigestFatBinaryLocked(const void* data, FatBinarySlot& programs);
+
   mutable std::recursive_mutex sclock_;    //!< Guards Static Code object
   const PlatformState& owner_;             //!< Reference to owning PlatformState
   //! Populated during __hipRegisterFatBinary
-  std::unordered_map<const void*, FatBinaryInfo*> modules_;
+  std::unordered_map<const void*, FatBinarySlot> modules_;
   //! Populated during __hipRegisterFuncs
   std::unordered_map<const void*, Function*> functions_;
   std::unordered_map<const void*, Var*> vars_;               //!< Populated during __hipRegisterVars
   //! Populated during __hipRegisterManagedVar
-  std::unordered_map<FatBinaryInfo**, std::vector<Var*> > managedVars_;
+  std::unordered_map<FatBinarySlot*, std::vector<Var*> > managedVars_;
   //! Reverse mapping of modules to speed up removal
-  std::unordered_map<FatBinaryInfo**, const void*> module_to_hostModule_;
+  std::unordered_map<FatBinarySlot*, const void*> module_to_hostModule_;
   //! Reverse mapping of functions
-  std::unordered_map<FatBinaryInfo**, std::vector<const void*> > module_to_hostFunctions_;
+  std::unordered_map<FatBinarySlot*, std::vector<const void*> > module_to_hostFunctions_;
   //! Reverse mapping of vars
-  std::unordered_map<FatBinaryInfo**, std::vector<const void*> > module_to_hostVars_;
+  std::unordered_map<FatBinarySlot*, std::vector<const void*> > module_to_hostVars_;
   //! Managed variables registered so far; never decremented, since removing a fat binary
   //! only shrinks managedVars_. Each Var keeps the number it was given.
   std::atomic<uint64_t> managedVarRegCount_{0};

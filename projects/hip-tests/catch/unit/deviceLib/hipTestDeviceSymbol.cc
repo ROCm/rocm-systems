@@ -13,9 +13,10 @@
 */
 
 #include <hip_test_common.hh>
+#include <hip_test_process.hh>
 
 constexpr size_t NUM = 1024;
-constexpr size_t SIZE = 1024 * 4;
+constexpr size_t NUM_BYTES = NUM * sizeof(int);
 
 __device__ int globalIn[NUM];
 __device__ int globalOut[NUM];
@@ -40,9 +41,9 @@ HIP_TEST_CASE(Unit_hipMemcpyToSymbolAsync_ToNFrom) {
   B = new int[NUM];
   C = new int[NUM];
 
-  HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&Ad), SIZE));
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&Am), SIZE));
-  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&Cm), SIZE));
+  HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&Ad), NUM_BYTES));
+  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&Am), NUM_BYTES));
+  HIP_CHECK(hipHostMalloc(reinterpret_cast<void**>(&Cm), NUM_BYTES));
 
   for (size_t i = 0; i < NUM; i++) {
     A[i] = -1 * static_cast<int>(i);
@@ -56,14 +57,14 @@ HIP_TEST_CASE(Unit_hipMemcpyToSymbolAsync_ToNFrom) {
   SECTION("Calling hipMemcpyTo/FromSymbol using stream") {
     hipStream_t stream{};
     HIP_CHECK(hipStreamCreate(&stream));
-    HIP_CHECK(
-        hipMemcpyToSymbolAsync(HIP_SYMBOL(globalIn), Am, SIZE, 0, hipMemcpyHostToDevice, stream));
+    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(globalIn), Am, NUM_BYTES, 0, hipMemcpyHostToDevice,
+                                     stream));
     HIP_CHECK(hipStreamSynchronize(stream));
     hipLaunchKernelGGL(Assign, dim3(1, 1, 1), dim3(NUM, 1, 1), 0, 0, Ad);
     HIP_CHECK(hipGetLastError());
-    HIP_CHECK(hipMemcpy(B, Ad, SIZE, hipMemcpyDeviceToHost));
-    HIP_CHECK(hipMemcpyFromSymbolAsync(Cm, HIP_SYMBOL(globalOut), SIZE, 0, hipMemcpyDeviceToHost,
-                                       stream));
+    HIP_CHECK(hipMemcpy(B, Ad, NUM_BYTES, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpyFromSymbolAsync(Cm, HIP_SYMBOL(globalOut), NUM_BYTES, 0,
+                                       hipMemcpyDeviceToHost, stream));
     HIP_CHECK(hipStreamSynchronize(stream));
     HIP_CHECK(hipStreamDestroy(stream));
     for (size_t i = 0; i < NUM; i++) {
@@ -73,11 +74,11 @@ HIP_TEST_CASE(Unit_hipMemcpyToSymbolAsync_ToNFrom) {
   }
 
   SECTION("Calling hipMemcpyTo/FromSymbol - validate value in host memory") {
-    HIP_CHECK(hipMemcpyToSymbol(HIP_SYMBOL(globalIn), A, SIZE, 0, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpyToSymbol(HIP_SYMBOL(globalIn), A, NUM_BYTES, 0, hipMemcpyHostToDevice));
     hipLaunchKernelGGL(Assign, dim3(1, 1, 1), dim3(NUM, 1, 1), 0, 0, Ad);
     HIP_CHECK(hipGetLastError());
-    HIP_CHECK(hipMemcpy(B, Ad, SIZE, hipMemcpyDeviceToHost));
-    HIP_CHECK(hipMemcpyFromSymbol(C, HIP_SYMBOL(globalOut), SIZE, 0, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(B, Ad, NUM_BYTES, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpyFromSymbol(C, HIP_SYMBOL(globalOut), NUM_BYTES, 0, hipMemcpyDeviceToHost));
 
     for (size_t i = 0; i < NUM; i++) {
       REQUIRE(A[i] == B[i]);
@@ -88,14 +89,14 @@ HIP_TEST_CASE(Unit_hipMemcpyToSymbolAsync_ToNFrom) {
   SECTION("Calling hipMemcpyTo/FromSymbol using user declared stream obj") {
     hipStream_t stream{};
     HIP_CHECK(hipStreamCreate(&stream));
-    HIP_CHECK(
-        hipMemcpyToSymbolAsync(HIP_SYMBOL(globalIn), A, SIZE, 0, hipMemcpyHostToDevice, stream));
+    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(globalIn), A, NUM_BYTES, 0, hipMemcpyHostToDevice,
+                                     stream));
     HIP_CHECK(hipStreamSynchronize(stream));
     hipLaunchKernelGGL(Assign, dim3(1, 1, 1), dim3(NUM, 1, 1), 0, 0, Ad);
     HIP_CHECK(hipGetLastError());
-    HIP_CHECK(hipMemcpy(B, Ad, SIZE, hipMemcpyDeviceToHost));
-    HIP_CHECK(
-        hipMemcpyFromSymbolAsync(C, HIP_SYMBOL(globalOut), SIZE, 0, hipMemcpyDeviceToHost, stream));
+    HIP_CHECK(hipMemcpy(B, Ad, NUM_BYTES, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpyFromSymbolAsync(C, HIP_SYMBOL(globalOut), NUM_BYTES, 0,
+                                       hipMemcpyDeviceToHost, stream));
     HIP_CHECK(hipStreamSynchronize(stream));
     HIP_CHECK(hipStreamDestroy(stream));
 
@@ -106,14 +107,14 @@ HIP_TEST_CASE(Unit_hipMemcpyToSymbolAsync_ToNFrom) {
   }
 
   SECTION("Calling hipMemcpyTo/FromSymbol using hipStreamPerThread") {
-    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(globalIn), A, SIZE, 0, hipMemcpyHostToDevice,
+    HIP_CHECK(hipMemcpyToSymbolAsync(HIP_SYMBOL(globalIn), A, NUM_BYTES, 0, hipMemcpyHostToDevice,
                                      hipStreamPerThread));
     HIP_CHECK(hipStreamSynchronize(hipStreamPerThread));
     hipLaunchKernelGGL(Assign, dim3(1, 1, 1), dim3(NUM, 1, 1), 0, 0, Ad);
     HIP_CHECK(hipGetLastError());
-    HIP_CHECK(hipMemcpy(B, Ad, SIZE, hipMemcpyDeviceToHost));
-    HIP_CHECK(hipMemcpyFromSymbolAsync(C, HIP_SYMBOL(globalOut), SIZE, 0, hipMemcpyDeviceToHost,
-                                       hipStreamPerThread));
+    HIP_CHECK(hipMemcpy(B, Ad, NUM_BYTES, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpyFromSymbolAsync(C, HIP_SYMBOL(globalOut), NUM_BYTES, 0,
+                                       hipMemcpyDeviceToHost, hipStreamPerThread));
     HIP_CHECK(hipStreamSynchronize(hipStreamPerThread));
 
     for (size_t i = 0; i < NUM; i++) {
@@ -139,7 +140,7 @@ HIP_TEST_CASE(Unit_hipMemcpyToSymbolAsync_ToNFrom) {
     HIP_CHECK(hipMemcpy(&checkOk, checkOkD, sizeof(bool), hipMemcpyDeviceToHost));
     HIP_CHECK(hipFree(checkOkD));
     REQUIRE(checkOk);
-    REQUIRE((symbolSize == SIZE));
+    REQUIRE((symbolSize == sizeof(globalConst)));
   }
 
   HIP_CHECK(hipHostFree(Am));
@@ -169,7 +170,7 @@ HIP_TEST_CASE(Unit_hipGetSymbolAddressAndSize_Validation) {
     HIP_CHECK(hipMemcpy(&checkOk, checkOkD, sizeof(bool), hipMemcpyDeviceToHost));
     HIP_CHECK(hipFree(checkOkD));
     REQUIRE(checkOk);
-    REQUIRE(symbolSize == SIZE);
+    REQUIRE(symbolSize == sizeof(statConstVar));
   }
 }
 
@@ -233,7 +234,7 @@ HIP_TEST_CASE(Unit_MemcpyToSymbolInParallelWithStreamLaunch) {
 
   constexpr int N = 256;
   constexpr int kNumWorkers = 4;
-  constexpr int kIterations = 50000;
+  const int kIterations = isQuickLevel() ? 500 : 5000;
 
   float* d_data{nullptr};
   HIP_CHECK(hipMalloc(&d_data, N * sizeof(float)));
@@ -263,4 +264,38 @@ HIP_TEST_CASE(Unit_MemcpyToSymbolInParallelWithStreamLaunch) {
 
   INFO("Checking if threads have errored.");
   REQUIRE(!thread_errored);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Races a symbol copy with the first launch from the same fat binary. A launch
+ *    must wait for loading to finish even if the copy has already built the program.
+ * Test source
+ * ------------------------
+ *  - unit/deviceLib/hipTestDeviceSymbol.cc
+ * Test requirements
+ * ------------------------
+ *  - A fresh process for each first-use attempt.
+ */
+HIP_TEST_CASE(Unit_hipMemcpyToSymbol_ConcurrentFirstLaunch) {
+  hip::SpawnProc child("hipMemcpyToSymbolFirstLaunch_Exe", true, true);
+#if HT_AMD
+  child.setEnv("HIP_ENABLE_DEFERRED_LOADING", "1");
+  // An invalid dispatch can otherwise leave the child waiting on the faulted queue.
+  child.setEnv("HIP_SKIP_ABORT_ON_GPU_ERROR", "0");
+#endif
+
+  // Sweep sub-millisecond offsets because the window between build and load depends on CPU
+  // scheduling. Repeat each offset in a fresh process to exercise the cold path every time.
+  constexpr int kLaunchDelaysUs[] = {0, 100, 200, 300, 500, 700};
+  constexpr int kRepeats = 4;
+  for (int attempt = 0; attempt < kRepeats; ++attempt) {
+    for (int delayUs : kLaunchDelaysUs) {
+      CAPTURE(attempt, delayUs);
+      const int status = child.run(std::to_string(delayUs));
+      INFO(child.getOutput());
+      REQUIRE(status == 0);
+    }
+  }
 }

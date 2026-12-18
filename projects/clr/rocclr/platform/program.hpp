@@ -213,11 +213,6 @@ class Program : public RuntimeObject {
 
   //! Actions to perform during program unload
   void unload();
-
-  //! Returns the program built status
-  bool IsProgramBuilt(const Device& device) {
-    return CL_BUILD_SUCCESS == devicePrograms_[&device]->buildStatus();
-  }
 };
 
 /*! @}

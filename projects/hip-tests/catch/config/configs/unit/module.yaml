@@ -96,6 +96,9 @@ module:
   Unit_hipGetFuncBySymbol_InChildProcess:
     <<: *level_default
     tags: [function]
+  Unit_hipGetFuncBySymbol_ConcurrentFirstUse:
+    <<: *level_default
+    tags: [function]
   Unit_hipGetFuncBySymbol_MultiDev:
     <<: *level_default
     tags: [function, multigpu]
@@ -413,6 +416,18 @@ module:
     disabled:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - helper hipFatBinMismatch_exe is built only on the amd platform; needs to be re-triaged."
+    tags: [load]
+  Unit_FatBin_NoCompatibleCodeObject_LateDlopen:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, nvidia]
+      reason: "Uses dlopen to register a shared library built for incompatible AMD GPUs."
+    tags: [load]
+  Unit_FatBin_LoadFailureCached:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, nvidia]
+      reason: "Requires ELF interposition on the ROCr code object loader."
     tags: [load]
   Unit_FatBin_MixedArch_IncompatibleDeviceDoesNotPoisonOthers:
     <<: *level_default
