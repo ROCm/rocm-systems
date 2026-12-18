@@ -528,7 +528,7 @@ required exports.
 ### Config schema
 
 The `config_schema` string describes the accepted config keys. Each key
-maps to an object with a `type` (`string`, `number`, or `boolean`), an
+maps to an object with a `type` (`string`, `number`, `boolean`, or `object`), an
 optional `description`, an optional `default`, and an optional boolean
 `optional`. A missing key with a `default` receives that value, including when
 `optional` is also `true`. A missing key with `optional: true` and no default
@@ -545,6 +545,8 @@ remains absent. All other keys are required. Example:
 The loader validates supplied values first, applies defaults to missing keys,
 omits missing optional keys, checks for required keys, and passes the resolved
 JSON object to `rocjitsu_plugin_create`.
+For `object` values the loader checks the outer type, and the plugin validates
+the contents.
 
 ## Plugin output
 
