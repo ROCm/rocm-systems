@@ -33,14 +33,19 @@ def main():
     directory = build / 'Testing' / 'ConSanConfigure'
     directory.mkdir(parents=True, exist_ok=True)
     fresh = Path(tempfile.mkdtemp(prefix='environment-', dir=directory))
+    cmake = shutil.which('cmake')
+    ninja = shutil.which('ninja')
+    assert cmake, 'cmake not found in PATH'
+    assert ninja, 'ninja not found in PATH'
     command = [
-        shutil.which('cmake'),
+        cmake,
         '-S',
         str(source),
         '-B',
         str(fresh),
         '-G',
         'Ninja',
+        f'-DCMAKE_MAKE_PROGRAM={ninja}',
         '-DBUILD_TESTING=OFF',
         '-DRJ_BUILD_CONSAN_COMPILER=ON',
         '-DRJ_BUILD_CONSAN_RUNTIME=OFF',
@@ -51,7 +56,6 @@ def main():
         'CMAKE_BUILD_TYPE',
         'CMAKE_C_COMPILER',
         'CMAKE_CXX_COMPILER',
-        'CMAKE_MAKE_PROGRAM',
         'CMAKE_C_COMPILER_LAUNCHER',
         'CMAKE_CXX_COMPILER_LAUNCHER',
         'CMAKE_HIP_COMPILER_LAUNCHER',

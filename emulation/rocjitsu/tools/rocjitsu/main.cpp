@@ -28,10 +28,12 @@
 #include "rocjitsu/config/system_graph.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/plugin_library_name.h"
+#include "rocjitsu/vm/plugins/plugin_loader.h"
 #include "util/diagnostic.h"
 
 #include "embedded_schema.h"
@@ -1430,6 +1432,12 @@ void print_usage() {
 
 int main(int argc, char *argv[]) {
   std::signal(SIGPIPE, SIG_IGN);
+  const std::optional<std::filesystem::path> executable = current_executable_path();
+  if (!executable || !rocjitsu::PluginLoader::prepare_load_origin(executable->c_str()) ||
+      !rocjitsu::prepare_memory_keeper_origin(executable->c_str())) {
+    std::cerr << "rocjitsu: failed to resolve /proc/self/exe\n";
+    return 1;
+  }
 
   if (argc > 1 && std::string_view(argv[1]) == "paths") {
     bool json = false;

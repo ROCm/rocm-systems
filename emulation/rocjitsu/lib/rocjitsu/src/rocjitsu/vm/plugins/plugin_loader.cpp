@@ -16,9 +16,10 @@
 #include "flatbuffers/idl.h"
 
 #include <algorithm>
-#include <array>
 #include <filesystem>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,18 +35,89 @@ using plugin_detail::flexbuffer_from_json;
 using plugin_detail::is_valid_plugin_name;
 using plugin_detail::resolve_config;
 
-/// Library handles are kept for the lifetime of the process: plugin objects
-/// (and their vtables/code) live inside these libraries.
-std::vector<util::LibraryHandle> &open_handles() {
+#if defined(__linux__)
+struct ModuleOrigin {
+  std::filesystem::path directory;
+  bool is_executable = false;
+};
+
+ModuleOrigin module_origin_from_path(const char *path, bool is_executable) {
+  const std::filesystem::path module = util::canonical_host_path(path);
+  return module.empty() ? ModuleOrigin{} : ModuleOrigin{module.parent_path(), is_executable};
+}
+
+ModuleOrigin capture_module_origin() {
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void *>(&capture_module_origin), &info) == 0 ||
+      !info.dli_fname) {
+    return {};
+  }
+  const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
+  if (module.empty()) {
+    return {};
+  }
+  const std::filesystem::path executable = util::canonical_host_path("/proc/self/exe");
+  return {module.parent_path(), !executable.empty() && module == executable};
+}
+
+std::optional<ModuleOrigin> &prepared_module_origin() {
+  static std::optional<ModuleOrigin> origin;
+  return origin;
+}
+
+// Explicit hosts own libc entry points and can resolve the exact loader path
+// during DSO initialization. The interposer prepares its origin immediately
+// after resolving libc, before application code can change loader symlinks.
 #if defined(RJ_DISABLE_INTERPOSER)
-  static std::vector<util::LibraryHandle> handles;
-  return handles;
+const ModuleOrigin kModuleOrigin = capture_module_origin();
+#endif
+
+const ModuleOrigin &resolve_module_origin() {
+  if (const auto &prepared = prepared_module_origin()) {
+    return *prepared;
+  }
+#if defined(RJ_DISABLE_INTERPOSER)
+  return kModuleOrigin;
 #else
-  // Runtime finalizers can retain plugin objects beyond DSO finalization.
-  static auto *handles = new std::vector<util::LibraryHandle>();
-  return *handles;
+  static const ModuleOrigin origin = capture_module_origin();
+  return origin;
 #endif
 }
+
+std::string existing_plugin_path(const std::filesystem::path &candidate) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(candidate, error) || error) {
+    return {};
+  }
+  const std::filesystem::path resolved = util::canonical_host_path(candidate.c_str());
+  return resolved.empty() ? std::string{} : resolved.string();
+}
+#endif
+
+using PluginLibrary = std::shared_ptr<void>;
+
+#if !defined(RJ_DISABLE_INTERPOSER)
+class PluginLibraryTable {
+public:
+  void retain(const PluginLibrary &library) {
+    std::lock_guard lock(mutex_);
+    libraries_.push_back(library);
+  }
+
+private:
+  // Serializes publication from independent VMs loading plugins concurrently.
+  std::mutex mutex_;
+  // One retained owner for each successfully constructed plugin instance.
+  std::vector<PluginLibrary> libraries_;
+};
+
+PluginLibraryTable &plugin_libraries() {
+  // Runtime finalizers can retain plugin objects beyond DSO finalization. Keep
+  // their code mapped through process teardown.
+  static auto *table = new PluginLibraryTable();
+  return *table;
+}
+#endif
 
 struct PluginLoadResult {
   int count = 0;
@@ -128,26 +200,32 @@ std::string resolve_plugin_path(const std::string &soname, const std::string &pl
   }
 
 #if defined(__linux__)
-  Dl_info info{};
-  if (dladdr(reinterpret_cast<const void *>(&resolve_plugin_path), &info) != 0 && info.dli_fname) {
-    const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
-    if (!module.empty()) {
-      const std::filesystem::path module_dir = module.parent_path();
-      // Shared-library hosts keep plugins beside librocjitsu. The statically
-      // linked CLI uses <build>/tools/rocjitsu/rocjitsu in a build tree and
-      // <prefix>/bin/rocjitsu when installed, so probe those layouts too.
-      const std::array candidates{
-          module_dir / soname,
-          module_dir / ".." / "lib" / soname,
-          module_dir / ".." / "lib64" / soname,
-          module_dir / ".." / ".." / soname,
-      };
-      std::error_code error;
-      for (const auto &candidate : candidates) {
-        if (std::filesystem::is_regular_file(candidate, error) && !error) {
-          return candidate.lexically_normal().string();
+  const ModuleOrigin &origin = resolve_module_origin();
+  if (!origin.directory.empty()) {
+    // Shared-library hosts trust only plugins installed beside that library.
+    if (std::string path = existing_plugin_path(origin.directory / soname); !path.empty()) {
+      return path;
+    }
+    if (origin.is_executable) {
+#if defined(RJ_PLUGIN_LOADER_BUILD_CLI_DIR) && defined(RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR)
+      const std::filesystem::path build_cli_directory =
+          util::canonical_host_path(RJ_PLUGIN_LOADER_BUILD_CLI_DIR);
+      if (!build_cli_directory.empty() && origin.directory == build_cli_directory) {
+        if (std::string path = existing_plugin_path(
+                std::filesystem::path(RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR) / soname);
+            !path.empty()) {
+          return path;
         }
-        error.clear();
+      }
+#endif
+      // An installed CLI searches only the library directories inside its own
+      // prefix. The build CLI uses the exact configured directory above.
+      for (const char *library_directory : {"lib", "lib64"}) {
+        if (std::string path =
+                existing_plugin_path(origin.directory / ".." / library_directory / soname);
+            !path.empty()) {
+          return path;
+        }
       }
     }
   }
@@ -174,20 +252,19 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
                        util::last_library_error());
     return false;
   }
+  PluginLibrary library(handle, [](util::LibraryHandle loaded) { util::close_library(loaded); });
 
   auto meta_fn = util::lookup_symbol<PluginMetadataFn>(handle, kPluginMetadataSymbol);
   auto create_fn = util::lookup_symbol<PluginCreateFn>(handle, kPluginCreateSymbol);
   auto destroy_fn = util::lookup_symbol<PluginDestroyFn>(handle, kPluginDestroySymbol);
   if (!meta_fn || !create_fn || !destroy_fn) {
     util::Logger::warn("plugin '", name, "': ", soname, " is missing required exports");
-    util::close_library(handle);
     return false;
   }
 
   const PluginMetadata *meta = meta_fn();
   if (!meta) {
     util::Logger::warn("plugin '", name, "': metadata export returned null");
-    util::close_library(handle);
     return false;
   }
   if (meta->name && name != meta->name) {
@@ -197,7 +274,6 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
 
   std::string resolved;
   if (!resolve_config(name, meta->config_schema, user_cfg, resolved)) {
-    util::close_library(handle);
     return false;
   }
 
@@ -205,7 +281,6 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
   auto *plugin = static_cast<ExecutionPlugin *>(raw);
   if (!plugin) {
     util::Logger::warn("plugin '", name, "': create returned null");
-    util::close_library(handle);
     return false;
   }
 
@@ -216,16 +291,21 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
   // this library, so the library must still be loaded when that happens.
   bool added = false;
   {
-    OwnedPlugin owned(plugin, PluginDeleter{destroy_fn});
+    OwnedPlugin owned(plugin, PluginDeleter{destroy_fn, library});
     added = group.add(std::move(owned));
   }
   if (!added) {
     util::Logger::warn("plugin '", name, "': already loaded, skipping duplicate");
-    util::close_library(handle);
     return false;
   }
 
-  open_handles().push_back(handle);
+  // Explicit hosts release the final library reference with the owning plugin,
+  // before unloading the embedding image on the same thread. A preloaded image
+  // can have process finalizers retain plugin objects after DSO finalization,
+  // so only that policy keeps an additional process-lifetime reference.
+#if !defined(RJ_DISABLE_INTERPOSER)
+  plugin_libraries().retain(library);
+#endif
   util::Logger::plugins("plugin '", name, "' loaded");
   return true;
 }
@@ -335,6 +415,29 @@ report_missing_required_plugins(const std::vector<std::string> &missing,
 }
 
 } // namespace
+
+void PluginLoader::prepare_load_origin() {
+#if defined(__linux__)
+  static_cast<void>(resolve_module_origin());
+#endif
+}
+
+bool PluginLoader::prepare_load_origin(const char *module_path) {
+#if defined(__linux__)
+  if (!module_path) {
+    return false;
+  }
+  ModuleOrigin origin = module_origin_from_path(module_path, true);
+  if (origin.directory.empty()) {
+    return false;
+  }
+  prepared_module_origin() = std::move(origin);
+  return true;
+#else
+  static_cast<void>(module_path);
+  return false;
+#endif
+}
 
 int PluginLoader::load_from_config(const std::string &config_json, ExecutionPluginGroup &group,
                                    const std::string &plugin_dir) {

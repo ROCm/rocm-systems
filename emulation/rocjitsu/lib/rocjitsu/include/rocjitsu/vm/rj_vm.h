@@ -223,8 +223,11 @@ RJ_API_EXPORT rj_status_t rj_vm_create_from_string_for_node(const char *json, co
 /// @param[in] plugin_dir Trusted directory to load plugin shared objects from
 ///            by explicit path — required in daemon mode, where the process is
 ///            not re-exec'd and cannot rely on a launcher-populated
-///            LD_LIBRARY_PATH. NULL or empty resolves plugins by soname via the
-///            dynamic-linker search path (the interposer/local path).
+///            LD_LIBRARY_PATH. NULL or empty first checks for the exact plugin
+///            soname beside the library; an adjacent file wins even when it
+///            cannot be loaded. Only when no adjacent file exists does lookup
+///            fall back to the dynamic-linker search path. Pass an explicit
+///            directory to select a different plugin version.
 /// @retval ROCJITSU_STATUS_SUCCESS Plugins were configured (or none declared).
 /// @retval ROCJITSU_STATUS_INVALID_ARGUMENT A required argument is NULL, or plugin
 ///            admission rejected the config (invalid JSON/object/options or a

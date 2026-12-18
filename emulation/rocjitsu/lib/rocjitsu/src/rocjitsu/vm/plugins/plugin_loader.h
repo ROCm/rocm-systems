@@ -46,12 +46,15 @@ public:
   /// @p plugin_dir, when non-empty, is a trusted directory that plugin shared
   /// objects are loaded from by explicit path (`<plugin_dir>/librocjitsu_plugin_<name>.so`).
   /// It is required in daemon mode, where the process is not re-`exec`'d and so
-  /// cannot rely on a launcher-populated `LD_LIBRARY_PATH`. When empty, plugins
-  /// are resolved by bare soname through the standard dynamic-linker search path
-  /// (the interposer/local path, where the launcher sets `LD_LIBRARY_PATH`
-  /// before `execvp`).
+  /// cannot rely on a launcher-populated `LD_LIBRARY_PATH`. When empty, a
+  /// shared-library host first checks beside its own canonical image. An
+  /// adjacent file wins even when loading it fails. The CLI checks its
+  /// configured build output or installed prefix. Both then fall back to a
+  /// bare soname through the standard dynamic-linker search path.
   ///
-  /// Loaded shared objects are kept open for the lifetime of the process.
+  /// Every dynamically loaded plugin instance retains its image through its
+  /// destruction callback. The interposer additionally retains loaded images
+  /// through process finalization.
   /// Failures (missing library, missing exports, bad config) are reported to the
   /// plugin log and skip that plugin without aborting the others. This low-level
   /// entry point is always best-effort; use configure_plugin_group() with
@@ -61,6 +64,17 @@ public:
   /// @returns The number of plugins successfully added to @p group.
   static int load_from_config(const std::string &config_json, ExecutionPluginGroup &group,
                               const std::string &plugin_dir = {});
+
+  /// Pin the loader module's canonical origin before application code can
+  /// change its working directory or loader-path symlinks. The interposer
+  /// calls this after initializing its libc pass-throughs.
+  static void prepare_load_origin();
+
+  /// Pin an executable's canonical origin from an authoritative path.
+  /// @details The CLI passes `/proc/self/exe` before resource discovery so a
+  /// PATH launch cannot make a working-directory file look like the executable.
+  /// @returns True when @p module_path names an existing object.
+  static bool prepare_load_origin(const char *module_path);
 
   /// Build a fully configured plugin group from @p config_json: wires output
   /// sinks (`"sinks"` object) and loads the plugins (`"plugins"` object). Shared by

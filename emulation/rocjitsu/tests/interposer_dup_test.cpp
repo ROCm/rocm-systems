@@ -53,6 +53,7 @@ RJ_DIAGNOSTIC_POP
 #if defined(__GLIBC__)
 #include <gnu/libc-version.h>
 #endif
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <linux/futex.h>
@@ -11816,6 +11817,106 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
 // parent single-threaded here so TSan can instrument the new child backend threads.
 TEST(InterposerFreshForkTest, ChildAndGrandchildInitializeIndependentBackends) {
   check_fresh_fork_backends(/*concurrent_mappings=*/false);
+}
+
+TEST(InterposerFreshForkTest, RelativePreloadPinsHelperAcrossChdirAndFork) {
+  constexpr char kChangedDirectoryEnvironment[] = "RJ_TEST_RELATIVE_PRELOAD_CHANGED_DIRECTORY";
+  constexpr char kDecoyMarkerEnvironment[] = "RJ_TEST_RELATIVE_PRELOAD_DECOY_MARKER";
+  if (const char *changed_directory = getenv(kChangedDirectoryEnvironment)) {
+    const char *decoy_marker = getenv(kDecoyMarkerEnvironment);
+    ASSERT_NE(decoy_marker, nullptr);
+    ASSERT_EQ(chdir(changed_directory), 0) << std::strerror(errno);
+    const pid_t child = fork();
+    ASSERT_GE(child, 0) << std::strerror(errno);
+    if (child == 0) {
+      alarm(10);
+      const int kfd = open_kfd();
+      uint32_t gpu_id = 0;
+      const bool valid = kfd >= 0 && kfd_version_ok(kfd) && read_gpu_id(gpu_id) && gpu_id != 0;
+      if (kfd >= 0) {
+        close(kfd);
+      }
+      _exit(valid ? 0 : 10);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+    EXPECT_FALSE(std::filesystem::exists(decoy_marker)) << "forked child selected the decoy helper";
+    return;
+  }
+
+  void *const api = dlsym(RTLD_DEFAULT, "rj_vm_create_from_string");
+  ASSERT_NE(api, nullptr) << dlerror();
+  Dl_info module{};
+  ASSERT_NE(dladdr(api, &module), 0);
+  ASSERT_NE(module.dli_fname, nullptr);
+  const char *current_preload = getenv("LD_PRELOAD");
+  ASSERT_NE(current_preload, nullptr);
+  std::string preload(current_preload);
+  const size_t module_position = preload.find(module.dli_fname);
+  ASSERT_NE(module_position, std::string::npos)
+      << "LD_PRELOAD does not contain the loaded rocjitsu image: " << module.dli_fname;
+
+  rocjitsu::test::ScopedTempDirectory root;
+  ASSERT_TRUE(root.initialize("rj-relative-preload-origin-"));
+  const std::filesystem::path load_directory = std::filesystem::path(root.path()) / "load";
+  const std::filesystem::path changed_directory = std::filesystem::path(root.path()) / "changed";
+  const std::filesystem::path relative_library = "lib/librocjitsu.so";
+  const std::filesystem::path load_library = load_directory / relative_library;
+  const std::filesystem::path changed_library = changed_directory / relative_library;
+  std::error_code error;
+  const std::filesystem::path loaded_library = std::filesystem::canonical(module.dli_fname, error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_directories(load_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_symlink(loaded_library, load_library, error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_directories(changed_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::ofstream(changed_library).put('\0');
+  ASSERT_TRUE(std::filesystem::is_regular_file(changed_library));
+
+  const std::filesystem::path decoy_helper =
+      (changed_library.parent_path() / RJ_INTERPOSER_KEEPER_INSTALL_PATH).lexically_normal();
+  const std::filesystem::path decoy_marker = changed_directory / "decoy-helper-ran";
+  std::filesystem::create_directories(decoy_helper.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  {
+    std::ofstream script(decoy_helper);
+    ASSERT_TRUE(script) << "failed to create " << decoy_helper;
+    script << "#!/bin/sh\n: > '" << decoy_marker.string() << "'\nexit 91\n";
+    script.close();
+    ASSERT_TRUE(script) << "failed to write " << decoy_helper;
+  }
+  ASSERT_EQ(chmod(decoy_helper.c_str(), 0755), 0) << std::strerror(errno);
+
+  preload.replace(module_position, std::strlen(module.dli_fname), relative_library.string());
+  const rocjitsu::test::ScopedEnvironmentVariable changed_directory_environment(
+      kChangedDirectoryEnvironment, changed_directory.string());
+  const rocjitsu::test::ScopedEnvironmentVariable decoy_marker_environment(kDecoyMarkerEnvironment,
+                                                                           decoy_marker.string());
+  const rocjitsu::test::ScopedEnvironmentVariable preload_environment("LD_PRELOAD", preload);
+
+  const int original_directory = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  ASSERT_GE(original_directory, 0);
+  ASSERT_EQ(chdir(load_directory.c_str()), 0) << std::strerror(errno);
+  char executable[] = "/proc/self/exe";
+  char filter[] =
+      "--gtest_filter=InterposerFreshForkTest.RelativePreloadPinsHelperAcrossChdirAndFork";
+  char *arguments[] = {executable, filter, nullptr};
+  pid_t subprocess = -1;
+  const int spawn_error =
+      posix_spawn(&subprocess, executable, nullptr, nullptr, arguments, environ);
+  const int restore_error = fchdir(original_directory);
+  close(original_directory);
+  ASSERT_EQ(restore_error, 0) << std::strerror(errno);
+  ASSERT_EQ(spawn_error, 0) << std::strerror(spawn_error);
+  int status = 0;
+  ASSERT_EQ(waitpid(subprocess, &status, 0), subprocess);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+  EXPECT_FALSE(std::filesystem::exists(decoy_marker)) << "subprocess selected the decoy helper";
 }
 
 // This separately exercises integration under mapping traffic. HostMappingLockTest

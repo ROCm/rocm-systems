@@ -223,6 +223,30 @@ set_tests_properties(
         PASS_REGULAR_EXPRESSION
             "rocjitsu ${PROJECT_VERSION}[\r\n]+git revision: .+[\r\n]+git commit: .+[\r\n]+config_version: 1[\r\n]*$"
 )
+# The daemon guest relies on preload interposition. Explicit embedding-only
+# helper and plugin origin behavior is covered by VmEmbeddingApi below.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ROCJITSU_ENABLE_INTERPOSER)
+    file(
+        RELATIVE_PATH
+        _rj_cli_keeper_install_path
+        "${CMAKE_INSTALL_FULL_BINDIR}"
+        "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu/rocjitsu-memory"
+    )
+    add_test(
+        NAME RocjitsuCliLoadOrigin
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/cli-load-origin"
+            "-DTEST_HELPER_RELPATH=${_rj_cli_keeper_install_path}"
+            "-DTEST_DECOY_PLUGIN=$<TARGET_FILE:plugin_loader_fixture_missing>"
+            "-DTEST_PLUGIN_NAME=$<TARGET_FILE_NAME:rocjitsu_plugin_instruction-mix_so>"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_load_origin_test.cmake
+    )
+    set_tests_properties(
+        RocjitsuCliLoadOrigin
+        PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
+    )
+endif()
 set(_rj_paths_runtime "${CMAKE_CURRENT_BINARY_DIR}/paths-runtime")
 add_test(
     NAME RocjitsuPaths
@@ -4457,6 +4481,65 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         )
     endif()
 
+    if(TARGET rocjitsu_embed)
+        add_dependencies(register_observer_abi_test rocjitsu_embed)
+        add_test(
+            NAME ExecutionPluginAbi.EmbedRegisterAccessModuleLoads
+            COMMAND
+                register_observer_abi_test $<TARGET_FILE:rocjitsu_embed>
+                $<TARGET_FILE:register_observer_probe>
+        )
+
+        # Model a plugin that resolves register-read observers from the
+        # embedding image. Its DT_NEEDED edge reproduces the loader cycle that
+        # explicit-host plugin ownership must break before dlclose.
+        add_library(
+            register_reader_plugin
+            MODULE
+            register_reader_plugin_test.cpp
+        )
+        set_target_properties(
+            register_reader_plugin
+            PROPERTIES OUTPUT_NAME rocjitsu_plugin_register-reader
+        )
+        target_link_libraries(
+            register_reader_plugin
+            PRIVATE
+                rocjitsu_embed
+                util
+                simdojo_headers
+                rj_arith_headers
+                rocjitsu_host_arrays
+        )
+        rj_configure_target(register_reader_plugin LIB)
+
+        add_executable(
+            vm_embedding_plugin_lifecycle_test
+            vm_embedding_plugin_lifecycle_test.cpp
+        )
+        target_link_libraries(
+            vm_embedding_plugin_lifecycle_test
+            PRIVATE ${CMAKE_DL_LIBS}
+        )
+        target_include_directories(
+            vm_embedding_plugin_lifecycle_test
+            PRIVATE ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
+        )
+        rj_configure_target(vm_embedding_plugin_lifecycle_test TEST)
+        add_dependencies(
+            vm_embedding_plugin_lifecycle_test
+            register_reader_plugin
+            rocjitsu_embed
+        )
+        add_test(
+            NAME VmEmbeddingApi.RegisterReaderPluginLifecycle
+            COMMAND
+                vm_embedding_plugin_lifecycle_test $<TARGET_FILE:rocjitsu_embed>
+                $<TARGET_FILE:register_reader_plugin>
+                ${CMAKE_CURRENT_SOURCE_DIR}/race-detector/race_test_config.json
+        )
+    endif()
+
     # Compile as C and link only the shared library's public ABI.
     add_executable(code_target_c_api_test code/target_api_c_test.c)
     target_link_libraries(code_target_c_api_test PRIVATE rocjitsu_shared)
@@ -4539,6 +4622,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
 
     if(NOT ROCJITSU_ENABLE_INTERPOSER AND NOT RJ_ENABLE_HOST_FAULT_RECOVERY)
+        set(_embedding_library rocjitsu_shared)
+        set(_embedding_keeper_subdirectory rocjitsu)
+    elseif(TARGET rocjitsu_embed)
+        set(_embedding_library rocjitsu_embed)
+        set(_embedding_keeper_subdirectory rocjitsu-embed)
+    endif()
+    if(_embedding_library)
         add_executable(vm_embedding_api_test vm_embedding_api_test.cpp)
         target_link_libraries(
             vm_embedding_api_test
@@ -4548,14 +4638,68 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         rj_add_test_path(
             vm_embedding_api_test
             RJ_VM_API_LIBRARY
-            "$<TARGET_FILE:rocjitsu_shared>"
+            "$<TARGET_FILE:${_embedding_library}>"
         )
-        add_dependencies(vm_embedding_api_test rocjitsu_shared rocjitsu_memory)
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_MEMORY_HELPER
+            "$<TARGET_FILE:rocjitsu_memory>"
+        )
+        file(
+            RELATIVE_PATH
+            _rj_embedding_keeper_install_path
+            "${CMAKE_INSTALL_FULL_LIBDIR}"
+            "${CMAKE_INSTALL_FULL_LIBEXECDIR}/${_embedding_keeper_subdirectory}/rocjitsu-memory"
+        )
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_KEEPER_INSTALL_PATH
+            "${_rj_embedding_keeper_install_path}"
+        )
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_PLUGIN_LIBRARY
+            "$<TARGET_FILE:rocjitsu_plugin_instruction-mix_so>"
+        )
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_DECOY_PLUGIN_LIBRARY
+            "$<TARGET_FILE:plugin_loader_fixture_missing>"
+        )
+        add_dependencies(
+            vm_embedding_api_test
+            ${_embedding_library}
+            plugin_loader_fixture_missing
+            rocjitsu_memory
+            rocjitsu_plugin_instruction-mix_so
+        )
         gtest_discover_tests(
             vm_embedding_api_test
             TEST_FILTER "*"
-            PROPERTIES ENVIRONMENT "LD_PRELOAD=" TIMEOUT 30
+            PROPERTIES
+                ENVIRONMENT "LD_PRELOAD="
+                ENVIRONMENT_MODIFICATION
+                    "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_plugin_instruction-mix_so>"
+                TIMEOUT 30
         )
+        if(TARGET rocjitsu_embed)
+            add_test(
+                NAME VmEmbeddingApi.RelocatedComponentLifecycle
+                COMMAND
+                    ${CMAKE_COMMAND} "-DTEST_CMAKE_COMMAND=${CMAKE_COMMAND}"
+                    "-DTEST_BUILD_DIR=${PROJECT_BINARY_DIR}"
+                    "-DTEST_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/relocated-embed-component"
+                    "-DTEST_LIBRARY_RELDIR=${CMAKE_INSTALL_LIBDIR}"
+                    "-DTEST_LIBRARY_NAME=$<TARGET_FILE_NAME:rocjitsu_embed>"
+                    "-DTEST_HELPER_RELPATH=${CMAKE_INSTALL_LIBEXECDIR}/rocjitsu-embed/rocjitsu-memory"
+                    "-DTEST_EXECUTABLE=$<TARGET_FILE:vm_embedding_api_test>" -P
+                    ${CMAKE_CURRENT_SOURCE_DIR}/vm_embedding_relocated_install_test.cmake
+            )
+            set_tests_properties(
+                VmEmbeddingApi.RelocatedComponentLifecycle
+                PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
+            )
+        endif()
     endif()
 endif()
 
@@ -4654,6 +4798,17 @@ add_dependencies(
     rocjitsu_bin
     rocjitsu_shared
     rocjitsu_test_bin
+)
+file(
+    RELATIVE_PATH
+    _rj_interposer_keeper_install_path
+    "${CMAKE_INSTALL_FULL_LIBDIR}"
+    "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu/rocjitsu-memory"
+)
+rj_add_test_path(
+    interposer_dup_test
+    RJ_INTERPOSER_KEEPER_INSTALL_PATH
+    "${_rj_interposer_keeper_install_path}"
 )
 if(RJ_INSTALL_TESTS)
     rj_install_test_target(interposer_dup_test)
@@ -5163,6 +5318,7 @@ rj_add_interposer_test_suite(
     InterposerFreshForkTest
     ChildAndGrandchildInitializeIndependentBackends
     ChildFopenPreservesLibcModeSemantics
+    RelativePreloadPinsHelperAcrossChdirAndFork
 )
 
 # TSan cannot start backend threads after a multithreaded fork. Keep the
@@ -7040,6 +7196,7 @@ if(RJ_ENABLE_HIP_TESTS)
         add_dependencies(
             daemon_test
             rocjitsu_bin
+            rocjitsu_plugin_logging_so
             rocjitsu_test_interposer
             hip_vector_add_test_target
             hip_memcpy_test_target
