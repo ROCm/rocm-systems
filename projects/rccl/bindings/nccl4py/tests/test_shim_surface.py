@@ -74,7 +74,7 @@ class TestStream:
 
 
 # ---------------------------------------------------------------------------
-# Event (3 tests)
+# Event (4 tests)
 # ---------------------------------------------------------------------------
 
 
@@ -102,6 +102,15 @@ class TestEvent:
             assert get_event_ptr(e) == int(e.handle)
         finally:
             e.close()
+
+    def test_get_event_ptr_rejects_a_closed_event(self):
+        from nccl.core.cuda import get_event_ptr
+
+        Device(0).set_current()
+        e = Device(0).create_event()
+        e.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            get_event_ptr(e)
 
 
 # ---------------------------------------------------------------------------

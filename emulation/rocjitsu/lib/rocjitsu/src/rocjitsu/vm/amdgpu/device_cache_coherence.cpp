@@ -101,6 +101,65 @@ DeviceCacheCoherence::AtomicBoundary::~AtomicBoundary() {
   }
 }
 
+std::shared_ptr<const PendingCacheFill>
+DeviceCacheCoherence::register_peer_fill(std::span<const DeviceCacheMaintenanceLease> leases,
+                                         uint64_t backing_id, uint64_t backing_offset,
+                                         size_t size) {
+  if (!backing_id || !size ||
+      size > kDeviceCacheLineBytes - (backing_offset % kDeviceCacheLineBytes) ||
+      std::ranges::none_of(leases, [this](const auto &lease) {
+        return lease.owner_ == this && lease.coherence_lock_.owns_lock();
+      })) {
+    return {};
+  }
+  std::erase_if(pending_fills_, [](const auto &entry) { return entry.expired(); });
+  auto fill = std::make_shared<const PendingCacheFill>(backing_id, backing_offset, size);
+  pending_fills_.push_back(fill);
+  return fill;
+}
+
+std::unique_lock<std::shared_mutex>
+DeviceCacheCoherence::try_begin_peer_fill(const PendingCacheFill &fill, uint64_t backing_id,
+                                          uint64_t backing_offset, size_t size) {
+  if (fill.backing_id != backing_id || fill.backing_offset != backing_offset || fill.size != size) {
+    return {};
+  }
+  std::unique_lock guard(mutex_, std::try_to_lock);
+  if (!guard) {
+    return {};
+  }
+  auto it = std::ranges::find_if(pending_fills_,
+                                 [&](const auto &entry) { return entry.lock().get() == &fill; });
+  if (it == pending_fills_.end()) {
+    return {};
+  }
+  pending_fills_.erase(it);
+  return guard;
+}
+
+void DeviceCacheCoherence::invalidate_pending_fills(
+    std::span<const DeviceCacheAliasScope> aliases) {
+  if (aliases.empty()) {
+    pending_fills_.clear();
+    return;
+  }
+  std::erase_if(pending_fills_, [&](const auto &entry) {
+    const auto fill = entry.lock();
+    if (!fill) {
+      return true;
+    }
+    return std::ranges::any_of(aliases, [&](const auto &alias) {
+      // All participating requesters can hold sampled bytes from this backing,
+      // even if its currently selected VA belongs to another GPU.
+      if (!alias.backing_id || alias.backing_offset % kDeviceCacheLineBytes) {
+        return true;
+      }
+      return alias.backing_id == fill->backing_id && fill->backing_offset >= alias.backing_offset &&
+             fill->backing_offset - alias.backing_offset < alias.size;
+    });
+  });
+}
+
 DeviceCacheCoherence::AtomicBoundary DeviceCacheCoherence::acquire_atomic_boundary() {
   std::unique_lock atomic_lock(atomic_mutex_);
   std::unique_lock coherence_lock(mutex_);
@@ -112,6 +171,7 @@ DeviceCacheCoherence::AtomicBoundary DeviceCacheCoherence::acquire_atomic_bounda
     cache->maintenance_mutex_.lock();
     ++locked_l2_count;
   }
+  pending_fills_.clear();
   for (L2Cache *cache : l2_caches_) {
     const VmAccessOutcome outcome = cache->flush_dirty_locked();
     if (outcome != VmAccessOutcome::Complete) {
@@ -214,6 +274,7 @@ DeviceCacheCoherence::acquire_cache_maintenance(DeviceCacheOperation operation,
     ++locked_memory_side_count;
   }
 
+  pending_fills_.clear();
   // This path can run on the standalone SDMA worker. It must never enter the
   // simulation topology from that thread, so legacy dirty state is published
   // directly to the SoC's GpuMemory backing while all cache access is excluded.
@@ -429,6 +490,9 @@ DeviceCacheCoherence::acquire_legacy_cache_maintenance_group(
       }
     }
 
+    for (const DomainLocks &entry : locked) {
+      entry.owner->pending_fills_.clear();
+    }
     // A later domain's whole MSC line may be older than another domain's L2
     // bytes. Publish every MSC first, then overlay all L2 dirty runs.
     if (operation == DeviceCacheOperation::WritebackInvalidate) {
@@ -963,10 +1027,9 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
   struct WriteOp {
     const uint8_t *source;
     std::byte *direct_destination;
-    FabricBacking fallible_destination;
+    simdojo::RetainedMemoryRange fallible_destination;
     uint32_t size;
     L2Cache *l2;
-    uint64_t address;
   };
   std::shared_ptr<std::vector<PreparedCanonicalWriteback>> prepared;
   std::shared_ptr<std::vector<CanonicalLineWitness>> witnesses;
@@ -1279,9 +1342,8 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
     const auto add_write = [&writes, &fail](const CommitLine &line,
                                             const PreparedCanonicalWriteback::ResolvedLine &backing,
                                             uint32_t begin, uint32_t size) -> util::Result {
-      const uint64_t address = line.snapshot->address + begin;
       std::byte *destination = nullptr;
-      FabricBacking fallible;
+      simdojo::RetainedMemoryRange fallible;
       if (!backing.direct_bytes.empty()) {
         destination = backing.direct_bytes.data() + begin;
       } else {
@@ -1290,8 +1352,8 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
           return fail("prepared cache writeback run is unavailable");
         }
       }
-      writes.push_back({line.source + begin, destination, std::move(fallible), size,
-                        line.snapshot->l2, address});
+      writes.push_back(
+          {line.source + begin, destination, std::move(fallible), size, line.snapshot->l2});
       return util::Result::success();
     };
     // The MSC image can be older than the L2 dirty bytes. Apply all whole MSC
@@ -1362,7 +1424,7 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
     }
     for (const WriteOp &write : writes) {
       if (write.l2 != nullptr) {
-        write.l2->diagnostics(write.address).backing_writes.fetch_add(1, std::memory_order_relaxed);
+        write.l2->diagnostics().backing_writes.fetch_add(1, std::memory_order_relaxed);
       }
     }
     for (const CommitLine &line : commit_lines) {
@@ -1390,6 +1452,8 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
       } else {
         line.tag->dirty = false;
         line.tag->coherence = simdojo::CoherenceState::SHARED;
+        if (line.snapshot->l2 != nullptr)
+          line.snapshot->l2->may_have_shared_lines_.store(true, std::memory_order_relaxed);
       }
     }
     for (const CommitLine &line : clean_lines) {
@@ -1414,6 +1478,7 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
     }
 
     for (DomainLocks &entry : locked) {
+      entry.domain.coherence->invalidate_pending_fills(aliases);
       DeviceCacheMaintenanceLease lease(
           entry.domain.coherence.get(), entry.locked_l2_count, entry.locked_memory_side_count,
           std::move(entry.atomic_lock), std::move(entry.coherence_lock), !scoped,

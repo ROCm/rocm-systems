@@ -12,6 +12,10 @@
 
 #include <hip/hip_cooperative_groups.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
 #include "Float16.hh"
 #include "thread_pool.hh"
 #include "validators.hh"
@@ -258,32 +262,75 @@ template <int error_num> void NegativeTestRTCWrapper(const char* program_source)
   REQUIRE(error_count == expected_error_count);
 }
 
-inline void SinglePrecisionReducedRun(std::function<void(size_t)> run,
-                                      const LinearAllocGuard<float>& values, const float a,
-                                      const float b, const double reduction_factor,
-                                      const size_t max_batch_size) {
+struct SinglePrecisionSignRanges {
   bool test_positive = true;
   float positive_start = 0.0f;
   float positive_end = 0.0f;
   bool test_negative = true;
   float negative_start = 0.0f;
   float negative_end = 0.0f;
+};
+
+inline SinglePrecisionSignRanges SplitSinglePrecisionRange(const float a, const float b) {
+  SinglePrecisionSignRanges r;
   if (a < 0 && b <= 0) {
-    test_positive = false;
-    negative_start = -b;
-    negative_end = -a;
+    r.test_positive = false;
+    r.negative_start = -b;
+    r.negative_end = -a;
   }
   if (a < 0 && b > 0) {
-    positive_start = 0.0f;
-    positive_end = b;
-    negative_start = 0.0f;
-    negative_end = -a;
+    r.positive_start = 0.0f;
+    r.positive_end = b;
+    r.negative_start = 0.0f;
+    r.negative_end = -a;
   }
   if (a >= 0 && b > 0) {
-    positive_start = a;
-    positive_end = b;
-    test_negative = false;
+    r.positive_start = a;
+    r.positive_end = b;
+    r.test_negative = false;
   }
+  return r;
+}
+
+inline uint64_t SinglePrecisionReducedRunMaxBatch(const float a, const float b,
+                                                  const double reduction_factor) {
+  const auto ulps = [](float start, float end) -> uint64_t {
+    start = std::fabs(start);
+    end = std::fabs(end);
+
+    if (!(end > start)) return 0;
+
+    uint32_t start_bits, end_bits;
+    std::memcpy(&start_bits, &start, sizeof(start_bits));
+    std::memcpy(&end_bits, &end, sizeof(end_bits));
+
+    return end_bits - start_bits;
+  };
+  constexpr uint64_t kMaxBands = std::numeric_limits<float>::max_exponent -
+      std::numeric_limits<float>::min_exponent + 2;
+
+  const auto r = SplitSinglePrecisionRange(a, b);
+  const auto positive = r.test_positive ? ulps(r.positive_start, r.positive_end) : 0;
+  const auto negative = r.test_negative ? ulps(r.negative_start, r.negative_end) : 0;
+  const auto values = std::max(positive, negative);
+
+  return static_cast<uint64_t>(std::ceil(values * reduction_factor)) + kMaxBands;
+}
+
+template <typename T>
+uint64_t IntegerReducedRunMaxBatch(const T a, const T b, const double reduction_factor) {
+  if (b < a) return 0;
+  
+  return static_cast<uint64_t>(
+             std::floor((static_cast<double>(b) - static_cast<double>(a)) * reduction_factor)) +
+      2;
+}
+
+inline void SinglePrecisionReducedRun(std::function<void(size_t)> run,
+                                      const LinearAllocGuard<float>& values, const float a,
+                                      const float b, const double reduction_factor,
+                                      const size_t max_batch_size) {
+  const auto ranges = SplitSinglePrecisionRange(a, b);
 
   const auto inv_reduction_factor = 1 / reduction_factor;
   size_t inserted = 0u;
@@ -314,14 +361,14 @@ inline void SinglePrecisionReducedRun(std::function<void(size_t)> run,
     }
   };
 
-  if (test_positive) {
-    iterate(positive_start, positive_end, 1);
+  if (ranges.test_positive) {
+    iterate(ranges.positive_start, ranges.positive_end, 1);
   }
 
   increment = std::numeric_limits<float>::min() * std::numeric_limits<float>::epsilon();
   limit = std::numeric_limits<float>::min() * radix;
 
-  if (test_negative) {
-    iterate(negative_start, negative_end, -1);
+  if (ranges.test_negative) {
+    iterate(ranges.negative_start, ranges.negative_end, -1);
   }
 }

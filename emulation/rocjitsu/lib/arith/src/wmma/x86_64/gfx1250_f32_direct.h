@@ -8,20 +8,6 @@
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
-inline bool gfx1250_f32_all_finite(const uint32_t *const *src) {
-  const auto exponent = _mm256_set1_epi32(0x7f800000);
-  for (int reg = 0; reg < 2; ++reg) {
-    for (int lane = 0; lane < 32; lane += 8) {
-      auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src[reg] + lane));
-      auto special = _mm256_cmpeq_epi32(_mm256_and_si256(x, exponent), exponent);
-      if (_mm256_movemask_epi8(special) != 0) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 // Read B and C in their native column order and broadcast A directly from its two VGPRs.
 // Stage D in register order so every source is consumed before the first destination store.
 [[gnu::noinline]] inline void gfx1250_f32_direct(uint64_t controls, uint32_t *const *d,
@@ -36,8 +22,8 @@ inline bool gfx1250_f32_all_finite(const uint32_t *const *src) {
 #endif
   constexpr int width = sizeof(Words) / sizeof(uint32_t);
   alignas(64) uint32_t result[8][32];
-  const uint32_t keep = (controls & RJ_ARITH_WMMA_ABS_C) ? 0x7fffffffU : 0xffffffffU;
-  const uint32_t negate = (controls & RJ_ARITH_WMMA_NEG_C) ? 0x80000000U : 0;
+  const uint32_t keep = (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t negate = (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? 0x80000000U : 0;
   for (int col = 0; col < 16; col += width) {
     Values right[4];
     for (int k = 0; k < 4; ++k) {

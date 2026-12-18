@@ -2,22 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 /// @file component.h
-/// @brief Simulation compound graph: Node, Component, CompositeComponent, Port, Link, and
-/// QueuedLink.
+/// @brief Components and their ownership of ports and child components.
 
 #ifndef SIMDOJO_SIM_COMPONENT_H_
 #define SIMDOJO_SIM_COMPONENT_H_
 
-#include "simdojo/sim/event_queue.h"
-#include "simdojo/sim/exec_mode.h"
-#include "simdojo/sim/message.h"
+#include "simdojo/sim/node.h"
+#include "simdojo/sim/port.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
 
-#include <atomic>
-#include <cassert>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -25,85 +20,7 @@
 
 namespace simdojo {
 
-/// @brief Direction of a port (input or output).
-enum class PortDirection : uint8_t {
-  IN,  ///< Receives messages.
-  OUT, ///< Sends messages.
-};
-
-/// @brief Protocol tag for type-safe port wiring.
-///
-/// @details Links can only be created between ports with the same protocol.
-/// This prevents nonsensical connections (e.g., wiring a memory port to a
-/// dispatch port). UNTYPED is the default and allows any connection.
-/// Both requester and completer sides of the same protocol use the same tag;
-/// direction (IN/OUT) distinguishes the role.
-enum class PortProtocol : uint8_t {
-  UNTYPED,  ///< No protocol constraint (default).
-  MEMORY,   ///< Memory transactions (load/store/atomic).
-  DISPATCH, ///< Workgroup/wavefront dispatch.
-  STATUS,   ///< Status reporting (idle, busy, done).
-};
-
-class Port;
-class Link;
 class SimulationEngine;
-
-/// @brief Base node in the simulation compound graph.
-///
-/// @details Nodes form a compound graph where edges are either:
-///   - Inclusion edges (parent-child in the component tree)
-///   - Adjacency edges (links between ports)
-class Node {
-public:
-  /// @brief Construct a node with the given name.
-  /// @param[in] name Human-readable name for this node.
-  explicit Node(std::string name) : name_(std::move(name)) {}
-  virtual ~Node() = default;
-
-  /// @brief Return the human-readable name.
-  /// @returns Const reference to the name string.
-  const std::string &name() const { return name_; }
-
-  /// @brief Return the auto-assigned unique identifier.
-  /// @returns The ComponentID.
-  ComponentID id() const { return id_; }
-
-  /// @brief Return the parent node in the component tree.
-  /// @returns Pointer to the parent, or nullptr if this is the root.
-  Node *parent() const { return parent_; }
-
-  /// @brief Set the parent node.
-  /// @param[in] parent Pointer to the new parent node.
-  void set_parent(Node *parent) { parent_ = parent; }
-
-  /// @brief Return the depth in the component tree (root = 0).
-  /// @returns Depth value.
-  uint32_t depth() const { return depth_; }
-
-  /// @brief Set the depth in the component tree.
-  /// @param[in] d New depth value.
-  void set_depth(uint32_t d) { depth_ = d; }
-
-  /// @brief Full hierarchical path name (e.g., "soc.subsystem0.unit3").
-  /// @returns Dot-separated path from the root to this node.
-  std::string full_path() const {
-    if (!parent_) {
-      return name_;
-    }
-    return parent_->full_path() + "." + name_;
-  }
-
-private:
-  /// @brief Global counter for auto-assigning unique IDs.
-  static inline std::atomic<ComponentID> next_id_ = 0;
-
-  const std::string name_; ///< Human-readable node name.
-  const ComponentID id_ =
-      next_id_.fetch_add(1, std::memory_order_relaxed); ///< Auto-assigned unique identifier.
-  Node *parent_ = nullptr;                              ///< Parent in the component tree.
-  uint32_t depth_ = 0;                                  ///< Depth in the component tree.
-};
 
 /// @brief A component in the simulation compound graph.
 ///
@@ -149,6 +66,12 @@ public:
   /// @param[in] port The port to add (ownership transferred).
   /// @returns Raw pointer to the added port.
   Port *add_port(std::unique_ptr<Port> port);
+
+  template <class PortType> PortType *add_port(std::unique_ptr<PortType> port) {
+    auto *result = port.get();
+    add_port(std::unique_ptr<Port>(std::move(port)));
+    return result;
+  }
 
   /// @brief Find a port by its ID.
   /// @param[in] port_id The port ID to search for.
@@ -237,233 +160,6 @@ public:
 
 private:
   std::vector<std::unique_ptr<Component>> children_; ///< Owned child components.
-};
-
-/// @brief A directional connection between two ports.
-///
-/// @details Links carry messages between ports and model communication latency.
-/// They are the adjacency edges in the compound graph.
-class Link {
-public:
-  /// @brief Construct a link between two ports.
-  /// @param[in] id Unique link identifier.
-  /// @param[in] src Source port.
-  /// @param[in] dst Destination port.
-  /// @param[in] latency Propagation delay in simulation ticks.
-  Link(LinkID id, Port *src, Port *dst, Tick latency)
-      : id_(id), src_(src), dst_(dst), latency_(latency) {}
-  virtual ~Link() = default;
-
-  /// @brief Return the unique link identifier.
-  /// @returns The LinkID.
-  LinkID id() const { return id_; }
-
-  /// @brief Return the source port.
-  /// @returns Pointer to the source port.
-  Port *src() const { return src_; }
-
-  /// @brief Return the destination port.
-  /// @returns Pointer to the destination port.
-  Port *dst() const { return dst_; }
-
-  /// @brief Return the propagation latency in simulation ticks.
-  /// @returns Latency value.
-  Tick latency() const { return latency_; }
-
-  /// @brief Send a message over this link. Routes to local queue or
-  /// cross-partition inbox based on partition assignment.
-  /// @param[in] msg The message to send (ownership transferred).
-  virtual void send(std::unique_ptr<Message> msg);
-
-  /// @brief Whether this link crosses a partition boundary.
-  /// @retval true Source and destination are in different partitions.
-  /// @retval false Both endpoints are in the same partition.
-  bool is_cross_partition() const;
-
-  /// @brief Return the link weight (for partitioning cut cost).
-  /// @returns The weight value.
-  uint32_t weight() const { return weight_; }
-
-  /// @brief Set the link weight.
-  /// @param[in] w New weight value.
-  void set_weight(uint32_t w) { weight_ = w; }
-
-  /// @brief Return the execution mode for this link.
-  /// @returns The ExecMode (FUNCTIONAL or CLOCKED).
-  ExecMode exec_mode() const { return exec_mode_; }
-
-  /// @brief Set the execution mode for this link.
-  ///
-  /// @details In FUNCTIONAL mode, send() directly invokes the destination
-  /// port's handler synchronously (zero event overhead). In CLOCKED mode,
-  /// send() routes through the simulation engine's event queue with
-  /// propagation latency.
-  /// @param[in] mode The execution mode to set.
-  void set_exec_mode(ExecMode mode) { exec_mode_ = mode; }
-
-private:
-  LinkID id_;                              ///< Unique link identifier.
-  Port *src_;                              ///< Source port endpoint.
-  Port *dst_;                              ///< Destination port endpoint.
-  Tick latency_;                           ///< Propagation delay in ticks.
-  uint32_t weight_ = 1;                    ///< Partitioning cut weight.
-  ExecMode exec_mode_ = ExecMode::CLOCKED; ///< Execution mode (default: event-based).
-};
-
-/// @brief A named connection point on a Component.
-///
-/// @details Ports are the endpoints of Links. Each port belongs to a single component
-/// and connects to at most one peer port via a link.
-class Port : public Node {
-public:
-  /// @brief Construct a port.
-  /// @param[in] name Human-readable port name.
-  /// @param[in] port_id Unique port identifier within the component.
-  /// @param[in] owner The component that owns this port.
-  /// @param[in] direction Whether this port sends or receives messages.
-  /// @param[in] protocol Protocol tag for type-safe wiring (default: UNTYPED).
-  Port(std::string name, PortID port_id, Component *owner,
-       PortDirection direction = PortDirection::OUT, PortProtocol protocol = PortProtocol::UNTYPED)
-      : Node(std::move(name)), port_id_(port_id), owner_(owner), direction_(direction),
-        protocol_(protocol) {
-    set_parent(owner);
-  }
-
-  /// @brief Return the port identifier.
-  /// @returns The PortID.
-  PortID port_id() const { return port_id_; }
-
-  /// @brief Return the component that owns this port.
-  /// @returns Pointer to the owning component.
-  Component *owner() const { return owner_; }
-
-  /// @brief Return the link attached to this port.
-  /// @returns Pointer to the link, or nullptr if unconnected.
-  Link *link() const { return link_; }
-
-  /// @brief Attach a link to this port.
-  /// @param[in] lnk Pointer to the link to attach.
-  void set_link(Link *lnk) { link_ = lnk; }
-
-  /// @brief The peer port at the other end of the link.
-  /// @returns Pointer to the peer port, or nullptr if unconnected.
-  Port *peer() const {
-    if (link_ == nullptr) {
-      return nullptr;
-    }
-    return (link_->src() == this) ? link_->dst() : link_->src();
-  }
-
-  /// @brief Send a message through this port's link.
-  /// @param[in] msg The message to send (ownership transferred).
-  void send(std::unique_ptr<Message> msg) {
-    assert(link_ != nullptr && "Port::send called on unconnected port");
-    assert(direction_ == PortDirection::OUT && "can only send from OUT ports");
-    Port *p = peer();
-    assert(p != nullptr && "Port::send peer is null");
-    msg->set_ports(port_id_, p->port_id());
-    link_->send(std::move(msg));
-  }
-
-  /// @brief Return the port's reusable message-arrival event.
-  /// @returns Pointer to the event.
-  Event *recv_event() { return &recv_event_; }
-
-  /// @brief Set the handler invoked when a message arrives at this port.
-  /// @param h Handler callback.
-  void set_handler(EventHandler h) { recv_event_.set_handler(std::move(h)); }
-
-  /// @brief Return the port direction (IN or OUT).
-  /// @returns The PortDirection.
-  PortDirection direction() const { return direction_; }
-
-  /// @brief Return the port protocol tag.
-  /// @returns The PortProtocol.
-  PortProtocol protocol() const { return protocol_; }
-
-private:
-  PortID port_id_;          ///< Port identifier within the component.
-  Component *owner_;        ///< Owning component.
-  PortDirection direction_; ///< Input or output.
-  PortProtocol protocol_;   ///< Protocol tag for type-safe wiring.
-  Link *link_ = nullptr;    ///< Attached link (nullptr if unconnected).
-  Event recv_event_{owner_, EventType::MESSAGE_ARRIVAL}; ///< Reusable event for message arrivals.
-};
-
-/// @brief A link that buffers messages in a timestamp-ordered queue.
-///
-/// @details Unlike the base Link which immediately routes messages through the
-/// simulation engine, QueuedLink stores them internally. The receiving
-/// component explicitly pops or drains messages when ready.
-class QueuedLink : public Link {
-public:
-  /// @brief Construct a queued link with bounded capacity.
-  /// @param[in] id Unique link identifier.
-  /// @param[in] src Source port.
-  /// @param[in] dst Destination port.
-  /// @param[in] latency Propagation delay in simulation ticks.
-  /// @param[in] capacity Maximum number of buffered messages.
-  QueuedLink(LinkID id, Port *src, Port *dst, Tick latency, size_t capacity)
-      : Link(id, src, dst, latency), queue_(capacity) {}
-
-  /// @brief Enqueue a message without asserting on a full queue.
-  /// @param[in] msg The message to enqueue (ownership transferred).
-  /// @retval true Message was enqueued successfully.
-  /// @retval false Queue is full; message was not enqueued.
-  bool try_send(std::unique_ptr<Message> msg) {
-    msg->set_latency(latency());
-    return queue_.push(std::move(msg));
-  }
-
-  /// @brief Enqueue a message, asserting the queue is not full.
-  /// @param[in] msg The message to enqueue (ownership transferred).
-  void send(std::unique_ptr<Message> msg) override {
-    msg->set_latency(latency());
-    [[maybe_unused]] bool ok = queue_.push(std::move(msg));
-    assert(ok && "QueuedLink: send on full queue");
-  }
-
-  /// @brief Pop the next message from the queue (asserts non-empty).
-  /// @returns The oldest message.
-  std::unique_ptr<Message> pop() { return queue_.pop(); }
-
-  /// @brief Peek at the next message without removing it.
-  /// @returns Pointer to the oldest message, or nullptr if empty.
-  const Message *peek() const { return queue_.peek(); }
-
-  /// @brief Check whether the queue is empty.
-  /// @retval true No messages are buffered.
-  /// @retval false At least one message is buffered.
-  bool empty() const { return queue_.empty(); }
-
-  /// @brief Check whether the queue is at capacity.
-  /// @retval true Queue has reached its maximum capacity.
-  /// @retval false Queue has room for more messages.
-  bool full() const { return queue_.full(); }
-
-  /// @brief Return the number of buffered messages.
-  /// @returns Current queue size.
-  size_t size() const { return queue_.size(); }
-
-  /// @brief Return the maximum number of messages the queue can hold.
-  /// @returns Queue capacity.
-  size_t capacity() const { return queue_.capacity(); }
-
-  /// @brief Return the arrival tick of the next message.
-  /// @returns Tick of the oldest message, or TICK_MAX if empty.
-  Tick next_message_time() const { return queue_.next_message_time(); }
-
-  /// @brief Pop all messages with arrival_tick <= current_time.
-  /// @param[in] current_time The current simulation tick.
-  /// @param[out] out Vector to append ready messages into.
-  void drain_ready(Tick current_time, std::vector<std::unique_ptr<Message>> &out) {
-    while (!queue_.empty() && queue_.next_message_time() <= current_time) {
-      out.push_back(queue_.pop());
-    }
-  }
-
-private:
-  MessageQueue queue_; ///< Bounded timestamp-ordered message buffer.
 };
 
 } // namespace simdojo

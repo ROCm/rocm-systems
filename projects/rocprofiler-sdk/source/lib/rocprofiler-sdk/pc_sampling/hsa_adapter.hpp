@@ -41,9 +41,20 @@ namespace hsa
 {
 rocprofiler::hsa::rocprofiler_packet
 generate_marker_packet_for_kernel(
+    const context::context*                       pcs_context,
     context::correlation_id*                      correlation_id,
     const tracing::external_correlation_id_map_t& external_correlation_ids,
     const rocprofiler_dispatch_id_t               dispatch_id);
+
+// Inline-interposition counterpart of the marker packet: the inline path cannot insert packets,
+// so it reports the kernel packet's index in the hardware ring directly.
+void
+notify_inline_dispatch(const hsa_queue_t*                            queue,
+                       uint64_t                                      write_index,
+                       const context::context*                       pcs_context,
+                       context::correlation_id*                      correlation_id,
+                       const tracing::external_correlation_id_map_t& external_correlation_ids,
+                       rocprofiler_dispatch_id_t                     dispatch_id);
 
 void
 pc_sampling_service_start(context::pc_sampling_service* service);
@@ -53,14 +64,6 @@ pc_sampling_service_stop(context::pc_sampling_service* service);
 
 void
 pc_sampling_service_finish_configuration(context::pc_sampling_service* service);
-
-// Notifies the CID manager that the kernel's correlation ID has completed.
-// Invoked from pc_sampling::kernel_dispatch_phase_exit_hook (pc_sampling/queue_hooks.cpp),
-// which is called by the HSA async signal handler in hsa/queue.cpp.
-void
-kernel_completion_cb(const rocprofiler_agent_t*                    rocp_agent,
-                     const rocprofiler::hsa::rocprofiler_packet&   kernel_pkt,
-                     const rocprofiler::hsa::queue_info_session_t& session);
 
 rocprofiler_status_t
 flush_internal_agent_buffers(const PCSAgentSession* agent_session);

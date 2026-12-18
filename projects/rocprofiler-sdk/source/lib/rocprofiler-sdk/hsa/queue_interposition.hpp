@@ -280,6 +280,10 @@ wait_queue_hw_drained_locked(QueueState& state, uint64_t submit_pos, uint64_t de
 bool
 supports_queue_interposition();
 
+// Keep the wrappers engaged, resynchronizing queue indices on the first consumer.
+void
+add_queue_interposition_consumer();
+
 void
 notify_queue_interposition_consumer_context_started(const context::context* ctx);
 
@@ -309,15 +313,24 @@ void
 interposition_fini();
 
 /**
- * @brief Wait, bounded, for in-flight completions to retire
+ * @brief Wait for in-flight completions to retire
  *
  * Leaves the monitor running, so it is safe on paths where the SDK keeps operating
  * (context stop, code-object unload). Waits on the in-flight counter rather than the monitor
- * state, since batches already handed to the record emitter outlive the monitor thread. The
- * wait is bounded in every case and warns on expiry rather than hanging.
+ * state, since batches already handed to the record emitter outlive the monitor thread. Returns
+ * the batches still in flight when the wait expires, so zero means drained.
  */
-void
-interposition_sync();
+uint64_t
+interposition_sync(const uint64_t timeout_ns = 0);
+
+/**
+ * @brief Report the in-flight completions without waiting for them
+ *
+ * The non-blocking counterpart to @ref interposition_sync, reading the same counter. Zero means a
+ * drain would not have waited on this source.
+ */
+uint64_t
+interposition_peek_inflight();
 
 /**
  * @brief Create the wake signal and launch the completion-monitor thread

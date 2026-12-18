@@ -16,6 +16,7 @@
 #include "api_trace.h"
 #include "nvtx_payload_schemas.h"
 #include "device/hierarchical_shuffle.h"
+#include "hier_host.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
@@ -158,13 +159,45 @@ const char* ncclProtoToString(int proto) {
   }
 }
 
+// Steps must match the slice layout that device/{all_gather,all_reduce,reduce_scatter}.h pick from rcclUseOneSlice.
+static void rcclRingSimpleSteps(const ncclComm* comm, ncclFunc_t func, int* chunkSteps, int* sliceSteps) {
+  int singleNodeSliceSteps;
+  switch (func) {
+  case ncclFuncAllGather:
+    *chunkSteps = ALLGATHER_CHUNKSTEPS;
+    *sliceSteps = ALLGATHER_SLICESTEPS;
+    singleNodeSliceSteps = ALLGATHER_SLICESTEPS_SINGLE_NODE;
+    break;
+  case ncclFuncAllReduce:
+    *chunkSteps = ALLREDUCE_CHUNKSTEPS;
+    *sliceSteps = ALLREDUCE_SLICESTEPS;
+    singleNodeSliceSteps = ALLREDUCE_SLICESTEPS_SINGLE_NODE;
+    break;
+  default:
+    *chunkSteps = REDUCESCATTER_CHUNKSTEPS;
+    *sliceSteps = REDUCESCATTER_SLICESTEPS;
+    singleNodeSliceSteps = REDUCESCATTER_SLICESTEPS_SINGLE_NODE;
+    break;
+  }
+  // A null comm keeps the defaults so ncclEnqueueCheck can report it.
+  if (comm == nullptr || !comm->rcclUseOneSlice) return;
+  if (IsArchMatch(comm->archName, "gfx950")) {
+    *chunkSteps = 1;
+    *sliceSteps = 1;
+  } else {
+    *sliceSteps = singleNodeSliceSteps;
+  }
+}
+
 static inline ncclResult_t ncclAllGatherConfigImpl(const void* sendbuff, void* recvbuff, size_t sendcount,
                                                    ncclDataType_t datatype, ncclComm_t comm, cudaStream_t stream,
                                                    const ncclCollConfig_t* config) {
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllGather, &chunkSteps, &sliceSteps);
   // clang-format off
   struct ncclInfo info = {ncclFuncAllGather, "AllGather",
                           sendbuff, recvbuff, sendcount, datatype, ncclSum, 0, comm, stream, /* Args */
-                          ALLGATHER_CHUNKSTEPS, ALLGATHER_SLICESTEPS};
+                          chunkSteps, sliceSteps};
   // clang-format on
   NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
   return ncclEnqueueCheck(&info);
@@ -181,9 +214,10 @@ NCCL_API(ncclResult_t, ncclAllGather, const void* sendbuff, void* recvbuff, size
 //
 // We deliberately keep this minimal:
 //   - No (rank + r) % nRanks rotation: all ranks visit peers in order 0..N-1.
-//   - No in-place self-peer skip: send/recv to self is always posted; the
-//     device kernel handles isCopy = (sendRank == self) as a local memcpy
-//     (see device/sendrecv.h).
+//   - Send/recv to self is posted, and the device kernel handles
+//     isCopy = (sendRank == self) as a local memcpy (see device/sendrecv.h).
+//     The one exception is an in-place pair with P2P batching off, which the
+//     scheduler would drop anyway; taskAppend skips that pair up front.
 //   - Posting is delegated to taskAppend() via a single ncclEnqueueCheck
 //     call. taskAppend() then loops once and calls p2pTaskAppend directly,
 //     the same way ncclAlltoAll does, avoiding the per-peer ncclSend/ncclRecv
@@ -271,21 +305,9 @@ bool rcclCollectiveMustUseEnqueuePath(ncclComm* comm) {
   return false;
 }
 
-// Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
-// ncclInfo, before calling ncclEnqueueCheck. Diverting those here drops the
-// algorithm. Every other selected path either already enqueues that same info
-// or skips enqueue entirely (DDA, hier, GIN, CE 2-shot).
-static bool rcclEnqueueSetupNeedsSwitch(int algo) {
-  switch (algo) {
-  case RCCL_DIRECT_ALLGATHER:
-  case RCCL_A2A_PIVOT:
-#ifdef ENABLE_ROCSHMEM
-  case RCCL_A2A_GDA:
-#endif
-    return true;
-  default:
-    return false;
-  }
+bool rcclCollectiveEnqueueWillPlan(ncclComm* comm) {
+  return comm != nullptr && rcclCollectiveMustUseEnqueuePath(comm) &&
+         !ncclCommIsSuspended(comm) && !__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE);
 }
 
 bool rcclAlltoAllShouldTakeDdaPath(const ncclComm* comm, size_t totalBytes, bool ceAlltoAllAllowed) {
@@ -382,6 +404,8 @@ static ncclResult_t ncclHierarchicalAllGather_Impl(const void* sendbuff, void* r
     // Use direct allgather
     NCCLCHECK(rcclDirectAllGather(recvbuff, tempBuffer, intraSendCount, datatype, intraComm, stream));
   } else {
+    int intraChunkSteps, intraSliceSteps;
+    rcclRingSimpleSteps(intraComm, ncclFuncAllGather, &intraChunkSteps, &intraSliceSteps);
     struct ncclInfo infoIntraAG = {ncclFuncAllGather,
                                    "HierarchicalAllGather-Intra",
                                    recvbuff,
@@ -392,8 +416,8 @@ static ncclResult_t ncclHierarchicalAllGather_Impl(const void* sendbuff, void* r
                                    0,
                                    intraComm,
                                    stream,
-                                   ALLGATHER_CHUNKSTEPS,
-                                   intraComm->rcclUseOneSlice ? ALLGATHER_SLICESTEPS_SINGLE_NODE : ALLGATHER_SLICESTEPS,
+                                   intraChunkSteps,
+                                   intraSliceSteps,
                                    nullptr};
     NCCLCHECK(ncclEnqueueCheck(&infoIntraAG));
   }
@@ -415,11 +439,8 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
   NVTX3_FUNC_WITH_PARAMS(AllGather, NcclNvtxParamsAllGather,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, sendcount * ncclTypeSize(datatype), datatype));
   NCCLCHECK(ncclEnqueueCommCheck(comm, "AllGather"));
-    // RCCL update slice steps for AllGather if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLGATHER_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLGATHER_SLICESTEPS_SINGLE_NODE) : ALLGATHER_SLICESTEPS;
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllGather, &chunkSteps, &sliceSteps);
   struct ncclInfo info = {ncclFuncAllGather, "AllGather", sendbuff, recvbuff, sendcount,
                           datatype,          ncclSum,     0,        comm,     stream, /* Args */
                           chunkSteps,        sliceSteps,  nullptr};
@@ -475,6 +496,14 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
     return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaFabric(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
+  case RCCL_DDA_FABRIC_HIER:
+    INFO(NCCL_COLL,
+         "AllGather: taking DDA fabric hierarchical path: nRanks=%d nNodes=%d sendcount=%zu datatype=%d "
+         "totalBytes=%zu",
+         comm->nRanks, comm->nNodes, sendcount, (int)datatype, msgSize);
+    return rcclAddonLaunch(info, [&] {
+      return ncclAllGatherDdaFabricHier(sendbuff, recvbuff, sendcount, datatype, comm, stream);
+    });
   case RCCL_DDA_IPC:
     return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaIpc(sendbuff, recvbuff, sendcount, datatype, comm, stream);
@@ -499,7 +528,7 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
          sendcount, msgSize, comm, stream, rank, sendbuff, recvbuff);
     if (sendcount == 0) return ncclSuccess;
     // Mark the info so taskAppend posts this as A2A-style per-peer Send/Recv
-    // P2P tasks (no peer rotation, no in-place self skip).
+    // P2P tasks (no peer rotation).
     info.useDirect = true;
     return ncclEnqueueCheck(&info);
   case RCCL_CE_REGISTERED:
@@ -610,10 +639,12 @@ ncclResult_t ncclAlltoAllConfig(const void* sendbuff, void* recvbuff, size_t cou
 static inline ncclResult_t ncclAllReduceConfigImpl(const void* sendbuff, void* recvbuff, size_t count,
                                                    ncclDataType_t datatype, ncclRedOp_t op, ncclComm_t comm,
                                                    cudaStream_t stream, const ncclCollConfig_t* config) {
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
   // clang-format off
   struct ncclInfo info = {ncclFuncAllReduce, "AllReduce",
                           sendbuff, recvbuff, count, datatype, op, 0, comm, stream, /* Args */
-                          ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS};
+                          chunkSteps, sliceSteps};
   // clang-format on
   NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
   return ncclEnqueueCheck(&info);
@@ -800,10 +831,8 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
   // Slice steps and implementation selection read comm, so reject a NULL or revoked comm first.
   NCCLCHECK(ncclEnqueueCommCheck(comm, "AllReduce"));
 
-  // RCCL update slice steps for AllReduce if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLREDUCE_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLREDUCE_SLICESTEPS_SINGLE_NODE) : ALLREDUCE_SLICESTEPS;
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
 
   struct ncclInfo info = {ncclFuncAllReduce, "AllReduce", sendbuff, recvbuff, count,
                           datatype,          op,          0,        comm,     stream, /* Args */
@@ -889,6 +918,10 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
     return rcclAddonLaunch(info, [&] {
       return ncclAllReduceDdaIpc(sendbuff, recvbuff, count, datatype, op, comm, stream);
     });
+  case RCCL_HOST_HIER_ALLREDUCE:
+    return rcclAddonLaunch<false>(info, [&] {
+      return rcclHostHierAllReduce(sendbuff, recvbuff, count, datatype, op, comm, stream);
+    });
   default:
     // RCCL_SYMMETRIC / RCCL_CE_REGISTERED / native kernel algorithms all go
     // through the standard enqueue path; taskAppend() honors info->decision.
@@ -907,11 +940,8 @@ ncclResult_t ncclAllReduceWithBias_impl(const void* sendbuff, void* recvbuff, si
     return ncclInvalidArgument;
   }
 
-  // RCCL update slice steps for AllReduceBias if single node
-  // similar to changes made to AllReduce earlier
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLREDUCE_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLREDUCE_SLICESTEPS_SINGLE_NODE) : ALLREDUCE_SLICESTEPS;
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
 
   struct ncclInfo info = {ncclFuncAllReduce, "AllReduce", sendbuff, recvbuff, count,
                           datatype,          op,          0,        comm,     stream, /* Args */
@@ -989,6 +1019,12 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
   }
 
   switch (decision.algo) {
+  case RCCL_DDA_IPC:
+    INFO(NCCL_COLL, "Broadcast: taking DDA IPC Simple path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
+         comm->nRanks, root, count, (int)datatype, count * ncclTypeSize(datatype));
+    return rcclAddonLaunch(info, [&] {
+      return ncclBroadcastDdaIpc(sendbuff, recvbuff, count, datatype, root, comm, stream);
+    });
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL, "Broadcast: taking DDA LL path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu", comm->nRanks,
          root, count, (int)datatype, count * ncclTypeSize(datatype));
@@ -1103,10 +1139,12 @@ ncclResult_t ncclReduceConfig(const void* sendbuff, void* recvbuff, size_t count
 static inline ncclResult_t ncclReduceScatterConfigImpl(const void* sendbuff, void* recvbuff, size_t recvcount,
                                                        ncclDataType_t datatype, ncclRedOp_t op, ncclComm_t comm,
                                                        cudaStream_t stream, const ncclCollConfig_t* config) {
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncReduceScatter, &chunkSteps, &sliceSteps);
   // clang-format off
   struct ncclInfo info = {ncclFuncReduceScatter, "ReduceScatter",
                           sendbuff, recvbuff, recvcount, datatype, op, 0, comm, stream, /* Args */
-                          REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS};
+                          chunkSteps, sliceSteps};
   // clang-format on
   NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
   return ncclEnqueueCheck(&info);
@@ -1189,6 +1227,8 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
   CUDACHECK(hipGetLastError());
 
   // Step 2: Intra-node ReduceScatter, in-place inside tempBuf.
+  int intraChunkSteps, intraSliceSteps;
+  rcclRingSimpleSteps(intraComm, ncclFuncReduceScatter, &intraChunkSteps, &intraSliceSteps);
   struct ncclInfo infoIntraRS = {ncclFuncReduceScatter,
                                  "HierarchicalReduceScatter-Intra",
                                  tempBuf,
@@ -1199,9 +1239,8 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
                                  0,
                                  intraComm,
                                  stream,
-                                 REDUCESCATTER_CHUNKSTEPS,
-                                 intraComm->rcclUseOneSlice ? REDUCESCATTER_SLICESTEPS_SINGLE_NODE :
-                                                              REDUCESCATTER_SLICESTEPS,
+                                 intraChunkSteps,
+                                 intraSliceSteps,
                                  nullptr};
   NCCLCHECK(ncclEnqueueCheck(&infoIntraRS));
 
@@ -1256,6 +1295,198 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
   return ncclSuccess;
 }
 
+// [RCCL] fp8 Sum/Avg ReduceScatter in float (AICOMRCCL-4020). The fp8 ring rounds every partial sum to fp8, so the
+// result drifts from the true sum as the rank count grows, and fp8 avg prescales small inputs to zero. Here every
+// output is summed in float, divided by nRanks once for avg, and rounded to fp8 once. That is the correctly rounded
+// result whenever the float sums are exact: always for e4m3 up to 64 ranks; for e5m2, whose values span more than
+// float's 24 bits, a sum mixing very large and very small terms can land one fp8 step off near a rounding tie.
+// rcclSelectReduceScatter only picks this where the fp8 ring would otherwise run, at comm->fp8RsWidenMinRanks ranks
+// or more (RCCL_FP8_RS_WIDEN_MIN_RANKS, agreed at init; 0, the default, turns it off).
+//
+// Two ways to get there, with the same arithmetic. Which one runs depends only on the topology and the process layout,
+// decided at init, so every rank picks the same:
+// - Two-level (rcclFp8TwoLevelReduceScatter), when every node has the same number of ranks and every rank is its own
+//   process (rcclFp8RsWidenTwoLevelAllowed: its send/recv connections are made on first use). Inside a node the ranks
+//   exchange fp8; only one float partial per node crosses between nodes, (nNodes - 1) * 4 bytes per element and rank.
+//   It is pure send/recv, so NCCL_ALGO does not apply to it.
+// - Flat (rest of rcclFp8WidenedReduceScatter) otherwise: widen every slice to float, run a float ReduceScatter
+//   (whose algorithm the native tuning picks, honoring NCCL_ALGO), narrow. The wire carries float, 4x the bytes of
+//   the fp8 ring.
+//
+// Both run inside one addon launch (rcclAddonLaunch<false, true>), like the hierarchical collectives: the launch waits
+// for the previous collective when the stream changes, and records the communicator's doneEvent after the last kernel,
+// so a collective on another stream cannot overtake them. Their p2p and float collectives go straight to the native
+// enqueue on this communicator, so they are logged, counted and profiled as such; a nested addon launch would reset
+// the state this one holds.
+//
+// Work runs in column chunks so the scratch stays bounded: chunk k covers elements [o, o+c) of every rank's slice.
+// In-place (recvbuff = sendbuff + rank*recvcount) is safe because chunk k is written to [o, o+c) of this rank's slice
+// only after every read of those columns. The chunk size depends only on values agreed at init
+// (comm->fp8RsWidenScratchMax), the topology and the call, so every rank issues the same operations.
+//
+// The scratch is a persistent communicator buffer (rcclFp8RsWidenScratch in init.cc), like tempBuff and
+// hierarchicalTempBuffer, so the path needs no memory pool and adds no allocation to a captured graph. An opted-in
+// communicator allocates it at init, and a rank that cannot turns the path off on every rank there, so a call finds it
+// in place and no rank fails alone inside a call while its peers wait.
+
+static ncclResult_t rcclFp8EnqueueP2p(ncclFunc_t func, void* buff, size_t count, ncclDataType_t type, int peer,
+                                      ncclComm* comm, cudaStream_t stream) {
+  // As ncclSend_impl/ncclRecv_impl build it: p2p carries its buffer in recvbuff and the peer in root.
+  struct ncclInfo info = {};
+  info.coll = func;
+  info.opName = func == ncclFuncSend ? "Send" : "Recv";
+  info.recvbuff = buff;
+  info.count = count;
+  info.datatype = type;
+  info.op = ncclSum;
+  info.root = peer;
+  info.comm = comm;
+  info.stream = stream;
+  info.chunkSteps = 1;
+  info.sliceSteps = 1;
+  return ncclEnqueueCheck(&info);
+}
+
+// Two-level path, for nNodes nodes of localRanks ranks each:
+//   1. Every rank sends each local peer, as fp8, its slices for the ranks that share that peer's local index (grouped
+//      p2p inside the node). Its own share is a local copy.
+//   2. The node's localRanks fp8 slices are summed in float: partial[node][c], this node's sum for rank
+//      (node, localRank).
+//   3. partial[node] goes to rank (node, localRank) (grouped p2p between nodes, float).
+//   4. The nNodes float partials are summed in node order, divided by nRanks for avg, and narrowed to fp8 once.
+// Bytes on the network per rank: recvcount * (nNodes - 1) * 4.
+static ncclResult_t rcclFp8TwoLevelReduceScatter(struct ncclInfo& outer) {
+  ncclComm* comm = outer.comm;
+  const size_t recvcount = outer.count;
+  const size_t L = (size_t)comm->localRanks;
+  const size_t N = (size_t)comm->nNodes;
+  const int myNode = comm->node;
+  const int myLocal = comm->localRank;
+  // fp8 slices [L][N][c] + float partial [N][c] + float received partials [N][c].
+  const size_t perElem = L * N + 2 * N * sizeof(float);
+  const size_t chunk = std::min(recvcount, std::max<size_t>(comm->fp8RsWidenScratchMax / perElem, 1));
+  // A divide, not a multiply by a rounded 1/nRanks: float division is correctly rounded, so an exact average that is
+  // an fp8 rounding tie stays a tie.
+  const float divisor = outer.op == ncclAvg ? (float)comm->nRanks : 1.0f;
+  auto rankOf = [&](size_t node, size_t local) { return comm->nodeRanks[node].localRankToRank[local]; };
+
+  return rcclAddonLaunch</*ProfilerEvents=*/false, /*ForceDoneEventOrdering=*/true>(outer, [&]() -> ncclResult_t {
+    cudaStream_t stream = outer.stream;
+    float* scratch = nullptr;
+    NCCLCHECK(rcclFp8RsWidenScratch(comm, chunk * perElem, &scratch));
+    float* partial = scratch;
+    float* peerPartial = scratch + N * chunk;
+    char* slices = (char*)(scratch + 2 * N * chunk);
+    const char* send = (const char*)outer.sendbuff;
+    // Software pipeline: one group launch carries chunk i's stage 1 (xGMI) and chunk i-1's stage 3 (network), so
+    // the two links run at the same time. Stream order keeps the single buffers safe: stage 4 of chunk i-1 reads
+    // partial/peerPartial before stage 2 of chunk i overwrites partial, and the next group overwrites peerPartial.
+    size_t prevO = 0, prevC = 0;
+    bool havePrev = false;
+    for (size_t o = 0;; o += chunk) {
+      const bool haveCur = o < recvcount;
+      if (!haveCur && !havePrev) break;
+      const size_t c = haveCur ? std::min(chunk, recvcount - o) : 0;
+      // Stage 1 (own share): slices[myLocal][n] = this rank's data for rank (n, myLocal).
+      if (haveCur) {
+        for (size_t n = 0; n < N; n++) {
+          CUDACHECK(cudaMemcpyAsync(slices + ((size_t)myLocal * N + n) * c, send + (rankOf(n, myLocal) * recvcount + o),
+                                    c, cudaMemcpyDeviceToDevice, stream));
+        }
+      }
+      if ((haveCur && L > 1) || (havePrev && N > 1)) {
+        NCCLCHECK(ncclGroupStartInternal());
+        ncclResult_t res = ncclSuccess;
+        // Stage 1 of chunk i: fp8 slices inside the node. slices[l][n] holds rank (n, myLocal)'s data from local l.
+        for (size_t l = 0; haveCur && l < L && res == ncclSuccess; l++) {
+          if ((int)l == myLocal) continue;
+          const int peer = rankOf(myNode, l);
+          for (size_t n = 0; n < N && res == ncclSuccess; n++) {
+            res = rcclFp8EnqueueP2p(ncclFuncSend, (void*)(send + rankOf(n, l) * recvcount + o), c, ncclUint8, peer,
+                                    comm, stream);
+            if (res == ncclSuccess)
+              res = rcclFp8EnqueueP2p(ncclFuncRecv, slices + (l * N + n) * c, c, ncclUint8, peer, comm, stream);
+          }
+        }
+        // Stage 3 of chunk i-1: float node partials among the ranks that share this local index.
+        for (size_t n = 0; havePrev && n < N && res == ncclSuccess; n++) {
+          if ((int)n == myNode) continue;
+          const int peer = rankOf(n, myLocal);
+          res = rcclFp8EnqueueP2p(ncclFuncSend, partial + n * prevC, prevC, ncclFloat32, peer, comm, stream);
+          if (res == ncclSuccess)
+            res = rcclFp8EnqueueP2p(ncclFuncRecv, peerPartial + n * prevC, prevC, ncclFloat32, peer, comm, stream);
+        }
+        ncclGroupErrCheck(res);
+        NCCLCHECK(ncclGroupEndInternal());
+        NCCLCHECK(res);
+      }
+      // Stage 4 of chunk i-1: sum the N node partials in node order, divide for avg, narrow once.
+      if (havePrev) {
+        NCCLCHECK(rcclLaunchFp8SumNarrow((char*)outer.recvbuff + prevO, peerPartial, partial + (size_t)myNode * prevC,
+                                         (size_t)myNode, N, prevC, divisor, outer.datatype, stream));
+      }
+      // Stage 2 of chunk i: sum the node's L slices in float; partial[n] is node myNode's sum for rank (n, myLocal).
+      if (haveCur) NCCLCHECK(rcclLaunchFp8SumSlices(partial, slices, L, N * c, outer.datatype, stream));
+      prevO = o;
+      prevC = c;
+      havePrev = haveCur;
+    }
+    return ncclSuccess;
+  });
+}
+
+static ncclResult_t rcclFp8WidenedReduceScatter(struct ncclInfo& outer) {
+  ncclComm* comm = outer.comm;
+  const size_t recvcount = outer.count;
+  if (recvcount == 0) return ncclSuccess;
+  // Decided at init, the same on every rank (rcclFp8RsWidenTwoLevelAllowed).
+  const bool twoLevel = comm->fp8RsWidenTwoLevel && comm->nodeRanks != nullptr;
+  INFO(NCCL_COLL, "ReduceScatter: fp8 widened to float (%s): recvcount=%zu type=%s op=%s nRanks=%d nNodes=%d",
+       twoLevel ? "two-level" : "flat", recvcount, outer.datatype == ncclFloat8e5m2 ? "e5m2" : "e4m3",
+       outer.op == ncclAvg ? "avg" : "sum", comm->nRanks, comm->nNodes);
+  if (twoLevel) return rcclFp8TwoLevelReduceScatter(outer);
+  const size_t nRanks = (size_t)comm->nRanks;
+  const size_t eltBytes = ncclTypeSize(outer.datatype);
+  const size_t perElem = sizeof(float) * (nRanks + 1);
+  const size_t chunk = std::min(recvcount, std::max<size_t>(comm->fp8RsWidenScratchMax / perElem, 1));
+  // Avg runs as a float Sum and is divided once at the narrow, like the two-level path, so both round the same way
+  // (a float ncclAvg would prescale every input).
+  const float divisor = outer.op == ncclAvg ? (float)comm->nRanks : 1.0f;
+
+  // ProfilerEvents=false, as for the hierarchical addons: the float collective goes through ncclEnqueueCheck and
+  // emits its own profiler events. With true, the launch would also open an internal group, which would defer that
+  // enqueue past the narrow kernel. ForceDoneEventOrdering=true: the scratch is shared by every call on this
+  // communicator, so a call on another stream must wait for this one's narrow kernel even when
+  // RCCL_ADDON_DONE_EVENT_ORDERING=0, as the native fp8 ring always did.
+  return rcclAddonLaunch</*ProfilerEvents=*/false, /*ForceDoneEventOrdering=*/true>(outer, [&]() -> ncclResult_t {
+    cudaStream_t stream = outer.stream;
+    float* scratch = nullptr;
+    NCCLCHECK(rcclFp8RsWidenScratch(comm, chunk * perElem, &scratch));
+    float* floatSend = scratch;
+    float* floatRecv = scratch + chunk * nRanks;
+    for (size_t o = 0; o < recvcount; o += chunk) {
+      const size_t c = std::min(chunk, recvcount - o);
+      NCCLCHECK(rcclLaunchFp8Widen(floatSend, (const char*)outer.sendbuff + o * eltBytes, recvcount, nRanks, c,
+                                   outer.datatype, stream));
+      // The same collective on float data. The decision only keeps taskAppend from extracting the symmetric kernel;
+      // the native path picks the algorithm and protocol itself, honoring NCCL_ALGO.
+      struct ncclInfo floatInfo = outer;
+      floatInfo.sendbuff = floatSend;
+      floatInfo.recvbuff = floatRecv;
+      floatInfo.count = c;
+      floatInfo.datatype = ncclFloat32;
+      floatInfo.op = ncclSum;
+      floatInfo.decision = rcclCollDecision{};
+      floatInfo.decision.algo = NCCL_ALGO_RING;
+      floatInfo.decisionValid = true;
+      NCCLCHECK(ncclEnqueueCheck(&floatInfo));
+      NCCLCHECK(rcclLaunchFp8Narrow((char*)outer.recvbuff + o * eltBytes, floatRecv, c, divisor, outer.datatype,
+                                    stream));
+    }
+    return ncclSuccess;
+  });
+}
+
 NCCL_API(ncclResult_t, ncclReduceScatter, const void* sendbuff, void* recvbuff, size_t recvcount,
          ncclDataType_t datatype, ncclRedOp_t op, ncclComm* comm, cudaStream_t stream);
 ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype,
@@ -1263,12 +1494,8 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
   NVTX3_FUNC_WITH_PARAMS(ReduceScatter, NcclNvtxParamsReduceScatter,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, recvcount * ncclTypeSize(datatype), op, datatype));
   NCCLCHECK(ncclEnqueueCommCheck(comm, "ReduceScatter"));
-  // RCCL update slice steps for ReduceScatter if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : REDUCESCATTER_CHUNKSTEPS;
-  int sliceSteps =
-    comm->rcclUseOneSlice ? (isGfx950 ? 1 : REDUCESCATTER_SLICESTEPS_SINGLE_NODE) : REDUCESCATTER_SLICESTEPS;
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncReduceScatter, &chunkSteps, &sliceSteps);
 
   struct ncclInfo info = {ncclFuncReduceScatter,
                           "ReduceScatter",
@@ -1372,6 +1599,8 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
     return rcclAddonLaunch<false>(info, [&] {
       return ncclHierarchicalReduceScatter_Impl(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
+  case RCCL_FP8_WIDEN_REDUCESCATTER: // [RCCL] fp8 ReduceScatter summed in float (AICOMRCCL-4020)
+    return rcclFp8WidenedReduceScatter(info);
   case RCCL_DIRECT_REDUCESCATTER:
     INFO(NCCL_TUNING,
          "RCCL DIRECT REDUCE-SCATTER recvcount=%zu msgSize=%zu rank=%d nRanks=%d nNodes=%d comm=%p stream=%p "

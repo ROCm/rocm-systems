@@ -177,6 +177,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn half_conversion_rounds_every_finite_interval_to_nearest_even() {
+        // Decode magnitudes arithmetically. Adjacent binary16 values and
+        // their midpoint are all exactly representable in binary32. At the
+        // upper boundary the next magnitude is 65536, which rounds to infinity.
+        let magnitude = |bits: u16| {
+            let exponent = i32::from(bits >> 10);
+            let fraction = f32::from(bits & 1023) / 1024.0;
+            if exponent == 0 {
+                fraction * 2.0_f32.powi(-14)
+            } else {
+                (1.0 + fraction) * 2.0_f32.powi(exponent - 15)
+            }
+        };
+        for bits in 0_u16..0x7c00 {
+            let lower = magnitude(bits);
+            let midpoint = lower.midpoint(magnitude(bits + 1));
+            for (value, expected) in [
+                (lower, bits),
+                (f32::from_bits(midpoint.to_bits() - 1), bits),
+                (midpoint, bits + (bits & 1)),
+                (f32::from_bits(midpoint.to_bits() + 1), bits + 1),
+            ] {
+                assert_eq!(f32_to_f16(value), expected);
+                assert_eq!(f32_to_f16(-value), expected | 0x8000);
+            }
+        }
+        assert_eq!(f32_to_f16(f32::INFINITY), 0x7c00);
+        assert_eq!(f32_to_f16(f32::NEG_INFINITY), 0xfc00);
+        assert_eq!(f32_to_f16(f32::NAN) & 0x7fff, 0x7e00);
+    }
+
+    #[test]
+    fn narrow_clear_channels_saturate_at_the_storage_limits() {
+        let signed = [i32::MIN, -1, 0, i32::MAX];
+        let unsigned = [1_u32, 255, 65535, u32::MAX];
+        let normalized = [-2.0_f32, -0.5, 0.5, 2.0];
+        for (channel_type, input, expected) in [
+            (0, normalized.as_ptr().cast(), &[129_u8, 192, 64, 127][..]),
+            (
+                1,
+                normalized.as_ptr().cast(),
+                &[1, 128, 0, 192, 0, 64, 255, 127],
+            ),
+            (8, signed.as_ptr().cast(), &[128, 255, 0, 127]),
+            (
+                9,
+                signed.as_ptr().cast(),
+                &[0, 128, 255, 255, 0, 0, 255, 127],
+            ),
+            (11, unsigned.as_ptr().cast(), &[1, 255, 255, 255]),
+            (
+                12,
+                unsigned.as_ptr().cast(),
+                &[1, 0, 255, 0, 255, 255, 255, 255],
+            ),
+        ] {
+            let format = HsaExtImageFormat {
+                channel_type,
+                channel_order: 8,
+            };
+            // SAFETY: Each row supplies all four access components of the selected type.
+            let pixel = unsafe { clear_pixel(format, expected.len(), input) }.unwrap();
+            assert_eq!(&pixel[..expected.len()], expected);
+        }
+    }
+
+    #[test]
     fn clear_colors_follow_storage_order() {
         let color = [0x11_u32, 0x22, 0x33, 0x44];
         for (order, expected) in [

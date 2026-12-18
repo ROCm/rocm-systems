@@ -26,9 +26,9 @@
 // same component.
 //
 // They are read from tests/vectors/cuid_vectors.txt rather than transcribed
-// here, because a transcribed vector can decay in the same direction as the bug
-// it was meant to catch, as the component-type check in reverse_lookup_test.cc
-// did.
+// here, because a transcribed vector can drift away from the specification in
+// the same direction as the code it was meant to check, as the component-type
+// check in reverse_lookup_test.cc did.
 
 #include "unit/vectors_test.h"
 

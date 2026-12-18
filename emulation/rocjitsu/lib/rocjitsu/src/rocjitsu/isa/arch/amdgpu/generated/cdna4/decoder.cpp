@@ -9,7 +9,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/vop3p.h"
 #include <bit>
-#include <format>
 
 namespace rocjitsu {
 namespace cdna4 {
@@ -98,12 +97,7 @@ bool isValidMfmaScaleF8f6f4(const MachineInst *opcode) {
     return false;
   }
   auto suffix = *reinterpret_cast<const Vop3pMfma::OpEncoding *>(opcode + 2);
-  if (!isLegalMfmaF8f6f4Format(suffix.cbsz) || !isLegalMfmaF8f6f4Format(suffix.blgp)) {
-    return false;
-  }
-  auto neg = (opcode[1] >> 29) & 0x7u;
-  auto neg_hi = (opcode[0] >> 8) & 0x7u;
-  return (neg & 0x3u) == 0 && (neg_hi & 0x3u) == 0;
+  return isLegalMfmaF8f6f4Format(suffix.cbsz) && isLegalMfmaF8f6f4Format(suffix.blgp);
 }
 
 } // namespace
@@ -136,7 +130,7 @@ DecodeResult DecoderImpl::decode(const MachineInst *opcode, const DecodeErrorEmi
 
 DecodeResult DecoderImpl::decodeInvalid(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
-  return emit_error.emit() << "Invalid instruction opcode: " << std::format("{:X}", *opcode);
+  return invalid_instruction_opcode(*opcode, emit_error);
 }
 
 DecodeResult DecoderImpl::subDecodeVopc(const MachineInst *opcode,

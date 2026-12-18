@@ -39,6 +39,15 @@ enum class DeviceCacheOperation {
   Invalidate,
 };
 
+/// Bytes sampled by a cacheable peer read and awaiting requester installation.
+/// The backing coordinates identify the same line across process and VA aliases.
+/// The requester tracks this object only until maintenance or fill consumes it.
+struct PendingCacheFill {
+  uint64_t backing_id;
+  uint64_t backing_offset;
+  size_t size;
+};
+
 /// @brief One cache domain and the physical GPU that owns its dirty tags.
 struct DeviceCacheDomain {
   std::shared_ptr<DeviceCacheCoherence> coherence;
@@ -314,6 +323,17 @@ public:
     return instruction_epoch_.load(std::memory_order_acquire);
   }
 
+  /// Register bytes sampled under this requester's exclusive maintenance lease.
+  [[nodiscard]] std::shared_ptr<const PendingCacheFill>
+  register_peer_fill(std::span<const DeviceCacheMaintenanceLease> leases, uint64_t backing_id,
+                     uint64_t backing_offset, size_t size);
+
+  /// Consume the pending fill once. Hold the returned lock through installation
+  /// in every cache level so an invalidation cannot split the fill.
+  [[nodiscard]] std::unique_lock<std::shared_mutex>
+  try_begin_peer_fill(const PendingCacheFill &fill, uint64_t backing_id, uint64_t backing_offset,
+                      size_t size);
+
   /// @brief Serialize translated local cache hits and fills with fabric effects.
   /// @details The caller takes this before a private cache lock and releases it
   /// after copying the architectural bytes. It never treats a PASID as a VMID.
@@ -388,11 +408,6 @@ private:
     return domain ? std::shared_lock(domain->l1_access_gate_, std::try_to_lock)
                   : std::shared_lock<util::DistributedSharedMutex>{};
   }
-  [[nodiscard]] static std::unique_lock<util::DistributedSharedMutex>
-  acquire_l1_exclusive(DeviceCacheCoherence *domain) {
-    return domain ? std::unique_lock(domain->l1_access_gate_)
-                  : std::unique_lock<util::DistributedSharedMutex>{};
-  }
 
   static constexpr size_t kLocalLineEpochSlots = 8192;
   [[nodiscard]] static size_t local_line_slot(uint64_t backing_address);
@@ -415,6 +430,9 @@ private:
   void release_cache_locks(size_t locked_l2_count, size_t locked_memory_side_count,
                            size_t locked_scalar_count = 0, size_t locked_vector_count = 0) noexcept;
 
+  void invalidate_pending_fills(std::span<const DeviceCacheAliasScope> aliases);
+  // Protected by mutex_. Dropping a reply also drops its pending fill.
+  std::vector<std::weak_ptr<const PendingCacheFill>> pending_fills_;
   std::mutex atomic_mutex_;
   mutable util::DistributedSharedMutex l1_access_gate_;
   mutable std::shared_mutex mutex_;

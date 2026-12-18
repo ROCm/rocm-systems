@@ -20,6 +20,8 @@
 
 namespace rocjitsu {
 
+struct FixedMappingExtent;
+
 /// @brief The only WAIT_EVENTS timeout the KFD ABI treats as "wait forever".
 ///
 /// @details Exactly this value, not a range. The next value down, 0xFFFFFFFE, is
@@ -60,6 +62,17 @@ public:
   /// @brief Return the /dev/kfd fd represented by this driver.
   [[nodiscard]] virtual int fd() const = 0;
 
+  /// @brief Acquire one local process reference without issuing an application fd.
+  [[nodiscard]] virtual bool open_local_process() = 0;
+
+  /// Undo an unpublished open when application descriptor allocation fails.
+  virtual void undo_local_open() { close(); }
+
+  /// @brief Get or create the private synthetic descriptor. The interposer
+  /// holds its fd lock from this lookup through duplication and publication.
+  /// This must never start a backend or lend a real hardware descriptor.
+  [[nodiscard]] virtual int ensure_app_backing() = 0;
+
   /// @brief Retain one duplicate open reference, if this driver tracks them.
   /// @retval true A reference was added.
   /// @retval false This driver does not track open references, or there is no
@@ -98,38 +111,6 @@ public:
   /// Default no-op for drivers with no blocking calls. Idempotent.
   virtual void begin_local_shutdown() {}
 
-  /// @brief Outcome of invalidate_primary_fd(), telling the interposer how to
-  /// follow up on a dup2/dup3 that overwrote a primary KFD fd number.
-  enum class PrimaryInvalidation {
-    /// @brief @p fd is not this driver's primary (or a concurrent overwrite
-    /// already cleared it). The caller must NOT drop an open reference and should
-    /// fall through to its dup-tracking path.
-    kNotPrimary,
-    /// @brief The primary was cleared AND it held one open reference the caller
-    /// must now drop (via close()); used by drivers whose primary fd is counted
-    /// in their open-reference bookkeeping (e.g. SimulatedKfd).
-    kClearedDropRef,
-    /// @brief The primary classification was cleared, but the caller must NOT
-    /// drop an open reference: the driver's primary fd is internal and not part of
-    /// the app-facing open-reference count (e.g. GuestKfd's hidden real /dev/kfd
-    /// fd, which is kept alive by app dup references, not by the primary number).
-    kClearedKeepRefs,
-  };
-
-  /// @brief Forget the primary KFD fd number without touching process state.
-  /// @details Called by the interposer when dup2/dup3 atomically overwrites the
-  /// primary KFD fd number: the number no longer refers to this driver, so it
-  /// must stop reporting that number from fd()/owns_fd(). Default no-op for
-  /// drivers that do not expose a primary fd number this way.
-  /// @returns How the caller should follow up (see PrimaryInvalidation). Only
-  ///          kClearedDropRef asks the caller to drop the primary's open reference
-  ///          via close(), so a lost race or a driver whose primary carries no
-  ///          counted reference never triggers a double/spurious release.
-  [[nodiscard]] virtual PrimaryInvalidation invalidate_primary_fd(int fd) {
-    (void)fd;
-    return PrimaryInvalidation::kNotPrimary;
-  }
-
   /// @brief Return true when @p fd is owned internally by the driver.
   [[nodiscard]] virtual bool owns_fd(int fd) const = 0;
 
@@ -144,14 +125,20 @@ public:
   /// @brief Perform an ordinary fixed mmap while retiring replaced client doorbell views.
   /// @details Simulator-backed drivers remove overlapping client views from KFD ownership before
   /// the mapping is replaced. Drivers without simulated execution pass the mmap through unchanged.
-  virtual void *mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags,
-                                                     int fd, off_t offset) = 0;
+  void *mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags, int fd,
+                                             off_t offset);
+
+  /// The caller pins the file used to compute the extent through the mapping callback.
+  virtual void *replace_client_views(void *addr, const FixedMappingExtent &extent,
+                                     const std::function<void *()> &map) = 0;
 
   /// @brief Run one bare host VMA change and forget SVM policy on replaced bytes.
-  /// @details The callback holds host_mapping_lock only during the syscall.
-  /// The implementation must serialize the syscall with SVM policy changes and
-  /// clear affected policy after a successful change, before releasing that
-  /// serialization. Hardware-backed drivers still invoke the callback once.
+  /// @details On entry, ranges cover all mappings the syscall could disturb.
+  /// The simulator may refuse a doorbell overlap by setting errno and skipping
+  /// the callback. The callback holds host_mapping_lock during the syscall and
+  /// on success may update the ranges to identify the bytes actually replaced.
+  /// Serialize the check, syscall and policy cleanup with driver operations.
+  /// Hardware-backed drivers invoke the callback once.
   virtual void run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,
                                         const std::function<bool()> &bare_mapping_change) = 0;
 

@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include "rocjitsu/base/host_cpu.h"
+#include "rocjitsu/stats/cache_statistics.h"
+
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/amdgpu/memory_transaction.h"
 #include "simdojo/components/cache.h"
@@ -41,7 +44,8 @@ public:
                      simdojo::LRUPolicy<NUM_SETS, ASSOCIATIVITY>, /*LazyStorage=*/true>;
   static constexpr uint32_t LINE_SIZE = CacheStore::LINE_SIZE;
 
-  explicit L1VectorCache(L2Cache *l2 = nullptr, MemoryTransactionPolicy transactions = {});
+  explicit L1VectorCache(L2Cache *l2 = nullptr, MemoryTransactionPolicy transactions = {},
+                         uint64_t cpu_flags = resolve_host_cpu_flags());
 
   MemoryTransactionPolicy transaction_policy() const { return transactions_; }
   ~L1VectorCache();
@@ -56,6 +60,9 @@ public:
   /// steps, so this must finish before ordinary accesses or maintenance.
   void set_l2(L2Cache *l2);
   void set_gpu_vm(GpuVm *gpu_vm);
+
+  /// Bind optional statistics before execution or while all users are quiescent.
+  void set_statistics(const stats::ScopeHandle &scope) { statistics_.bind(scope); }
 
   /// @param addr_base_offset Low bits of a uniform address contribution applied after
   /// swizzling. This does not change the first-byte addresses in @p addrs; it only keeps the
@@ -112,8 +119,8 @@ public:
                                           uint64_t admission_generation, uint64_t cache_identity);
 
   /// Optionally fill one V$ line fragment from a canonical peer read.
-  /// The caller must hold exact ingress, current-VM, and canonical-line
-  /// freshness authority through this call. The span must be nonempty and
+  /// The caller holds ingress, the current VM namespace and the requester
+  /// cache fill guard through this call. The span must be nonempty and
   /// contained in one line. A dirty-line refusal leaves tags and replacement
   /// order unchanged; normal epoch reconciliation may discard stale lines.
   /// This method never invokes VM admission or backing traffic.
@@ -168,13 +175,15 @@ private:
   /// next allocation or invalidation. A store leaves untouched bytes absent.
   VmAccessOutcome ensure_line(uint64_t addr, uint32_t vmid, uint64_t admission_generation,
                               bool fetch_on_miss = true, const VmLocalGrantView *local = nullptr,
-                              CacheStore::Allocation *ensured = nullptr);
+                              CacheStore::Allocation *ensured = nullptr,
+                              const GpuVmAccess *borrowed = nullptr);
 
   CacheStore cache_;
   // Acquired before any L2 maintenance lock on ordinary accesses and scoped maintenance.
   mutable std::mutex maintenance_mutex_;
   L2Cache *l2_;
   const MemoryTransactionPolicy transactions_;
+  const uint64_t cpu_flags_;
   std::shared_ptr<DeviceCacheCoherence> registered_domain_;
   GpuVm *gpu_vm_ = nullptr;
   VmMtypeCache mtype_cache_;
@@ -182,6 +191,7 @@ private:
   uint64_t store_count_ = 0;
   uint64_t store_active_count_ = 0;
   uint64_t store_l2_writes_ = 0;
+  CacheStatistics statistics_;
 };
 
 } // namespace amdgpu

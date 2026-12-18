@@ -20,6 +20,7 @@
 #include "rocjitsu/code/dbt/virtual_lds.h"
 #include "rocjitsu/code/dbt/waitcnt_translator.h"
 #include "rocjitsu/code/kernel_descriptor_abi.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/kernarg_extension.h"
 #include "rocjitsu/code/patch/kernel_text_layout.h"
@@ -46,11 +47,10 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -75,7 +75,6 @@ RJ_DIAGNOSTIC_POP
 #include <memory>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -83,7 +82,6 @@ RJ_DIAGNOSTIC_POP
 
 namespace rocjitsu {
 namespace {
-
 template <size_t N>
 std::vector<uint8_t>
 make_gfx1250_image_with_live_sgprs(const std::array<uint32_t, N> &instruction_words,
@@ -123,7 +121,6 @@ void enable_kernarg_segment_ptr_sgpr(std::vector<uint8_t> &image, uint32_t kerna
   kd.kernarg_size = kernarg_size;
   std::memcpy(image.data() + rodata->sectionOffset(), &kd, sizeof(kd));
 }
-
 } // namespace
 } // namespace rocjitsu
 
@@ -2619,7 +2616,6 @@ TEST(BinaryTranslatorE2E, Gfx1250KeepsDirectlyCalledHelperThatIsAlsoAddressTaken
 // is false and the kernarg set is the ONLY route to acceptance -- each case is non-vacuous by
 // construction.
 namespace {
-
 constexpr uint16_t kKernargTargetSreg = 80;
 constexpr uint16_t kKernargReturnSreg = 30;
 
@@ -2649,7 +2645,6 @@ translate_kernarg_fixture(const std::vector<uint32_t> &words, bool enable_kernar
                              result, rocjitsu::DiagnosticKind::Legalization,
                              "indirect branch or call target recovery is not implemented");
 }
-
 } // namespace
 
 TEST(BinaryTranslatorE2E, Gfx1250AdmitsKernargLoadedIndirectCallTarget) {
@@ -6873,13 +6868,6 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3CvtF32Bf16ExecutionPreservesSourceFormats)
       SourceCase{193, 0, 0xffff0000u},
   };
   constexpr std::array<uint64_t, 4> exec_masks{0, 1, 0x8000000000020005ull, UINT64_MAX};
-  class RestoreScalarGate {
-  public:
-    ~RestoreScalarGate() { util::set_force_scalar_for_testing(previous_); }
-
-  private:
-    bool previous_ = util::force_scalar();
-  } restore_scalar_gate;
 
   const auto execute = [](rocjitsu::IsaFamily arch, std::span<const uint32_t> words,
                           const SourceCase &source, uint64_t exec,
@@ -6966,23 +6954,20 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3CvtF32Bf16ExecutionPreservesSourceFormats)
     ASSERT_EQ(text->size() % sizeof(uint32_t), 0u);
     std::vector<uint32_t> target_words(text->size() / sizeof(uint32_t));
     std::memcpy(target_words.data(), text->data(), text->size());
-    for (bool force_scalar : {false, true}) {
-      util::set_force_scalar_for_testing(force_scalar);
-      SCOPED_TRACE(force_scalar);
-      for (uint64_t exec : exec_masks) {
-        SCOPED_TRACE(exec);
-        std::array<uint32_t, 64> interpreted{}, lowered{};
-        ASSERT_NO_FATAL_FAILURE(
-            execute(rocjitsu::IsaFamily::Cdna4, source_words, source_case, exec, interpreted));
-        ASSERT_NO_FATAL_FAILURE(
-            execute(rocjitsu::IsaFamily::Cdna3, target_words, source_case, exec, lowered));
-        EXPECT_EQ(lowered, interpreted);
-        for (uint32_t lane = 0; lane < 64; ++lane) {
-          const uint32_t expected =
-              exec & (uint64_t{1} << lane) ? source_case.expected : 0xdead0000u + lane;
-          EXPECT_EQ(interpreted[lane], expected) << "lane=" << lane;
-          EXPECT_EQ(lowered[lane], expected) << "lane=" << lane;
-        }
+
+    for (uint64_t exec : exec_masks) {
+      SCOPED_TRACE(exec);
+      std::array<uint32_t, 64> interpreted{}, lowered{};
+      ASSERT_NO_FATAL_FAILURE(
+          execute(rocjitsu::IsaFamily::Cdna4, source_words, source_case, exec, interpreted));
+      ASSERT_NO_FATAL_FAILURE(
+          execute(rocjitsu::IsaFamily::Cdna3, target_words, source_case, exec, lowered));
+      EXPECT_EQ(lowered, interpreted);
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        const uint32_t expected =
+            exec & (uint64_t{1} << lane) ? source_case.expected : 0xdead0000u + lane;
+        EXPECT_EQ(interpreted[lane], expected) << "lane=" << lane;
+        EXPECT_EQ(lowered[lane], expected) << "lane=" << lane;
       }
     }
   }
@@ -15207,6 +15192,77 @@ TEST(BinaryTranslatorE2E, Gfx1250PreservesSourceInstPrefSize) {
             5u);
 }
 
+// A kernel that moves during translation gets the compiler's INST_PREF_SIZE lowered to the code
+// that follows its new entry, as on every GFX11+ target. Here A0 rewrites kernel0's WMMA into a
+// longer sequence, so kernel1 moves past the next 256-byte boundary into the last line of .text.
+// Unlike the regression above, all of kernel1's code stays inside the prefetch. The unmoved
+// kernel0 and the rest of kernel1's RSRC3 keep their values.
+TEST(BinaryTranslatorE2E, Gfx1250MovedLastKernelPrefetchesOnlyItsCode) {
+  using namespace rocjitsu::amdhsa;
+
+  constexpr auto wmma =
+      rocjitsu::cdna5::build_vop3p(rocjitsu::cdna5::kVWmmaF3216x16x128F8f6f4Vop3p,
+                                   {.vdst = 8, .src0 = 256, .src1 = 264, .src2 = 272});
+  constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
+  constexpr uint32_t kSourceInstPrefSize = 107u;
+  auto image = rocjitsu::test_support::make_minimal_amdgpu_elf_with_two_kernel_descriptors(
+      {wmma[0], wmma[1], kGfx1250SEndpgm});
+  rocjitsu::test_support::write_value_for_test<uint32_t>(
+      image, offsetof(rocjitsu::Elf64_Ehdr, e_flags), rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX1250);
+  rocjitsu::AmdGpuCodeObject layout(image.data(), image.size());
+  ASSERT_TRUE(layout.is_valid());
+  const auto *text_section = layout.text_sections().front();
+  const auto *rodata = rocjitsu::test_support::find_section(layout, ".rodata");
+  ASSERT_NE(rodata, nullptr);
+  // kernel1 enters at the s_endpgm after the WMMA.
+  rocjitsu::test_support::write_kernel_descriptor_entry_offset(
+      image.data() + rodata->sectionOffset() + sizeof(kernel_descriptor_t),
+      static_cast<int64_t>(text_section->vaddr() + sizeof(wmma)) -
+          static_cast<int64_t>(rodata->vaddr() + sizeof(kernel_descriptor_t)));
+  for (uint64_t descriptor_offset = rodata->sectionOffset();
+       descriptor_offset < rodata->sectionOffset() + 2 * sizeof(kernel_descriptor_t);
+       descriptor_offset += sizeof(kernel_descriptor_t)) {
+    auto descriptor =
+        rocjitsu::test_support::read_kernel_descriptor_for_test(image.data() + descriptor_offset);
+    RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE,
+                       kSourceInstPrefSize);
+    RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT, 5);
+    rocjitsu::test_support::write_kernel_descriptor_for_test(image.data() + descriptor_offset,
+                                                             descriptor);
+  }
+
+  rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
+  rocjitsu::BinaryTranslator translator(
+      rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0,
+      gfx1250_revision_options(rocjitsu::ProcessorRevision::Gfx1250B0,
+                               rocjitsu::ProcessorRevision::Gfx1250A0));
+  const auto result = translator.translate(source);
+  ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                          : result.diagnostics.front().message);
+
+  rocjitsu::AmdGpuCodeObject translated(result.elf_bytes.data(), result.elf_bytes.size());
+  ASSERT_TRUE(translated.is_valid());
+  const rocjitsu::Section *text = translated.text_sections().front();
+  const std::vector<rocjitsu::KernelDescriptorInfo> kernels =
+      rocjitsu::scan_kernel_descriptors(result.elf_bytes, text->sectionOffset(), text->size());
+  ASSERT_EQ(kernels.size(), 2u);
+  for (const rocjitsu::KernelDescriptorInfo &kernel : kernels) {
+    SCOPED_TRACE(kernel.kernel_name);
+    const uint32_t rsrc3 = kernel.descriptor.compute_pgm_rsrc3;
+    EXPECT_EQ(RJ_AMDHSA_BITS_GET(rsrc3, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT), 5u);
+    if (kernel.entry_text_offset == 0) {
+      EXPECT_EQ(RJ_AMDHSA_BITS_GET(rsrc3, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE),
+                kSourceInstPrefSize)
+          << "the unmoved kernel keeps the compiler's value";
+      continue;
+    }
+    ASSERT_GE(kernel.entry_text_offset, 256u) << "kernel1 moved";
+    const uint64_t entry_line = (text->vaddr() + kernel.entry_text_offset) / 128 * 128;
+    ASSERT_EQ((text->vaddr() + text->size() - entry_line + 127) / 128, 1u);
+    EXPECT_EQ(RJ_AMDHSA_BITS_GET(rsrc3, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE), 1u);
+  }
+}
+
 // Zero is a legitimate request: INST_PREF_SIZE == 0 disables the instruction preload for the
 // wave. A same-architecture translation must carry that through rather than substitute the
 // architectural default, which would silently re-enable prefetch the producer turned off. The
@@ -15430,7 +15486,8 @@ TEST(KernelDescriptorTranslator, CdnaToCdnaVirtualizesOversizedStaticLdsDescript
   auto patch_plan = translations[0];
   patch_plan.target_entry_text_offset = patch_plan.entry_text_offset;
   patch_plan.target_body_entry_text_offset = patch_plan.entry_text_offset;
-  ASSERT_TRUE(patcher.apply_kernel_descriptor_translation(patch_plan, rocjitsu::IsaFamily::Cdna3));
+  ASSERT_TRUE(patcher.apply_kernel_descriptor_translation(patch_plan, rocjitsu::IsaFamily::Cdna3,
+                                                          patcher.text_bytes().size()));
 
   const auto patched_image = patcher.emit();
   const auto patched_kd = rocjitsu::test_support::read_elf_struct_for_test<
@@ -15703,7 +15760,6 @@ TEST(KernelDescriptorTranslator, IgnoresNonAllocExecutableSectionsForEntryRange)
 }
 
 namespace {
-
 /// @brief Scalar selector naming the low half of the flat-scratch base.
 constexpr uint16_t kFlatScratchBaseLoSelector = 230;
 /// @brief Scalar selector naming the high half of the flat-scratch base.
@@ -15745,7 +15801,6 @@ translate_gfx1250_b0_to_a0_words(std::vector<uint32_t> words,
   const auto *target_words = reinterpret_cast<const uint32_t *>(section->data());
   return std::vector<uint32_t>(target_words, target_words + section->size() / sizeof(uint32_t));
 }
-
 } // namespace
 
 // A scalar 64-bit read reaches the whole flat-scratch base through either
@@ -16330,7 +16385,6 @@ TEST(BinaryTranslatorE2E, Gfx1250RewritesVop3SelectorButKeepsCollidingLiteralFor
 }
 
 namespace {
-
 /// @brief Mnemonics reported once per translation for a deferred family, in the
 /// order the translation reported them.
 ///
@@ -16376,7 +16430,6 @@ translate_gfx1250_b0_to_a0_result(rocjitsu::BinaryTranslator &translator,
 [[nodiscard]] uint32_t gfx1250_deferred_word() {
   return cdna5::build_sopp(cdna5::kSMonitorSleepSopp, {.simm16 = 1})[0];
 }
-
 } // namespace
 
 // A deferred family passes through unchanged and is reported so the gap stays

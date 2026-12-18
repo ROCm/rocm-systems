@@ -18,17 +18,19 @@ namespace rocjitsu::arith::test {
 template <int Lanes, typename Evaluate>
 void check_fp64_omod(Evaluate evaluate, double expected, bool gfx12) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t guest : {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_ARITH_FP_IEEE_MODE,
-                           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE}) {
-      for (auto modifier : {RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4, RJ_ARITH_ALU_OMOD_HALF}) {
+    for (uint64_t guest :
+         {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
+      for (auto modifier : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                            RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
         Registers<2, Lanes> output;
-        ASSERT_EQ(evaluate(cpu | RJ_ARITH_SEMANTICS_LOOSE | guest, modifier, output.v),
-                  RJ_ARITH_SUCCESS);
-        double scale = modifier == RJ_ARITH_ALU_OMOD_2   ? 2
-                       : modifier == RJ_ARITH_ALU_OMOD_4 ? 4
-                                                         : 0.5;
-        bool enabled = gfx12 || ((guest & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
-                                 !(guest & RJ_ARITH_FP_IEEE_MODE));
+        ASSERT_EQ(evaluate(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | guest, modifier, output.v),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        double scale = modifier == RJ_INTERNAL_ARITH_ALU_OMOD_2   ? 2
+                       : modifier == RJ_INTERNAL_ARITH_ALU_OMOD_4 ? 4
+                                                                  : 0.5;
+        bool enabled = gfx12 || ((guest & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+                                 !(guest & RJ_INTERNAL_ARITH_FP_IEEE_MODE));
         EXPECT_EQ(read_fp(output.v, 0, 64), fp_bits(expected * (enabled ? scale : 1), 64));
       }
     }

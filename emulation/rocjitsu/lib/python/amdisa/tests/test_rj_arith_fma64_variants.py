@@ -24,9 +24,9 @@ def test_accumulate(arch, vop3):
     body = gen_fma64_variants(context(arch, 'V_FMAC_F64', ['src0', 'src1'], vop3))
     assert f'execute_fmac64<{str(arch != "cdna5").lower()}>' in body
     assert 'vdst, src0, src1' in body
-    assert ('RJ_ARITH_ALU_OMOD_2' in body) == vop3
-    assert 'RJ_ARITH_ALU_ABS_C' not in body
-    assert 'RJ_ARITH_ALU_NEG_C' not in body
+    assert ('RJ_INTERNAL_ARITH_ALU_OMOD_2' in body) == vop3
+    assert 'RJ_INTERNAL_ARITH_ALU_ABS_C' not in body
+    assert 'RJ_INTERNAL_ARITH_ALU_NEG_C' not in body
 
 
 @pytest.mark.parametrize(

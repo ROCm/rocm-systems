@@ -61,6 +61,22 @@ template void mfma_half_x86_64_v3<32, 16, 1, true>(uint64_t, uint64_t, uint32_t 
                                                    const uint32_t *const *, const uint32_t *const *,
                                                    const uint32_t *const *);
 
+template void mfma_half_x86_64_v3<32, 4, 2, false, MfmaF32Model::Gfx908>(uint64_t, uint64_t,
+                                                                         uint32_t *const *,
+                                                                         const uint32_t *const *,
+                                                                         const uint32_t *const *,
+                                                                         const uint32_t *const *);
+template void mfma_half_x86_64_v3<16, 4, 4, false, MfmaF32Model::Gfx908>(uint64_t, uint64_t,
+                                                                         uint32_t *const *,
+                                                                         const uint32_t *const *,
+                                                                         const uint32_t *const *,
+                                                                         const uint32_t *const *);
+template void mfma_half_x86_64_v3<4, 4, 16, false, MfmaF32Model::Gfx908>(uint64_t, uint64_t,
+                                                                         uint32_t *const *,
+                                                                         const uint32_t *const *,
+                                                                         const uint32_t *const *,
+                                                                         const uint32_t *const *);
+
 template void mfma_half_x86_64_v3<32, 2, 2, true, MfmaF32Model::Gfx908>(uint64_t, uint64_t,
                                                                         uint32_t *const *,
                                                                         const uint32_t *const *,

@@ -27,6 +27,8 @@
 
 namespace rocjitsu {
 
+enum class TrampolineBuildErrorCode { None, InvalidPlan, UnsupportedControlTransferRange };
+
 /// @brief Concrete instruction words placed before or after the optional
 ///        original in the trampoline. Declared clobbers are intentionally
 ///        deferred to a later milestone.
@@ -166,6 +168,9 @@ struct TrampolinePlan {
   /// restore being what it drops. The re-widen stays either way, since the probe
   /// may have narrowed EXEC while it ran.
   bool force_full_exec = false;
+  /// Emit eight full-mask V_NOPs before the first envelope VGPR access. The
+  /// orchestrator must first bound guest producers to the supported hazard table.
+  bool cdna5_valu_spacing = false;
 
   bool is_probe_call = false;    ///< True once plan_probe_call() populated these.
   uint16_t link_pair_base = 30;  ///< Return-link pair, derived from the probe cc.
@@ -238,11 +243,15 @@ public:
   ///   - original_words size mismatch with original_size
   ///   - A requested forward or return branch outside s_branch simm16 range
   ///
+  /// The optional error code distinguishes a representable branch that exceeds
+  /// hardware reach from malformed plans; callers must still treat other errors
+  /// as hard failures rather than infer recoverability from diagnostic text.
   /// The builder does not enforce milestone-scoped restrictions on body
   /// shape; the orchestrator decides what kind of plan to emit and calls
   /// validate_inline_nop_plan (in instrumentor.h) when appropriate.
-  [[nodiscard]] static std::optional<TrampolineBytes> build(const TrampolinePlan &plan,
-                                                            std::string *error_out = nullptr);
+  [[nodiscard]] static std::optional<TrampolineBytes>
+  build(const TrampolinePlan &plan, std::string *error_out = nullptr,
+        TrampolineBuildErrorCode *error_code = nullptr);
 
   /// @brief Select the probe-call envelope resources and record them on @p plan.
   ///
@@ -311,7 +320,8 @@ public:
   /// builder rejects the architecture or register class, build() reports a
   /// branch-range failure, or a delegated vector builder rejects an argument operand.
   [[nodiscard]] static std::optional<TrampolineBytes>
-  emit_probe_call(const TrampolinePlan &plan, std::string *error_out = nullptr);
+  emit_probe_call(const TrampolinePlan &plan, std::string *error_out = nullptr,
+                  TrampolineBuildErrorCode *error_code = nullptr);
 };
 
 } // namespace rocjitsu

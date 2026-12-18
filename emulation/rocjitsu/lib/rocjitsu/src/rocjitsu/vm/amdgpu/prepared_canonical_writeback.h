@@ -7,7 +7,7 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/fabric_backing.h"
+#include "simdojo/components/retained_memory_range.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -33,7 +33,7 @@ class DeviceCacheCoherence;
 /// KFD entries also carry direct byte views held alive by their backing lease;
 /// a batch may copy multiple runs only through those views after acquiring all
 /// VM gates. write() remains the bounded, single-effect fallback for a generic
-/// FabricBacking owner whose virtual write can fail.
+/// simdojo::RetainedMemoryRange owner whose virtual write can fail.
 class PreparedCanonicalWriteback {
 public:
   PreparedCanonicalWriteback(const PreparedCanonicalWriteback &) = delete;
@@ -83,7 +83,7 @@ public:
     }
 
     const uint64_t backing_offset = entry->backing_offset_ + (address - entry->address_);
-    const FabricBacking view = entry->backing_.subview(backing_offset, bytes.size());
+    const simdojo::RetainedMemoryRange view = entry->backing_.subview(backing_offset, bytes.size());
     if (!view) {
       return VmAccessOutcome::Unavailable;
     }
@@ -104,7 +104,7 @@ private:
   struct ResolvedLine {
     uint64_t backing_id;
     uint64_t backing_offset;
-    FabricBacking backing;
+    simdojo::RetainedMemoryRange backing;
     std::span<std::byte> direct_bytes;
   };
 
@@ -112,7 +112,8 @@ private:
   public:
     Entry(uint64_t address, size_t extent, uint32_t vmid, VmCacheNamespace cache_namespace,
           uint64_t cache_identity, uint64_t admission_generation, uint64_t backing_id,
-          uint64_t backing_offset, FabricBacking backing, std::span<std::byte> direct_bytes = {})
+          uint64_t backing_offset, simdojo::RetainedMemoryRange backing,
+          std::span<std::byte> direct_bytes = {})
         : address_(address), extent_(extent), vmid_(vmid), cache_namespace_(cache_namespace),
           cache_identity_(cache_identity), admission_generation_(admission_generation),
           backing_id_(backing_id), backing_offset_(backing_offset), backing_(std::move(backing)),
@@ -125,7 +126,7 @@ private:
       return extent_ != 0 && extent_ - 1 <= std::numeric_limits<uint64_t>::max() - address_ &&
              vmid_ != 0 && static_cast<bool>(cache_namespace_) && cache_identity_ != 0 &&
              admission_generation_ != 0 && backing_id_ != 0 && backing_ &&
-             backing_.backing_id() == backing_id_ && backing_.offset() == backing_offset_ &&
+             backing_.backing_id() == backing_id_ && backing_.backing_offset() == backing_offset_ &&
              backing_.extent() == extent_ &&
              (direct_bytes_.empty() || direct_bytes_.size() == extent_);
     }
@@ -148,9 +149,9 @@ private:
     uint64_t admission_generation_;
     uint64_t backing_id_;
     uint64_t backing_offset_;
-    FabricBacking backing_;
+    simdojo::RetainedMemoryRange backing_;
     // KFD's retained GpuBackingLease owns these bytes through backing_. A
-    // generic FabricBacking owner leaves this empty and remains fallible.
+    // generic simdojo::RetainedMemoryRange owner leaves this empty and remains fallible.
     std::span<std::byte> direct_bytes_;
   };
 
@@ -199,7 +200,7 @@ private:
     }
     const size_t relative = static_cast<size_t>(address - entry->address_);
     const uint64_t offset = entry->backing_offset_ + relative;
-    FabricBacking backing = entry->backing_.subview(offset, size);
+    simdojo::RetainedMemoryRange backing = entry->backing_.subview(offset, size);
     if (!backing) {
       return std::nullopt;
     }

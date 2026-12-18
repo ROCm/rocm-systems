@@ -807,7 +807,7 @@ Set Arguments:
   --ampp-configure PROFILE_NAME KEY=VALUE [KEY=VALUE ...]
                                                Configure an AMPP (amdsmi power profile) custom slot by staging one or
                                                 more KEY=VALUE fields, then committing them.
-                                                Use `amd-smi static --ampp` to see writable profiles and field names.
+                                                Use `amd-smi static --ampp` to see writable profiles, and `amd-smi static --ampp --json` for field names (matched case-insensitively; the human-readable FIELDS block upper-cases them for display).
                                                 Example: --ampp-configure profile_2 PPT0_Limit=300
                                                 Alternatively, pass @<path> to restore every writable profile found
                                                 in a JSON file (as produced by `amd-smi static --ampp --json`).
@@ -828,6 +828,8 @@ Set Arguments:
                                                 enable/ramp_enable accept on/off/true/false/1/0; insertion_priority accepts a
                                                 name (OPPORTUNISTIC, GUARANTEED, DYNAMIC) or its integer value; the rest,
                                                 including ramp_max_ramp_up_rate/ramp_max_ramp_down_rate, are integers.
+                                                ramp_max_ramp_up_rate/ramp_max_ramp_down_rate are in tenths of
+                                                %PL/sec (1000 disables ramp management).
                                                 Example: enable=on power_floor=70 insertion_priority=GUARANTEED ramp_max_ramp_up_rate=5
                                                 Each key is applied in order; processing stops at the first failure.
 
@@ -924,7 +926,9 @@ Requires 'sudo' privileges.
 
 Reset Arguments:
   -h, --help               show this help message and exit
-  -G, --gpureset           Reset the specified GPU
+  -G, --gpureset           Reset the specified GPU. If it is in an XGMI hive with other GPUs,
+                           the whole hive is reset, so you are asked to confirm before any
+                           GPU is reset.
   -c, --clocks             Reset clocks and overdrive to default
   -f, --fans               Reset fans to automatic (driver) control
   -p, --profile            Reset power profile back to default
@@ -1198,7 +1202,7 @@ Command Modifiers:
 ### amd-smi node
 
 Gets power and baseboard information for the node. Returns information for
-node 0 (OAM_ID 0) on the system. If no node argument is provided, all node
+node 0 on the system. If no node argument is provided, all node
 information except CUIDs will be displayed.
 
 ```shell-session
@@ -1222,6 +1226,13 @@ Command Modifiers:
   --loglevel LEVEL              Set the logging level from the possible choices:
                                    DEBUG, INFO, WARNING, ERROR, CRITICAL
 ```
+
+Board and baseboard temperatures that use the newer sensor layout, and `GPUBOARD_VDDIO_HBM_B`/`D`
+on tables of the older layout, report as not supported when
+`RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` is set in the environment. The same applies to the board
+temperatures in `amd-smi metric` and `amd-smi monitor`. The newer layout renumbers sensor IDs, so
+falling back to the older map would mislabel readings; `VDDIO_HBM_B`/`D` are exposed only via the
+revisioned support.
 
 This example shows `amd-smi node --tray` output on a system with a UALoE
 session active:
@@ -1361,7 +1372,9 @@ The default output includes the following sections:
   partition mode (compute/memory), GFX utilization, fan speed, and VRAM usage.
 - **Process table**: Lists all running GPU processes with GPU ID, PID, process
   name, GTT memory, VRAM memory, total memory usage, compute unit occupancy
-  percentage, and SDMA usage.
+  percentage, and SDMA usage, then a `GPU <n>: [<status>] Unable to get the
+  process list` row for each GPU whose processes cannot be read. It shows
+  `No running processes found` when there is neither.
 
 ```{note}
 Process Name may require elevated permissions. If running without `sudo`,
@@ -1727,7 +1740,7 @@ GPU: 0
             GTT_MEM: 128.0 MB
             CPU_MEM: 0.0 B
             VRAM_MEM: 4.0 GB
-        MEM: 4.13 GB
+        MEM_USAGE: 4.13 GB
         USAGE:
             GFX: 52345678 ns
             ENC: 0 ns
@@ -1747,6 +1760,42 @@ amd-smi process --gpu 0
 amd-smi process --pid 12345
 amd-smi process --name python3
 ```
+
+In a container that does not share the host's PID namespace (for example, one
+started without `docker run --pid=host`), `amd-smi process` lists only the
+container's processes, by their PIDs in the container, and `--pid` takes such a
+PID. The driver reports `CU_OCCUPANCY`, `EVICTED_TIME` and `SDMA_USAGE` by host
+PID only, so they show `N/A` there. Other users' processes are listed only when
+`amd-smi` has the `CAP_SYS_PTRACE` capability, as in a privileged container.
+Share the host's PID namespace to see host processes and these values.
+
+If the processes of a GPU cannot be read, `amd-smi process` shows
+`[<status>] Unable to get the process list` for that GPU, where `<status>` names
+the library status, such as `AMDSMI_STATUS_RETRY`. It still lists the other
+GPUs' processes and exits with that status's code, or with 204 when GPUs fail
+with different statuses. Without `--sort-by-pid`, the command instead stops
+with an error and lists no processes when only one GPU is queried (with
+`--gpu`, or because it is the only one) or when the status is
+`AMDSMI_STATUS_NO_PERM`. With `--sort-by-pid`, a GPU whose list cannot be read
+is left out of the output, with no message on the terminal, and the command
+fails with the first such GPU's status only when no GPU's list can be read.
+Without `--sort-by-pid`, `amd-smi monitor --process` instead shows that text in
+the process row of each such GPU, keeps that GPU's other values and the other
+GPUs, and sets its exit code as `amd-smi process` does; with one GPU it carries
+on, where `amd-smi process` stops. With several GPUs and `--sort-by-pid`, it
+leaves such a GPU out as `amd-smi process` does, and where no GPU's list can be
+read, it shows that text as the table's only row and sets its exit code, where
+`amd-smi process` fails. Wherever it would show that text,
+`AMDSMI_STATUS_NO_PERM` stops it with an error.
+`amd-smi` with no subcommand shows `GPU <n>: [<status>] Unable to get the
+process list` as a row of its process table, after the other GPUs' processes,
+and still shows the GPU table, on `AMDSMI_STATUS_NO_PERM` too. It also prints
+`[<status>] Unable to get the process list for GPU <n>` to standard error and
+exits with that status's code, or with 204 when GPUs fail with different
+statuses, except for `AMDSMI_STATUS_NOT_SUPPORTED` (listing processes is not
+supported, as under WSL, without `/proc`, or where a seccomp profile refuses a
+call it needs), which only the table row shows. Its JSON and CSV output list no
+processes for such a GPU.
 
 Use the `--general` flag to display only pid, process name, and memory usage, or
 `--engine` flag to display engine usage:
@@ -2032,6 +2081,12 @@ GPU: 0
 ~$ sudo amd-smi set --ampp-configure profile_5 PPT0_Limit=300
 ```
 
+Field names are opaque strings taken verbatim from the driver, matched
+case-insensitively -- `KEY` above may use any casing, including the
+upper-cased form the human-readable `FIELDS` block displays (e.g.
+`PPT0_LIMIT`), even though the driver's own name for that field is
+typically lowercase (`ppt0_limit`) on disk.
+
 `--ampp-configure` also accepts `@<path>` in place of `PROFILE_NAME
 KEY=VALUE ...`, restoring every writable profile with staged fields found in
 a JSON file for the current GPU in one call. The file must be shaped like
@@ -2061,7 +2116,7 @@ the remaining profiles.
   `N/A (AMPP is not supported on this ASIC/VBIOS)`.
 - `amd-smi set --ampp-activate` / `--ampp-configure` require root/`CAP_SYS_ADMIN`.
 - `--ampp-configure` may only target a slot listed in
-  `app_modes/config/writable_slot_mask`; use `amd-smi static --ampp` first to
+  `app_modes/config/writable_profile_mask`; use `amd-smi static --ampp` first to
   find writable profiles and their field names.
 
 ## Power Stabilization: HAWK insertion and Ramp Management
@@ -2082,8 +2137,8 @@ GPU: 0
         DELAY: 50 ms
         INSERTION_PRIORITY: GUARANTEED
         RAMP_ENABLED: True
-        RAMP_MAX_RAMP_UP_RATE: 10 %PL/sec
-        RAMP_MAX_RAMP_DOWN_RATE: 15 %PL/sec
+        RAMP_MAX_RAMP_UP_RATE: 10 tenths of %PL/sec
+        RAMP_MAX_RAMP_DOWN_RATE: 15 tenths of %PL/sec
         RAMP_MIN_TIME_AT_POWER_FLOOR: 5 sec
         RAMP_STOP_DELAY: 2 sec
 ```
@@ -2110,8 +2165,8 @@ KEY | Accepted values
 `delay` | Integer, milliseconds
 `insertion_priority` | `OPPORTUNISTIC`, `GUARANTEED`, `DYNAMIC` (by name), or the integer value
 `ramp_enable` | `0`/`1`, `on`/`off`, `true`/`false`
-`ramp_max_ramp_up_rate` | Integer, %PL/sec (100 disables ramp-up management)
-`ramp_max_ramp_down_rate` | Integer, %PL/sec (100 disables ramp-down management)
+`ramp_max_ramp_up_rate` | Integer, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Integer, tenths of %PL/sec (1000 disables ramp-down management)
 `ramp_min_time_at_power_floor` | Integer, seconds
 `ramp_stop_delay` | Integer, seconds
 

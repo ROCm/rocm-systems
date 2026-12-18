@@ -371,6 +371,78 @@ fn isa_get_info_ignores_index_for_other_attributes() {
 
 #[test]
 #[ignore = "requires a qualified GPU and KFD runtime"]
+fn native_isa_and_cache_queries_match_agent_and_buffer_contracts() {
+    use crate::api::memory::pool::hsa_cache_get_info;
+
+    assert_eq!(hsa_init(), SUCCESS);
+    let (expected_isa, expected_cache) = {
+        let guard = lock().unwrap();
+        let agents = &guard.as_ref().unwrap().agents;
+        let gpu = &agents.gpus[0];
+        (
+            isa_name(&gpu.info(), gpu.xnack_enabled, 0).unwrap(),
+            agents.caches[0].name.clone(),
+        )
+    };
+    let isa = HsaIsa { handle: ISA_BASE };
+    let cache = HsaCache { handle: CACHE_BASE };
+    let agent = HsaAgent {
+        handle: GPU_AGENT_BASE,
+    };
+    for (convention, attribute) in [
+        (3, AGENT_INFO_WAVEFRONT_SIZE),
+        (4, AMD_AGENT_INFO_MAX_WAVES_PER_CU),
+    ] {
+        let mut expected = 0_u32;
+        let mut actual = 0_u32;
+        // SAFETY: Both queries return a u32 for these attributes.
+        unsafe {
+            assert_eq!(
+                hsa_agent_get_info(agent, attribute, (&raw mut expected).cast()),
+                SUCCESS
+            );
+            assert_eq!(
+                hsa_isa_get_info(isa, convention, 0, (&raw mut actual).cast()),
+                SUCCESS
+            );
+        }
+        assert_eq!(actual, expected);
+    }
+    let mut length = 0_u32;
+    let mut isa_bytes = vec![0xff_u8; expected_isa.len() + 1];
+    let mut cache_bytes = vec![0xff_u8; expected_cache.len() + 1];
+    // SAFETY: Both names have a spare byte beyond their required extent.
+    unsafe {
+        assert_eq!(
+            hsa_isa_get_info_alt(isa, ISA_INFO_NAME_LENGTH, (&raw mut length).cast()),
+            SUCCESS
+        );
+        assert_eq!(length as usize, expected_isa.len());
+        assert_eq!(
+            hsa_isa_get_info_alt(isa, ISA_INFO_NAME, isa_bytes.as_mut_ptr().cast()),
+            SUCCESS
+        );
+        assert_eq!(isa_bytes.pop(), Some(0xff));
+        assert_eq!(isa_bytes, expected_isa.as_bytes());
+
+        assert_eq!(
+            hsa_cache_get_info(cache, CACHE_INFO_NAME_LENGTH, (&raw mut length).cast()),
+            SUCCESS
+        );
+        assert_eq!(length as usize + 1, expected_cache.len());
+        assert_eq!(
+            hsa_cache_get_info(cache, CACHE_INFO_NAME, cache_bytes.as_mut_ptr().cast()),
+            SUCCESS
+        );
+        assert_eq!(cache_bytes.pop(), Some(0xff));
+        assert_eq!(cache_bytes.last(), Some(&0));
+        assert_eq!(cache_bytes, expected_cache.as_ref());
+    }
+    assert_eq!(hsa_shut_down(), SUCCESS);
+}
+
+#[test]
+#[ignore = "requires a qualified GPU and KFD runtime"]
 /// Verifies that native clock queries return live GPU values.
 fn native_clock_queries_return_live_gpu_values() {
     assert_eq!(hsa_init(), SUCCESS);
