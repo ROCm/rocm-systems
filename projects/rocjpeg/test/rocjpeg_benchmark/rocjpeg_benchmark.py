@@ -173,14 +173,18 @@ BUSY_FIELDS = [
 # A run with fewer samples than this in the sampler's steady window gets a warning that its busy values are unreliable
 MIN_BUSY_SAMPLES = 5
 
-def stop_with_parent():
+def stop_with_parent(parent):
     """
-    Runs in the sampler's process before it starts (preexec_fn). Linux then sends the sampler SIGTERM if this script
-    dies without stopping it, e.g. when it is killed, and the sampler writes its summary and exits instead of sampling
-    until it is killed itself. Best effort: without prctl the sampler is still stopped by every normal exit.
+    Runs in the sampler's process before it starts (preexec_fn), parent being the PID of this script. Linux then sends
+    the sampler SIGTERM if this script dies without stopping it, e.g. when it is killed, and the sampler writes its
+    summary and exits instead of sampling until it is killed itself. Best effort: without prctl the sampler is still
+    stopped by every normal exit.
     """
     if _prctl is not None:
         _prctl(1, int(signal.SIGTERM))  # PR_SET_PDEATHSIG
+    if os.getppid() != parent:
+        # This script died before prctl ran, so no signal will come: exit before the sampler starts
+        os._exit(1)
 
 class EngineBusy:
     """
@@ -259,8 +263,10 @@ class EngineBusy:
         log = open(csv_path + '.log', 'w')
         cmd = [sys.executable, SAMPLER_SCRIPT, '--rocm-path', self.rocm_path, '--gpu', self.smi_gpu(pci),
                '--out', csv_path, '--pidfile', pidfile]
+        parent = os.getpid()
         try:
-            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, preexec_fn=stop_with_parent)
+            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                    preexec_fn=lambda: stop_with_parent(parent))
         except Exception:
             log.close()
             raise
