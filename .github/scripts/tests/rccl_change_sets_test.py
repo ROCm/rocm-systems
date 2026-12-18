@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 sys.path.insert(0, os.fspath(Path(__file__).parent))
 import rccl_change_sets as sets
+from ci_utils import matches_paths
 from workflow_filters import DEFAULT_TYPES, STATUS_ONLY_IFS, pull_request_trigger
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -25,8 +26,7 @@ EXAMPLES = {
             "projects/rccl/test/host/CMakeLists.txt",
             "projects/rccl/test/host/run_host_tests.sh",
             "projects/rccl/test/host/fakes/os_fakes.cc",
-            "projects/rccl/test/test_categories_micro.yaml",
-            "projects/rccl/test/test_categories_micro_net.yaml",
+            "projects/rccl/test/test_categories_host_all.yaml",
         ],
         [
             "projects/rccl/test/host",
@@ -38,8 +38,8 @@ EXAMPLES = {
             "projects/rccl/test/test_categories.yaml",
             "projects/rccl/test/test_categories_fixtures.yaml",
             "projects/rccl/test/test_categories_mpi.yaml",
-            "projects/rccl/test/test_categories_micro.yml",
-            "projects/rccl/test/test_categories_microbench.yaml",
+            "projects/rccl/test/test_categories_host_all.yml",
+            "projects/rccl/test/test_categories_host_allx.yaml",
         ],
     ),
     "test runner": (
@@ -97,6 +97,8 @@ class CoverageWorkflowTest(unittest.TestCase):
         for rule in sets.COVERAGE_RULES:
             with self.subTest(rule=rule.name):
                 trigger = pull_request_trigger(REPO_ROOT / rule.workflow)
+                if rule.therock and not trigger.branches:
+                    continue  # TheRock Multi-Arch CI runs on PRs to every branch.
                 self.assertTrue(trigger.branches, f"{rule.workflow}: no branches")
                 self.assertLessEqual(set(rule.branches), trigger.branches)
 
@@ -105,12 +107,25 @@ class CoverageWorkflowTest(unittest.TestCase):
             with self.subTest(rule=rule.name):
                 trigger = pull_request_trigger(REPO_ROOT / rule.workflow)
                 self.assertLessEqual(DEFAULT_TYPES, trigger.types)
+                if rule.therock:
+                    # Its job-level ifs follow TheRock's own selection; what can
+                    # skip TheRock for a path is TheRockSkipTest's concern.
+                    continue
                 self.assertLessEqual(
                     set(trigger.ifs), STATUS_ONLY_IFS, "an if: can skip the tests"
                 )
 
+    def test_therock_workflow_has_no_path_filter(self):
+        for rule in sets.COVERAGE_RULES:
+            if rule.therock:
+                with self.subTest(rule=rule.name):
+                    trigger = pull_request_trigger(REPO_ROOT / rule.workflow)
+                    self.assertEqual(trigger.paths, [])
+
     def test_workflow_paths_include_rule_patterns(self):
         for rule in sets.COVERAGE_RULES:
+            if rule.therock:
+                continue  # No paths filter: test_therock_workflow_has_no_path_filter.
             paths = pull_request_trigger(REPO_ROOT / rule.workflow).paths
             prefixes = [p.removesuffix("**") for p in paths if p.endswith("/**")]
             for pattern in rule.patterns:
@@ -122,23 +137,24 @@ class CoverageWorkflowTest(unittest.TestCase):
 
 
 class TheRockSkipTest(unittest.TestCase):
-    """skip-ci-config.toml may skip TheRock CI for RCCL tests only where a
+    """skip-ci-config.toml must not skip TheRock CI for paths a `therock` rule
+    says TheRock covers, and may skip it for RCCL tests only where another
     COVERAGE_RULES workflow runs them instead."""
-
-    SKIPPED_RULE = "host-only unit tests"
 
     def setUp(self):
         with open(REPO_ROOT / ".github/skip-ci-config.toml", "rb") as f:
             self.skip_patterns = set(tomllib.load(f)["skip_ci"]["common"])
 
-    def test_host_only_rule_skips_therock(self):
-        (rule,) = [r for r in sets.COVERAGE_RULES if r.name == self.SKIPPED_RULE]
-        for pattern in rule.patterns:
-            with self.subTest(pattern=pattern):
-                self.assertIn(pattern, self.skip_patterns)
+    def test_therock_rules_are_not_skipped(self):
+        for rule in sets.COVERAGE_RULES:
+            if not rule.therock:
+                continue
+            for path in EXAMPLES[rule.name][0]:
+                with self.subTest(rule=rule.name, path=path):
+                    self.assertFalse(matches_paths([path], self.skip_patterns))
 
     def test_rccl_test_skips_are_covered(self):
-        covered = {p for r in sets.COVERAGE_RULES for p in r.patterns}
+        covered = {p for r in sets.COVERAGE_RULES if not r.therock for p in r.patterns}
         for pattern in self.skip_patterns:
             if pattern.startswith("projects/rccl/test/"):
                 with self.subTest(pattern=pattern):
