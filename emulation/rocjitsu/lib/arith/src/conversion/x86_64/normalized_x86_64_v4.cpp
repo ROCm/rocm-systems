@@ -73,6 +73,8 @@ void normalized_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const 
         result = _mm512_or_si512(_mm512_andnot_si512(selected, original),
                                  _mm512_sll_epi32(result, shift));
       }
+    } else if (half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
+      result = _mm512_slli_epi32(result, 16);
     } else {
       auto vb = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane));
       auto high = normalized<Unsigned, half>(vb, mode >> 1, flush_input);

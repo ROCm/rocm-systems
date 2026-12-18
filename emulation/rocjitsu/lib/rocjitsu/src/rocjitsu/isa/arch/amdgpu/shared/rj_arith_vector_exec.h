@@ -1201,7 +1201,9 @@ inline void execute_move32(Inst &inst, Wavefront &wave, const Operand &destinati
       }
       for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
         if (exec_mask & (uint64_t{1} << lane)) {
-          sdwa::write_lane(inst, wave, destination, lane, result[lane]);
+          // MOVREL resolves a new primary destination using M0.
+          sdwa::write_selected_lane(wave, destination, lane, result[lane], inst.sdwa_dst_sel_,
+                                    inst.sdwa_dst_unused_);
         }
       }
       return;
