@@ -28,6 +28,9 @@ using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
 
+// Bytes of the single-node DDA IPC scratch per communicator: unset (-1) DDA_IPC_BUFFER_SIZE, 0 off (no DDA IPC).
+RCCL_PARAM(DdaIpcBufferSize, "DDA_IPC_BUFFER_SIZE", -1);
+
 // Banked DDA IPC scratch: unset (-1) follows the arch table (ddaIpcBankedScratch), 0 off, any other non-zero value on.
 RCCL_PARAM(DdaIpcBankedScratch, "DDA_IPC_BANKED_SCRATCH", -1);
 
@@ -94,8 +97,14 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     }
   }
 
-  size_t bytes = DDA_IPC_BUFFER_SIZE;
+  // Every rank allocates the smallest size any rank asks for (RCCL_DDA_IPC_BUFFER_SIZE), so they agree on
+  // ddaScratchBytes and with it on which messages take DDA, and on where the staging banks start.
+  std::vector<uint64_t> requested(kDdaNranks, 0);
+  requested[comm->rank] = nccl_dda_detail::ddaIpcScratchRequestBytes(rcclParamDdaIpcBufferSize());
+  NCCLCHECK(bootstrapAllGather(comm->bootstrap, requested.data(), sizeof(uint64_t)));
+  const size_t bytes = nccl_dda_detail::ddaIpcAgreedScratchBytes(requested.data(), kDdaNranks);
   if (bytes == 0) {
+    INFO(NCCL_INIT, "ncclDdaIpcCommInit: RCCL_DDA_IPC_BUFFER_SIZE=0 on a rank, skipping DDA IPC");
     return ncclSuccess;
   }
 
@@ -163,7 +172,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   }
 
   const bool archBanked = comm->archThresholds != nullptr && comm->archThresholds->ddaIpcBankedScratch;
-  const bool wantBanked = rcclParamDdaEnable() &&
+  const bool wantBanked = rcclParamDdaEnable() && nccl_dda_detail::ddaIpcScratchFitsBanks(bytes) &&
                           nccl_dda_detail::ddaIpcBankedScratchWanted(rcclParamDdaIpcBankedScratch(), archBanked);
 
   // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: ready.

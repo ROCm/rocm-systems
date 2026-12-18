@@ -2059,6 +2059,28 @@ threshold table introduced for gfx1250.
       - | ``1``: Use the TDM (default).
         | ``0``: Use vector loads and stores.
 
+    * - | ``RCCL_DDA_IPC_BUFFER_SIZE``
+        | Size in bytes of the DDA IPC scratch that every single-node, 8-rank
+          communicator on gfx950 and gfx942 allocates at init and keeps until it
+          is destroyed. The DDA IPC tiers and the Copy Engine scratch path
+          (CE-scratch) stage through it, so a message must fit in it to take them;
+          a larger message takes the next tier. With banked scratch
+          (``RCCL_DDA_IPC_BANKED_SCRATCH``), the top 16 MiB hold the two staging
+          banks and the payload is the rest; a scratch of 16 MiB or less runs
+          unbanked. The default covers every DDA IPC limit in the gfx950 and gfx942
+          architecture tables (128 MiB for ``ncclAllReduce`` and
+          ``ncclReduceScatter`` on gfx950) and the banks. With
+          ``NCCL_CTA_POLICY=2``, unregistered ``ncclAllGather`` and
+          ``ncclAlltoAll`` larger than the payload run a kernel instead of
+          CE-scratch; register the buffers or raise this size to keep them on the
+          Copy Engine. ``RCCL_DDA_ENABLE=0`` keeps the scratch for CE-scratch; set
+          this variable to ``0`` to allocate none. Rounded up to 4 KiB. Every rank
+          allocates the smallest size any rank asks for, so the ranks agree on
+          which messages fit.
+      - | ``150994944`` (144 MiB, default)
+        | ``0``: No scratch; the DDA IPC path is not set up, and DDA IPC and
+          CE-scratch are not used.
+
     * - | ``RCCL_DDA_IPC_BANKED_SCRATCH``
         | Banked scratch for single-node DDA IPC flat ``ncclAllReduce``,
           ``ncclAllGather``, ``ncclReduceScatter``, ``ncclAllToAll`` and
