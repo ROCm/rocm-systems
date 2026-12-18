@@ -160,11 +160,11 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
       return Result::failure();
     }
   }
-  // Native inspection establishes a complete valid original before any local
-  // qualification failure can be treated as an unsupported entry.
+  // Validate the whole original against the preparation limits before any
+  // per-entry qualification failure can be treated as an unsupported entry.
   util::StringDiagnostic diagnostic;
   const FailureOr<NativeImageInventory> inventory =
-      inspect_native_image(original, target.name, diagnostic.emitter());
+      inspect_preparation_input(original, target.name, diagnostic.emitter());
   if (inventory.failed()) {
     error = {
         .code = InputErrorCode::InvalidImage, .text_offset = {}, .message = diagnostic.message()};

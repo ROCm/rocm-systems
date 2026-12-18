@@ -7,14 +7,15 @@
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/consan/contract.h"
+#include "rocjitsu/code/consan/image/facts.h"
 #include "rocjitsu/code/consan/target.h"
 
 #include <bit>
 #include <cstring>
 #include <limits>
 #include <optional>
-#include <set>
 #include <string>
+#include <utility>
 
 namespace rocjitsu::consan {
 namespace {
@@ -63,12 +64,13 @@ uint32_t hidden_argument_width(std::string_view kind, uint32_t code_object_abi) 
 }
 
 bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
-           const amdhsa::MetadataDocument &document, MetadataResources &resources,
-           MetadataPolicy policy) {
+           const ImageMetadata &metadata, MetadataResources &resources, MetadataPolicy policy) {
   const bool native_original = policy == MetadataPolicy::NativeOriginal;
+  const amdhsa::MetadataDocument &document = metadata.document();
   if (!document.matches_image(image) ||
       document.node_count() >
-          (native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit)) {
+          (native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit) ||
+      metadata.kernel_count() > (native_original ? kNativeImageEntryLimit : kImageEntryLimit)) {
     return false;
   }
   Elf64_Ehdr header{};
@@ -101,24 +103,7 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                                              : !matches_target(root, target->name)) {
     return false;
   }
-  const amdhsa::MetadataValue *kernels = root.field("amdhsa.kernels");
-  if (kernels == nullptr || kernels->kind != amdhsa::MetadataValue::Kind::Array ||
-      kernels->array.empty() ||
-      kernels->array.size() > (native_original ? kNativeImageEntryLimit : 1024)) {
-    return false;
-  }
-  const amdhsa::MetadataValue *selected = nullptr;
-  std::set<std::string_view> names;
-  for (const amdhsa::MetadataValue &candidate : kernels->array) {
-    const amdhsa::MetadataValue *name = candidate.field(".name");
-    if (name == nullptr || name->kind != amdhsa::MetadataValue::Kind::String ||
-        !names.insert(name->string).second) {
-      return false;
-    }
-    if (name->string == kernel.kernel_name) {
-      selected = &candidate;
-    }
-  }
+  const amdhsa::MetadataValue *selected = metadata.find_kernel(kernel.kernel_name);
   if (selected == nullptr) {
     return false;
   }
@@ -260,29 +245,60 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
 
 } // namespace
 
-FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
-                                              const KernelDescriptorInfo &kernel,
-                                              std::string *error, MetadataPolicy policy) {
-  const size_t node_limit = policy == MetadataPolicy::NativeOriginal
-                                ? kNativeMetadataNodeLimit
-                                : amdhsa::kDefaultMetadataNodeLimit;
-  const FailureOr<amdhsa::MetadataDocument> document =
-      amdhsa::MetadataDocument::parse(image, nullptr, node_limit);
-  if (document.failed()) {
-    if (error != nullptr) {
-      *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
-    }
+FailureOr<ImageMetadata> ImageMetadata::index(amdhsa::MetadataDocument document,
+                                              size_t entry_limit) {
+  const amdhsa::MetadataValue *kernels = document.root().field("amdhsa.kernels");
+  if (kernels == nullptr || kernels->kind != amdhsa::MetadataValue::Kind::Array ||
+      kernels->array.empty() || kernels->array.size() > entry_limit) {
     return Result::failure();
   }
-  return inspect_metadata(image, kernel, document.value(), error, policy);
+  ImageMetadata metadata;
+  for (size_t index = 0; index < kernels->array.size(); ++index) {
+    const amdhsa::MetadataValue *name = kernels->array[index].field(".name");
+    if (name == nullptr || name->kind != amdhsa::MetadataValue::Kind::String ||
+        !metadata.kernels_.emplace(name->string, index).second) {
+      return Result::failure();
+    }
+  }
+  metadata.document_ = std::move(document);
+  return metadata;
+}
+
+const amdhsa::MetadataValue *ImageMetadata::find_kernel(std::string_view name) const {
+  const std::map<std::string_view, size_t>::const_iterator found = kernels_.find(name);
+  if (found == kernels_.end()) {
+    return nullptr;
+  }
+  return &document_.root().field("amdhsa.kernels")->array[found->second];
 }
 
 FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
                                               const KernelDescriptorInfo &kernel,
-                                              const amdhsa::MetadataDocument &document,
                                               std::string *error, MetadataPolicy policy) {
+  const bool native_original = policy == MetadataPolicy::NativeOriginal;
+  const size_t node_limit =
+      native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit;
+  FailureOr<amdhsa::MetadataDocument> document =
+      amdhsa::MetadataDocument::parse(image, nullptr, node_limit);
+  if (document.succeeded()) {
+    const FailureOr<ImageMetadata> metadata = ImageMetadata::index(
+        std::move(document.value()), native_original ? kNativeImageEntryLimit : kImageEntryLimit);
+    if (metadata.succeeded()) {
+      return inspect_metadata(image, kernel, metadata.value(), error, policy);
+    }
+  }
+  if (error != nullptr) {
+    *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
+  }
+  return Result::failure();
+}
+
+FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
+                                              const KernelDescriptorInfo &kernel,
+                                              const ImageMetadata &metadata, std::string *error,
+                                              MetadataPolicy policy) {
   MetadataResources resources;
-  if (!parse(image, kernel, document, resources, policy)) {
+  if (!parse(image, kernel, metadata, resources, policy)) {
     if (error != nullptr) {
       *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
     }
