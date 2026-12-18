@@ -584,7 +584,9 @@ static smi_nic_status_t get_nic_rdma_dev_info(smi_nic_ctx_t ctx, uint64_t device
     return SMI_NIC_STATUS_NO_DATA;
   }
 
-  *info = {};
+  // memset, not `*info = {}`: unoptimized Clang builds would put a 558 KiB temporary of the
+  // struct in this function's frame, which is reserved on every call.
+  std::memset(info, 0, sizeof(*info));
 
   uint8_t rdma_count = 0;
   bool driver_not_loaded = false;
