@@ -995,7 +995,7 @@ QueueController::has_retirement_timeout(hsa_agent_t agent) const
         auto write_itr = queues.begin();
         for(auto itr = queues.begin(); itr != queues.end(); ++itr)
         {
-            if((*itr)->async_in_flight() == 0)
+            if((*itr)->active_async_packets() == 0)
             {
                 drained.emplace_back(std::move(*itr));
             }
