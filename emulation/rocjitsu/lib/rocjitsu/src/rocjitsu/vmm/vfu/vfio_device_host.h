@@ -287,13 +287,19 @@ private:
   /// mapping or all overlapping peer grants through the memory effect.
   /// The operation returns true if it wrote the word.
   template <typename Effect>
-  [[nodiscard]] simdojo::DmaAccessOutcome
-  with_atomic_word(uint64_t guest_phys, uint32_t width, simdojo::DmaAccess access, Effect effect);
+  std::optional<simdojo::DmaAccessOutcome> with_local_bar(uint64_t address, std::size_t length,
+                                                          std::unique_lock<std::mutex> &state_lock,
+                                                          Effect effect);
+  template <typename Effect, typename VramEffect>
+  [[nodiscard]] simdojo::DmaAccessOutcome with_atomic_word(uint64_t guest_phys, uint32_t width,
+                                                           simdojo::DmaAccess access, Effect effect,
+                                                           VramEffect vram_effect);
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
                        std::shared_ptr<simdojo::PciTransportSession> closing_session);
   [[nodiscard]] bool target_quiesce_drained() const noexcept;
   void end_target_quiesce() noexcept;
+  void finish_bar_access(std::unique_lock<std::recursive_mutex> &host_lock);
 
   const std::string socket_path_;
   simdojo::PciDevice &device_;
@@ -318,7 +324,14 @@ private:
   /// @brief Completed client disconnects, retained across new attachments.
   uint64_t completed_disconnects_ = 0;
   std::optional<simdojo::ResetKind> pending_reset_;
-  std::function<void()> bar_completion_; // Used only by the serving thread.
+  // A single register command can be posted or retiring at a time. The
+  // serving thread runs its effect outside both host locks. GPU status reads
+  // and DMA remain available while a command waits for an issuing worker.
+  struct BarCompletion {
+    std::shared_ptr<simdojo::PciTransportSession> session;
+    std::function<void()> finish;
+  };
+  std::optional<BarCompletion> bar_completion_;
   /// @brief The sinks this host offers, published to the device as one object.
   ///
   /// @details Lives here so its lifetime is the host's: the device holds a
@@ -363,6 +376,11 @@ private:
   /// empty it: the client stays attached, and the library keeps its windows
   /// mapped without announcing them again.
   GuestRegionMap guest_regions_;
+
+  /// Every descriptorless DMA map reserves its IOVA against local BAR
+  /// decoding, including a declined or read-only peer map. Only inspected
+  /// under state_mutex_, never by the mapped RAM fast path.
+  GuestRegionMap descriptorless_regions_;
   /// @brief Excludes window withdrawal from copies that bypass libvfio-user.
   ///
   /// @details Held shared for as long as a copy reads @ref guest_regions_ or

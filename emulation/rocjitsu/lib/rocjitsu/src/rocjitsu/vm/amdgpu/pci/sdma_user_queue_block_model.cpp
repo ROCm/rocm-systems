@@ -227,10 +227,12 @@ void SdmaUserQueueBlockModel::retire(uint32_t index, uint64_t generation) {
   (void)registers_.write(0, layout_.bank(index) + layout_.status, layout_.idle);
 }
 
-amdgpu::QueueHandle SdmaUserQueueBlockModel::capture_doorbell(uint64_t offset, uint64_t value,
-                                                              std::size_t width) {
+std::optional<amdgpu::QueueHandle> SdmaUserQueueBlockModel::capture_doorbell(uint64_t offset,
+                                                                             uint64_t value,
+                                                                             std::size_t width,
+                                                                             bool gpu_issuer) {
   if (width != 4 && width != 8) {
-    return {};
+    return amdgpu::QueueHandle{};
   }
   const std::lock_guard lock(slots_mutex_);
   for (Slot &slot : slots_) {
@@ -241,11 +243,16 @@ amdgpu::QueueHandle SdmaUserQueueBlockModel::capture_doorbell(uint64_t offset, u
       return slot.handle;
     }
     if (slot.phase == Phase::Idle || slot.phase == Phase::Binding) {
+      if (gpu_issuer) {
+        // A GPU store can retry. Keep the BAR bytes and the producer unchanged
+        // until the target queue is ready to accept this transaction.
+        return std::nullopt;
+      }
       // KFD enables the doorbell before sampling WPTR and setting RB_ENABLE.
       slot.pending_producer = std::max(slot.pending_producer, value);
     }
   }
-  return {};
+  return amdgpu::QueueHandle{};
 }
 
 DoorbellDisposition SdmaUserQueueBlockModel::submit_doorbell(amdgpu::QueueHandle handle,

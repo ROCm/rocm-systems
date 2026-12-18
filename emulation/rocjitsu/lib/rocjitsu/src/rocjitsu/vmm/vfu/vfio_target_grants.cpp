@@ -80,7 +80,13 @@ void VfioQuiesceWake::notify_if_waiting() noexcept {
   // The producer drops its last gate permit before taking this lock. Either
   // the ensuing drain check observes that drop, or the waiter is already armed.
   const std::lock_guard lock(mutex_);
-  if (!waiting_ || fd_ < 0) {
+  if (waiting_) {
+    notify();
+  }
+}
+
+void VfioQuiesceWake::notify() noexcept {
+  if (fd_ < 0) {
     return;
   }
   const uint64_t one = 1;
