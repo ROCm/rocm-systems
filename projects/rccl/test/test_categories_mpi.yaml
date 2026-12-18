@@ -526,9 +526,11 @@ test_categories:
       - "DdaAlltoAllInPlaceMPI.*"
       - "DdaAlltoAllPeerColumnsMPI.*"
       - "DdaAlltoAllLLBankMPI.*"
+      - "DdaScratchRegionsMPI.*"
       - "DdaFabricBlockCap.*"
       - "DdaFabricBarrierStress.*"
       - "DdaMPI_AllGather.*"
+      - "DdaAllGatherHierMPI.*"
       - "DdaIpcMPI_IndexData.*"
       - "DdaIpcMPI_Simple.*"
       - "DdaIpcMPI_Numerics.*"
@@ -680,6 +682,28 @@ test_categories:
       - "RCCL_DDA_LL=0"
       - "RCCL_DDA_LL128=0"
       - "RCCL_DDA_THRESHOLD=67108864"
+  # RCCL_DDA_AG_HIER is off by default and RCCL_PARAM caches it, so the categories below set it before launch. The
+  # hierarchical AllGather receives 1.5x the fabric scratch to run in rounds. With the default 512 MiB scratch that
+  # is past its 512 MiB window on 4 or more nodes; a 64 MiB scratch keeps it inside.
+  standard_env_dda_ag_hier:
+    description: "Hierarchical DDA fabric AllGather (gfx1250 DPX) with RCCL_DDA_AG_HIER=1. A receive of 1.5x the default scratch is past the 512 MiB window on 4 or more nodes; those ranks skip."
+    test_patterns:
+      - "DdaAllGatherHierMPI.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "RCCL_DDA_AG_HIER=1"
+  standard_env_dda_ag_hier_small_scratch:
+    description: "Hierarchical DDA fabric AllGather (gfx1250 DPX) in rounds over a 64 MiB scratch, alone and followed by AllGather LL and LL128. RCCL_DDA_AG_HIER=1 because the tier is off by default."
+    test_patterns:
+      - "DdaAllGatherHierMPI.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "RCCL_DDA_AG_HIER=1"
+      - "RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE=67108864"
   # The gfx1250 tables can leave no SIMPLE window for these collectives under the default tiers (SPX keeps the
   # AllGather VMM tier off, and below 8 ranks its AllReduce LL tier reaches past the VMM tier), so the cases skip there.
   # A 64 KiB LL tier and RCCL_DDA_THRESHOLD give every rank count a SIMPLE window above LL, while AllToAll keeps an LL
@@ -1124,6 +1148,8 @@ execution_settings:
     standard_env_dda_fp8_ll128: 1200
     standard_env_dda_fp8_ll128_twoshot: 1200
     standard_env_dda_fp8_vmm: 1200
+    standard_env_dda_ag_hier: 1200
+    standard_env_dda_ag_hier_small_scratch: 1200
     standard_env_dda_a2a_push: 1200
     standard_env_dda_a2a_push_vector: 1200
     standard_env_dda_a2a_push_all_peer: 1200

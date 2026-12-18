@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu {
@@ -58,6 +59,30 @@ public:
   uint8_t minor = 0;
   uint8_t revision = 0;
   std::vector<uint64_t> register_bases; ///< Where its registers start.
+
+  [[nodiscard]] constexpr bool is(IpHardwareId id, uint8_t major_version, uint8_t minor_version,
+                                  uint8_t rev) const {
+    return hardware_id == id && major == major_version && minor == minor_version && revision == rev;
+  }
+};
+
+/// The same IP revision selects register behavior and is published in discovery.
+class IpBlockVersion {
+public:
+  IpHardwareId id;
+  uint8_t major;
+  uint8_t minor;
+  uint8_t revision;
+
+  bool operator==(const IpBlockVersion &) const = default;
+
+  [[nodiscard]] constexpr bool matches(const IpBlock &block) const {
+    return block.is(id, major, minor, revision);
+  }
+
+  [[nodiscard]] IpBlock instance(uint8_t index, std::vector<uint64_t> bases) const {
+    return {id, index, major, minor, revision, std::move(bases)};
+  }
 };
 
 /// @brief Compute topology consumed from the discovery binary's GC-info table.
@@ -78,6 +103,8 @@ struct GraphicsDiscoveryInfo {
   uint32_t lds_size_kb = 0;                    ///< LDS capacity per CU, in KiB.
   uint32_t shader_complexes_per_engine = 0;    ///< Shader complexes in one engine.
   uint32_t packers_per_shader_complex = 0;     ///< Packers in one shader complex.
+  uint32_t tcp_size_per_cu_kb = 0;             ///< GC-info v2.1 vector L1 size per CU in KiB.
+  uint32_t tcc_size_kb = 0;                    ///< GC-info v2.1 L2 size per XCD in KiB.
 };
 
 /// @brief Everything a generated table describes.

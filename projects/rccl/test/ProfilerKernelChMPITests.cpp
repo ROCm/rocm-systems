@@ -1174,7 +1174,9 @@ void ProfilerKernelChMPITest::runGinCollectivePhases(bool reduceScatter)
         SCOPED_TRACE("call " + std::to_string(call));
         for(size_t i = 0; i < sendCount; ++i) send[i] = pattern(rank, call, i);
         ASSERT_MPI_EQ(hipSuccess, hipMemcpy(symSend_, send.data(), sendCount * sizeof(float), hipMemcpyHostToDevice));
-        ASSERT_MPI_EQ(hipSuccess, hipMemset(symRecv_, 0xff, recvCount * sizeof(float)));
+        ASSERT_MPI_EQ(hipSuccess, hipMemsetAsync(symRecv_, 0xff, recvCount * sizeof(float), stream));
+        // Finish the fill before the barrier lets peers write into this buffer.
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(stream));
         MPI_Barrier(MPI_COMM_WORLD);
         const ncclResult_t result = reduceScatter
             ? ncclReduceScatter(symSend_, symRecv_, kCount, ncclFloat32, ncclSum, comm, stream)

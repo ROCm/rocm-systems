@@ -886,10 +886,32 @@ memory:
     <<: *level_default
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_Functional: *level_default
+  Unit_hipMemcpyBatchAsync_AdjacentEntries:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_FailIdx:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_FailIdx_Swap:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_Ops:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_IndividualHints:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_CrossesCutoff:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_Graph:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_NestedBufferViews:
     <<: *level_default
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_LargeBatch: *level_default
+  Unit_hipMemcpyBatchAsync_D2D_ManyMemoryObjects: *level_default
   Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy:
     <<: *level_default
     tags: [transfer]
@@ -2492,6 +2514,9 @@ memory:
   Unit_hipMemDiscardAndPrefetchBatchAsync_ParitySeparateCalls: *level_default
   Unit_hipMemDiscardAndPrefetchBatchAsync_Atomicity: *level_default
   Unit_hipDrvMemDiscardAndPrefetchBatchAsync_SingleBuffer: *level_default
+  Unit_hipMemGetInfo_ConsistentAcrossConcurrentInit:
+    <<: *level_default
+    tags: [query, P1]
   Unit_hipMemGetInfo_FreeLessThanTotal:
     <<: *level_default
     disabled:

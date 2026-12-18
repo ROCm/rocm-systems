@@ -520,14 +520,28 @@ bool PeerMemoryFabric::can_route(uint32_t requester_gpu_id, uint32_t owner_gpu_i
   return unique_route(requester_gpu_id, owner_gpu_id) != nullptr;
 }
 
+bool PeerMemoryFabric::supports_functional_atomic(uint32_t requester_gpu_id,
+                                                  uint32_t owner_gpu_id) const {
+  const auto *route = unique_route(requester_gpu_id, owner_gpu_id);
+  return route && route->functional_atomics;
+}
+
 bool PeerMemoryFabric::allows_functional_atomic(uint32_t requester_gpu_id,
                                                 uint32_t owner_gpu_id) const {
-  const auto *route = unique_route(requester_gpu_id, owner_gpu_id);
-  if (!route || !route->functional_atomics) {
+  if (!supports_functional_atomic(requester_gpu_id, owner_gpu_id)) {
     return false;
   }
   std::lock_guard lock(state_->mutex);
   return state_->accepting;
+}
+
+void PeerMemoryFabric::publish_peer_atomic_write(uint64_t owner_offset, size_t size) const {
+  // Like ordinary VFIO peer effects, cover every retained domain. GPU
+  // IDs do not index this vector. Publishing a line epoch takes no cache
+  // locks while the transport and the target admission are held.
+  for (const auto &domain : coherence_domains_) {
+    domain->publish_local_backing_write(owner_offset, size);
+  }
 }
 
 PeerMemoryFabric::PreparedTransfer PeerMemoryFabric::prepare(
