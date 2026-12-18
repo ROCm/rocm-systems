@@ -6,6 +6,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added a pending memory partition (NPS) mode indicator**.  
+  - `amd-smi partition --memory` gains `PENDING_PARTITION` and `PENDING_ACTION` columns, and `amd-smi set --memory-partition` reports the real pending state (`DRIVER_RELOAD` or `SYSTEM_REBOOT`) instead of always suggesting a driver reload. `amdsmi_get_gpu_memory_partition_config()` gains `pending_mp_mode` and `pending_action` fields (Python: `pending_mp_mode` and `pending_action` dict keys).
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  

@@ -1811,12 +1811,38 @@ class SetValueCommands:
                     )
                     if memory_dict["current"] == args.memory_partition:
                         # Requesting the current mode cancels a pending change: nothing to reload.
-                        out = (
-                            f"Memory partition is already {args.memory_partition}; "
-                            "this request cancels any pending memory partition change."
-                        )
+                        pending_action = "NONE"
+                        memory_partition_values = args.memory_partition
                     else:
-                        out = f"Successfully set memory partition to {args.memory_partition}, use `sudo modprobe -r amdgpu && sudo modprobe amdgpu` to reload driver"
+                        # Re-query for the driver's real pending state (if it reports one).
+                        pending_action = "NONE"
+                        try:
+                            post_set_config = (
+                                amdsmi_interface.amdsmi_get_gpu_memory_partition_config(args.gpu)
+                            )
+                            pending_action = post_set_config.get("pending_action", "NONE")
+                        except amdsmi_exception.AmdSmiLibraryException as get_error:
+                            logging.debug(
+                                "Failed to get post-set pending memory partition state for"
+                                " GPU %s | %s",
+                                gpu_id,
+                                get_error.get_error_info(),
+                            )
+                        if pending_action == "NONE":
+                            # The driver hasn't reported a pending-state second line for
+                            # this change (true for every driver today) -- fall back to
+                            # the historically correct assumption that a reload is needed.
+                            pending_action = "DRIVER_RELOAD"
+                        # Keep the machine-parseable mode string clean; only the
+                        # human-readable table gets the "(pending)" annotation.
+                        pending_suffix = (
+                            " (pending)" if self.logger.is_human_readable_format() else ""
+                        )
+                        memory_partition_values = f"{args.memory_partition}{pending_suffix}"
+                    values = {
+                        "memory_partition": memory_partition_values,
+                        "pending_action": pending_action,
+                    }
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     out = f"[{e.get_error_info(detailed=False)}] Unable to set memory partition to {args.memory_partition}"
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
@@ -1840,7 +1866,7 @@ class SetValueCommands:
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
-                self.logger.store_output(args.gpu, "memory_partition", out)
+                self.logger.store_output(args.gpu, "values", values)
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return

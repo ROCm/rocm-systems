@@ -90,9 +90,18 @@ class _Args(types.SimpleNamespace):
 class _RecordingLogger:
     """Minimal ``self.logger`` stub capturing ``store_output`` payloads."""
 
-    def __init__(self):
-        self.format = "human"
+    def __init__(self, format="human_readable"):
+        self.format = format
         self.outputs = []
+
+    def is_json_format(self):
+        return self.format == "json"
+
+    def is_csv_format(self):
+        return self.format == "csv"
+
+    def is_human_readable_format(self):
+        return self.format == "human_readable"
 
     def store_output(self, device, key, value):
         self.outputs.append((device, key, value))
@@ -156,13 +165,27 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
             "set_value_memory_partition_under_test", SET_VALUE_PATH, sys_path_dir=_CLI_DIR
         )
 
-    def _set(self, requested, current_mode=None):
+    def _set(
+        self,
+        requested,
+        current_mode=None,
+        post_set_pending_action="NONE",
+        logger_format="human_readable",
+    ):
         # current_mode=None makes the current-mode query fail, as on a GPU that
-        # cannot report it.
+        # cannot report it. post_set_pending_action simulates what the driver
+        # reports (via the second current_memory_partition sysfs line) after
+        # the set call; "NONE" simulates every driver today, which doesn't
+        # report one.
         def _config(_handle):
             if current_mode is None:
                 raise _FakeLibraryException()
-            return {"partition_caps": ["NPS1", "NPS4"], "mp_mode": current_mode}
+            return {
+                "partition_caps": ["NPS1", "NPS4"],
+                "mp_mode": current_mode,
+                "pending_mp_mode": "UNKNOWN",
+                "pending_action": post_set_pending_action,
+            }
 
         set_calls = []
         self.interface.amdsmi_get_gpu_memory_partition_config = _config
@@ -170,31 +193,51 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
             mode
         )
 
-        logger = _RecordingLogger()
+        logger = _RecordingLogger(format=logger_format)
         cmd = self.module.SetValueCommands()
         cmd.logger = logger
         cmd.helpers = _StubHelpers()
         cmd.group_check_printed = True
         cmd.device_handles = ["gpu0"]
         cmd.set_gpu(_Args(gpu="gpu0", memory_partition=requested))
-        return set_calls, logger.last_output("memory_partition")
+        return set_calls, logger.last_output("values")
 
     def test_current_mode_reports_cancel_without_reload_advice(self):
         # The request cancels a pending change, so there is nothing to reload.
-        set_calls, message = self._set("NPS1", "NPS1")
+        set_calls, values = self._set("NPS1", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
-        self.assertIn("already NPS1", message)
-        self.assertIn("cancels any pending memory partition change", message)
-        self.assertNotIn("reload", message)
-        self.assertNotIn("modprobe", message)
+        self.assertEqual(values["memory_partition"], "NPS1")
+        self.assertEqual(values["pending_action"], "NONE")
 
-    def test_different_mode_reports_reload_advice(self):
-        set_calls, message = self._set("NPS4", "NPS1")
+    def test_different_mode_defaults_to_reload_advice(self):
+        # The driver doesn't report real pending state (true today) -- amdsmi
+        # falls back to the historically correct assumption that a reload
+        # is needed.
+        set_calls, values = self._set("NPS4", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS4"]])
-        self.assertIn("Successfully set memory partition to NPS4", message)
-        self.assertIn("modprobe -r amdgpu", message)
+        self.assertEqual(values["memory_partition"], "NPS4 (pending)")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+
+    def test_different_mode_uses_real_pending_action_when_driver_reports_one(self):
+        set_calls, values = self._set("NPS4", "NPS1", post_set_pending_action="SYSTEM_REBOOT")
+        self.assertEqual(set_calls, [_MODES["NPS4"]])
+        self.assertEqual(values["memory_partition"], "NPS4 (pending)")
+        self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
 
     def test_unreadable_current_mode_keeps_reload_advice(self):
-        set_calls, message = self._set("NPS1")
+        set_calls, values = self._set("NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
-        self.assertIn("Successfully set memory partition to NPS1", message)
+        self.assertEqual(values["memory_partition"], "NPS1 (pending)")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+
+    def test_json_format_mode_string_has_no_pending_suffix(self):
+        # The "(pending)" annotation is a human-readable-table convenience;
+        # json/csv must report a plain, machine-parseable mode string.
+        _, values = self._set("NPS4", "NPS1", logger_format="json")
+        self.assertEqual(values["memory_partition"], "NPS4")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+
+    def test_csv_format_mode_string_has_no_pending_suffix(self):
+        _, values = self._set("NPS4", "NPS1", logger_format="csv")
+        self.assertEqual(values["memory_partition"], "NPS4")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")

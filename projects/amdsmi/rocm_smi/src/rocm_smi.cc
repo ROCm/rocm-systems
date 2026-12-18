@@ -38,6 +38,7 @@
 #include "rocm_smi/rocm_smi_kfd.h"
 #include "rocm_smi/rocm_smi_logger.h"
 #include "rocm_smi/rocm_smi_main.h"
+#include "rocm_smi/rocm_smi_memory_partition_pending.h"
 #include "rocm_smi/rocm_smi_npm.h"
 #include "rocm_smi/rocm_smi_utils.h"
 
@@ -6938,6 +6939,74 @@ rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partit
      << " | Data: " << memory_partition << " | Returning = " << getRSMIStatusString(ret) << " |";
   LOG_TRACE(ss);
   return ret;
+  CATCH
+}
+
+rsmi_status_t rsmi_dev_memory_partition_pending_get(
+    uint32_t dv_ind, char* pending_partition, uint32_t len,
+    rsmi_memory_partition_pending_action_t* pending_action) {
+  TRY std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << " | ======= start =======, " << dv_ind;
+  LOG_TRACE(ss);
+  if ((len == 0) || (pending_partition == nullptr) || (pending_action == nullptr)) {
+    ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
+       << " | Fail "
+       << " | Device #: " << dv_ind
+       << " | Cause: user sent invalid arguments, len = 0 or a null ptr"
+       << " | Returning = " << getRSMIStatusString(RSMI_STATUS_INVALID_ARGS) << " |";
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+  CHK_SUPPORT_NAME_ONLY(pending_partition)
+
+  // Safe defaults so these @param[inout] outputs are never left
+  // uninitialized on an early-return failure path below.
+  pending_partition[0] = '\0';
+  *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
+
+  DEVICE_MUTEX
+  std::vector<std::string> lines;
+  rsmi_status_t ret = GetDevValueVec(amd::smi::kDevMemoryPartition, dv_ind, &lines);
+  if (ret != RSMI_STATUS_SUCCESS) {
+    ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
+       << " | Fail "
+       << " | Device #: " << dv_ind << " | Cause: could not read current_memory_partition"
+       << " | Returning = " << getRSMIStatusString(ret) << " |";
+    LOG_ERROR(ss);
+    return ret;
+  }
+
+  rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_UNKNOWN;
+  rsmi_status_t parse_ret =
+      amd::smi::parse_memory_partition_pending(lines, &pending_mode, pending_action);
+  if (parse_ret != RSMI_STATUS_SUCCESS) {
+    // A malformed second line is logged, not fatal -- the safe "nothing
+    // pending" defaults set by parse_memory_partition_pending still apply.
+    ss << __PRETTY_FUNCTION__ << " | WARNING: current_memory_partition's second line did not"
+       << " parse as \"P: <mode> A: <D|S>\"; treating as no pending change"
+       << " | Device #: " << dv_ind;
+    LOG_WARN(ss);
+  }
+
+  std::string pending_mode_str = mapRSMIToStringMemoryPartitionTypes.at(pending_mode);
+  std::size_t buff_size = pending_mode_str.copy(pending_partition, len - 1);
+  pending_partition[buff_size] = '\0';
+  if (len < (pending_mode_str.size() + 1)) {
+    ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
+       << " | Fail "
+       << " | Device #: " << dv_ind << " | Cause: pending_partition buffer too small"
+       << " | Returning = " << getRSMIStatusString(RSMI_STATUS_INSUFFICIENT_SIZE) << " |";
+    LOG_ERROR(ss);
+    return RSMI_STATUS_INSUFFICIENT_SIZE;
+  }
+
+  ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
+     << " | Success "
+     << " | Device #: " << dv_ind << " | Data (pending_partition): " << pending_partition
+     << " | Data (pending_action): " << *pending_action
+     << " | Returning = " << getRSMIStatusString(RSMI_STATUS_SUCCESS) << " |";
+  LOG_TRACE(ss);
+  return RSMI_STATUS_SUCCESS;
   CATCH
 }
 

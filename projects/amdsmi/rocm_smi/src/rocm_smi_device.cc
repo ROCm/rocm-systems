@@ -591,6 +591,7 @@ static const std::map<const char*, dev_depends_t> kDevFuncDependsMap = {
     {"rsmi_dev_compute_partition_set", {{kDevComputePartitionFName}, {}}},
     {"rsmi_dev_memory_partition_get", {{kDevMemoryPartitionFName}, {}}},
     {"rsmi_dev_memory_partition_set", {{kDevMemoryPartitionFName}, {}}},
+    {"rsmi_dev_memory_partition_pending_get", {{kDevMemoryPartitionFName}, {}}},
     {"rsmi_get_gpu_ptl_state", {{kDevPtlStatusFName}, {}}},
     {"rsmi_set_gpu_ptl_state", {{kDevPtlStatusFName}, {}}},
     {"rsmi_get_gpu_ptl_formats", {{kDevPtlFormatFName}, {}}},
@@ -1471,6 +1472,7 @@ int Device::readDevInfo(DevInfoTypes type, std::vector<std::string>* val) {
     case kDevErrCntHDP:
     case kDevErrCntXGMIWAFL:
     case kDevMemPageBad:
+    case kDevMemoryPartition:
       return readDevInfoMultiLineStr(type, val);
       break;
 
