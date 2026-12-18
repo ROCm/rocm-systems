@@ -3502,6 +3502,115 @@ int RocJpegApiNegativeTests::TestCrossDeviceDecode() {
     return EXIT_SUCCESS;
 }
 
+int RocJpegApiNegativeTests::TestComponentIdentifiers() {
+    std::cout << "info: Executing decode tests for images whose component identifiers are not 1, 2, and 3" << std::endl;
+    RocJpegDecodeCaps decode_caps = {};
+    RocJpegStatus rocjpeg_status = rocJpegGetDecoderCaps(rocjpeg_handle_, &decode_caps);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << "rocJpegGetDecoderCaps: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    struct Image {
+        const char *name;
+        const std::vector<uint8_t> &(*jpeg)();
+        RocJpegChromaSubsampling subsampling;
+        PlaneSize chroma_size;
+    };
+    const Image kImages[] = {
+        {"64x64 4:2:0", CrossDeviceJpeg, ROCJPEG_CSS_420, {32, 32}},
+        {"64x64 4:2:2", Gradient422Jpeg, ROCJPEG_CSS_422, {32, 64}},
+    };
+    // Component identifiers only label the components (ISO/IEC 10918-1 B.2.2), so every set must decode to the pixels
+    // of 1, 2, 3. The sets include the 'R', 'G', 'B' labels some encoders write, sets with two labels equal in their two
+    // low bits (1, 2, 6, and 1, 1, 1, which rocJPEG accepts although B.2.2 asks for unique labels), and sets without
+    // (0, 1, 2 and 255, 254, 253).
+    const std::array<uint8_t, 3> kIdentifierSets[] = {
+        {0, 1, 2}, {255, 254, 253}, {82, 71, 66}, {200, 100, 7}, {1, 2, 6}, {1, 1, 1},
+    };
+    const RocJpegOutputFormat kOutputFormats[] = {ROCJPEG_OUTPUT_YUV_PLANAR, ROCJPEG_OUTPUT_RGB};
+    int result = EXIT_SUCCESS;
+    for (const Image &image : kImages) {
+        if ((decode_caps.subsampling_mask & (1u << image.subsampling)) == 0 || decode_caps.min_width > 64 || decode_caps.min_height > 64) {
+            std::cout << "info: Skipping the " << image.name << " image, which the decoder does not support" << std::endl;
+            continue;
+        }
+        const std::vector<uint8_t> &jpeg = image.jpeg();
+        const size_t sof_offset = FindStructuralMarker(jpeg, 0xC0);
+        const size_t sos_offset = FindStructuralMarker(jpeg, 0xDA);
+        if (sof_offset + 19 > jpeg.size() || sos_offset + 11 > jpeg.size() || jpeg[sof_offset + 9] != 3 || jpeg[sos_offset + 4] != 3) {
+            std::cerr << "The " << image.name << " image no longer carries a three-component SOF0 and scan header" << std::endl;
+            return EXIT_FAILURE;
+        }
+        for (RocJpegOutputFormat output_format : kOutputFormats) {
+            const std::vector<PlaneSize> sizes = output_format == ROCJPEG_OUTPUT_RGB
+                ? std::vector<PlaneSize>{{64 * 3, 64}}
+                : std::vector<PlaneSize>{{64, 64}, image.chroma_size, image.chroma_size};
+            const std::string format_name = output_format == ROCJPEG_OUTPUT_RGB ? "ROCJPEG_OUTPUT_RGB" : "ROCJPEG_OUTPUT_YUV_PLANAR";
+            const std::string of_image = format_name + " of the " + image.name + " image";
+            rocjpeg_status = rocJpegStreamParse(jpeg.data(), jpeg.size(), rocjpeg_stream_handle_);
+            if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+                std::cerr << "Expected ROCJPEG_STATUS_SUCCESS when parsing the " << image.name << " JPEG but got "
+                          << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                return EXIT_FAILURE;
+            }
+            RocJpegDecodeParams decode_params = {};
+            decode_params.output_format = output_format;
+            std::vector<std::vector<uint8_t>> reference;
+            if (DecodeIntoPlanes(rocjpeg_handle_, rocjpeg_stream_handle_, decode_params, sizes, of_image + " with identifiers 1, 2, 3", reference)) {
+                result = EXIT_FAILURE;
+                continue;
+            }
+            for (const std::array<uint8_t, 3> &ids : kIdentifierSets) {
+                // The scan lists the components in frame order, so the same identifiers are written to both headers.
+                std::vector<uint8_t> relabelled = jpeg;
+                for (size_t k = 0; k < ids.size(); k++) {
+                    relabelled[sof_offset + 10 + 3 * k] = ids[k];
+                    relabelled[sos_offset + 5 + 2 * k] = ids[k];
+                }
+                const std::string label = of_image + " with identifiers " + std::to_string(ids[0]) + ", " + std::to_string(ids[1]) +
+                                          ", " + std::to_string(ids[2]);
+                // Each set is decoded on a new handle. On a handle that had just decoded the image with other
+                // identifiers, a wrong decode sometimes came out right.
+                RocJpegHandle handle = nullptr;
+                rocjpeg_status = rocJpegCreate(ROCJPEG_BACKEND_HARDWARE, 0, &handle);
+                std::unique_ptr<void, RocJpegHandleDeleter> handle_owner(handle);
+                if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+                    std::cerr << label << ": rocJpegCreate: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                    return EXIT_FAILURE;
+                }
+                rocjpeg_status = rocJpegStreamParse(relabelled.data(), relabelled.size(), rocjpeg_stream_handle_);
+                if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+                    std::cerr << label << ": rocJpegStreamParse: Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << std::endl;
+                    result = EXIT_FAILURE;
+                    continue;
+                }
+                std::vector<std::vector<uint8_t>> planes;
+                if (DecodeIntoPlanes(handle, rocjpeg_stream_handle_, decode_params, sizes, label, planes)) {
+                    result = EXIT_FAILURE;
+                    continue;
+                }
+                for (size_t c = 0; c < planes.size(); c++) {
+                    size_t num_mismatches = 0;
+                    size_t first_mismatch = 0;
+                    for (size_t i = 0; i < planes[c].size(); i++) {
+                        if (planes[c][i] != reference[c][i] && num_mismatches++ == 0) {
+                            first_mismatch = i;
+                        }
+                    }
+                    if (num_mismatches != 0) {
+                        std::cerr << label << ": Expected the pixels of identifiers 1, 2, 3 but " << num_mismatches << " of "
+                                  << planes[c].size() << " bytes of channel " << c << " differ (first at byte " << first_mismatch
+                                  << ": expected " << static_cast<int>(reference[c][first_mismatch]) << " but got "
+                                  << static_cast<int>(planes[c][first_mismatch]) << ")" << std::endl;
+                        result = EXIT_FAILURE;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 int RocJpegApiNegativeTests::TestOddDimensionChroma() {
     std::cout << "info: Executing chroma tests for images with an odd width or height" << std::endl;
     RocJpegDecodeCaps decode_caps = {};
@@ -3681,6 +3790,7 @@ int RocJpegApiNegativeTests::TestOddDimensionChroma() {
 int RocJpegApiNegativeTests::RunTests() {
     if (TestInvalidStreamCreate() || TestInvalidStreamParse () || TestInvalidStreamDestroy() || TestInvalidCreate() || TestInvalidDestroy() ||
         TestInvalidGetImageInfo() || TestInvalidDecode() || TestInvalidDecodeBatched() || TestUnsupportedSamplingDecode() ||
+        TestComponentIdentifiers() ||
         TestInvalidGetErrorName() || TestPlanarChromaPitches() || TestInvalidGetDecoderCaps() || TestStreamParseFuzz() ||
         TestCropMatchesFullDecode() || TestOddDimensionChroma() || TestCreateKeepsCurrentDevice() || TestCrossDeviceDecode()) {
         std::cerr << "One or more negative tests failed." << std::endl;
