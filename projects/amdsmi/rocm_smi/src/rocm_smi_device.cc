@@ -816,7 +816,7 @@ static const std::set<DevInfoTypes> kDevPartitionParentFiles = {
 };
 
 // The PCI device directory of a secondary compute partition, or "" for any other device. KFD
-// reports a partition at the address of its GPU, with the partition index in the function bits.
+// reports a partition at the address of its GPU plus its partition ID.
 static std::string partition_parent_dir(const std::string& path, uint64_t bdfid) {
   std::error_code ec;
   const auto device = std::filesystem::canonical(path + "/device", ec);
@@ -824,7 +824,7 @@ static std::string partition_parent_dir(const std::string& path, uint64_t bdfid)
     return "";
   }
   std::string bdf;
-  if (getBDFWithDomain(bdfid & ~uint64_t{0x7}, bdf) != RSMI_STATUS_SUCCESS) {
+  if (getBDFWithDomain(bdfid_without_partition_id(bdfid), bdf) != RSMI_STATUS_SUCCESS) {
     return "";
   }
   return test_hooks::SysfsPciDevicesRoot() + "/" + bdf;
