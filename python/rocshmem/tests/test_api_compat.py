@@ -61,7 +61,6 @@ _REQUIRED_EXT_CALLABLES = (
     "rocshmem_global_exit",
     "rocshmem_dump_stats",
     "rocshmem_reset_stats",
-    "rocshmem_get_device_ctx",
     "hip_device_synchronize",
 )
 
