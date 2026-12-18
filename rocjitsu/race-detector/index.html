@@ -202,7 +202,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 598 · build snapshot" aria-label="Stars: 598">598</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 548 · build snapshot" aria-label="Forks: 548">548</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 547 · build snapshot" aria-label="Forks: 547">547</li>
       </ul>
     </div>
   </a>
@@ -254,7 +254,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 598 · build snapshot" aria-label="Stars: 598">598</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 548 · build snapshot" aria-label="Forks: 548">548</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 547 · build snapshot" aria-label="Forks: 547">547</li>
       </ul>
     </div>
   </a>
@@ -662,6 +662,17 @@
     <span class="md-ellipsis">
       
         Reading a report
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#trace-a-workgroup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trace a workgroup
       
     </span>
   </a>
@@ -2001,6 +2012,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#trace-a-workgroup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trace a workgroup
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-is-a-race" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2370,6 +2392,43 @@ detector suppresses another report when either PC has already been reported in
 that dispatch. The structured <code>RACE</code> header and <code>END_RACE</code> delimiter let
 tools consume individual reports as they are emitted, including in runs
 that exit before the plugin writes its summary.</p>
+<h2 id="trace-a-workgroup">Trace a workgroup<a class="headerlink" href="#trace-a-workgroup" title="Permanent link">&para;</a></h2>
+<p>To follow LDS accesses, waits, and barriers across every wave of one workgroup,
+add a <code>trace</code> object to the race plugin configuration:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"trace"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"dispatch"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="nt">"workgroup"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>Use the <code>dispatch</code> ID from the <code>RACE</code> header. The command processor assigns it
+when it admits a packet, and each XCD has its own ID sequence. The ID follows
+the dispatch through workgroup scheduling and completion. Across runs it can
+vary if the command processor admits packets from independent queues in a
+different order, the runtime submits different packets, or the XCD topology
+changes. To reuse an ID from a report, keep the launch sequence and device
+configuration the same.
+<code>workgroup</code> is the zero-based linear workgroup ID. Both selectors are
+unsigned 32-bit integers.</p>
+<p>The race plugin writes <code>TRACE</code> lines to the same sink as its <code>RACE</code> reports.
+Each instruction record has the workgroup-local wave index, PC, and EXEC.
+LDS ranges are half-open intervals in the CU's LDS backing. A pair of
+nonadjacent accesses can print <code>ranges=[0,4),[16,20)</code>. Routed ranges describe
+the requested LDS bytes at issue. Barrier signal and pass records show when
+those events occurred and identify the barrier round, including when a wave
+passes its wait later. The <code>barrier</code> filter records barrier-state reads, DS
+barrier-arrive instructions, and Global Wave Sync (GWS) operations at issue.
+A <code>barrier_arrive</code> record shows an LDS barrier-cell update when it takes
+effect, with its source, cell byte range, and whether it completed the phase.
+This includes arrivals triggered by tensor DMA completion. Tensor DMA uses a
+descriptor to compute its LDS ranges at issue, independently of EXEC. A
+transfer can have empty ranges and still occupy a TENSORcnt slot.</p>
+<p>The optional <code>events</code> array defaults to <code>["lds", "wait", "barrier"]</code>. Use
+<code>["wait", "barrier"]</code> for just synchronization, or add <code>"instruction"</code> to see
+every instruction, including those without an LDS byte record. Omitting
+<code>trace</code> disables these records.</p>
 <h2 id="what-is-a-race">What is a race?<a class="headerlink" href="#what-is-a-race" title="Permanent link">&para;</a></h2>
 <p>A race occurs when the value read from a register or LDS memory is 'ambiguous'
 due to unsynchronized access. By 'ambiguous' we mean that it is theoretically

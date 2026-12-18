@@ -202,7 +202,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 598 · build snapshot" aria-label="Stars: 598">598</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 548 · build snapshot" aria-label="Forks: 548">548</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 547 · build snapshot" aria-label="Forks: 547">547</li>
       </ul>
     </div>
   </a>
@@ -254,7 +254,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 598 · build snapshot" aria-label="Stars: 598">598</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 548 · build snapshot" aria-label="Forks: 548">548</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 547 · build snapshot" aria-label="Forks: 547">547</li>
       </ul>
     </div>
   </a>
@@ -3243,7 +3243,7 @@ from <code>plugin_exports.h</code> to emit all three functions. The host validat
 required exports.</p>
 <h3 id="config-schema">Config schema<a class="headerlink" href="#config-schema" title="Permanent link">&para;</a></h3>
 <p>The <code>config_schema</code> string describes the accepted config keys. Each key
-maps to an object with a <code>type</code> (<code>string</code>, <code>number</code>, or <code>boolean</code>), an
+maps to an object with a <code>type</code> (<code>string</code>, <code>number</code>, <code>boolean</code>, or <code>object</code>), an
 optional <code>description</code>, an optional <code>default</code>, and an optional boolean
 <code>optional</code>. A missing key with a <code>default</code> receives that value, including when
 <code>optional</code> is also <code>true</code>. A missing key with <code>optional: true</code> and no default
@@ -3256,7 +3256,9 @@ remains absent. All other keys are required. Example:</p>
 </code></pre></div>
 <p>The loader validates supplied values first, applies defaults to missing keys,
 omits missing optional keys, checks for required keys, and passes the resolved
-JSON object to <code>rocjitsu_plugin_create</code>.</p>
+JSON object to <code>rocjitsu_plugin_create</code>.
+For <code>object</code> values the loader checks the outer type, and the plugin validates
+the contents.</p>
 <h2 id="plugin-output">Plugin output<a class="headerlink" href="#plugin-output" title="Permanent link">&para;</a></h2>
 <p>Plugins write reports and logs through a configurable sink system rather than
 directly to stderr.
