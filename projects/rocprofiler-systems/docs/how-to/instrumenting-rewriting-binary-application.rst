@@ -1015,8 +1015,13 @@ The ``DYNINST_API_RT:`` line that ``rocprof-sys-instrument`` prints at startup s
 it picked, or ``<unknown>`` if it found none.
 
 The library is installed in the ``lib/rocprofiler-systems`` folder of the installation, with the other
-Dyninst libraries. ``rocprof-sys-instrument -o`` adds that folder to the RUNPATH of the rewritten binary,
-which is how the binary finds the library when it runs.
+Dyninst libraries. It is not linked into ``lib``.
+
+On a normal installation, ``libdyninstAPI_RT.so`` is a symlink to a versioned file such as
+``libdyninstAPI_RT.so.13.0``. When ``rocprof-sys-instrument -o`` rewrites a binary, it uses the versioned
+file that the symlink points to. The rewritten binary then records the library's SONAME, so it loads the
+library when it is run directly, without ``rocprof-sys-run``. ``rocprof-sys-run`` also adds the
+``lib/rocprofiler-systems`` folder to ``LD_LIBRARY_PATH`` when that folder has the library.
 
 ``rocprof-sys-instrument`` picks the library in this order:
 
@@ -1034,8 +1039,8 @@ which is how the binary finds the library when it runs.
 
 #. If no folder has ``libdyninstAPI_RT.so``, it looks for a versioned file such as
    ``libdyninstAPI_RT.so.13.0``, which is the case for a Python wheel installation. It searches
-   the same folders in the same order. Only names that end in numbers only are used, so files such
-   as ``libdyninstAPI_RT.so.13.0.0.debug`` or ``.bak`` are ignored. Within a folder that has several
+   the same folders in the same order. Only files whose version is purely numeric are used, so files such
+   as ``libdyninstAPI_RT.so.13.0.0.debug`` or ``libdyninstAPI_RT.so.13.0.bak`` are ignored. Within a folder that has several
    versioned files, it uses the highest version. Folder order takes precedence: a lower version in an
    earlier folder is used before a higher version in a later one.
 #. It uses ``libdyninstAPI_RT.a`` only if it finds no shared library.
