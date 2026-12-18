@@ -68,6 +68,10 @@ class VCmpFF32Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpFF32Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -203,6 +207,10 @@ class VCmpTruF32Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpTruF32Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -212,6 +220,10 @@ class VCmpxFF32Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxFF32Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -347,6 +359,10 @@ class VCmpxTruF32Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxTruF32Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -356,6 +372,9 @@ class VCmpFF64Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpFF64Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpLtF64Vopc : public VopcVccSrc0Vsrc1Operands {
@@ -446,12 +465,18 @@ class VCmpTruF64Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpTruF64Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxFF64Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxFF64Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxLtF64Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
@@ -542,6 +567,9 @@ class VCmpxTruF64Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxTruF64Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpFI32Vopc : public VopcVccSrc0Vsrc1Operands {
@@ -1169,6 +1197,16 @@ class VCmpFF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpFF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1178,6 +1216,15 @@ class VCmpLtF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpLtF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1187,6 +1234,15 @@ class VCmpEqF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpEqF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1196,6 +1252,15 @@ class VCmpLeF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpLeF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1205,6 +1270,15 @@ class VCmpGtF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpGtF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1214,6 +1288,15 @@ class VCmpLgF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpLgF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1223,6 +1306,15 @@ class VCmpGeF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpGeF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1232,6 +1324,15 @@ class VCmpOF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpOF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1313,6 +1414,16 @@ class VCmpxFF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxFF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1322,6 +1433,15 @@ class VCmpxLtF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxLtF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1331,6 +1451,15 @@ class VCmpxEqF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxEqF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1340,6 +1469,15 @@ class VCmpxLeF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxLeF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1349,6 +1487,15 @@ class VCmpxGtF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxGtF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1358,6 +1505,15 @@ class VCmpxLgF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxLgF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1367,6 +1523,15 @@ class VCmpxGeF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxGeF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1376,6 +1541,15 @@ class VCmpxOF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxOF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1433,6 +1607,15 @@ class VCmpUF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpUF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1442,6 +1625,15 @@ class VCmpNgeF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpNgeF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1451,6 +1643,15 @@ class VCmpNlgF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpNlgF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1460,6 +1661,15 @@ class VCmpNgtF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpNgtF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1469,6 +1679,15 @@ class VCmpNleF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpNleF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1478,6 +1697,15 @@ class VCmpNeqF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpNeqF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1487,6 +1715,15 @@ class VCmpNltF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpNltF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1496,6 +1733,16 @@ class VCmpTruF16Vopc : public VopcVccSrc0Vsrc1Operands {
 public:
   VCmpTruF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1553,6 +1800,15 @@ class VCmpxUF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxUF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1562,6 +1818,15 @@ class VCmpxNgeF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxNgeF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1571,6 +1836,15 @@ class VCmpxNlgF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxNlgF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1580,6 +1854,15 @@ class VCmpxNgtF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxNgtF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1589,6 +1872,15 @@ class VCmpxNleF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxNleF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1598,6 +1890,15 @@ class VCmpxNeqF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxNeqF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1607,6 +1908,15 @@ class VCmpxNltF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxNltF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -1616,6 +1926,16 @@ class VCmpxTruF16Vopc : public VopcExecSrc0Vsrc1SdstExecOperands {
 public:
   VCmpxTruF16Vopc(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vopc::amdgpu_register_modifiers(modifiers);
+    modifiers.constant_float_compare = true;
+    if (modifiers.sdwa) {
+      modifiers.src0_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src0_sel_, sdwa_src0_abs_, sdwa_src0_neg_);
+      modifiers.src1_selection =
+          amdgpu::sdwa::half_compare_read_selection(sdwa_src1_sel_, sdwa_src1_abs_, sdwa_src1_neg_);
+    }
+  }
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);

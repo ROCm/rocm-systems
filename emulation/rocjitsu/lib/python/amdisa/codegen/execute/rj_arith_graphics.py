@@ -37,22 +37,22 @@ def gen_interp(ctx: ExecuteContext) -> str | None:
         return None
     half = 'F16' in mnemonic
     p2 = '_P2_' in mnemonic
-    api = 'rj_arith_' + mnemonic.lower()
+    func = 'rj_internal_arith_' + mnemonic.lower()
     terms = [
-        f'((inst_.neg & {1 << i}) ? RJ_ARITH_ALU_NEG_{letter} : 0u)'
+        f'((inst_.neg & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_NEG_{letter} : 0u)'
         for i, letter in enumerate('ABC')
     ]
     terms += [
-        '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
+        '(inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u)',
     ]
     if half:
         opsel = 'inst_.opsel' if arch == 'rdna4' else 'inst_.op_sel'
-        terms += [f'(({opsel} & 1) ? RJ_ARITH_ALU_HIGH_A : 0u)']
+        terms += [f'(({opsel} & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u)']
         terms += [
-            f'(({opsel} & {8 if p2 else 4}) ? RJ_ARITH_ALU_HIGH_{"D" if p2 else "C"} : 0u)'
+            f'(({opsel} & {8 if p2 else 4}) ? RJ_INTERNAL_ARITH_ALU_HIGH_{"D" if p2 else "C"} : 0u)'
         ]
     controls = 'wf.cu().arithmetic_flags()'
-    wave32, wave64 = wave_api(api, 32), wave_api(api, 64)
+    wave32, wave64 = wave_api(func, 32), wave_api(func, 64)
     return '\n'.join(
         [
             '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
@@ -90,27 +90,29 @@ def gen_cube(ctx: ExecuteContext) -> str | None:
         return None
     if len(dst) != 1 or len(src) != 3:
         return None
-    api = (
-        'rj_arith_'
+    func = (
+        'rj_internal_arith_'
         + mnemonic.lower()
         + ('_gfx12' if arch in ('rdna4', 'cdna5') else '')
     )
     lines = [
         '  uint64_t flags = wf.cu().arithmetic_flags();',
         '  flags |= uint64_t(wf.fp_round_mode_f32()) << 24;',
-        '  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;',
+        '  if (wf.ieee_mode()) flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;',
     ]
     if arch not in ('rdna4', 'cdna5'):
-        lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
+        lines += [
+            '  if (!wf.dx10_clamp()) flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;'
+        ]
     lines += [
-        '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
-        '      ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |',
-        '      ((inst_.abs & 4) ? RJ_ARITH_ALU_ABS_C : 0u) |',
-        '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |',
-        '      ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |',
-        '      ((inst_.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u) |',
-        '      (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |',
-        '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
+        '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |',
+        '      ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |',
+        '      ((inst_.abs & 4) ? RJ_INTERNAL_ARITH_ALU_ABS_C : 0u) |',
+        '      ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |',
+        '      ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |',
+        '      ((inst_.neg & 4) ? RJ_INTERNAL_ARITH_ALU_NEG_C : 0u) |',
+        '      (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |',
+        '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
     ]
     from .rj_arith_float import RjArithBody
 
@@ -124,7 +126,7 @@ def gen_cube(ctx: ExecuteContext) -> str | None:
         return '\n'.join(
             [
                 *lines,
-                f'  amdgpu::arith::{helper}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'  amdgpu::arith::{helper}(wf, {wave_api(func, 32)}, {wave_api(func, 64)}, flags, modifiers,',
                 f'      {dst[0]}, {", ".join(src)}, {tail});',
             ]
         )
@@ -149,16 +151,16 @@ def gen_mullit(ctx: ExecuteContext) -> str | None:
         return None
     if len(dst) != 1 or len(src) != 3:
         return None
-    api = 'rj_arith_v_mullit_f32' + MULLIT_ARCH_SUFFIX[arch]
+    func = 'rj_internal_arith_v_mullit_f32' + MULLIT_ARCH_SUFFIX[arch]
     terms = []
     for i, letter in enumerate('ABC'):
         terms += [
-            f'((inst_.abs & {1 << i}) ? RJ_ARITH_ALU_ABS_{letter} : 0u)',
-            f'((inst_.neg & {1 << i}) ? RJ_ARITH_ALU_NEG_{letter} : 0u)',
+            f'((inst_.abs & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_ABS_{letter} : 0u)',
+            f'((inst_.neg & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_NEG_{letter} : 0u)',
         ]
     terms += [
-        '(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)',
-        '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
+        '(uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2)',
+        '(inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u)',
     ]
     from .rj_arith_float import RjArithBody
 
@@ -174,7 +176,7 @@ def gen_mullit(ctx: ExecuteContext) -> str | None:
             setup
             + [
                 '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
-                f'  amdgpu::arith::execute_float_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                f'  amdgpu::arith::execute_float_ternary32(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
                 '      wf.cu().arithmetic_flags(), modifiers,',
                 f'      {dst[0]}, {", ".join(src)}, {pre12}{", &route" if native else ""});',
             ]

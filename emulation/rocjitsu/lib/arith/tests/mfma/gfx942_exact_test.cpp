@@ -14,7 +14,7 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
-using Entry = decltype(&rj_arith_v_mfma_f32_16x16x16_f16_w64);
+using Entry = decltype(&rj_internal_arith_v_mfma_f32_16x16x16_f16_w64);
 struct Form {
   const char *name;
   int m, k, batches, format_a, format_b;
@@ -23,46 +23,46 @@ struct Form {
 };
 
 const Form kForms[] = {
-    {"f16_32x32x8", 32, 8, 1, 0, 0, rj_arith_v_mfma_f32_32x32x8_f16_w64,
-     rj_arith_v_mfma_f32_32x32x8_f16_w64_gfx950, kf16_32x32x8},
-    {"f16_16x16x16", 16, 16, 1, 0, 0, rj_arith_v_mfma_f32_16x16x16_f16_w64,
-     rj_arith_v_mfma_f32_16x16x16_f16_w64_gfx950, kf16_16x16x16},
-    {"f16_32x32x4_2b", 32, 4, 2, 0, 0, rj_arith_v_mfma_f32_32x32x4_2b_f16_w64,
-     rj_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx950, kf16_32x32x4_2b},
-    {"f16_16x16x4_4b", 16, 4, 4, 0, 0, rj_arith_v_mfma_f32_16x16x4_4b_f16_w64,
-     rj_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx950, kf16_16x16x4_4b},
-    {"f16_4x4x4_16b", 4, 4, 16, 0, 0, rj_arith_v_mfma_f32_4x4x4_16b_f16_w64,
-     rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, kf16_4x4x4_16b},
-    {"bf16_32x32x8", 32, 8, 1, 1, 1, rj_arith_v_mfma_f32_32x32x8_bf16_w64,
-     rj_arith_v_mfma_f32_32x32x8_bf16_w64_gfx950, kbf16_32x32x8},
-    {"bf16_16x16x16", 16, 16, 1, 1, 1, rj_arith_v_mfma_f32_16x16x16_bf16_w64,
-     rj_arith_v_mfma_f32_16x16x16_bf16_w64_gfx950, kbf16_16x16x16},
-    {"bf16_32x32x4_2b", 32, 4, 2, 1, 1, rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64,
-     rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx950, kbf16_32x32x4_2b},
-    {"bf16_16x16x4_4b", 16, 4, 4, 1, 1, rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64,
-     rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64_gfx950, kbf16_16x16x4_4b},
-    {"bf16_4x4x4_16b", 4, 4, 16, 1, 1, rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64,
-     rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64_gfx950, kbf16_4x4x4_16b},
-    {"xf32_32x32x4", 32, 4, 1, 2, 2, rj_arith_v_mfma_f32_32x32x4_xf32_w64,
-     rj_arith_v_mfma_f32_32x32x4_xf32_w64_gfx950, kxf32_32x32x4},
-    {"xf32_16x16x8", 16, 8, 1, 2, 2, rj_arith_v_mfma_f32_16x16x8_xf32_w64,
-     rj_arith_v_mfma_f32_16x16x8_xf32_w64_gfx950, kxf32_16x16x8},
-    {"fp8_32x32x16", 32, 16, 1, 3, 3, rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64,
-     rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950, kfp8_32x32x16},
-    {"bf8_32x32x16", 32, 16, 1, 4, 4, rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64,
-     rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950, kbf8_32x32x16},
-    {"fp8_bf8_32x32x16", 32, 16, 1, 3, 4, rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64,
-     rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950, kfp8_bf8_32x32x16},
-    {"bf8_fp8_32x32x16", 32, 16, 1, 4, 3, rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64,
-     rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950, kbf8_fp8_32x32x16},
-    {"fp8_fp8_16x16x32", 16, 32, 1, 3, 3, rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64,
-     rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950, kfp8_fp8_16x16x32},
-    {"bf8_bf8_16x16x32", 16, 32, 1, 4, 4, rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64,
-     rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950, kbf8_bf8_16x16x32},
-    {"fp8_bf8_16x16x32", 16, 32, 1, 3, 4, rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64,
-     rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950, kfp8_bf8_16x16x32},
-    {"bf8_fp8_16x16x32", 16, 32, 1, 4, 3, rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64,
-     rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950, kbf8_fp8_16x16x32},
+    {"f16_32x32x8", 32, 8, 1, 0, 0, rj_internal_arith_v_mfma_f32_32x32x8_f16_w64,
+     rj_internal_arith_v_mfma_f32_32x32x8_f16_w64_gfx950, kf16_32x32x8},
+    {"f16_16x16x16", 16, 16, 1, 0, 0, rj_internal_arith_v_mfma_f32_16x16x16_f16_w64,
+     rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx950, kf16_16x16x16},
+    {"f16_32x32x4_2b", 32, 4, 2, 0, 0, rj_internal_arith_v_mfma_f32_32x32x4_2b_f16_w64,
+     rj_internal_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx950, kf16_32x32x4_2b},
+    {"f16_16x16x4_4b", 16, 4, 4, 0, 0, rj_internal_arith_v_mfma_f32_16x16x4_4b_f16_w64,
+     rj_internal_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx950, kf16_16x16x4_4b},
+    {"f16_4x4x4_16b", 4, 4, 16, 0, 0, rj_internal_arith_v_mfma_f32_4x4x4_16b_f16_w64,
+     rj_internal_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx950, kf16_4x4x4_16b},
+    {"bf16_32x32x8", 32, 8, 1, 1, 1, rj_internal_arith_v_mfma_f32_32x32x8_bf16_w64,
+     rj_internal_arith_v_mfma_f32_32x32x8_bf16_w64_gfx950, kbf16_32x32x8},
+    {"bf16_16x16x16", 16, 16, 1, 1, 1, rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64,
+     rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64_gfx950, kbf16_16x16x16},
+    {"bf16_32x32x4_2b", 32, 4, 2, 1, 1, rj_internal_arith_v_mfma_f32_32x32x4_2b_bf16_w64,
+     rj_internal_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx950, kbf16_32x32x4_2b},
+    {"bf16_16x16x4_4b", 16, 4, 4, 1, 1, rj_internal_arith_v_mfma_f32_16x16x4_4b_bf16_w64,
+     rj_internal_arith_v_mfma_f32_16x16x4_4b_bf16_w64_gfx950, kbf16_16x16x4_4b},
+    {"bf16_4x4x4_16b", 4, 4, 16, 1, 1, rj_internal_arith_v_mfma_f32_4x4x4_16b_bf16_w64,
+     rj_internal_arith_v_mfma_f32_4x4x4_16b_bf16_w64_gfx950, kbf16_4x4x4_16b},
+    {"xf32_32x32x4", 32, 4, 1, 2, 2, rj_internal_arith_v_mfma_f32_32x32x4_xf32_w64,
+     rj_internal_arith_v_mfma_f32_32x32x4_xf32_w64_gfx950, kxf32_32x32x4},
+    {"xf32_16x16x8", 16, 8, 1, 2, 2, rj_internal_arith_v_mfma_f32_16x16x8_xf32_w64,
+     rj_internal_arith_v_mfma_f32_16x16x8_xf32_w64_gfx950, kxf32_16x16x8},
+    {"fp8_32x32x16", 32, 16, 1, 3, 3, rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64,
+     rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950, kfp8_32x32x16},
+    {"bf8_32x32x16", 32, 16, 1, 4, 4, rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64,
+     rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950, kbf8_32x32x16},
+    {"fp8_bf8_32x32x16", 32, 16, 1, 3, 4, rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64,
+     rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950, kfp8_bf8_32x32x16},
+    {"bf8_fp8_32x32x16", 32, 16, 1, 4, 3, rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64,
+     rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950, kbf8_fp8_32x32x16},
+    {"fp8_fp8_16x16x32", 16, 32, 1, 3, 3, rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64,
+     rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950, kfp8_fp8_16x16x32},
+    {"bf8_bf8_16x16x32", 16, 32, 1, 4, 4, rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64,
+     rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950, kbf8_bf8_16x16x32},
+    {"fp8_bf8_16x16x32", 16, 32, 1, 3, 4, rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64,
+     rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950, kfp8_bf8_16x16x32},
+    {"bf8_fp8_16x16x32", 16, 32, 1, 4, 3, rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64,
+     rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950, kbf8_fp8_16x16x32},
 };
 
 // Encode a staged capture without sharing the implementation's source decoder.
@@ -130,9 +130,9 @@ void captured_wave(const Form &form, Placement position = {}, bool zero_other_ou
                           position.col;
   input[2 * inputs + output_reg][output_lane] = form.captured[2 * form.k];
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (int aliasing_offset : {0, inputs, 2 * inputs, 2 * inputs + outputs}) {
         auto storage = input;
         const uint32_t *a[8], *b[8], *c[32];
@@ -145,7 +145,7 @@ void captured_wave(const Form &form, Placement position = {}, bool zero_other_ou
           c[reg] = storage[2 * inputs + reg].data();
           d[reg] = storage[aliasing_offset + reg].data();
         }
-        ASSERT_EQ(form.entry(cpu | semantics, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(form.entry(cpu | semantics, 0, d, a, b, c), RJ_INTERNAL_ARITH_SUCCESS);
         for (int reg = 0; reg < int(storage.size()); ++reg) {
           for (int lane = 0; lane < 64; ++lane) {
             const bool written = reg >= aliasing_offset && reg < aliasing_offset + outputs;
@@ -310,40 +310,42 @@ TEST(MfmaGfx942Exact, QualificationIsLocalToTargetAndControls) {
     // remain gated in strict modes pending simulator A-lane read-mask alignment, leaving D
     // untouched while Loose and bit_exact_best_effort execute the approximate fallback.
     for (uint64_t unqualified_control : {1ULL, 8ULL, 1ULL | (5ULL << 3), 4ULL, 1ULL << 7}) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-        for (uint64_t ovfl : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
+      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        for (uint64_t ovfl : {uint64_t{0}, RJ_INTERNAL_ARITH_FP16_OVFL}) {
           d_buf[0][0] = 0xdeadbeefU;
           EXPECT_EQ(form.entry(semantics | ovfl, unqualified_control, d, a, b, c),
-                    RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           EXPECT_EQ(d_buf[0][0], 0xdeadbeefU);
         }
       }
-      for (uint64_t ovfl : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
+      for (uint64_t ovfl : {uint64_t{0}, RJ_INTERNAL_ARITH_FP16_OVFL}) {
         // Seed C with both +0.0 and qNaN so bit_exact_best_effort with FP16_OVFL is verified to
         // preserve NaN identically to Loose rather than flushing to +0.0 via the exact path.
         for (uint32_t c_init : {0U, 0x7fc00000U}) {
           c_buf[0][0] = c_init;
           d_buf[0][0] = 0xdeadbeefU;
-          EXPECT_EQ(form.entry(RJ_ARITH_SEMANTICS_LOOSE | ovfl, unqualified_control, d, a, b, c),
-                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(
+              form.entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | ovfl, unqualified_control, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
           const uint32_t loose_out = d_buf[0][0];
           EXPECT_EQ(loose_out, c_init);
           d_buf[0][0] = 0xdeadbeefU;
-          EXPECT_EQ(form.entry(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ovfl, unqualified_control,
-                               d, a, b, c),
-                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(form.entry(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ovfl,
+                               unqualified_control, d, a, b, c),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(d_buf[0][0], loose_out);
         }
       }
       c_buf[0][0] = 0U;
     }
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       EXPECT_EQ(form.gfx950(semantics, 0, nullptr, nullptr, nullptr, nullptr),
-                RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(form.gfx950(semantics | RJ_ARITH_FP16_OVFL, 0, nullptr, nullptr, nullptr, nullptr),
-                RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(form.gfx950(semantics | RJ_INTERNAL_ARITH_FP16_OVFL, 0, nullptr, nullptr, nullptr,
+                            nullptr),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     }
   }
 }
@@ -376,9 +378,9 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
       c_buf[0][0] = tc.c_bits;
       for (uint64_t cpu : supported_cpu_levels()) {
         SCOPED_TRACE(cpu);
-        const uint64_t flags =
-            cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
-        ASSERT_EQ(form.entry(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               RJ_INTERNAL_ARITH_FP16_OVFL;
+        ASSERT_EQ(form.entry(flags, 0, d, a, b, c), RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(d_buf[0][0], tc.expected);
       }
     }
@@ -401,9 +403,10 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][32] = 0x00005f00U;
     for (uint64_t cpu : supported_cpu_levels()) {
       SCOPED_TRACE(cpu);
-      const uint64_t flags =
-          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
-      ASSERT_EQ(rj_arith_v_mfma_f32_16x16x16_bf16_w64(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
+      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             RJ_INTERNAL_ARITH_FP16_OVFL;
+      ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64(flags, 0, d, a, b, c),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d_buf[0][0], 0x7efffffeU);
     }
 
@@ -412,10 +415,11 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][0] = 0U;
     a_buf[0][32] = 0x00003f80U;
     b_buf[0][32] = 0x00004040U;
-    ASSERT_EQ(
-        rj_arith_v_mfma_f32_16x16x16_bf16_w64(
-            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP16_OVFL,
+                  0, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][0], 0x40400000U);
 
     // Nonfinite initial C = qNaN is NOT flushed before step 0: with step-0 1.0 * 2.0 and
@@ -427,10 +431,11 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     a_buf[0][0] = 0x00003f80U;
     b_buf[0][0] = 0x00004000U;
     c_buf[0][0] = 0x7fc00000U;
-    ASSERT_EQ(
-        rj_arith_v_mfma_f32_16x16x16_bf16_w64(
-            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP16_OVFL,
+                  0, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][0], 0x00000000U);
   }
 
@@ -451,14 +456,15 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][11] = 0x8000c2dbU;
     b_buf[1][11] = 0x8000c2cbU;
     c_buf[0][11] = 0x7fc00000U;
-    ASSERT_EQ(rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64(
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x4_16b_bf16_w64(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][11], 0xffc00000U);
-    ASSERT_EQ(
-        rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64(
-            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f32_4x4x4_16b_bf16_w64(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP16_OVFL,
+                  0, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][11], 0x00000000U);
   }
   {
@@ -478,14 +484,15 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][48] = 0xc2dd0000U;
     b_buf[1][48] = 0xc2b48000U;
     c_buf[14][0] = 0x7fc00000U;
-    ASSERT_EQ(rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64(
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x4_4b_bf16_w64(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[14][0], 0xffc00000U);
-    ASSERT_EQ(
-        rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64(
-            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f32_16x16x4_4b_bf16_w64(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP16_OVFL,
+                  0, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[14][0], 0x00000000U);
   }
 
@@ -497,7 +504,6 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     idx_buf.fill(0x44444444U);
     const uint32_t *a[] = {a_buf[0].data(), a_buf[1].data()};
     const uint32_t *b[] = {b_buf[0].data(), b_buf[1].data(), b_buf[2].data(), b_buf[3].data()};
-    const uint32_t *index[] = {idx_buf.data()};
     uint32_t *d[] = {d_buf[0].data(), d_buf[1].data(), d_buf[2].data(), d_buf[3].data()};
     // t=0 (q=0, s=0 -> A reg 0 low lane 0, B depth 0 -> reg 0 low lane 0): 2^64 * 2^64.
     // t=8 (q=4, s=0 -> A reg 0 low lane 32, B depth 16 -> reg 0 low lane 32): -2^64 * 2^63.
@@ -507,16 +513,16 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][32] = 0x00005f00U;
     for (uint64_t cpu : supported_cpu_levels()) {
       SCOPED_TRACE(cpu);
-      const uint64_t flags =
-          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
-      ASSERT_EQ(rj_arith_v_smfmac_f32_16x16x32_bf16_w64(flags, 0, d, a, b, index),
-                RJ_ARITH_SUCCESS);
+      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             RJ_INTERNAL_ARITH_FP16_OVFL;
+      ASSERT_EQ(rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64(flags, 0, d, a, b, idx_buf.data()),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d_buf[0][0], 0x7efffffeU);
     }
   }
 }
 
-using SparseEntry = decltype(&rj_arith_v_smfmac_f32_16x16x32_f16_w64);
+using SparseEntry = decltype(&rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64);
 struct SparseForm {
   const char *name;
   int m, k, format_a, format_b;
@@ -525,30 +531,30 @@ struct SparseForm {
 };
 
 const SparseForm kSparseForms[] = {
-    {"smfmac_f16_16x16x32", 16, 32, 0, 0, rj_arith_v_smfmac_f32_16x16x32_f16_w64,
-     rj_arith_v_smfmac_f32_16x16x32_f16_w64_gfx950, ksmfmac_f16_16x16x32},
-    {"smfmac_bf16_16x16x32", 16, 32, 1, 1, rj_arith_v_smfmac_f32_16x16x32_bf16_w64,
-     rj_arith_v_smfmac_f32_16x16x32_bf16_w64_gfx950, ksmfmac_bf16_16x16x32},
-    {"smfmac_f16_32x32x16", 32, 16, 0, 0, rj_arith_v_smfmac_f32_32x32x16_f16_w64,
-     rj_arith_v_smfmac_f32_32x32x16_f16_w64_gfx950, ksmfmac_f16_32x32x16},
-    {"smfmac_bf16_32x32x16", 32, 16, 1, 1, rj_arith_v_smfmac_f32_32x32x16_bf16_w64,
-     rj_arith_v_smfmac_f32_32x32x16_bf16_w64_gfx950, ksmfmac_bf16_32x32x16},
-    {"smfmac_fp8_fp8_16x16x64", 16, 64, 3, 3, rj_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64,
-     rj_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64_gfx950, ksmfmac_fp8_fp8_16x16x64},
-    {"smfmac_fp8_bf8_16x16x64", 16, 64, 3, 4, rj_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64,
-     rj_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64_gfx950, ksmfmac_fp8_bf8_16x16x64},
-    {"smfmac_bf8_fp8_16x16x64", 16, 64, 4, 3, rj_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64,
-     rj_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64_gfx950, ksmfmac_bf8_fp8_16x16x64},
-    {"smfmac_bf8_bf8_16x16x64", 16, 64, 4, 4, rj_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64,
-     rj_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64_gfx950, ksmfmac_bf8_bf8_16x16x64},
-    {"smfmac_fp8_fp8_32x32x32", 32, 32, 3, 3, rj_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64,
-     rj_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64_gfx950, ksmfmac_fp8_fp8_32x32x32},
-    {"smfmac_fp8_bf8_32x32x32", 32, 32, 3, 4, rj_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64,
-     rj_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64_gfx950, ksmfmac_fp8_bf8_32x32x32},
-    {"smfmac_bf8_fp8_32x32x32", 32, 32, 4, 3, rj_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64,
-     rj_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64_gfx950, ksmfmac_bf8_fp8_32x32x32},
-    {"smfmac_bf8_bf8_32x32x32", 32, 32, 4, 4, rj_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64,
-     rj_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64_gfx950, ksmfmac_bf8_bf8_32x32x32},
+    {"smfmac_f16_16x16x32", 16, 32, 0, 0, rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64,
+     rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64_gfx950, ksmfmac_f16_16x16x32},
+    {"smfmac_bf16_16x16x32", 16, 32, 1, 1, rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64,
+     rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64_gfx950, ksmfmac_bf16_16x16x32},
+    {"smfmac_f16_32x32x16", 32, 16, 0, 0, rj_internal_arith_v_smfmac_f32_32x32x16_f16_w64,
+     rj_internal_arith_v_smfmac_f32_32x32x16_f16_w64_gfx950, ksmfmac_f16_32x32x16},
+    {"smfmac_bf16_32x32x16", 32, 16, 1, 1, rj_internal_arith_v_smfmac_f32_32x32x16_bf16_w64,
+     rj_internal_arith_v_smfmac_f32_32x32x16_bf16_w64_gfx950, ksmfmac_bf16_32x32x16},
+    {"smfmac_fp8_fp8_16x16x64", 16, 64, 3, 3, rj_internal_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64,
+     rj_internal_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64_gfx950, ksmfmac_fp8_fp8_16x16x64},
+    {"smfmac_fp8_bf8_16x16x64", 16, 64, 3, 4, rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64,
+     rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64_gfx950, ksmfmac_fp8_bf8_16x16x64},
+    {"smfmac_bf8_fp8_16x16x64", 16, 64, 4, 3, rj_internal_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64,
+     rj_internal_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64_gfx950, ksmfmac_bf8_fp8_16x16x64},
+    {"smfmac_bf8_bf8_16x16x64", 16, 64, 4, 4, rj_internal_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64,
+     rj_internal_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64_gfx950, ksmfmac_bf8_bf8_16x16x64},
+    {"smfmac_fp8_fp8_32x32x32", 32, 32, 3, 3, rj_internal_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64,
+     rj_internal_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64_gfx950, ksmfmac_fp8_fp8_32x32x32},
+    {"smfmac_fp8_bf8_32x32x32", 32, 32, 3, 4, rj_internal_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64,
+     rj_internal_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64_gfx950, ksmfmac_fp8_bf8_32x32x32},
+    {"smfmac_bf8_fp8_32x32x32", 32, 32, 4, 3, rj_internal_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64,
+     rj_internal_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64_gfx950, ksmfmac_bf8_fp8_32x32x32},
+    {"smfmac_bf8_bf8_32x32x32", 32, 32, 4, 4, rj_internal_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64,
+     rj_internal_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64_gfx950, ksmfmac_bf8_bf8_32x32x32},
 };
 
 void captured_sparse_wave(const SparseForm &form, int row, int col) {
@@ -599,19 +605,19 @@ void captured_sparse_wave(const SparseForm &form, int row, int col) {
     const uint32_t expected_d = form.captured[2 + 3 * form.k / 2 + 1];
 
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         auto storage = input;
         const uint32_t *a[] = {storage[0].data(), storage[1].data()};
         const uint32_t *b[] = {storage[2].data(), storage[3].data(), storage[4].data(),
                                storage[5].data()};
-        const uint32_t *index[] = {storage[6].data()};
+        const uint32_t *index = storage[6].data();
         uint32_t *d[16];
         for (int reg = 0; reg < outputs; ++reg) {
           d[reg] = storage[7 + reg].data();
         }
-        ASSERT_EQ(form.entry(cpu | semantics, controls, d, a, b, index), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(form.entry(cpu | semantics, controls, d, a, b, index), RJ_INTERNAL_ARITH_SUCCESS);
         for (int reg = 0; reg < 7 + outputs; ++reg) {
           for (int lane = 0; lane < 64; ++lane) {
             const uint32_t expected = reg < 7 ? input[reg][lane]
@@ -643,12 +649,13 @@ TEST(MfmaGfx942Exact, SparseCapturedOutputsControlsAndAliasing) {
 TEST(MfmaGfx942Exact, SparseQualificationIsLocalToTarget) {
   for (const auto &form : kSparseForms) {
     SCOPED_TRACE(form.name);
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       EXPECT_EQ(form.gfx950(semantics, 0, nullptr, nullptr, nullptr, nullptr),
-                RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-      EXPECT_EQ(form.gfx950(semantics | RJ_ARITH_FP16_OVFL, 0, nullptr, nullptr, nullptr, nullptr),
-                RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(form.gfx950(semantics | RJ_INTERNAL_ARITH_FP16_OVFL, 0, nullptr, nullptr, nullptr,
+                            nullptr),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     }
   }
 }

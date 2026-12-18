@@ -8,6 +8,14 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
+  script's result. The script's exit status, including the value passed to `sys.exit()`,
+  is now propagated to the caller. An uncaught exception exits with code 1 and a
+  `KeyboardInterrupt` exits with code 130.
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` printing a warning and profiling with
+  default settings, with exit code 0, when `--preset` named a preset that does not exist
+  or a file that cannot be loaded. The tools now print the error and exit with code 1
+  before the application starts.
 - Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
   `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
   counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`
@@ -25,6 +33,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed Perfetto reporting a track that conflicts with the process track for regions
+  recorded by threads past the thread limit. These threads have no thread info and their
+  regions were attributed to thread id 0. They now use the OS thread id.
+- Fixed `rocprof-sys-attach` killing the target with `SIGSEGV` on a second attach to the same
+  process when `ROCPROFSYS_GPU_PERF_COUNTERS` is set. The GPU perf-counter provider now lives
+  as long as the process and every attach session samples through its own collector, so
+  counter sampling also resumes on re-attach.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 

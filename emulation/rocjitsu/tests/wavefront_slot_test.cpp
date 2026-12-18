@@ -60,7 +60,8 @@ InstructionTiming classify_rdna4(Decoder &decoder, std::array<uint32_t, 4> encod
   if (!decoded.succeeded()) {
     return {};
   }
-  auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, wave_size);
+  auto timing =
+      InstructionTiming::classify(std::move(decoded.value()), IsaFamily::Rdna4, 0x100, wave_size);
   EXPECT_TRUE(timing.has_value());
   return timing ? std::move(*timing) : InstructionTiming{};
 }
@@ -74,7 +75,8 @@ InstructionTiming classify_gfx1250(Decoder &decoder, std::array<uint32_t, 4> enc
   if (!decoded.succeeded()) {
     return {};
   }
-  auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, 32, banks);
+  auto timing =
+      InstructionTiming::classify(std::move(decoded.value()), IsaFamily::Cdna5, 0x100, 32, banks);
   EXPECT_TRUE(timing.has_value());
   return timing ? std::move(*timing) : InstructionTiming{};
 }
@@ -257,7 +259,7 @@ TEST(InstructionTimingMetadata, CounterClassificationIgnoresDisplayNames) {
   const auto store = InstructionTiming::classify(
       std::make_unique<TimingMetadataInstruction>("display_load", VMEM, Operation::GLOBAL_STORE_B32,
                                                   MemoryKind::Store),
-      0, 32);
+      IsaFamily::Rdna4, 0, 32);
   ASSERT_TRUE(store);
   ASSERT_EQ(store->counters.size, 1u);
   EXPECT_EQ(store->counters.types[0], WaitCounterType::STORECNT);
@@ -265,7 +267,7 @@ TEST(InstructionTimingMetadata, CounterClassificationIgnoresDisplayNames) {
   const auto load = InstructionTiming::classify(
       std::make_unique<TimingMetadataInstruction>("global_store_b32", VMEM,
                                                   Operation::GLOBAL_LOAD_B32, MemoryKind::Load),
-      0, 32);
+      IsaFamily::Rdna4, 0, 32);
   ASSERT_TRUE(load);
   ASSERT_EQ(load->counters.size, 1u);
   EXPECT_EQ(load->counters.types[0], WaitCounterType::LOADCNT);
@@ -273,7 +275,7 @@ TEST(InstructionTimingMetadata, CounterClassificationIgnoresDisplayNames) {
   const auto message =
       InstructionTiming::classify(std::make_unique<TimingMetadataInstruction>(
                                       "display_message", SALU, Operation::S_SENDMSG_RTN_B32),
-                                  0, 32);
+                                  IsaFamily::Rdna4, 0, 32);
   ASSERT_TRUE(message);
   ASSERT_EQ(message->counters.size, 2u);
   EXPECT_EQ(message->counters.types[0], WaitCounterType::KMCNT);

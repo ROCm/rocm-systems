@@ -146,6 +146,19 @@ HRR_TEST_CASE(Unit_HRR_Format_BadMagic) {
   REQUIRE_FALSE(hrr::load_archive(arc.path(), archive));
 }
 
+// Versions through v18 could contain typed 2D fill widths in bytes.
+HRR_TEST_CASE(Unit_HRR_Format_RejectByteWidthArchive) {
+  TmpArchive arc("byte_width");
+  hrr_file_header fh{};
+  fh.magic = HRR_MAGIC;
+  fh.version = 18;
+  std::vector<uint8_t> raw(sizeof(fh));
+  std::memcpy(raw.data(), &fh, sizeof(fh));
+  arc.write_raw(raw);
+  hrr::Archive archive;
+  REQUIRE_FALSE(hrr::load_archive(arc.path(), archive));
+}
+
 /**
  * Test Description
  * ----------------

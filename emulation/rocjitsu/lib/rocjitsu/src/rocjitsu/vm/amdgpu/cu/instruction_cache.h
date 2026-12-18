@@ -44,6 +44,9 @@ class InstructionCache {
 public:
   InstructionCache() : coherence_(std::make_shared<DeviceCacheCoherence>()) {}
 
+  /// @brief Start a CU in its L2 domain, or a private one if it has no L2.
+  explicit InstructionCache(const L2Cache *l2) { set_l2(l2); }
+
   /// @name Cache geometry
   /// @details Chosen for host speed, not copied from an ISA profile, and
   /// deliberately not derived from one. The CDNA5 manual gives a 64 KiB

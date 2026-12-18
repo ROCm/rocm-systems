@@ -46,7 +46,6 @@ bool MultiSegmentRegisterOn() { return ncclParamMultiSegmentRegister() != 0; }
 const RCCLTestHelpers::MsegPrereq kDmaBufPrereq{"UT_NET_IB_MSEG_REQUIRE_DMABUF"};
 void FailIfDmaBufRequired(const char* what) { kDmaBufPrereq.FailIfRequired(what); }
 
-using RCCLHostApiHelpers::AllSentinel;
 using RCCLHostApiHelpers::FillSentinel;
 using RCCLTestHelpers::FillSegPattern;
 using RCCLTestHelpers::kSegPatternSentinel;
@@ -140,7 +139,7 @@ protected:
         if (rank == 0) FillSentinel(base, buf->totalSize, kSegPatternSentinel);
         else FillSegPattern(base + srcOff, size, seed);
         rcclIbSegStats before = {};
-        if (rank != 0) ASSERT_EQ(ncclSuccess, rcclIbSendCommSegStats(pair.sendComm, &before));
+        if (rank != 0) EXPECT_EQ(ncclSuccess, rcclIbSendCommSegStats(pair.sendComm, &before));
         MPI_Barrier(MPI_COMM_WORLD);
 
         void* req = nullptr;
@@ -932,7 +931,8 @@ TEST_F(NetIbMultiSegmentMPITest, ConcurrentPairsMoveEverySegmentBoundary) {
             EXPECT_EQ(WaitForCompletion(req, &sz, kLargeTransferTimeoutMs), ncclSuccess);
             EXPECT_EQ(sz, static_cast<int>(chunk)) << "reported size at boundary " << s;
             EXPECT_TRUE(VerifySegPattern(p, chunk, seed)) << "boundary " << s << " from rank " << peer;
-            EXPECT_TRUE(AllSentinel(buf->ptr, off, kSegPatternSentinel)) << "bytes before boundary " << s;
+            EXPECT_TRUE(RCCLTestHelpers::VerifySentinelAround(buf->ptr, off, 0, 0, kSegPatternSentinel))
+                << "bytes before boundary " << s;
         } else {
             FillSegPattern(p, chunk, seed);
             PostSendWithRetry(pair.sendComm, p, chunk, 700 + s, mh, &req);
