@@ -26,9 +26,10 @@ endforeach()
 # against the real types without linking the SDK; see the target_link_libraries comment
 # below.
 find_package(rocprofiler-sdk REQUIRED COMPONENTS headers shared-library)
+find_package(rocprofiler-sdk-roctx REQUIRED)
 find_package(Threads REQUIRED)
 
-set_source_files_properties(main.cpp PROPERTIES LANGUAGE HIP)
+set_source_files_properties(main.cpp roctx_main.cpp PROPERTIES LANGUAGE HIP)
 
 function(add_range_replay_sample NAME CLIENT_SRC)
     cmake_parse_arguments(arg "" "" "ENVIRONMENT" ${ARGN})
@@ -89,3 +90,49 @@ add_range_replay_sample(range-replay-opt-out opt_out_client.cpp)
 # jump buffer, so the range is declined and runs once.
 add_range_replay_sample(range-replay-decline decline_client.cpp ENVIRONMENT
                         "RR_APP_MODE=unarmed")
+
+# Function-based ROCTx host range-replay samples. Unlike main.cpp, roctx_main.cpp links
+# rocprofiler-sdk-roctx directly and never includes experimental/range_replay.h or calls
+# dlsym/sigsetjmp.
+add_library(range-replay-roctx-client SHARED)
+target_sources(range-replay-roctx-client PRIVATE roctx_client.cpp client.hpp range.hpp)
+target_link_libraries(
+    range-replay-roctx-client
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk rocprofiler-sdk::samples-build-flags
+            rocprofiler-sdk::samples-common-library)
+
+function(add_roctx_range_replay_sample NAME)
+    cmake_parse_arguments(arg "" "" "COMPILE_DEFINITIONS;ENVIRONMENT" ${ARGN})
+
+    add_executable(${NAME})
+    target_sources(${NAME} PRIVATE roctx_main.cpp range.hpp)
+    if(arg_COMPILE_DEFINITIONS)
+        target_compile_definitions(${NAME} PRIVATE ${arg_COMPILE_DEFINITIONS})
+    endif()
+
+    target_link_libraries(
+        ${NAME} PRIVATE rocprofiler-sdk-roctx::rocprofiler-sdk-roctx
+                        rocprofiler-sdk::samples-build-flags Threads::Threads)
+    add_dependencies(${NAME} range-replay-roctx-client)
+
+    rocprofiler_samples_get_preload_env(PRELOAD_ENV range-replay-roctx-client)
+    rocprofiler_samples_get_ld_library_path_env(
+        LIBRARY_PATH_ENV range-replay-roctx-client
+        rocprofiler-sdk-roctx::rocprofiler-sdk-roctx-shared-library)
+    set(_env ${PRELOAD_ENV} ${LIBRARY_PATH_ENV} ${arg_ENVIRONMENT})
+
+    add_test(NAME ${NAME} COMMAND $<TARGET_FILE:${NAME}>)
+    set_tests_properties(
+        ${NAME}
+        PROPERTIES TIMEOUT 120 LABELS "samples;range-replay" ENVIRONMENT "${_env}"
+                   FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+endfunction()
+
+# Function-based ROCTx range replay with GPU + tracked host memory and divergence verify.
+add_roctx_range_replay_sample(range-replay-roctx ENVIRONMENT
+                              "ROCPROFILER_RANGE_REPLAY_VERIFY=1")
+
+# Same application compiled with -DROCTX_DISABLE_RANGE_REPLAY: binds to plain
+# roctxRangePushA and is never replayed even when a range-replay tool is loaded.
+add_roctx_range_replay_sample(range-replay-roctx-disabled COMPILE_DEFINITIONS
+                              ROCTX_DISABLE_RANGE_REPLAY ENVIRONMENT "RR_EXPECT_REPLAY=0")

@@ -65,6 +65,78 @@ idempotent. Two separate checks use it, and they verify different things:
 | `range-replay-early-exit` | open-ended passes, stopped by `replay_continue_cb` | `REPLAYED` | `pass_count_cb` returns 0 and `replay_continue_cb` decides after each pass whether to run another. |
 | `range-replay-opt-out` | nothing | `NO_PASS_COUNT` | Leaving `pass_count_cb` NULL is the per-range opt-out: the range is still opened, tracked and closed, but no pass runs. |
 | `range-replay-decline` | 4 passes, application runs `unarmed` | `HOST_JMP_NOT_SET` | A range the SDK declines. CLOSE names the reason, no PASS callback is raised, and the application's result is untouched. |
+| `range-replay-roctx` | 4 passes on `"step_chain"`, opt out on `"setup"` | `REPLAYED` | Function-based ROCTx front-end (`roctxRangePushA` / `roctxRangePop` / `roctxTrackHostMemory`) with zero SDK header/macro/dlsym boilerplate, nested `"inner_step"` range, and zero divergence. |
+| `range-replay-roctx-disabled` | 4 passes on `"step_chain"`, app compiled with `-DROCTX_DISABLE_RANGE_REPLAY` | *(none — never opened)* | Opt-out / old-header binary safety: binds to plain `roctxRangePushA` so the range runs once without replay even when a range-replay tool is attached. |
+
+## Function-based (`roctx`) vs. macro-based (`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`) front-ends
+
+This directory includes both host range-replay front-ends running the exact same three-dispatch
+GPU chain (`0 -> 1 -> 5 -> 18`):
+
+- **Function-based (`roctx_main.cpp` + `roctx_client.cpp`):** ordinary ROCTx calls.
+- **Macro-based (`main.cpp` + `basic_client.cpp`):** explicit `sigsetjmp` /
+  `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` + `rocprofiler_range_replay_end`.
+
+### Side-by-side application code
+
+Function-based (`roctx_main.cpp`):
+
+```cpp
+#include <rocprofiler-sdk-roctx/roctx.h>
+
+int host_acc = 0;
+roctxTrackHostMemory(&host_acc, sizeof(host_acc));
+
+roctxRangePushA("step_chain");
+{
+    for(uint64_t add = 1; add <= kRangeDispatches; ++add)
+    {
+        host_acc = (host_acc * 3) + static_cast<int>(add);
+        step<<<1, kRangeBlockX>>>(acc, static_cast<int>(add));
+    }
+    hipDeviceSynchronize();
+}
+roctxRangePop();
+```
+
+Macro-based (`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`, or the `dlsym` equivalent in `main.cpp`):
+
+```cpp
+#include <rocprofiler-sdk/experimental/range_replay.h>
+
+int host_acc = 0;
+rocprofiler_range_replay_host_track_memory(&host_acc, sizeof(host_acc));
+
+rocprofiler_status_t begin_status = ROCPROFILER_STATUS_SUCCESS;
+ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(kRangeId, begin_status);
+{
+    for(uint64_t add = 1; add <= kRangeDispatches; ++add)
+    {
+        host_acc = (host_acc * 3) + static_cast<int>(add);
+        step<<<1, kRangeBlockX>>>(acc, static_cast<int>(add));
+    }
+    hipDeviceSynchronize();
+}
+rocprofiler_range_replay_end();
+```
+
+### Comparison and trade-offs
+
+| Aspect | Function-based (`roctxRangePushA` / `roctxRangePop`) | Macro-based (`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`) |
+|---|---|---|
+| Application header | `<rocprofiler-sdk-roctx/roctx.h>` only | `<rocprofiler-sdk/experimental/range_replay.h>` |
+| Application link / `dlsym` | Links `librocprofiler-sdk-roctx.so` directly (no HIP conflict) | Must either link `librocprofiler-sdk.so` or `dlsym` symbols from the preloaded tool |
+| Range identification in tool | `data->range_name` (human-readable ROCTx label) + deterministic FNV-1a `data->range_id` | Numeric `data->range_id` only (`data->range_name == nullptr`) |
+| Host memory tracking | `roctxTrackHostMemory(ptr, size)` (no-op when no tool is attached) | `rocprofiler_range_replay_host_track_memory(ptr, size)` |
+| Old binaries / opt-out safety | Callers built with older `roctx.h` or `-DROCTX_DISABLE_RANGE_REPLAY` bind to plain `roctxRangePushA` and are **never** replayed | Explicit opt-in at each call site |
+| Wrapper / Python / Kokkos bindings | Define `#define ROCTX_DISABLE_RANGE_REPLAY` before `<rocprofiler-sdk-roctx/roctx.h>` when `Push` returns before `Pop` | Not affected (only explicit call sites arm a jump buffer) |
+| Architecture / compiler support | x86-64 Linux with GCC or Clang (`roctx_stub.S` + `returns_twice`); degrades cleanly to plain marker push elsewhere | Portable POSIX `sigsetjmp` / `siglongjmp` |
+| C++ RAII & local variables | Compiler sees `__attribute__((returns_twice))` and preserves live locals read across passes; locals modified inside the range that must persist across passes still need `volatile` (or tracked host memory); place C++ objects inside a `{ ... }` block between `Push` and `Pop` so destructors run cleanly on every pass | Requires `volatile` for locals modified after `sigsetjmp` and read after `siglongjmp`; same `{ ... }` block rule for RAII |
+| Macro removability | Preferred user-facing front-end | Guarded by `#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)` so the macro can be retired cleanly without breaking callers that migrate to ROCTx |
+
+Define `-DROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO` when compiling against
+`<rocprofiler-sdk/experimental/range_replay.h>` to verify that a codebase does not depend on the
+removable `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` macro.
 
 `range-replay-decline` is the shape every decline takes, not a special case. A host-replay range is
 declined when another thread dispatches or copies to a device while it is open, when a device
