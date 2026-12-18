@@ -706,6 +706,7 @@ def main():
         later results unreliable."""
         fatal_line = None
         late = False
+        changed = []  # (record, its status before the kernel log)
         for line, owner in klog.poll(final=after_sweep):
             # OWNER_PENDING matches no decode, so it only counts toward stopping.
             rec = current if owner is None else pid_records.get(owner)
@@ -720,6 +721,7 @@ def main():
                 logf.write("# kernel: %s\n" % line)
                 sync_file(logf)
             if rec[3] != "GPU":
+                changed.append((rec, "%s (%s)" % (rec[3], rec[4])))
                 rec[3], rec[4] = "GPU", line.strip()
                 if after_sweep or rec is not current:
                     late = True
@@ -730,6 +732,12 @@ def main():
                         % (rec[0], rec[1], rec[2], line.strip())
                         + NC
                     )
+        # The decode's log already ends with the status from its exit; append the
+        # final one so the log agrees with results.csv.
+        for rec, was in changed:
+            with open(str(rec[6]), "a") as logf:
+                logf.write("# stability_check: GPU (kernel log), was %s\n" % was)
+                sync_file(logf)
         if late:
             rewrite_csv()
         return fatal_line

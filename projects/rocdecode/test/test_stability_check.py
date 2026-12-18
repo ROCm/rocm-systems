@@ -329,6 +329,14 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.run_sweep("--demuxer", "ffmpeg"), 1)
         self.assertEqual(self.status("a_pass.264"), "GPU")
         self.assertEqual(self.status("b_pass.264"), "PASS")
+        # The decode's log ends with the final status, matching results.csv.
+        log = next(self.tmp.glob("results/*/logs/AvcStability/ffmpeg/a/a_pass.264.log"))
+        status_lines = [
+            l for l in log.read_text().splitlines() if l.startswith("# stability_check")
+        ]
+        self.assertEqual(
+            status_lines[-1], "# stability_check: GPU (kernel log), was PASS (exit 0)"
+        )
 
     def test_late_fault_marks_the_earlier_decode(self):
         self.add_streams("a_pass.264", "b_pass.264", "c_pass.264")
