@@ -20,6 +20,7 @@ on:
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
       - '.github/scripts/gpu-state-lock.sh'
+      - '.github/scripts/amdsmi_ci_check_gpu.py'
   push:
     branches: [develop]
     paths:
@@ -28,6 +29,7 @@ on:
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
       - '.github/scripts/gpu-state-lock.sh'
+      - '.github/scripts/amdsmi_ci_check_gpu.py'
   workflow_dispatch:
 
 permissions:
@@ -64,30 +66,36 @@ jobs:
     # each, and a wait of up to 25 minutes for the host GPU lock counts inside that limit.
     # The rest is the build, install and result steps.
     timeout-minutes: 90
+    # Each job is routed to a runner that owns a GPU of its gfx target (the lstt-<gfx> labels),
+    # instead of to any runner with the shared label. A gfx target that has not run this workflow
+    # before is advisory (advisory: true): it cannot fail the run until the repository variable
+    # AMDSMI_GFX_GATING is 'true'. gfx950 (a Conductor host that goes offline while someone uses
+    # it) is not in this matrix, so a pull request never waits on it.
     runs-on:
       - self-hosted
-      - ${{ vars.RUNNER_TYPE }}
+      - lstt-${{ matrix.gfx }}
+    continue-on-error: ${{ matrix.advisory == true && vars.AMDSMI_GFX_GATING != 'true' }}
     strategy:
       max-parallel: 10
       fail-fast: false
       matrix:
         include:
-          - { os: Ubuntu20,    package_format: deb, arch_suffix: _amd64.deb }
-          - { os: Ubuntu22,    package_format: deb, arch_suffix: _amd64.deb }
+          - { os: Ubuntu20,    gfx: gfx908,  advisory: true, package_format: deb, arch_suffix: _amd64.deb }
+          - { os: Ubuntu22,    gfx: gfx90a,  package_format: deb, arch_suffix: _amd64.deb }
           # These two default to the official images, pinned by digest. Set
           # Debian12_DOCKER_IMAGE / Debian13_DOCKER_IMAGE to use another
           # registry. They ship no build tooling;
           # run_amdsmi_build.py installs it.
-          - { os: Debian12,    package_format: deb, arch_suffix: _amd64.deb,
+          - { os: Debian12,    gfx: gfx1151, package_format: deb, arch_suffix: _amd64.deb,
               image: "debian:12@sha256:6ebd97fa83deb272194a2cf015b3d26a4d538e9ad3a7a79d544c8af5b0a01443" } # bookworm, 2026-08-24
-          - { os: Debian13,    package_format: deb, arch_suffix: _amd64.deb,
+          - { os: Debian13,    gfx: gfx1201, advisory: true, package_format: deb, arch_suffix: _amd64.deb,
               image: "debian:13@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1" } # trixie, 2026-08-24
-          - { os: SLES,        package_format: rpm, arch_suffix: .rpm }
-          - { os: RHEL8,       package_format: rpm, arch_suffix: .rpm }
-          - { os: RHEL9,       package_format: rpm, arch_suffix: .rpm }
-          - { os: RHEL10,      package_format: rpm, arch_suffix: .rpm }
-          - { os: AlmaLinux8,  package_format: rpm, arch_suffix: .rpm }
-          - { os: AzureLinux3, package_format: rpm, arch_suffix: .rpm }
+          - { os: SLES,        gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
+          - { os: RHEL8,       gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
+          - { os: RHEL9,       gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
+          - { os: RHEL10,      gfx: gfx1030, advisory: true, package_format: rpm, arch_suffix: .rpm }
+          - { os: AlmaLinux8,  gfx: gfx1100, advisory: true, package_format: rpm, arch_suffix: .rpm }
+          - { os: AzureLinux3, gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
       # -v /var/lock/lstt-ci: the host's GPU lock directory. The test steps take a flock on
@@ -95,6 +103,10 @@ jobs:
       # one host do not use the GPU at the same time. Without the directory, the helper does
       # nothing.
       options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
+
+    env:
+      # Read by detect_asic_filter.sh: the test exclusions follow this target, not the first GPU.
+      AMDSMI_TEST_GFX: ${{ matrix.gfx }}
 
     steps:
       # An empty container image does not fail the job: it runs on the bare
@@ -128,6 +140,11 @@ jobs:
 
       - name: Mark workspace safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # Fail before the build if this runner has no GPU of the job's gfx target (a wrong label,
+      # or a driver that is not loaded), and show which GPUs the host has.
+      - name: Check the runner has a ${{ matrix.gfx }} GPU
+        run: python3 .github/scripts/amdsmi_ci_check_gpu.py --gfx "${{ matrix.gfx }}"
 
       - name: Set Project Directory
         run: |
