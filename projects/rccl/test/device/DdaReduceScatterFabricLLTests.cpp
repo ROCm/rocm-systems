@@ -468,6 +468,23 @@ TEST_F(DdaReduceScatterFabricLL, LinesPublishedBeforeLaunchAreReduced) {
   expectReduced();
 }
 
+TEST_F(DdaReduceScatterFabricLL, InPlaceLinesPublishedBeforeLaunchAreReduced) {
+  for (int peer = 0; peer < kRanks; ++peer) {
+    if (peer != kSelf) {
+      publishPeer(peer);
+    }
+  }
+  float* recvShard = dSend_ + kSelf * kRecvCount;
+  hipLaunchKernelGGL((dda::common::ddaReduceScatterFabricLL<float, 0, true>), dim3(kBlocks), dim3(kThreads), 0,
+                     stream_, peers_.DevPeers<float>(), recvShard, dSend_, kRecvCount, kSelf, kRanks, dEpoch_,
+                     static_cast<int>(kBlocks), dda::common::ddaLLRsBankBytes(kRanks),
+                     DdaKernelParams{peers_.AbortFlag()});
+  ASSERT_EQ(hipSuccess, hipGetLastError());
+  ASSERT_TRUE(finishes()) << "in-place kernel did not finish with every line already fresh";
+  ASSERT_EQ(hipSuccess, hipMemcpy(dRecv_, recvShard, kRecvCount * sizeof(float), hipMemcpyDeviceToDevice));
+  expectReduced();
+}
+
 TEST_F(DdaReduceScatterFabricLL, LateLinesAreReReadUntilFresh) {
   launch();
   const auto deadline = std::chrono::steady_clock::now() + kWatchdog;

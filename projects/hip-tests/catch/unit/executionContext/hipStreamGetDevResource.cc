@@ -35,7 +35,9 @@ HIP_TEST_CASE(Unit_hipStreamGetDevResource_GreenCtxStream_Functional) {
 
   unsigned int alignment = input.sm.smCoscheduledAlignment;
   unsigned int groupSize = (input.sm.smCount / 2 / alignment) * alignment;
-  REQUIRE(groupSize >= alignment);
+  if (groupSize < alignment) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSmCountTooSmall);
+  }
 
   hipDevSmResourceGroupParams params[1] = {};
   params[0].smCount = groupSize;
@@ -104,7 +106,9 @@ HIP_TEST_CASE(Unit_hipStreamGetDevResource_RegularStream_Functional) {
   // Partition the stream-derived resource
   unsigned int alignment = streamRes.sm.smCoscheduledAlignment;
   unsigned int groupSize = (streamRes.sm.smCount / 2 / alignment) * alignment;
-  REQUIRE(groupSize >= alignment);
+  if (groupSize < alignment) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kSmCountTooSmall);
+  }
 
   hipDevSmResourceGroupParams params[1] = {};
   params[0].smCount = groupSize;

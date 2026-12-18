@@ -444,6 +444,12 @@ public:
     ~Mutex();
     void Lock();
     void Unlock();
+
+    Mutex(const Mutex&) = delete;
+    Mutex& operator=(const Mutex&) = delete;
+    Mutex(Mutex&&) = delete;
+    Mutex& operator=(Mutex&&) = delete;
+
 private:
     MutexStorage m_mutex;
 };

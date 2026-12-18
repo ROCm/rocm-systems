@@ -172,7 +172,44 @@ fn lower_wave_count(
 
 #[cfg(test)]
 mod tests {
-    use super::lower_wave_count;
+    use super::{GpuInfo, Ordering, ScratchOptions, lower_wave_count};
+
+    #[test]
+    fn asynchronous_reclaim_requires_both_policy_and_qualified_firmware() {
+        for (major, minor, firmware, supported) in [
+            (9, 4, 176, false),
+            (9, 4, 177, true),
+            (9, 5, 23, false),
+            (9, 5, 24, true),
+            (12, 0, u32::MAX, false),
+            (12, 5, 0, true),
+        ] {
+            let gpu = GpuInfo {
+                gfx_major: major,
+                gfx_minor: minor,
+                packet_processor_firmware_version: firmware,
+                xcc_count: 2,
+                ..GpuInfo::default()
+            };
+            for reclaim in [false, true] {
+                for asynchronous in [false, true] {
+                    let policy = ScratchOptions {
+                        reclaim,
+                        asynchronous,
+                        reduce_occupancy: true,
+                        single_limit: Some(u64::MAX),
+                        async_limit: Some(u64::MAX),
+                    }
+                    .for_gpu(&gpu);
+                    assert_eq!(policy.asynchronous, reclaim && asynchronous && supported);
+                    assert_eq!(policy.reduce_occupancy, reclaim);
+                    let aperture = gpu.maximum_scratch_aperture_bytes();
+                    assert_eq!(policy.single_limit, aperture);
+                    assert_eq!(policy.async_limit.load(Ordering::Acquire), aperture);
+                }
+            }
+        }
+    }
 
     #[test]
     fn pressure_reduction_preserves_engine_multiples_and_terminates() {

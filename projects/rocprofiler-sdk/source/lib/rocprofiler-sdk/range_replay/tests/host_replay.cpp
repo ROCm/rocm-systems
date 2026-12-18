@@ -21,8 +21,8 @@
 // THE SOFTWARE.
 
 // Host replay's GPU-free half: the jump buffer's arming, the public begin macro, the registry rules
-// that differ from packet replay, and the capture/restore of registered host memory. The device
-// snapshot and the pass loop proper need a GPU and are covered by tests/range-replay-host.
+// for host ranges, and the capture/restore of registered host memory. The device snapshot and the
+// pass loop proper need a GPU and are covered by tests/range-replay-host.
 
 #include "lib/rocprofiler-sdk/range_replay/host_replay.hpp"
 #include "lib/rocprofiler-sdk/code_object/code_object.hpp"
@@ -429,7 +429,6 @@ TEST(range_replay_host, dispatch_counting_stops_at_a_decline)
     record.count_dispatches(3);
     record.count_dispatches(2);
     EXPECT_EQ(record.observed_dispatch_count(), 5U);
-    EXPECT_EQ(record.dispatch_count(), 0U) << "host replay counts, it does not record";
 
     record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
     record.count_dispatches(4);
@@ -799,7 +798,6 @@ TEST(range_replay_host, a_fence_timeout_declines_through_the_pass_end_exchange)
         auto value                = 7;
         auto ctx                  = range_replay::range_context_t{};
         ctx.plan.replay_requested = true;
-        ctx.plan.host_replay      = true;
         ctx.plan.indefinite       = true;
         ctx.plan.user_data.ptr    = &job;
         ctx.plan.peer_sync_cb     = record_peer_sync;
@@ -835,6 +833,38 @@ TEST(range_replay_host, a_fence_timeout_declines_through_the_pass_end_exchange)
         queue.async_complete();
         controller.destroy_queue(&hsa_queue);
     }
+}
+
+TEST(range_replay_host, unarmed_and_opt_out_boundaries_still_exchange_with_peers)
+{
+    auto job = peer_job_t{};
+
+    // Unarmed / pre-declined range sends local_flags(false, false) = 0 at pass 0.
+    {
+        auto ctx               = range_replay::range_context_t{};
+        ctx.plan.user_data.ptr = &job;
+        ctx.plan.peer_sync_cb  = record_peer_sync;
+        ctx.record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET);
+        range_replay::host::exchange_unarmed_boundary(ctx);
+    }
+
+    // Opt-out range (e.g. a rank whose tool returned 1 pass for an roctxRangePushA range)
+    // sends local_flags(true, false) = ELIGIBLE at pass 0 so peers stop cleanly instead of
+    // hanging in the collective.
+    {
+        auto ctx               = range_replay::range_context_t{};
+        ctx.plan.user_data.ptr = &job;
+        ctx.plan.peer_sync_cb  = record_peer_sync;
+        range_replay::host::exchange_unarmed_boundary(ctx);
+    }
+
+    ASSERT_EQ(job.exchanges.size(), 2U);
+    EXPECT_EQ(job.exchanges[0].phase, ROCPROFILER_RANGE_REPLAY_PEER_SYNC_PASS_END);
+    EXPECT_EQ(job.exchanges[0].pass, 0U);
+    EXPECT_EQ(job.exchanges[0].local, range_replay::peer::local_flags(false, false));
+    EXPECT_EQ(job.exchanges[1].phase, ROCPROFILER_RANGE_REPLAY_PEER_SYNC_PASS_END);
+    EXPECT_EQ(job.exchanges[1].pass, 0U);
+    EXPECT_EQ(job.exchanges[1].local, range_replay::peer::local_flags(true, false));
 }
 
 namespace

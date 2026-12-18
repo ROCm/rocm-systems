@@ -206,7 +206,7 @@ which is the better of the two failures for a checkpoint request.
   regardless of the workload's working directory, and a file that does
   not exist is refused by name rather than handed to the backend.
 
-  Because the file goes to the backend verbatim, the flags that would
+  With an explicit file, the flags that would
   have gone into a synthesised config cannot also be honoured:
   `--gpus-per-node`, `--exec-mode`, `-o`/`--option` and `--plugin` are
   **refused** alongside `--config` rather than silently ignored. Put them
@@ -224,6 +224,26 @@ which is the better of the two failures for a checkpoint request.
   the backend loads. A supplied config that is not plain JSON, or that
   names a `dbt_guest.simulator_config`, cannot be copied this way and is
   refused — set `cpu_thread_budget` in the file instead.
+* `--bit-exact` prefers bit-exact CPU arithmetic where supported by rj-arith,
+  permitting approximate fallback elsewhere (`bit_exact_best_effort`). It does
+  not require FP status or guarantee exactness. For strict modes and the default,
+  use the expert [JSON policy](../../rocjitsu/docs/configuration.md#cpu-arithmetic-policy).
+  If the profile saves `arithmetic_semantics`, that option overrides the policy
+  in `--config` even with `--bit-exact=false`. Remove the profile option to
+  use the policy from the file.
+
+  When enabled, the flag wins over the profile option or
+  `-o arithmetic_semantics=MODE`, works with profiles and `--config`, and composes
+  with thread-budget and wait-checking overrides in one session copy. Hardware
+  DBT execution rejects a CPU policy override; an external
+  `dbt_guest.simulator_config` must be configured in the host simulator instead.
+  Other emulator backends reject unsupported options.
+
+  The shared rocjitsu library reports the effective policy at initialization
+  through its info-level logger (`RJ_LOG=info`); default launches remain quiet
+  about arithmetic. `mirage profile show NAME` shows persisted options, and `mirage emulators --json`
+  describes supported modes. Session config copies preserve the launch override
+  without editing the original file.
 * `--wait-checking on|off|all` overrides memory wait checking on every CU
   and GPU for this run. `on` enables ordinary checks and disables XCNT;
   `off` disables both; `all` also enables gfx1250 XCNT checks. Ordinary

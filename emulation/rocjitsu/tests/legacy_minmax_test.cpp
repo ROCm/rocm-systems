@@ -22,12 +22,11 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -35,19 +34,14 @@
 #include <bit>
 #include <cstdint>
 #include <memory>
-#include <tuple>
 
 namespace rocjitsu {
 namespace {
-
-class LegacyMinMaxInstruction
-    : public testing::TestWithParam<std::tuple<rocjitsu::IsaFamily, bool>> {
+class LegacyMinMaxInstruction : public testing::TestWithParam<rocjitsu::IsaFamily> {
 protected:
   void SetUp() override {
-    saved_scalar_ = util::force_scalar();
-    util::set_force_scalar_for_testing(std::get<1>(GetParam()));
     amdgpu::ComputeUnitCore::Config config{};
-    config.arch = std::get<0>(GetParam());
+    config.arch = GetParam();
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
     config.vgprs_per_wf = 256;
@@ -64,7 +58,6 @@ protected:
     if (wave_) {
       wave_->halt();
     }
-    util::set_force_scalar_for_testing(saved_scalar_);
   }
 
   void put(unsigned reg, uint32_t value) {
@@ -93,7 +86,6 @@ protected:
             256u | (257u << 9) | (258u << 18) | (omod << 27)};
   }
 
-  bool saved_scalar_ = false;
   amdgpu::GpuMemory memory_{"numeric_memory"};
   amdgpu::L2Cache cache_{"numeric_cache"};
   std::unique_ptr<amdgpu::ComputeUnitCore> cu_;
@@ -120,7 +112,7 @@ TEST_P(LegacyMinMaxInstruction, MinMaxSignedZeroAndSignalingNanSelection) {
 }
 
 TEST_P(LegacyMinMaxInstruction, MinimumMaximumPropagateNanPayload) {
-  if (std::get<0>(GetParam()) != rocjitsu::IsaFamily::Cdna4) {
+  if (GetParam() != rocjitsu::IsaFamily::Cdna4) {
     GTEST_SKIP() << "MINIMUM3/MAXIMUM3 starts with CDNA4";
   }
   for (unsigned nan_source = 0; nan_source != 3; ++nan_source) {
@@ -138,6 +130,11 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
   constexpr uint64_t kOne = 0x3ff0000000000000ull;
   constexpr uint64_t kSignaling = 0x7ff0000000000123ull;
   constexpr uint64_t kQuiet = 0x7ff8000000000123ull;
+  // MI300A, MI300X and MI350X return the first of two quiet NaNs at either IEEE setting. gfx908
+  // and gfx90a still call the inherited second-NaN model, though MI100 and MI210 also return the
+  // first.
+  const bool first_nan =
+      GetParam() == rocjitsu::IsaFamily::Cdna3 || GetParam() == rocjitsu::IsaFamily::Cdna4;
   for (bool ieee : {false, true}) {
     for (uint32_t mode = 0; mode != 4; ++mode) {
       wave_->set_mode_raw(((mode ^ 1u) << 4) | (mode << 6) |
@@ -147,8 +144,10 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
                {0, 1, 0, mode & 1u},
                {kOne, kSignaling, ieee ? kQuiet : kOne, ieee ? kQuiet : kOne},
                {kSignaling, kOne, ieee ? kQuiet : kOne, ieee ? kQuiet : kOne},
-               {kQuiet, kQuiet + 1, kQuiet + 1, kQuiet + 1},
-               {kQuiet + 1, kQuiet, kQuiet, kQuiet},
+               {kQuiet, kQuiet + 1, first_nan ? kQuiet : kQuiet + 1,
+                first_nan ? kQuiet : kQuiet + 1},
+               {kQuiet + 1, kQuiet, first_nan ? kQuiet + 1 : kQuiet,
+                first_nan ? kQuiet + 1 : kQuiet},
            }}) {
         put(0, uint32_t(a));
         put(1, uint32_t(a >> 32));
@@ -175,7 +174,11 @@ TEST_P(LegacyMinMaxInstruction, DoubleSelectionPreservesEncodings) {
 }
 
 TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
-  const uint32_t f16_hi = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4 ? 0xdead0000u : 0u;
+  // MI300X (CDNA3) and MI350X (CDNA4) MED3_F16 preserve the upper half.
+  const uint32_t f16_hi =
+      GetParam() == rocjitsu::IsaFamily::Cdna3 || GetParam() == rocjitsu::IsaFamily::Cdna4
+          ? 0xdead0000u
+          : 0u;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw(ieee ? amdgpu::Wavefront::IEEE_BIT : 0);
     put(0, 0x3f800000);
@@ -194,7 +197,7 @@ TEST_P(LegacyMinMaxInstruction, MedianNanThirdSourceUsesMinimum) {
 }
 
 TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
-  const bool cdna4 = std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4;
+  const bool cdna4 = GetParam() == rocjitsu::IsaFamily::Cdna4;
   for (bool ieee : {false, true}) {
     wave_->set_mode_raw((3u << 6) | (ieee ? amdgpu::Wavefront::IEEE_BIT : 0));
     for (auto opcode : {cdna4::kVPkMinF16Vop3p, cdna4::kVPkMaxF16Vop3p}) {
@@ -215,22 +218,26 @@ TEST_P(LegacyMinMaxInstruction, PackedHalfMinMaxSelectNanPayloads) {
 // CDNA1-4, RDNA1/2 and RDNA3/3.5 each share the encodings used here.
 class LegacySelectionPolicy : public LegacyMinMaxInstruction {
 protected:
-  bool cdna4() const { return std::get<0>(GetParam()) == rocjitsu::IsaFamily::Cdna4; }
+  bool cdna4() const { return GetParam() == rocjitsu::IsaFamily::Cdna4; }
+
+  // MI300X (CDNA3) unpacked MIN/MAX_F16 and MED3 follow the RDNA/CDNA4 first-NaN and
+  // signed-zero rules; its packed forms keep the inherited CDNA model.
+  bool first_nan_selection() const { return cdna4() || GetParam() == rocjitsu::IsaFamily::Cdna3; }
 
   bool rdna12() const {
-    return std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna1 ||
-           std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna2;
+    return GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna2;
   }
 
   bool rdna() const {
-    return rdna12() || std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna3 ||
-           std::get<0>(GetParam()) == rocjitsu::IsaFamily::Rdna3_5;
+    return rdna12() || GetParam() == rocjitsu::IsaFamily::Rdna3 ||
+           GetParam() == rocjitsu::IsaFamily::Rdna3_5;
   }
 
   void check_vop3(uint32_t cdna_opcode, uint32_t rdna_opcode, uint32_t expected,
                   bool half = false) {
-    if (half && (rdna() || (cdna4() && cdna_opcode == cdna4::kVMed3F16Vop3))) {
-      expected |= 0xdead0000u; // RDNA half writes and CDNA4 MED3_F16 preserve the upper half.
+    if (half && (rdna() || (first_nan_selection() && cdna_opcode == cdna4::kVMed3F16Vop3))) {
+      // RDNA half writes and CDNA3/CDNA4 MED3_F16 preserve the upper half.
+      expected |= 0xdead0000u;
     }
     if (rdna12()) {
       // Binary min/max opcodes agree across RDNA; MED3 moved in RDNA3.
@@ -310,7 +317,7 @@ TEST_P(LegacySelectionPolicy, HalfVop2NanAndZeroSelection) {
         SCOPED_TRACE(testing::Message() << std::hex << input[0] << ":" << input[1]);
         put(0, input[0]);
         put(1, input[1]);
-        select(input[(ieee ? 4 : 2) + (rdna() || cdna4())]);
+        select(input[(ieee ? 4 : 2) + (rdna() || first_nan_selection())]);
       }
       for (bool reverse : {false, true}) {
         put(0, reverse ? 0 : 0x8000);
@@ -373,7 +380,7 @@ TEST_P(LegacySelectionPolicy, MedianNanSourceAndPayloadPriority) {
       put(0, quiet);
       put(1, quiet + 1);
       put(2, quiet + 2);
-      median((rdna() || cdna4()) ? quiet : quiet + 2);
+      median((rdna() || first_nan_selection()) ? quiet : quiet + 2);
     }
   }
 }
@@ -384,8 +391,8 @@ TEST_P(LegacySelectionPolicy, MedianSignedZeroOrdering) {
     const uint32_t negative_one = half ? 0xbc00 : 0xbf800000;
     for (bool ieee : {false, true}) {
       wave_->set_mode_raw(ieee ? amdgpu::Wavefront::IEEE_BIT : 0);
-      // gfx1010/gfx1030/gfx1100 and MI350X measurements distinguish these cases from
-      // floating == in the manual's MAX3/source comparison. CDNA1-3 follow that
+      // gfx1010/gfx1030/gfx1100, MI300X and MI350X measurements distinguish these cases
+      // from floating == in the manual's MAX3/source comparison. CDNA1/2 follow that
       // pseudocode.
       for (auto inputs :
            std::array<std::array<uint32_t, 3>, 5>{{{negative_zero, negative_one, 0},
@@ -398,7 +405,7 @@ TEST_P(LegacySelectionPolicy, MedianSignedZeroOrdering) {
         }
         check_vop3(half ? cdna4::kVMed3F16Vop3 : cdna4::kVMed3F32Vop3,
                    half ? rdna3::kVMed3F16Vop3 : rdna3::kVMed3F32Vop3,
-                   (rdna() || cdna4()) ? negative_zero : 0, half);
+                   (rdna() || first_nan_selection()) ? negative_zero : 0, half);
       }
     }
   }
@@ -429,22 +436,17 @@ TEST_P(LegacySelectionPolicy, PackedHalfNanPriorityAndClamp) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Legacy, LegacySelectionPolicy,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
-                                     rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Legacy, LegacySelectionPolicy,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
+                                         rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5));
 
-// Finite literals cover all newly migrated selections, both waves, aliases and
-// guest output controls; existing policy tests above cover NaN/zero precedence.
-// Reusing another target's arithmetic does not qualify strict semantics here.
-TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
+TEST(OlderFloatingSelection, OrdinaryRdnaQualificationAndCdnaRejectionBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
-    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-                           amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrict,
+                           amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       amdgpu::GpuMemory memory("selection_qualification");
       amdgpu::L2Cache cache("selection_qualification");
       amdgpu::ComputeUnitCore::Config config{};
@@ -472,6 +474,12 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
         return rdna2::build_vop3(g10, {.vdst = 4, .src0 = 256, .src1 = 258, .src2 = 260});
       };
       const auto base = wave->vgpr_alloc().base;
+      // A and B are +0 in either width. V_MIN3_F32 uses D's old positive
+      // sentinel as C, so an executed minimum always publishes +0.
+      for (unsigned reg = 0; reg < 4; ++reg) {
+        cu->write_vgpr(base + reg, 0, 0u);
+      }
+      constexpr uint32_t sentinel = 0x4eadbeefu;
       for (auto words :
            {std::array<uint32_t, 2>{
                 (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
@@ -482,12 +490,14 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
         ASSERT_TRUE(instruction.succeeded());
         for (uint64_t exec_mask : {0ULL, 1ULL}) {
           wave->set_exec(exec_mask);
-          cu->write_vgpr(base + 4, 0, 0xdeadbeef);
-          cu->write_vgpr(base + 5, 0, 0xdeadbeef);
-          EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(),
-                    exec_mask != 0);
-          EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), 0xdeadbeefU);
-          EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), 0xdeadbeefU);
+          cu->write_vgpr(base + 4, 0, sentinel);
+          cu->write_vgpr(base + 5, 0, sentinel);
+          const bool rejected = exec_mask != 0 && cdna;
+          EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(), rejected);
+          const bool writes = exec_mask && !rejected;
+          EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), writes ? 0u : sentinel);
+          const bool wide = instruction.value()->dst_operand(0)->size_bits() == 64;
+          EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), writes && wide ? 0u : sentinel);
         }
       }
       wave->halt();
@@ -509,8 +519,7 @@ TEST(OlderFloatingSelection, ControlsAliasesAndSdwa) {
       if (profile.cdna && lanes == 32) {
         continue;
       }
-      for (auto semantics :
-           {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+      {
         amdgpu::GpuMemory memory("older_selection");
         amdgpu::L2Cache cache("older_selection");
         amdgpu::ComputeUnitCore::Config config{};
@@ -519,7 +528,7 @@ TEST(OlderFloatingSelection, ControlsAliasesAndSdwa) {
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;
         config.lds_size_kb = 64;
-        config.arithmetic.semantics = semantics;
+        config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Loose;
         std::unique_ptr<amdgpu::ComputeUnitCore> cu;
         ASSERT_NO_FATAL_FAILURE(
             test::initialize_compute_unit(cu, "older_selection", config, &memory, &cache));
@@ -678,14 +687,12 @@ TEST_P(ScalarFloatMinMax, HalfAndFloatUseArchitecturePolicy) {
     }
   }
 }
-INSTANTIATE_TEST_SUITE_P(Rdna35, ScalarFloatMinMax,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna3_5),
-                                          testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Rdna35, ScalarFloatMinMax, testing::Values(rocjitsu::IsaFamily::Rdna3_5));
 
 class RdnaMinMax : public LegacyMinMaxInstruction {};
 
-TEST_P(RdnaMinMax, NanSelectionAcrossScalarSimdAndDualIssue) {
-  const auto arch = std::get<0>(GetParam());
+TEST_P(RdnaMinMax, NanSelectionAcrossEncodings) {
+  const auto arch = GetParam();
   const bool number = arch == rocjitsu::IsaFamily::Rdna4;
   const bool legacy = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   // RDNA1-3 hardware prefers src0 when both sources are NaN; RDNA4 *_NUM
@@ -743,7 +750,7 @@ TEST_P(RdnaMinMax, NanSelectionAcrossScalarSimdAndDualIssue) {
 }
 
 TEST_P(RdnaMinMax, DoubleNanPayloadPriority) {
-  const auto arch = std::get<0>(GetParam());
+  const auto arch = GetParam();
   if (arch == rocjitsu::IsaFamily::Rdna4) {
     GTEST_SKIP() << "RDNA4 uses MIN_NUM/MAX_NUM rather than legacy selection";
   }
@@ -832,22 +839,15 @@ TEST_P(PackedNumberSelection, SignalingNanUsesNumberSemantics) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(Rdna4, PackedNumberSelection,
-                         testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna4),
-                                          testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Rdna4, PackedNumberSelection, testing::Values(rocjitsu::IsaFamily::Rdna4));
 
-INSTANTIATE_TEST_SUITE_P(
-    Rdna, RdnaMinMax,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
-                                     rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
-                                     rocjitsu::IsaFamily::Rdna4),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(Rdna, RdnaMinMax,
+                         testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
+                                         rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                                         rocjitsu::IsaFamily::Rdna4));
 
-INSTANTIATE_TEST_SUITE_P(
-    Cdna, LegacyMinMaxInstruction,
-    testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                                     rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4),
-                     testing::Bool()));
-
+INSTANTIATE_TEST_SUITE_P(Cdna, LegacyMinMaxInstruction,
+                         testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
+                                         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4));
 } // namespace
 } // namespace rocjitsu

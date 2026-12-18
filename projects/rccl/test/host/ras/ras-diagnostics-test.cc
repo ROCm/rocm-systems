@@ -128,6 +128,15 @@ void rasCollFree(struct rasCollective* coll) {
 
 void rasCollReqInit(struct rasCollRequest* req) { req->rootId = ++g_collReqLastRootId; }
 
+struct DiagInitFinishedCall {
+  rasCommId filter;
+  uint32_t generation;
+};
+std::vector<DiagInitFinishedCall> g_diagInitFinished;
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation) {
+  g_diagInitFinished.push_back({filter, generation});
+}
+
 ncclResult_t rasNetSendCollReq(const struct rasCollRequest* req, bool* pAllDone, struct rasCollective** pColl,
                                struct rasConnection* fromConn) {
   ++g_netSendCollReqCalls;
@@ -360,6 +369,7 @@ void ResetWholeFileSeams() {
   g_collFreeCalls = 0;
   g_lastCollFree = nullptr;
   g_collReqLastRootId = 0;
+  g_diagInitFinished.clear();
   g_netSendCollReqCalls = 0;
   g_netSendCollReqResult = ncclSuccess;
   g_netSendCollReqAllDone = true;
@@ -444,11 +454,13 @@ TEST_F(RasDiagnosticsMicrotest, ContextInit_InvalidPeerInfoReturnsInternalError)
 TEST_F(RasDiagnosticsMicrotest, ContextInit_ValidCommCopiesFilterFields) {
   FakeComm fc(0x2000, 4);
   fc.get()->rank = 2;
+  fc.peerInfos[0].rasDiagGeneration = 13;
   fc.peerInfos[2].hostHash = 0xDEAD;
   fc.peerInfos[2].pidHash = 0xBEEF;
   struct rasDiagnosticsContext ctx{};
   ASSERT_EQ(ncclSuccess, rasDiagnosticsContextInit(&ctx, fc.get()));
   EXPECT_TRUE(ctx.hasCommFilter);
+  EXPECT_EQ(13u, ctx.generation);
   EXPECT_EQ(0x2000u, ctx.commFilter.commHash);
   EXPECT_EQ(0x2001u, ctx.commFilter.hostHash);
   EXPECT_EQ(0x2002u, ctx.commFilter.pidHash);
@@ -735,6 +747,7 @@ TEST_F(RasDiagnosticsMicrotest, CollDiagInit_UnscopedRequestPropagatesNoFilter) 
 TEST_F(RasDiagnosticsMicrotest, CollDiagInit_ScopedRequestPassesFilterToChecks) {
   struct rasCollRequest req{};
   req.diag.hasCommFilter = true;
+  req.diag.generation = 17;
   req.diag.commFilter.commHash = 0x99;
   req.diag.commFilter.hostHash = 0x88;
   req.diag.commFilter.pidHash = 0x77;
@@ -758,6 +771,7 @@ TEST_F(RasDiagnosticsMicrotest, CollDiagInit_ScopedRequestPassesFilterToChecks) 
   for (const auto& hook : g_checkHooks) {
     EXPECT_EQ(1, hook.collectLocalCalls);
     EXPECT_TRUE(hook.lastCollectLocalCtx.hasCommFilter);
+    EXPECT_EQ(17u, hook.lastCollectLocalCtx.generation);
     EXPECT_EQ(0x99u, hook.lastCollectLocalCtx.commFilter.commHash);
     EXPECT_EQ(0x88u, hook.lastCollectLocalCtx.commFilter.hostHash);
     EXPECT_EQ(0x77u, hook.lastCollectLocalCtx.commFilter.pidHash);
@@ -782,6 +796,46 @@ TEST_F(RasDiagnosticsMicrotest, CollDiagInit_ScopedRequestPassesFilterToChecks) 
   EXPECT_EQ(4, secondHeader->payloadBytes);
   EXPECT_EQ(0, memcmp(reinterpret_cast<char*>(secondHeader + 1), "next", 4));
   free(data);
+}
+
+TEST_F(RasDiagnosticsMicrotest, CollDiagInit_ScopedRequestKeepsTeardownWaitingForTheResponse) {
+  struct rasCollRequest req{};
+  req.diag.hasCommFilter = true;
+  req.diag.commFilter.commHash = 0x99;
+  req.diag.commFilter.hostHash = 0x88;
+  req.diag.commFilter.pidHash = 0x77;
+  char* data = nullptr;
+  int nData = 0;
+  size_t reqLen = 0;
+  struct rasCollRequest* pReq = &req;
+  ASSERT_EQ(ncclSuccess, rasCollDiagInit(&pReq, &reqLen, &data, &nData));
+  for (const auto& hook : g_checkHooks) EXPECT_EQ(1, hook.collectLocalCalls);
+  EXPECT_TRUE(g_diagInitFinished.empty());
+  free(data);
+}
+
+TEST_F(RasDiagnosticsMicrotest, CollDiagInit_UnscopedRequestDoesNotReleaseTeardownWait) {
+  struct rasCollRequest req{};
+  char* data = nullptr;
+  int nData = 0;
+  size_t reqLen = 0;
+  struct rasCollRequest* pReq = &req;
+  ASSERT_EQ(ncclSuccess, rasCollDiagInit(&pReq, &reqLen, &data, &nData));
+  EXPECT_TRUE(g_diagInitFinished.empty());
+  free(data);
+}
+
+TEST_F(RasDiagnosticsMicrotest, CollDiagInit_FailedScopedCollectionKeepsTeardownWaitingForTheResponse) {
+  struct rasCollRequest req{};
+  req.diag.hasCommFilter = true;
+  req.diag.commFilter.commHash = 0x99;
+  g_checkHooks[RAS_DIAG_CHECK_ECC].collectLocalResult = ncclSystemError;
+  char* data = nullptr;
+  int nData = 0;
+  size_t reqLen = 0;
+  struct rasCollRequest* pReq = &req;
+  EXPECT_EQ(ncclSystemError, rasCollDiagInit(&pReq, &reqLen, &data, &nData));
+  EXPECT_TRUE(g_diagInitFinished.empty());
 }
 
 TEST_F(RasDiagnosticsMicrotest, CollDiagInit_CheckWithZeroRecordsIsOmitted) {
@@ -1013,9 +1067,15 @@ TEST_F(RasDiagnosticsMicrotest, Resume_InternalClientSkipsHeaderLine) {
 
 TEST_F(RasDiagnosticsMicrotest, Resume_CommScopedReportsCommNRanks) {
   auto reporter = MakeRecordingReporter();
+  reporter.finish = [](void* target, ncclResult_t result) {
+    EXPECT_TRUE(g_diagInitFinished.empty());
+    return RecordingFinish(target, result);
+  };
   struct rasDiagnosticsContext ctx{};
   ctx.hasCommFilter = true;
   ctx.commNRanks = 7;
+  ctx.commFilter.commHash = 0x99;
+  ctx.generation = 17;
   auto* client = MakeDiagClient(ctx, &reporter, true);
   ASSERT_NE(nullptr, client);
   client->coll->nPeers = 999;  // Should be ignored in favor of ctx.commNRanks.
@@ -1028,6 +1088,9 @@ TEST_F(RasDiagnosticsMicrotest, Resume_CommScopedReportsCommNRanks) {
   EXPECT_NE(std::string::npos, g_emittedLines.back().find("7 ranks"));
   EXPECT_TRUE(g_checkHooks[RAS_DIAG_CHECK_GPU_MODEL].lastSummarizeCtx.hasCommFilter);
   EXPECT_EQ(7, g_checkHooks[RAS_DIAG_CHECK_GPU_MODEL].lastSummarizeCtx.commNRanks);
+  ASSERT_EQ(1u, g_diagInitFinished.size());
+  EXPECT_EQ(0x99u, g_diagInitFinished.front().filter.commHash);
+  EXPECT_EQ(ctx.generation, g_diagInitFinished.front().generation);
   free(client);
 }
 
@@ -1337,6 +1400,7 @@ TEST_F(RasDiagnosticsMicrotest, Start_MissingDiagnosticsStateReturnsInternalErro
 TEST_F(RasDiagnosticsMicrotest, Start_PostsCollectiveAndAdvancesStateWhenIncomplete) {
   struct rasDiagnosticsContext ctx{};
   ctx.hasCommFilter = true;
+  ctx.generation = 27;
   ctx.commFilter.commHash = 0x77;
   ctx.commFilter.hostHash = 0x66;
   ctx.commFilter.pidHash = 0x55;
@@ -1353,6 +1417,7 @@ TEST_F(RasDiagnosticsMicrotest, Start_PostsCollectiveAndAdvancesStateWhenIncompl
   EXPECT_EQ(RAS_COLL_DIAG, g_lastSentReq.type);
   EXPECT_EQ(12345, g_lastSentReq.timeout);
   EXPECT_TRUE(g_lastSentReq.diag.hasCommFilter);
+  EXPECT_EQ(27u, g_lastSentReq.diag.generation);
   EXPECT_EQ(0x77u, g_lastSentReq.diag.commFilter.commHash);
   EXPECT_EQ(0x66u, g_lastSentReq.diag.commFilter.hostHash);
   EXPECT_EQ(0x55u, g_lastSentReq.diag.commFilter.pidHash);

@@ -133,13 +133,18 @@ fn accept_async_request(request: AsyncRequest, handlers: &mut Vec<AsyncSignalHan
     }
 }
 
-/// Drains async requests.
+/// Bound the work between polls of registered signals. One blocking receive
+/// can precede this drain. A callback may enqueue its successor before it
+/// returns, so waiting for an empty channel can starve ready handlers.
+const MAX_REQUESTS_BETWEEN_POLLS: usize = 32;
+
+/// Accept a batch without blocking, leaving any excess requests in FIFO order.
 fn drain_async_requests(
     receiver: &Receiver<AsyncRequest>,
     handlers: &mut Vec<AsyncSignalHandler>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> bool {
-    loop {
+    for _ in 1..MAX_REQUESTS_BETWEEN_POLLS {
         if stop.load(Ordering::Acquire) {
             return false;
         }
@@ -154,6 +159,7 @@ fn drain_async_requests(
             Err(TryRecvError::Disconnected) => return false,
         }
     }
+    true
 }
 
 /// Receives requests and invokes ready handlers outside the runtime lock.

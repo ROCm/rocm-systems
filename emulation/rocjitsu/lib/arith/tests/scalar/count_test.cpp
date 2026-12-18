@@ -10,7 +10,7 @@
 TEST(s_bcnt0_i32_b32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_bcnt0_i32_b32(f, m, d, a, out_cc);
+        return rj_internal_arith_s_bcnt0_i32_b32(f, m, d, a, out_cc);
       },
       [](uint64_t raw_a, uint64_t, uint32_t cc) {
         uint64_t result = 32 - rocjitsu::arith::test::count_word(raw_a, 32);
@@ -24,7 +24,7 @@ TEST(s_bcnt0_i32_b32, Arithmetic) {
 TEST(s_bcnt1_i32_b32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_bcnt1_i32_b32(f, m, d, a, out_cc);
+        return rj_internal_arith_s_bcnt1_i32_b32(f, m, d, a, out_cc);
       },
       [](uint64_t raw_a, uint64_t, uint32_t cc) {
         uint64_t result = rocjitsu::arith::test::count_word(raw_a, 32);
@@ -36,7 +36,7 @@ TEST(s_bcnt1_i32_b32, Arithmetic) {
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_ctz_i32_b32, Arithmetic) {
-  for (auto operation : {rj_arith_s_ctz_i32_b32, rj_arith_s_ff1_i32_b32}) {
+  for (auto operation : {rj_internal_arith_s_ctz_i32_b32, rj_internal_arith_s_ff1_i32_b32}) {
     rocjitsu::arith::test::check_scalar_integer<uint32_t>(
         [operation](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t,
                     uint32_t *) { return operation(f, m, d, a); },
@@ -59,7 +59,7 @@ TEST(s_ctz_i32_b32, Arithmetic) {
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_clz_i32_u32, Arithmetic) {
-  for (auto operation : {rj_arith_s_clz_i32_u32, rj_arith_s_flbit_i32_b32}) {
+  for (auto operation : {rj_internal_arith_s_clz_i32_u32, rj_internal_arith_s_flbit_i32_b32}) {
     rocjitsu::arith::test::check_scalar_integer<uint32_t>(
         [operation](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t,
                     uint32_t *) { return operation(f, m, d, a); },
@@ -82,7 +82,7 @@ TEST(s_clz_i32_u32, Arithmetic) {
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_cls_i32, Arithmetic) {
-  for (auto operation : {rj_arith_s_cls_i32, rj_arith_s_flbit_i32}) {
+  for (auto operation : {rj_internal_arith_s_cls_i32, rj_internal_arith_s_flbit_i32}) {
     rocjitsu::arith::test::check_scalar_integer<uint32_t>(
         [operation](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t,
                     uint32_t *) { return operation(f, m, d, a); },
@@ -109,7 +109,7 @@ TEST(s_cls_i32, Arithmetic) {
 TEST(s_bcnt0_i32_b64, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_bcnt0_i32_b64(f, m, d, a, out_cc);
+        return rj_internal_arith_s_bcnt0_i32_b64(f, m, d, a, out_cc);
       },
       [](uint64_t raw_a, uint64_t, uint32_t cc) {
         uint64_t result = 64 - rocjitsu::arith::test::count_word(raw_a, 64);
@@ -123,7 +123,7 @@ TEST(s_bcnt0_i32_b64, Arithmetic) {
 TEST(s_bcnt1_i32_b64, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *out_cc) {
-        return rj_arith_s_bcnt1_i32_b64(f, m, d, a, out_cc);
+        return rj_internal_arith_s_bcnt1_i32_b64(f, m, d, a, out_cc);
       },
       [](uint64_t raw_a, uint64_t, uint32_t cc) {
         uint64_t result = rocjitsu::arith::test::count_word(raw_a, 64);
@@ -135,7 +135,7 @@ TEST(s_bcnt1_i32_b64, Arithmetic) {
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_ctz_i32_b64, Arithmetic) {
-  for (auto operation : {rj_arith_s_ctz_i32_b64, rj_arith_s_ff1_i32_b64}) {
+  for (auto operation : {rj_internal_arith_s_ctz_i32_b64, rj_internal_arith_s_ff1_i32_b64}) {
     rocjitsu::arith::test::check_scalar_integer<uint32_t>(
         [operation](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t,
                     uint32_t *) { return operation(f, m, d, a); },
@@ -158,7 +158,7 @@ TEST(s_ctz_i32_b64, Arithmetic) {
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_clz_i32_u64, Arithmetic) {
-  for (auto operation : {rj_arith_s_clz_i32_u64, rj_arith_s_flbit_i32_b64}) {
+  for (auto operation : {rj_internal_arith_s_clz_i32_u64, rj_internal_arith_s_flbit_i32_b64}) {
     rocjitsu::arith::test::check_scalar_integer<uint32_t>(
         [operation](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t,
                     uint32_t *) { return operation(f, m, d, a); },
@@ -181,7 +181,7 @@ TEST(s_clz_i32_u64, Arithmetic) {
 
 // Check integer results and SCC against the supplied scalar reference.
 TEST(s_cls_i32_i64, Arithmetic) {
-  for (auto operation : {rj_arith_s_cls_i32_i64, rj_arith_s_flbit_i32_i64}) {
+  for (auto operation : {rj_internal_arith_s_cls_i32_i64, rj_internal_arith_s_flbit_i32_i64}) {
     rocjitsu::arith::test::check_scalar_integer<uint32_t>(
         [operation](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t,
                     uint32_t *) { return operation(f, m, d, a); },
@@ -208,7 +208,7 @@ TEST(s_cls_i32_i64, Arithmetic) {
 TEST(s_ff0_i32_b32, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *) {
-        return rj_arith_s_ff0_i32_b32(f, m, d, a);
+        return rj_internal_arith_s_ff0_i32_b32(f, m, d, a);
       },
       [](uint64_t a, uint64_t, uint32_t cc) {
         uint32_t result = UINT32_MAX;
@@ -227,7 +227,7 @@ TEST(s_ff0_i32_b32, Arithmetic) {
 TEST(s_ff0_i32_b64, Arithmetic) {
   rocjitsu::arith::test::check_scalar_integer<uint32_t>(
       [](uint64_t f, uint64_t m, uint32_t *d, uint64_t a, uint64_t, uint32_t, uint32_t *) {
-        return rj_arith_s_ff0_i32_b64(f, m, d, a);
+        return rj_internal_arith_s_ff0_i32_b64(f, m, d, a);
       },
       [](uint64_t a, uint64_t, uint32_t cc) {
         uint32_t result = UINT32_MAX;

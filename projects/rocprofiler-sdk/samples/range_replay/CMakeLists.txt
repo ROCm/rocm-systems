@@ -26,9 +26,10 @@ endforeach()
 # against the real types without linking the SDK; see the target_link_libraries comment
 # below.
 find_package(rocprofiler-sdk REQUIRED COMPONENTS headers shared-library)
+find_package(rocprofiler-sdk-roctx REQUIRED)
 find_package(Threads REQUIRED)
 
-set_source_files_properties(main.cpp PROPERTIES LANGUAGE HIP)
+set_source_files_properties(main.cpp roctx_main.cpp PROPERTIES LANGUAGE HIP)
 
 function(add_range_replay_sample NAME CLIENT_SRC)
     cmake_parse_arguments(arg "" "" "ENVIRONMENT" ${ARGN})
@@ -72,22 +73,66 @@ endfunction()
 # Divergence checking is what makes this sample a check on repeatability rather than just
 # on the callback sequence. It compares the state the application's own execution left
 # behind against the state after the final replayed pass, so a between-pass rewind that
-# did not happen, or a recording replayed out of order, shows up as a non-zero divergence
-# count at CLOSE. Without it the range-exit restore would hide both.
+# did not happen shows up as a non-zero divergence count at CLOSE.
 add_range_replay_sample(range-replay-basic basic_client.cpp ENVIRONMENT
-                        "ROCPROF_RANGE_REPLAY_VERIFY=1")
+                        "ROCPROFILER_RANGE_REPLAY_VERIFY=1")
 
-# Same checks as range-replay-basic, but the extra passes re-enter main() through
-# siglongjmp instead of re-submitting the recorded packets. RR_APP_MODE=host is what arms
-# the sigsetjmp; RR_HOST_REPLAY is what tells the tool to request that mode.
-add_range_replay_sample(
-    range-replay-host basic_client.cpp ENVIRONMENT "ROCPROF_RANGE_REPLAY_VERIFY=1"
-    "RR_APP_MODE=host" "RR_HOST_REPLAY=1")
+# A different hardware counter on every pass over the same range.
+add_range_replay_sample(range-replay-counters counters_client.cpp)
+
+# Open-ended pass count, stopped by replay_continue_cb.
+add_range_replay_sample(range-replay-early-exit early_exit_client.cpp)
+
+# The tool opts this range out of passes.
 add_range_replay_sample(range-replay-opt-out opt_out_client.cpp)
 
-# GPU_MAX_HW_QUEUES is what makes the decline deterministic. HIP pools hardware queues and
-# round-robins streams onto them, so with a pool of one the sample's two streams would
-# share a queue and the range would be replayed rather than declined. The default is 4,
-# but pinning it means the sample does not depend on that default.
+# The tool asks for host replay, but the application opens the range without arming the
+# jump buffer, so the range is declined and runs once.
 add_range_replay_sample(range-replay-decline decline_client.cpp ENVIRONMENT
-                        "RR_APP_MODE=multi-queue" "GPU_MAX_HW_QUEUES=4")
+                        "RR_APP_MODE=unarmed")
+
+# Function-based ROCTx host range-replay samples. Unlike main.cpp, roctx_main.cpp links
+# rocprofiler-sdk-roctx directly and never includes experimental/range_replay.h or calls
+# dlsym/sigsetjmp.
+add_library(range-replay-roctx-client SHARED)
+target_sources(range-replay-roctx-client PRIVATE roctx_client.cpp client.hpp range.hpp)
+target_link_libraries(
+    range-replay-roctx-client
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk rocprofiler-sdk::samples-build-flags
+            rocprofiler-sdk::samples-common-library)
+
+function(add_roctx_range_replay_sample NAME)
+    cmake_parse_arguments(arg "" "" "COMPILE_DEFINITIONS;ENVIRONMENT" ${ARGN})
+
+    add_executable(${NAME})
+    target_sources(${NAME} PRIVATE roctx_main.cpp range.hpp)
+    if(arg_COMPILE_DEFINITIONS)
+        target_compile_definitions(${NAME} PRIVATE ${arg_COMPILE_DEFINITIONS})
+    endif()
+
+    target_link_libraries(
+        ${NAME} PRIVATE rocprofiler-sdk-roctx::rocprofiler-sdk-roctx
+                        rocprofiler-sdk::samples-build-flags Threads::Threads)
+    add_dependencies(${NAME} range-replay-roctx-client)
+
+    rocprofiler_samples_get_preload_env(PRELOAD_ENV range-replay-roctx-client)
+    rocprofiler_samples_get_ld_library_path_env(
+        LIBRARY_PATH_ENV range-replay-roctx-client
+        rocprofiler-sdk-roctx::rocprofiler-sdk-roctx-shared-library)
+    set(_env ${PRELOAD_ENV} ${LIBRARY_PATH_ENV} ${arg_ENVIRONMENT})
+
+    add_test(NAME ${NAME} COMMAND $<TARGET_FILE:${NAME}>)
+    set_tests_properties(
+        ${NAME}
+        PROPERTIES TIMEOUT 120 LABELS "samples;range-replay" ENVIRONMENT "${_env}"
+                   FAIL_REGULAR_EXPRESSION "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+endfunction()
+
+# Function-based ROCTx range replay with GPU + tracked host memory and divergence verify.
+add_roctx_range_replay_sample(range-replay-roctx ENVIRONMENT
+                              "ROCPROFILER_RANGE_REPLAY_VERIFY=1")
+
+# Same application compiled with -DROCTX_DISABLE_RANGE_REPLAY: binds to plain
+# roctxRangePushA and is never replayed even when a range-replay tool is loaded.
+add_roctx_range_replay_sample(range-replay-roctx-disabled COMPILE_DEFINITIONS
+                              ROCTX_DISABLE_RANGE_REPLAY ENVIRONMENT "RR_EXPECT_REPLAY=0")

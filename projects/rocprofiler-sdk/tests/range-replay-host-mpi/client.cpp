@@ -26,7 +26,11 @@
  * @brief LD_PRELOAD tool that host-replays main.cpp's range on every rank of an MPI job and
  * coordinates the ranks through peer_sync_cb, implemented with MPI collectives on MPI_COMM_WORLD.
  *
+ * Matches ranges by range_name (kRangeName) for the function-based ROCTx front-end (default) or
+ * by range_id (kRangeId) for the #ifdef-guarded macro front-end.
+ *
  * Environment (see common.hpp for the scenarios):
+ *   RR_MPI_FRONTEND                    "roctx" (default) or "macro"
  *   RR_MPI_MODE, RR_MPI_SPECIAL_RANK   which rank misbehaves, and how
  *   RR_MPI_PASSES                      total passes including the application's own (default 4)
  *   RR_MPI_PASSES_SPECIAL              pass count the special rank asks for, when set
@@ -50,6 +54,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
 
@@ -81,7 +86,16 @@ std::atomic<int> g_pass_exits{0};
 std::atomic<int> g_sync_end{0};
 std::atomic<int> g_sync_restored{0};
 std::atomic<int> g_pass_mismatches{0};
+std::atomic<int> g_range_id_mismatches{0};
 std::atomic<int> g_order_errors{0};
+
+bool
+matches_target_range(const rocprofiler_callback_tracing_range_replay_data_t* p)
+{
+    if(p == nullptr) return false;
+    if(p->range_name != nullptr) return std::strcmp(p->range_name, kRangeName) == 0;
+    return p->range_id == kRangeId;
+}
 
 uint64_t pass_count(uint64_t, rocprofiler_user_data_t)
 {
@@ -93,10 +107,11 @@ uint64_t pass_count(uint64_t, rocprofiler_user_data_t)
 
 // The collective the SDK asks every rank for at the end of every pass. PASS_END reduces the flags
 // with a bitwise AND, which doubles as the barrier the SDK needs before it restores memory;
-// RESTORED is a plain barrier. The pass index is reduced as well and compared across ranks: the
-// n-th call on every rank must be for the same pass.
+// RESTORED is a plain barrier. Both the pass index and the range_id are reduced and compared
+// across ranks: every rank must synchronize on the same range (confirming deterministic FNV-1a
+// range_name hashing for ROCTx ranges) and the same pass.
 uint32_t
-peer_sync(uint64_t,
+peer_sync(uint64_t                                   range_id,
           uint64_t                                   pass,
           rocprofiler_range_replay_peer_sync_phase_t phase,
           uint32_t                                   local_flags,
@@ -109,6 +124,12 @@ peer_sync(uint64_t,
     if(phase == ROCPROFILER_RANGE_REPLAY_PEER_SYNC_PASS_END)
     {
         g_sync_end.fetch_add(1);
+
+        uint64_t lowest_id  = 0;
+        uint64_t highest_id = 0;
+        MPI_Allreduce(&range_id, &lowest_id, 1, MPI_UINT64_T, MPI_MIN, MPI_COMM_WORLD);
+        MPI_Allreduce(&range_id, &highest_id, 1, MPI_UINT64_T, MPI_MAX, MPI_COMM_WORLD);
+        if(lowest_id != highest_id) g_range_id_mismatches.fetch_add(1);
 
         uint64_t lowest  = 0;
         uint64_t highest = 0;
@@ -131,7 +152,7 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
 {
     if(record.kind != ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY) return;
     auto* p = static_cast<rocprofiler_callback_tracing_range_replay_data_t*>(record.payload);
-    if(p == nullptr || p->range_id != kRangeId) return;
+    if(!matches_target_range(p)) return;
 
     if(record.operation == ROCPROFILER_RANGE_REPLAY_PASS)
     {
@@ -158,7 +179,6 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
             if(initialized != 0) MPI_Comm_rank(MPI_COMM_WORLD, &g_rank);
 
             p->pass_count_cb = pass_count;
-            p->host_replay   = 1;
             p->peer_sync_cb  = peer_sync;
             break;
         }
@@ -218,6 +238,7 @@ tool_fini(void*)
     if(g_sync_end.load() != expect_passes) fail("unexpected number of PASS_END exchanges");
     if(g_sync_restored.load() != expect_passes - 1) fail("unexpected number of RESTORED barriers");
     if(g_pass_mismatches.load() != 0) fail("ranks were at different passes in one exchange");
+    if(g_range_id_mismatches.load() != 0) fail("ranks had different range_ids in one exchange");
     if(g_order_errors.load() != 0) fail("PASS callbacks out of order");
 
     if(!out_prefix.empty())

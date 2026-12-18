@@ -411,6 +411,11 @@ class Flag {
     // unset=auto (use multicast up to kMulticastMaxSize, fan-out above).
     var = os::GetEnvVar("HSA_SDMA_MULTICAST");
     sdma_multicast_ = (var == "0") ? SDMA_DISABLE : ((var == "1") ? SDMA_ENABLE : SDMA_DEFAULT);
+
+    // Raw values; log_init() interprets them.
+    log_level_ = os::GetEnvVar("HSA_LOG_LEVEL");
+    log_mask_ = os::GetEnvVar("HSA_LOG_MASK");
+    log_file_ = os::GetEnvVar("HSA_LOG_FILE");
   }
 
   void parse_masks(uint32_t maxGpu, uint32_t maxCU) {
@@ -497,6 +502,12 @@ class Flag {
   size_t scratch_single_limit_async() const { return scratch_single_limit_async_; }
 
   std::string tools_lib_names() const { return tools_lib_names_; }
+
+  const std::string& log_level() const { return log_level_; }
+
+  const std::string& log_mask() const { return log_mask_; }
+
+  const std::string& log_file() const { return log_file_; }
 
   bool disable_image() const { return disable_image_; }
 
@@ -692,6 +703,9 @@ class Flag {
   bool enable_scratch_ = true;
 
   std::string tools_lib_names_;
+  std::string log_level_;
+  std::string log_mask_;
+  std::string log_file_;
   std::string svm_profile_;
 
   size_t force_sdma_size_;

@@ -27,11 +27,9 @@
  * enabled, and checks what the range reported and what the counter service collected.
  *
  * Environment:
- *   RR_HOST_TOOL_MODE  host (default): set host_replay at CONFIG and expect REPLAYED.
- *                      host-unarmed: set host_replay and expect HOST_JMP_NOT_SET (the application
- *                      opens the range without the jump buffer).
- *                      packet: leave host_replay unset and expect a decline -- the same range is
- *                      not something packet replay can re-execute.
+ *   RR_HOST_TOOL_MODE  host (default): expect REPLAYED.
+ *                      host-unarmed: expect HOST_JMP_NOT_SET (the application opens the range
+ *                      without the jump buffer).
  *   RR_HOST_PASSES     total passes including the application's own (default 4)
  *   RR_HOST_CONTINUE   1: open-ended pass count, stopped by replay_continue_cb at RR_HOST_PASSES
  *   RR_HOST_STOP_PASS  replayed pass at whose PASS PHASE_ENTER the counter context is locally
@@ -81,7 +79,6 @@ enum class tool_mode
 {
     host,
     host_unarmed,
-    packet,
 };
 
 rocprofiler_context_id_t g_replay_ctx{0};
@@ -179,7 +176,6 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
             g_in_range.store(true);
             p->pass_count_cb = pass_count;
             if(g_continue) p->replay_continue_cb = replay_continue;
-            p->host_replay = (g_mode == tool_mode::packet) ? 0 : 1;
             break;
         case ROCPROFILER_RANGE_REPLAY_CLOSE:
             g_in_range.store(false);
@@ -285,10 +281,7 @@ int
 tool_init(rocprofiler_client_finalize_t, void*)
 {
     const char* mode = std::getenv("RR_HOST_TOOL_MODE");
-    if(mode != nullptr && std::string{mode} == "packet")
-        g_mode = tool_mode::packet;
-    else if(mode != nullptr && std::string{mode} == "host-unarmed")
-        g_mode = tool_mode::host_unarmed;
+    if(mode != nullptr && std::string{mode} == "host-unarmed") g_mode = tool_mode::host_unarmed;
 
     g_passes    = env_i64("RR_HOST_PASSES", 4);
     g_continue  = env_i64("RR_HOST_CONTINUE", 0) != 0;
@@ -357,16 +350,6 @@ tool_fini(void*)
                 ok = false;
             }
             break;
-        case tool_mode::packet:
-            if(status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED) ||
-               status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET))
-            {
-                fprintf(stderr,
-                        "[rr-host] FAIL: packet replay should decline this range (status %d)\n",
-                        status);
-                ok = false;
-            }
-            break;
     }
 
     const int replayed = (g_mode == tool_mode::host) ? static_cast<int>(g_passes - 1) : 0;
@@ -390,7 +373,7 @@ tool_fini(void*)
                 kKernelsPerPass);
         ok = false;
     }
-    if(std::getenv("ROCPROF_RANGE_REPLAY_VERIFY") != nullptr && g_close_divergence.load() != 0)
+    if(std::getenv("ROCPROFILER_RANGE_REPLAY_VERIFY") != nullptr && g_close_divergence.load() != 0)
     {
         fprintf(stderr, "[rr-host] FAIL: replayed passes diverged from the application's run\n");
         ok = false;

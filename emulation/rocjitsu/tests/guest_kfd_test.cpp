@@ -470,7 +470,8 @@ TEST(GuestKfdMemoryTest, GuestAllocationMmapOffsetIsRejected) {
 TEST(GuestKfdFailureTest, NonexistentSimulatorConfigFailsCleanly) {
   const std::string nonexistent =
       (config_handoff_dir() / "nonexistent_simulator_config.json").string();
-  ASSERT_TRUE(install_inline_dbt_config(R"({"max_ticks": 1})", "gfx942", 64, nonexistent));
+  ASSERT_TRUE(install_inline_dbt_config(R"({"config_version":1,"max_ticks": 1})", "gfx942", 64,
+                                        nonexistent));
 
   errno = 0;
   const int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);

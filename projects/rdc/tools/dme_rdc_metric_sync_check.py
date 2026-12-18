@@ -3,8 +3,9 @@
 DME-RDC Metric Sync Check
 
 Compares metrics exposed by AMD Device Metrics Exporter (DME) against RDC
-field definitions to detect gaps. Exits non-zero if unmapped DME metrics
-are found.
+field definitions to detect gaps. Exits non-zero if unmapped DME metrics,
+mappings to missing RDC fields, or mappings of metrics DME no longer has are
+found.
 
 Usage:
     python3 dme_rdc_metric_sync_check.py \
@@ -97,13 +98,20 @@ def run_check(
     # Check for known missing
     known_missing = [m for m in mappings if m["status"] == "missing"]
 
-    # If DME source is available, check for new unmapped metrics
+    # If DME source is available, check for new unmapped metrics and for mapped
+    # metrics DME has dropped (renamed or removed)
     unmapped = []
-    if dme_path and dme_path.exists():
-        dme_metrics = parse_dme_metrics_from_go(dme_path)
+    removed = []
+    if dme_path is not None:
+        dme_metrics = parse_dme_metrics_from_go(dme_path) if dme_path.exists() else set()
+        if not dme_metrics:
+            # Every mapped row would look removed: report an error, not drift.
+            print(f"ERROR: found no DME metrics under {dme_path}", file=sys.stderr)
+            return 2
         for metric in sorted(dme_metrics):
             if metric not in mapped_dme:
                 unmapped.append(metric)
+        removed = sorted(m for m in mapped_dme if m not in dme_metrics)
 
     # Summary
     report = {
@@ -114,6 +122,7 @@ def run_check(
         "known_missing": [m["dme"] for m in known_missing],
         "stale_mappings": stale,
         "unmapped_dme_metrics": unmapped,
+        "removed_dme_metrics": removed,
     }
 
     # Print summary
@@ -139,6 +148,11 @@ def run_check(
         for m in unmapped:
             print(f"  {m}")
 
+    if removed:
+        print(f"\nMAPPING ROWS FOR METRICS DME NO LONGER HAS ({len(removed)}):")
+        for m in removed:
+            print(f"  {m}")
+
     if output_path:
         output_path.write_text(json.dumps(report, indent=2))
         print(f"\nReport written to {output_path}")
@@ -148,6 +162,9 @@ def run_check(
         return 1
     if stale:
         print("\nWARNING: Stale mappings found.")
+        return 1
+    if removed:
+        print("\nFAILED: The mapping lists metrics DME no longer has.")
         return 1
 
     print("\nPASSED: All DME metrics are tracked.")

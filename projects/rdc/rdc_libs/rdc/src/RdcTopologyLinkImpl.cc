@@ -189,7 +189,11 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
 
   // Assign the index to the index list
   count = device_count.value.l_int;
-  assert(count <= RDC_MAX_NUM_DEVICES);
+  if (count > RDC_MAX_NUM_DEVICES) {
+    RDC_LOG(RDC_ERROR,
+            "GPU count " << count << " exceeds the link status limit " << RDC_MAX_NUM_DEVICES);
+    return RDC_ST_MAX_LIMIT;
+  }
   for (uint32_t i = 0; i < count; i++) {
     gpu_index_list[i] = i;
   }
@@ -206,7 +210,7 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
     }
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs processor handle information: " << err);
-      return status;
+      return RDC_ST_NOT_FOUND;
     }
 
     amdsmi_xgmi_link_status_t link_status = {};
@@ -214,12 +218,9 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs xgmi link information: " << err);
       // A failed call can leave link_status unset or partly set, so report no
-      // links. NOT_SUPPORTED is the exception: amdsmi returns it with every link
-      // filled in as disabled when no link is enabled. When it returns
-      // NOT_SUPPORTED before writing anything, the zero-init leaves 0 links.
-      if (err != AMDSMI_STATUS_NOT_SUPPORTED) {
-        link_status.total_links = 0;
-      }
+      // links. AMD SMI also returns NOT_SUPPORTED, with each link marked disabled,
+      // when the GPU metrics hold no state for any link, as on a GPU without XGMI.
+      link_status.total_links = 0;
     }
     // Never copy more links than either status array holds.
     const uint32_t num_links =
