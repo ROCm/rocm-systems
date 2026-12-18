@@ -145,10 +145,9 @@ int widen_integer(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const
   if constexpr (Arch != IntegerWidenArch::Gfx12) {
     mode = rdna3_output_modifiers(flags, mode);
   }
-  if constexpr (Arch != IntegerWidenArch::Cdna) {
-    // Both integer input widths convert exactly. Encoded OMOD and CLAMP are status-silent too.
-    flags = without_fp_status(flags);
-  }
+  // Both integer input widths convert exactly; encoded OMOD and CLAMP are status-silent too
+  // (confirmed on MI300X and MI350X captures as well as RDNA3/4).
+  flags = without_fp_status(flags);
   flags &= ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   if constexpr (sizeof(Mask) == 4) {
     return convert<Op, true>(flags, exec_mask, uint32_t(mode), d, &a);

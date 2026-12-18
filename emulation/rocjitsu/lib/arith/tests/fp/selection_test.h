@@ -114,7 +114,7 @@ using SelectionReference = std::conditional_t<Operands == 2, std::function<doubl
 // scalar expression supplied by its named test. Packed instructions write both
 // halves; ordinary FP16 instructions preserve the unselected half.
 template <int Width, int Lanes, int Operands, bool Packed = false, bool ReportsOrdinary = false,
-          typename Call>
+          bool ReportsDpp = (Operands == 2), typename Call>
 void check_selection(Call call, const SelectionReference<Operands> &reference) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
@@ -192,7 +192,7 @@ void check_selection(Call call, const SelectionReference<Operands> &reference) {
             int error =
                 invoke(cpu | semantics, exec_mask, mode, &result, aliasing_offset, &fp_status);
             const bool ordinary_report =
-                ReportsOrdinary && (Operands == 2 || !(mode >> 32)) &&
+                ReportsOrdinary && (ReportsDpp || !(mode >> 32)) &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             if (ordinary_report) {
               EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
