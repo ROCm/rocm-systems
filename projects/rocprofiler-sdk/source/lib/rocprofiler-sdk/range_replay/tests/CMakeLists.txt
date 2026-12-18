@@ -22,6 +22,7 @@ set(RANGE_REPLAY_TEST_SOURCES
     digest.cpp
     queue_hooks.cpp
     host_replay.cpp
+    peer_sync.cpp
     replay_window.cpp
     replay_configure.cpp
     replay_phases.cpp

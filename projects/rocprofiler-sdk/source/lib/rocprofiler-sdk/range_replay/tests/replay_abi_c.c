@@ -135,6 +135,12 @@ rocprofiler_test_c_range_offset_range_name(void)
 }
 
 size_t
+rocprofiler_test_c_range_offset_peer_sync(void)
+{
+    return offsetof(range_data_c_t, peer_sync_cb);
+}
+
+size_t
 rocprofiler_test_c_roctx_rr_table_size(void)
 {
     return sizeof(roctx_rr_table_c_t);
