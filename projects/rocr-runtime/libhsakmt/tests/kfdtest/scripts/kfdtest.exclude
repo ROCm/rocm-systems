@@ -35,10 +35,14 @@ FILTER[core]=\
 #                resets and tests that do not reset
 # reset_hws    - HWS only; adds the *_HwsOnly per-queue and no-reset tests
 # reset_nocwsr - needs amdgpu.cwsr_enable=0 on the kernel command line (*_NoCwsr)
+# reset_full_cycle - KFDResetTest.CycleNoLeakFullReset only; run_kfdtest.sh
+#                runs it KFDTEST_FULL_RESET_RUNS times, each in its own process
 # ras          - RAS error injection
 # Full-reset tests (amdgpu_gpu_recover, kfd/hang_hws) are named *FullReset* and
 # are left out of the multi-test profiles: the kfdtest process cannot survive
 # a second full reset, so run each one in its own invocation (see README.txt).
+# reset_full_cycle holds a single full-reset test and repeats it in separate
+# processes.
 FILTER[reset]=\
 "KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*"
 
@@ -47,6 +51,9 @@ FILTER[reset_hws]=\
 
 FILTER[reset_nocwsr]=\
 "KFDReset*_NoCwsr*-*_HwsOnly*:*FullReset*"
+
+FILTER[reset_full_cycle]=\
+"KFDResetTest.CycleNoLeakFullReset"
 
 FILTER[ras]=\
 "KFDRASTest.*"
