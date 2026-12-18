@@ -144,6 +144,27 @@ TEST(platform_dispatch, gnulinux_is_available_with_local_topology)
     EXPECT_TRUE(platform::gnulinux::is_available());
 }
 
+// libhsakmt's model library defines HSA_MODEL_TOPOLOGY as the topology root
+// (it appends "nodes" itself), so agents must be found when only that is set.
+TEST(platform_dispatch, hsa_model_topology_names_topology_root)
+{
+    auto topo = local_topology_path();
+    if(topo.empty()) GTEST_SKIP() << "test data 'data/topology/nodes' not found next to binary";
+
+    EnvGuard guard{{"ROCPROFILER_FORCE_PLATFORM",
+                    "ROCPROFILER_KFD_TOPOLOGY",
+                    "AMD_KFD_TOPOLOGY",
+                    "HSA_MODEL_TOPOLOGY"}};
+    common::set_env("ROCPROFILER_FORCE_PLATFORM", std::string{"gnulinux"}, 1);
+    common::set_env("ROCPROFILER_KFD_TOPOLOGY", std::string{}, 1);
+    common::set_env("AMD_KFD_TOPOLOGY", std::string{}, 1);
+    common::set_env("HSA_MODEL_TOPOLOGY", topo.parent_path().string(), 1);
+
+    rocprofiler::registration::init_logging();
+    agent::internal_refresh_topology();
+    EXPECT_FALSE(agent::get_agents().empty());
+}
+
 // The explicit late-attach marker disables only the WSL provider. With the
 // fixture sysfs and gnulinux forced, the ordinary Linux enumerator must still
 // populate agents exactly as it does outside attach mode.
