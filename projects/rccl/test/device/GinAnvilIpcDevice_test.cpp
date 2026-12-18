@@ -57,8 +57,9 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
   }
 }
 
-// Covers the 16-byte loop (none, one, many iterations), every remainder
-// and misaligned ends; the guard bytes around dst must stay untouched.
+// Covers the 128-byte loop (none, one, many iterations), every tail of 1 to 7
+// 16-byte chunks, every remainder bit and misaligned ends; the guard bytes
+// around dst must stay untouched.
 TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
   constexpr int kGuard = 32;
   constexpr int kMax = 1024 + 37;
@@ -70,7 +71,8 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
   DeviceBuffer<uint8_t> d_dst(kBuf);
   d_src.copyFrom(pattern);
 
-  for (int n : {1, 8, 15, 16, 17, 24, 31, 40, 120, 127, 128, 129, 136, 143, 144, 255, 256, 300, 1024, kMax}) {
+  for (int n : {1, 8, 15, 16, 17, 24, 31, 40, 61, 64, 77, 91, 99, 112, 120, 127, 128, 129, 136, 143, 144, 255, 256,
+                300, 1024, kMax}) {
     for (int srcOff : {0, 1, 4, 8, 13}) {
       for (int dstOff : {0, 3, 8}) {
         d_dst.zero();
