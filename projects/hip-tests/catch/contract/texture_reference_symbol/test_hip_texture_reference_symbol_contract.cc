@@ -401,6 +401,13 @@ HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefSetMipmappedArray_ModuleT
   HIP_CHECK(ref_status);
   REQUIRE(reference != nullptr);
 
+#if HT_AMD
+  // A fresh module reference lacks the static zero-initialization of a file-scope texture.
+  hipTextureFilterMode filter_mode = hipFilterModeLinear;
+  HIP_CHECK(hipTexRefGetMipmapFilterMode(&filter_mode, reference));
+  REQUIRE(filter_mode == hipFilterModePoint);
+#endif
+
   // Create a small float mipmapped array; where the device/runtime path does not
   // implement mipmapped arrays this reports unsupported and skips. numLevels
   // follows the in-tree unit-test fixture (2*mipmap_level with mipmap_level=2).

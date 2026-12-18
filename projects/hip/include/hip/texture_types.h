@@ -141,6 +141,7 @@ struct __HIP_TEXTURE_ATTRIB texture : public textureReference {
     sRGB = 0;
     textureObject = nullptr;
     maxAnisotropy = 0;
+    mipmapFilterMode = hipFilterModePoint;
     mipmapLevelBias = 0;
     minMipmapLevelClamp = 0;
     maxMipmapLevelClamp = 0;
@@ -158,6 +159,7 @@ struct __HIP_TEXTURE_ATTRIB texture : public textureReference {
     sRGB = 0;
     textureObject = nullptr;
     maxAnisotropy = 0;
+    mipmapFilterMode = hipFilterModePoint;
     mipmapLevelBias = 0;
     minMipmapLevelClamp = 0;
     maxMipmapLevelClamp = 0;
