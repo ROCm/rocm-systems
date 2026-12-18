@@ -188,6 +188,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_temp_metric()` returning an internal error or -273 °C for unsupported queries**.  
+  - Undefined sensor types and metrics now return `AMDSMI_STATUS_INVAL`. The shutdown metric, PLX limits and values at or below absolute zero, which is how the driver reports a limit it does not define, return `AMDSMI_STATUS_NOT_SUPPORTED`.
+
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
 

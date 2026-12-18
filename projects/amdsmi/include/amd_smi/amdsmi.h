@@ -1817,7 +1817,9 @@ typedef enum {
                                    temperature reading by the chip */
   AMDSMI_TEMP_LOWEST,         //!< Historical min temperature
   AMDSMI_TEMP_HIGHEST,        //!< Historical max temperature
-  AMDSMI_TEMP_SHUTDOWN,       //!< Shutdown temperature
+  AMDSMI_TEMP_SHUTDOWN,       /**< Shutdown temperature. The amdgpu driver reports
+                                   the shutdown limit as ::AMDSMI_TEMP_EMERGENCY, so
+                                   this metric returns ::AMDSMI_STATUS_NOT_SUPPORTED */
   AMDSMI_TEMP_LAST = AMDSMI_TEMP_SHUTDOWN
 } amdsmi_temperature_metric_t;
 
@@ -8754,11 +8756,13 @@ amdsmi_status_t amdsmi_get_gpu_vbios_info(amdsmi_processor_handle processor_hand
  *  retrieved
  *
  *  @param[in,out] temperature a pointer to int64_t to which the temperature is in Celsius.
- *  If this parameter is nullptr, this function will return ::AMDSMI_STATUS_INVAL if the function
- *  is supported with the provided, arguments and ::AMDSMI_STATUS_NOT_SUPPORTED if it is not
- *  supported with the provided arguments.
+ *  It is written only when the call returns ::AMDSMI_STATUS_SUCCESS.
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
+ *  ::AMDSMI_STATUS_INVAL if @p processor_handle or @p temperature is nullptr, or if
+ *  @p sensor_type or @p metric is outside the ranges its enum declares,
+ *  ::AMDSMI_STATUS_NOT_SUPPORTED if the sensor does not report @p metric,
+ *  non-zero on other failures
  */
 amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
                                        amdsmi_temperature_type_t sensor_type,
