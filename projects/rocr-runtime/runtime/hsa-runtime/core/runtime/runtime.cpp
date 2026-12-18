@@ -1666,6 +1666,14 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   bool useFrag = (block.base != ptr || block.length != len);
+  if (useFrag && block.base == ptr && block.length == AlignUp(len, pageSize)) {
+    // A whole allocation whose size is not a page multiple, unless the fragment
+    // allocator served it from one of its blocks, which must still be discarded.
+    std::shared_lock<std::shared_mutex> lock(memory_lock_);
+    auto it = allocation_map_.find(ptr);
+    useFrag = it == allocation_map_.end() || it->second.region == nullptr ||
+        it->second.region->IsFragmentAllocation(ptr);
+  }
   // Assume all pointers and blocks are 4Kb aligned.
   uint32_t fragOffset =
       (reinterpret_cast<uint8_t*>(ptr) - reinterpret_cast<uint8_t*>(block.base)) / pageSize;
