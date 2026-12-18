@@ -40,6 +40,7 @@
 #include "amd_smi/impl/amd_smi_cper.h"
 #include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_gpu_mutex.h"
+#include "amd_smi/impl/amd_smi_kfd_process_list.h"
 #include "amd_smi/impl/amd_smi_nic_stats.h"
 #include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_rdma_port.h"
@@ -5113,7 +5114,9 @@ amdsmi_status_t amdsmi_get_gpu_compute_process_gpus(uint32_t pid, uint32_t* dv_i
                                                     uint32_t* num_devices) {
   AMDSMI_CHECK_INIT();
 
-  if (dv_indices == nullptr || num_devices == nullptr) return AMDSMI_STATUS_INVAL;
+  if (num_devices == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
 #ifdef ENABLE_WSL_BACKEND
   if (amd::smi::WSLGPUBackend::IsActive()) return AMDSMI_STATUS_NOT_SUPPORTED;
 #endif
@@ -5607,17 +5610,71 @@ amdsmi_status_t amdsmi_get_gpu_pci_throughput(amdsmi_processor_handle processor_
   return rsmi_wrapper(rsmi_dev_pci_throughput_get, processor_handle, 0, sent, received, max_pkt_sz);
 }
 
+// rocm_smi's ranges have no reserved words, so its overdrive structs are smaller than the
+// public ones and are copied a field at a time.
+static_assert(AMDSMI_NUM_VOLTAGE_CURVE_POINTS == RSMI_NUM_VOLTAGE_CURVE_POINTS,
+              "the voltage curves must have the same number of points");
+
+static amdsmi_range_t to_amdsmi_range(const rsmi_range_t& range) {
+  amdsmi_range_t out{};
+  out.lower_bound = range.lower_bound;
+  out.upper_bound = range.upper_bound;
+  return out;
+}
+
 amdsmi_status_t amdsmi_get_gpu_od_volt_info(amdsmi_processor_handle processor_handle,
                                             amdsmi_od_volt_freq_data_t* odv) {
-  return rsmi_wrapper(rsmi_dev_od_volt_info_get, processor_handle, 0,
-                      reinterpret_cast<rsmi_od_volt_freq_data_t*>(odv));
+  if (odv == nullptr) {
+    // A null pointer still reaches rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
+    // AMDSMI_STATUS_INVAL, depending on the GPU.
+    return rsmi_wrapper(rsmi_dev_od_volt_info_get, processor_handle, 0,
+                        static_cast<rsmi_od_volt_freq_data_t*>(nullptr));
+  }
+  rsmi_od_volt_freq_data_t rsmi_odv{};
+  amdsmi_status_t status = rsmi_wrapper(rsmi_dev_od_volt_info_get, processor_handle, 0, &rsmi_odv);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  odv->curr_sclk_range = to_amdsmi_range(rsmi_odv.curr_sclk_range);
+  odv->curr_mclk_range = to_amdsmi_range(rsmi_odv.curr_mclk_range);
+  odv->curr_fclk_range = to_amdsmi_range(rsmi_odv.curr_fclk_range);
+  odv->sclk_freq_limits = to_amdsmi_range(rsmi_odv.sclk_freq_limits);
+  odv->mclk_freq_limits = to_amdsmi_range(rsmi_odv.mclk_freq_limits);
+  odv->fclk_freq_limits = to_amdsmi_range(rsmi_odv.fclk_freq_limits);
+  for (uint32_t i = 0; i < AMDSMI_NUM_VOLTAGE_CURVE_POINTS; ++i) {
+    odv->curve.vc_points[i].frequency = rsmi_odv.curve.vc_points[i].frequency;
+    odv->curve.vc_points[i].voltage = rsmi_odv.curve.vc_points[i].voltage;
+  }
+  odv->num_regions = rsmi_odv.num_regions;
+  return status;
 }
 
 amdsmi_status_t amdsmi_get_gpu_od_volt_curve_regions(amdsmi_processor_handle processor_handle,
                                                      uint32_t* num_regions,
                                                      amdsmi_freq_volt_region_t* buffer) {
-  return rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, num_regions,
-                      reinterpret_cast<rsmi_freq_volt_region_t*>(buffer));
+  if (num_regions == nullptr || buffer == nullptr) {
+    // Null pointers still reach rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
+    // AMDSMI_STATUS_INVAL for them.
+    return rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, num_regions,
+                        static_cast<rsmi_freq_volt_region_t*>(nullptr));
+  }
+  // A region is the range of one voltage curve point, so there are never more than the points.
+  rsmi_freq_volt_region_t regions[RSMI_NUM_VOLTAGE_CURVE_POINTS]{};
+  const uint32_t capacity = std::min<uint32_t>(*num_regions, RSMI_NUM_VOLTAGE_CURVE_POINTS);
+  uint32_t count = capacity;
+  amdsmi_status_t status =
+      rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, &count, regions);
+  // Pass the count back on success or if rocm_smi changed it, never more than the buffer holds.
+  if (status == AMDSMI_STATUS_SUCCESS || count != capacity) {
+    *num_regions = std::min(count, capacity);
+  }
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    for (uint32_t i = 0; i < *num_regions; ++i) {
+      buffer[i].freq_range = to_amdsmi_range(regions[i].freq_range);
+      buffer[i].volt_range = to_amdsmi_range(regions[i].volt_range);
+    }
+  }
+  return status;
 }
 
 amdsmi_status_t amdsmi_get_gpu_volt_metric(amdsmi_processor_handle processor_handle,
@@ -6314,7 +6371,11 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
 #endif
 
   // Get the list of compute processes running on the GPU
-  auto compute_process_list = gpu_device->amdgpu_get_compute_process_list();
+  amd::smi::GPUComputeProcessList_t compute_process_list;
+  status_code = gpu_device->amdgpu_get_compute_process_list(compute_process_list);
+  if (status_code != AMDSMI_STATUS_SUCCESS) {
+    return status_code;
+  }
 
   // If max_processes is 0, return the number of processes currently running
   // If compute_process_list is empty, return success with max_processes set to 0
@@ -6354,10 +6415,14 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
 static void merge_proc_into_pid_map(std::map<uint32_t, amdsmi_proc_info_by_pid_t>& pid_map,
                                     uint32_t gpu_index, const amdsmi_proc_info_t& proc_info) {
   auto& entry = pid_map[proc_info.pid];
-  if (entry.num_gpus == 0) {
-    entry.pid = proc_info.pid;
+  entry.pid = proc_info.pid;
+  // A GPU whose KFD files and fdinfo do not show the process lists it without
+  // a name, so the names come from the first GPU that has them, in any order.
+  if (entry.name[0] == '\0') {
     std::strncpy(entry.name, proc_info.name, AMDSMI_MAX_STRING_LENGTH - 1);
     entry.name[AMDSMI_MAX_STRING_LENGTH - 1] = '\0';
+  }
+  if (entry.container_name[0] == '\0') {
     std::strncpy(entry.container_name, proc_info.container_name, AMDSMI_MAX_STRING_LENGTH - 1);
     entry.container_name[AMDSMI_MAX_STRING_LENGTH - 1] = '\0';
   }
@@ -6385,18 +6450,41 @@ amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* proc
     return AMDSMI_STATUS_INVAL;
   }
 
-  // Collect processes from all GPUs, grouped by PID
-  std::map<uint32_t, amdsmi_proc_info_by_pid_t> pid_map;
+  // The GPUs' lists share one listing of the KFD processes.
+  SmiKfdListingScope listing_scope;
 
+  // Collect processes from all GPUs, grouped by PID. Handles that are not GPUs
+  // are skipped. A GPU whose list cannot be read, such as one that processes kept
+  // starting on (AMDSMI_STATUS_RETRY), is left out rather than hiding the other
+  // GPUs' processes. The first such error is returned only if no GPU's list is
+  // read.
+  std::map<uint32_t, amdsmi_proc_info_by_pid_t> pid_map;
+  auto first_error = AMDSMI_STATUS_SUCCESS;
+  bool was_any_read = false;
   for (uint32_t i = 0; i < num_processors; i++) {
     amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
-    amdsmi_status_t r = get_gpu_device_from_handle(processor_handles[i], &gpu_device);
-    if (r != AMDSMI_STATUS_SUCCESS) continue;
-
-    uint32_t gpu_index = gpu_device->get_gpu_id();
-    auto compute_process_list = gpu_device->amdgpu_get_compute_process_list();
-    for (auto& [pid, proc_info] : compute_process_list)
-      merge_proc_into_pid_map(pid_map, gpu_index, proc_info);
+    if (get_gpu_device_from_handle(processor_handles[i], &gpu_device) != AMDSMI_STATUS_SUCCESS) {
+      continue;
+    }
+    amd::smi::GPUComputeProcessList_t compute_process_list;
+    const amdsmi_status_t r = gpu_device->amdgpu_get_compute_process_list(compute_process_list);
+    if (r != AMDSMI_STATUS_SUCCESS) {
+      std::ostringstream ss;
+      ss << __PRETTY_FUNCTION__ << " | Leaving out GPU " << gpu_device->get_gpu_id() << ": "
+         << smi_amdgpu_get_status_string(r, false);
+      LOG_WARN(ss);
+      if (first_error == AMDSMI_STATUS_SUCCESS) {
+        first_error = r;
+      }
+      continue;
+    }
+    was_any_read = true;
+    for (const auto& [pid, proc_info] : compute_process_list) {
+      merge_proc_into_pid_map(pid_map, gpu_device->get_gpu_id(), proc_info);
+    }
+  }
+  if (!was_any_read && first_error != AMDSMI_STATUS_SUCCESS) {
+    return first_error;
   }
 
   uint32_t num_pids = static_cast<uint32_t>(pid_map.size());

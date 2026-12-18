@@ -6,6 +6,13 @@
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 
+#include "rocjitsu/base/rj_compiler.h"
+RJ_DIAGNOSTIC_PUSH
+RJ_DIAGNOSTIC_IGNORE_PEDANTIC
+#include "hsa/amd_hsa_queue.h"
+RJ_DIAGNOSTIC_POP
+
+#include <cstddef>
 #include <memory>
 #include <utility>
 namespace rocjitsu::amdgpu {
@@ -185,6 +192,34 @@ make_compute_queue_binding_factory(CommandProcessor &command_processor,
                                    Pm4PacketCallbacks callbacks, std::span<Xcd *const> xcds) {
   return std::make_shared<ComputeQueueBindingFactory>(command_processor, std::move(callbacks),
                                                       xcds);
+}
+
+std::optional<QueueRegistrationRequest>
+ComputeQueueBindingProvider::make_compute_request(uint32_t ordinal, QueuePacketFormat format,
+                                                  QueueRingLayout ring,
+                                                  Pm4PacketCallbacks callbacks) {
+  const bool aql = format == QueuePacketFormat::Aql;
+  if ((!aql && format != QueuePacketFormat::Pm4) ||
+      (aql && ring.producer_pointer_address < offsetof(amd_queue_t, write_dispatch_id))) {
+    return std::nullopt;
+  }
+  std::optional<ComputeQueueBindingPlan> plan =
+      make_compute_plan(ordinal, format, std::move(callbacks));
+  if (!plan || !plan->factory) {
+    return std::nullopt;
+  }
+  return QueueRegistrationRequest{
+      .identity = {},
+      .ring = ring,
+      .doorbell = {},
+      .binding_factory = std::move(plan->factory),
+      .abi = aql ? QueueAbi::KfdAql : QueueAbi::Generic,
+      .queue_descriptor_address =
+          aql ? ring.producer_pointer_address - offsetof(amd_queue_t, write_dispatch_id) : 0,
+      .xcd_fanout = plan->xcd_fanout,
+      .type = QueueType::Compute,
+      .packet_format = format,
+  };
 }
 
 } // namespace rocjitsu::amdgpu
