@@ -207,6 +207,8 @@ hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
     HIP_RETURN(hipErrorInvalidValue);
   }
 
+  CHECK_STREAM_CAPTURE_SUPPORTED();
+
   amd::Context& amdContext = *hip::getCurrentDevice()->asContext();
 #ifdef _WIN32
   auto ext_buffer = new (amdContext)
@@ -235,6 +237,8 @@ hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t e
   if (devPtr == nullptr || extMem == nullptr || bufferDesc == nullptr || bufferDesc->flags != 0) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+
+  CHECK_STREAM_CAPTURE_SUPPORTED();
 
   auto buf = reinterpret_cast<amd::ExternalBuffer*>(extMem);
 
@@ -272,6 +276,9 @@ hipError_t hipDestroyExternalMemory(hipExternalMemory_t extMem) {
   if (extMem == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+
+  CHECK_STREAM_CAPTURE_SUPPORTED();
+
   reinterpret_cast<amd::ExternalBuffer*>(extMem)->release();
 
   HIP_RETURN(hipSuccess);
@@ -1236,6 +1243,12 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
       default:
         LogPrintfError("Cannot create image of imageType: 0x%x", imageType);
     }
+  }
+
+  // Not supported format(e.g., a layered array over an external buffer) leaves image null.
+  if (image == nullptr) {
+    status = hipErrorNotSupported;
+    return nullptr;
   }
 
   amd::Memory::ErrorCode errorCode = amd::Memory::kErrorNone;
