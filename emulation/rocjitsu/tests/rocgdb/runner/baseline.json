@@ -1,0 +1,34 @@
+{
+ "environment": {
+  "ptrace_scope": "1",
+  "rocm_version": "7.3.0"
+ },
+ "flaky": {
+  "beta.exp": [
+   "never ran",
+   "timing sensitive"
+  ]
+ },
+ "non_pass": {
+  "alpha.exp": {
+   "FAIL": [
+    "steady failure",
+    "was fixed"
+   ],
+   "UNSUPPORTED": [
+    "no clusters"
+   ]
+  },
+  "gamma.exp": {
+   "FAIL": [
+    "changes status",
+    "was fixed"
+   ]
+  },
+  "delta.exp": {
+   "FAIL": [
+    "not run any more"
+   ]
+  }
+ }
+}
