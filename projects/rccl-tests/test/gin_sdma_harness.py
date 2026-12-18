@@ -80,6 +80,25 @@ def detect_ngpus():
     )
 
 
+def detect_gcn_arch():
+    """Return the first GPU agent's base gfx name (e.g. "gfx1250"), or None.
+
+    rocminfo may append target features ("gfx1250-strict", "gfx942:sramecc+");
+    only the base name is returned.
+    """
+    rocminfo = shutil.which("rocminfo")
+    if rocminfo is None:
+        return None
+    try:
+        out = subprocess.check_output(
+            [rocminfo], universal_newlines=True, stderr=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"^\s*Name:\s*(gfx[0-9a-f]+)", out, re.MULTILINE)
+    return m.group(1) if m else None
+
+
 def env_int(name, default):
     """Parse an integer env var; bad values fall back so collection stays usable."""
     raw = os.environ.get(name)
@@ -341,8 +360,15 @@ def launch_bcast_gin_sdma(
     timeout_s,
     force_flat_gin=False,
     force_sag_gin=False,
+    force_ring_gin=False,
+    sag_chunks=None,
+    root=None,
 ):
-    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text)."""
+    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text).
+
+    sag_chunks sets NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS (0 = unpipelined SAG kernel).
+    root is passed as -r (a rank or "all"); None keeps the rccl-tests default, 0.
+    """
     size = str(int(msg_bytes))
     debug_dir = tempfile.mkdtemp(prefix="bcast-gin-dbg-")
     gin_env = [
@@ -362,12 +388,20 @@ def launch_bcast_gin_sdma(
         ]
     elif force_sag_gin:
         gin_env += ["NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=0"]
+    elif force_ring_gin:
+        # gfx1250 has no ring default, so name the cutover explicitly.
+        gin_env += ["NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=32M"]
+    if sag_chunks is not None:
+        gin_env += ["NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS={}".format(int(sag_chunks))]
     gin_env += list(xenv)
 
+    extra = ["-A", "1"]
+    if root is not None:
+        extra += ["-r", str(root)]
     args = (
         mpi_launch_prefix(request, launcher, np, mpi_opts)
         + gin_env_xflags(gin_env)
-        + gin_perf_argv(exe, size, dtype, ctas, extra=["-A", "1"])
+        + gin_perf_argv(exe, size, dtype, ctas, extra=extra)
     )
     cmd = " ".join(shlex.quote(a) for a in args)
     hang_msg = gin_hang_msg(

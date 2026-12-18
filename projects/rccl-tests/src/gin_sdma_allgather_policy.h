@@ -88,18 +88,11 @@ struct ArchSdmaThreshold {
   size_t threshold;
 };
 
-// The compiled default for the device's architecture: the first table entry whose
-// arch matches gcnArchName up to its end or a feature/variant suffix (':' or '-'),
-// so "gfx1250" matches "gfx1250-strict" and "gfx942" matches "gfx942:sramecc+:xnack-",
-// but "gfx94" matches neither. Falls back when the name is null or not in the table.
-inline bool gcnArchMatches(const char* gcnArchName, const char* arch) {
-  if (!gcnArchName || !arch) return false;
-  const char* a = arch;
-  const char* g = gcnArchName;
-  while (*a && *a == *g) { a++; g++; }
-  return *a == '\0' && (*g == '\0' || *g == ':' || *g == '-');
-}
+using gin_sdma::gcnArchMatches;
 
+// The compiled default for the device's architecture: the first table entry whose
+// arch matches gcnArchName (see gcnArchMatches). Falls back when the name is null
+// or not in the table.
 inline size_t archSdmaThreshold(const char* gcnArchName, const ArchSdmaThreshold* table,
                                 size_t tableSize, size_t fallback) {
   if (!gcnArchName || !table) return fallback;

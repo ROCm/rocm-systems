@@ -10,6 +10,7 @@
 #include "cuda_runtime.h"
 #include "common.h"
 #include "gin_sdma_broadcast_policy.h"  // pure host/device Broadcast tier policy (gin_sdma::)
+#include "gin_sdma_allgather_reqs.h"  // ginSdmaGcnArchName
 #include "gin_sdma_devtime.h"  // shared device-side (wall_clock64) timing scaffold
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
 #include "nccl_device.h"
@@ -785,6 +786,77 @@ __global__ void GinScatterAllgatherBroadcastKernel(ncclWindow_t sendwin, size_t 
   }
 }
 
+// Pipelined scatter+allgather (see the design note above bcastSagPipePiece). The
+// root owns no piece and only scatters: piece o of each of the K chunks goes to
+// owner o (signal 0). An owner forwards each piece to every other rank as soon as
+// its signal 0 reaches that chunk (signal 1), so the allgather of chunk k overlaps
+// the scatter of chunk k+1, and every GPU sends and receives about one message.
+//
+// Out of place, the owners also forward to the root, filling its recvbuff from
+// otherwise idle ingress instead of a local copy. Whether to do so is read from
+// each rank's own windows, so every rank must run in place or every rank out of
+// place, as rccl-tests always does.
+//
+// All GIN traffic is block 0's, one thread per peer QP, so the kernel launches one
+// CTA. kernelArg carries K.
+template <typename T>
+__global__ void GinPipelinedSagBroadcastKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct ncclDevComm devComm, size_t nChunksArg) {
+  if (blockIdx.x != 0) return;
+  const int N = devComm.nRanks;
+  const int rank = devComm.rank;
+  const int K = (int)nChunksArg;
+  const int nOwners = N - 1;
+  const int owner = gin_sdma::bcastSagPipeOwner(rank, root, N);
+  const size_t unit = gin_sdma::kBroadcastSagPipeAlignBytes / sizeof(T);
+  const bool inPlace = ncclGetLocalPointer(sendwin, sendoffset) == ncclGetLocalPointer(recvwin, recvoffset);
+
+  ncclGin gin { devComm, /*context=*/0, ginResourceSharingModeDev() };
+  const unsigned int sigScatter = 0;
+  const unsigned int sigGather = 1;
+  const uint64_t baseScatter = gin.readSignal(sigScatter);
+  const uint64_t baseGather = gin.readSignal(sigGather);
+
+  // Entry barrier: every rank's recvbuff quiescent before the root scatters.
+  ncclBarrierSession<ncclCoopCta> bar { ncclCoopCta(), ncclTeamTagWorld(), gin, 0 };
+  bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Relaxed);
+
+  if (rank == root) {
+    // Each thread drives its own peers' queues, chunk after chunk, so the owners'
+    // signal 0 counts their pieces in chunk order.
+    for (int r = threadIdx.x; r < N; r += blockDim.x) {
+      if (r == root) continue;
+      const int o = gin_sdma::bcastSagPipeOwner(r, root, N);
+      for (int k = 0; k < K; k++) {
+        const gin_sdma::Chunk pc = gin_sdma::bcastSagPipePiece(count, unit, K, nOwners, k, o);
+        const size_t off = pc.eltOffset * sizeof(T);
+        gin.put(ncclTeamWorld(devComm), r,
+            recvwin, recvoffset + off,
+            sendwin, sendoffset + off,
+            pc.count * sizeof(T), TEST_GIN_WEAK_SIGNAL_INC(sigScatter));
+      }
+    }
+    if (!inPlace) gin.waitSignal(ncclCoopCta(), sigGather, baseGather + (uint64_t)K * (uint64_t)nOwners);
+  } else {
+    for (int k = 0; k < K; k++) {
+      // The root signals each piece after it lands and in chunk order, so chunk k's
+      // piece is here once signal 0 has gone up by k+1.
+      gin.waitSignal(ncclCoopCta(), sigScatter, baseScatter + (uint64_t)(k + 1));
+      const gin_sdma::Chunk pc = gin_sdma::bcastSagPipePiece(count, unit, K, nOwners, k, owner);
+      const size_t off = pc.eltOffset * sizeof(T);
+      for (int r = threadIdx.x; r < N; r += blockDim.x) {
+        if (r == rank || (r == root && inPlace)) continue;
+        gin.put(ncclTeamWorld(devComm), r,
+            recvwin, recvoffset + off,
+            recvwin, recvoffset + off,
+            pc.count * sizeof(T), TEST_GIN_WEAK_SIGNAL_INC(sigGather));
+      }
+    }
+    // Every other owner forwards one piece per chunk.
+    gin.waitSignal(ncclCoopCta(), sigGather, baseGather + (uint64_t)K * (uint64_t)(nOwners - 1));
+  }
+  gin.flush(ncclCoopCta());
+}
+
 // Large-message Broadcast via a device-side PIPELINED RING (the van de Geijn ring
 // shape RCCL's host path uses). Motivation: the SAG tier above still carries a
 // serial, root-only scatter phase -- ~M bytes leaving one GPU on one SDMA channel
@@ -1114,11 +1186,11 @@ static int buildBcastRingDecomp(int N, int* succ, int* pos) {
 // for the perf harness. Reported once per distinct tier: RunColl is called for
 // warmup, every iteration and every root, and one line per launch would flood
 // the results table it shares stdout with.
-enum class BcastLaunchTier { RingTable, RingMulti, ScatterAllgather, Flat, LsaDirect, LL };
+enum class BcastLaunchTier { RingTable, RingMulti, ScatterAllgather, Flat, LsaDirect, LL, ScatterAllgatherPipelined };
 
 static void bcastReportTier(BcastLaunchTier tier) {
   static const char* const kTierNames[] = {
-    "ring-table", "ring-multi", "scatter-allgather", "flat-gin", "lsa-direct", "ll"
+    "ring-table", "ring-multi", "scatter-allgather", "flat-gin", "lsa-direct", "ll", "scatter-allgather-pipelined"
   };
   // Env read once, like the threshold lookups above: RunColl is on the timed
   // path and is called for every iteration and every root.
@@ -1168,16 +1240,31 @@ static inline size_t BroadcastResolveSagMin() {
 
 // Pipelined-ring large tier: distributes forwarding across all ranks with no serial
 // root-scatter phase, to beat the SAG plateau at very large messages. Enabled by
-// default from 32 MiB (the measured SAG crossover) via
-// NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES, where 0 disables the tier and falls back to
-// SAG; the pipeline depth is NCCL_GIN_ANVIL_BCAST_RING_CHUNKS (else size-derived).
+// default from 32 MiB (the measured SAG crossover), and off by default on gfx1250
+// (bcastArchRingMinDefault). NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES overrides both,
+// where 0 disables the tier and falls back to SAG; the pipeline depth is
+// NCCL_GIN_ANVIL_BCAST_RING_CHUNKS (else size-derived).
 // Selection also requires the LSA team to cover the world -- see bcastUseRing.
 static inline size_t BroadcastResolveRingMin() {
   static const size_t v = []() {
     size_t e = testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES");
-    return (e == TEST_SDMA_THRESHOLD_UNSET) ? gin_sdma::kBroadcastRingMinDefault : e;
+    return (e == TEST_SDMA_THRESHOLD_UNSET) ? gin_sdma::bcastArchRingMinDefault(ginSdmaGcnArchName()) : e;
   }();
   return v;
+}
+
+static inline int BroadcastResolveSagSdmaCtas() {
+  static const int v = gin_sdma::bcastArchSagSdmaCtas(ginSdmaGcnArchName());
+  return v;
+}
+
+// Pipelined SAG chunk count for this message, or 0 for the original SAG kernel.
+// NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS: 0 selects the original kernel, N >= 1 pins the
+// chunk count; unset gives bcastSagPipeChunksDefault where bcastArchSagPipelined.
+static inline int BroadcastResolveSagChunks(size_t msgBytes, int nRanks) {
+  static const size_t env = testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS");
+  static const bool archOn = gin_sdma::bcastArchSagPipelined(ginSdmaGcnArchName());
+  return gin_sdma::bcastSagPipeChunks(msgBytes, nRanks, env, archOn);
 }
 #endif
 
@@ -1288,8 +1375,15 @@ testResult_t BroadcastRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
           return testSuccess;
         }
         if (largeTier == gin_sdma::BcastLargeTier::ScatterAG) {
+          const int sagChunks = BroadcastResolveSagChunks(msgBytes, sagRanks);
+          if (sagChunks > 0) {
+            bcastReportTier(BcastLaunchTier::ScatterAllgatherPipelined);
+            TESTCHECK(testLaunchDeviceKernelThresholdCtas(SPECIALIZE_KERNEL(GinPipelinedSagBroadcastKernel, type, op), sendbuff, sendoffset, recvbuff, recvoffset, count, type, op, root, comm, stream, (size_t)sagChunks, 1));
+            return testSuccess;
+          }
           bcastReportTier(BcastLaunchTier::ScatterAllgather);
-          const int sagGrid = gin_sdma::bcastSagCtas(msgBytes, sagRanks, bcastThr, bcastCtasEnv, hybridPool);
+          const int sagGrid = gin_sdma::bcastSagCtas(msgBytes, sagRanks, bcastThr, bcastCtasEnv, hybridPool,
+                                                     BroadcastResolveSagSdmaCtas());
           TESTCHECK(testLaunchDeviceKernelCtas(SPECIALIZE_KERNEL(GinScatterAllgatherBroadcastKernel, type, op), sendbuff, sendoffset, recvbuff, recvoffset, count, type, op, root, comm, stream, sagGrid));
           return testSuccess;
         }
@@ -1406,9 +1500,10 @@ testResult_t BroadcastDeviceTime(struct threadArgs* args, ncclDataType_t type, n
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
 // Tier report for -D 3. Uses the SAME threshold resolvers as BroadcastRunColl
 // (BroadcastResolve*) and mirrors its precedence:
-//   large tier first -- RING (direct LSA stores) / SAG (gin.put scatter+allgather),
-//   else the hybrid kernel's own LL / LSA-direct / flat-GIN (DIRECT) choice.
-// algo names the movement pattern (T-RING / T-SAG / T-DIRECT; "T-" marks a
+//   large tier first -- RING (direct LSA stores) / SAG (gin.put scatter+allgather,
+//   PSAG when pipelined), else the hybrid kernel's own LL / LSA-direct / flat-GIN
+//   (DIRECT) choice.
+// algo names the movement pattern (T-RING / T-SAG / T-PSAG / T-DIRECT; "T-" marks a
 // rccl-Test device kernel), proto the transport (LSA / GIN / LL).
 testResult_t BroadcastGetDeviceImplInfo(int /*deviceImpl*/, size_t count, ncclDataType_t type,
     int nRanks, int lsaSize, char* algoOut, char* protoOut) {
@@ -1422,7 +1517,7 @@ testResult_t BroadcastGetDeviceImplInfo(int /*deviceImpl*/, size_t count, ncclDa
     snprintf(algoOut, 16, "%s", "T-RING");
     snprintf(protoOut, 16, "%s", "LSA");
   } else if (largeTier == gin_sdma::BcastLargeTier::ScatterAG) {
-    snprintf(algoOut, 16, "%s", "T-SAG");
+    snprintf(algoOut, 16, "%s", BroadcastResolveSagChunks(msgBytes, nRanks) > 0 ? "T-PSAG" : "T-SAG");
     snprintf(protoOut, 16, "%s", "GIN");
   } else {
     snprintf(algoOut, 16, "%s", "T-DIRECT");
