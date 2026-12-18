@@ -3701,7 +3701,7 @@ amdsmi_status_t amdsmi_get_gpu_event_notification(int timeout_ms, uint32_t* num_
                                                   amdsmi_evt_notification_data_t* data) {
   AMDSMI_CHECK_INIT();
 
-  if (num_elem == nullptr || data == nullptr) {
+  if (num_elem == nullptr || data == nullptr || *num_elem > AMDSMI_MAX_EVT_NOTIFICATION_ELEMS) {
     return AMDSMI_STATUS_INVAL;
   }
 

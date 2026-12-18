@@ -8235,6 +8235,13 @@ amdsmi_status_t amdsmi_set_gpu_event_notification_mask(amdsmi_processor_handle p
                                                        uint64_t mask);
 
 /**
+ * @brief Maximum @p num_elem accepted by ::amdsmi_get_gpu_event_notification()
+ *
+ * @cond @tag{gpu_bm_linux} @endcond
+ */
+#define AMDSMI_MAX_EVT_NOTIFICATION_ELEMS 1024
+
+/**
  *  @brief Collect event notifications, waiting a specified amount of time
  *
  *  @ingroup tagEventNotification
@@ -8264,7 +8271,8 @@ amdsmi_status_t amdsmi_set_gpu_event_notification_mask(amdsmi_processor_handle p
  *  input, this value tells how many ::amdsmi_evt_notification_data_t elements
  *  are being provided by the caller with @p data. On output, the location
  *  pointed to by @p num_elem will contain the number of items written to
- *  the provided buffer.
+ *  the provided buffer. A value above ::AMDSMI_MAX_EVT_NOTIFICATION_ELEMS is
+ *  rejected with ::AMDSMI_STATUS_INVAL.
  *
  *  @param[out] data pointer to a caller-provided memory buffer of size
  *  @p num_elem ::amdsmi_evt_notification_data_t to which this function may safely

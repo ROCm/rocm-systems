@@ -4,6 +4,13 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ***All information listed below is for reference and subject to change.***
 
+## amd_smi_lib for ROCm 10.4.0
+
+### Resolved
+
+- **Fixed `amdsmi_get_gpu_event_notification()` crashing the process on a very large `num_elem`**.  
+  - A `num_elem` above `AMDSMI_MAX_EVT_NOTIFICATION_ELEMS` (1024) now returns `AMDSMI_STATUS_INVAL`.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
