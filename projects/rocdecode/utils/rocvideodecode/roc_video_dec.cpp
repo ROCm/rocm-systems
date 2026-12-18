@@ -27,6 +27,12 @@ RocVideoDecoder::RocVideoDecoder(int device_id, OutputSurfaceMemoryType out_mem_
               device_id_{device_id}, out_mem_type_(out_mem_type), codec_id_(codec), b_force_zero_latency_(force_zero_latency), 
               b_extract_sei_message_(extract_user_sei_Message), disp_delay_(disp_delay), max_width_ (max_width), max_height_(max_height) {
 
+    // Check before the SEI file, HIP stream and parser are created: the destructor doesn't run if the
+    // constructor throws. The FFMpegVideoDecoder constructor relies on this check too.
+    int mem_type = static_cast<int>(out_mem_type);
+    if (mem_type < OUT_SURFACE_MEM_DEV_INTERNAL || mem_type > OUT_SURFACE_MEM_NOT_MAPPED) {
+        ROCDEC_THROW("Invalid output surface memory type: " + ROCVIDEODEC_TOSTR(mem_type), ROCDEC_INVALID_PARAMETER);
+    }
     if (p_crop_rect) crop_rect_ = *p_crop_rect;
     if (b_extract_sei_message_) {
         fp_sei_ = fopen("rocdec_sei_message.txt", "wb");
@@ -498,6 +504,13 @@ int RocVideoDecoder::ReconfigureDecoder(RocdecVideoFormat *p_video_format) {
     if (!is_decode_res_changed && !is_display_rect_changed && !is_bit_depth_changed && !is_dec_surface_num_changed && !b_force_recofig_flush_) {
         return 1;
     }
+    // NOT_MAPPED pictures have no frame for the flush callback to drain, so count the ones
+    // displayed but not yet returned as flushed here; the count is reset below. Only a real
+    // reconfigure gets here, so a repeated, unchanged sequence header leaves them for DecodeFrame.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        num_frames_flushed_during_reconfig_ += output_frame_cnt_;
+        output_frame_cnt_ = 0;
+    }
 
     // clear the existing output buffers of different size
     // note that app lose the remaining frames in the vp_frames/vp_frames_q in case application didn't set p_fn_reconfigure_flush_ callback
@@ -692,6 +705,12 @@ int RocVideoDecoder::HandlePictureDecode(RocdecPicParams *pPicParams) {
  * @return int 0:fail 1: success
  */
 int RocVideoDecoder::HandlePictureDisplay(RocdecParserDispInfo *pDispInfo) {
+    // DecodeFrame() passes the caller's packet flags to the parser. When this is the parser's display callback and
+    // those flags include ROCDEC_PKT_NOTIFY_EOS, the parser calls it once more at the end of the stream with a NULL
+    // pDispInfo. There is no picture to output for that call.
+    if (pDispInfo == nullptr) {
+        return 1;
+    }
     RocdecProcParams video_proc_params = {};
     video_proc_params.progressive_frame = pDispInfo->progressive_frame;
     video_proc_params.top_field_first = pDispInfo->top_field_first;
@@ -851,10 +870,21 @@ int RocVideoDecoder::DecodeFrame(const uint8_t *data, size_t size, int pkt_flags
     if (num_decoded_pics) {
         *num_decoded_pics = decoded_pic_cnt_;
     }
-    return output_frame_cnt_;
+    int num_output = output_frame_cnt_;
+    // NOT_MAPPED keeps only this count and GetFrame never consumes it, so clear it once returned;
+    // otherwise a later FlushAndReconfigure would count these pictures as flushed again.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        output_frame_cnt_ = 0;
+    }
+    return num_output;
 }
 
 uint8_t* RocVideoDecoder::GetFrame(int64_t *pts) {
+    // NOT_MAPPED keeps no frames, only a count, which DecodeFrame returns; don't consume it here,
+    // or a reconfigure flush callback calling GetFrame would drop a picture from the count.
+    if (out_mem_type_ == OUT_SURFACE_MEM_NOT_MAPPED) {
+        return nullptr;
+    }
     if (output_frame_cnt_ > 0) {
         std::lock_guard<std::mutex> lock(mtx_vp_frame_);
         output_frame_cnt_--;

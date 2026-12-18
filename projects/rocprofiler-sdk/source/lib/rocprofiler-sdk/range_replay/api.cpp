@@ -28,6 +28,7 @@
 #include "lib/rocprofiler-sdk/range_replay/host_replay.hpp"
 #include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
 #include "lib/rocprofiler-sdk/range_replay/replay_callbacks.hpp"
+#include "lib/rocprofiler-sdk/range_replay/roctx_replay.hpp"
 
 #include <rocprofiler-sdk/experimental/range_replay.h>
 #include <rocprofiler-sdk/fwd.h>
@@ -77,21 +78,21 @@ begin_range(uint64_t range_id, host_rerun_t rerun)
     ctx->ancestor_corr_id = (corr_id != nullptr) ? corr_id->ancestor : 0;
 
     ctx->plan = execute_config_callback(
-        range_id, ctx->thread_id, ctx->internal_corr_id, ctx->ancestor_corr_id);
+        range_id, nullptr, ctx->thread_id, ctx->internal_corr_id, ctx->ancestor_corr_id);
 
-    // Host replay uses the interception path in hsa/queue.cpp to see dispatches from other
-    // threads. The write-pointer virtualization path has its own submission handling, which this
-    // beta does not cover, so a range opened under it is declined rather than replayed.
+    // Range replay uses the interception path in hsa/queue.cpp to see dispatches. The write-pointer
+    // virtualization path has its own submission handling, which this beta does not cover, so a
+    // range opened under it is declined rather than replayed.
     if(hsa::queue_interposition::supports_queue_interposition())
     {
         static std::atomic<bool> _warned{false};
         if(!_warned.exchange(true, std::memory_order_relaxed))
             ROCP_WARNING << "range replay: not supported with queue interposition enabled; ranges "
-                            "will be recorded and declined";
+                            "will be declined";
         ctx->record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH);
     }
 
-    if(ctx->plan.host_replay)
+    if(ctx->plan.replay_requested)
     {
         if(rerun == host_rerun_t::body || host_jmp_armed)
             host::enter_range(*ctx, std::move(pending_regions));
@@ -101,6 +102,36 @@ begin_range(uint64_t range_id, host_rerun_t rerun)
 
     return ROCPROFILER_STATUS_SUCCESS;
 }
+
+// host_run's body exited by an exception: close the range without running the passes it has left.
+// The range is taken first, so the thread is released even if a callback below throws.
+void
+abandon_range()
+{
+    auto ctx = range_context_t{};
+    if(!take_range(ctx)) return;
+    ctx.record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION);
+    if(ctx.host.enabled) host::abandon_pass(ctx);
+    close_range(ctx, ctx.record.status(), 0);
+}
+
+uint64_t
+current_host_pass()
+{
+    const auto* ctx = current_range();
+    return (ctx != nullptr && ctx->host.enabled) ? ctx->host.pass : 0;
+}
+
+// The body of a host_run whose range did not open still runs, once, as the pass the thread is
+// executing. Regions it registers outside any range would otherwise be pending for the next
+// begin(), which may capture them after the memory is gone.
+void
+run_body_once(rocprofiler_range_replay_body_t body, void* user_data)
+{
+    const auto _drop_pending = common::scope_destructor{[]() { take_pending_host_regions(); }};
+    body(current_host_pass(), user_data);
+}
+}  // namespace
 
 void
 close_range(range_context_t&                  ctx,
@@ -142,53 +173,15 @@ end_range()
         return 0;
     }
 
-    // No packet re-submit on this line. A range the tool did not open for host replay has already
-    // had its one execution. Close it. An earlier decline (another queue, a foreign thread) is
-    // reported as-is. Opt-out stays NO_PASS_COUNT. Anything that would have been packet-replayed
-    // closes as PACKET_REPLAY_UNSUPPORTED.
+    // Range did not enter host replay (tool opted out, or declined before entering host replay).
     auto ctx = range_context_t{};
     if(!take_range(ctx)) return -1;
 
-    auto status = ctx.record.status();
-    if(ctx.record.eligible())
-    {
-        status = ctx.plan.replay_requested
-                     ? ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED
-                     : ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT;
-    }
+    const auto status =
+        ctx.record.eligible() ? ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT : ctx.record.status();
     close_range(ctx, status, 0);
     return 0;
 }
-
-// host_run's body exited by an exception: close the range without running the passes it has left.
-// The range is taken first, so the thread is released even if a callback below throws.
-void
-abandon_range()
-{
-    auto ctx = range_context_t{};
-    if(!take_range(ctx)) return;
-    ctx.record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION);
-    if(ctx.host.enabled) host::abandon_pass(ctx);
-    close_range(ctx, ctx.record.status(), 0);
-}
-
-uint64_t
-current_host_pass()
-{
-    const auto* ctx = current_range();
-    return (ctx != nullptr && ctx->host.enabled) ? ctx->host.pass : 0;
-}
-
-// The body of a host_run whose range did not open still runs, once, as the pass the thread is
-// executing. Regions it registers outside any range would otherwise be pending for the next
-// begin(), which may capture them after the memory is gone.
-void
-run_body_once(rocprofiler_range_replay_body_t body, void* user_data)
-{
-    const auto _drop_pending = common::scope_destructor{[]() { take_pending_host_regions(); }};
-    body(current_host_pass(), user_data);
-}
-}  // namespace
 }  // namespace range_replay
 }  // namespace rocprofiler
 
@@ -234,11 +227,13 @@ rocprofiler_range_replay_host_run(uint64_t                        range_id,
     }
 }
 
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
 void*
 rocprofiler_range_replay_host_jmpbuf(void)
 {
     return ::rocprofiler::range_replay::host_jmpbuf();
 }
+#endif
 
 rocprofiler_status_t
 rocprofiler_range_replay_host_track_memory(void* ptr, uint64_t size)

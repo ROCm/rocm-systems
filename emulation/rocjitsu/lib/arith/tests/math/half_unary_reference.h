@@ -58,16 +58,16 @@ inline double half_unary(int op, double x) {
 // Compute the FP16 unary reference with source selection, guest controls, and output modifiers.
 inline uint16_t half_unary_reference(int op, uint32_t input, uint32_t mode, bool saturate,
                                      uint64_t fp_flags = 0) {
-  double x =
-      rocjitsu::arith::test::half_value(uint16_t(input >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)));
-  if ((op == 7 || op == 8) && (fp_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) &&
+  double x = rocjitsu::arith::test::half_value(
+      uint16_t(input >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)));
+  if ((op == 7 || op == 8) && (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) &&
       std::abs(x) < 0x1p-14) {
     x = std::copysign(0.0, x);
   }
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     x = std::abs(x);
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     x = -x;
   }
   double result = rocjitsu::arith::test::half_unary(op, x);
@@ -80,21 +80,21 @@ inline uint16_t half_unary_reference(int op, uint32_t input, uint32_t mode, bool
     }
     result = rocjitsu::arith::test::half_value(rocjitsu::arith::test::half_bits(result, saturate));
   }
-  if ((op == 7 || op == 8) && (fp_flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+  if ((op == 7 || op == 8) && (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
       std::abs(result) < 0x1p-14) {
     result = std::copysign(0.0, result);
   }
   const double scales[] = {1, 2, 4, 0.5};
-  if (mode & RJ_ARITH_ALU_OMOD_HALF) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
     if (std::abs(result) < 0x1p-14) {
       result = 0;
-    } else if ((mode & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF &&
+    } else if ((mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) == RJ_INTERNAL_ARITH_ALU_OMOD_HALF &&
                std::abs(result) < 0x1p-13) {
       result = std::copysign(0.0, result);
     }
   }
   result *= scales[(mode >> 6) & 3];
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     result = !(result > 0) ? 0 : std::min(result, 1.0);
   }
   return rocjitsu::arith::test::half_bits(result, saturate);
@@ -102,9 +102,10 @@ inline uint16_t half_unary_reference(int op, uint32_t input, uint32_t mode, bool
 
 // Map a compact scenario index to FP16 source/output modifiers.
 inline uint32_t half_unary_modifiers(int variant) {
-  return (variant & 1 ? RJ_ARITH_ALU_NEG_A : 0) | (variant & 2 ? RJ_ARITH_ALU_ABS_A : 0) |
-         ((variant & 28) << 4) | (variant & 32 ? RJ_ARITH_ALU_HIGH_A : 0) |
-         (variant & 64 ? RJ_ARITH_ALU_HIGH_D : 0);
+  return (variant & 1 ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0) |
+         (variant & 2 ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) | ((variant & 28) << 4) |
+         (variant & 32 ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) |
+         (variant & 64 ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0);
 }
 
 } // namespace rocjitsu::arith::test

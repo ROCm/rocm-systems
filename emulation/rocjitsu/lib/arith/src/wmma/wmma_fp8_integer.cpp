@@ -9,12 +9,12 @@
 #include "common/simd.h"
 #include "dot/dot.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/layout.h"
 
 #include <stdint.h>
 
 namespace {
-
 // View gfx12 Wave64 storage as Wave32 register sections, without copying data.
 // The delegated kernel must finish source reads before writing destinations.
 class Wave32Views {
@@ -22,9 +22,9 @@ public:
   const uint32_t *a[2], *b[2], *c[8];
   uint32_t *d[8];
 
-  Wave32Views(uint32_t *const *dst, const uint32_t *const *lhs, const uint32_t *const *rhs,
+  Wave32Views(uint32_t *const *dst, const uint32_t *lhs, const uint32_t *rhs,
               const uint32_t *const *acc)
-      : a{lhs[0], lhs[0] + 32}, b{rhs[0], rhs[0] + 32} {
+      : a{lhs, lhs + 32}, b{rhs, rhs + 32} {
     for (int reg = 0; reg < 8; ++reg) {
       c[reg] = acc[reg % 4] + 32 * (reg / 4);
       d[reg] = dst[reg % 4] + 32 * (reg / 4);
@@ -105,41 +105,41 @@ int floating_validated(uint64_t flags, uint32_t *const *d, const uint32_t *const
                        const uint32_t *const *b, const uint32_t *const *c) {
   if (rocjitsu::arith::is_exact(flags)) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::fp8_wmma_exact_x86_64_v4(Bf8A, Bf8B, d, a, b, c);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
       rocjitsu::arith::fp8_wmma_exact_x86_64_v3(Bf8A, Bf8B, d, a, b, c);
-      return RJ_ARITH_SUCCESS;
+      return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
     floating_exact_scalar<Bf8A, Bf8B>(d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_ZEN4)) {
     rocjitsu::arith::fp8_wmma_x86_64_v4_bf16<Bf8A, Bf8B>(d, a, b, c);
 
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     rocjitsu::arith::fp8_wmma_x86_64_v4<Bf8A, Bf8B>(d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::fp8_wmma_x86_64_v3<Bf8A, Bf8B>(d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   floating_loose_scalar<Bf8A, Bf8B>(d, a, b, c);
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Evaluate a gfx12 Wave32 FP8/BF8 tile with resolved semantics. D may alias
@@ -148,9 +148,11 @@ template <bool Bf8A, bool Bf8B>
 int floating(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
              const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   // Captured C ABS/NEG bits are ignored aliases. A/B instruction_flags remain unsupported.
-  if (int error = rocjitsu::arith::validate(
-          flags, instruction_flags & ~uint64_t(RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C),
-          rocjitsu::arith::kMatrixIgnoredFpFlags)) {
+  if (int error =
+          rocjitsu::arith::validate(flags,
+                                    instruction_flags & ~uint64_t(RJ_INTERNAL_ARITH_WMMA_NEG_C |
+                                                                  RJ_INTERNAL_ARITH_WMMA_ABS_C),
+                                    rocjitsu::arith::kMatrixIgnoredFpFlags)) {
     return error;
   }
   return floating_validated<Bf8A, Bf8B>(flags, d, a, b, c);
@@ -160,10 +162,12 @@ int floating(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
 // the Wave32 evaluator's aliasing and error guarantees.
 template <bool Bf8A, bool Bf8B>
 int floating_wave64(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  if (int error = rocjitsu::arith::validate(
-          flags, instruction_flags & ~uint64_t(RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C),
-          rocjitsu::arith::kMatrixIgnoredFpFlags)) {
+                    const uint32_t *a, const uint32_t *b, const uint32_t *const *c) {
+  if (int error =
+          rocjitsu::arith::validate(flags,
+                                    instruction_flags & ~uint64_t(RJ_INTERNAL_ARITH_WMMA_NEG_C |
+                                                                  RJ_INTERNAL_ARITH_WMMA_ABS_C),
+                                    rocjitsu::arith::kMatrixIgnoredFpFlags)) {
     return error;
   }
   Wave32Views view(d, a, b, c);
@@ -185,14 +189,16 @@ template <int Bits, int K>
       int lane = col + 16 * (row / 8), reg = row % 8;
       uint32_t bits = c[reg][lane];
       int64_t acc = int64_t(bits) - ((bits >> 31) ? (INT64_C(1) << 32) : 0);
-      const bool clamp = instruction_flags & RJ_ARITH_WMMA_CLAMP;
+      const bool clamp = instruction_flags & RJ_INTERNAL_ARITH_WMMA_CLAMP;
       const int stages = clamp ? 2 : 1;
       for (int stage = 0; stage < stages; ++stage) {
         for (int local = 0; local < K / stages; ++local) {
           // CLAMP groups K blocks 0+2, then 1+3; one final clamp is not equivalent.
           int k = clamp ? rocjitsu::arith::wmma_gfx12_integer_stage_k(stage, local) : local;
-          acc += extend(element<Bits, K>(a, row, k), instruction_flags & RJ_ARITH_WMMA_SIGNED_A) *
-                 extend(element<Bits, K>(b, col, k), instruction_flags & RJ_ARITH_WMMA_SIGNED_B);
+          acc += extend(element<Bits, K>(a, row, k),
+                        instruction_flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_A) *
+                 extend(element<Bits, K>(b, col, k),
+                        instruction_flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_B);
         }
         if (clamp) {
           acc = rocjitsu::arith::clamp(acc, -INT64_C(2147483648), INT64_C(2147483647));
@@ -207,36 +213,37 @@ template <int Bits, int K>
 
 // Dispatch a validated gfx12 Wave32 INT8/INT4 tile.
 template <int Bits, int K>
-int integer_validated(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
-                      const uint32_t *const *a, const uint32_t *const *b,
+int integer_validated([[maybe_unused]] uint64_t flags, uint64_t instruction_flags,
+                      uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                       const uint32_t *const *c) {
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
-  bool use_zen4 = rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4);
+  bool use_zen4 = rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_ZEN4);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Bits == 4 && K == 32) {
-    const bool signed_input = instruction_flags & (RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B);
-    use_zen4 = use_zen4 && signed_input && (instruction_flags & RJ_ARITH_WMMA_CLAMP);
+    const bool signed_input =
+        instruction_flags & (RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B);
+    use_zen4 = use_zen4 && signed_input && (instruction_flags & RJ_INTERNAL_ARITH_WMMA_CLAMP);
   }
 #endif
   if (use_zen4) {
     rocjitsu::arith::integer_wmma_avx512vnni<Bits, K>(uint32_t(instruction_flags), d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     rocjitsu::arith::integer_wmma_x86_64_v4<Bits, K>(uint32_t(instruction_flags), d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::integer_wmma_x86_64_v3<Bits, K>(uint32_t(instruction_flags), d, a, b, c);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   integer_scalar<Bits, K>(instruction_flags, d, a, b, c);
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Evaluate a gfx12 Wave32 INT8/INT4 tile with resolved semantics, signedness
@@ -244,9 +251,10 @@ int integer_validated(uint64_t flags, uint64_t instruction_flags, uint32_t *cons
 template <int Bits, int K>
 int integer(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  if (int error = rocjitsu::arith::validate(
-          flags, instruction_flags & ~uint64_t(RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B |
-                                               RJ_ARITH_WMMA_CLAMP))) {
+  if (int error = rocjitsu::arith::validate(flags, instruction_flags &
+                                                       ~uint64_t(RJ_INTERNAL_ARITH_WMMA_SIGNED_A |
+                                                                 RJ_INTERNAL_ARITH_WMMA_SIGNED_B |
+                                                                 RJ_INTERNAL_ARITH_WMMA_CLAMP))) {
     return error;
   }
   return integer_validated<Bits, K>(flags, instruction_flags, d, a, b, c);
@@ -256,176 +264,156 @@ int integer(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
 // the two captured saturation stages; D may alias inputs and errors preserve D.
 template <int Bits, int K>
 int integer_wave64(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
-                   const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  if (int error = rocjitsu::arith::validate(
-          flags, instruction_flags & ~uint64_t(RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B |
-                                               RJ_ARITH_WMMA_CLAMP))) {
+                   const uint32_t *a, const uint32_t *b, const uint32_t *const *c) {
+  if (int error = rocjitsu::arith::validate(flags, instruction_flags &
+                                                       ~uint64_t(RJ_INTERNAL_ARITH_WMMA_SIGNED_A |
+                                                                 RJ_INTERNAL_ARITH_WMMA_SIGNED_B |
+                                                                 RJ_INTERNAL_ARITH_WMMA_CLAMP))) {
     return error;
   }
   Wave32Views view(d, a, b, c);
   return integer_validated<Bits, K>(flags, instruction_flags, view.d, view.a, view.b, view.c);
 }
-
 } // namespace
 
 // Evaluate gfx12 Wave32 FP8/FP8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
+    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
+    const uint32_t *const *b, const uint32_t *const *c) {
   return floating<false, false>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave32 FP8/BF8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_fp8_bf8_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w32_gfx12(
+    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
+    const uint32_t *const *b, const uint32_t *const *c) {
   return floating<false, true>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave32 BF8/FP8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_bf8_fp8_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w32_gfx12(
+    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
+    const uint32_t *const *b, const uint32_t *const *c) {
   return floating<true, false>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave32 BF8/BF8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(
+    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
+    const uint32_t *const *b, const uint32_t *const *c) {
   return floating<true, true>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave32 INT8 WMMA (K=16) into INT32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_i32_16x16x16_iu8_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_i32_16x16x16_iu8_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d,
+                                                        const uint32_t *const *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *const *c) {
   return integer<8, 16>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave32 INT4 WMMA (K=16) into INT32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  return integer<4, 16>(flags, instruction_flags, d, a, b, c);
+int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
+                                                        const uint32_t *const *c) {
+  return integer<4, 16>(flags, instruction_flags, d, &a, &b, c);
 }
 
 // Evaluate gfx12 Wave32 INT4 WMMA (K=32) into INT32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_i32_16x16x32_iu4_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d,
+                                                        const uint32_t *const *a,
+                                                        const uint32_t *const *b,
+                                                        const uint32_t *const *c) {
   return integer<4, 32>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 FP8/FP8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<false, false>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 FP8/BF8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<false, true>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 BF8/FP8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<true, false>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 BF8/BF8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<true, true>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 INT8 WMMA (K=16) into INT32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_i32_16x16x16_iu8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
+                                                        const uint32_t *const *c) {
   return integer_wave64<8, 16>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 INT4 WMMA (K=16) into INT32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_i32_16x16x16_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
+                                                        const uint32_t *const *c) {
   return integer_wave64<4, 16>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 INT4 WMMA (K=32) into INT32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                               uint32_t *const *d, const uint32_t *const *a,
-                                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
+                                                        const uint32_t *const *c) {
   return integer_wave64<4, 32>(flags, instruction_flags, d, a, b, c);
 }

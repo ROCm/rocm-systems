@@ -33,6 +33,8 @@
 #    define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <rocprofiler-sdk-roctx/api_trace.h>
+#include <rocprofiler-sdk-roctx/roctx.h>
 #include <rocprofiler-sdk/experimental/range_replay.h>
 
 #include <setjmp.h>
@@ -40,6 +42,7 @@
 #include <stdint.h>
 
 typedef struct rocprofiler_callback_tracing_range_replay_data_t range_data_c_t;
+typedef struct roctxRangeReplayApiTable_t                       roctx_rr_table_c_t;
 
 size_t
 rocprofiler_test_c_range_record_size(void)
@@ -126,11 +129,60 @@ rocprofiler_test_c_range_offset_divergence_count(void)
 }
 
 size_t
-rocprofiler_test_c_range_offset_host_replay(void)
+rocprofiler_test_c_range_offset_range_name(void)
 {
-    return offsetof(range_data_c_t, host_replay);
+    return offsetof(range_data_c_t, range_name);
 }
 
+size_t
+rocprofiler_test_c_roctx_rr_table_size(void)
+{
+    return sizeof(roctx_rr_table_c_t);
+}
+
+size_t
+rocprofiler_test_c_roctx_rr_table_align(void)
+{
+    return _Alignof(roctx_rr_table_c_t);
+}
+
+size_t
+rocprofiler_test_c_roctx_rr_offset_size(void)
+{
+    return offsetof(roctx_rr_table_c_t, size);
+}
+
+size_t
+rocprofiler_test_c_roctx_rr_offset_push(void)
+{
+    return offsetof(roctx_rr_table_c_t, roctxRangePushAReplayable_fn);
+}
+
+size_t
+rocprofiler_test_c_roctx_rr_offset_pop(void)
+{
+    return offsetof(roctx_rr_table_c_t, roctxRangePopReplayable_fn);
+}
+
+size_t
+rocprofiler_test_c_roctx_rr_offset_track_host_memory(void)
+{
+    return offsetof(roctx_rr_table_c_t, roctxTrackHostMemory_fn);
+}
+
+int
+rocprofiler_test_c_roctx_rr_version_major(void)
+{
+    return ROCTX_RANGE_REPLAY_API_TABLE_VERSION_MAJOR;
+}
+
+int
+rocprofiler_test_c_roctx_rr_version_step(void)
+{
+    return ROCTX_RANGE_REPLAY_API_TABLE_VERSION_STEP;
+}
+
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
 // The host-begin macro has to compile as a C statement: ISO C only allows sigsetjmp in a few
 // syntactic positions, and a macro that put it anywhere else would compile but be undefined
 // behaviour. Never called (the test does not link the SDK), and static inline so it is not
@@ -141,6 +193,17 @@ rocprofiler_test_c_range_host_begin_compiles(uint64_t range_id)
     rocprofiler_status_t status = ROCPROFILER_STATUS_SUCCESS;
     ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status);
     return status;
+}
+#endif
+
+// Verify the roctx function-based range replay declarations compile cleanly as strict ISO C11.
+static inline __attribute__((unused)) int
+rocprofiler_test_c_roctx_range_replay_compiles(void* ptr, size_t size)
+{
+    roctxTrackHostMemory(ptr, size);
+    int level = roctxRangePushA("c11-check");
+    (void) roctxRangePop();
+    return level;
 }
 
 static void

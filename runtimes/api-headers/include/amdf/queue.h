@@ -101,13 +101,77 @@ enum amdf_queue_priority_capability_bits_e {
   AMDF_QUEUE_PRIORITY_CAPABILITY_HIGH = 1u << AMDF_QUEUE_PRIORITY_HIGH,
 };
 
-/// Direct producer operations implemented by one user queue.
+/// Locality guarantee for primary command storage. Control indices, queue
+/// descriptors, and scratch are placed independently. Unified storage may
+/// satisfy either locality; DEVICE_LOCAL does not imply host inaccessibility.
+typedef uint32_t amdf_queue_placement_t;
+enum amdf_queue_placement_e {
+  /// Provider-selected placement, with no required locality.
+  AMDF_QUEUE_PLACEMENT_DEFAULT = 0,
+  /// Command storage is local to the host.
+  AMDF_QUEUE_PLACEMENT_HOST_LOCAL = 1,
+  /// Command storage is local to the queue's execution device.
+  AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL = 2,
+  /// Number of entries in a placement-indexed table, including DEFAULT.
+  AMDF_QUEUE_PLACEMENT_COUNT = 3,
+};
+
+/// Supported explicit primary command-storage placements. DEFAULT is always
+/// accepted. Each bit admits that placement with the family's producer modes
+/// and capabilities; placement does not remove producer access.
+typedef uint32_t amdf_queue_placement_capabilities_t;
+enum amdf_queue_placement_capability_bits_e {
+  /// Host-local command storage can be required.
+  AMDF_QUEUE_PLACEMENT_CAPABILITY_HOST_LOCAL =
+      1u << AMDF_QUEUE_PLACEMENT_HOST_LOCAL,
+  /// Device-local command storage can be required.
+  AMDF_QUEUE_PLACEMENT_CAPABILITY_DEVICE_LOCAL =
+      1u << AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL,
+};
+
+/// Native requirements for publishing prepared commands from a host producer.
+/// These exclude command preparation, capacity waits, and execution. They are
+/// mechanism facts, not latency estimates or placement recommendations.
+typedef uint32_t amdf_queue_host_publication_flags_t;
+enum amdf_queue_host_publication_flag_bits_e {
+  /// Publication requirements are not exposed by this implementation.
+  AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN = 0,
+  /// Requirements are known. Absent DEVICE_READ and KERNEL_CALL bits guarantee
+  /// that publication needs neither operation. KNOWN alone means CPU ordering
+  /// and writes, potentially including a write-only MMIO notification.
+  AMDF_QUEUE_HOST_PUBLICATION_FLAG_KNOWN = 1u << 0,
+  /// Publication requires a synchronous device-control read, such as a posting
+  /// read completing an earlier write. Command-ring contents are not read.
+  AMDF_QUEUE_HOST_PUBLICATION_FLAG_DEVICE_READ = 1u << 1,
+  /// Publication enters the native kernel driver. DEVICE_READ may also be set
+  /// when that call reads a device register.
+  AMDF_QUEUE_HOST_PUBLICATION_FLAG_KERNEL_CALL = 1u << 2,
+};
+
+/// Native publication and scheduling contracts established by one user queue.
 typedef uint64_t amdf_user_queue_capabilities_t;
 enum amdf_user_queue_capability_bits_e {
   /// The queue can be mapped into the host process.
   AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER = UINT64_C(1) << 0,
   /// The queue can be mapped into a device producer.
   AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER = UINT64_C(1) << 1,
+  /// Native scheduling permits cooperative grid synchronization for a dispatch
+  /// whose complete grid fits its available execution resources. The caller
+  /// supplies the kernel's synchronization state and residency validation.
+  /// Requested during construction; never enabled by mapping an ordinary queue.
+  AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH = UINT64_C(1) << 2,
+  /// Queue construction accepts an exact execution-resource selection using
+  /// the engine's advertised geometry. Selection confines kernels; it neither
+  /// reserves resources exclusively nor isolates shared caches or bandwidth.
+  AMDF_USER_QUEUE_CAPABILITY_EXECUTION_RESOURCE_SELECTION = UINT64_C(1) << 3,
+  /// Host non-temporal stores can publish separately allocated payloads through
+  /// the queue's format-defined commit protocol. The format specifies eligible
+  /// memory, ownership, store instructions, and consumer acquisition. This does
+  /// not change generic memory-pair cache transitions or qualify cached stores.
+  /// Family discovery reports potential support; the live queue reports
+  /// achievement for its placement and activated memory profile. Currently
+  /// defined by GPU AQL format version 1.
+  AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION = UINT64_C(1) << 4,
 };
 
 /// Optional kernel-mediated queue operations.
@@ -119,6 +183,8 @@ enum amdf_kernel_queue_capability_bits_e {
   AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY = UINT64_C(1) << 1,
   /// Native external wait and signal primitives can be attached.
   AMDF_KERNEL_QUEUE_CAPABILITY_EXTERNAL_SYNCHRONIZATION = UINT64_C(1) << 2,
+  /// Queue info can supply a cacheable native progress observation.
+  AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION = UINT64_C(1) << 3,
 };
 
 /// Format identity of an optional queue metadata sidecar.
@@ -167,13 +233,14 @@ typedef struct amdf_queue_family_info_t {
   uint32_t reserved;
   /// Atomic operations encoded by this command representation.
   amdf_atomic_capabilities_t atomic_capabilities;
-  /// Direct producer operations supported by user queues.
+  /// Native publication and scheduling contracts supported by user queues.
   amdf_user_queue_capabilities_t user_queue_capabilities;
   /// Optional operations supported by kernel-mediated queues.
   amdf_kernel_queue_capabilities_t kernel_queue_capabilities;
   /// Supported direct-publication producer modes.
   amdf_queue_producer_modes_t producer_modes;
-  /// Supported scheduling priorities.
+  /// Supported user-queue scheduling priorities, or zero without user
+  /// publication. Kernel queue creation has no priority selector.
   amdf_queue_priority_capabilities_t priority_capabilities;
   /// Optional sidecar metadata format.
   amdf_queue_metadata_format_t metadata;
@@ -184,6 +251,29 @@ typedef struct amdf_queue_family_info_t {
   /// Required primary user ring length alignment in bytes.
   uint64_t ring_byte_length_alignment;
 } amdf_queue_family_info_t;
+
+/// Complete queue-storage contract qualified by explicit device creation.
+///
+/// Endpoint discovery describes command formats and expected services. Ring
+/// placement and host-publication costs additionally depend on the native
+/// connection, including virtualization and register-mapping admission.
+typedef struct amdf_queue_family_placement_info_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_QUEUE_FAMILY_PLACEMENT_INFO`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_queue_family_placement_info_t)`.
+  uint32_t structure_size;
+  /// Optional output extension chain. No extensions are currently defined.
+  void* next;
+  /// Endpoint-local ordinal identifying this queue family.
+  uint32_t ordinal;
+  /// Supported explicit primary-ring placements for user publication.
+  amdf_queue_placement_capabilities_t placement_capabilities;
+  /// Host-publication requirements indexed by amdf_queue_placement_t.
+  /// DEFAULT describes the provider's chosen placement. Unsupported explicit
+  /// placements and families without direct host publication report UNKNOWN.
+  amdf_queue_host_publication_flags_t
+      host_publication[AMDF_QUEUE_PLACEMENT_COUNT];
+} amdf_queue_family_placement_info_t;
 
 /// An infinite timeout accepted by operations that explicitly wait.
 #define AMDF_TIMEOUT_INFINITE UINT64_MAX
@@ -225,7 +315,9 @@ typedef struct amdf_user_queue_info_t {
   amdf_queue_producer_mode_t producer_mode;
   /// Scheduling priority selected for this queue.
   amdf_queue_priority_t priority;
-  /// Direct producer operations achieved by this queue.
+  /// Achieved primary-ring locality, or DEFAULT when no guarantee is exposed.
+  amdf_queue_placement_t placement;
+  /// Native publication and scheduling contracts achieved by this queue.
   amdf_user_queue_capabilities_t capabilities;
   /// Semantic operations achieved by this queue.
   amdf_queue_roles_t roles;
@@ -279,6 +371,14 @@ typedef struct amdf_user_queue_mapping_info_t {
   uint32_t index_bits;
   /// Atomic write width of the doorbell aperture.
   uint32_t doorbell_bits;
+  /// Release executor between command-body stores and publication of a valid
+  /// packet header or producer index. NONE requires no release; HOST_DIRECT
+  /// executes host_publish_fence; HOST_API calls user_queue_mapping_flush.
+  /// Device mappings report NONE and follow their format's device protocol.
+  amdf_cache_transition_executor_t host_publish_executor;
+  /// Fence for HOST_DIRECT, and NONE for other executors. The format's
+  /// header/index and doorbell ordering still applies after this release.
+  amdf_host_cache_fence_t host_publish_fence;
   /// Optional sidecar metadata format.
   amdf_queue_metadata_format_t metadata;
   /// Producer-local base address of the writable metadata ring.
@@ -314,13 +414,31 @@ typedef struct amdf_user_queue_status_t {
   amdf_status_t terminal_status;
 } amdf_user_queue_status_t;
 
-/// Immutable properties of one kernel-mediated queue.
+/// Optional output of kernel_queue_query_info. The observed word is a wake
+/// hint. Use kernel_queue_refresh_status or kernel_queue_wait to establish
+/// retirement or failure.
+typedef struct amdf_kernel_queue_progress_observation_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_kernel_queue_progress_observation_t)`.
+  uint32_t structure_size;
+  /// Reserved for future output extensions.
+  void* next;
+  /// Read-only, naturally aligned, CPU-cacheable native submission frontier,
+  /// or NULL when unavailable. An acquire load differing from the last
+  /// checked retired_submission warrants refreshing status, including on reset.
+  /// All readers must join before queue destruction or exclusive inactivation
+  /// begins, even if inactivation subsequently reports an error.
+  const volatile uint64_t* address;
+} amdf_kernel_queue_progress_observation_t;
+
+/// Properties of one live kernel-mediated queue.
 typedef struct amdf_kernel_queue_info_t {
   /// Must be `AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO`.
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_kernel_queue_info_t)`.
   uint32_t structure_size;
-  /// Optional output extension chain. No extensions are currently defined.
+  /// Optional amdf_kernel_queue_progress_observation_t output when advertised.
   void* next;
   /// Identity of the materialized device owning this queue.
   amdf_device_id_t device_id;

@@ -49,37 +49,26 @@ typedef enum rocprofiler_range_replay_status_t  // NOLINT(performance-enum-size)
     ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED = 0,   ///< The range was replayed
     ROCPROFILER_RANGE_REPLAY_STATUS_NO_DISPATCH,    ///< No dispatch was recorded in the range
     ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT,  ///< Tool asked for <= 1 pass (opt-out)
-    ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE,    ///< Range spanned more than one HSA queue
-    ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_AGENT,    ///< Range spanned more than one agent
-    ROCPROFILER_RANGE_REPLAY_STATUS_GRAPH_LAUNCH,   ///< Range contained a HIP graph launch
-    ROCPROFILER_RANGE_REPLAY_STATUS_UNKNOWN_KERNARG_SIZE,  ///< A kernel's kernarg size was not
-                                                           ///< resolvable at record time
     ROCPROFILER_RANGE_REPLAY_STATUS_MEMORY_COPY_IN_RANGE,  ///< An async copy touched device memory
                                                            ///< inside the range
     ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH,  ///< Another thread dispatched to the same
-                                                          ///< agent inside the range, or (host
-                                                          ///< replay) GPU work on an agent did not
-                                                          ///< finish within the fence's wait
-    ROCPROFILER_RANGE_REPLAY_STATUS_PROGRAM_TOO_LARGE,    ///< Range exceeded the record budget
+                                                          ///< agent inside the range
+    ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT,        ///< GPU work on an agent did not finish
+                                                          ///< within the fence's wait budget
     ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED,      ///< Device-memory snapshot was incomplete
-    ROCPROFILER_RANGE_REPLAY_STATUS_STAGING_FAILED,  ///< Kernarg staging or signal setup failed
     ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE,  ///< A device allocation was made
                                                                   ///< or freed inside the range
     ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH,  ///< The queue submission path in use
-                                                             ///< cannot re-submit recorded packets
+                                                             ///< is not covered by range replay
     ROCPROFILER_RANGE_REPLAY_STATUS_CODE_OBJECT_CHANGED_IN_RANGE,  ///< A code object was unloaded,
                                                                    ///< or a kernel from one loaded
                                                                    ///< after the range began was
                                                                    ///< dispatched, inside the range
-    ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET,  ///< Tool asked for host replay, but the
+    ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET,  ///< Tool asked for replay, but the
                                                        ///< application did not arm a sigsetjmp in
                                                        ///< the caller's frame
-    ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED,  ///< The tool did not ask for host
-                                                                ///< replay. Recorded packets are
-                                                                ///< not re-submitted; the range
-                                                                ///< runs once
-    ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION,  ///< The body of a host_run call exited by an
-                                                     ///< exception before the last pass
+    ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION,    ///< The body of a host_run call exited by
+                                                       ///< an exception before the last pass
     ROCPROFILER_RANGE_REPLAY_STATUS_LAST,
 } rocprofiler_range_replay_status_t;
 
@@ -104,23 +93,22 @@ typedef enum rocprofiler_range_replay_status_t  // NOLINT(performance-enum-size)
  *   is off or nothing diverged).
  *
  * Unlike @ref ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY, which re-executes one dispatch in place
- * before the application observes its completion, a range covers a *sequence* the application has
- * already run. This line does not re-submit recorded packets. Extra passes exist only for host
- * replay: pass 0 is the application's own run, and passes 1..N-1 re-enter that same code.
+ * before the application observes its completion, a range covers a *sequence* the application runs:
+ * pass 0 is the application's own run, and passes 1..N-1 re-enter that same host code.
  *
- * @warning Beta. Recorded packets are not re-submitted. A tool that leaves @c host_replay unset
- * gets one execution and @ref ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED, unless an
- * earlier decline or an opt-out applies.
+ * @warning Beta.
  *
- * Host replay (@c host_replay set during CONFIG, range opened with
- * @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN or run with @ref rocprofiler_range_replay_host_run)
- * lifts the packet restrictions: nothing is recorded, and
- * each extra pass re-runs the application's own code between begin and end, so memory copies,
+ * Each extra pass re-runs the application's own code — marked with the primary ROCTx
+ * function-call front-end (@c roctxRangePushA / @c roctxRangePop), run via
+ * @ref rocprofiler_range_replay_host_run, or bracketed with the optional
+ * @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro and @ref rocprofiler_range_replay_end — so memory
+ * copies,
  * memsets, multiple queues and agents, HIP graphs, balanced allocate/free pairs, and host
  * computation all take part in every pass. Device memory on every GPU agent and the host regions
- * registered with @ref rocprofiler_range_replay_host_track_memory are restored before each extra
- * pass. Another thread dispatching or copying to a device inside the range, or a device allocation
- * left allocated or freed across the range, still declines. Module variables of a code object
+ * registered with
+ * @ref rocprofiler_range_replay_host_track_memory are restored before each extra pass. Another
+ * thread dispatching or copying to a device inside the range, or a device allocation left
+ * allocated or freed across the range, declines the range. Module variables of a code object
  * first loaded inside the range are not rewound, so launch each kernel once before the range.
  * The application must synchronize all GPU work on every participating device before begin and
  * before end on every pass, including asynchronous copies and non-compute queues. The SDK's
@@ -150,15 +138,14 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     uint64_t                          dispatch_count;
     rocprofiler_range_replay_status_t status;
     uint64_t                          divergence_count;
-    int                               host_replay;
+    const char*                       range_name;
 
     /// @var pass_count_cb
     /// @brief [CONFIG] Tool-provided callback returning the total number of passes for this range,
     /// counting the application's own execution as pass 0. The tool sets this during CONFIG
     /// @ref ROCPROFILER_CALLBACK_PHASE_ENTER; the SDK then calls it (if non-null) to size the loop:
     ///  - left NULL     => the range is observed but never re-executed (per-range opt-out)
-    ///  - returns N > 1 => host replay re-enters the range N-1 times. Without host replay the
-    ///                     range runs once and closes PACKET_REPLAY_UNSUPPORTED
+    ///  - returns N > 1 => host replay re-enters the range N-1 times
     ///  - returns 0     => open-ended re-execution (requires @c replay_continue_cb)
     ///  - returns 1     => opt-out, same as NULL
     ///
@@ -180,12 +167,12 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     /// globally inactive. @see rocprofiler-sdk/experimental/kernel_replay.h
     ///
     /// @var agent_id
-    /// @brief [PASS, CLOSE] Agent the range was bound to, or a zero handle when no dispatch was
-    /// recorded. For host replay, the agent of the first dispatch (the range may span several).
+    /// @brief [PASS, CLOSE] Agent of the first dispatch in the range (the range may span several),
+    /// or a zero handle when no dispatch was recorded.
     ///
     /// @var dispatch_count
-    /// @brief [PASS, CLOSE] Number of dispatches recorded in the range. For host replay, the number
-    /// of dispatches the application's own execution of the range submitted.
+    /// @brief [PASS, CLOSE] Number of dispatches the application's own execution of the range
+    /// submitted.
     ///
     /// @var status
     /// @brief [CLOSE] Replay outcome. @ref ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED when at least
@@ -197,24 +184,19 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     /// value means the range is not self-contained under the snapshot's coverage, so per-pass
     /// measurements describe different inputs.
     ///
-    /// @var host_replay
-    /// @brief [CONFIG] Set non-zero during CONFIG @ref ROCPROFILER_CALLBACK_PHASE_ENTER to re-run
-    /// the host code inside the range. Requires the application to open the range with
-    /// @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN or run it with
-    /// @ref rocprofiler_range_replay_host_run; otherwise the range declines with
-    /// @ref ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET. Zero (the default) does not replay:
-    /// the range runs once and closes with
-    /// @ref ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED, unless an earlier decline
-    /// applies. Opt-out (@c pass_count_cb left NULL, or returning 1) is still
-    /// @ref ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT.
+    /// @var range_name
+    /// @brief [CONFIG, PASS, CLOSE] Null-terminated ROCTx message passed to @c roctxRangePushA
+    /// when the range was opened through the ROCTx function-call front-end, or NULL when opened
+    /// via @ref rocprofiler_range_replay_begin or @ref rocprofiler_range_replay_host_run. Valid
+    /// for the duration of the callback.
 } rocprofiler_callback_tracing_range_replay_data_t;
 
 /**
  * @brief Open a replay range on the calling thread.
  *
  * Submissions until the matching @ref rocprofiler_range_replay_end are observed so a decline can
- * be reported. Extra passes run only when the tool set @c host_replay and the application armed
- * @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN. Ranges are thread-scoped and do not nest.
+ * be reported. Extra passes run when the tool requests more than one pass and the application
+ * armed @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN. Ranges are thread-scoped and do not nest.
  *
  * Emits @ref ROCPROFILER_RANGE_REPLAY_CONFIG so the tool can supply the pass count.
  *
@@ -227,6 +209,10 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
  */
 rocprofiler_status_t
 rocprofiler_range_replay_begin(uint64_t range_id) ROCPROFILER_API;
+
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
+// Temporary: the macro front-end is planned for removal in favor of the roctx function-call
+// front-end. Remove this block, the accessor, and the macro's samples and tests together.
 
 /**
  * @brief Jump buffer used by @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.
@@ -265,14 +251,16 @@ rocprofiler_range_replay_host_jmpbuf(void) ROCPROFILER_API;
  *    macro and before end on every pass, using the runtime's supported completion mechanisms
  *    (for example, HIP device synchronization on every participating device).
  */
-#define ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status_out)                                  \
-    do                                                                                             \
-    {                                                                                              \
-        if(sigsetjmp(*(sigjmp_buf*) rocprofiler_range_replay_host_jmpbuf(), 1) == 0)               \
-            (status_out) = rocprofiler_range_replay_begin(range_id);                               \
-        else                                                                                       \
-            (status_out) = ROCPROFILER_STATUS_SUCCESS;                                             \
-    } while(0)
+#    define ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status_out)                              \
+        do                                                                                         \
+        {                                                                                          \
+            if(sigsetjmp(*(sigjmp_buf*) rocprofiler_range_replay_host_jmpbuf(), 1) == 0)           \
+                (status_out) = rocprofiler_range_replay_begin(range_id);                           \
+            else                                                                                   \
+                (status_out) = ROCPROFILER_STATUS_SUCCESS;                                         \
+        } while(0)
+
+#endif
 
 /**
  * @brief Register host memory that a host-replay range reads and writes.
@@ -314,14 +302,11 @@ rocprofiler_range_replay_get_host_pass(uint64_t* pass) ROCPROFILER_API;
 /**
  * @brief Close the replay range open on the calling thread.
  *
- * A range that was not opened for host replay closes after the application's own run. It does not
- * re-submit recorded packets. CLOSE reports
- * @ref ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED when the tool asked for more than
- * one pass, @ref ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT when it opted out, or an earlier
- * decline.
+ * When the tool opted out (pass count <= 1) or the range was declined, this closes after the
+ * application's own run and raises CLOSE with the status.
  *
- * For a host-replay range this function does not return after passes 0..N-2: it waits for every
- * GPU queue to go idle, restores device memory and the registered host regions, raises
+ * Otherwise this function does not return after passes 0..N-2: it waits for every GPU queue to go
+ * idle, restores device memory and the registered host regions, raises
  * @ref ROCPROFILER_RANGE_REPLAY_PASS, and calls @c siglongjmp back to
  * @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN. It returns once, after the last pass, having raised
  * CLOSE. The final pass's device and host state is what the application continues with.
@@ -349,23 +334,23 @@ typedef void (*rocprofiler_range_replay_body_t)(uint64_t pass, void* user_data);
 /**
  * @brief Run a replay range whose body is a function the SDK calls once per pass.
  *
- * The function-call form of @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN and
- * @ref rocprofiler_range_replay_end. The range is opened as by @ref rocprofiler_range_replay_begin,
- * so CONFIG is delivered once; @p body is called; the range is closed as by
+ * A callback-driven alternative to the ROCTx function-call front-end (@c roctxRangePushA /
+ * @c roctxRangePop) and the optional @c ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro. The range is
+ * opened as by @ref rocprofiler_range_replay_begin, so CONFIG is delivered once (with
+ * @c range_name set to NULL); @p body is called; the range is closed as by
  * @ref rocprofiler_range_replay_end; and the function returns after CLOSE. There is no @c sigsetjmp
  * or @c siglongjmp on this path: every pass is an ordinary call that returns, so C++ objects in the
  * body are destroyed at the end of each pass, locals need not be @c volatile, and any language that
- * can pass a C function pointer can use it. The cost over the macro is one indirect call per pass.
+ * can pass a C function pointer can use it. This API remains available even when
+ * @c ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO is defined.
  *
- * The tool chooses the replay at CONFIG:
- *  - @c host_replay set: host replay. After each return of @p body the SDK fences the intercepted
- *    compute queues on every GPU agent; while passes remain it restores device memory and the
- *    registered host regions, raises @ref ROCPROFILER_RANGE_REPLAY_PASS, and calls @p body again
- *    with the next pass. @ref ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET is never reported.
- *  - @c host_replay unset: no replay. @p body is called once, with pass 0, and the range closes
- *    exactly as between begin and end:
- *    @ref ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED when the tool asked for more
- *    than one pass.
+ * When the tool requests more than one pass (or open-ended replay via @c replay_continue_cb),
+ * after each return of @p body the SDK fences the intercepted compute queues on every GPU agent;
+ * while passes remain it restores device memory and the registered host regions, raises
+ * @ref ROCPROFILER_RANGE_REPLAY_PASS, and calls @p body again with the next pass.
+ * @ref ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET is never reported. When the tool opts out
+ * (@c pass_count_cb left NULL or returning 1), @p body is called once with pass 0 and CLOSE
+ * reports @ref ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT.
  *
  * When the range cannot be opened, @p body still runs exactly once, so the application's work
  * happens whether or not a tool replays it. It is passed the pass the calling thread is executing:

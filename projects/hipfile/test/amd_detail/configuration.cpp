@@ -14,15 +14,63 @@
 #include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <ios>
+#include <iostream>
 #include <optional>
+#include <streambuf>
 #include <string>
 #include <system_error>
+#include <thread>
 
 using namespace hipFile;
 using namespace testing;
 using namespace std;
 
+// Calls write() on another thread while this thread calls read(), alternating
+// between true and false and ending with false. ThreadSanitizer reports a data
+// race if the value they share isn't atomic.
+static void
+read_while_writing(auto read, auto write)
+{
+    constexpr int iterations{1000};
+    jthread       writer{[&write] {
+        for (int i = 1; i <= iterations; ++i) {
+            write(i % 2 != 0);
+        }
+    }};
+    for (int i = 0; i < iterations; ++i) {
+        static_cast<void>(read());
+    }
+}
+
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
+
+// Makes every write to std::cerr throw std::ios_base::failure, as an
+// application can by enabling exceptions on it, for the object's lifetime
+class ThrowingCerr {
+public:
+    ThrowingCerr() : old_buffer{std::cerr.rdbuf(&failing_buffer)}, old_exceptions{std::cerr.exceptions()}
+    {
+        std::cerr.exceptions(std::ios_base::badbit);
+    }
+
+    ThrowingCerr(const ThrowingCerr &)            = delete;
+    ThrowingCerr &operator=(const ThrowingCerr &) = delete;
+
+    ~ThrowingCerr()
+    {
+        std::cerr.exceptions(old_exceptions);
+        std::cerr.rdbuf(old_buffer);
+    }
+
+private:
+    // std::streambuf's overflow() fails, so every write to it fails
+    class FailingBuffer : public std::streambuf {};
+
+    FailingBuffer          failing_buffer{};
+    std::streambuf        *old_buffer;
+    std::ios_base::iostate old_exceptions;
+};
 
 struct HipFileConfiguration : public Test {
     StrictMock<MSys> msys;
@@ -85,6 +133,12 @@ struct HipFileConfiguration : public Test {
     {
         EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::UNSUPPORTED_FILE_SYSTEMS)))
             .WillOnce(Return(const_cast<char *>(hipfile_unsupported_file_systems)));
+    }
+
+    void expect_configuration_host(const char *hipfile_host)
+    {
+        EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::HOST)))
+            .WillOnce(Return(const_cast<char *>(hipfile_host)));
     }
 
     void expect_configuration_device_stream_pool_size(const char *hipfile_device_stream_pool_size)
@@ -213,7 +267,17 @@ TEST_F(HipFileConfiguration, FastpathDisabledIfDxgProbeIsInconclusive)
     expect_configuration_fastpath(nullptr);
     testing::internal::CaptureStderr();
     ASSERT_FALSE(Configuration().fastpath());
-    ASSERT_THAT(testing::internal::GetCapturedStderr(), HasSubstr("disabling the fastpath"));
+    ASSERT_THAT(testing::internal::GetCapturedStderr(),
+                AllOf(HasSubstr("/dev/dxg"), HasSubstr(std::generic_category().message(ENOMEM)),
+                      HasSubstr("disabling the fastpath")));
+}
+
+TEST_F(HipFileConfiguration, FastpathDisabledIfDxgProbeIsInconclusiveAndWarningThrows)
+{
+    expect_configuration_dxg_statx_fails(ENOMEM);
+    expect_configuration_fastpath(nullptr);
+    const ThrowingCerr throwing_cerr{};
+    ASSERT_FALSE(Configuration().fastpath());
 }
 
 TEST_F(HipFileConfiguration, FastpathDisabledOnWslIfDxgDetectionIsNotZero)
@@ -229,6 +293,18 @@ TEST_F(HipFileConfiguration, FastpathEnabledIfDxgDetectionIsDisabled)
     expect_configuration_dxg_detection("0");
     expect_configuration_fastpath(nullptr);
     ASSERT_TRUE(Configuration().fastpath());
+}
+
+TEST_F(HipFileConfiguration, FastpathOverrideCanBeWrittenWhileRead)
+{
+    Configuration config{};
+    expect_configuration_not_wsl();
+    expect_configuration_fastpath(nullptr);
+    ASSERT_TRUE(config.fastpath());
+
+    read_while_writing([&config] { return config.fastpath(); },
+                       [&config](bool enabled) { config.fastpath(enabled); });
+    ASSERT_FALSE(config.fastpath());
 }
 
 TEST_F(HipFileConfiguration, FallbackEnabledIfAllowCompatModeEnvironmentVariableIsNotSet)
@@ -280,6 +356,15 @@ TEST_F(HipFileConfiguration, FallbackForcedOnWhenForceCompatTrueAndAllowCompatFa
     // HIPFILE_FORCE_COMPAT_MODE=true + HIPFILE_ALLOW_COMPAT_MODE=false would disable both backends.
     // The guard must force the fallback path back on.
     expect_configuration_fallback("true", "false");
+    testing::internal::CaptureStderr();
+    ASSERT_TRUE(Configuration().fallback());
+    ASSERT_THAT(testing::internal::GetCapturedStderr(), HasSubstr("enabling the fallback path"));
+}
+
+TEST_F(HipFileConfiguration, FallbackForcedOnWhenForceCompatTrueAndAllowCompatFalseAndWarningThrows)
+{
+    expect_configuration_fallback("true", "false");
+    const ThrowingCerr throwing_cerr{};
     ASSERT_TRUE(Configuration().fallback());
 }
 
@@ -288,6 +373,17 @@ TEST_F(HipFileConfiguration, FallbackEnabledWhenForceCompatTrueAndAllowCompatTru
     // FORCE=true + ALLOW=true: forced fallback, unchanged behavior.
     expect_configuration_fallback("true", "true");
     ASSERT_TRUE(Configuration().fallback());
+}
+
+TEST_F(HipFileConfiguration, FallbackOverrideCanBeWrittenWhileRead)
+{
+    Configuration config{};
+    expect_configuration_fallback(nullptr, nullptr);
+    ASSERT_TRUE(config.fallback());
+
+    read_while_writing([&config] { return config.fallback(); },
+                       [&config](bool enabled) { config.fallback(enabled); });
+    ASSERT_FALSE(config.fallback());
 }
 
 TEST_F(HipFileConfiguration, StatsLevelEnvironmentVariableIsNotSet)
@@ -330,6 +426,17 @@ TEST_F(HipFileConfiguration, UnsupportedFilesystemsDisabledIfEnvironmentVariable
 {
     expect_configuration_unsupported_file_systems("false");
     ASSERT_FALSE(Configuration().unsupportedFileSystems());
+}
+
+TEST_F(HipFileConfiguration, HostOverrideCanBeWrittenWhileRead)
+{
+    Configuration config{};
+    expect_configuration_host(nullptr);
+    ASSERT_TRUE(config.host());
+
+    read_while_writing([&config] { return config.host(); },
+                       [&config](bool enabled) { config.host(enabled); });
+    ASSERT_FALSE(config.host());
 }
 
 TEST_F(HipFileConfiguration, DeviceStreamPoolSizeEnvironmentVariableIsNotSet)

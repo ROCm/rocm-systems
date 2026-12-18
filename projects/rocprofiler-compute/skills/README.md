@@ -74,7 +74,7 @@ same fact is not maintained in two places. Link docs as `../../docs/...`:
 skills, so they keep working offline.
 
 Both dataset files use the
-[skillscope format](https://github.com/amd/skillscope/blob/main/docs/authoring-evals.md).
+[skillgauge format](https://github.com/amd/skillgauge/blob/main/docs/authoring-evals.md).
 A case that needs an application sets `workspace` to `evals/samples`, and its
 prompt names the application. The contents of that directory are copied to the
 workspace root when the case runs. Each copy in `evals/samples/` and its
@@ -83,7 +83,7 @@ together.
 
 ### Tests
 
-CI runs the [skillscope](https://github.com/amd/skillscope) structural checks,
+CI runs the [skillgauge](https://github.com/amd/skillgauge) structural checks,
 the same checks amd/skills runs, on every pull request that changes the skills
 or `docs/`. They cover both dataset files. CI does not grade routing or
 behavior: routing needs a model API key, and behavior needs a supported GPU.
@@ -136,7 +136,7 @@ amd/skills imports each skill directory from `develop`. It copies only the skill
 directory and rewrites links that leave it, such as `../../docs/...`, to GitHub
 URLs. Edit the skills here; the next import overwrites edits made there.
 
-amd/skills grades each skill with skillscope under these rules:
+amd/skills grades each skill with skillgauge under these rules:
 
 - It runs only `evals/evals.json`. That file needs at least three cases that
   should trigger the skill, two that should not, and one triggering case with

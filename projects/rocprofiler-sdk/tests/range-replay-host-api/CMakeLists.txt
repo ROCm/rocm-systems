@@ -84,7 +84,7 @@ function(add_rr_host_api_test NAME)
         TIMEOUT 120
         LABELS "integration-tests;range-replay"
         PRELOAD "${PRELOAD_ENV}"
-        ENVIRONMENT "ROCPROF_RANGE_REPLAY_VERIFY=1" ${arg_ENVIRONMENT}
+        ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1" ${arg_ENVIRONMENT}
         PASS_REGULAR_EXPRESSION "\\[rr-api\\] PASS"
         FAIL_REGULAR_EXPRESSION
             "\\[rr-api\\] FAIL|\\[rr-api\\] error|\\[app\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
@@ -95,9 +95,9 @@ endfunction()
 add_rr_host_api_test(test-range-replay-host-api ENVIRONMENT
                      "RR_API_PASSES=4;RR_API_EXPECT_PASSES=4")
 
-# The tool leaves host_replay unset: the body runs once and the range is not replayed.
-add_rr_host_api_test(test-range-replay-host-api-packet ENVIRONMENT
-                     "RR_API_TOOL_MODE=packet;RR_API_PASSES=4;RR_API_EXPECT_PASSES=1")
+# The tool opts out (1 pass): the body runs once and CLOSE reports NO_PASS_COUNT.
+add_rr_host_api_test(test-range-replay-host-api-optout ENVIRONMENT
+                     "RR_API_TOOL_MODE=optout;RR_API_PASSES=4;RR_API_EXPECT_PASSES=1")
 
 # The body throws on replayed pass 1: the range closes BODY_EXCEPTION and the exception
 # reaches main.

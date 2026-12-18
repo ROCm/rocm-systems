@@ -5,11 +5,10 @@
 // A range the SDK refuses to replay, and the two things a tool is entitled to expect of a refusal:
 // CLOSE names the reason, and the application's own execution of the range is untouched.
 //
-// This tool asks for passes exactly as basic_client does. The difference is the application: run
-// with RR_APP_MODE=multi-queue, main.cpp dispatches to a second stream inside the range. Replay
-// re-submits a recording to one queue, and two queues can interleave their work differently on
-// every run, so a range that spans both has no single ordering to re-execute. The range is
-// declined rather than replayed under an ordering the application never had.
+// This tool asks for host-replay passes exactly as basic_client does. The difference is the
+// application: run with RR_APP_MODE=unarmed, main.cpp opens the range with a bare begin() instead
+// of ROCPROFILER_RANGE_REPLAY_HOST_BEGIN, so there is no sigsetjmp in its frame to jump back to.
+// The range is declined with HOST_JMP_NOT_SET rather than re-executed, and runs once.
 
 #include "client.hpp"
 
@@ -76,10 +75,10 @@ tool_fini(void*)
             g_closes.load(),
             status_name(static_cast<rocprofiler_range_replay_status_t>(g_status.load())));
 
-    // The second queue is seen while the range is recording, so the decline is known before any
+    // The missing jump buffer is known when the range opens, so the decline is known before any
     // pass would have run: no PASS callback is raised at all.
     const bool ok = g_configs.load() == 1 && g_passes.load() == 0 && g_closes.load() == 1 &&
-                    g_status.load() == ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE;
+                    g_status.load() == ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET;
 
     if(!ok)
     {

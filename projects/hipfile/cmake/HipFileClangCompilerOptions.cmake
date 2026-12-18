@@ -6,6 +6,8 @@
 #
 # https://clang.llvm.org/docs/DiagnosticsReference.html
 
+include_guard(GLOBAL)
+
 include(CheckCXXSourceCompiles)
 include(CMakePushCheckState)
 include(HipFileFortifySource)
@@ -77,7 +79,7 @@ function(get_hipfile_clang_warning_flags outvar language compiler_version)
         -Wthread-safety-negative
         -Wthread-safety-verbose
 
-        # Turn this on later (generates a lot of noise now)
+        # Check Doxygen comments against the code they document
         -Wdocumentation
 
         # Avoid things that will cause problems on Windows

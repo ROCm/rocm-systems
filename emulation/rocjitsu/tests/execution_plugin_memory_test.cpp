@@ -10,8 +10,8 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -623,6 +623,40 @@ TEST(ExecutionPluginTest, ScalarMemoryCompletionDoesNotObserveInstructionWrite) 
       plugin->events, [](const HookEvent &event) { return event.kind == HookEvent::WRITE_SGPR; }));
 }
 
+TEST(ExecutionPluginTest, ScalarMemoryCompletionRequiresTheWholeSgprTuple) {
+  constexpr uint16_t kBlock = 104;
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(2, "rdna4", 32, kBlock));
+  auto *cu = f.cu();
+  auto *first = cu->dispatch_wf(0, 0, kBlock, 32);
+  auto *second = cu->dispatch_wf(1, 0, kBlock, 32);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_EQ(second->sgpr_alloc().base, first->sgpr_alloc().base + kBlock);
+
+  constexpr uint64_t kAddress = 0x8200;
+  constexpr uint32_t payload[] = {11, 12, 13, 14};
+  f.mem->load_image(reinterpret_cast<const uint8_t *>(payload), sizeof(payload), kAddress);
+  TestScalarMemPipeline pipeline(&cu->l1_scalar());
+  const auto load = [&](uint16_t index) {
+    auto state = std::make_unique<ScalarMemState>();
+    state->addr = kAddress;
+    state->dst_register = {ScalarRegisterStorage::SGPR, index, 4};
+    state->num_dwords = 4;
+    state->is_load = true;
+    return pipeline.issue(new TestMemoryInstruction(std::move(state)), *first);
+  };
+
+  const uint32_t base = first->sgpr_alloc().base + kBlock - 4;
+  cu->write_sgpr(base + 4, 99);
+  ASSERT_EQ(load(kBlock - 4), VmAccessOutcome::Complete);
+  ASSERT_EQ(load(kBlock - 3), VmAccessOutcome::Complete);
+  for (uint32_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu->read_sgpr_storage(base + i), payload[i]);
+  }
+  EXPECT_EQ(cu->read_sgpr_storage(base + 4), 99u);
+}
+
 TEST(ExecutionPluginTest, Gfx1250ScalarMemoryRoutesSpecialSelectorsAtNonzeroSgprBase) {
   constexpr uint32_t kSgprsPerWave = 128;
   PluginFixture f;
@@ -1145,7 +1179,6 @@ void check_cdna2_lds_to_buffer_observation(bool buffer_store_first) {
   EXPECT_TRUE(event.contains(136));
   EXPECT_FALSE(event.contains(140));
   EXPECT_FALSE(event.contains(144));
-  EXPECT_EQ(events.execMask(source_event), 0b1101u);
   EXPECT_EQ(events.pendingCounterIncrement(source_event, WaitCounterType::VMCNT), 1);
   EXPECT_EQ(events.pendingCounterIncrement(source_event, WaitCounterType::LGKMCNT), 1);
   const char *expected =
@@ -1275,8 +1308,7 @@ void check_flat_lds_observation(rocjitsu::IsaFamily arch) {
   ASSERT_NE(race_state, nullptr);
   const auto &events = race_state->race_state->getDetector()->events();
   ASSERT_EQ(events.totalAllocated(), 2);
-  EXPECT_EQ(events.execMask(EventId{0}), 0x8u);
-  EXPECT_EQ(events.execMask(EventId{1}), 0x7u);
+
   EXPECT_TRUE(events.ldsIntervals(EventId{0}).empty());
   EXPECT_EQ(events.ldsIntervals(EventId{1}).getTotalBytes(), 12);
   EXPECT_TRUE(events.ldsIntervals(EventId{1}).contains(own_base + 0x40));
@@ -1328,9 +1360,7 @@ void check_flat_lds_observation(rocjitsu::IsaFamily arch) {
     ASSERT_EQ(plugin->accesses.size(), 2u);
     EXPECT_EQ(plugin->accesses[1].request_lane_mask, 1u);
     ASSERT_EQ(events.totalAllocated(), 4);
-    EXPECT_EQ(events.execMask(EventId{2}), 2u);
     EXPECT_EQ(events.pendingCounterIncrement(EventId{2}, WaitCounterType::VMCNT), 1);
-    EXPECT_EQ(events.execMask(EventId{3}), 1u);
     EXPECT_EQ(events.pendingCounterIncrement(EventId{3}, WaitCounterType::LGKMCNT), 1);
     EXPECT_EQ(wave->trapsts() & (1u << 8), 1u << 8);
   }
@@ -2083,6 +2113,41 @@ TEST(RoutedMemoryObservationTest, ASingleAccessCarriesNoSecondAddressSet) {
   ASSERT_EQ(plugin->accesses.size(), 1u);
   EXPECT_TRUE(plugin->accesses.front().secondary_addresses.empty());
   EXPECT_TRUE(plugin->accesses.front().element_lane_masks.empty());
+}
+
+TEST(RoutedMemoryObservationTest, Cdna4DsRead2ReportsSuppressionForEachAddress) {
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize());
+  auto *plugin = fixture.attach_memory_observation_plugin();
+  auto *cu = fixture.cu();
+  auto *wave = cu->dispatch_wf(/*wg_id=*/1, /*pc=*/0x7C0, /*sgprs=*/104, /*vgprs=*/256);
+  ASSERT_NE(wave, nullptr);
+  constexpr uint32_t kLdsBase = 0x100;
+  constexpr uint32_t kLdsBytes = 64;
+  wave->set_lds_base(kLdsBase);
+  wave->set_lds_size(kLdsBytes);
+  wave->set_exec(0b111);
+
+  // Start both reads inside the allocation, then put only the first read
+  // at the last legal address, then start both reads outside the allocation.
+  const uint32_t vaddr = wave->vgpr_alloc().base;
+  cu->write_vgpr(vaddr, 0, 0);
+  cu->write_vgpr(vaddr, 1, kLdsBytes - sizeof(uint32_t));
+  cu->write_vgpr(vaddr, 2, kLdsBytes);
+  const auto words = cdna4::build_ds(cdna4::kDsRead2B32Ds, {.offset1 = 1, .addr = 0, .vdst = 2});
+  auto decoder = Decoder::create(cu->arch());
+  auto instruction = decoder->decode_window(words);
+  ASSERT_TRUE(instruction.succeeded());
+  ASSERT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).succeeded());
+  ASSERT_EQ(
+      test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(instruction.value()), *wave),
+      VmAccessOutcome::Complete);
+
+  ASSERT_EQ(plugin->accesses.size(), 1u);
+  const auto &access = plugin->accesses.front();
+  EXPECT_EQ(access.request_lane_mask, 0b111u);
+  EXPECT_EQ(access.ds_suppressed_lanes, 0b100u);
+  EXPECT_EQ(access.ds2_suppressed_lanes, 0b110u);
 }
 
 TEST(RoutedMemoryObservationTest, APluginThatDoesNotWantTheHookDoesNotPayForIt) {

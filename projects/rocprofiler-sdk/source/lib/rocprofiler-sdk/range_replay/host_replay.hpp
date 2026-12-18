@@ -22,17 +22,16 @@
 
 #pragma once
 
-// Host replay: range replay's alternate execution path, selected by the tool setting host_replay at
-// CONFIG and the application opening the range with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN or running
-// it with rocprofiler_range_replay_host_run.
+// Host replay: range replay's execution path, entered when the tool asks for more than one pass at
+// CONFIG and the application marks the range with the ROCTx function-call front-end
+// (roctxRangePushA / roctxRangePop), runs it with rocprofiler_range_replay_host_run, or brackets it
+// with the optional ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro and rocprofiler_range_replay_end.
 //
-// Packet replay records a range's dispatch packets and re-submits them, so it can only replay a
-// range whose whole effect is those packets on one queue. Host replay records nothing: the
-// application's code between begin and end is the program. end() restores the state the range
-// started from and siglongjmps to the sigsetjmp the application took just before begin(), and the
-// application executes the range again; host_run restores the same state and calls the body again.
-// Copies, memsets, several queues and agents, graph launches, balanced allocate/free pairs and host
-// computation are therefore part of every pass.
+// Host replay records nothing: the application's code is the program. Re-entry restores the state
+// the range started from and either siglongjmps back (ROCTx / macro front-ends) or calls the
+// host_run body again. Copies, memsets, several queues and agents, graph launches, balanced
+// allocate/free pairs and host computation are therefore part of every pass. It is the only way a
+// range is replayed: the SDK does not re-submit packets.
 //
 // What has to hold for the passes to be repeatable, and how each part is enforced:
 //  - Device memory on every GPU agent is snapshotted at begin and restored before every extra pass.

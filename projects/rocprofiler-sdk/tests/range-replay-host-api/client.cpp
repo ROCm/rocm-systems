@@ -27,10 +27,8 @@
  * CONFIG, and checks the PASS sequence and what CLOSE reported.
  *
  * Environment:
- *   RR_API_TOOL_MODE   host (default): set host_replay at CONFIG and expect REPLAYED.
- *                      packet: leave host_replay unset and expect one run that is not replayed.
- *                      The range spans two queues and copies into device memory, and recorded
- *                      packets are not re-submitted in any case.
+ *   RR_API_TOOL_MODE   host (default): request RR_API_PASSES at CONFIG and expect REPLAYED.
+ *                      optout: return 1 pass at CONFIG and expect NO_PASS_COUNT (body runs once).
  *   RR_API_PASSES      total passes including the application's own (default 4)
  *   RR_API_THROW_PASS  pass on which main.cpp's body throws (default -1, never): expect
  *                      BODY_EXCEPTION after that many replayed passes, each entered and exited
@@ -70,7 +68,7 @@ namespace
 {
 rocprofiler_context_id_t g_ctx{0};
 
-bool    g_packet     = false;
+bool    g_optout     = false;
 int64_t g_passes     = 4;
 int64_t g_throw_pass = -1;
 
@@ -92,7 +90,10 @@ env_i64(const char* name, int64_t fallback)
     return std::strtoll(v, nullptr, 10);
 }
 
-uint64_t pass_count(uint64_t, rocprofiler_user_data_t) { return static_cast<uint64_t>(g_passes); }
+uint64_t pass_count(uint64_t, rocprofiler_user_data_t)
+{
+    return g_optout ? uint64_t{1} : static_cast<uint64_t>(g_passes);
+}
 
 void
 range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_data_t*, void*)
@@ -126,7 +127,6 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
         case ROCPROFILER_RANGE_REPLAY_CONFIG:
             g_configs.fetch_add(1);
             p->pass_count_cb = pass_count;
-            p->host_replay   = g_packet ? 0 : 1;
             break;
         case ROCPROFILER_RANGE_REPLAY_CLOSE:
             g_closes.fetch_add(1);
@@ -142,7 +142,7 @@ int
 tool_init(rocprofiler_client_finalize_t, void*)
 {
     const char* mode = std::getenv("RR_API_TOOL_MODE");
-    g_packet         = (mode != nullptr && std::string{mode} == "packet");
+    g_optout         = (mode != nullptr && std::string{mode} == "optout");
     g_passes         = env_i64("RR_API_PASSES", 4);
     g_throw_pass     = env_i64("RR_API_THROW_PASS", -1);
 
@@ -164,9 +164,9 @@ tool_fini(void*)
 
     const auto status = g_close_status.load();
     fprintf(stderr,
-            "[rr-api] packet=%d configs=%d closes=%d status=%d dispatches=%lu divergence=%lu "
+            "[rr-api] optout=%d configs=%d closes=%d status=%d dispatches=%lu divergence=%lu "
             "pass_enters=%d pass_exits=%d\n",
-            g_packet ? 1 : 0,
+            g_optout ? 1 : 0,
             g_configs.load(),
             g_closes.load(),
             status,
@@ -180,12 +180,10 @@ tool_fini(void*)
     if(g_pass_order_errors.load() != 0) fail("PASS callbacks out of order or unpaired");
 
     auto replayed = 0;
-    if(g_packet)
+    if(g_optout)
     {
-        if(status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED) ||
-           status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET) ||
-           status == static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION))
-            fail("a range without host_replay must close with a decline, not as a host range");
+        if(status != static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT))
+            fail("an opt-out range must close with NO_PASS_COUNT");
     }
     else if(g_throw_pass >= 0)
     {
@@ -200,7 +198,8 @@ tool_fini(void*)
             fail("the range was not replayed");
         if(g_close_dispatches.load() < static_cast<uint64_t>(kKernelsPerPass))
             fail("CLOSE reported fewer dispatches than the range launches");
-        if(std::getenv("ROCPROF_RANGE_REPLAY_VERIFY") != nullptr && g_close_divergence.load() != 0)
+        if(std::getenv("ROCPROFILER_RANGE_REPLAY_VERIFY") != nullptr &&
+           g_close_divergence.load() != 0)
             fail("replayed passes diverged from the application's run");
     }
 

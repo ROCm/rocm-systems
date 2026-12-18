@@ -7,6 +7,8 @@
 #include "file-descriptor.h"
 #include "sys.h"
 
+#include <syslog.h>
+
 using namespace hipFile;
 
 FileDescriptor
@@ -31,11 +33,7 @@ FileDescriptor::FileDescriptor(int fd, bool managed) : m_managed(managed), m_fd(
 
 FileDescriptor::~FileDescriptor()
 {
-    if (m_managed && m_fd != -1) {
-        Context<Sys>::get()->close(m_fd);
-    }
-    m_managed = false;
-    m_fd      = -1;
+    close_managed();
 }
 
 FileDescriptor::FileDescriptor(FileDescriptor &&other) noexcept : m_managed(other.m_managed), m_fd(other.m_fd)
@@ -48,15 +46,30 @@ FileDescriptor &
 FileDescriptor::operator=(FileDescriptor &&other) noexcept
 {
     if (this != &other) {
-        if (m_managed && m_fd != -1) {
-            Context<Sys>::get()->close(m_fd);
-        }
+        close_managed();
         m_fd            = other.m_fd;
         m_managed       = other.m_managed;
         other.m_fd      = -1;
         other.m_managed = false;
     }
     return *this;
+}
+
+void
+FileDescriptor::close_managed() noexcept
+{
+    if (m_managed && m_fd != -1) {
+        // Linux releases the descriptor even when close() fails, so there's
+        // nothing to retry.
+        try {
+            Context<Sys>::get()->close(m_fd);
+        }
+        catch (...) {
+            Context<Sys>::get()->syslog(LOG_ERR, "Error closing a file descriptor.");
+        }
+    }
+    m_managed = false;
+    m_fd      = -1;
 }
 
 int

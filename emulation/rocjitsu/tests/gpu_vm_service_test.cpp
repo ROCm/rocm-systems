@@ -1653,9 +1653,9 @@ TEST(GpuVmService, PolicyCacheReusesInterleavedPagesAndRevalidatesEveryEntry) {
   public:
     VmTranslationResult translate(uint64_t, std::size_t, VmAccessKind) const override { return {}; }
 
-    VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+    void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
       ++queries;
-      return {.mtype = mtype,
+      slot = {.mtype = mtype,
               .begin = address & ~uint64_t{4095},
               .size = 4096,
               .mutation_epoch = epoch,
@@ -1746,11 +1746,11 @@ TEST(GpuVmService, PolicyCacheReusesStridedPagesAndRevalidatesPrivateHints) {
   public:
     VmTranslationResult translate(uint64_t, std::size_t, VmAccessKind) const override { return {}; }
 
-    VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+    void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
       ++queries;
       const uint64_t captured_epoch = epoch->value.load();
       const bool private_uc = (address / kRowStride + captured_epoch) % 2 == 0;
-      return {.mtype = private_uc ? Mtype::UC : Mtype::RW,
+      slot = {.mtype = private_uc ? Mtype::UC : Mtype::RW,
               .may_batch_private_uc = private_uc,
               .may_batch_private_ram = private_uc,
               .begin = address & ~uint64_t{4095},
@@ -1806,9 +1806,9 @@ TEST(GpuVmService, PolicyCacheReusesContiguousAndTiledPages) {
   public:
     VmTranslationResult translate(uint64_t, std::size_t, VmAccessKind) const override { return {}; }
 
-    VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+    void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
       ++queries;
-      return {.mtype = Mtype::RW,
+      slot = {.mtype = Mtype::RW,
               .begin = address & ~uint64_t{4095},
               .size = 4096,
               .mutation_epoch = epoch,

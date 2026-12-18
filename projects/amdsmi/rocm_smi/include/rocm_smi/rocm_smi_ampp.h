@@ -11,6 +11,7 @@
 #ifndef ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_AMPP_H_
 #define ROCM_SMI_INCLUDE_ROCM_SMI_ROCM_SMI_AMPP_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,7 +20,7 @@
 
 namespace amd::smi {
 
-// Parses the trimmed content of app_modes/config/writable_slot_mask (e.g.
+// Parses the trimmed content of app_modes/config/writable_profile_mask (e.g.
 // "0xe0") into the set of writable slot indices its set bits designate
 // (bit N set => slot N writable). Pure string parsing -- no filesystem I/O
 // -- so it can be unit-tested directly with arbitrary (including
@@ -28,13 +29,13 @@ namespace amd::smi {
 // The slot count is discovered at runtime, so no slot-count ceiling is
 // imposed here: any bit the driver sets within the 64-bit mask is honored,
 // letting a future driver publish more than today's 8 slots without an
-// amdsmi rebuild. config/writable_slot_mask is still not trusted blindly --
+// amdsmi rebuild. config/writable_profile_mask is still not trusted blindly --
 // syntactically malformed content returns RSMI_STATUS_UNEXPECTED_DATA
 // instead of being silently truncated, matching the convention used
 // elsewhere in this codebase for malformed sysfs numeric content.
 //
 // @param[in]  trimmed_line Whitespace-trimmed content of
-//             config/writable_slot_mask. An empty string yields an empty
+//             config/writable_profile_mask. An empty string yields an empty
 //             *out_slots and RSMI_STATUS_SUCCESS (treated as "nothing
 //             writable", not a parse error).
 // @param[out] out_slots Cleared, then filled in ascending order with the
@@ -51,6 +52,52 @@ rsmi_status_t parse_ampp_writable_slot_mask(const std::string& trimmed_line,
 // non-primary GPUs). Pure string comparison, exposed the same way as
 // parse_ampp_writable_slot_mask above so it can be unit-tested directly.
 bool is_node_scoped_field(const std::string& name);
+
+// True if |name| is safe to surface verbatim as an AMPP profile's display
+// name: non-empty, no more than max_bytes - 1 bytes (room for a NUL
+// terminator), and every byte is an ASCII letter, digit, '_' or '-'. An
+// allowlist rather than a denylist of "unsafe" bytes -- a driver-provided
+// string reaches the CLI's line-oriented text renderer and Python's
+// .decode("utf-8"), both of which can be corrupted or misled by specific
+// Unicode line-separator/bidi-control code points, so only characters known
+// to be inert there are accepted. Pure predicate -- no filesystem I/O --
+// exposed the same way as parse_ampp_writable_slot_mask above so it can be
+// unit-tested directly with adversarial input.
+bool is_safe_ampp_profile_name(const std::string& name, size_t max_bytes);
+
+// Resolves the readable display name for each profile_N directory
+// enumerated under app_modes/: the raw name (raw_names[i])
+// is used as-is when non-empty, unique across the whole set, not equal to
+// any profile's directory name, and is_safe_ampp_profile_name() (above);
+// otherwise the directory name (directory_names[i], e.g. "profile_2") is
+// used as a fallback. The directory-name check prevents two different
+// profiles from resolving to the same display name (one via its raw name,
+// the other via its own directory-name fallback), which would make
+// name-based lookup ambiguous. Pure string logic -- no filesystem I/O --
+// exposed the same way as parse_ampp_writable_slot_mask above so it can be
+// unit-tested directly.
+//
+// @param[in] directory_names Directory name of each profile (e.g.
+//            "profile_0"), in the same order as raw_names.
+// @param[in] raw_names Trimmed content of each profile's "name" file, or
+//            an empty string if that profile has no "name" file.
+// @return One display name per input profile, in the same order.
+std::vector<std::string> resolve_ampp_profile_display_names(
+    const std::vector<std::string>& directory_names, const std::vector<std::string>& raw_names);
+
+// True if |err| is the errno the driver returns when reading a profile_N/
+// field value file whose slot has never actually had a recipe committed to
+// it (config/profile + a field + config/commit). Field *files* always
+// exist once a profile_N/ directory is published -- the driver does not
+// expose a dedicated "has this been committed" flag -- so this is the only
+// way to tell a writable slot that merely looks configured (its field
+// files exist) apart from one that has genuinely been committed and is
+// readable. Confirmed against real hardware: a committed slot's fields
+// stay readable regardless of whether it is the currently active profile;
+// an uncommitted slot's fields return -EIO regardless of active state
+// either. Pure predicate -- no filesystem I/O -- exposed the same way as
+// parse_ampp_writable_slot_mask above so it can be unit-tested directly.
+bool is_ampp_uncommitted_slot_errno(int err);
 
 }  // namespace amd::smi
 

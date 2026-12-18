@@ -46,8 +46,7 @@ namespace
 {
 struct tool_plan_t
 {
-    uint64_t passes      = 1;
-    bool     host_replay = false;
+    uint64_t passes = 1;
 };
 
 struct observed_t
@@ -78,7 +77,6 @@ tool_callback(rocprofiler_callback_tracing_record_t record, rocprofiler_user_dat
             if(!enter) break;
             ++g_observed.configs;
             data->pass_count_cb = pass_count;
-            data->host_replay   = g_plan.host_replay ? 1 : 0;
             break;
         case ROCPROFILER_RANGE_REPLAY_PASS:
             (enter ? g_observed.pass_enters : g_observed.pass_exits).push_back(data->current_pass);
@@ -171,7 +169,7 @@ protected:
 
 TEST_F(range_replay_host_run, host_replay_calls_the_body_once_per_pass)
 {
-    g_plan   = {4, true};
+    g_plan   = {4};
     auto log = body_log_t{};
 
     EXPECT_EQ(rocprofiler_range_replay_host_run(11, log_pass, &log), ROCPROFILER_STATUS_SUCCESS);
@@ -190,38 +188,22 @@ TEST_F(range_replay_host_run, host_replay_calls_the_body_once_per_pass)
 
 TEST_F(range_replay_host_run, a_tool_that_opts_out_gets_one_call_and_a_close)
 {
-    g_plan   = {1, true};
+    g_plan   = {1};
     auto log = body_log_t{};
 
     EXPECT_EQ(rocprofiler_range_replay_host_run(12, log_pass, &log), ROCPROFILER_STATUS_SUCCESS);
 
     EXPECT_EQ(log.passes, (std::vector<uint64_t>{0}));
+    EXPECT_EQ(log.host_mode, (std::vector<bool>{false}));
     EXPECT_TRUE(g_observed.pass_enters.empty());
     EXPECT_EQ(g_observed.closes,
               (std::vector<rocprofiler_range_replay_status_t>{
                   ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT}));
 }
 
-TEST_F(range_replay_host_run, without_host_replay_the_body_runs_once_and_is_not_replayed)
-{
-    g_plan   = {4, false};
-    auto log = body_log_t{};
-
-    EXPECT_EQ(rocprofiler_range_replay_host_run(13, log_pass, &log), ROCPROFILER_STATUS_SUCCESS);
-
-    EXPECT_EQ(log.passes, (std::vector<uint64_t>{0}));
-    EXPECT_EQ(log.host_mode, (std::vector<bool>{false}));
-    EXPECT_EQ(g_observed.configs, 1);
-    EXPECT_TRUE(g_observed.pass_enters.empty());
-    // Host replay would have replayed the counted dispatch. Recorded packets are not re-submitted.
-    EXPECT_EQ(g_observed.closes,
-              (std::vector<rocprofiler_range_replay_status_t>{
-                  ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED}));
-}
-
 TEST_F(range_replay_host_run, a_stopped_context_runs_the_body_once_without_a_range)
 {
-    g_plan   = {4, true};
+    g_plan   = {4};
     auto log = body_log_t{};
 
     ASSERT_EQ(rocprofiler_stop_context(g_context), ROCPROFILER_STATUS_SUCCESS);
@@ -237,7 +219,7 @@ TEST_F(range_replay_host_run, a_stopped_context_runs_the_body_once_without_a_ran
 
 TEST_F(range_replay_host_run, a_null_body_is_rejected_without_opening_a_range)
 {
-    g_plan = {4, true};
+    g_plan = {4};
 
     EXPECT_EQ(rocprofiler_range_replay_host_run(15, nullptr, nullptr),
               ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
@@ -281,7 +263,7 @@ nesting_body(uint64_t pass, void* user_data)
 
 TEST_F(range_replay_host_run, nested_entry_points_are_rejected_and_the_range_completes)
 {
-    g_plan   = {3, true};
+    g_plan   = {3};
     auto log = nested_log_t{};
 
     EXPECT_EQ(rocprofiler_range_replay_host_run(16, nesting_body, &log),
@@ -331,7 +313,7 @@ mutate_regions(uint64_t pass, void* user_data)
 
 TEST_F(range_replay_host_run, registered_host_regions_are_restored_before_every_pass)
 {
-    g_plan   = {4, true};
+    g_plan   = {4};
     auto log = region_log_t{};
     ASSERT_EQ(rocprofiler_range_replay_host_track_memory(&log.registered_before,
                                                          sizeof(log.registered_before)),
@@ -370,7 +352,7 @@ throw_on_pass(uint64_t pass, void* user_data)
 
 TEST_F(range_replay_host_run, an_exception_on_a_replayed_pass_closes_the_range_and_propagates)
 {
-    g_plan         = {4, true};
+    g_plan         = {4};
     auto log       = throwing_log_t{};
     log.throw_pass = 2;
     ASSERT_EQ(rocprofiler_range_replay_host_track_memory(&log.value, sizeof(log.value)),
@@ -397,11 +379,11 @@ TEST_F(range_replay_host_run, an_exception_on_a_replayed_pass_closes_the_range_a
         (std::vector<rocprofiler_range_replay_status_t>{ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED}));
 }
 
-TEST_F(range_replay_host_run, an_exception_on_the_first_pass_closes_the_range_in_either_mode)
+TEST_F(range_replay_host_run, an_exception_on_the_first_pass_closes_the_range)
 {
-    for(const bool host_replay : {true, false})
+    for(const uint64_t passes : {uint64_t{4}, uint64_t{1}})
     {
-        g_plan         = {4, host_replay};
+        g_plan         = {passes};
         g_observed     = {};
         auto log       = throwing_log_t{};
         log.throw_pass = 0;
@@ -414,14 +396,14 @@ TEST_F(range_replay_host_run, an_exception_on_the_first_pass_closes_the_range_in
         EXPECT_EQ(g_observed.closes,
                   (std::vector<rocprofiler_range_replay_status_t>{
                       ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION}))
-            << "host_replay=" << host_replay;
+            << "passes=" << passes;
         EXPECT_EQ(rr::current_range(), nullptr);
     }
 }
 
 TEST_F(range_replay_host_run, an_exception_from_an_unprofiled_body_propagates_and_drops_regions)
 {
-    g_plan   = {4, true};
+    g_plan   = {4};
     auto log = throwing_log_t{};
 
     ASSERT_EQ(rocprofiler_stop_context(g_context), ROCPROFILER_STATUS_SUCCESS);
@@ -456,7 +438,7 @@ plain_function_body(uint64_t pass)
 
 TEST_F(range_replay_host_run, cxx_wrapper_forwards_callables_with_captures)
 {
-    g_plan = {3, true};
+    g_plan = {3};
 
     auto passes = std::vector<uint64_t>{};
     EXPECT_EQ(rr::host_run(22,

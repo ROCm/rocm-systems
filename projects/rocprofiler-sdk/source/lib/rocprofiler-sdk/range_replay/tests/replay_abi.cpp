@@ -32,6 +32,8 @@
 // Everything here is a property of the header plus the struct definition, so it needs no GPU, no
 // HSA and no rocprofiler runtime -- it does not even need to link the SDK.
 
+#include <rocprofiler-sdk-roctx/api_trace.h>
+#include <rocprofiler-sdk-roctx/roctx.h>
 #include <rocprofiler-sdk/experimental/range_replay.h>
 #include <rocprofiler-sdk/fwd.h>
 
@@ -74,7 +76,23 @@ rocprofiler_test_c_range_offset_status(void);
 size_t
 rocprofiler_test_c_range_offset_divergence_count(void);
 size_t
-rocprofiler_test_c_range_offset_host_replay(void);
+rocprofiler_test_c_range_offset_range_name(void);
+size_t
+rocprofiler_test_c_roctx_rr_table_size(void);
+size_t
+rocprofiler_test_c_roctx_rr_table_align(void);
+size_t
+rocprofiler_test_c_roctx_rr_offset_size(void);
+size_t
+rocprofiler_test_c_roctx_rr_offset_push(void);
+size_t
+rocprofiler_test_c_roctx_rr_offset_pop(void);
+size_t
+rocprofiler_test_c_roctx_rr_offset_track_host_memory(void);
+int
+rocprofiler_test_c_roctx_rr_version_major(void);
+int
+rocprofiler_test_c_roctx_rr_version_step(void);
 int
 rocprofiler_test_c_range_operation_last(void);
 int
@@ -150,8 +168,8 @@ TEST(range_replay_abi, members_are_in_declaration_order)
     EXPECT_LT(offsetof(range_data_t, agent_id), offsetof(range_data_t, dispatch_count));
     EXPECT_LT(offsetof(range_data_t, dispatch_count), offsetof(range_data_t, status));
     EXPECT_LT(offsetof(range_data_t, status), offsetof(range_data_t, divergence_count));
-    EXPECT_LT(offsetof(range_data_t, divergence_count), offsetof(range_data_t, host_replay));
-    EXPECT_LT(offsetof(range_data_t, host_replay), sizeof(range_data_t));
+    EXPECT_LT(offsetof(range_data_t, divergence_count), offsetof(range_data_t, range_name));
+    EXPECT_LT(offsetof(range_data_t, range_name), sizeof(range_data_t));
 }
 
 // No member may overlap the one after it, and the last member must fit inside the struct. This
@@ -183,10 +201,10 @@ TEST(range_replay_abi, members_do_not_overlap_and_fit)
               offsetof(range_data_t, dispatch_count) + sizeof(range_data_t{}.dispatch_count));
     EXPECT_GE(offsetof(range_data_t, divergence_count),
               offsetof(range_data_t, status) + sizeof(range_data_t{}.status));
-    EXPECT_GE(offsetof(range_data_t, host_replay),
+    EXPECT_GE(offsetof(range_data_t, range_name),
               offsetof(range_data_t, divergence_count) + sizeof(range_data_t{}.divergence_count));
     EXPECT_GE(sizeof(range_data_t),
-              offsetof(range_data_t, host_replay) + sizeof(range_data_t{}.host_replay));
+              offsetof(range_data_t, range_name) + sizeof(range_data_t{}.range_name));
 }
 
 // Pass counters and the counts reported at CLOSE are documented as uint64_t. A tool reading them
@@ -246,7 +264,7 @@ TEST(range_replay_abi, zero_initialized_record_opts_out_of_replay)
     EXPECT_EQ(rec.total_passes, 0u);
     EXPECT_EQ(rec.dispatch_count, 0u);
     EXPECT_EQ(rec.divergence_count, 0u);
-    EXPECT_EQ(rec.host_replay, 0);
+    EXPECT_EQ(rec.range_name, nullptr);
     EXPECT_EQ(rec.size, 0u);
 }
 
@@ -269,6 +287,7 @@ TEST(range_replay_abi, size_member_carries_the_layout_prefix)
     rec.size         = sizeof(range_data_t);
     EXPECT_EQ(rec.size, sizeof(range_data_t));
     EXPECT_GT(rec.size, offsetof(range_data_t, divergence_count));
+    EXPECT_GT(rec.size, offsetof(range_data_t, range_name));
 }
 
 // A record is passed by pointer and read field-by-field; it must be aligned for its widest member
@@ -325,22 +344,16 @@ TEST(range_replay_abi, status_enum_values_are_stable)
     EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED), 0);
     EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_NO_DISPATCH), 1);
     EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT), 2);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE), 3);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_AGENT), 4);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_GRAPH_LAUNCH), 5);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_UNKNOWN_KERNARG_SIZE), 6);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_MEMORY_COPY_IN_RANGE), 7);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH), 8);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_PROGRAM_TOO_LARGE), 9);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED), 10);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_STAGING_FAILED), 11);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE), 12);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH), 13);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_CODE_OBJECT_CHANGED_IN_RANGE), 14);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET), 15);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_PACKET_REPLAY_UNSUPPORTED), 16);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION), 17);
-    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_LAST), 18);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_MEMORY_COPY_IN_RANGE), 3);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH), 4);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT), 5);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED), 6);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE), 7);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH), 8);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_CODE_OBJECT_CHANGED_IN_RANGE), 9);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET), 10);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_BODY_EXCEPTION), 11);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_LAST), 12);
 }
 
 // Every decline reason must be distinguishable from REPLAYED, since that is the single comparison
@@ -492,7 +505,7 @@ TEST(range_replay_abi, c_and_cxx_agree_on_every_field_offset)
     EXPECT_EQ(rocprofiler_test_c_range_offset_status(), offsetof(range_data_t, status));
     EXPECT_EQ(rocprofiler_test_c_range_offset_divergence_count(),
               offsetof(range_data_t, divergence_count));
-    EXPECT_EQ(rocprofiler_test_c_range_offset_host_replay(), offsetof(range_data_t, host_replay));
+    EXPECT_EQ(rocprofiler_test_c_range_offset_range_name(), offsetof(range_data_t, range_name));
 }
 
 // `status` is the record's only enum-typed member. If the two languages pick different underlying
@@ -523,12 +536,12 @@ TEST(range_replay_abi, close_record_written_by_c_reads_back_in_cxx)
 {
     range_data_t rec = {};
     rocprofiler_test_c_range_fill_close(
-        &rec, 5, 23, static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE), 2);
+        &rec, 5, 23, static_cast<int>(ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT), 2);
 
     EXPECT_EQ(rec.size, sizeof(range_data_t));
     EXPECT_EQ(rec.range_id, 5u);
     EXPECT_EQ(rec.dispatch_count, 23u);
-    EXPECT_EQ(rec.status, ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE);
+    EXPECT_EQ(rec.status, ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT);
     EXPECT_EQ(rec.divergence_count, 2u);
 
     // Fields the C side did not write must still be zero: a layout disagreement would show up as
@@ -539,4 +552,53 @@ TEST(range_replay_abi, close_record_written_by_c_reads_back_in_cxx)
     EXPECT_EQ(rec.replay_local_stop_context_cb, nullptr);
     EXPECT_EQ(rec.current_pass, 0u);
     EXPECT_EQ(rec.total_passes, 0u);
+    EXPECT_EQ(rec.range_name, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// roctxRangeReplayApiTable_t ABI
+//
+// roctx_stub.S indexes roctxRangePushAReplayable_fn directly at offset 8 from
+// roctx_range_replay_table_ptr. Pinning the layout and C/C++ agreement here ensures any accidental
+// reordering or resizing breaks the ABI test rather than corrupting the asm dispatch.
+// ---------------------------------------------------------------------------
+
+TEST(range_replay_abi, roctx_range_replay_table_layout_is_pinned)
+{
+    using table_t = roctxRangeReplayApiTable_t;
+
+    EXPECT_TRUE(std::is_standard_layout<table_t>::value);
+    EXPECT_TRUE(std::is_trivially_copyable<table_t>::value);
+
+    EXPECT_EQ(offsetof(table_t, size), 0u);
+    EXPECT_EQ(offsetof(table_t, roctxRangePushAReplayable_fn), sizeof(uint64_t));
+    EXPECT_EQ(offsetof(table_t, roctxRangePopReplayable_fn), sizeof(uint64_t) + sizeof(void*));
+    EXPECT_EQ(offsetof(table_t, roctxTrackHostMemory_fn), sizeof(uint64_t) + 2 * sizeof(void*));
+    EXPECT_EQ(sizeof(table_t), sizeof(uint64_t) + 3 * sizeof(void*));
+
+    EXPECT_TRUE((std::is_same<decltype(table_t{}.roctxRangePushAReplayable_fn),
+                              int (*)(const char*, void**)>::value));
+    EXPECT_TRUE((std::is_same<decltype(table_t{}.roctxRangePopReplayable_fn),
+                              int (*)(void**, int*)>::value));
+    EXPECT_TRUE((
+        std::is_same<decltype(table_t{}.roctxTrackHostMemory_fn), void (*)(void*, size_t)>::value));
+}
+
+TEST(range_replay_abi, c_and_cxx_agree_on_roctx_range_replay_table)
+{
+    using table_t = roctxRangeReplayApiTable_t;
+
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_table_size(), sizeof(table_t));
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_table_align(), alignof(table_t));
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_size(), offsetof(table_t, size));
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_push(),
+              offsetof(table_t, roctxRangePushAReplayable_fn));
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_pop(),
+              offsetof(table_t, roctxRangePopReplayable_fn));
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_track_host_memory(),
+              offsetof(table_t, roctxTrackHostMemory_fn));
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_version_major(),
+              ROCTX_RANGE_REPLAY_API_TABLE_VERSION_MAJOR);
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_version_step(),
+              ROCTX_RANGE_REPLAY_API_TABLE_VERSION_STEP);
 }

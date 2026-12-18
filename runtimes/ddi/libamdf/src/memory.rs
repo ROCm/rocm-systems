@@ -29,7 +29,12 @@ const BACKING_FLAGS: u64 = AMDF_MEMORY_FLAG_HOST_VISIBLE
 const ACCESS_FLAGS: u64 = AMDF_MEMORY_FLAG_QUEUE_STORAGE
     | AMDF_MEMORY_FLAG_HOST_COHERENT
     | AMDF_MEMORY_FLAG_DEVICE_ADDRESS
-    | AMDF_MEMORY_FLAG_MAPPING_SOURCE;
+    | AMDF_MEMORY_FLAG_MAPPING_SOURCE
+    | AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY
+    | AMDF_MEMORY_FLAG_DEVICE_UNCACHED;
+const HOST_WB: u32 = AMDF_HOST_MEMORY_PROPERTY_READ_CACHED | AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK;
+const HOST_WC: u32 =
+    AMDF_HOST_MEMORY_PROPERTY_READ_UNCACHED | AMDF_HOST_MEMORY_PROPERTY_WRITE_COMBINED;
 const MAX_ALIGNMENT: u64 = 1 << 30;
 const MAX_LENGTH: u64 = (isize::MAX as u64) - MAX_ALIGNMENT;
 
@@ -97,8 +102,14 @@ pub(crate) struct Memory {
     access: OwnerVec<Access>,
     /// Mapped CPU address when this memory is host visible.
     host: Option<usize>,
-    /// Public host cacheability classification.
-    cacheability: u32,
+    /// Features of the selected host mapping profile.
+    host_features: u32,
+    /// Permissions of the native CPU mapping borrowed by explicit views.
+    host_access: u32,
+    /// Physical owner of a movable host-visible local allocation.
+    aperture: Option<std::ptr::NonNull<Device>>,
+    /// CPU caching guarantees for this host view.
+    properties: u32,
     /// Public mappings and queue scratch borrows still alive.
     children: AtomicU64,
     /// Prevents destruction from being retried after a transition begins.
@@ -329,10 +340,10 @@ unsafe fn find_host_alias(
     Ok(None)
 }
 
-fn list_host_backing(instance: &AmdfSession, memory: &mut Owned<Memory>) -> Result<(), u64> {
+fn list_host_backing(instance: &AmdfSession, memory: &Memory) -> Result<(), u64> {
     let mut head = instance.host_backing_head.lock().map_err(|_| INTERNAL)?;
     memory.host_backing_next.store(*head, Ordering::Relaxed);
-    *head = memory.as_mut_ptr() as usize;
+    *head = std::ptr::from_ref(memory) as usize;
     Ok(())
 }
 
@@ -635,6 +646,7 @@ unsafe fn profile(
     {
         return Err(UNSUPPORTED);
     }
+    let uncached = request.flags & AMDF_MEMORY_FLAG_DEVICE_UNCACHED != 0;
     let provider = endpoint
         .map(|endpoint| {
             use memory::device::{HostMappingPolicy, MemoryCapabilityRequest, MemoryKind};
@@ -646,7 +658,7 @@ unsafe fn profile(
                         host_visible,
                         coherent: false,
                         extended_coherent: false,
-                        uncached: false,
+                        uncached,
                         contiguous: false,
                     }
                 } else {
@@ -678,7 +690,7 @@ unsafe fn profile(
                             host_visible,
                             coherent: false,
                             extended_coherent: false,
-                            uncached: false,
+                            uncached,
                             contiguous: false,
                         },
                     },
@@ -708,6 +720,11 @@ unsafe fn profile(
         return Err(UNSUPPORTED);
     }
     let host_only = !local && endpoint.is_none() && !registered;
+    let host_allocation = if host_only {
+        Some(memory::host::capabilities().map_err(|error| native(&error))?)
+    } else {
+        None
+    };
     let backing_flags = if local {
         AMDF_MEMORY_FLAG_DEVICE_LOCAL
     } else {
@@ -739,21 +756,25 @@ unsafe fn profile(
         provider.map_or(1, |cap| cap.logical_size_granularity),
         registered.then_some(logical_alignment),
     )?;
+    let host_properties = match provider.and_then(|cap| cap.host_cacheability) {
+        // A WC local allocation can migrate to cached GTT. Cache recipes
+        // cover both heaps without promising either policy for its lifetime.
+        Some(memory::device::HostCacheability::WriteCombined) if local => {
+            AMDF_HOST_MEMORY_PROPERTY_NONE
+        }
+        Some(memory::device::HostCacheability::WriteCombined) => HOST_WC,
+        _ => HOST_WB,
+    };
     let construction = amdf_memory_construction_capabilities_t {
         maximum_byte_length: maximum,
         byte_length_granularity: provider.map_or(1, |cap| cap.logical_size_granularity),
         registered_host_pointer_alignment: if registered { logical_alignment } else { 0 },
-        registered_host_cacheability: if registered {
-            match provider.and_then(|cap| cap.host_cacheability) {
-                Some(memory::device::HostCacheability::WriteCombined) => {
-                    AMDF_HOST_CACHEABILITY_WRITE_COMBINED
-                }
-                _ => AMDF_HOST_CACHEABILITY_WRITE_BACK,
-            }
+        registered_host_properties: if registered { host_properties } else { 0 },
+        placement_kinds: if host_allocation.is_some_and(|cap| cap.numa_node_limit != 0) {
+            1 << AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA
         } else {
-            AMDF_HOST_CACHEABILITY_UNKNOWN
+            0
         },
-        placement_kinds: 0,
         minimum_alignment: logical_alignment,
         maximum_alignment: provider.map_or(MAX_ALIGNMENT, |cap| {
             MAX_ALIGNMENT.min(cap.maximum_alignment)
@@ -784,11 +805,7 @@ unsafe fn profile(
             } else {
                 0
             }
-            | if host_only
-                && memory::host::capabilities()
-                    .map_err(|error| native(&error))?
-                    .remappable_backing
-            {
+            | if host_allocation.is_some_and(|cap| cap.remappable_backing) {
                 AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE
             } else {
                 0
@@ -804,11 +821,9 @@ unsafe fn profile(
                     } else {
                         0
                     },
-                features: if host_only {
-                    AMDF_HOST_MAPPING_FEATURE_FILE_IO
-                } else {
-                    0
-                },
+                features: mapping_features(backing_flags, host_properties, registered),
+                properties: host_properties,
+                reserved: 0,
             }
         } else {
             amdf_host_mapping_capabilities_t::default()
@@ -825,6 +840,8 @@ unsafe fn profile(
         let requested_access =
             memory::device::DeviceAccess::from_bits(request.access).ok_or(UNSUPPORTED)?;
         let flags = AMDF_MEMORY_FLAG_DEVICE_ADDRESS
+            // KFD GTT creation and admitted DMA-BUF imports both require UC.
+            | if !local && !registered { AMDF_MEMORY_FLAG_DEVICE_UNCACHED } else { 0 }
             | if access_provider.is_some_and(|cap| cap.host_coherent) {
                 AMDF_MEMORY_FLAG_HOST_COHERENT
             } else {
@@ -832,6 +849,16 @@ unsafe fn profile(
             };
         let cap = access_provider.ok_or(INTERNAL)?;
         let supported_flags = flags
+            | if local {
+                AMDF_MEMORY_FLAG_DEVICE_UNCACHED
+            } else {
+                0
+            }
+            | if host_visible {
+                AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY
+            } else {
+                0
+            }
             | if cap.queue_storage {
                 AMDF_MEMORY_FLAG_QUEUE_STORAGE
             } else {
@@ -964,7 +991,7 @@ fn intersect_construction(
     // distinct shared mapping design and must not silently select the first.
     if selected.native_byte_length_granularity != other.native_byte_length_granularity
         || selected.native_byte_length_prefix != other.native_byte_length_prefix
-        || selected.registered_host_cacheability != other.registered_host_cacheability
+        || selected.registered_host_properties != other.registered_host_properties
     {
         return Err(UNSUPPORTED);
     }
@@ -1238,6 +1265,23 @@ pub(crate) unsafe extern "C" fn scope_info(
                 AMDF_MEMORY_SCOPE_KIND_LOCAL
             },
             memory_profile_count: scope_count(scope),
+            capacity_byte_length: if scope.endpoint.is_null() {
+                (*scope.instance).host_capacity
+            } else {
+                (*scope.endpoint).native.local_memory_bytes
+            },
+            flags: if scope.endpoint.is_null() {
+                AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED
+                    | if (*scope.instance).host_capacity != 0 {
+                        AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES
+                    } else {
+                        0
+                    }
+            } else if (*scope.endpoint).local_observer.get().is_some() {
+                AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES
+            } else {
+                0
+            },
             physical_endpoint_id: if scope.endpoint.is_null() {
                 amdf_endpoint_id_t::default()
             } else {
@@ -1247,6 +1291,78 @@ pub(crate) unsafe extern "C" fn scope_info(
         });
         Ok(())
     })
+}
+
+pub(crate) unsafe extern "C" fn sample_observation(
+    pointer: *mut amdf_memory_scope_t,
+    out: *mut amdf_memory_scope_observation_t,
+) -> u64 {
+    boundary(|| unsafe {
+        let scope = object(pointer.cast::<Scope>())?;
+        let out = output(out, AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION)?;
+        let instance = &*scope.instance;
+        instance.require_current_process()?;
+        let (capacity, available) = if scope.endpoint.is_null() {
+            if instance.host_capacity == 0 {
+                return Err(UNSUPPORTED);
+            }
+            crate::platform::host_memory_observation()?
+        } else {
+            let endpoint = &*scope.endpoint;
+            let device = endpoint.local_observer.get().ok_or(UNSUPPORTED)?;
+            let available = device
+                .gpu()
+                .and_then(|gpu| gpu.available_memory())
+                .map_err(|error| native(&error))?;
+            (endpoint.native.local_memory_bytes, available)
+        };
+        out.publish(amdf_memory_scope_observation_t {
+            capacity_byte_length: capacity,
+            available_byte_length: available.min(capacity),
+            ..Default::default()
+        });
+        Ok(())
+    })
+}
+
+fn validate_host_properties(profile: &amdf_memory_profile_t, properties: u32) -> Result<(), u64> {
+    if properties & !(HOST_WB | HOST_WC) != 0
+        || (properties & HOST_WB != 0 && properties & HOST_WC != 0)
+        || (profile.roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER == 0 && properties != 0)
+    {
+        return Err(INVALID);
+    }
+    if profile.registration.registered_host_properties & !properties != 0 {
+        return Err(UNSUPPORTED);
+    }
+    Ok(())
+}
+
+fn mapping_features(flags: u64, properties: u32, registered: bool) -> u32 {
+    if flags & AMDF_MEMORY_FLAG_DEVICE_LOCAL != 0 || properties != HOST_WB {
+        return 0;
+    }
+    AMDF_HOST_MAPPING_FEATURE_ATOMIC_ACCESS
+        | if flags & AMDF_MEMORY_FLAG_HOST_FILE_IO != 0 {
+            AMDF_HOST_MAPPING_FEATURE_FILE_IO
+        } else if !registered {
+            // GTT host views permit buffered I/O, without a page-pinning guarantee.
+            AMDF_HOST_MAPPING_FEATURE_BUFFERED_FILE_IO
+        } else {
+            0
+        }
+}
+
+/// Registration and imports can have a distinct device alias. Qualify the
+/// exact returned address before publishing either an access or its handle.
+fn attachment_flags(flags: u64, address: u64, host: Option<usize>) -> Result<u64, u64> {
+    if host.map(|p| p as u64) == Some(address) {
+        Ok(flags | AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY)
+    } else if flags & AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY != 0 {
+        Err(UNSUPPORTED)
+    } else {
+        Ok(flags)
+    }
 }
 
 pub(crate) unsafe extern "C" fn device_profile(
@@ -1272,9 +1388,13 @@ pub(crate) unsafe extern "C" fn device_profile(
             if (*device.endpoint).instance != scope.instance {
                 return Err(INVALID);
             }
-            output(
+            let cap = output_with_next(
                 caps.add(index),
                 AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
+            )?;
+            extension::<amdf_memory_program_atomics_t>(
+                cap.next(),
+                AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS,
             )?;
         }
         if !uniform_requirements(accesses.iter().map(|access| access.requirements)) {
@@ -1296,11 +1416,26 @@ pub(crate) unsafe extern "C" fn device_profile(
         }
         let (profile, capabilities) = joint_profile(scope, ordinal, &staged)?;
         for (index, capability) in capabilities.iter().copied().enumerate() {
-            output(
+            let out = output_with_next(
                 caps.add(index),
                 AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES,
-            )?
-            .publish(capability);
+            )?;
+            if let Some(atomics) =
+                extension(out.next(), AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS)?
+            {
+                let access = &staged[index];
+                atomics.publish(amdf_memory_program_atomics_t {
+                    operations: AtomicSite::program(
+                        &access.endpoint.native,
+                        profile.memory_class,
+                        capability.guaranteed_flags | access.request.flags,
+                        access.request.access,
+                    )
+                    .operations(),
+                    ..Default::default()
+                });
+            }
+            out.publish(capability);
         }
         out.publish(profile);
         Ok(())
@@ -1408,21 +1543,22 @@ pub(crate) unsafe extern "C" fn create(
                 a.requirements
             });
         let registered = profile.roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER != 0;
-        if create.placement.kind != AMDF_MEMORY_PLACEMENT_KIND_NONE {
-            return Err(UNSUPPORTED);
-        }
+        let numa_node = if create.placement.kind == AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA {
+            if profile.allocation.placement_kinds & (1 << create.placement.kind) == 0 {
+                return Err(UNSUPPORTED);
+            }
+            let cap = memory::host::capabilities().map_err(|error| native(&error))?;
+            if u64::from(create.placement.node) >= cap.numa_node_limit {
+                return Err(RANGE);
+            }
+            Some(create.placement.node)
+        } else {
+            None
+        };
         if registered == create.registered_host_pointer.is_null() {
             return Err(INVALID);
         }
-        if registered {
-            if create.registered_host_cacheability
-                != profile.registration.registered_host_cacheability
-            {
-                return Err(UNSUPPORTED);
-            }
-        } else if create.registered_host_cacheability != AMDF_HOST_CACHEABILITY_UNKNOWN {
-            return Err(INVALID);
-        }
+        validate_host_properties(&profile, create.registered_host_properties)?;
         let limits = if registered {
             profile.registration
         } else {
@@ -1492,7 +1628,7 @@ pub(crate) unsafe extern "C" fn create(
         } else {
             None
         };
-        let (backing, host, cacheability) = if let Some((borrow, offset)) = alias {
+        let (backing, host, properties) = if let Some((borrow, offset)) = alias {
             // SAFETY: the registered child keeps the listed source live.
             let source = unsafe { &*borrow.source };
             source_byte_offset = source
@@ -1525,7 +1661,11 @@ pub(crate) unsafe extern "C" fn create(
                             ordinal: u32::try_from(index).map_err(|_| INTERNAL)?,
                             access: requested.requirements.access,
                             device_id: access_device.id,
-                            flags: capability.guaranteed_flags | requested.requirements.flags,
+                            flags: attachment_flags(
+                                capability.guaranteed_flags | requested.requirements.flags,
+                                address,
+                                registered_address,
+                            )?,
                             atomic_operations_32: capability.atomic_operations_32,
                             atomic_operations_64: capability.atomic_operations_64,
                             address_domain_ordinal: capability
@@ -1541,7 +1681,7 @@ pub(crate) unsafe extern "C" fn create(
             (
                 Backing::Alias { _borrow: borrow },
                 registered_address,
-                source.cacheability,
+                source.properties,
             )
         } else if let Some(device) = device {
             let kind = if local {
@@ -1549,7 +1689,7 @@ pub(crate) unsafe extern "C" fn create(
                     host_visible: visible,
                     coherent: false,
                     extended_coherent: false,
-                    uncached: false,
+                    uncached: request.flags & AMDF_MEMORY_FLAG_DEVICE_UNCACHED != 0,
                     contiguous: false,
                 }
             } else {
@@ -1651,7 +1791,11 @@ pub(crate) unsafe extern "C" fn create(
                             ordinal: u32::try_from(index).map_err(|_| INTERNAL)?,
                             access: requested.requirements.access,
                             device_id: access_device.id,
-                            flags: capability.guaranteed_flags | requested.requirements.flags,
+                            flags: attachment_flags(
+                                capability.guaranteed_flags | requested.requirements.flags,
+                                address,
+                                registered_address.or(addresses.host_address),
+                            )?,
                             atomic_operations_32: capability.atomic_operations_32,
                             atomic_operations_64: capability.atomic_operations_64,
                             address_domain_ordinal: capability
@@ -1667,34 +1811,23 @@ pub(crate) unsafe extern "C" fn create(
             (
                 Backing::Gpu(native_allocation.into_inner()?),
                 registered_address.or(addresses.host_address),
-                if local && visible {
-                    match device.native.endpoint().host_local_cacheability {
-                        Some(memory::device::HostCacheability::WriteBack) => {
-                            AMDF_HOST_CACHEABILITY_WRITE_BACK
-                        }
-                        Some(memory::device::HostCacheability::WriteCombined) => {
-                            AMDF_HOST_CACHEABILITY_WRITE_COMBINED
-                        }
-                        // Profile admission required a qualified mapping recipe.
-                        None => return Err(INTERNAL),
-                    }
-                } else {
-                    AMDF_HOST_CACHEABILITY_WRITE_BACK
-                },
+                profile.host_mapping.properties,
             )
         } else if registered {
             (
                 Backing::Registered,
                 registered_address,
-                create.registered_host_cacheability,
+                create.registered_host_properties,
             )
         } else {
             let (native_allocation, rollback) = memory::device::with_rollback_report(true, || {
-                if create.required_flags & AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE != 0 {
-                    memory::host::HostAllocation::allocate_remappable(native_length, alignment)
-                } else {
-                    memory::host::HostAllocation::allocate(native_length, alignment)
-                }
+                memory::host::HostAllocation::allocate_with_placement(
+                    native_length,
+                    alignment,
+                    create.required_flags & AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE != 0,
+                    numa_node,
+                    instance.host_allocator,
+                )
             });
             if native_allocation.is_err() {
                 if let Some(error) = rollback.status {
@@ -1712,11 +1845,7 @@ pub(crate) unsafe extern "C" fn create(
             }
             let native_allocation = native_allocation.map_err(|e| native(&e))?;
             let address = native_allocation.info().host_address;
-            (
-                Backing::Host(native_allocation),
-                Some(address),
-                AMDF_HOST_CACHEABILITY_WRITE_BACK,
-            )
+            (Backing::Host(native_allocation), Some(address), HOST_WB)
         };
         let actual_alignment = if registered {
             let host_alignment = 1u64 << (host.ok_or(INTERNAL)? as u64).trailing_zeros();
@@ -1734,18 +1863,26 @@ pub(crate) unsafe extern "C" fn create(
             && host.is_some()
             && matches!(backing, Backing::Gpu(_));
         let mut owner = slot.write(Memory {
+            host_features: profile.host_mapping.features,
+            host_access: profile.host_mapping.supported_access,
+            aperture: if local && host.is_some() && properties == AMDF_HOST_MEMORY_PROPERTY_NONE {
+                device.map(std::ptr::NonNull::from)
+            } else {
+                None
+            },
             scope: pointer.cast(),
             host_allocator: instance.host_allocator,
             backing,
             allocated_backing: !registered,
             host,
             access: access_records,
-            cacheability,
+            properties,
             info: amdf_memory_info_t {
                 memory_profile_ordinal: profile.ordinal,
                 memory_class: profile.memory_class,
                 access_count: create.access_count,
                 flags: profile.guaranteed_flags | create.required_flags,
+                placement: create.placement,
                 source_byte_offset,
                 byte_length: create.byte_length,
                 alignment: actual_alignment,
@@ -1760,7 +1897,7 @@ pub(crate) unsafe extern "C" fn create(
             listed_host_backing,
         });
         if listed_host_backing {
-            if let Err(status) = list_host_backing(instance, &mut owner) {
+            if let Err(status) = list_host_backing(instance, &owner) {
                 let result = owner.release_native();
                 // SAFETY: The optional output belongs to this call.
                 unsafe { publish_release(out_release_info, result) };
@@ -1792,11 +1929,25 @@ pub(crate) unsafe extern "C" fn access_info(
 ) -> u64 {
     crate::support::boundary(|| unsafe {
         let memory = object(pointer.cast::<Memory>())?;
-        let out = output(out, AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_INFO)?;
+        let out = output_with_next(out, AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_INFO)?;
+        let atomics = extension(out.next(), AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS)?;
         if ordinal >= memory.info.access_count {
             return Err(RANGE);
         }
-        out.publish(memory.access.get(ordinal as usize).ok_or(INTERNAL)?.info);
+        let access = memory.access.get(ordinal as usize).ok_or(INTERNAL)?;
+        if let Some(atomics) = atomics {
+            atomics.publish(amdf_memory_program_atomics_t {
+                operations: AtomicSite::program(
+                    (*access.device).native.endpoint(),
+                    memory.info.memory_class,
+                    access.info.flags,
+                    access.info.access,
+                )
+                .operations(),
+                ..Default::default()
+            });
+        }
+        out.publish(access.info);
         Ok(())
     })
 }
@@ -1845,11 +1996,17 @@ pub(crate) unsafe extern "C" fn map(
         }
         range(map.byte_offset, map.byte_length, memory.info.byte_length).map_err(|_| INVALID)?;
         let host = memory.host.ok_or(UNSUPPORTED)?;
+        if map.flags & !memory.host_access != 0 {
+            return Err(UNSUPPORTED);
+        }
         let slot = memory
             .host_allocator
             .with_scope(|| Owned::<Mapping>::try_new_uninit().map_err(|_| EXHAUSTED))?;
-        let (maintenance, line, flush, invalidate) =
-            host_transitions(&*(*memory.scope).instance, memory.cacheability)?;
+        let (maintenance, line, flush, invalidate) = host_transitions(
+            &*(*memory.scope).instance,
+            memory.properties,
+            memory.aperture.map(|device| device.as_ref()),
+        )?;
         let address = host
             .checked_add(usize::try_from(map.byte_offset).map_err(|_| RANGE)?)
             .ok_or(RANGE)?;
@@ -1857,19 +2014,20 @@ pub(crate) unsafe extern "C" fn map(
         let owner = slot.write(Mapping {
             owner: MappingOwner::Memory(pointer.cast()),
             info: amdf_host_mapping_info_t {
-                flags: 3,
-                cacheability: memory.cacheability,
+                // KFD loans a subrange of the established native view.
+                flags: if memory.access.is_empty() {
+                    map.flags
+                } else {
+                    memory.host_access
+                },
+                properties: memory.properties,
                 pointer: address as *mut c_void,
                 memory_byte_offset: map.byte_offset,
                 byte_length: map.byte_length,
                 byte_offset_granularity: 1,
                 byte_length_granularity: 1,
                 cache_line_size: line,
-                features: if memory.info.flags & AMDF_MEMORY_FLAG_HOST_FILE_IO != 0 {
-                    AMDF_HOST_MAPPING_FEATURE_FILE_IO
-                } else {
-                    0
-                },
+                features: memory.host_features,
                 flush,
                 invalidate,
                 ..Default::default()
@@ -1912,8 +2070,7 @@ pub(crate) unsafe fn map_reservation(
         return Err(UNSUPPORTED);
     }
     let instance = unsafe { object(reservation.instance)? };
-    let (maintenance, line, flush, invalidate) =
-        host_transitions(instance, AMDF_HOST_CACHEABILITY_WRITE_BACK)?;
+    let (maintenance, line, flush, invalidate) = host_transitions(instance, HOST_WB, None)?;
     let slot = instance.owner_slot::<Mapping>()?;
     let address = reservation
         .info
@@ -1926,14 +2083,14 @@ pub(crate) unsafe fn map_reservation(
         owner: MappingOwner::Reservation(pointer),
         info: amdf_host_mapping_info_t {
             flags: map.flags,
-            cacheability: AMDF_HOST_CACHEABILITY_WRITE_BACK,
+            properties: HOST_WB,
             pointer: address as *mut c_void,
             memory_byte_offset: map.byte_offset,
             byte_length: map.byte_length,
             byte_offset_granularity: 1,
             byte_length_granularity: 1,
             cache_line_size: line,
-            features: AMDF_HOST_MAPPING_FEATURE_FILE_IO,
+            features: AMDF_HOST_MAPPING_FEATURE_ATOMIC_ACCESS,
             flush,
             invalidate,
             ..Default::default()
@@ -2003,6 +2160,20 @@ pub(crate) unsafe extern "C" fn cache_control(
             .checked_add(usize::try_from(offset).map_err(|_| RANGE)?)
             .ok_or(RANGE)?;
         maintenance.apply(address, length).map_err(|e| native(&e))?;
+        if transition.executor == AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API {
+            // CPU cache lines have been drained. Complete the aperture write
+            // on the physical owner, even when consumer zero is a peer.
+            let MappingOwner::Memory(memory) = mapping.owner else {
+                return Err(INTERNAL);
+            };
+            let device = (*memory).aperture.ok_or(INTERNAL)?.as_ref();
+            device
+                .host_publisher
+                .as_ref()
+                .ok_or(INTERNAL)?
+                .publish()
+                .map_err(|error| device.native_error_status(&error))?;
+        }
         Ok(())
     })
 }
@@ -2057,6 +2228,12 @@ pub(crate) unsafe extern "C" fn destroy(
                 Ok(release) => release,
                 Err(status) => {
                     memory.freeing = false;
+                    // A native registration (including an HSA lock) can
+                    // reject release before mutation. Restore discovery so
+                    // both subsequent registrations and destroy retries work.
+                    if memory.listed_host_backing {
+                        list_host_backing(instance, memory)?;
+                    }
                     publish_release(
                         out_release_info,
                         amdf_memory_release_info_t {
@@ -2342,7 +2519,11 @@ pub(crate) unsafe extern "C" fn import(
                         ordinal: u32::try_from(index).map_err(|_| INTERNAL)?,
                         access: requested.requirements.access,
                         device_id: device.id,
-                        flags: capability.guaranteed_flags | requested.requirements.flags,
+                        flags: attachment_flags(
+                            capability.guaranteed_flags | requested.requirements.flags,
+                            address,
+                            Some(host),
+                        )?,
                         atomic_operations_32: capability.atomic_operations_32,
                         atomic_operations_64: capability.atomic_operations_64,
                         address_domain_ordinal: capability.device_address.address_domain_ordinal,
@@ -2354,6 +2535,9 @@ pub(crate) unsafe extern "C" fn import(
                 .map_err(|_| EXHAUSTED)?;
         }
         let mut owner = slot.write(Memory {
+            host_features: profile.host_mapping.features,
+            host_access: profile.host_mapping.supported_access,
+            aperture: None,
             scope: scope_pointer.cast(),
             host_allocator: instance.host_allocator,
             backing: Backing::Gpu(native_allocation.into_inner()?),
@@ -2375,13 +2559,13 @@ pub(crate) unsafe extern "C" fn import(
             },
             access: access_records,
             host: Some(host),
-            cacheability: AMDF_HOST_CACHEABILITY_WRITE_BACK,
+            properties: HOST_WB,
             children: AtomicU64::new(0),
             freeing: false,
             host_backing_next: AtomicUsize::new(0),
             listed_host_backing: true,
         });
-        if let Err(status) = list_host_backing(instance, &mut owner) {
+        if let Err(status) = list_host_backing(instance, &owner) {
             let result = owner.release_native();
             publish_release(out_release_info, result);
             return Err(status);
@@ -2503,7 +2687,9 @@ pub(crate) unsafe extern "C" fn external_release(pointer: *mut amdf_external_mem
     });
 }
 
+mod atomics;
 mod cache;
+use atomics::AtomicSite;
 use cache::host_transitions;
 #[cfg(all(test, target_arch = "x86_64"))]
 use cache::{Site, describe_pair, device_site};
