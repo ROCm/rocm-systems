@@ -340,23 +340,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "pure": True,
         "section": "E",
     },
-    "resource_buffer_multimem_pointer": {
-        "symbol": "ncclGetResourceBufferMultimemPointer_X",
-        "args": ["uint64",    # comm
-                 "uint32",    # handle
-                 "uint64"],   # mcBasePtr (flattened ncclMultimemHandle)
-        "ret": "uint64",
-        "pure": True,
-        "section": "E",
-    },
-    "resource_buffer_lsa_multimem_pointer": {
-        "symbol": "ncclGetResourceBufferLsaMultimemPointer_X",
-        "args": ["uint64",    # comm
-                 "uint32"],   # handle
-        "ret": "uint64",
-        "pure": True,
-        "section": "E",
-    },
 
 
     "gin_sizeof": {

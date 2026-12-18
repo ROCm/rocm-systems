@@ -151,6 +151,21 @@ def test_flydsl_table_symbols_are_public():
     assert not missing, missing
 
 
+CUDA_ONLY_MULTIMEM_RESOURCE_POINTERS = {
+    "ncclGetResourceBufferMultimemPointer_X",
+    "ncclGetResourceBufferLsaMultimemPointer_X",
+}
+
+
+def test_cuda_only_multimem_resource_pointers_stay_out():
+    # core.h builds ncclGetResourceBuffer{,Lsa}MultimemPointer on CUDA only
+    # (no AMD target has multimem), so shims over them cannot compile for HIP.
+    present = CUDA_ONLY_MULTIMEM_RESOURCE_POINTERS & (
+        set(_cmake_public_api()) | set(_make_public_api())
+        | _exported_definitions() | set(_ops_symbols()))
+    assert not present, sorted(present)
+
+
 def test_known_gap_is_still_a_gap():
     # When D5 is fixed (shim defined and listed), drop it from
     # KNOWN_UNDEFINED_BINDINGS so the guard covers it again.

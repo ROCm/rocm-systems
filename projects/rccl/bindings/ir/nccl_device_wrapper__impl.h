@@ -467,21 +467,9 @@ NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(
   return ncclGetResourceBufferPeerPointer(*comm, (ncclDevResourceHandle)handle,
                                           team, peer);
 }
-
-NCCL_IR_EXPORT void* ncclGetResourceBufferMultimemPointer_X(
-    ncclDevComm const* comm, unsigned int handle,
-    unsigned long long mcBasePtr) {
-  ncclMultimemHandle mm;
-  mm.mcBasePtr = (void*)(uintptr_t)mcBasePtr;
-  return ncclGetResourceBufferMultimemPointer(
-      *comm, (ncclDevResourceHandle)handle, mm);
-}
-
-NCCL_IR_EXPORT void* ncclGetResourceBufferLsaMultimemPointer_X(
-    ncclDevComm const* comm, unsigned int handle) {
-  return ncclGetResourceBufferLsaMultimemPointer(
-      *comm, (ncclDevResourceHandle)handle);
-}
+/* No ncclGetResourceBuffer{,Lsa}MultimemPointer shims: core.h builds those on
+ * CUDA only (no AMD target has multimem, so they would return an unmapped
+ * multicast address). */
 
 
 /* ---- GIN layer 1: context, signals, counters, flush (FlyDSL binding) ----

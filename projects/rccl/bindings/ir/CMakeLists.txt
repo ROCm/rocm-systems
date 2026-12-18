@@ -312,8 +312,6 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclGetResourceBufferLocalPointer_X
     ncclGetResourceBufferLsaPointer_X
     ncclGetResourceBufferPeerPointer_X
-    ncclGetResourceBufferMultimemPointer_X
-    ncclGetResourceBufferLsaMultimemPointer_X
 
     # [C] GIN context (ncclGin_C in caller storage)
     ncclGin_C_sizeof

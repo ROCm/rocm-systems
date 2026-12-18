@@ -220,8 +220,6 @@ RCCL_IR_NAMED_API += ncclGetLsaMultimemPointer_X
 RCCL_IR_NAMED_API += ncclGetResourceBufferLocalPointer_X
 RCCL_IR_NAMED_API += ncclGetResourceBufferLsaPointer_X
 RCCL_IR_NAMED_API += ncclGetResourceBufferPeerPointer_X
-RCCL_IR_NAMED_API += ncclGetResourceBufferMultimemPointer_X
-RCCL_IR_NAMED_API += ncclGetResourceBufferLsaMultimemPointer_X
 # [C] GIN context (ncclGin_C in caller storage)
 RCCL_IR_NAMED_API += ncclGin_C_sizeof
 RCCL_IR_NAMED_API += ncclGin_BackendMaskAll
