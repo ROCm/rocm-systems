@@ -1,0 +1,45 @@
+# rocm/sgl-dev product image.
+ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:<tag>
+FROM ${SGLANG_BASE_IMAGE}
+
+ARG ROCM_VERSION=latest
+ARG GFX_ARCH=<gfx_arch>
+ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:<tag>
+ARG SGLANG_GIT_REF=37b34bee50ed714fae7cd419b68051ba65c4c335
+ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
+
+# Empty ROCM_VERSION: image SDK only. latest: nightly wheels. Else pin that id.
+RUN if [ -z "${ROCM_VERSION}" ]; then \
+        :; \
+    else \
+        if [ "${ROCM_VERSION}" = latest ]; then \
+            /opt/venv/bin/pip install --upgrade \
+                --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+                "rocm[profiler,devel,libraries,device-${GFX_ARCH}]"; \
+        else \
+            /opt/venv/bin/pip install --upgrade \
+                --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+                "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"; \
+        fi && \
+        /opt/venv/bin/python -m rocm_sdk init && \
+        ln -sfn "$(/opt/venv/bin/python -c 'import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path("purelib")) / "_rocm_sdk_devel")')" \
+            /opt/rocm-sdk-devel && \
+        printf '%s\n' \
+            'export ROCM_PATH=/opt/rocm-sdk-devel' \
+            'export HIP_PATH=/opt/rocm-sdk-devel' \
+            'export HIP_DEVICE_LIB_PATH=/opt/rocm-sdk-devel/lib/llvm/amdgcn/bitcode' \
+            'export PATH="/opt/venv/bin:/opt/rocm-sdk-devel/bin:$PATH"' \
+            'export LD_LIBRARY_PATH="/opt/rocm-sdk-devel/lib:/opt/rocm-sdk-devel/lib/rocm_sysdeps/lib:$LD_LIBRARY_PATH"' \
+            > /etc/profile.d/rocm-sdk-devel.sh && \
+        echo '. /etc/profile.d/rocm-sdk-devel.sh' >> /root/.bashrc && \
+        echo '. /etc/profile.d/rocm-sdk-devel.sh' >> /etc/bash.bashrc ; \
+    fi
+
+ENV BENCHMARK_RESULTS=/results \
+    HF_HOME=/models \
+    TRITON_CACHE_DIR=/root/.cache/triton
+
+RUN mkdir -p /results /models
+
+WORKDIR /opt/sglang-benchmarks
+CMD ["/bin/bash"]

@@ -1,0 +1,28 @@
+services:
+  rocprofiler-compute-vllm-<username>: # service name
+    build:
+      context: ../..
+      dockerfile: "docker/vllm/Dockerfile.${IMAGE:-tarball}"
+      args:
+        ROCM_VERSION: ${ROCM_VERSION}
+        GFX_ARCH: ${GFX_ARCH}
+        TARBALL_NAME: ${TARBALL_NAME}
+        VLLM_BASE_IMAGE: ${VLLM_BASE_IMAGE}
+    image: "rocprofiler-compute-vllm-<username>:${ROCM_VERSION:-none}-${IMAGE:-tarball}"
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    security_opt:
+      - seccomp:unconfined
+    ipc: host
+    env_file:
+      - .env
+    volumes:
+      - ../../../../:/app
+      - ${MODELS_HOST}:/models
+      - ${RESULTS_HOST}:/results
+      - ${CACHE_HOST}:/root/.cache
+    tty: true
+    stdin_open: true
+    cap_add:
+      - SYS_PTRACE
