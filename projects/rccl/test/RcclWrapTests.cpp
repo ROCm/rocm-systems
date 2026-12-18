@@ -1730,8 +1730,11 @@ TEST(Rcclwrap, RcclHierarchicalAlgoInfoTests)
                 CleanupMockComm(intra);
             }
         )
-            // Direct AllGather bails out when user buffer registration is enabled.
-            .withEnvironment({{"NCCL_LOCAL_REGISTER", "0"}, {"RCCL_DIRECT_ALLGATHER_DISABLE", "0"}})
+            // Direct AllGather bails out when user buffer registration is enabled. Both phases sit below
+            // RCCL_DIRECT_ALLGATHER_MIN_BYTES on these fresh mock comms, so the floor is lifted.
+            .withEnvironment({{"NCCL_LOCAL_REGISTER", "0"},
+                              {"RCCL_DIRECT_ALLGATHER_DISABLE", "0"},
+                              {"RCCL_DIRECT_ALLGATHER_MIN_BYTES", "0"}})
             .clearVariable("RCCL_DIRECT_ALLGATHER_THRESHOLD")
             .withTimeout(std::chrono::seconds(60))
             .withNumGpus(0)

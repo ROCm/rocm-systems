@@ -424,6 +424,25 @@ collected in the following table.
           CTA-policy gates in ``rcclUseAllGatherDirect`` still apply.
         | Any other value: Disabled.
 
+    * - | ``RCCL_DIRECT_ALLGATHER_MIN_BYTES``
+        | Sets the smallest ``ncclAllGather``, in total bytes (``sendcount`` x type
+          size x the number of ranks), that can set up the direct AllGather
+          algorithm's connections on a communicator. The first direct AllGather on
+          a communicator connects every rank to every peer on each point-to-point
+          channel, and the communicator keeps those buffers until it is destroyed:
+          about 0.44 GiB per GPU on an 8-rank gfx950 communicator. A smaller
+          AllGather takes the direct algorithm only after an earlier direct
+          AllGather on the same communicator has set up those connections; until
+          then it takes the next algorithm, usually ring, which is a few
+          microseconds slower for small messages. Every rank issues the same
+          AllGathers in the same order, so every rank makes the same choice. The
+          architecture, size and node-count gates of the direct algorithm, and
+          ``RCCL_DIRECT_ALLGATHER_DISABLE``, still apply. Read once per process.
+      - | ``-1``: Default, 1 MiB (``1048576``).
+        | ``0``: No minimum: any AllGather below the direct threshold can set up
+          the connections, as in releases before this variable.
+        | Any positive value: Minimum in total bytes.
+
     * - | ``NCCL_ENQUEUE_REARCH_ENABLE``
         | Routes collective enqueue through the unified cost model path instead of
           the legacy selector. Experimental: RCCL's per-architecture tuning constants
