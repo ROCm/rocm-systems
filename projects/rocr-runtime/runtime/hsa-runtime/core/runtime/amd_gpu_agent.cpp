@@ -5175,7 +5175,12 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   size_t totalDeviceAllocSize = deviceAllocSize * pcs_data->num_xcc;
   pcs_data->per_xcc_device_stride = deviceAllocSize;  // Cache for trap handler update in Destroy
 
-  pcs_data->device_data_base = (pcs_sampling_data_t*)finegrain_allocator()(totalDeviceAllocSize, 0);
+  // On gfx9.4+ local fine-grained VRAM is L2-cached (MTYPE_RW) and the trap handler's scalar
+  // stores stay in the writer XCC's L2, so the host would read stale samples. Map it uncached.
+  const bool pcs_uncached = supported_isas()[0]->GetMajorVersion() == 9 &&
+                            supported_isas()[0]->GetMinorVersion() >= 4;
+  pcs_data->device_data_base = (pcs_sampling_data_t*)finegrain_allocator()(
+      totalDeviceAllocSize, pcs_uncached ? core::MemoryRegion::AllocateUncached : 0);
   if (pcs_data->device_data_base == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   if (AMD::hsa_amd_agents_allow_access(2, agents_to_grant, NULL, pcs_data->device_data_base) !=
@@ -5898,9 +5903,8 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
 
   // WAIT_REG_MEM: Wait for trap handler to finish writing samples.
   // The completion counter must be polled with GREATER-OR-EQUAL, not strict EQUAL.
-  // The trap-handler counter atomics run at SYSTEM scope, so the completion value is
-  // already visible to the CP past GL2; an overshoot past the armed reference still
-  // satisfies the poll instead of hanging on a value that is never matched exactly.
+  // An overshoot past the armed reference still satisfies the poll instead of hanging on a
+  // value that is never matched exactly.
   cmd_data[i++] =
       PM4_HDR(PM4_HDR_IT_OPCODE_WAIT_REG_MEM, wait_reg_mem_cmd_sz);
   cmd_data[i++] = PM4_WAIT_REG_MEM_DW1(PM4_WAIT_REG_MEM_FUNCTION_GREATER_OR_EQUAL_REF |
@@ -5915,10 +5919,9 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
 
   // ACQUIRE_MEM: writeback GL2 before the DMA on GFX12 only. Its trap handler writes the
   // sample payload with vector global_store scope:SCOPE_SYS and the CP DMA reads relative to
-  // GL2, so a GL2_WB is needed on the CP side. GFX9 deliberately omits this: its trap handler
-  // writes the payload with scalar stores and already flushes them to the TCC/L2 domain the
-  // DMA reads through (s_dcache_wb + s_waitcnt lgkmcnt(0) in trap_handler.s) before it
-  // increments the counter this path's WAIT_REG_MEM polls, so the payload is already visible.
+  // GL2, so a GL2_WB is needed on the CP side. GFX9 omits this: gfx90a has a single L2 that both
+  // the trap handler and the CP DMA use, and on gfx9.4+ the sample buffer is mapped uncached (see
+  // PcSamplingCreateFromId), so the payload bypasses the per-XCC L2.
   if (supported_isas()[0]->GetMajorVersion() == 12 &&
       (supported_isas()[0]->GetMinorVersion() == 0 || supported_isas()[0]->GetMinorVersion() == 5)) {
     cmd_data[i++] =

@@ -536,13 +536,19 @@ bool PcSamplingTest::RunSessionLifecycle(hsa_ven_amd_pcs_method_kind_t method,
           << " produced a sample buffer that is not a multiple of the sample struct size";
 
       size_t samples_in_kernel = 0;
-      if (have_code_range && sample_struct_size > 0) {
-        for (size_t offset = 0; offset + sample_struct_size <= cb_state.data.size();
-             offset += sample_struct_size) {
-          uint64_t pc = 0;
-          memcpy(&pc, cb_state.data.data() + offset, sizeof(pc));
-          if (pc >= code_base && pc < code_base + code_size) samples_in_kernel++;
-        }
+      size_t samples_with_null_pc = 0;
+      for (size_t offset = 0; offset + sample_struct_size <= cb_state.data.size();
+           offset += sample_struct_size) {
+        uint64_t pc = 0;
+        memcpy(&pc, cb_state.data.data() + offset, sizeof(pc));
+        if (pc == 0) samples_with_null_pc++;
+        if (have_code_range && pc >= code_base && pc < code_base + code_size) samples_in_kernel++;
+      }
+      // The handler always stores a PC, so a null pc is a record read before it was written.
+      EXPECT_EQ(0u, samples_with_null_pc)
+          << method_name << " on " << AgentName(gpu) << " delivered " << samples_with_null_pc
+          << " samples with a null pc";
+      if (have_code_range) {
         EXPECT_GT(samples_in_kernel, 0u)
             << method_name << " on " << AgentName(gpu)
             << " collected samples but none had a pc inside the dispatched kernel";
@@ -551,7 +557,8 @@ bool PcSamplingTest::RunSessionLifecycle(hsa_ven_amd_pcs_method_kind_t method,
       const bool passed = !::testing::Test::HasFailure();
       std::cout << (passed ? "PASSED" : "FAILED") << " (ready_calls=" << cb_state.ready_calls
                 << " bytes=" << cb_state.data.size() << " lost=" << cb_state.lost_samples
-                << " samples_in_kernel=" << samples_in_kernel << ")" << std::endl;
+                << " samples_in_kernel=" << samples_in_kernel
+                << " null_pc=" << samples_with_null_pc << ")" << std::endl;
     }
 
     hsa_signal_destroy(completion);
