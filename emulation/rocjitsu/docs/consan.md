@@ -391,8 +391,11 @@ core/AMD signal-create hooks. An idle tracked signal on a rejected dispatch
 receives the failure value `-1`.
 
 The adapter prepares each ROCr callback in packet order, up to the shared
-1024-execution budget, and writes the admitted prefix in one call. Hardware workgroup
-limits and required workgroup shapes are checked; the metadata flat bound is
+1024-execution budget. By default it writes each accepted packet separately so a
+full callback can drain on runtimes with limited overflow retry. With tracked
+completions enabled it writes the admitted prefix in one call to keep later
+packets from overtaking a buffered gate. Hardware workgroup limits and required
+workgroup shapes are checked; the metadata flat bound is
 retained as inventory rather than imposing the selected detector's launch bound
 on native packets. The completion field changes to a fresh runtime-owned
 signal. Native packet header fences, dependency signal, arguments, resources,
