@@ -71,6 +71,7 @@ its own kfdtest invocation, on an otherwise idle box:
 
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.SmokeGpuRecoverFullReset
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.SmokeHangHwsFullReset_HwsOnly   (HWS only)
+  sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.EventScopeFullReset   (needs per-queue reset)
 
 After a full reset the kfdtest process's own KFD process (tied to its mm)
 has crossed the reset and cannot be re-opened in-process. The parent's KFD
@@ -103,6 +104,16 @@ Every test also checks, at the end:
 
 Messages such as "queue ... is reset" or "Queues reset on process ..." are
 expected in the kernel log while these tests run.
+
+KFDResetTest.EventScopeAfterOwnReset is expected to fail on kernels where KFD
+never clears a process's reset state after a per-queue reset (the process is
+signalled again for later resets of other processes); it passes once that is
+fixed.
+
+KFDResetTest.EventScopeFullReset is expected to fail on kernels that still let
+a process create queues after a full GPU reset: the reset leaves the process
+evicted, so the queue is created although it should not run. It passes once
+queue creation is refused there.
 
 After a full reset the device is checked from a newly forked process, as the
 test's own process went through the reset. If a reset does not complete, the
