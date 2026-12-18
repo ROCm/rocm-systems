@@ -8630,6 +8630,128 @@ TEST(WaitcheckTest, UnrelatedScalarExecAndKeepsGuardedWaitProof) {
   EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
 }
 
+TEST(WaitcheckTest, Gfx942MarksDiagnosticsWhosePathSearchReachesItsLimit) {
+  // The load issues only when s4 != 1 and the drain is skipped only when
+  // s4 == 1, so v4 is never overwritten while the load is pending. Proving
+  // that visits every state between the load and the drain: four other
+  // tested registers give 16 scalar-fact variants at each of the 15,000
+  // instructions, more than the search limit. The diagnostic is kept and
+  // marked incomplete. Testing s9 instead of s4 before the drain makes the
+  // hazard real, and the search finds that path before its limit.
+  constexpr uint32_t s_nop_0 = 0xbf800000u;
+  constexpr uint32_t s_cbranch_scc1_1 = 0xbf850001u;
+  auto s_cmp_eq_u32_1 = [](uint32_t sgpr) { return 0xbf068100u | sgpr; };
+  for (const bool same_guard : {true, false}) {
+    SCOPED_TRACE(same_guard);
+    std::vector<uint32_t> program;
+    auto append_tests = [&] {
+      for (uint32_t sgpr = 5; sgpr <= 8; ++sgpr) {
+        program.insert(program.end(), {s_cmp_eq_u32_1(sgpr), s_cbranch_scc1_1, s_nop_0});
+      }
+    };
+    append_tests();
+    program.push_back(s_cmp_eq_u32_1(4));
+    program.push_back(0xbf850002u); // s_cbranch_scc1 +2
+    // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+    program.insert(program.end(), {0xe05c1000u, 0x80040402u});
+    append_tests();
+    program.insert(program.end(), 15000, s_nop_0);
+    program.push_back(s_cmp_eq_u32_1(same_guard ? 4 : 9));
+    program.push_back(s_cbranch_scc1_1);
+    program.push_back(0xbf8c0f70u); // s_waitcnt vmcnt(0)
+    program.push_back(0x7e080280u); // v_mov_b32 v4, 0
+    program.push_back(0xbf810000u); // s_endpgm
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+    const auto &diagnostic = report.diagnostics.front();
+    EXPECT_EQ(diagnostic.access, WaitcheckAccessKind::Def);
+    EXPECT_EQ(diagnostic.reg.index, 4u);
+    EXPECT_EQ(diagnostic.path_search_incomplete, same_guard);
+    EXPECT_EQ(report.diagnostics_path_search_incomplete, same_guard ? 1u : 0u);
+  }
+}
+
+TEST(WaitcheckTest, Gfx1250ScalarDrainPathDoesNotCompleteAnInconclusiveLaneSearch) {
+  // Only an empty EXEC skips the drain, and then the read uses no lane, so v4
+  // is never read while the load is pending. Each independent VCC diamond
+  // before the load adds lane states that the search carries to the read: 12
+  // diamonds fit within the search limit and 14 do not. The scalar-only retry
+  // ignores lanes and finds the skipped drain, which does not make the lane
+  // search complete.
+  for (const uint32_t diamonds : {12u, 14u}) {
+    SCOPED_TRACE(diamonds);
+    std::vector<uint32_t> words;
+    for (uint32_t reg = 4; reg < 4 + diamonds; ++reg) {
+      words.push_back(0xbeea0028);               // s_mov_b32 vcc_lo, s40
+      words.push_back(0xbfa30001);               // s_cbranch_vccz +1
+      words.push_back(0xbe800080 | (reg << 16)); // s_mov_b32 sN, 0
+      words.push_back(0x8b6a007e | (reg << 8));  // s_and_b32 vcc_lo, exec_lo, sN
+    }
+    words.push_back(0xbefe0029); // s_mov_b32 exec_lo, s41
+    append_inst(words, global_load_b32(4));
+    append_inst(words, sopp(37, 1)); // s_cbranch_execz over the drain
+    append_inst(words, sopp(64, 0)); // s_wait_loadcnt 0
+    append_inst(words, v_mov_b32(2, 4));
+    append_inst(words, s_endpgm());
+    const auto image =
+        waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1250, true);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna5);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool limited = diamonds == 14;
+    ASSERT_EQ(report.diagnostics.size(), limited ? 1u : 0u) << diagnostic_summary(report);
+    if (limited) {
+      EXPECT_EQ(report.diagnostics.front().reg.index, 4u);
+      EXPECT_TRUE(report.diagnostics.front().path_search_incomplete);
+      EXPECT_EQ(report.diagnostics_path_search_incomplete, 1u);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Gfx942MarksDiagnosticsWhoseGuardedLoadSearchIsInconclusive) {
+  // The MFMA runs only when s5 > 2, so the younger load has issued and
+  // vmcnt(1) covers v0. The first search ignores the younger load's guard and
+  // finds a path. Only the guarded-load search, which correlates that guard,
+  // can rule it out. With 15,000 NOPs, the four other tested registers give
+  // it more states than the search limit.
+  for (const uint32_t nops : {0u, 15000u}) {
+    SCOPED_TRACE(nops);
+    std::vector<uint32_t> words{
+        0xe05c1000, 0x800e000a, // buffer_load_dwordx4 v[0:3], v10, s[56:59], 0 offen
+        0xbf068105,             // s_cmp_eq_u32 s5, 1
+        0xbf850002,             // s_cbranch_scc1 +2
+        0xe05c1000, 0x800e040b, // buffer_load_dwordx4 v[4:7], v11, s[56:59], 0 offen
+    };
+    for (uint32_t sgpr = 6; sgpr <= 9; ++sgpr) {
+      // s_cmp_le_u32 sN, 2; s_cbranch_scc1 +1; s_nop 0
+      words.insert(words.end(), {0xbf0b8200u | sgpr, 0xbf850001u, 0xbf800000u});
+    }
+    words.insert(words.end(), nops, 0xbf800000u);
+    words.insert(words.end(), {
+                                  0xbf0b8205u, // s_cmp_le_u32 s5, 2
+                                  0xbf850003u, // s_cbranch_scc1 end
+                                  0xbf8c0f71u, // s_waitcnt vmcnt(1)
+                                  0xd3e18000u,
+                                  0x0402010cu, // MFMA reads v[0:1]
+                                  0xbf810000u, // s_endpgm
+                              });
+    const auto image = waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool limited = nops != 0;
+    ASSERT_EQ(report.diagnostics.size(), limited ? 1u : 0u) << diagnostic_summary(report);
+    if (limited) {
+      EXPECT_EQ(report.diagnostics.front().reg.index, 0u);
+      EXPECT_TRUE(report.diagnostics.front().path_search_incomplete);
+      EXPECT_EQ(report.diagnostics_path_search_incomplete, 1u);
+    }
+  }
+}
+
 TEST(WaitcheckTest, ObjectAnalysisIgnoresBranchInfeasibleSkippedWaitPath) {
   std::vector<uint32_t> program;
   append_inst(program, s_cmp_eq_u32(0, 129)); // s0 == 1

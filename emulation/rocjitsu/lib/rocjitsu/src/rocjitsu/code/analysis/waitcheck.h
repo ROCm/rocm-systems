@@ -70,6 +70,13 @@ struct WaitcheckDiagnostic {
   std::string producer_instruction;
   uint32_t required_count = 0;
   std::string message;
+  /// @brief A path search for this candidate was inconclusive.
+  ///
+  /// @details The analysis could neither confirm nor rule out a path that
+  /// reaches the consumer with the event pending, and reports the candidate
+  /// conservatively. A search can reach its state limit, or meet state it does
+  /// not model, such as a vector-skip mode set from an unknown SGPR value.
+  bool path_search_incomplete = false;
 };
 
 /// @brief One emitted wait that is stronger than waitcheck's modeled requirement.
@@ -215,6 +222,11 @@ struct WaitcheckReport {
   /// @brief Exact observed count, even when storage is capped. A lower bound
   /// when analysis stops early.
   size_t diagnostics_observed = 0;
+  /// @brief Observed diagnostics whose path search was inconclusive.
+  ///
+  /// @details Some of these searches met state they do not model rather than
+  /// the state limit, so a larger limit would not resolve every one of them.
+  size_t diagnostics_path_search_incomplete = 0;
   /// @brief Details were omitted, or analysis stopped early.
   bool diagnostics_truncated = false;
   bool stopped_early = false;

@@ -941,10 +941,12 @@ private:
                                                   const Instruction &consumer, RegisterRef reg,
                                                   WaitcheckAccessKind access,
                                                   rocjitsu::IsaFamily arch) const;
-  [[nodiscard]] bool should_emit_cfg_diagnostic(const PendingEvent &event,
-                                                const Instruction &consumer, RegisterRef reg,
-                                                WaitcheckAccessKind access,
-                                                uint64_t consumer_offset, rocjitsu::IsaFamily arch);
+  /// @brief Whether a CFG candidate is reported, and whether its path search was conclusive.
+  enum class CfgDiagnosticDecision : uint8_t { Suppress, Report, ReportIncompleteSearch };
+  [[nodiscard]] CfgDiagnosticDecision
+  cfg_diagnostic_decision(const PendingEvent &event, const Instruction &consumer, RegisterRef reg,
+                          WaitcheckAccessKind access, uint64_t consumer_offset,
+                          rocjitsu::IsaFamily arch);
   [[nodiscard]] bool event_can_reach_wait(const PendingEvent &event, uint64_t wait_offset,
                                           rocjitsu::IsaFamily arch);
 
