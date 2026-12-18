@@ -1402,6 +1402,13 @@ public:
     global_mem_pipeline_.set_l2(l2);
   }
 
+  uint64_t shared_aperture_base(const Wavefront &wf) const {
+    return wf.use_wave_apertures() ? wf.shared_aperture_base() : shared_aperture_base_;
+  }
+  uint64_t shared_aperture_limit(const Wavefront &wf) const {
+    return wf.use_wave_apertures() ? wf.shared_aperture_limit() : shared_aperture_limit_;
+  }
+
   /// @brief Set KFD-provided CU fallback apertures copied into new waves.
   /// @details Wavefront::set_process_id selects a guest VMID/PASID bank through
   /// resolve_shader_apertures when one is available for stock-driver dispatch.
@@ -2103,6 +2110,20 @@ private:
     check_static_isa_diagnostics(*inst, wf);
     if (wf.discards_valu_result(*inst)) {
       return util::Result::success();
+    }
+    if (inst->flags() & NONDETERMINISTIC_VALU_SOURCE) [[unlikely]] {
+      const auto op = inst->amdgpu_operation();
+      const bool reads = wf.exec() || op == Operation::V_WRITELANE_B32 ||
+                         op == Operation::V_READLANE_B32 || op == Operation::V_READFIRSTLANE_B32;
+      if (reads && config_.arithmetic.semantics >= ArithmeticSemantics::BitExactStrict) {
+        constexpr auto reason = "gfx1010 VALU NULL source has no repeatable value";
+        wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue,
+                                              reason);
+        if (failure_detail) {
+          *failure_detail = reason;
+        }
+        return util::Result::failure();
+      }
     }
     // A SALU instruction with a protected TTMP destination also preserves SCC.
     bool preserve_scc = false;
@@ -2887,6 +2908,11 @@ inline bool InstructionComputeUnitView::sram_ecc() const { return raw_cu().sram_
 inline bool InstructionComputeUnitView::setreg_vgpr_msb_fixup() const {
   return raw_cu().setreg_vgpr_msb_fixup();
 }
+inline std::pair<uint64_t, uint64_t> InstructionComputeUnitView::shared_aperture() const {
+  return {raw_cu().shared_aperture_base(raw_wavefront()),
+          raw_cu().shared_aperture_limit(raw_wavefront())};
+}
+
 inline rocjitsu::IsaFamily InstructionComputeUnitView::arch() const { return raw_cu().arch(); }
 inline uint64_t InstructionComputeUnitView::host_cpu_flags() const {
   return raw_cu().host_cpu_flags();
