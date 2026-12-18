@@ -437,7 +437,9 @@ collected in the following table.
           microseconds slower for small messages. Every rank issues the same
           AllGathers in the same order, so every rank makes the same choice. The
           architecture, size and node-count gates of the direct algorithm, and
-          ``RCCL_DIRECT_ALLGATHER_DISABLE``, still apply. Read once per process.
+          ``RCCL_DIRECT_ALLGATHER_DISABLE``, still apply. Read once per process;
+          set it to the same value on every rank, as the ranks of a
+          communicator must choose the same algorithm.
       - | ``-1``: Default, 1 MiB (``1048576``).
         | ``0``: No minimum: any AllGather below the direct threshold can set up
           the connections, as in releases before this variable.
