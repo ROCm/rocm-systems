@@ -3555,7 +3555,11 @@ amdsmi_status_t amdsmi_init(uint64_t init_flags);
  *  @details This function shuts down the library and internal data structures and
  *  performs any necessary clean ups. Singleton Design, requires the same number
  *  of inits as shutdowns. The call that releases the last reference frees every
- *  handle, so no other thread may still be using one.
+ *  handle, so no other thread may still be using one. After a later ::amdsmi_init(),
+ *  an API given a processor handle from before that call returns
+ *  ::AMDSMI_STATUS_NOT_FOUND, and one given such a socket handle returns
+ *  ::AMDSMI_STATUS_INVAL. Getters that ignore the handle, such as
+ *  ::amdsmi_get_cpu_hsmp_proto_ver, are not affected.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
  */

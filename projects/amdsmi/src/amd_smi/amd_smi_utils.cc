@@ -1073,7 +1073,7 @@ amdsmi_status_t smi_amdgpu_get_ainic_processor_handle_by_index(
     uint32_t idx = 0;
     for (const auto& processor : socket->get_processors(AMDSMI_PROCESSOR_TYPE_AMD_NIC)) {
       if (device_index == idx) {
-        *processor_handle = processor;
+        *processor_handle = amd::smi::AMDSmiSystem::getInstance().processor_to_handle(processor);
         return AMDSMI_STATUS_SUCCESS;
       }
       idx++;

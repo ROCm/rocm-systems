@@ -184,6 +184,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
 
+- **Fixed processor and socket handles from before `amdsmi_shut_down()` being accepted after the next `amdsmi_init()`**.
+  - Such a handle could return `AMDSMI_STATUS_SUCCESS` with data from whichever GPU now occupied its old address, which can be a different GPU. APIs that use such a handle now return `AMDSMI_STATUS_NOT_FOUND` for a processor handle and `AMDSMI_STATUS_INVAL` for a socket handle. `amdsmi_get_link_topology_nearest()` also now rejects a null or unknown processor handle instead of returning an empty list. Handle values are now opaque IDs rather than object addresses, so code must not dereference them.
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
