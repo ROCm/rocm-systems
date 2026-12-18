@@ -73,7 +73,8 @@ uint32_t scaled_fp8_ref(bool bf8, bool stochastic, int src_fraction, uint32_t ra
 }
 
 // Exercise API contracts and layouts with nonuniform inputs and extreme scale
-// exponents. Double division and numeric quantization are independent of the implementation.
+// exponents. Double division and numeric quantization are independent of the
+// implementation.
 template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void check(Call call) {
   auto input = conversion_inputs<Lanes>(Src == 0 ? 32 : 16);
   constexpr int scale_reg = Stochastic || Src == 0 ? 4 : 2;
@@ -105,9 +106,20 @@ template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void che
           return scaled_fp8_ref(Bf8, Stochastic, src_fraction, std::bit_cast<uint32_t>(scaled),
                                 Stochastic ? b : 0, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
         };
-        uint32_t value = narrow(uint32_t(a));
+        auto signed_element = [mode](uint32_t raw, unsigned operand) {
+          constexpr uint32_t sign = Src == 0 ? 0x80000000U : 0x8000U;
+          if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
+            raw &= ~sign;
+          }
+          if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand)) {
+            raw ^= sign;
+          }
+          return raw;
+        };
+        uint32_t value = narrow(signed_element(uint32_t(a), 0));
         if constexpr (!Stochastic) {
-          value |= narrow(Src == 0 ? b : uint32_t(a >> 16)) << 8;
+          const uint32_t second = Src == 0 ? b : uint32_t(a >> 16);
+          value |= narrow(signed_element(second, Src == 0 ? 1 : 0)) << 8;
         }
         int shift = Stochastic                            ? 8 * int((mode >> 16) & 3)
                     : mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16
@@ -115,7 +127,10 @@ template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void che
         uint32_t selected = (Stochastic ? 0xffU : 0xffffU) << shift;
         return (old & ~selected) | (value << shift);
       },
-      conversion_bits, Stochastic ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : RJ_INTERNAL_ARITH_ALU_HIGH_D,
+      conversion_bits,
+      (Stochastic ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : RJ_INTERNAL_ARITH_ALU_HIGH_D) |
+          RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
+          (Src == 0 && !Stochastic ? RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B : 0),
       true, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2);
 }
 } // namespace
@@ -247,8 +262,9 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
     for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       // MI350X gfx950_cvt_valu.bin v_cvt_scalef32_sr_fp8_f32_b0:
-      // idx=327: D=0x605fc89d, A=+Inf, seed=1, scale=0x3f000000 -> 0x7f (OVFL=0), 0x7e (OVFL=1).
-      // idx=328: D=0x5a5aa5a5, A=-Inf, seed=1, scale=0x3f800000 -> 0xff (OVFL=0), 0xfe (OVFL=1).
+      // idx=327: D=0x605fc89d, A=+Inf, seed=1, scale=0x3f000000 -> 0x7f
+      // (OVFL=0), 0x7e (OVFL=1). idx=328: D=0x5a5aa5a5, A=-Inf, seed=1,
+      // scale=0x3f800000 -> 0xff (OVFL=0), 0xfe (OVFL=1).
       struct SrRow {
         uint32_t d_init, a, seed, scale, expect_ovfl0, expect_ovfl1;
       };
@@ -280,10 +296,12 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
         }
       }
 
-      // MI350X gfx950_cvt_valu.bin v_cvt_scalef32_pk_fp8_f32_lo with scale exponent 0 (2^-127):
-      // (+0, +0) -> 0x0000; (2^-127, 2^-127) -> 0x3838 preserved, 0x0000 flushed;
-      // idx=280: D=0x5a5aa5a5, A=-Inf, B=0x00000001, S=0x00000000 -> 0x5a5a00ff;
-      // idx=309: D=0x490d81cd, A=-1.0, B=0x00008000, S=0x80000000 -> 0x490d04ff / 0x490d00ff.
+      // MI350X gfx950_cvt_valu.bin v_cvt_scalef32_pk_fp8_f32_lo with scale
+      // exponent 0 (2^-127):
+      // (+0, +0) -> 0x0000; (2^-127, 2^-127) -> 0x3838 preserved, 0x0000
+      // flushed; idx=280: D=0x5a5aa5a5, A=-Inf, B=0x00000001, S=0x00000000 ->
+      // 0x5a5a00ff; idx=309: D=0x490d81cd, A=-1.0, B=0x00008000, S=0x80000000
+      // -> 0x490d04ff / 0x490d00ff.
       struct PkRow {
         uint32_t d_init, a, b, scale, expect_keep, expect_flush;
       };

@@ -20,20 +20,22 @@
 
 namespace rocjitsu::arith::test {
 
-// Exercise the common FP64 unary contract, including exact modes rejected on RDNA3,
-// modifiers, EXEC, aliasing, and untouched FP status. The caller supplies
-// the entry point and an independent scalar reference expression.
-// RDNA OMOD checks for models whose scaling stages are tested separately.
+// Exercise the common FP64 unary contract, including exact modes rejected on
+// RDNA3, modifiers, EXEC, aliasing, and untouched FP status. The caller
+// supplies the entry point and an independent scalar reference expression. RDNA
+// OMOD checks for models whose scaling stages are tested separately.
 template <int Lanes, typename Call, typename Reference>
 void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool check_omod = true,
                            bool accepts_exact = true, bool reports_integral = false,
-                           bool frexp = false, bool reports_fract = false) {
+                           bool frexp = false, bool reports_fract = false,
+                           double positive_normal_best_effort_rtol = 1e-14) {
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
   Registers input = make_fp_inputs<64, Lanes>();
   Registers witness;
-  write_fp(witness.v, 0, 64, 0x3ff8000000000000ULL); // A positive, nonintegral finite input.
+  write_fp(witness.v, 0, 64,
+           0x3ff8000000000000ULL); // A positive, nonintegral finite input.
   if (check_omod) {
     check_fp64_omod<Lanes>(
         [&](uint64_t flags, uint64_t modifier, uint32_t *const *d) {
@@ -56,8 +58,9 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
   };
   expect_invalid_fp_requests(invalid_request);
 
-  // Both architectures accept strict numeric semantics; only FP status is unsupported. The
-  // reference is computed independently; unsupported modes are checked as error contracts.
+  // Both architectures accept strict numeric semantics; only FP status is
+  // unsupported. The reference is computed independently; unsupported modes are
+  // checked as error contracts.
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -88,6 +91,7 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
             }
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             uint32_t expected_status = 0x80000000U;
+            uint64_t relaxed_lanes = 0;
             for (int lane = 0; lane < Lanes; ++lane) {
               if (!((exec_mask >> lane) & 1)) {
                 continue;
@@ -103,8 +107,15 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
                   expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
                 }
               }
-              double x = modified_fp(fp_value(read_fp(input.v, lane, 64), 64), mode, 0);
+              const double input_value = fp_value(read_fp(input.v, lane, 64), 64);
+              double x = modified_fp(input_value, mode, 0);
               double value = reference(x);
+              const bool modifiers_are_noops =
+                  !(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || (value > 0 && value <= 1);
+              if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT &&
+                  modifiers_are_noops && x > 0 && std::isnormal(x)) {
+                relaxed_lanes |= uint64_t{1} << lane;
+              }
               if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
                 value = !(value > 0) ? 0 : std::min(value, 1.0);
               }
@@ -118,7 +129,9 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
               EXPECT_EQ(fp_status, expected_status);
             }
             expect_fp_result<64>(input, r, expected_registers, exec_mask, aliasing_offset, mode,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-14, /*rtol=*/1e-14);
+                                 RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                                 /*atol=*/1e-14, /*rtol=*/1e-14, relaxed_lanes,
+                                 positive_normal_best_effort_rtol);
           }
         }
       }

@@ -1399,8 +1399,13 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     const auto kind = modifiers.valu_permutation;
     if (kind == ValuPermutation::Swap16 || kind == ValuPermutation::Swap32) {
       const unsigned stride = kind == ValuPermutation::Swap16 ? 16 : 32;
-      const auto lower = valu_swap_write_lanes(lanes, wf.wf_size(), stride, false);
-      const auto upper = valu_swap_write_lanes(lanes, wf.wf_size(), stride, true);
+      auto lower = valu_swap_write_lanes(lanes, wf.wf_size(), stride, false);
+      auto upper = valu_swap_write_lanes(lanes, wf.wf_size(), stride, true);
+      if (wf.cu().arch() == IsaFamily::Cdna4) {
+        // gfx950 reads and writes only pairs whose two lanes are active in EXEC.
+        lower &= upper >> stride;
+        upper = lower << stride;
+      }
       for (unsigned i = 0; i < 2; ++i) {
         const auto &operand = *inst.dst_operand(i);
         if (const auto reg = resolve(operand, false)) {

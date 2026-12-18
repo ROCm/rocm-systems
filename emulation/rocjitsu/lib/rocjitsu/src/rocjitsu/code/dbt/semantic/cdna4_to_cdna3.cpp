@@ -26,7 +26,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cassert>
 #include <cstring>
 #include <initializer_list>
@@ -98,7 +97,6 @@ build_cdna3_vop3p_mfma(uint16_t op, const cdna4::Vop3pMfmaMachineInst &src, uint
 constexpr uint8_t kExecLo = cdna4::OPR_SRC_EXEC_LO;
 constexpr uint16_t kInlineConst0 = cdna4::OPR_SRC_POS_INT_MIN;
 constexpr uint16_t kInlineConstNeg1 = cdna4::OPR_SRC_NEG_INT_MIN;
-constexpr uint16_t kInlineConstFloatOne = cdna4::OPR_SRC_FLOAT_ONE;
 constexpr uint16_t kM0 = cdna4::OPR_SRC_M0;
 constexpr uint16_t kSrcDpp8Lo = amdgpu::SRC_DPP8_LO;
 constexpr uint16_t kSrcDpp8Hi = amdgpu::SRC_DPP8_HI;
@@ -248,15 +246,6 @@ void emit_cdna3_scratch_restore(std::vector<uint32_t> &words, const SemanticScra
          encoded_src == kSrcDpp || encoded_src == kSrcLiteral64 || encoded_src == kSrcLiteral32;
 }
 
-[[nodiscard]] bool is_vop3p_modifier_or_literal_source(uint16_t encoded_src) {
-  // VOP3P uses the same source-selector reservations for DPP/SDWA/literal
-  // suffixes as the other VALU encodings. This rule only rewrites the two base
-  // dwords, so reject forms that need an extra payload or alternate source
-  // interpretation until they are decoded and tested explicitly.
-  return encoded_src == kSrcDpp8Lo || encoded_src == kSrcDpp8Hi || encoded_src == kSrcSdwa ||
-         encoded_src == kSrcDpp || encoded_src == kSrcLiteral64 || encoded_src == kSrcLiteral32;
-}
-
 FailureOr<std::optional<SemanticScratchLease>>
 choose_one_vgpr_temp_or_spill(const Instruction &inst, const LivenessAnalysis &liveness,
                               TranslationContext &context, uint8_t forbidden,
@@ -361,25 +350,28 @@ void emit_cdna3_exec_mask(std::vector<uint32_t> &words, uint64_t mask) {
   emit_s_mov_b32_lit(words, kExecLo + 1, static_cast<uint32_t>(mask >> 32));
 }
 
-FailureOr<std::optional<uint8_t>> choose_cdna3_exec_save_sgpr(const Instruction &inst,
-                                                              const LivenessAnalysis &liveness,
-                                                              const TranslationContext &context) {
-  const auto overlaps_virtual_lds_base = [&](uint32_t candidate) {
-    if (!context.virtualize_lds) {
-      return false;
-    }
-    return candidate < context.virtual_lds_base_sgpr + 2u &&
-           context.virtual_lds_base_sgpr < candidate + 2u;
+FailureOr<std::optional<uint8_t>>
+choose_cdna3_exec_save_sgpr(const Instruction &inst, const LivenessAnalysis &liveness,
+                            const TranslationContext &context, bool save_scc = false,
+                            std::optional<uint8_t> forbidden_pair = std::nullopt) {
+  const uint32_t scratch_words = save_scc ? 3 : 2;
+  const auto overlaps_reserved_pair = [&](uint32_t candidate) {
+    const auto overlaps = [&](uint32_t pair) {
+      return candidate < pair + 2u && pair < candidate + scratch_words;
+    };
+    return (context.virtualize_lds && overlaps(context.virtual_lds_base_sgpr)) ||
+           (forbidden_pair && overlaps(*forbidden_pair));
   };
 
-  // Prefer growing the descriptor with a fresh pair just above the original
+  // Prefer growing the descriptor with a fresh window just above the original
   // SGPR allocation. Virtual-LDS mode also reserves a DBT-owned SGPR pair for
   // the backing pointer; clobbering that pair with an EXEC save turns the next
   // virtual-LDS global access into a wild pointer.
   if (context.num_sgprs < kCdna3MaxOrdinarySgprs) {
     const uint32_t preferred = (context.num_sgprs + 1u) & ~1u;
-    for (uint32_t candidate = preferred; candidate + 1u < kCdna3MaxOrdinarySgprs; candidate += 2u) {
-      if (!overlaps_virtual_lds_base(candidate)) {
+    for (uint32_t candidate = preferred; candidate + scratch_words <= kCdna3MaxOrdinarySgprs;
+         candidate += 2u) {
+      if (!overlaps_reserved_pair(candidate)) {
         return std::optional<uint8_t>{static_cast<uint8_t>(candidate)};
       }
     }
@@ -399,22 +391,35 @@ FailureOr<std::optional<uint8_t>> choose_cdna3_exec_save_sgpr(const Instruction 
     if (!candidate) {
       break;
     }
-    if (!overlaps_virtual_lds_base(*candidate)) {
-      return std::optional<uint8_t>{static_cast<uint8_t>(*candidate)};
+    if (*candidate + scratch_words <= kCdna3MaxOrdinarySgprs &&
+        !overlaps_reserved_pair(*candidate)) {
+      if (!save_scc) {
+        return std::optional<uint8_t>{static_cast<uint8_t>(*candidate)};
+      }
+      const uint16_t scc = static_cast<uint16_t>(*candidate + 2);
+      const auto maybe_scc = liveness.find_free_sgpr(&inst, scc);
+      if (maybe_scc.failed()) {
+        return Result::failure();
+      }
+      if (maybe_scc.value() == scc) {
+        return std::optional<uint8_t>{static_cast<uint8_t>(*candidate)};
+      }
     }
     search_start = static_cast<uint16_t>(*candidate + 2);
   }
   return std::optional<uint8_t>{};
 }
 
-void require_cdna3_exec_save_sgpr(TranslationContext &context, uint8_t saved_exec) {
+void require_cdna3_exec_save_sgpr(TranslationContext &context, uint8_t saved_exec,
+                                  uint32_t scratch_words = 2) {
   // COMPUTE_PGM_RSRC1's SGPR count is the rounded wave allocation, not the
   // highest ordinary scalar register available to DBT. VCC, flat scratch, XNACK,
   // and granularity padding can live in the descriptor tail. When a semantic
   // lowering introduces an ordinary SGPR pair for EXEC save/restore, grow the
   // descriptor far enough that the architectural special-register tail moves
   // above that generated pair.
-  context.require_sgprs(static_cast<uint32_t>(saved_exec) + 2u + kDbtCdnaSpecialSgprTailReserve);
+  context.require_sgprs(static_cast<uint32_t>(saved_exec) + scratch_words +
+                        kDbtCdnaSpecialSgprTailReserve);
 }
 
 void emit_cdna3_mfma(std::vector<uint32_t> &words, uint16_t op,
@@ -506,14 +511,13 @@ bitop3_spill_forbidden_ranges(uint8_t vdst, const std::array<uint16_t, 3> &src) 
   return false;
 }
 
-void emit_cdna3_b16_zero_extend(std::vector<uint32_t> &words, uint8_t reg) {
-  // V_BITOP3_B16 computes a 16-bit LUT result and writes that value through the
-  // generated 16-bit destination operand. CDNA3's B32 integer ops leave their
-  // full 32-bit result in the destination, so every B16 expansion path must
-  // explicitly clear bits 31:16 before returning.
+void emit_cdna3_b16_merge(std::vector<uint32_t> &words, uint8_t vdst, uint8_t result) {
+  // Keep the low LUT result and the original high half of VDST.
   const uint16_t shift16 = scalar_positive_inline_u32(16);
-  emit_cdna3_vop3(words, cdna3::kVLshlrevB32Vop3, reg, shift16, vgpr_src(reg));
-  emit_cdna3_vop3(words, cdna3::kVLshrrevB32Vop3, reg, shift16, vgpr_src(reg));
+  emit_cdna3_vop3(words, cdna3::kVLshlrevB32Vop3, result, shift16, vgpr_src(result));
+  emit_cdna3_vop3(words, cdna3::kVLshrrevB32Vop3, result, shift16, vgpr_src(result));
+  emit_cdna3_vop2_literal(words, cdna3::kVAndB32Vop2, vdst, vdst, 0xffff0000U);
+  emit_cdna3_vop3(words, cdna3::kVOrB32Vop3, vdst, vgpr_src(vdst), vgpr_src(result));
 }
 
 template <typename Bitop3Inst>
@@ -536,8 +540,8 @@ ExpandResult lower_cdna4_bitop3_to_cdna3(const Bitop3Inst &inst, const LivenessA
   //
   // Multiplication in that expression is bitwise AND, addition is XOR, and a
   // constant one term is materialized as -1 so every lane bit sees true. The B16
-  // form computes the same 32-bit LUT, then clears the high half with a
-  // left/right shift pair.
+  // form computes the same 32-bit LUT in scratch, then merges its low
+  // half with the saved high half in VDST.
   const uint8_t vdst = static_cast<uint8_t>(inst.vdst.encoding_value());
   const std::array<uint16_t, 3> src = {static_cast<uint16_t>(inst.src0.encoding_value()),
                                        static_cast<uint16_t>(inst.src1.encoding_value()),
@@ -565,18 +569,36 @@ ExpandResult lower_cdna4_bitop3_to_cdna3(const Bitop3Inst &inst, const LivenessA
 
   if (truth_table == 0xec || truth_table == 0xf8 || truth_table == 0xfe) {
     std::vector<uint32_t> words;
+    uint8_t result = vdst;
+    std::optional<SemanticScratchLease> scratch;
+    if (is_b16) {
+      const auto forbidden = bitop3_spill_forbidden_ranges(vdst, src);
+      auto lease = choose_vgpr_window_or_spill(
+          inst, liveness, context, 1, 1, {forbidden[0], forbidden[1], forbidden[2], forbidden[3]});
+      if (lease.failed()) {
+        return ExpandResult::liveness_unavailable();
+      }
+      scratch = lease.value();
+      if (!scratch) {
+        return failed_existing_expand_rule(inst, "No scratch VGPR for the B16 LUT result",
+                                           {"Provide scratch that preserves the original VDST."});
+      }
+      result = static_cast<uint8_t>(scratch->base);
+      emit_cdna3_scratch_save(words, *scratch);
+    }
     if (truth_table == 0xec) {
       // S1 | (S0 & S2)
-      emit_cdna3_vop3(words, cdna3::kVAndOrB32Vop3, vdst, src[0], src[2], src[1]);
+      emit_cdna3_vop3(words, cdna3::kVAndOrB32Vop3, result, src[0], src[2], src[1]);
     } else if (truth_table == 0xf8) {
       // S0 | (S1 & S2)
-      emit_cdna3_vop3(words, cdna3::kVAndOrB32Vop3, vdst, src[1], src[2], src[0]);
+      emit_cdna3_vop3(words, cdna3::kVAndOrB32Vop3, result, src[1], src[2], src[0]);
     } else {
       // S0 | S1 | S2
-      emit_cdna3_vop3(words, cdna3::kVOr3B32Vop3, vdst, src[0], src[1], src[2]);
+      emit_cdna3_vop3(words, cdna3::kVOr3B32Vop3, result, src[0], src[1], src[2]);
     }
     if (is_b16) {
-      emit_cdna3_b16_zero_extend(words, vdst);
+      emit_cdna3_b16_merge(words, vdst, result);
+      emit_cdna3_scratch_restore(words, *scratch);
     }
     return ExpandResult::success(std::move(words));
   }
@@ -624,17 +646,11 @@ ExpandResult lower_cdna4_bitop3_to_cdna3(const Bitop3Inst &inst, const LivenessA
 
   const auto coeff = bitop3_anf_coefficients(truth_table);
 
-  const bool needs_acc_temp = vdst_aliases_any_vgpr_source(vdst, src);
+  const bool needs_acc_temp = is_b16 || vdst_aliases_any_vgpr_source(vdst, src);
   const bool needs_term_temp = bitop3_needs_product_term(coeff);
 
-  // Scratch policy:
-  //   - No product terms and no vdst/source alias: use vdst as the accumulator.
-  //   - vdst/source alias only: use one scratch accumulator, then copy to vdst.
-  //   - Any product term: use two scratch VGPRs, one accumulator and one AND
-  //     term. This keeps the generated sequence simple and prevents the AND temp
-  //     from aliasing the accumulator. Liveness may choose vdst as scratch when
-  //     vdst is dead before the original instruction; that is fine because the
-  //     final result still lands in vdst.
+  // B16 needs a separate accumulator to preserve VDST. B32 also needs one
+  // when VDST aliases a source. Product terms use their own AND temporary.
   const uint16_t scratch_count =
       needs_term_temp ? 2 : static_cast<uint16_t>(needs_acc_temp ? 1 : 0);
 
@@ -729,13 +745,8 @@ ExpandResult lower_cdna4_bitop3_to_cdna3(const Bitop3Inst &inst, const LivenessA
   }
 
   if (is_b16) {
-    // The B16 form writes a zero-extended low half. Shift left then logical
-    // shift right to clear bits 31:16 without needing a separate 0xffff mask,
-    // which CDNA3 cannot encode as an inline VALU operand.
-    emit_cdna3_b16_zero_extend(words, acc);
-  }
-
-  if (acc != vdst) {
+    emit_cdna3_b16_merge(words, vdst, acc);
+  } else if (acc != vdst) {
     emit_mov(vdst, vgpr_src(acc));
   }
 
@@ -789,7 +800,8 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
   if (!scratch) {
     return failed_existing_expand_rule(
         inst, "No free VGPR scratch window for swap temporaries",
-        {"Provide one SGPR pair for EXEC save/restore and three temporary VGPRs for lane address "
+        {"Provide scalar scratch to preserve EXEC and SCC, and three temporary VGPRs for lane "
+         "address "
          "and pre-write swap values.",
          "Allow the spill-backed VGPR scratch path to preserve live non-output registers."});
   }
@@ -798,22 +810,23 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
   const uint8_t partner_addr = static_cast<uint8_t>(scratch->base + 1);
   const uint8_t from_dst_high = static_cast<uint8_t>(scratch->base + 2);
   const uint8_t from_src_low = lane;
-  // Prefer a fresh descriptor-backed SGPR pair for EXEC save/restore. When the
-  // descriptor cannot grow, choose_cdna3_exec_save_sgpr() falls back only to a
-  // pair that liveness proves dead at this replacement point.
-  auto maybe_saved_exec = choose_cdna3_exec_save_sgpr(inst, liveness, context);
+  // Preserve EXEC and SCC in a descriptor-backed or dead scalar window.
+  auto maybe_saved_exec = choose_cdna3_exec_save_sgpr(inst, liveness, context, /*save_scc=*/true);
   if (maybe_saved_exec.failed()) {
     return ExpandResult::liveness_unavailable();
   }
   const auto saved_exec = maybe_saved_exec.value();
   if (!saved_exec) {
     return failed_existing_expand_rule(
-        inst, "No free descriptor-backed SGPR pair for EXEC save/restore",
+        inst, "No free descriptor-backed SGPR pair for EXEC save/restore and adjacent SCC scratch",
         {"Add SGPR spill-backed EXEC save/restore before lowering this instruction in "
          "descriptor-full kernels."});
   }
 
-  require_cdna3_exec_save_sgpr(context, *saved_exec);
+  require_cdna3_exec_save_sgpr(context, *saved_exec, /*scratch_words=*/3);
+  const uint8_t saved_scc = static_cast<uint8_t>(*saved_exec + 2);
+  constexpr uint8_t zero = static_cast<uint8_t>(kInlineConst0);
+  constexpr uint8_t one = static_cast<uint8_t>(scalar_positive_inline_u32(1));
 
   std::vector<uint32_t> words;
 
@@ -828,9 +841,10 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
   // row-swap instruction. Run the data-gather portion with EXEC forced to all
   // lanes so mbcnt() produces physical lane IDs and ds_bpermute can read both
   // source half-waves. Only after both old values are captured do we narrow EXEC
-  // to each write lane group intersected with the original EXEC. Inactive
-  // destinations must retain their original values.
+  // to the write lanes whose two partners were active in the original EXEC.
   emit_s_mov_b64(words, *saved_exec, kExecLo);
+  words.push_back(cdna3::build_sop2(cdna3::kSCselectB32Sop2,
+                                    {.ssrc0 = one, .ssrc1 = zero, .sdst = saved_scc})[0]);
   emit_cdna3_exec_mask(words, UINT64_MAX);
   if (scratch->spilled) {
     // The gather runs under all lanes so it can read both sides of the row
@@ -855,20 +869,21 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
       const uint8_t saved = static_cast<uint8_t>(*saved_exec + half);
       const uint8_t exec = static_cast<uint8_t>(kExecLo + half);
       if (half_wave_lanes == 16) {
-        // Pack with zero to retain the selected 16 bits of each saved EXEC
-        // word. Unlike S_AND_B32/B64, S_PACK leaves the guest SCC unchanged.
+        // Shift partner bits into position before intersecting the two masks.
+        const auto shift = high ? cdna3::kSLshlB32Sop2 : cdna3::kSLshrB32Sop2;
         words.push_back(
-            cdna3::build_sop2(high ? cdna3::kSPackHhB32B16Sop2 : cdna3::kSPackLlB32B16Sop2,
-                              {.ssrc0 = high ? static_cast<uint8_t>(kInlineConst0) : saved,
-                               .ssrc1 = high ? saved : static_cast<uint8_t>(kInlineConst0),
-                               .sdst = exec})[0]);
+            cdna3::build_sop2(shift, {.ssrc0 = saved,
+                                      .ssrc1 = static_cast<uint8_t>(scalar_positive_inline_u32(16)),
+                                      .sdst = exec})[0]);
+        words.push_back(cdna3::build_sop2(cdna3::kSAndB32Sop2,
+                                          {.ssrc0 = saved, .ssrc1 = exec, .sdst = exec})[0]);
+      } else if (high == (half == 1)) {
+        words.push_back(
+            cdna3::build_sop2(cdna3::kSAndB32Sop2, {.ssrc0 = *saved_exec,
+                                                    .ssrc1 = static_cast<uint8_t>(*saved_exec + 1),
+                                                    .sdst = exec})[0]);
       } else {
-        // A 32-lane group occupies a whole EXEC word; copy that word and
-        // clear the other one, also without changing SCC.
-        words.push_back(cdna3::build_sop1(
-            cdna3::kSMovB32Sop1,
-            {.ssrc0 = high == (half == 1) ? saved : static_cast<uint8_t>(kInlineConst0),
-             .sdst = exec})[0]);
+        words.push_back(cdna3::build_sop1(cdna3::kSMovB32Sop1, {.ssrc0 = zero, .sdst = exec})[0]);
       }
     }
   };
@@ -886,6 +901,7 @@ ExpandResult lower_permlane_swap_b32_cdna4_to_cdna3(const Instruction &inst,
     emit_cdna3_scratch_restore(words, *scratch);
   }
   emit_s_mov_b64(words, kExecLo, *saved_exec);
+  words.push_back(cdna3::build_sopc(cdna3::kSCmpLgU32Sopc, {.ssrc0 = saved_scc, .ssrc1 = zero})[0]);
   return ExpandResult::success(std::move(words));
 }
 
@@ -1111,128 +1127,6 @@ ExpandResult lower_cvt_f32_bf16_vop1_cdna4_to_cdna3(const Instruction &inst, uin
 // V_DOT2_F32_BF16 expansion.
 // -----------------------------------------------------------------------------
 
-void emit_cdna3_bf16_half_as_f32(std::vector<uint32_t> &words, uint8_t dst, uint16_t src,
-                                 bool high_half, bool negate) {
-  // BF16 and FP32 use the same sign/exponent field widths. Widening a BF16
-  // payload to FP32 is therefore an exact bit placement into FP32[31:16], with
-  // FP32[15:0] cleared. Low packed halves need one left shift; high packed
-  // halves first move down to bits 15:0 and then use the same placement.
-  if (high_half) {
-    emit_cdna3_vop3(words, cdna3::kVLshrrevB32Vop3, dst, scalar_positive_inline_u32(16), src);
-    emit_cdna3_vop3(words, cdna3::kVLshlrevB32Vop3, dst, scalar_positive_inline_u32(16),
-                    vgpr_src(dst));
-  } else {
-    emit_cdna3_vop3(words, cdna3::kVLshlrevB32Vop3, dst, scalar_positive_inline_u32(16), src);
-  }
-  if (negate) {
-    // V_DOT2 neg modifiers apply to the selected packed multiplicands, not the
-    // explicit S2 addend. After BF16 widening, negation is just an FP32 sign-bit
-    // flip; use a VOP2 literal because 0x80000000 is not an inline constant.
-    emit_cdna3_vop2_literal(words, cdna3::kVXorB32Vop2, dst, dst, 0x80000000u);
-  }
-}
-
-ExpandResult lower_dot2_f32_bf16_cdna4_to_cdna3(const Instruction &inst,
-                                                const LivenessAnalysis &liveness,
-                                                TranslationContext &context) {
-  const auto *raw = inst.raw_encoding();
-  if (!raw || static_cast<size_t>(inst.size()) < sizeof(cdna4::Vop3pMachineInst)) {
-    return failed_existing_expand_rule(inst, "No decodable VOP3P instruction encoding",
-                                       {"Decode the source VOP3P instruction before lowering."});
-  }
-
-  cdna4::Vop3pMachineInst dot{};
-  std::memcpy(&dot, raw, sizeof(dot));
-  if (is_vop3p_modifier_or_literal_source(static_cast<uint16_t>(dot.src0)) ||
-      is_vop3p_modifier_or_literal_source(static_cast<uint16_t>(dot.src1)) ||
-      is_vop3p_modifier_or_literal_source(static_cast<uint16_t>(dot.src2))) {
-    return failed_existing_expand_rule(
-        inst, "BF16 dot2 operands use unsupported source encodings",
-        {"Add operand-class-specific lowering for literal, DPP, or SDWA forms."});
-  }
-
-  const auto src0_vgpr = vgpr_operand_index(static_cast<uint16_t>(dot.src0));
-  const auto src1_vgpr = vgpr_operand_index(static_cast<uint16_t>(dot.src1));
-  if (!src0_vgpr || !src1_vgpr) {
-    return failed_existing_expand_rule(inst,
-                                       "BF16 dot2 packed multiplicands must be plain VGPR operands",
-                                       {"Add scalar-source handling after validating CDNA4 operand "
-                                        "constraints for this dot form."});
-  }
-
-  std::vector<VgprForbiddenRange> forbidden = {{static_cast<uint16_t>(dot.vdst), 1},
-                                               {static_cast<uint16_t>(*src0_vgpr), 1},
-                                               {static_cast<uint16_t>(*src1_vgpr), 1}};
-  if (const auto src2_vgpr = vgpr_operand_index(static_cast<uint16_t>(dot.src2))) {
-    forbidden.push_back({static_cast<uint16_t>(*src2_vgpr), 1});
-  }
-
-  constexpr uint16_t kScratchCount = 4;
-  auto maybe_scratch =
-      choose_vgpr_window_or_spill(inst, liveness, context, kScratchCount, 1,
-                                  {forbidden[0], forbidden[1], forbidden[2],
-                                   forbidden.size() > 3 ? forbidden[3] : VgprForbiddenRange{}});
-  if (maybe_scratch.failed()) {
-    return ExpandResult::liveness_unavailable();
-  }
-  const auto scratch = maybe_scratch.value();
-  if (!scratch) {
-    return failed_existing_expand_rule(
-        inst, "No VGPR scratch window for BF16 dot2 temporaries",
-        {"Provide four temporary VGPRs or spill-backed temporaries for the widened BF16 "
-         "multiplicands."});
-  }
-  const uint8_t a_lo = scratch->base;
-  const uint8_t b_lo = static_cast<uint8_t>(scratch->base + 1);
-  const uint8_t a_hi = static_cast<uint8_t>(scratch->base + 2);
-  const uint8_t b_hi = static_cast<uint8_t>(scratch->base + 3);
-
-  std::vector<uint32_t> words;
-  emit_cdna3_scratch_save(words, *scratch);
-
-  // CDNA4 V_DOT2_F32_BF16 is documented in this order:
-  //
-  //   tmp  = bf16_to_f32(S0[15:0])  * bf16_to_f32(S1[15:0])
-  //   tmp += bf16_to_f32(S0[31:16]) * bf16_to_f32(S1[31:16])
-  //   tmp += S2.f32
-  //   D.f32 = tmp
-  //
-  // CDNA3 has no BF16 dot2 instruction, so widen both packed BF16 operands into
-  // FP32 payloads and replay the documented product/product/addend order with
-  // scalar FP32 operations. OPSEL chooses the low-product halves for SRC0/SRC1.
-  // The high-product selectors are split in the VOP3P encoding table: bit 14
-  // (`op_sel_hi_2` in the generated struct) selects SRC0, while OPSEL_HI bit 1
-  // selects SRC1. OPSEL bit 2 and OPSEL_HI bit 0 are the corresponding SRC2
-  // selectors, but this instruction's S2 operand is a plain FP32 addend, not a
-  // packed 16-bit source, so those bits are ignored. NEG/NEG_HI flip only the
-  // selected multiplicand signs; the ISA note says NEG/ABS do not affect S2.
-  // The lowering materializes all four multiplicands before writing VDST so
-  // VDST may safely alias any source, including the addend source used by the
-  // final add. CLMP is a final-result modifier, so it runs only after S2 is
-  // added.
-  emit_cdna3_bf16_half_as_f32(words, a_lo, static_cast<uint16_t>(dot.src0),
-                              (dot.op_sel & 0x1u) != 0, (dot.neg & 0x1u) != 0);
-  emit_cdna3_bf16_half_as_f32(words, b_lo, static_cast<uint16_t>(dot.src1),
-                              (dot.op_sel & 0x2u) != 0, (dot.neg & 0x2u) != 0);
-  emit_cdna3_bf16_half_as_f32(words, a_hi, static_cast<uint16_t>(dot.src0), dot.op_sel_hi_2 != 0,
-                              (dot.neg_hi & 0x1u) != 0);
-  emit_cdna3_bf16_half_as_f32(words, b_hi, static_cast<uint16_t>(dot.src1),
-                              (dot.op_sel_hi & 0x2u) != 0, (dot.neg_hi & 0x2u) != 0);
-  emit_cdna3_vop3(words, cdna3::kVMulF32Vop3, a_lo, vgpr_src(a_lo), vgpr_src(b_lo));
-  emit_cdna3_vop3(words, cdna3::kVMulF32Vop3, a_hi, vgpr_src(a_hi), vgpr_src(b_hi));
-  emit_cdna3_vop3(words, cdna3::kVAddF32Vop3, a_lo, vgpr_src(a_lo), vgpr_src(a_hi));
-  emit_cdna3_vop3(words, cdna3::kVAddF32Vop3, static_cast<uint8_t>(dot.vdst), vgpr_src(a_lo),
-                  static_cast<uint16_t>(dot.src2));
-  if (dot.clamp) {
-    emit_cdna3_vop3(words, cdna3::kVMed3F32Vop3, static_cast<uint8_t>(dot.vdst),
-                    vgpr_src(static_cast<uint8_t>(dot.vdst)), kInlineConst0, kInlineConstFloatOne);
-  }
-
-  emit_cdna3_scratch_restore(words, *scratch);
-
-  return ExpandResult::success(std::move(words));
-}
-
 // -----------------------------------------------------------------------------
 // Wide-K MFMA expansions.
 // -----------------------------------------------------------------------------
@@ -1340,8 +1234,11 @@ ExpandResult lower_wide_k_mfma_cdna4_to_cdna3(const Instruction &inst,
   // otherwise it could clobber source registers that the second MFMA has not
   // read yet.
   //
-  // NYI: non-default cbsz/abid/blgp modifiers need validation against the
-  // two-instruction expansion before this can preserve them safely.
+  // CDNA4 treats BLGP=1 as identity for these single-block forms.
+  if (mfma.blgp == 1) {
+    mfma.blgp = 0;
+  }
+  // Other non-default controls need validation against the split expansion.
   if (mfma.cbsz != 0 || mfma.abid != 0 || mfma.blgp != 0) {
     return failed_existing_expand_rule(
         inst, "MFMA wide-K lowering only supports default cbsz/abid/blgp modifiers",
@@ -1993,12 +1890,70 @@ ExpandResult expand_buffer_load_dwordx4_lds_cdna4_to_cdna3(const Instruction &in
   return expand_mubuf_load_to_lds_cdna4_to_cdna3(inst, liveness, context, 4);
 }
 
-ExpandResult expand_dot2_f32_bf16_cdna4_to_cdna3(const Instruction &inst, uint32_t, uint64_t,
-                                                 std::span<const uint8_t>,
-                                                 const LivenessAnalysis &liveness,
-                                                 TranslationContext &context, const LaneLayout *,
-                                                 const LaneLayout *) {
-  return lower_dot2_f32_bf16_cdna4_to_cdna3(inst, liveness, context);
+ExpandResult expand_div_scale_cdna4_to_cdna3(const Instruction &inst, uint32_t, uint64_t,
+                                             std::span<const uint8_t>,
+                                             const LivenessAnalysis &liveness,
+                                             TranslationContext &context, const LaneLayout *,
+                                             const LaneLayout *) {
+  const auto *raw = inst.raw_encoding();
+  const size_t bytes = static_cast<size_t>(inst.size());
+  if (!raw || (bytes != 8 && bytes != 12)) {
+    return failed_existing_expand_rule(inst, "Unsupported DIV_SCALE encoding", {});
+  }
+  cdna4::Vop3SdstEncMachineInst fields{};
+  std::memcpy(&fields, raw, sizeof(fields));
+  const auto destination = static_cast<uint8_t>(fields.sdst);
+  constexpr uint8_t vcc_lo = cdna4::OPR_SRC_VCC_LO;
+  if (destination == kExecLo) {
+    return failed_existing_expand_rule(inst, "Unsupported DIV_SCALE EXEC destination", {});
+  }
+  if (destination != vcc_lo && ((destination & 1) || destination >= kCdna3MaxOrdinarySgprs)) {
+    return failed_existing_expand_rule(inst, "Unsupported DIV_SCALE condition register pair", {});
+  }
+  std::vector<uint32_t> words(raw, raw + bytes / sizeof(uint32_t));
+
+  const auto scratch = choose_cdna3_exec_save_sgpr(inst, liveness, context, false, destination);
+  if (scratch.failed()) {
+    return ExpandResult::liveness_unavailable();
+  }
+  const auto saved_scc = scratch.value();
+  if (!saved_scc) {
+    return failed_existing_expand_rule(inst, "No scratch SGPR for DIV_SCALE condition", {});
+  }
+  require_cdna3_exec_save_sgpr(context, *saved_scc);
+
+  // CDNA3 keeps the inactive condition bits. Mask them off after DIV_SCALE
+  // has read its original sources, preserving SCC across the scalar AND.
+  constexpr uint8_t zero = kInlineConst0;
+  constexpr uint8_t one = zero + 1;
+  // Allow four wait states after the VALU condition write (CDNA3 ISA §4.5).
+  words.push_back(cdna3::build_sopp(cdna3::kSNopSopp, {.simm16 = 3})[0]);
+  words.push_back(cdna3::build_sop2(cdna3::kSCselectB32Sop2,
+                                    {.ssrc0 = one, .ssrc1 = zero, .sdst = *saved_scc})[0]);
+  words.push_back(cdna3::build_sop2(
+      cdna3::kSAndB64Sop2, {.ssrc0 = destination, .ssrc1 = kExecLo, .sdst = destination})[0]);
+  words.push_back(
+      cdna3::build_sopc(cdna3::kSCmpLgU32Sopc, {.ssrc0 = *saved_scc, .ssrc1 = zero})[0]);
+  return ExpandResult::success(std::move(words));
+}
+
+ExpandResult expand_mfma_preserving_b_lanes_cdna4_to_cdna3(const Instruction &inst, uint32_t,
+                                                           uint64_t, std::span<const uint8_t>,
+                                                           const LivenessAnalysis &,
+                                                           TranslationContext &, const LaneLayout *,
+                                                           const LaneLayout *) {
+  const auto *raw = inst.raw_encoding();
+  if (!raw || static_cast<size_t>(inst.size()) != sizeof(cdna4::Vop3pMfmaMachineInst)) {
+    return failed_existing_expand_rule(inst, "Invalid MFMA encoding", {});
+  }
+  cdna4::Vop3pMfmaMachineInst fields{};
+  std::memcpy(&fields, raw, sizeof(fields));
+  if (fields.blgp == 1) {
+    fields.blgp = 0;
+  }
+  const auto words = build_cdna3_vop3p_mfma(inst.opcode(), fields, fields.vdst, fields.acc_cd,
+                                            fields.src0, fields.src1, fields.src2);
+  return ExpandResult::success({words[0], words[1]});
 }
 
 // Table MUST be sorted by (src_encoding_id, src_opcode) for binary search.
@@ -2027,6 +1982,14 @@ constexpr TranslationRule kExpandRules_cdna4_to_cdna3[] = {
      expand_permlane32_swap_b32_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop1Hi3, cdna4::kVCvtF32Bf16Vop1, RuleAction::Expand, 0, 0, nullptr,
      expand_cvt_f32_bf16_vop1_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3SdstEnc, cdna4::kVDivScaleF32Vop3SdstEnc, RuleAction::Expand, 0, 0,
+     nullptr, expand_div_scale_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3SdstEnc, cdna4::kVDivScaleF64Vop3SdstEnc, RuleAction::Expand, 0, 0,
+     nullptr, expand_div_scale_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3SdstEncOpHi1, cdna4::kVDivScaleF32Vop3SdstEnc, RuleAction::Expand, 0, 0,
+     nullptr, expand_div_scale_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3SdstEncOpHi1, cdna4::kVDivScaleF64Vop3SdstEnc, RuleAction::Expand, 0, 0,
+     nullptr, expand_div_scale_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B16Vop3, RuleAction::Expand, 0, 0, nullptr,
      expand_v_bitop3_b16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B32Vop3, RuleAction::Expand, 0, 0, nullptr,
@@ -2035,16 +1998,22 @@ constexpr TranslationRule kExpandRules_cdna4_to_cdna3[] = {
      expand_cvt_pk_f16_f32_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3OpHi4, cdna4::kVCvtPkBf16F32Vop3, RuleAction::Expand, 0, 0, nullptr,
      expand_cvt_pk_bf16_f32_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3p, cdna4::kVDot2F32Bf16Vop3p, RuleAction::Expand, 0, 0, nullptr,
-     expand_dot2_f32_bf16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x32Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
      nullptr, expand_mfma_f32_16x16x32_bf16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x16Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
      nullptr, expand_mfma_f32_32x32x16_bf16_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x8F16Vop3pMfma, RuleAction::Expand, 0, 0,
+     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x16F16Vop3pMfma, RuleAction::Expand, 0, 0,
+     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x32F16Vop3pMfma, RuleAction::Expand, 0, 0,
      nullptr, expand_mfma_f32_16x16x32_f16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x16F16Vop3pMfma, RuleAction::Expand, 0, 0,
      nullptr, expand_mfma_f32_32x32x16_f16_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x8Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
+     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
+    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x16Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
+     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kDsHi3, cdna4::kDsReadB64TrB16Ds, RuleAction::Expand, 0, 0, nullptr,
      expand_ds_read_b64_tr_b16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kDsHi7, cdna4::kDsReadB64TrB16Ds, RuleAction::Expand, 0, 0, nullptr,

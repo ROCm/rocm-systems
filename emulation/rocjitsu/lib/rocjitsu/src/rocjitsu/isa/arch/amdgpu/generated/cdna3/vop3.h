@@ -45,8 +45,6 @@ protected:
                            const MachineInst *inst, InstructionExecutionId id);
   Vop3VdstSrc0Src1Operands(std::in_place_index_t<5>, std::string_view mnemonic,
                            const MachineInst *inst, InstructionExecutionId id);
-  Vop3VdstSrc0Src1Operands(std::in_place_index_t<6>, std::string_view mnemonic,
-                           const MachineInst *inst, InstructionExecutionId id);
 
 public:
   Operand vdst;
@@ -883,18 +881,24 @@ public:
   Operand src1;
 };
 
-class VAddU16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VAddU16Vop3 : public Vop3 {
 public:
   VAddU16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
-class VSubU16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VSubU16Vop3 : public Vop3 {
 public:
   VSubU16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
 class VSubrevU16Vop3 : public Vop3 {
@@ -907,11 +911,14 @@ public:
   Operand src1;
 };
 
-class VMulLoU16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VMulLoU16Vop3 : public Vop3 {
 public:
   VMulLoU16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
 class VLshlrevB16Vop3 : public Vop3 {
@@ -964,32 +971,44 @@ public:
   Operand src1;
 };
 
-class VMaxU16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VMaxU16Vop3 : public Vop3 {
 public:
   VMaxU16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
-class VMaxI16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VMaxI16Vop3 : public Vop3 {
 public:
   VMaxI16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
-class VMinU16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VMinU16Vop3 : public Vop3 {
 public:
   VMinU16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
-class VMinI16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VMinI16Vop3 : public Vop3 {
 public:
   VMinI16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
 class VLdexpF16Vop3 : public Vop3 {
@@ -1364,18 +1383,26 @@ public:
   Operand src2;
 };
 
-class VMadLegacyU16Vop3 : public Vop3VdstSrc0Src1Src2Operands {
+class VMadLegacyU16Vop3 : public Vop3 {
 public:
   VMadLegacyU16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
+  Operand src2;
 };
 
-class VMadLegacyI16Vop3 : public Vop3VdstSrc0Src1Src2Operands {
+class VMadLegacyI16Vop3 : public Vop3 {
 public:
   VMadLegacyI16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
+  Operand src2;
 };
 
 class VPermB32Vop3 : public Vop3VdstSrc0Src1Src2Operands {
@@ -1563,26 +1590,18 @@ public:
   Operand src2;
 };
 
-class VMadU16Vop3 : public Vop3 {
+class VMadU16Vop3 : public Vop3VdstSrc0Src1Src2Operands {
 public:
   VMadU16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMadI16Vop3 : public Vop3 {
+class VMadI16Vop3 : public Vop3VdstSrc0Src1Src2Operands {
 public:
   VMadI16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
 class VFmaF16Vop3 : public Vop3 {
@@ -1825,18 +1844,24 @@ public:
   void execute_impl(amdgpu::Wavefront &wf);
 };
 
-class VAddI16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VAddI16Vop3 : public Vop3 {
 public:
   VAddI16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
-class VSubI16Vop3 : public Vop3VdstSrc0Src1Operands {
+class VSubI16Vop3 : public Vop3 {
 public:
   VSubI16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
+  Operand src1;
 };
 
 class VPackB32F16Vop3 : public Vop3 {

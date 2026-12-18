@@ -510,14 +510,16 @@ util::FailureOr<bool> prepare_buffer_format(Wavefront &wf, VectorMemState &d, ui
   if (prepared.failed() || !prepared.value()) {
     return prepared;
   }
-  if (d.is_load && format < 0 && d.buffer_format_encoding == BufferFormatEncoding::Gfx11) {
-    // RDNA3/4 untyped loads wrap channel selectors to the memory format's
-    // channel count, for both ordinary and D16 destinations. Typed loads
-    // instead zero absent channels. RDNA3.5 shares the Gfx11 format policy.
+  if (d.is_load && format < 0) {
+    // GFX11-format untyped loads wrap channel selectors. On gfx950, ordinary
+    // untyped loads from a single-channel buffer replicate that channel.
     const uint32_t channels =
         std::count_if(d.decoded_buffer_format.widths.begin(), d.decoded_buffer_format.widths.end(),
                       [](uint32_t width) { return width != 0; });
-    if (channels) {
+    const bool wrap_channels =
+        d.buffer_format_encoding == BufferFormatEncoding::Gfx11 ||
+        (arch == rocjitsu::IsaFamily::Cdna4 && !d.buffer_d16 && channels == 1);
+    if (channels && wrap_channels) {
       uint32_t resolved = 0;
       for (uint32_t i = 0; i < 4; ++i) {
         uint32_t selector = (d.buffer_selectors >> (3 * i)) & 7;

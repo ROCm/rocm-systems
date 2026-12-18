@@ -85,9 +85,8 @@ class LegalizationAction:
 
     @staticmethod
     def illegal() -> LegalizationAction:
-        # Retained for API compatibility but should never appear in
-        # generated tables.  All unmatched instructions route through
-        # _no_match_action() which returns LOWER or EXPAND.
+        # Explicitly reject an instruction with a known semantic mismatch.
+        # Unmatched instructions still route through _no_match_action().
         return LegalizationAction('illegal')
 
 
@@ -735,6 +734,32 @@ _BUFFER_FORMAT_FAMILIES = {
 }
 
 
+# These CDNA4 instructions have no semantics-preserving lowering to CDNA3.
+_CDNA4_TO_CDNA3_UNSUPPORTED = frozenset(
+    (
+        # FP32 mul/add neither reproduces gfx950's fixed-point alignment and rounding
+        # nor gives the same overflow results.
+        'V_DOT2_F32_BF16',
+        # gfx950 uses OCP operands. gfx942 decodes the same bytes as FNUZ.
+        'V_MFMA_F32_16X16X32_BF8_BF8',
+        'V_MFMA_F32_16X16X32_BF8_FP8',
+        'V_MFMA_F32_16X16X32_FP8_BF8',
+        'V_MFMA_F32_16X16X32_FP8_FP8',
+        'V_MFMA_F32_32X32X16_BF8_BF8',
+        'V_MFMA_F32_32X32X16_BF8_FP8',
+        'V_MFMA_F32_32X32X16_FP8_BF8',
+        'V_MFMA_F32_32X32X16_FP8_FP8',
+        # Untyped, non-D16 gfx950 loads wrap the selectors on single-channel
+        # descriptors. Even X can select another channel. The descriptor format
+        # and selectors are runtime values, so the opcode alone cannot prove this safe.
+        'BUFFER_LOAD_FORMAT_X',
+        'BUFFER_LOAD_FORMAT_XY',
+        'BUFFER_LOAD_FORMAT_XYZ',
+        'BUFFER_LOAD_FORMAT_XYZW',
+    )
+)
+
+
 def _apply_domain_rules(
     entries: list[LegalizationEntry],
     src_isa: str,
@@ -749,6 +774,16 @@ def _apply_domain_rules(
     dst_has_mfma = dst_isa in _MFMA_ISAS
     dst_has_accvgpr = dst_isa in _ACCVGPR_ISAS
 
+    # The translator looks up the encoding and opcode, not the mnemonic.
+    # Mark every alias of a rejected instruction so none can authorize re-encoding.
+    rejected_keys = set()
+    if (src_isa, dst_isa) == ('cdna4', 'cdna3'):
+        rejected_keys = {
+            (entry.src_encoding_order, entry.src_opcode)
+            for entry in entries
+            if entry.src_mnemonic in _CDNA4_TO_CDNA3_UNSUPPORTED
+        }
+
     for entry in entries:
         name = entry.src_mnemonic
 
@@ -756,6 +791,10 @@ def _apply_domain_rules(
         # downstream encoding/semantic translators have the right dst_op even
         # when the action is overridden to flag a domain-specific lowering.
         prev_op = entry.action.target_opcode
+
+        if (entry.src_encoding_order, entry.src_opcode) in rejected_keys:
+            entry.action = LegalizationAction.illegal()
+            continue
 
         # Formatted accesses need compatible descriptor/format encoding; stores
         # also need the same missing-channel policy. Raw re-encoding is insufficient.

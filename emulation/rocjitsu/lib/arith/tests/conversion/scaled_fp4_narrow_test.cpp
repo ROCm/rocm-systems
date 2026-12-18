@@ -47,7 +47,8 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
       input.v[2][lane] = seeds[lane % 4];
     }
   }
-  // Place adjacent subnormal values at scale one to exercise subnormal SR and RNE ties.
+  // Place adjacent subnormal values at scale one to exercise subnormal SR and
+  // RNE ties.
   constexpr uint32_t quarter = Src == 0 ? 0x3e800000U : Src == 1 ? 0x3400U : 0x3e80U;
   input.v[0][0] = quarter - 1;
   input.v[0][8] = quarter;
@@ -76,13 +77,25 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
           return rocjitsu::arith::test::quantize_finite<2, 1>(scaled, Stochastic, seed, true,
                                                               src_fraction);
         };
-        uint32_t lo = eval(uint32_t(a), first_seed);
-        uint32_t hi = eval(second, second_seed);
+        auto signed_element = [mode](uint32_t raw, unsigned operand) {
+          constexpr uint32_t sign = Src == 0 ? 0x80000000U : 0x8000U;
+          if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
+            raw &= ~sign;
+          }
+          if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand)) {
+            raw ^= sign;
+          }
+          return raw;
+        };
+        uint32_t lo = eval(signed_element(uint32_t(a), 0), first_seed);
+        uint32_t hi = eval(signed_element(second, Src == 0 && !Stochastic ? 1 : 0), second_seed);
         int shift = 8 * int((mode >> 16) & 3);
         return (old & ~(0xffU << shift)) | ((lo | (hi << 4)) << shift);
       },
-      conversion_bits, RJ_INTERNAL_ARITH_CVT_BYTE_3, true,
-      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2 && !Stochastic);
+      conversion_bits,
+      RJ_INTERNAL_ARITH_CVT_BYTE_3 | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
+          (Src == 0 && !Stochastic ? RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B : 0),
+      true, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2 && !Stochastic);
   if constexpr (Stochastic && Src == 0) {
     // Compare disjoint and upper-source-aliased destinations with identical
     // initial bits. The shared contract checks above cover the other aliases.
@@ -173,10 +186,11 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
     uint32_t d_init, a, b, scale, expected;
   };
   // MI350X gfx950_cvt_valu.bin v_cvt_scalef32_pk_fp4_f32_b0:
-  // idx=273: D=0x490d81cd, A=-0.0, B=+0.0, S=0xbf801234 (-1.0) -> 0x490d8108 (scale sign ignored).
-  // idx=293: D=0x490d81cd, A=-1.0, B=+3.0, S=0xffc01234 (-NaN) -> 0x490d817f.
-  // idx=321: D=0x490d81cd, A=-0.0, B=+0.0, S=0xffc01234 (-NaN) -> 0x490d817f.
-  // With scale -Inf (0xff800000), (+0, -0) and (+1, -1) both pack to 0xf7.
+  // idx=273: D=0x490d81cd, A=-0.0, B=+0.0, S=0xbf801234 (-1.0) -> 0x490d8108
+  // (scale sign ignored). idx=293: D=0x490d81cd, A=-1.0, B=+3.0, S=0xffc01234
+  // (-NaN) -> 0x490d817f. idx=321: D=0x490d81cd, A=-0.0, B=+0.0, S=0xffc01234
+  // (-NaN) -> 0x490d817f. With scale -Inf (0xff800000), (+0, -0) and (+1, -1)
+  // both pack to 0xf7.
   const Row rows[] = {
       {0x490d8100U, 0x00000000U, 0x80000000U, 0xff800000U, 0x490d81f7U},
       {0x490d8100U, 0x3f800000U, 0xbf800000U, 0xff800000U, 0x490d81f7U},
@@ -206,12 +220,13 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
         }
       }
     }
-    // MI350X Wave 4A asymmetry (raw HW_REG_TRAPSTS[8:0], no remapping): v_cvt_scalef32_pk_fp4_bf16
-    // leaves TRAPSTS == 0x00 across all 8 MODE presets, whereas v_cvt_scalef32_sr_pk_fp4_bf16
-    // latches INPUT_DENORM (0x02 at idx=73: A=0xb6c98049, B=0x7f7fffff, S=0x00000000 with denormals
-    // allowed, 0x00 when flushed) and INVALID | INPUT_DENORM (0x03 at idx=286: A=0x7f810001,
-    // B=0x4f800000, S=0x3f800000 with denormals allowed, 0x01 INVALID when flushed), including when
-    // DX10_CLAMP is set.
+    // MI350X Wave 4A asymmetry (raw HW_REG_TRAPSTS[8:0], no remapping):
+    // v_cvt_scalef32_pk_fp4_bf16 leaves TRAPSTS == 0x00 across all 8 MODE
+    // presets, whereas v_cvt_scalef32_sr_pk_fp4_bf16 latches INPUT_DENORM (0x02
+    // at idx=73: A=0xb6c98049, B=0x7f7fffff, S=0x00000000 with denormals
+    // allowed, 0x00 when flushed) and INVALID | INPUT_DENORM (0x03 at idx=286:
+    // A=0x7f810001, B=0x4f800000, S=0x3f800000 with denormals allowed, 0x01
+    // INVALID when flushed), including when DX10_CLAMP is set.
     uint32_t d[64]{}, a[64]{}, seed[64]{}, s[64]{};
     uint32_t *dp = d;
     const uint32_t *ap = a, *seedp = seed, *sp = s;

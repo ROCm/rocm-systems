@@ -397,7 +397,7 @@ TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
   }
 }
 
-// The same truth table uses a full-word destination on gfx950, but a half write on gfx1250.
+// The half form preserves the destination's high half on gfx950 and gfx1250.
 TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
   const bool is_cdna5 = GetParam() == rocjitsu::IsaFamily::Cdna5;
   constexpr uint32_t a = 0x1234abcdU, b = 0xff00aa55U, c = 0x55558888U;
@@ -409,7 +409,7 @@ TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
     for (uint32_t table : {0x96U, 0xcaU}) {
       uint32_t result = table == 0x96 ? a ^ b ^ c : (a & b) | (~a & c);
       if (half) {
-        result = (result & 0xffffU) | (is_cdna5 ? 0xdead0000U : 0U);
+        result = (result & 0xffffU) | 0xdead0000U;
       }
       // Populate only encoding fields: ABS/NEG/OMOD encode the table, not source modifiers.
       auto encode = [&](auto inst, uint16_t op, uint32_t encoding) {

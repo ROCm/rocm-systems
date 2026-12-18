@@ -163,6 +163,16 @@ class TestLegalizationAliasExpansion:
         base = dt_index & ~((1 << dont_care) - 1)
         assert [enc for _, enc in rows] == list(range(base, base + (1 << dont_care)))
 
+    def test_exact_rejection_overrides_a_synthesized_alias(self, tmp_path):
+        broad = _entry('ENC_VOP3', 416, 6, 112)
+        precise = _entry('VOP3P_MFMA', 423, 9, 112)
+        precise.action = LegalizationAction.illegal()
+
+        rows = _emit_rows(tmp_path, [broad, precise])
+        assert rows == [(112, encoding) for encoding in range(416, 424)]
+        table = (tmp_path / 'legalization_src_to_dst.h').read_text()
+        assert re.search(r'\{112,\s*423,\s*Action::Illegal,', table)
+
     def test_generated_rdna4_to_cdna4_reaches_even_vop2_opcodes(self):
         """V_OR_B32 is even-opcode VOP2, and used to have no row at all.
 

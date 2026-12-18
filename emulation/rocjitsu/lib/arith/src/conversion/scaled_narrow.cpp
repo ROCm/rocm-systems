@@ -41,8 +41,12 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
             VgprSource<(Dst == Destination::Fp4 && Stochastic && Src == Source::F32) ? 64 : 32> a,
             const uint32_t *b, const uint32_t *c) {
   constexpr bool fp4 = Dst == Destination::Fp4;
-  constexpr uint64_t known =
+  constexpr bool float_b = !Stochastic && Src == Source::F32;
+  constexpr uint64_t destination_mode =
       Stochastic || fp4 ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : RJ_INTERNAL_ARITH_ALU_HIGH_D;
+  constexpr uint64_t known =
+      destination_mode | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
+      (float_b ? RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B : 0);
   if (int error = validate(flags, mode & ~known, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
     return error;
   }
@@ -64,27 +68,54 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
   int shift = Stochastic || fp4                     ? 8 * int((mode >> 16) & 3)
               : mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16
                                                     : 0;
-  const uint32_t *low_a = vgpr_word(a, 0);
-  [[maybe_unused]] const uint32_t *upper_a = nullptr;
+  // Apply ABS before NEG to the encoded elements, once for both arithmetic paths.
+  // A paired source shares its modifier across both elements. B is numeric only
+  // for the non-stochastic two-FP32 form.
+  auto prepare = [&](const uint32_t *input, uint32_t(&scratch)[Lanes], uint32_t sign, uint64_t abs,
+                     uint64_t neg) -> const uint32_t * {
+    if (!(mode & (abs | neg))) {
+      return input;
+    }
+    const uint32_t keep = mode & abs ? ~sign : ~0U;
+    const uint32_t flip = mode & neg ? sign : 0U;
+    for (int lane = 0; lane < Lanes; ++lane) {
+      scratch[lane] = (exec_mask >> lane) & 1 ? (input[lane] & keep) ^ flip : 0;
+    }
+    return scratch;
+  };
+  constexpr uint32_t sign_a = Src == Source::F32   ? 0x80000000U
+                              : Stochastic && !fp4 ? 0x8000U
+                                                   : 0x80008000U;
+  uint32_t a_scratch[Lanes], second_scratch[Lanes];
+  const uint32_t *lower_a = prepare(vgpr_word(a, 0), a_scratch, sign_a, RJ_INTERNAL_ARITH_ALU_ABS_A,
+                                    RJ_INTERNAL_ARITH_ALU_NEG_A);
+  const uint32_t *source_b = b;
+  const uint32_t *upper_a = nullptr;
   if constexpr (fp4 && Stochastic && Src == Source::F32) {
-    upper_a = a[1];
+    upper_a = prepare(a[1], second_scratch, sign_a, RJ_INTERNAL_ARITH_ALU_ABS_A,
+                      RJ_INTERNAL_ARITH_ALU_NEG_A);
+  } else if constexpr (float_b) {
+    source_b = prepare(b, second_scratch, 0x80000000U, RJ_INTERNAL_ARITH_ALU_ABS_B,
+                       RJ_INTERNAL_ARITH_ALU_NEG_B);
   }
   [[maybe_unused]] const auto level =
       wave_cpu_level(flags, !Stochastic || Src != Source::Bf16 || Dst != Destination::Fp8 ||
                                 (exec_mask & (exec_mask - 1)));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
-    scaled_narrow_x86_64_v4<Dst, Stochastic>(
-        Lanes, exec_mask, Src, flags & RJ_INTERNAL_ARITH_FP16_OVFL,
-        flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, shift, d, low_a, b, scale, upper_a);
+    scaled_narrow_x86_64_v4<Dst, Stochastic>(Lanes, exec_mask, Src,
+                                             flags & RJ_INTERNAL_ARITH_FP16_OVFL,
+                                             flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                                             shift, d, lower_a, source_b, scale, upper_a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
-    scaled_narrow_x86_64_v3<Dst, Stochastic>(
-        Lanes, exec_mask, Src, flags & RJ_INTERNAL_ARITH_FP16_OVFL,
-        flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, shift, d, low_a, b, scale, upper_a);
+    scaled_narrow_x86_64_v3<Dst, Stochastic>(Lanes, exec_mask, Src,
+                                             flags & RJ_INTERNAL_ARITH_FP16_OVFL,
+                                             flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                                             shift, d, lower_a, source_b, scale, upper_a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -110,19 +141,19 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
       }
       return as_bits(decoded * inverse_scale);
     };
-    uint32_t seed = Stochastic ? b[lane] : 0;
+    uint32_t seed = Stochastic ? source_b[lane] : 0;
     uint32_t value = scaled_narrow_encode<Dst, Stochastic, true>(
-        scale_elem(low_a[lane]), seed, flags & RJ_INTERNAL_ARITH_FP16_OVFL, sig_mask);
+        scale_elem(lower_a[lane]), seed, flags & RJ_INTERNAL_ARITH_FP16_OVFL, sig_mask);
     if constexpr (!Stochastic || fp4) {
       uint32_t upper;
       if constexpr (Src == Source::F32) {
         if constexpr (Stochastic) {
-          upper = a[1][lane];
+          upper = upper_a[lane];
         } else {
-          upper = b[lane];
+          upper = source_b[lane];
         }
       } else {
-        upper = low_a[lane] >> 16;
+        upper = lower_a[lane] >> 16;
       }
       uint32_t next_seed = Stochastic ? narrow_next_seed(seed) : 0;
       value |= scaled_narrow_encode<Dst, Stochastic, true>(

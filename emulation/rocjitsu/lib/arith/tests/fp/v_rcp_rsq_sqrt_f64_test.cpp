@@ -109,7 +109,8 @@ TEST(FpTransF64, GuestRounding) {
       {
         Registers<4, 32> r;
         for (int lane = 0; lane < 32; ++lane) {
-          write_fp(r.v, lane, 64, 0x4008000000000000ULL); // 3, nonexact for each core.
+          write_fp(r.v, lane, 64,
+                   0x4008000000000000ULL); // 3, nonexact for each core.
         }
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~0U, 0, r.v + 2, r.v, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -447,33 +448,53 @@ TEST(FpNativeMathCdna, Arithmetic) {
     check_loose_unary_f64<32>(
         call, [](double x) { return 1.0 / x; }, call == rj_internal_arith_v_rcp_f64_w32_gfx1250,
         false,
-        /*accepts_exact=*/false);
+        /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
+        /*reports_fract=*/false,
+        /*positive_normal_best_effort_rtol=*/call == rj_internal_arith_v_rcp_f64_w32_gfx942
+            ? 1e-7
+            : 1e-14);
   }
   for (auto call :
        {rj_internal_arith_v_rsq_f64_w32_gfx942, rj_internal_arith_v_rsq_f64_w32_gfx1250}) {
     check_loose_unary_f64<32>(
         call, [](double x) { return 1.0 / std::sqrt(x); },
-        call == rj_internal_arith_v_rsq_f64_w32_gfx1250, false, /*accepts_exact=*/false);
+        call == rj_internal_arith_v_rsq_f64_w32_gfx1250, false,
+        /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
+        /*reports_fract=*/false,
+        /*positive_normal_best_effort_rtol=*/call == rj_internal_arith_v_rsq_f64_w32_gfx942
+            ? 1e-7
+            : 1e-14);
   }
   for (auto call :
        {rj_internal_arith_v_sqrt_f64_w32_gfx942, rj_internal_arith_v_sqrt_f64_w32_gfx1250}) {
     check_loose_unary_f64<32>(
         call, [](double x) { return std::sqrt(x); },
         call == rj_internal_arith_v_sqrt_f64_w32_gfx1250, false,
-        /*accepts_exact=*/false);
+        /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
+        /*reports_fract=*/false,
+        /*positive_normal_best_effort_rtol=*/call == rj_internal_arith_v_sqrt_f64_w32_gfx942
+            ? 1e-7
+            : 1e-14);
   }
   check_loose_unary_f64<64>(
       rj_internal_arith_v_rcp_f64_w64_gfx942, [](double x) { return 1.0 / x; }, false, false,
-      /*accepts_exact=*/false);
+      /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
+      /*reports_fract=*/false,
+      /*positive_normal_best_effort_rtol=*/1e-7);
   check_loose_unary_f64<64>(
       rj_internal_arith_v_rsq_f64_w64_gfx942, [](double x) { return 1.0 / std::sqrt(x); }, false,
       false,
-      /*accepts_exact=*/false);
+      /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
+      /*reports_fract=*/false,
+      /*positive_normal_best_effort_rtol=*/1e-7);
   check_loose_unary_f64<64>(
       rj_internal_arith_v_sqrt_f64_w64_gfx942, [](double x) { return std::sqrt(x); }, false, false,
-      /*accepts_exact=*/false);
+      /*accepts_exact=*/false, /*reports_integral=*/false, /*frexp=*/false,
+      /*reports_fract=*/false,
+      /*positive_normal_best_effort_rtol=*/1e-7);
   // OMOD uses the inherited scale-then-flush order, including a subnormal
-  // reciprocal promoted to a normal value. Guest rounding does not alter this core.
+  // reciprocal promoted to a normal value. Guest rounding does not alter this
+  // core.
   for (uint64_t cpu : supported_cpu_levels()) {
     for (auto call :
          {rj_internal_arith_v_rcp_f64_w32_gfx942, rj_internal_arith_v_rcp_f64_w32_gfx1250}) {
@@ -529,6 +550,56 @@ TEST(FpNativeMathCdna, Arithmetic) {
   }
 }
 
+TEST(FpNativeMathCdna, Gfx942BestEffortUsesTransResult) {
+  using namespace rocjitsu::arith::test;
+  constexpr unsigned lane = 36;
+  const auto operations = {rj_internal_arith_v_rcp_f64_w64_gfx942,
+                           rj_internal_arith_v_rsq_f64_w64_gfx942,
+                           rj_internal_arith_v_sqrt_f64_w64_gfx942};
+  constexpr uint64_t expected[] = {0x3fd5555554000000ULL, 0x3fe279a744000000ULL,
+                                   0x3ffbb67aec000000ULL};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<4, 64> registers;
+    // The TRANS approximation of sqrt(1.0) can exceed 1.0 before CLAMP.
+    constexpr uint64_t best_effort = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    const uint64_t one = fp_bits(1.0, 64);
+    write_fp(registers.v, lane, 64, one);
+    ASSERT_EQ(rj_internal_arith_v_sqrt_f64_w64_gfx942(cpu | best_effort, uint64_t{1} << lane,
+                                                      RJ_INTERNAL_ARITH_ALU_CLAMP, registers.v + 2,
+                                                      registers.v, nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(read_fp(registers.v + 2, lane, 64), one);
+
+    unsigned operation = 0;
+    for (auto call : operations) {
+      constexpr struct {
+        double input;
+        uint32_t mode;
+        uint64_t guest_flags;
+      } cases[] = {
+          {3.0, 0, 0},
+          {3.0, RJ_INTERNAL_ARITH_ALU_ABS_A, 0},
+          {-3.0, RJ_INTERNAL_ARITH_ALU_ABS_A, 0},
+          {-3.0, RJ_INTERNAL_ARITH_ALU_NEG_A, 0},
+          {3.0, RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_FP_IEEE_MODE},
+          {3.0, RJ_INTERNAL_ARITH_ALU_CLAMP, 0},
+          {-3.0, RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_CLAMP, 0},
+      };
+      for (const auto [input, mode, guest_flags] : cases) {
+        write_fp(registers.v, lane, 64, fp_bits(input, 64));
+        ASSERT_EQ(call(cpu | guest_flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                       uint64_t{1} << lane, mode, registers.v + 2, registers.v, nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        const uint64_t result = operation == 2 && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP)
+                                    ? fp_bits(1.0, 64)
+                                    : expected[operation];
+        EXPECT_EQ(read_fp(registers.v + 2, lane, 64), result) << input << ':' << mode;
+      }
+      ++operation;
+    }
+  }
+}
+
 TEST(FpNativeMathCdna, CpuPaths) {
   using namespace rocjitsu::arith::test;
   const uint64_t inputs[] = {0x3ff8000000000000ULL, 1,
@@ -573,7 +644,8 @@ TEST(FpNativeMathCdna, CpuPaths) {
   }
 }
 
-// CDNA's native-double model honors reciprocal output flushing and SQRT's IEEE NaN rule.
+// CDNA's native-double model honors reciprocal output flushing and SQRT's IEEE
+// NaN rule.
 TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
@@ -614,7 +686,8 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
 }
 
 namespace {
-// Match the inherited host-double core, retaining source NaNs and positive invalid root NaNs.
+// Match the inherited host-double core, retaining source NaNs and positive
+// invalid root NaNs.
 double legacy_native_reference(double x, int operation) {
   if (std::isnan(x)) {
     return x;
@@ -625,7 +698,8 @@ double legacy_native_reference(double x, int operation) {
   return operation == 0 ? 1.0 / x : operation == 1 ? 1.0 / std::sqrt(x) : std::sqrt(x);
 }
 
-// Exercise raw denormals, payloads, guest output policy and overlap on every CPU level.
+// Exercise raw denormals, payloads, guest output policy and overlap on every
+// CPU level.
 template <int Lanes, typename Call> void check_legacy_native_f64(Call call, int operation) {
   using namespace rocjitsu::arith::test;
   check_loose_unary_f64<Lanes>(

@@ -34,7 +34,9 @@
 #include "rocjitsu/code/dbt/generated/legalization_rdna4_to_cdna4.h"
 #include "rocjitsu/code/dbt/generated/legalization_types.h"
 
+#include <algorithm>
 #include <gtest/gtest.h>
+#include <vector>
 
 #include <iterator>
 
@@ -84,7 +86,6 @@ CHECK_NO_ILLEGAL(cdna2_to_rdna4)
 CHECK_NO_ILLEGAL(cdna3_to_cdna4)
 CHECK_NO_ILLEGAL(cdna3_to_rdna3)
 CHECK_NO_ILLEGAL(cdna3_to_rdna4)
-CHECK_NO_ILLEGAL(cdna4_to_cdna3)
 CHECK_NO_ILLEGAL(cdna4_to_rdna3)
 CHECK_NO_ILLEGAL(rdna1_to_cdna3)
 CHECK_NO_ILLEGAL(rdna1_to_cdna4)
@@ -97,6 +98,19 @@ CHECK_NO_ILLEGAL(rdna3_5_to_rdna4)
 CHECK_NO_ILLEGAL(rdna3_to_cdna4)
 CHECK_NO_ILLEGAL(rdna3_to_rdna4)
 CHECK_NO_ILLEGAL(rdna4_to_cdna4)
+
+TEST(LegalizationTable, Cdna4ToCdna3RejectsKnownSemanticMismatches) {
+  std::vector<uint16_t> rejected;
+  for (const auto &entry : kLegalization_cdna4_to_cdna3) {
+    if (entry.action == Action::Illegal) {
+      rejected.push_back(entry.src_opcode);
+    }
+  }
+  std::ranges::sort(rejected);
+  rejected.erase(std::unique(rejected.begin(), rejected.end()), rejected.end());
+  // The end-to-end translator test checks each of the rejected mnemonics.
+  EXPECT_EQ(rejected.size(), 13u);
+}
 
 #undef CHECK_NO_ILLEGAL
 

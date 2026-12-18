@@ -2568,9 +2568,10 @@ int rj_internal_arith_v_cvt_scale_pk8_bf16_bf8_w32_gfx1250(uint64_t flags, uint3
 // nearest-even and writes the HIGH_D half, preserving the other half. PK F32 uses A/B data and C
 // scale; PK F16/BF16 uses both halves of A and B scale. SR uses A data (low half for F16/BF16), B
 // seed and C scale in source-significand precision, writing the CVT_BYTE_* destination byte while
-// preserving the others. Each operand uses one VGPR. Source denormals honor
-// FP_FLUSH_INPUT_DENORMALS before scaling, and FP16_OVFL saturates finite overflow and +/-Inf to
-// max finite; other guest FP controls in flags or unsupported instruction_flags return
+// preserving the others. Each operand uses one VGPR. ABS precedes NEG on each data operand.
+// A's modifiers apply to both elements when A is paired. Only PK F32 accepts B modifiers.
+// Source denormals honor FP_FLUSH_INPUT_DENORMALS before scaling. FP16_OVFL saturates finite
+// overflow and +/-Inf to max finite. Unsupported guest FP controls or instruction flags return
 // RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS and leave D unchanged. bit_exact_strict_with_fp_status
 // succeeds on BF16-source PK/SR forms (zero TRAPSTS across all 8 Wave 4A MODE presets on MI350X)
 // and returns RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS on F32/F16-source forms (which latch
@@ -2670,10 +2671,11 @@ int rj_internal_arith_v_cvt_scalef32_sr_bf8_bf16_w64_gfx950(uint64_t flags, uint
 // nearest-even rounding. PK F32 takes A/B data and C scale; PK F16/BF16 takes the two halves of A
 // and B scale. SR takes A data, B seed, and C scale in source significand precision; SR F32
 // consumes two VGPRs in A, while SR F16/BF16 consumes both halves of one VGPR. Other operands each
-// consume one VGPR. The second SR element uses seed (B<<1)^((B>>31)?197:0). Source denormals honor
-// FP_FLUSH_INPUT_DENORMALS before scaling, and RJ_INTERNAL_ARITH_FP16_OVFL is accepted and ignored;
-// other guest FP controls in flags or unsupported instruction_flags (including
-// RJ_INTERNAL_ARITH_ALU_CLAMP; only CVT_BYTE_* is accepted) return
+// consume one VGPR. The second SR element uses seed (B<<1)^((B>>31)?197:0). ABS precedes NEG on
+// each data operand. A's modifiers apply to both elements when A is paired. Only PK F32 accepts B
+// modifiers. Source denormals honor FP_FLUSH_INPUT_DENORMALS before scaling.
+// RJ_INTERNAL_ARITH_FP16_OVFL is accepted and ignored. Unsupported guest FP controls or
+// instruction flags (including RJ_INTERNAL_ARITH_ALU_CLAMP) return
 // RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS and leave D unchanged. bit_exact_strict_with_fp_status
 // succeeds only on PK_FP4_BF16 (zero TRAPSTS across all 8 Wave 4A MODE presets on MI350X) and
 // returns RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS on F32/F16-source forms and SR_PK_FP4_BF16

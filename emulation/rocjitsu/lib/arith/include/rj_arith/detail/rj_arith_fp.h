@@ -3173,7 +3173,9 @@ int rj_internal_arith_v_fma_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             const uint32_t *const *c,
                                             [[maybe_unused]] uint32_t *excp_flag_user);
 // CDNA reciprocal/root arithmetic for gfx942 and Wave32-only gfx1250 inherits
-// Rocjitsu's host-double model; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Rocjitsu's host-double model. On gfx942, bit_exact_best_effort uses the TRANS
+// model for effective positive normal inputs with no output scale or effective clamp.
+// bit_exact_strict and bit_exact_strict_with_fp_status are
 // unsupported (gfx950 uses dedicated _gfx950 entry points below). All honor guest input flushing;
 // RCP also honors output flushing. Root cores preserve output denormals. NaNs retain sign/payload:
 // gfx942 preserves signaling inputs with IEEE clear; IEEE set and gfx1250 quiet them. Output

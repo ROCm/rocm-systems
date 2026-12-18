@@ -48,7 +48,8 @@ template <int Width, int Lanes> Registers<10, Lanes> make_fp_inputs() {
 template <int Width, bool Packed = false, int Lanes>
 void expect_fp_result(const Registers<10, Lanes> &input, const Registers<10, Lanes> &result,
                       const Registers<10, Lanes> &expected, uint64_t exec_mask, int aliasing_offset,
-                      uint64_t instruction_flags, uint64_t semantics, double atol, double rtol) {
+                      uint64_t instruction_flags, uint64_t semantics, double atol, double rtol,
+                      uint64_t relaxed_lanes = 0, double relaxed_rtol = 0) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(!Packed || Width == 16);
   constexpr int register_count = Width == 64 ? 2 : 1;
@@ -69,7 +70,7 @@ void expect_fp_result(const Registers<10, Lanes> &input, const Registers<10, Lan
     for (int output_half = half; output_half < half + (Packed ? 2 : 1); ++output_half) {
       expect_fp(read_fp(result.v + aliasing_offset, lane, Width, output_half),
                 read_fp(expected.v + aliasing_offset, lane, Width, output_half), Width, semantics,
-                atol, rtol);
+                atol, (relaxed_lanes >> lane) & 1 ? relaxed_rtol : rtol);
     }
   }
 }

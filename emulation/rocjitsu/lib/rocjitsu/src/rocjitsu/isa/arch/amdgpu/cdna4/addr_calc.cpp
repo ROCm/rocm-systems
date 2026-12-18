@@ -54,18 +54,17 @@ void ds_calculate_addresses(const DsMachineInst &inst, amdgpu::Wavefront &wf,
     wf.report_undefined_behavior("LDS transpose load requires a full or empty EXEC mask");
   }
 
-  // The B64 forms require eight-byte addresses, including the immediate offset.
-  // The manual does not specify a numerical alignment for the packed B96 form;
-  // do not infer twelve- or sixteen-byte alignment from its payload width.
-  if (!b64) {
-    return;
-  }
+  const uint64_t lds_base = wf.lds_base();
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (!(d.exec_mask & (uint64_t{1} << lane))) {
       continue;
     }
-    const uint64_t address = d.per_lane_addr[lane] - wf.lds_base();
-    if (address & 7) {
+    const uint64_t address = d.per_lane_addr[lane] - lds_base;
+    // On gfx950, the packed B96 load rounds the LDS address down after
+    // adding the immediate offset. The request still reads twelve bytes.
+    if (!b64) {
+      d.per_lane_addr[lane] = lds_base + (address & ~uint64_t{15});
+    } else if (address & 7) {
       wf.report_undefined_behavior(std::format(
           "LDS transpose load requires an 8-byte-aligned address (lane {} address={:#x})", lane,
           address));

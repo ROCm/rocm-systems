@@ -767,7 +767,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     ):
         func += '_gfx942'
     inputs = ', '.join([src[0]] + ['&' + operand for operand in src[1:]])
-    # Older word-valued half arithmetic clears the unused high half. Ordinary
+    # The high-half defaults apply outside the measured exceptions. Ordinary
     # true16 MAD preserves it; CDNA legacy MAD and other CDNA half results clear it.
     preserve_high = (
         arch in ('cdna2', 'cdna3', 'cdna4')
@@ -1031,7 +1031,7 @@ def gen_bitop3(ctx: ExecuteContext) -> str | None:
         ]
     func = 'rj_internal_arith_' + mnemonic.lower()
     if half:
-        bridge = f'execute_integer16<3, {str(arch == "cdna4").lower()}>'
+        bridge = 'execute_integer16<3, false>'
         inputs = ', '.join([ctx.src_ops[0]] + ['&' + src for src in ctx.src_ops[1:]])
     else:
         bridge = 'execute_ternary32'

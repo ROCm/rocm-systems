@@ -12440,6 +12440,21 @@ class CodeGenerator:
                                 and inst.name.startswith('V_MFMA_I32_')
                                 and mfma_blocks == 1
                             )
+                            # In single-block reduced-precision floating MFMA,
+                            # gfx950 captures use the original B lanes for BLGP=1.
+                            ignore_blgp = (
+                                arch == 'cdna4'
+                                and mfma_blocks == 1
+                                and inst.name.startswith('V_MFMA_F32_')
+                                and inst.name.endswith(
+                                    ('_F16', '_BF16', '_FP8', '_BF8')
+                                )
+                            )
+                            blgp = (
+                                'static_cast<uint8_t>(inst_.blgp == 1 ? 0 : inst_.blgp)'
+                                if ignore_blgp
+                                else 'static_cast<uint8_t>(inst_.blgp)'
+                            )
                             if single_batch_gfx950_i8:
                                 public_members.append(
                                     cgen.Line(
@@ -12456,7 +12471,7 @@ class CodeGenerator:
                                     cgen.Line(
                                         'amdgpu::MfmaBroadcast mfma_broadcast() const {'
                                         'return {static_cast<uint8_t>(inst_.cbsz), '
-                                        'static_cast<uint8_t>(inst_.abid), static_cast<uint8_t>(inst_.blgp), '
+                                        f'static_cast<uint8_t>(inst_.abid), {blgp}, '
                                         f'{rows if adjacent_blocks else 0}, {str(gfx950_f32).lower()}'
                                         '};}'
                                     )
@@ -14642,11 +14657,19 @@ class CodeGenerator:
                             'if (src2.is_vgpr()) src2.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 2)); '
                             'vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 3)); }'
                         )
-                    # Ordinary OPSEL selects the half written; GFX9 legacy F16
-                    # low-half writes also zero the high half. Other GFX10
-                    # 16-bit destinations preserve the bytes outside their mask.
+                    from amdisa.codegen.execute.rj_arith_vector import (
+                        CDNA_VOP3_INTEGER16_PRESERVE_HIGH,
+                    )
+
+                    # OPSEL chooses the destination half for these instructions.
+                    # Legacy F16 low-half writes still clear the high half.
+                    cdna_integer16_preserves = (
+                        self.isa_spec.arch_name in ('cdna2', 'cdna3', 'cdna4')
+                        and inst.name in CDNA_VOP3_INTEGER16_PRESERVE_HIGH
+                    )
                     vop3_opsel_dst = enc.enc_name.upper() == 'ENC_VOP3' and (
                         inst.name in _PRESERVING_VOP3_OPSEL
+                        or cdna_integer16_preserves
                         or inst.name in _LEGACY_F16_VOP3_OPSEL
                         # The legacy GFX10 selection executor writes OPSEL's half
                         # directly; rj-arith publication uses this operand mask.
@@ -14704,6 +14727,16 @@ class CodeGenerator:
                                         f'amdgpu::SRC_SDWA) {{ {statement} }}'
                                     )
                                 ctor_body_parts.append(statement)
+                    if (
+                        self.isa_spec.arch_name == 'cdna4'
+                        and enc.enc_name.upper() == 'ENC_VOP3'
+                        and inst.name == 'V_BITOP3_B16'
+                    ):
+                        # CDNA4 BITOP3_B16 writes the low half regardless of OPSEL.
+                        ctor_body_parts.append(
+                            'vdst.set_register_byte_mask(0x3);'
+                            'vdst.set_preserve_unwritten_bytes();'
+                        )
                     # Select the lane inline format after literal/DPP/SDWA
                     # fixups. CDNA5 BF16 retains the FP32 carrier so OPSEL can
                     # select its upper half; earlier numeric BF16 uses BF16.

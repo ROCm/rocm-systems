@@ -2140,8 +2140,8 @@ class CdnaProfile(_AmdgpuProfileBase):
     @property
     def uses_true16_vop3_opsel(self) -> bool:
         # CDNA VOP3 OP_SEL uses bits [0:2] for source half selection and
-        # bit [3] for destination half selection. Low-destination writes
-        # zero the upper half; see the CDNA ISA OP_SEL field description.
+        # bit [3] for destination half selection. Whether a low-half write
+        # preserves the upper half is determined by the instruction.
         return True
 
     @property

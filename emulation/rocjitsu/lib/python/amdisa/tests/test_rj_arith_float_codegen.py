@@ -3194,6 +3194,10 @@ def test_scaled_narrow_gfx950_bindings_and_gates():
         )
         assert f'!(wf.{expected_denorm}() & 1)' in body
         assert other_denorm not in body
+        assert '((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u)' in body
+        assert '((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u)' in body
+        assert ('RJ_INTERNAL_ARITH_ALU_ABS_B' in body) == (f32 and not stochastic)
+        assert ('RJ_INTERNAL_ARITH_ALU_NEG_B' in body) == (f32 and not stochastic)
         source_bytes = '0x3' if stochastic and not f32 and not fp4 else '0xF'
         assert f'{source_bytes}, destination_bytes' in body
         if not f32 and source_bytes == '0xF':
@@ -3658,6 +3662,8 @@ def test_host_model_float_dot_bindings(arch):
                     else:
                         assert 'const uint64_t modifiers = 0;' in body
                     assert ', d, ' in body
+                elif arch == 'cdna4' and fmt == 'BF16':
+                    assert 'const unsigned narrow_sources = 0;' in body
                 else:
                     assert 'pk16_src_needs_narrowing' in body
 
