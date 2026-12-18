@@ -59,18 +59,15 @@ class OFITransport {
 
   ~OFITransport();
 
-  void initTransport(int num_queues, BackendProxy* proxy,
-                     void* heap_base, size_t heap_size);
+  void initTransport(int num_queues, BackendProxy* proxy, void* heap_base, size_t heap_size);
 
   void finalizeTransport();
 
   void insertRequest(const queue_element_t* element, int queue_id);
 
   void createNewTeam(Backend* backend_handle, Team* parent_team,
-                     const TeamInfo& team_info_wrt_parent,
-                     const TeamInfo& team_info_wrt_world,
-                     int num_pes, int my_pe_in_new_team,
-                     rocshmem_team_t* new_team);
+                     const TeamInfo& team_info_wrt_parent, const TeamInfo& team_info_wrt_world,
+                     int num_pes, int my_pe_in_new_team, rocshmem_team_t* new_team);
 
   void global_exit(int status);
 
@@ -94,31 +91,28 @@ class OFITransport {
   bool processElement(const queue_element_t& elem, int queue_id);
 
   /* Returns false on EAGAIN; caller must retry after pollCompletions. */
-  bool putMem(void* dst, void* src, int size, int pe, int ctx_id,
-              volatile char* status, bool blocking);
-  bool getMem(void* dst, void* src, int size, int pe, int ctx_id,
-              volatile char* status, bool blocking);
-  void amoFOP(void* dst, void* result, void* val, int pe, int ctx_id,
-              volatile char* status, ROCSHMEM_OP op, ro_net_types type);
-  void amoFCAS(void* dst, void* result, void* val, void* cond, int pe,
-               int ctx_id, volatile char* status, ro_net_types type);
+  bool putMem(void* dst, void* src, int size, int pe, int ctx_id, volatile char* status,
+              bool blocking);
+  bool getMem(void* dst, void* src, int size, int pe, int ctx_id, volatile char* status,
+              bool blocking);
+  void amoFOP(void* dst, void* result, void* val, int pe, int ctx_id, volatile char* status,
+              ROCSHMEM_OP op, ro_net_types type);
+  void amoFCAS(void* dst, void* result, void* val, void* cond, int pe, int ctx_id,
+               volatile char* status, ro_net_types type);
 
   void barrierImpl(ROOFITeam* team);
 
-  void barrier(int ctx_id, volatile char* status, bool do_quiet,
-               ROOFITeam* team);
-  void team_reduction(void* dst, void* src, int count, int ctx_id,
-                      ROOFITeam* team, ROCSHMEM_OP op, ro_net_types type,
+  void barrier(int ctx_id, volatile char* status, bool do_quiet, ROOFITeam* team);
+  void team_reduction(void* dst, void* src, int count, int ctx_id, ROOFITeam* team, ROCSHMEM_OP op,
+                      ro_net_types type, volatile char* status);
+  void team_reduce_scatter(void* dst, void* src, int nreduce, int ctx_id, ROOFITeam* team,
+                           ROCSHMEM_OP op, ro_net_types type, volatile char* status);
+  void team_broadcast(void* dst, void* src, int size, int ctx_id, ROOFITeam* team, int pe_root,
                       volatile char* status);
-  void team_reduce_scatter(void* dst, void* src, int nreduce, int ctx_id,
-                           ROOFITeam* team, ROCSHMEM_OP op, ro_net_types type,
-                           volatile char* status);
-  void team_broadcast(void* dst, void* src, int size, int ctx_id,
-                      ROOFITeam* team, int pe_root, volatile char* status);
-  void alltoall(void* dst, void* src, int size, int ctx_id, ROOFITeam* team,
-                ro_net_types type, volatile char* status);
-  void fcollect(void* dst, void* src, int size, int ctx_id, ROOFITeam* team,
-                ro_net_types type, volatile char* status);
+  void alltoall(void* dst, void* src, int size, int ctx_id, ROOFITeam* team, ro_net_types type,
+                volatile char* status);
+  void fcollect(void* dst, void* src, int size, int ctx_id, ROOFITeam* team, ro_net_types type,
+                volatile char* status);
   void quiet(int ctx_id, volatile char* status);
 
   void pollCompletions();
@@ -134,28 +128,27 @@ class OFITransport {
   static fi_op convertOp(ROCSHMEM_OP op);
   static size_t datatypeSize(ro_net_types type);
 
-  static void applyOp(void* dst, const void* src, int count,
-                      ROCSHMEM_OP op, ro_net_types type);
+  static void applyOp(void* dst, const void* src, int count, ROCSHMEM_OP op, ro_net_types type);
 
   OFIRequest* allocRequest();
 
   struct fid_fabric* fabric_{nullptr};
   struct fid_domain* domain_{nullptr};
-  struct fid_av*     av_{nullptr};
-  struct fid_cq*     cq_{nullptr};
-  struct fid_ep*     ep_{nullptr};
-  struct fid_mr*     heap_mr_{nullptr};
+  struct fid_av* av_{nullptr};
+  struct fid_cq* cq_{nullptr};
+  struct fid_ep* ep_{nullptr};
+  struct fid_mr* heap_mr_{nullptr};
 
   int my_pe_{-1};
   int num_pes_{-1};
   void* local_heap_base_{nullptr};
-  bool  needs_local_mr_{false};
+  bool needs_local_mr_{false};
 
   std::vector<fi_addr_t> peer_addrs_;
-  std::vector<uint64_t>  peer_keys_;
-  std::vector<uint64_t>  peer_bases_;
+  std::vector<uint64_t> peer_keys_;
+  std::vector<uint64_t> peer_bases_;
 
-  std::vector<int>                       outstanding_;
+  std::vector<int> outstanding_;
   std::vector<std::vector<volatile char*>> waiting_quiet_;
 
   std::queue<std::pair<queue_element_t, int>> pending_q_;
@@ -167,12 +160,12 @@ class OFITransport {
 
   std::atomic<uint64_t> next_local_key_{1};
 
-  Queue*        queue_{nullptr};
-  Backend*      backend_{nullptr};
+  Queue* queue_{nullptr};
+  Backend* backend_{nullptr};
   BackendProxy* backend_proxy_{nullptr};
 
   std::atomic<bool> transport_up_{false};
-  std::thread       progress_thread_;
+  std::thread progress_thread_;
 
   static std::atomic<int> next_team_id_;
 
@@ -181,10 +174,10 @@ class OFITransport {
    *  bits 43-55       : team_id   (7 odd bits → up to 127 teams)
    *  bits 21-39       : peer2     (10 odd bits for second rank field)
    *  bits 1-19        : peer1/step (10 odd bits for first rank or step level) */
-  static constexpr uint64_t OFI_BARRIER_TAG  = 1ULL << 57;
-  static constexpr uint64_t OFI_GATHER_TAG   = 1ULL << 59;
-  static constexpr uint64_t OFI_BCAST_TAG    = 1ULL << 61;
-  static constexpr uint64_t OFI_RS_TAG       = 1ULL << 63;
+  static constexpr uint64_t OFI_BARRIER_TAG = 1ULL << 57;
+  static constexpr uint64_t OFI_GATHER_TAG  = 1ULL << 59;
+  static constexpr uint64_t OFI_BCAST_TAG   = 1ULL << 61;
+  static constexpr uint64_t OFI_RS_TAG      = 1ULL << 63;
 };
 
 }  // namespace rocshmem

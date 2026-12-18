@@ -28,8 +28,8 @@ namespace rocshmem {
 
 class ROOFIBackend : public Backend {
  public:
-  __device__ bool create_ctx(int64_t options, rocshmem_ctx_t *ctx);
-  __device__ void destroy_ctx(rocshmem_ctx_t *ctx);
+  __device__ bool create_ctx(int64_t options, rocshmem_ctx_t* ctx);
+  __device__ void destroy_ctx(rocshmem_ctx_t* ctx);
 };
 
 }  // namespace rocshmem

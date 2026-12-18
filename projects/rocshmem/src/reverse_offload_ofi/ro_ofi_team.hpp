@@ -34,8 +34,7 @@ class Backend;
 class ROOFITeam : public Team {
  public:
   ROOFITeam(Backend* handle, const TeamInfo& team_info_wrt_parent,
-            const TeamInfo& team_info_wrt_world, int num_pes, int my_pe,
-            int team_id);
+            const TeamInfo& team_info_wrt_world, int num_pes, int my_pe, int team_id);
 
   virtual ~ROOFITeam() = default;
 

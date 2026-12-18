@@ -41,63 +41,61 @@ class OFITransport;
  */
 class ROOFIHostContext : public Context {
  public:
-  __host__ ROOFIHostContext(Backend *b, int64_t options);
+  __host__ ROOFIHostContext(Backend* b, int64_t options);
 
   __host__ ~ROOFIHostContext();
 
-  __host__ void register_memory(void *ptr, size_t size);
+  __host__ void register_memory(void* ptr, size_t size);
 
-  __host__ void deregister_memory(void *ptr);
+  __host__ void deregister_memory(void* ptr);
 
   /**************************************************************************
    ****************************** HOST METHODS ******************************
    *************************************************************************/
 
   template <typename T>
-  __host__ void p(T *dest, T value, int pe);
+  __host__ void p(T* dest, T value, int pe);
 
   template <typename T>
-  __host__ T g(const T *source, int pe);
+  __host__ T g(const T* source, int pe);
 
   template <typename T>
-  __host__ void put(T *dest, const T *source, size_t nelems, int pe);
+  __host__ void put(T* dest, const T* source, size_t nelems, int pe);
 
   template <typename T>
-  __host__ void get(T *dest, const T *source, size_t nelems, int pe);
+  __host__ void get(T* dest, const T* source, size_t nelems, int pe);
 
   template <typename T>
-  __host__ void put_nbi(T *dest, const T *source, size_t nelems, int pe);
+  __host__ void put_nbi(T* dest, const T* source, size_t nelems, int pe);
 
   template <typename T>
-  __host__ void get_nbi(T *dest, const T *source, size_t nelems, int pe);
+  __host__ void get_nbi(T* dest, const T* source, size_t nelems, int pe);
 
-  __host__ void putmem(void *dest, const void *source, size_t nelems, int pe);
+  __host__ void putmem(void* dest, const void* source, size_t nelems, int pe);
 
-  __host__ void getmem(void *dest, const void *source, size_t nelems, int pe);
+  __host__ void getmem(void* dest, const void* source, size_t nelems, int pe);
 
-  __host__ void putmem_nbi(void *dest, const void *source, size_t nelems,
-                           int pe);
+  __host__ void putmem_nbi(void* dest, const void* source, size_t nelems, int pe);
 
-  __host__ void getmem_nbi(void *dest, const void *source, size_t nelems,
-                           int pe);
+  __host__ void getmem_nbi(void* dest, const void* source, size_t nelems, int pe);
 
   template <typename T>
-  __host__ void amo_add(void *dst, T value, int pe);
+  __host__ void amo_add(void* dst, T value, int pe);
 
   template <typename T>
-  __host__ void amo_cas(void *dst, T value, T cond, int pe);
+  __host__ void amo_cas(void* dst, T value, T cond, int pe);
 
   template <typename T>
-  __host__ T amo_fetch_add(void *dst, T value, int pe);
+  __host__ T amo_fetch_add(void* dst, T value, int pe);
 
   template <typename T>
-  __host__ T amo_fetch_cas(void *dst, T value, T cond, int pe);
+  __host__ T amo_fetch_cas(void* dst, T value, T cond, int pe);
 
   __host__ void fence();
 
   __host__ void quiet();
 
-  __host__ void *shmem_ptr(const void *dest, int pe);
+  __host__ void* shmem_ptr(const void* dest, int pe);
 
   __host__ void barrier_all();
 
@@ -111,98 +109,87 @@ class ROOFIHostContext : public Context {
 
   __host__ void sync_on_stream(rocshmem_team_t team, hipStream_t stream);
 
-  __host__ void alltoallmem_on_stream(rocshmem_team_t team, void *dest,
-                                      const void *source, size_t nelems,
-                                      hipStream_t stream);
+  __host__ void alltoallmem_on_stream(rocshmem_team_t team, void* dest, const void* source,
+                                      size_t nelems, hipStream_t stream);
 
-  __host__ void broadcastmem_on_stream(rocshmem_team_t team, void *dest,
-                                       const void *source, size_t nelems,
-                                       int pe_root, hipStream_t stream);
+  __host__ void broadcastmem_on_stream(rocshmem_team_t team, void* dest, const void* source,
+                                       size_t nelems, int pe_root, hipStream_t stream);
 
-  __host__ void getmem_on_stream(void *dest, const void *source, size_t nelems,
-                                 int pe, hipStream_t stream);
+  __host__ void getmem_on_stream(void* dest, const void* source, size_t nelems, int pe,
+                                 hipStream_t stream);
 
-  __host__ void putmem_on_stream(void *dest, const void *source, size_t nelems,
-                                 int pe, hipStream_t stream);
+  __host__ void putmem_on_stream(void* dest, const void* source, size_t nelems, int pe,
+                                 hipStream_t stream);
 
-  __host__ void putmem_signal_on_stream(void *dest, const void *source,
-                                        size_t nelems, uint64_t *sig_addr,
-                                        uint64_t signal, int sig_op, int pe,
+  __host__ void putmem_signal_on_stream(void* dest, const void* source, size_t nelems,
+                                        uint64_t* sig_addr, uint64_t signal, int sig_op, int pe,
                                         hipStream_t stream);
 
-  __host__ void signal_add_on_stream(uint64_t *sig_addr, uint64_t signal,
-                                     int pe, hipStream_t stream);
+  __host__ void signal_add_on_stream(uint64_t* sig_addr, uint64_t signal, int pe,
+                                     hipStream_t stream);
 
-  __host__ void signal_set_on_stream(uint64_t *sig_addr, uint64_t signal,
-                                     int pe, hipStream_t stream);
+  __host__ void signal_set_on_stream(uint64_t* sig_addr, uint64_t signal, int pe,
+                                     hipStream_t stream);
 
-  __host__ uint64_t signal_fetch(const uint64_t *sig_addr);
+  __host__ uint64_t signal_fetch(const uint64_t* sig_addr);
 
-  __host__ void signal_wait_until(uint64_t *sig_addr, int cmp,
-                                  uint64_t cmp_value);
+  __host__ void signal_wait_until(uint64_t* sig_addr, int cmp, uint64_t cmp_value);
 
-  __host__ void signal_wait_until_on_stream(uint64_t *sig_addr, int cmp,
-                                            uint64_t cmp_value,
+  __host__ void signal_wait_until_on_stream(uint64_t* sig_addr, int cmp, uint64_t cmp_value,
                                             hipStream_t stream);
 
   __host__ void sync_all();
 
   template <typename T, ROCSHMEM_OP Op>
-  __host__ int reduce_scatter(rocshmem_team_t team, T *dest, const T *source,
-                              int nreduce);
+  __host__ int reduce_scatter(rocshmem_team_t team, T* dest, const T* source, int nreduce);
 
   template <typename T, ROCSHMEM_OP Op>
-  __host__ int reduce_on_stream(rocshmem_team_t team, T *dest, const T *source,
-                                int nreduce, hipStream_t stream);
+  __host__ int reduce_on_stream(rocshmem_team_t team, T* dest, const T* source, int nreduce,
+                                hipStream_t stream);
 
   __host__ void sync(rocshmem_team_t team);
 
   __host__ void barrier(rocshmem_team_t team);
 
   template <typename T>
-  __host__ void broadcast(T *dest, const T *source, int nelems, int pe_root,
-                          int pe_start, int log_pe_stride, int pe_size,
-                          long *p_sync);  // NOLINT(runtime/int)
+  __host__ void broadcast(T* dest, const T* source, int nelems, int pe_root, int pe_start,
+                          int log_pe_stride, int pe_size,
+                          long* p_sync);  // NOLINT(runtime/int)
 
   template <typename T>
-  __host__ void broadcast(rocshmem_team_t team, T *dest, const T *source,
-                          int nelems, int pe_root);
+  __host__ void broadcast(rocshmem_team_t team, T* dest, const T* source, int nelems, int pe_root);
 
   template <typename T>
-  __host__ void wait_until(T *ivars, int cmp, T val);
+  __host__ void wait_until(T* ivars, int cmp, T val);
 
   template <typename T>
-  __host__ void wait_until_all(T *ivars, size_t nelems, const int *status,
-                               int cmp, T val);
+  __host__ void wait_until_all(T* ivars, size_t nelems, const int* status, int cmp, T val);
 
   template <typename T>
-  __host__ size_t wait_until_any(T *ivars, size_t nelems, const int *status,
-                                 int cmp, T val);
+  __host__ size_t wait_until_any(T* ivars, size_t nelems, const int* status, int cmp, T val);
 
   template <typename T>
-  __host__ size_t wait_until_some(T *ivars, size_t nelems, size_t *indices,
-                                  const int *status, int cmp, T val);
+  __host__ size_t wait_until_some(T* ivars, size_t nelems, size_t* indices, const int* status,
+                                  int cmp, T val);
 
   template <typename T>
-  __host__ void wait_until_all_vector(T *ivars, size_t nelems,
-                                      const int *status, int cmp, T *vals);
+  __host__ void wait_until_all_vector(T* ivars, size_t nelems, const int* status, int cmp, T* vals);
 
   template <typename T>
-  __host__ size_t wait_until_any_vector(T *ivars, size_t nelems,
-                                        const int *status, int cmp, T *vals);
+  __host__ size_t wait_until_any_vector(T* ivars, size_t nelems, const int* status, int cmp,
+                                        T* vals);
 
   template <typename T>
-  __host__ size_t wait_until_some_vector(T *ivars, size_t nelems,
-                                         size_t *indices, const int *status,
-                                         int cmp, T *vals);
+  __host__ size_t wait_until_some_vector(T* ivars, size_t nelems, size_t* indices,
+                                         const int* status, int cmp, T* vals);
 
   template <typename T>
-  __host__ int test(T *ivars, int cmp, T val);
+  __host__ int test(T* ivars, int cmp, T val);
 
  private:
-  void submit_blocking(queue_element_t *elem);
+  void submit_blocking(queue_element_t* elem);
 
-  OFITransport *transport_{nullptr};
+  OFITransport* transport_{nullptr};
 
   int ctx_id_{0};
 
