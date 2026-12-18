@@ -957,7 +957,8 @@ bool RocJpegStreamParser::CheckMultiScanHeader(const uint8_t *scan_header) {
  * Walks the stream from the first scan's entropy-coded data to the EOI marker,
  * or to the end of the stream. Between scans only marker segments may appear,
  * each with a length that fits in the stream, and a second frame header or SOI
- * is invalid. Every scan header is checked with CheckMultiScanHeader, every scan
+ * is invalid. DHT, DQT and DRI segments get the same checks as before the first
+ * scan. Every scan header is checked with CheckMultiScanHeader, every scan
  * must carry entropy-coded data, and every frame component must be coded by one
  * of the scans.
  *
@@ -1035,6 +1036,15 @@ bool RocJpegStreamParser::ParseRemainingScans() {
             in_scan = true;
             scan_has_data = false;
         } else {
+            if (marker == DHT || marker == DQT || marker == DRI) {
+                // The parsers start at the segment length, like in ParseJpegStream.
+                // Tables they store don't matter, since this stream fails to parse.
+                stream_ = p;
+                const bool segment_valid = marker == DHT ? ParseDHT() : (marker == DQT ? ParseDQT() : ParseDRI());
+                if (!segment_valid) {
+                    return false;
+                }
+            }
             in_scan = false;
         }
         p += length;

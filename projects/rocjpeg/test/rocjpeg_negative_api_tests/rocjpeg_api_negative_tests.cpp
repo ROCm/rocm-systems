@@ -1670,9 +1670,10 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
     }
     // A multi-scan stream that is corrupt stays invalid: cut right after its first scan header, so the scan has no coded
     // data, without quantization tables, with its later scans cut off so that components are never coded, with a
-    // later scan header cut short, or with no coded data after its last scan header.
+    // later scan header cut short, with no coded data after its last scan header, or with a malformed table or
+    // restart-interval segment between scans.
     struct CorruptMultiScanCase {
-        const char *name;
+        std::string name;
         std::vector<uint8_t> data;
     };
     std::vector<CorruptMultiScanCase> corrupt_multi_scan_cases;
@@ -1715,6 +1716,21 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
     corrupt_multi_scan_cases.push_back({"cut after its third scan header", empty_last_scan});
     empty_last_scan.insert(empty_last_scan.end(), {0xFF, 0xD9});
     corrupt_multi_scan_cases.push_back({"with EOI right after its third scan header", empty_last_scan});
+    // Table and restart-interval segments between scans get the same checks as before the first scan.
+    const struct {
+        const char *name;
+        std::vector<uint8_t> segment;
+    } malformed_later_segments[] = {
+        {"a DHT segment without its code counts", {0xFF, 0xC4, 0x00, 0x03, 0x00}},
+        {"a DQT segment without its table", {0xFF, 0xDB, 0x00, 0x03, 0x00}},
+        {"a DRI segment of length 5", {0xFF, 0xDD, 0x00, 0x05, 0x00, 0x01, 0x00}},
+    };
+    for (const auto &malformed : malformed_later_segments) {
+        std::vector<uint8_t> data(multi_scan.begin(), multi_scan.begin() + second_dht_offset);
+        data.insert(data.end(), malformed.segment.begin(), malformed.segment.end());
+        data.insert(data.end(), multi_scan.begin() + second_dht_offset, multi_scan.end());
+        corrupt_multi_scan_cases.push_back({std::string("with ") + malformed.name + " before its second scan", data});
+    }
     for (const CorruptMultiScanCase &corrupt_case : corrupt_multi_scan_cases) {
         rocjpeg_status = rocJpegStreamParse(corrupt_case.data.data(), corrupt_case.data.size(), rocjpeg_stream_handle_);
         if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {
