@@ -29,6 +29,8 @@
 #include "lib/rocprofiler-sdk/context/domain.hpp"
 #include "lib/rocprofiler-sdk/hip/hip.hpp"
 #include "lib/rocprofiler-sdk/hip/utils.hpp"
+#include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
+#include "lib/rocprofiler-sdk/range_replay/replay_callbacks.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/tracing/tracing.hpp"
 
@@ -179,6 +181,7 @@ rccl_api_impl<TableIdx, OpIdx>::functor(Args... args)
 
     if(callback_contexts.empty() && buffered_contexts.empty())
     {
+        range_replay::scoped_rccl_api_call _rccl_scope{};
         [[maybe_unused]] auto _ret = exec(info_type::get_table_func(), std::forward<Args>(args)...);
         if constexpr(!std::is_void<RetT>::value)
             return _ret;
@@ -228,7 +231,10 @@ rccl_api_impl<TableIdx, OpIdx>::functor(Args... args)
     // decrement the reference count before invoking
     corr_id->sub_ref_count();
 
-    auto _ret = exec(info_type::get_table_func(), std::forward<Args>(args)...);
+    auto _ret = [&]() {
+        range_replay::scoped_rccl_api_call _rccl_scope{};
+        return exec(info_type::get_table_func(), std::forward<Args>(args)...);
+    }();
 
     // record the end timestamp as close to the function call as possible
     if(!buffered_contexts.empty())
@@ -367,6 +373,8 @@ should_wrap_functor(rocprofiler_callback_tracing_kind_t _callback_domain,
                     rocprofiler_buffer_tracing_kind_t   _buffered_domain,
                     int                                 _operation)
 {
+    if(range_replay::has_registered_range_replay_context()) return true;
+
     // we loop over all the *registered* contexts and see if any of them, at any point in time,
     // might require callback or buffered API tracing
     for(const auto& itr : context::get_registered_contexts())
