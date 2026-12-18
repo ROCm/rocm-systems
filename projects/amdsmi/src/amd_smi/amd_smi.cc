@@ -1878,6 +1878,9 @@ amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle processo
     get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
   }
 
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
+
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -3250,6 +3253,9 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
   }
 
   get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
+
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
 
   auto tmp_num_of_compute_units = uint32_t(0);
   status = rsmi_wrapper(amd::smi::rsmi_dev_number_of_computes_get, processor_handle, 0,
