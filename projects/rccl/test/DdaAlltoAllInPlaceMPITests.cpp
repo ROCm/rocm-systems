@@ -21,7 +21,7 @@
  *
  * LL128UpTo64MiBKeepsData runs the 24, 32 and 64 MiB totals on the tables whose AlltoAll LL128 ceiling
  * reaches 64 MiB (gfx1250 SPX): each must take LL128 and move every byte exactly. It skips only when a
- * user-set RCCL_DDA_FABRIC_BUFFER_SIZE leaves the scratch slot too small for a 64 MiB total.
+ * user-set RCCL_DDA_FABRIC_LL128_BUFFER_SIZE leaves the LL128 slot too small for a 64 MiB total.
  */
 
 #ifdef MPI_TESTS_ENABLED
@@ -213,13 +213,13 @@ TEST_F(DdaAlltoAllInPlaceMPI, LL128UpTo64MiBKeepsData)
     {
         GTEST_SKIP() << skip;
     }
-    // Only a user-set RCCL_DDA_FABRIC_BUFFER_SIZE may leave the LL128 slot too small for a 64 MiB total.
+    // Only a user-set RCCL_DDA_FABRIC_LL128_BUFFER_SIZE may leave the LL128 slot too small for a 64 MiB total.
     const size_t topPerPeer = topTotal / static_cast<size_t>(nRanks_) / 16 * 16;
     const bool slotFits
         = ncclAllToAllDdaFabricLL128Eligible(comm, nullptr, nullptr, topPerPeer / sizeof(float), ncclFloat32);
-    const bool bufferSizeSet = std::getenv("RCCL_DDA_FABRIC_BUFFER_SIZE") != nullptr;
+    const bool bufferSizeSet = std::getenv("RCCL_DDA_FABRIC_LL128_BUFFER_SIZE") != nullptr;
     const std::string slotSkip = mpiCoordinatedSkipReason(
-        bufferSizeSet && !slotFits, "RCCL_DDA_FABRIC_BUFFER_SIZE leaves no room for a 64 MiB AlltoAll LL128 total");
+        bufferSizeSet && !slotFits, "RCCL_DDA_FABRIC_LL128_BUFFER_SIZE leaves no room for a 64 MiB AlltoAll LL128 total");
     if(!slotSkip.empty())
     {
         GTEST_SKIP() << slotSkip;

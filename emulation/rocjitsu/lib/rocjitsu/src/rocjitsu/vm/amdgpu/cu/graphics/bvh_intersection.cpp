@@ -15,10 +15,9 @@
 
 namespace rocjitsu::amdgpu {
 
-util::Result prepare_gfx11_bvh_intersection(Wavefront &wf, VectorMemState &state,
-                                            uint32_t descriptor, uint32_t destination,
-                                            uint32_t address, const uint32_t *nsa, bool wide,
-                                            bool a16, bool valid_encoding) {
+util::Result prepare_bvh_intersection(Wavefront &wf, VectorMemState &state, uint32_t descriptor,
+                                      uint32_t destination, const ImageAddressRegisters &registers,
+                                      bool wide, bool a16, bool valid_encoding) {
   const auto fail = [&](const char *detail) {
     wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue,
                                           detail);
@@ -37,13 +36,15 @@ util::Result prepare_gfx11_bvh_intersection(Wavefront &wf, VectorMemState &state
   }
   const uint64_t base = (word[0] | (uint64_t(word[1] & 255) << 32)) << 8;
   auto access = std::make_unique<BvhIntersectionAccess>();
+  access->controls.gfx12 = wf.cu().arch() == IsaFamily::Rdna4;
+  access->controls.sort_triangles_first = access->controls.gfx12 && (word[1] & (1u << 20));
+  access->controls.box_node_64b = access->controls.gfx12 && (word[3] & (1u << 20));
   access->controls.pointer_flags = gfx11_bvh_pointer_flags_enabled(word[3]);
   access->controls.grow = uint8_t(word[1] >> 23);
   access->controls.sort = (word[1] >> 21) & 3;
   access->controls.sort_enabled = word[1] >> 31;
   access->controls.barycentrics = bool(word[3] & (1u << 24));
 
-  const auto registers = gfx11_bvh_registers(wide, a16, address, nsa);
   const unsigned extent = 1u + wide, origin = extent + 1, direction = origin + 3;
   state.wf_size = wf.wf_size();
   state.wg_id = wf.wg_id();

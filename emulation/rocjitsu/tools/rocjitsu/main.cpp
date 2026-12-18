@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -88,8 +89,44 @@ namespace {
 constexpr int kDaemonReadyTimeoutMs = 30'000;
 constexpr uint32_t kMaxProcessGridWorldSize = 4096;
 
+// A native daemon cannot intercept libc closing a standard slot.
+// Keep readiness and private files above stderr for its full lifetime.
+// Only the server owns this table. Leave the application's slots alone.
+bool prepare_daemon_stdio(int &ready_fd) {
+  if (ready_fd >= 0 && ready_fd <= STDERR_FILENO) {
+    int moved = fcntl(ready_fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (moved < 0)
+      return false;
+    close(ready_fd);
+    ready_fd = moved;
+  }
+  for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd) {
+    if (fcntl(fd, F_GETFD) >= 0)
+      continue;
+    if (errno != EBADF)
+      return false;
+    const int slot = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (slot < 0)
+      return false;
+    if (slot != fd) {
+      close(slot);
+      errno = EBUSY;
+      return false;
+    }
+  }
+  return true;
+}
+
 int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, const char *config_path,
                       const std::string &socket_path, int ready_fd, bool trace_fabric_effects) {
+  if (!prepare_daemon_stdio(ready_fd)) {
+    const int error = errno;
+    if (ready_fd >= 0)
+      close(ready_fd);
+    std::cerr << std::format("rocjitsu: failed to prepare daemon descriptors: {}\n",
+                             strerror(error));
+    return 1;
+  }
   sigset_t daemon_signals;
   sigemptyset(&daemon_signals);
   sigaddset(&daemon_signals, SIGINT);
