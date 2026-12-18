@@ -7,6 +7,7 @@ set(ROCPROFILER_LIB_KERNEL_REPLAY_HEADERS
     local_context.hpp
     memory_snapshot.hpp
     memory_tracker.hpp
+    rccl_collective.hpp
     replay_callbacks.hpp
     restore_policy.hpp
     snapshot-plan.hpp
@@ -20,6 +21,7 @@ set(ROCPROFILER_LIB_KERNEL_REPLAY_SOURCES
     local_context.cpp
     memory_snapshot.cpp
     memory_tracker.cpp
+    rccl_collective.cpp
     replay_callbacks.cpp
     restore_policy.cpp
     untracked_memory.cpp
