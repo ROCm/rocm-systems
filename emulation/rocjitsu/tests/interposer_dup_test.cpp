@@ -56,6 +56,9 @@ RJ_DIAGNOSTIC_POP
 #include <fstream>
 #include <future>
 #include <linux/futex.h>
+#if __has_include(<linux/io_uring.h>)
+#include <linux/io_uring.h>
+#endif
 #include <linux/memfd.h>
 #include <linux/sync_file.h>
 #include <memory>
@@ -66,6 +69,7 @@ RJ_DIAGNOSTIC_POP
 #include <sstream>
 #include <string>
 #include <sys/eventfd.h>
+#include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -1201,6 +1205,59 @@ void check_standard_stream_races();
 void check_fifo_open_with_vacancy(bool (*has_marker)() = nullptr);
 void check_child_stream_close(bool socket_reuse, bool (*has_marker)());
 
+TEST(InterposerDupTest, SplitProcMapsMarkerIsRewritten) {
+  rocjitsu::test::ScopedTempDirectory dir;
+  ASSERT_TRUE(dir.initialize("rj-split-marker-"));
+  const auto path = dir.path() + "/maps";
+  // Leave the last byte of the longest marker for the next probe read.
+  constexpr std::string_view marker = "/memfd:rocjitsu_remote_kfd (deleted)";
+  const std::string prefix(16384 - marker.size() + 1, ' ');
+  // No other marker may trigger a rewind if the probe loses its tail.
+  {
+    std::ofstream file(path);
+    file << prefix << marker;
+    file.close();
+    ASSERT_TRUE(file.good());
+  }
+  std::ifstream maps("/proc/self/root" + path);
+  ASSERT_TRUE(maps.good());
+  const std::string contents{std::istreambuf_iterator<char>(maps), {}};
+  EXPECT_EQ(contents, prefix + "/dev/kfd");
+}
+
+TEST(InterposerDupTest, ProcMapsScratchRecoversAfterGrowthFailure) {
+  rocjitsu::test::ScopedTempDirectory dir;
+  ASSERT_TRUE(dir.initialize("rj-snapshot-growth-"));
+  const auto path = dir.path() + "/maps";
+  const std::string unchanged =
+      "/memfd:rocjitsu_alloc_renderD (deleted) /SYSV524a47ff0 (deleted) /SYSV524a47";
+  {
+    std::ofstream file(path);
+    file << "/memfd:rocjitsu_remote_kfd (deleted)\n/memfd:rocjitsu_alloc_renderD132 (deleted)"
+         << " /SYSV524a470f (deleted)\n"
+         << unchanged;
+    file.close();
+    ASSERT_TRUE(file.good());
+  }
+  const auto proc = "/proc/self/root" + path;
+  // A sparse tail takes the marked file past the scratch limit.
+  // A retry must recover all pages after the growth failure.
+  struct stat input {};
+  ASSERT_EQ(stat(path.c_str(), &input), 0);
+  ASSERT_EQ(truncate(path.c_str(), (128U << 20) + 1), 0);
+  const int fd = open(proc.c_str(), O_RDONLY | O_CLOEXEC);
+  const int error = errno;
+  if (fd >= 0)
+    close(fd);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(error, ENOMEM);
+  ASSERT_EQ(truncate(path.c_str(), input.st_size), 0);
+  std::ifstream maps(proc);
+  ASSERT_TRUE(maps.good());
+  const std::string contents{std::istreambuf_iterator<char>(maps), {}};
+  EXPECT_EQ(contents, "/dev/kfd\n/dev/dri/renderD132 /dev/dri/renderD-shared\n" + unchanged);
+}
+
 TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
   rocjitsu::test::close_inherited_test_log();
   // The marker only exists on the remote path. RemoteDriver creates it,
@@ -1223,7 +1280,8 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
 #ifndef RJ_TEST_UBSAN_VPTR
   // With a closed standard slot, an ordinary maps read needs no
   // high file. A rewritten view may use one spare for its writer.
-  const auto limited_maps = [](bool marker, bool both_low = false) {
+  const auto limited_maps = [](bool marker, bool both_low = false,
+                               const char *path = "/proc/self/maps") {
     const int saved_output = both_low ? dup(STDOUT_FILENO) : -1;
     if (both_low) {
       ASSERT_GE(saved_output, 3);
@@ -1248,13 +1306,13 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
       ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &fsize), 0);
       const rlimit zero{0, fsize.rlim_max};
       EXPECT_EQ(setrlimit(RLIMIT_FSIZE, &zero), 0);
-      FILE *maps = fopen("/proc/self/maps", "re");
+      FILE *maps = fopen(path, "re");
       EXPECT_EQ(setrlimit(RLIMIT_FSIZE, &fsize), 0);
       if (both_low) {
         EXPECT_EQ(dup2(saved_output, STDOUT_FILENO), STDOUT_FILENO);
         EXPECT_EQ(close(saved_output), 0);
       }
-      EXPECT_NE(maps, nullptr);
+      EXPECT_NE(maps, nullptr) << path;
       if (maps) {
         EXPECT_EQ(fileno(maps), STDIN_FILENO);
         EXPECT_EQ(fcntl(fileno(maps), F_GETFD), FD_CLOEXEC);
@@ -1278,6 +1336,29 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
 #ifndef RJ_TEST_UBSAN_VPTR
   limited_maps(true);
   limited_maps(true, true);
+  limited_maps(true, true, "/proc/self//./maps");
+  limited_maps(true, true, "/proc/thread-self/../../maps");
+  std::string long_task = "/proc/thread-self";
+  long_task.resize(PATH_MAX - sizeof("maps"), '/');
+  long_task.append("maps");
+  limited_maps(true, true, long_task.c_str());
+  limited_maps(true, true, "/proc/self/root/proc/thread-self/maps");
+  const auto process = "/proc/" + std::to_string(getpid());
+  limited_maps(true, true, (process + "/maps").c_str());
+  // Resolve the caller's directory even outside the copied word.
+  const int low = open("/proc/self", O_PATH | O_CLOEXEC);
+  ASSERT_GE(low, 0);
+  const int directory = fcntl(low, F_DUPFD_CLOEXEC, 64);
+  ASSERT_GE(directory, 64);
+  EXPECT_EQ(close(low), 0);
+  const auto suffix = "/fd/" + std::to_string(directory) + "/maps";
+  limited_maps(true, true, ("/proc/self" + suffix).c_str());
+  limited_maps(true, true, (process + suffix).c_str());
+  limited_maps(true, true, ("/proc/thread-self/../.." + suffix).c_str());
+  limited_maps(true, true, ("/proc/thread-self" + suffix).c_str());
+  limited_maps(true, true, ("/proc/thread-self/root/proc/thread-self" + suffix).c_str());
+  limited_maps(true, true, ("/proc//./thread-self/../.." + suffix).c_str());
+  EXPECT_EQ(close(directory), 0);
 #endif
 
   auto has_marker = [] {
@@ -2730,6 +2811,35 @@ TEST(InterposerDupTest, CancelledRenderFallbackLeavesDescriptorOperationsAvailab
   EXPECT_EQ(close(kfd), 0);
 }
 
+static void check_cancelled_mapping(int fd, bool require_mapping) {
+  struct Attempt {
+    int fd;
+    bool mapped = false;
+    bool finished = false;
+  } attempt{fd};
+  pthread_t worker;
+  ASSERT_EQ(pthread_create(
+                &worker, nullptr,
+                [](void *arg) -> void * {
+                  pthread_cancel(pthread_self());
+                  auto &state = *static_cast<Attempt *>(arg);
+                  void *view = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, state.fd, 0);
+                  state.mapped = view != MAP_FAILED && munmap(view, 4096) == 0;
+                  state.finished = true;
+                  pthread_testcancel();
+                  return nullptr;
+                },
+                &attempt),
+            0);
+  void *result = nullptr;
+  ASSERT_EQ(pthread_join(worker, &result), 0);
+  EXPECT_EQ(result, PTHREAD_CANCELED);
+  EXPECT_TRUE(attempt.finished);
+  if (require_mapping) {
+    EXPECT_TRUE(attempt.mapped);
+  }
+}
+
 TEST(InterposerDupTest, CancelledMappingReleasesInternalKfdPin) {
   const auto refs =
       reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_local_ref_count"));
@@ -2737,23 +2847,7 @@ TEST(InterposerDupTest, CancelledMappingReleasesInternalKfdPin) {
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
   const int baseline = refs();
-  pthread_t worker;
-  ASSERT_EQ(pthread_create(
-                &worker, nullptr,
-                [](void *arg) -> void * {
-                  pthread_cancel(pthread_self());
-                  void *view =
-                      mmap(nullptr, 4096, PROT_READ, MAP_SHARED, *static_cast<int *>(arg), 0);
-                  if (view != MAP_FAILED)
-                    munmap(view, 4096);
-                  pthread_testcancel();
-                  return nullptr;
-                },
-                &kfd),
-            0);
-  void *result = nullptr;
-  ASSERT_EQ(pthread_join(worker, &result), 0);
-  EXPECT_EQ(result, PTHREAD_CANCELED);
+  check_cancelled_mapping(kfd, /*require_mapping=*/false);
   EXPECT_EQ(refs(), baseline);
   EXPECT_EQ(close(kfd), 0);
   EXPECT_EQ(refs(), baseline - 1);
@@ -3663,35 +3757,47 @@ TEST(InterposerDupTest, LingeringReplacementAllowsIndependentKfdOpen) {
 TEST(InterposerDupTest, BlockingNativeReplacementAllowsIndependentKfdOpen) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
-  LingeringSocket sock;
-  ASSERT_NO_FATAL_FAILURE(sock.connect_and_fill());
-  std::atomic<bool> done{false};
-  std::jthread replacer([&] {
-    // Suppress socket pinning so the native dup2 itself blocks, just as
-    // it would on a regular file awaiting a userspace filesystem flush.
-    rocjitsu::test::set_syscall_error(SYS_getsockopt, EPERM);
-    EXPECT_EQ(dup2(kfd, sock.sender), sock.sender);
-    done.store(true);
-  });
-  EXPECT_TRUE(sock.detached());
-  // The kernel rejects this native request without reading its argument.
-  EXPECT_EQ(ioctl(sock.peer, SYNC_IOC_MERGE, reinterpret_cast<void *>(1)), -1);
-  EXPECT_EQ(errno, ENOTTY);
-  const int other = open_kfd();
-  EXPECT_GE(other, 0);
-  EXPECT_EQ(close(other), 0);
-  EXPECT_FALSE(done.load());
-  WorkerSyscall state;
-  std::jthread reader([&] {
-    state.attach();
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGSYS, &action, &previous), 0);
+  for (bool interrupt : {false, true}) {
+    LingeringSocket sock;
+    ASSERT_NO_FATAL_FAILURE(sock.connect_and_fill());
+    std::atomic<bool> done{false};
+    std::jthread replacer([&] {
+      // Suppress socket pinning so the native dup2 itself blocks, just as
+      // it would on a regular file awaiting a userspace filesystem flush.
+      rocjitsu::test::set_syscall_error(SYS_getsockopt, EPERM);
+      EXPECT_EQ(dup2(kfd, sock.sender), sock.sender);
+      done.store(true);
+    });
+    EXPECT_TRUE(sock.detached());
+    // The kernel rejects this native request without reading its argument.
+    EXPECT_EQ(ioctl(sock.peer, SYNC_IOC_MERGE, reinterpret_cast<void *>(1)), -1);
+    EXPECT_EQ(errno, ENOTTY);
+    const int other = open_kfd();
+    EXPECT_GE(other, 0);
+    EXPECT_EQ(close(other), 0);
+    EXPECT_FALSE(done.load());
+    WorkerSyscall state;
+    std::jthread reader([&] {
+      state.attach();
+      EXPECT_TRUE(kfd_version_ok(sock.sender));
+    });
+    EXPECT_GE(state.wait_for(SYS_futex), 0);
+    if (interrupt) {
+      EXPECT_EQ(pthread_kill(replacer.native_handle(), SIGSYS), 0);
+    }
+    EXPECT_EQ(close(sock.peer), 0);
+    replacer.join();
+    EXPECT_EQ(done.load(), !interrupt);
+    reader.join();
     EXPECT_TRUE(kfd_version_ok(sock.sender));
-  });
-  EXPECT_GE(state.wait_for(SYS_futex), 0);
-  EXPECT_EQ(close(sock.peer), 0);
-  replacer.join();
-  reader.join();
-  EXPECT_TRUE(kfd_version_ok(sock.sender));
-  EXPECT_EQ(close(sock.sender), 0);
+    EXPECT_EQ(close(sock.sender), 0);
+  }
+  EXPECT_EQ(sigaction(SIGSYS, &previous, nullptr), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 
@@ -3831,7 +3937,143 @@ struct ReuseSlot {
   }
 };
 
+// The source becomes available to private aliases when dup2 returns,
+// before the redirect is published. Only the owning mapper can wait
+// for that publication when closing the new alias.
+static void check_fixed_mapping_exit(int file) {
+  using Hold = void (*)(void (*)(void *), void *);
+  auto hold = reinterpret_cast<Hold>(dlsym(RTLD_DEFAULT, "rj_interposer_test_hold_mappings"));
+  ASSERT_NE(hold, nullptr);
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGSYS, &action, &previous), 0);
+  enum class Change { Anonymous, File, Remap };
+  for (auto change : {Change::Anonymous, Change::File, Change::Remap}) {
+    constexpr size_t size = 4096;
+    auto *base =
+        static_cast<char *>(mmap(nullptr, 3 * size, PROT_READ, MAP_ANONYMOUS | MAP_SHARED, -1, 0));
+    ASSERT_NE(base, MAP_FAILED);
+    char *page = base + 2 * size;
+    WorkerSyscall state;
+    std::barrier gate(2);
+    std::atomic<bool> entered{false};
+    std::jthread mapper([&] {
+      state.attach();
+      gate.arrive_and_wait();
+      entered.store(true);
+      if (change == Change::Remap) {
+        // Clone keeps the source mapped. Pick a page that cannot
+        // require a huge-page recheck.
+        char *source = reinterpret_cast<uintptr_t>(base) % (2U << 20) ? base : base + size;
+        (void)mremap(source, 0, size, MREMAP_MAYMOVE | MREMAP_FIXED, page);
+      } else {
+        const int fd = change == Change::File ? file : -1;
+        (void)mmap(page, size, PROT_READ, MAP_FIXED | MAP_PRIVATE | (fd < 0 ? MAP_ANONYMOUS : 0),
+                   fd, 0);
+      }
+      ADD_FAILURE() << "mapper returned after signal";
+    });
+    auto interrupt = [&] {
+      gate.arrive_and_wait();
+      while (!entered.load())
+        std::this_thread::yield();
+      EXPECT_NE(state.wait_for(SYS_futex), -1);
+      EXPECT_EQ(pthread_kill(mapper.native_handle(), SIGSYS), 0);
+    };
+    hold([](void *arg) { (*static_cast<decltype(interrupt) *>(arg))(); }, &interrupt);
+    mapper.join();
+    // The installed view and both driver locks must be usable by the parent.
+    EXPECT_EQ(mprotect(page, 4096, PROT_READ | PROT_WRITE), 0);
+    EXPECT_EQ(munmap(base, 3 * size), 0);
+  }
+  EXPECT_EQ(sigaction(SIGSYS, &previous, nullptr), 0);
+}
+
+static void check_mapping_reuses_source() {
+  auto hook = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  auto borrow = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_borrowed"));
+  auto refs =
+      reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_local_ref_count"));
+  ASSERT_NE(hook, nullptr);
+  ASSERT_NE(borrow, nullptr);
+  ASSERT_NE(refs, nullptr);
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int baseline = refs();
+  const int target = make_sized_memfd(4096);
+  ASSERT_GE(target, 3);
+  const int source = dup(target);
+  ASSERT_GT(source, target);
+  std::barrier swapped(2), mapped(2);
+  auto after = [&] {
+    hook(
+        [](int, void *arg) {
+          auto &gate = *static_cast<std::barrier<> *>(arg);
+          gate.arrive_and_wait();
+          gate.arrive_and_wait();
+        },
+        &swapped);
+  };
+  std::jthread redirect([&] {
+    hook([](int, void *arg) { (*static_cast<decltype(after) *>(arg))(); }, &after);
+    EXPECT_EQ(dup2(source, target), target);
+  });
+  swapped.arrive_and_wait();
+  EXPECT_EQ(syscall(SYS_close, source), 0);
+  std::promise<void> done;
+  auto finished = done.get_future();
+  int alias = -1;
+  auto hold = [&](int fd) {
+    alias = fd;
+    mapped.arrive_and_wait();
+    mapped.arrive_and_wait();
+  };
+  std::jthread mapper([&] {
+    borrow([](int fd, void *arg) { (*static_cast<decltype(hold) *>(arg))(fd); }, &hold);
+    // Even a rejected KFD offset acquires and must retire its route.
+    void *view = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, kfd, 0);
+    if (view != MAP_FAILED)
+      munmap(view, 4096);
+    done.set_value();
+  });
+  mapped.arrive_and_wait();
+  EXPECT_EQ(alias, source);
+  EXPECT_EQ(refs(), baseline + 1);
+  EXPECT_EQ(close(alias), -1);
+  EXPECT_EQ(errno, EBUSY);
+  mapped.arrive_and_wait();
+  EXPECT_EQ(finished.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+  swapped.arrive_and_wait();
+  redirect.join();
+  mapper.join();
+  EXPECT_EQ(refs(), baseline);
+
+  check_fixed_mapping_exit(target);
+
+  // Exit after the kernel installed KFD but before the interposer
+  // reacquires lifecycle. The published target must retain its route.
+  std::jthread installed([&] {
+    hook(
+        [](int, void *arg) {
+          (*static_cast<FdHook *>(arg))([](int, void *) { pthread_exit(nullptr); }, nullptr);
+        },
+        &hook);
+    (void)dup2(kfd, target);
+    ADD_FAILURE() << "redirect did not exit after the swap";
+  });
+  installed.join();
+  EXPECT_EQ(refs(), baseline + 1);
+  EXPECT_TRUE(kfd_version_ok(target));
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(refs(), baseline);
+  EXPECT_EQ(close(kfd), 0);
+  EXPECT_EQ(refs(), baseline - 1);
+}
+
 TEST(InterposerDupTest, FixedDupTracksReusedSourceAndTarget) {
+  check_mapping_reuses_source();
   const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
   ASSERT_NE(on_fd, nullptr);
   const int kfd = open_kfd(); // Finish private backing allocation before recycling public slots.
@@ -4244,15 +4486,28 @@ TEST(InterposerDupTest, FopenOfSameInodeRetiresPendingClose) {
   EXPECT_EQ(close(target), 0);
 }
 
-TEST(InterposerDupTest, RouteWaitAllowsThreadExitFromSignal) {
+static void check_fresh_child_startup() {
+  const pid_t child = fork();
+  if (!child) {
+    const int kfd = open_kfd();
+    _exit(kfd >= 0 && kfd_version_ok(kfd) && close(kfd) == 0 ? 0 : 1);
+  }
+  ASSERT_GT(child, 0);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+static void check_exit_during_swap(bool fresh) {
   const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
   const auto call =
       reinterpret_cast<int (*)(int, unsigned long, ...)>(dlsym(RTLD_DEFAULT, "ioctl"));
   ASSERT_NE(on_fd, nullptr);
   ASSERT_NE(call, nullptr);
-  const int kfd = open_kfd();
-  ASSERT_GE(kfd, 0);
-  const int target = dup(kfd);
+  const int source = fresh ? make_sized_memfd(4096) : open_kfd();
+  ASSERT_GE(source, 0);
+  const int target = dup(source);
   ASSERT_GE(target, 0);
   struct sigaction action {
   }, old_action{};
@@ -4268,7 +4523,7 @@ TEST(InterposerDupTest, RouteWaitAllowsThreadExitFromSignal) {
           gate.arrive_and_wait();
         },
         &pause);
-    EXPECT_EQ(dup2(kfd, target), target);
+    EXPECT_EQ(dup2(source, target), target);
   });
   pause.arrive_and_wait();
   for (bool input : {false, true}) {
@@ -4277,10 +4532,14 @@ TEST(InterposerDupTest, RouteWaitAllowsThreadExitFromSignal) {
     std::jthread waiter([&] {
       state.attach();
       kfd_ioctl_get_version_args version{};
-      if (input) {
+      if (fresh && input) {
+        (void)mmap(nullptr, 4096, PROT_READ, MAP_SHARED, target, 0);
+      } else if (fresh) {
+        (void)dup2(source, target);
+      } else if (input) {
         kfd_ioctl_import_dmabuf_args imported{};
         imported.dmabuf_fd = target;
-        (void)call(kfd, AMDKFD_IOC_IMPORT_DMABUF, &imported);
+        (void)call(source, AMDKFD_IOC_IMPORT_DMABUF, &imported);
       } else {
         (void)call(target, AMDKFD_IOC_GET_VERSION, &version);
       }
@@ -4289,6 +4548,9 @@ TEST(InterposerDupTest, RouteWaitAllowsThreadExitFromSignal) {
     const bool blocked = state.wait_for(SYS_futex) >= 0;
     EXPECT_TRUE(blocked);
     if (blocked) {
+      if (fresh) {
+        check_fresh_child_startup();
+      }
       EXPECT_EQ(pthread_kill(waiter.native_handle(), SIGSYS), 0);
       waiter.join();
     }
@@ -4303,9 +4565,97 @@ TEST(InterposerDupTest, RouteWaitAllowsThreadExitFromSignal) {
   pause.arrive_and_wait();
   writer.join();
   EXPECT_EQ(sigaction(SIGSYS, &old_action, nullptr), 0);
-  EXPECT_TRUE(kfd_version_ok(target));
+  if (!fresh) {
+    EXPECT_TRUE(kfd_version_ok(target));
+  }
   EXPECT_EQ(close(target), 0);
-  EXPECT_EQ(close(kfd), 0);
+  EXPECT_EQ(close(source), 0);
+}
+
+TEST(InterposerDupTest, RouteWaitAllowsThreadExitFromSignal) {
+  check_exit_during_swap(/*fresh=*/false);
+}
+
+// After interrupted mmap and dup2 waiters have joined, no private
+// aliases or admissions should prevent a later child from starting.
+TEST(InterposerFreshForkTest, ExitedWaitersAllowChildStartup) {
+  check_exit_during_swap(/*fresh=*/true);
+  check_fresh_child_startup();
+
+  // Linux has detached the borrowed socket, but the redirecting
+  // thread can exit in its native SO_LINGER wait without unwinding C++.
+  LingeringSocket sock;
+  ASSERT_NO_FATAL_FAILURE(sock.connect_and_fill());
+  const int file = make_sized_memfd(4096);
+  ASSERT_GE(file, 0);
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGSYS, &action, &previous), 0);
+  // Exit after pinning a socket, before registering the redirect.
+  // Hold the registry until the redirecting thread is actually waiting.
+  auto borrow = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_borrowed"));
+  using Acquire = int (*)(void (*)(int, void *), void *);
+  auto acquire =
+      reinterpret_cast<Acquire>(dlsym(RTLD_DEFAULT, "rj_interposer_test_private_acquisition"));
+  ASSERT_NE(borrow, nullptr);
+  ASSERT_NE(acquire, nullptr);
+  {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), 0);
+    WorkerSyscall blocked;
+    std::barrier borrowed(2);
+    std::atomic<bool> resumed{false};
+    int alias = -1;
+    auto pin = [&](int fd) {
+      alias = fd;
+      borrowed.arrive_and_wait();
+      borrowed.arrive_and_wait();
+      resumed.store(true);
+    };
+    std::jthread waiter([&] {
+      blocked.attach();
+      borrow([](int fd, void *arg) { (*static_cast<decltype(pin) *>(arg))(fd); }, &pin);
+      (void)dup2(file, pair[0]);
+      ADD_FAILURE() << "redirect returned";
+    });
+    borrowed.arrive_and_wait();
+    auto interrupt = [&] {
+      borrowed.arrive_and_wait();
+      while (!resumed.load())
+        std::this_thread::yield();
+      EXPECT_NE(blocked.wait_for(SYS_futex), -1);
+      EXPECT_EQ(pthread_kill(waiter.native_handle(), SIGSYS), 0);
+      waiter.join();
+    };
+    EXPECT_GE(
+        acquire([](int, void *arg) { (*static_cast<decltype(interrupt) *>(arg))(); }, &interrupt),
+        0);
+    EXPECT_GE(alias, 0);
+    EXPECT_EQ(syscall(SYS_fcntl, alias, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+    EXPECT_EQ(close(pair[0]), 0);
+    EXPECT_EQ(close(pair[1]), 0);
+    check_fresh_child_startup();
+  }
+  bool returned = false;
+  std::jthread redirect([&] {
+    (void)dup3(file, sock.sender, O_CLOEXEC);
+    returned = true;
+  });
+  const bool detached = sock.detached();
+  EXPECT_TRUE(detached);
+  if (detached) {
+    EXPECT_EQ(pthread_kill(redirect.native_handle(), SIGSYS), 0);
+  }
+  redirect.join();
+  EXPECT_FALSE(returned);
+  EXPECT_EQ(sigaction(SIGSYS, &previous, nullptr), 0);
+  EXPECT_EQ(close(sock.peer), 0);
+  EXPECT_EQ(close(sock.sender), 0);
+  EXPECT_EQ(close(file), 0);
+  check_fresh_child_startup();
 }
 
 TEST(InterposerDupTest, Dup2WaitingForCloseDefersCancellation) {
@@ -10855,6 +11205,24 @@ TEST(InterposerDrmTest, MissingMemfdRoutesRenderNodeIoctls) {
   close(kfd);
 }
 
+// The four-GPU manifest selects renderD128 through renderD131.
+// Refuse the next minor in the parent even on a DRM-less host.
+TEST(InterposerDrmTest, ManifestDoesNotDelegateUnselectedRenderNode) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int selected = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+  ASSERT_GE(selected, 0);
+  errno = 0;
+  const int unselected = open("/dev/dri/renderD132", O_RDWR | O_CLOEXEC);
+  const int error = errno;
+  EXPECT_EQ(unselected, -1);
+  EXPECT_EQ(error, ENODEV);
+  if (unselected >= 0)
+    close(unselected);
+  EXPECT_EQ(close(selected), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDrmTest, RenderNodePathMetadataMatchesDescriptor) {
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
@@ -11744,13 +12112,84 @@ TEST(InterposerSyncobjTest, TimelineWaitAllowsThreadExitFromSignal) {
 
 namespace {
 
+static auto interposer_ownership_hook() {
+  return reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_owns_context"));
+}
+
+static void check_child_ownership(bool (*owns)(), bool expected) {
+  const pid_t child = fork();
+  if (!child)
+    _exit(owns() == expected ? 0 : 1);
+  ASSERT_GT(child, 0);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  EXPECT_EQ(status, 0);
+}
+
 void check_fresh_fork_backends(bool concurrent_mappings) {
+  std::atomic<bool> drain{false}, finished{false};
   std::jthread mappings;
+  const auto owns = interposer_ownership_hook();
   if (concurrent_mappings) {
-    mappings = std::jthread([](std::stop_token stop) {
+    ASSERT_NE(owns, nullptr);
+    using RemapHook = void (*)(void (*)(bool (*)(), void *), void *);
+    const auto arm =
+        reinterpret_cast<RemapHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_remap"));
+    ASSERT_NE(arm, nullptr);
+    std::promise<void> started;
+    auto ready = started.get_future();
+    mappings = std::jthread([&, arm, gap = std::move(started)](std::stop_token stop) mutable {
       const int zero = open("/dev/zero", O_RDWR | O_CLOEXEC);
       ASSERT_GE(zero, 0);
-      while (!stop.stop_requested()) {
+      // A large-page-aligned source takes both procfs checks in mremap.
+      // Clone a shared page onto another owned page without leaving a hole.
+      constexpr uintptr_t alignment = 2U << 20;
+      const size_t size = static_cast<size_t>(getpagesize());
+      auto *range = static_cast<char *>(
+          mmap(nullptr, alignment + 2 * size, PROT_READ, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+      ASSERT_NE(range, MAP_FAILED);
+      char *src = range + (-reinterpret_cast<uintptr_t>(range) % alignment);
+      // Force a rewritten maps snapshot without starting a backend.
+      const int marker = memfd_create("rocjitsu_remote_kfd", MFD_CLOEXEC);
+      ASSERT_GE(marker, 0);
+      ASSERT_EQ(ftruncate(marker, size), 0);
+      void *view = mmap(nullptr, size, PROT_READ, MAP_SHARED, marker, 0);
+      ASSERT_NE(view, MAP_FAILED);
+      EXPECT_EQ(close(marker), 0);
+      // No procfs reader is open here. Only the remap's outer
+      // pin can keep a child from taking ownership across the gap.
+      auto pause = [&](bool (*pending)()) {
+        gap.set_value();
+        drain.wait(false);
+        // Resume during the next fork, or after it if this thread
+        // missed the entire grace period.
+        while (!pending() && !finished.load())
+          std::this_thread::yield();
+      };
+      arm([](bool (*pending)(), void *arg) { (*static_cast<decltype(pause) *>(arg))(pending); },
+          &pause);
+      ASSERT_EQ(mremap(src, 0, size, MREMAP_MAYMOVE | MREMAP_FIXED, src + size), src + size);
+      ASSERT_TRUE(drain.load());
+      // The final iteration starts after the concurrent forks. Both
+      // marked reads and the following fresh child must then succeed.
+      bool last = false;
+      while (!last) {
+        last = stop.stop_requested();
+        const int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        if (maps >= 0) {
+          EXPECT_EQ(close(maps), 0);
+        } else {
+          EXPECT_FALSE(last);
+          EXPECT_EQ(errno, EAGAIN);
+        }
+        FILE *stream = fopen("/proc/self/maps", "re");
+        if (stream) {
+          EXPECT_EQ(fclose(stream), 0);
+        } else {
+          EXPECT_FALSE(last);
+          EXPECT_EQ(errno, EAGAIN);
+        }
+        EXPECT_EQ(mremap(src, 0, size, MREMAP_MAYMOVE | MREMAP_FIXED, src + size), src + size);
         // Exercise both private fd registries before backend creation. The
         // child must not inherit locks held by a vanished parent thread.
         int ends[2];
@@ -11763,14 +12202,48 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
           munmap(page, 4096);
         }
       }
+      EXPECT_EQ(munmap(view, size), 0);
+      EXPECT_EQ(munmap(range, alignment + 2 * size), 0);
       EXPECT_EQ(close(zero), 0);
     });
+    ready.wait();
+    check_child_ownership(owns, false);
+    drain.store(true);
+    drain.notify_one();
   }
-  for (int iteration = 0; iteration < 4; ++iteration) {
+  using Clock = std::chrono::steady_clock;
+  for (int iteration = 0; iteration < (concurrent_mappings ? 5 : 4); ++iteration) {
+    // Let one fork drain the remap. Later pairs check
+    // that an admission delayed by one fork is counted by the next.
+    pid_t previous = -1;
+    if (concurrent_mappings && iteration != 0) {
+      previous = fork();
+      ASSERT_GE(previous, 0);
+      if (previous == 0)
+        _exit(0);
+    }
+    const auto start = Clock::now();
     const pid_t child = fork();
+    if (child != 0 && iteration == 0)
+      finished.store(true);
+    if (previous > 0 && child != 0) {
+      int status = 0;
+      EXPECT_EQ(waitpid(previous, &status, 0), previous);
+      EXPECT_EQ(status, 0);
+    }
     ASSERT_GE(child, 0);
     if (child == 0) {
       alarm(10);
+      // If an operation outlived the deadline, the rejected child
+      // must refuse KFD before exec. An accepted child must start.
+      if (concurrent_mappings && !owns()) {
+        // No admission can have timed out across this single fork if
+        // the entire call took less than the grace period.
+        if (iteration == 0 && Clock::now() - start < std::chrono::milliseconds(100))
+          _exit(16);
+        const int kfd = open_kfd();
+        _exit(kfd < 0 && errno == ENODEV ? 0 : 15);
+      }
       const pid_t grandchild = fork();
       if (grandchild < 0) {
         _exit(10);
@@ -11781,7 +12254,13 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
             WEXITSTATUS(status) != 0) {
           _exit(11);
         }
+      } else {
+        alarm(8); // Timers do not survive fork. Give the child time to reap us.
       }
+      // A single-threaded fork may leave the stream list untouched.
+      // A new thread must still be able to acquire it in the child.
+      if (!concurrent_mappings)
+        std::thread([] { fflush(nullptr); }).join();
       const int kfd = open_kfd();
       if (kfd < 0 || !kfd_version_ok(kfd)) {
         _exit(12);
@@ -11803,6 +12282,7 @@ void check_fresh_fork_backends(bool concurrent_mappings) {
   if (mappings.joinable()) {
     mappings.request_stop();
     mappings.join();
+    check_fresh_child_startup();
   }
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
@@ -11818,10 +12298,508 @@ TEST(InterposerFreshForkTest, ChildAndGrandchildInitializeIndependentBackends) {
   check_fresh_fork_backends(/*concurrent_mappings=*/false);
 }
 
-// This separately exercises integration under mapping traffic. HostMappingLockTest
-// guarantees that a vanished thread holds the inherited lock when it is reset.
-TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends) {
+// The polling task appears in procfs even while libc is single-threaded.
+TEST(InterposerFreshForkTest, KernelWorkerDoesNotStrandChildStreams) {
+#if defined(SYS_io_uring_setup) && defined(IORING_SETUP_SQPOLL)
+  io_uring_params params{};
+  params.flags = IORING_SETUP_SQPOLL;
+  params.sq_thread_idle = 1;
+  const int ring = static_cast<int>(syscall(SYS_io_uring_setup, 8, &params));
+  if (ring < 0) {
+    GTEST_SKIP() << "SQPOLL unavailable: " << strerror(errno);
+  }
+  check_fresh_fork_backends(/*concurrent_mappings=*/false);
+  EXPECT_EQ(close(ring), 0);
+#else
+  GTEST_SKIP() << "SQPOLL unavailable in the build headers";
+#endif
+}
+
+static void check_pending_alias_close(bool socket) {
+  const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  ASSERT_NE(on_fd, nullptr);
+  const auto owns = interposer_ownership_hook();
+  ASSERT_NE(owns, nullptr);
+  const int file = make_sized_memfd(4096);
+  ASSERT_GE(file, 0);
+  int ends[2] = {-1, -1};
+  if (socket) {
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends), 0);
+  }
+  const int original = socket ? ends[1] : file;
+  struct stat before {};
+  ASSERT_EQ(syscall(SYS_fstat, original, &before), 0);
+  std::barrier gate(2);
+  int alias = -1;
+  auto pause = [&](int fd) {
+    alias = fd;
+    gate.arrive_and_wait();
+    gate.arrive_and_wait();
+  };
+  std::jthread closing([&] {
+    on_fd([](int fd, void *arg) { (*static_cast<decltype(pause) *>(arg))(fd); }, &pause);
+    if (socket) {
+      EXPECT_EQ(dup2(file, ends[1]), ends[1]);
+      return;
+    }
+    void *page = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, file, 0);
+    EXPECT_NE(page, MAP_FAILED);
+    if (page != MAP_FAILED) {
+      EXPECT_EQ(munmap(page, 4096), 0);
+    }
+  });
+  // Only the temporary alias is keeping the displaced socket or mapping pin live.
+  gate.arrive_and_wait();
+  EXPECT_NE(alias, original);
+  EXPECT_NE(alias, file);
+  struct stat live {};
+  EXPECT_EQ(syscall(SYS_fstat, alias, &live), 0);
+  EXPECT_EQ(live.st_dev, before.st_dev);
+  EXPECT_EQ(live.st_ino, before.st_ino);
+  const pid_t child = fork();
+  if (child == 0) {
+    if (owns())
+      _exit(2);
+    _exit(open_kfd() < 0 && errno == ENODEV ? 0 : 1);
+  }
+  gate.arrive_and_wait();
+  closing.join();
+  EXPECT_EQ(close(file), 0);
+  ASSERT_GT(child, 0);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+  if (socket) {
+    char byte;
+    EXPECT_EQ(recv(ends[0], &byte, 1, MSG_DONTWAIT), 0);
+    EXPECT_EQ(close(ends[0]), 0);
+    EXPECT_EQ(close(ends[1]), 0);
+  }
+}
+
+TEST(InterposerFreshForkTest, PendingMappingCloseRequiresExec) {
+  check_pending_alias_close(/*socket=*/false);
+}
+
+TEST(InterposerFreshForkTest, PendingSocketCloseRequiresExec) {
+  check_pending_alias_close(/*socket=*/true);
+}
+
+// The observer finishes before the swap. Its placeholder in the vacated
+// target remains private until the replacement retires.
+TEST(InterposerFreshForkTest, PendingMarkerRequiresExec) {
+  const auto owns = interposer_ownership_hook();
+  ASSERT_NE(owns, nullptr);
+  const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  ASSERT_NE(on_fd, nullptr);
+  const int source = make_sized_memfd(4096);
+  ASSERT_GE(source, 0);
+  FILE *stream = fopen("/dev/null", "r");
+  ASSERT_NE(stream, nullptr);
+  const int target = fileno(stream);
+  std::barrier gate(2);
+  auto install_marker = [&](int fd) {
+    ASSERT_EQ(fd, target);
+    ASSERT_EQ(fclose(stream), 0);
+    const int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(maps, 0);
+    ASSERT_NE(maps, target);
+    EXPECT_EQ(close(maps), 0);
+    char label[128];
+    const auto path = "/proc/self/fd/" + std::to_string(target);
+    const auto n = readlink(path.c_str(), label, sizeof(label));
+    ASSERT_GT(n, 0);
+    ASSERT_NE(std::string_view(label, n).find("rocjitsu-pending-"), std::string_view::npos);
+  };
+  std::jthread swapping([&] {
+    auto pause = [&](int fd) {
+      install_marker(fd);
+      gate.arrive_and_wait();
+      gate.arrive_and_wait();
+    };
+    on_fd([](int fd, void *arg) { (*static_cast<decltype(pause) *>(arg))(fd); }, &pause);
+    EXPECT_EQ(dup2(source, target), target);
+    gate.arrive_and_wait();
+    // Keep a finished, unjoined thread out of the child's TSan state.
+    gate.arrive_and_wait();
+  });
+  gate.arrive_and_wait();
+  check_child_ownership(owns, false);
+  // Retire the marker between the next prepare and child hooks. Only
+  // the revision can reject this fork once the count returns to zero.
+  on_fd(
+      [](int, void *arg) {
+        auto &sync = *static_cast<std::barrier<> *>(arg);
+        sync.arrive_and_wait();
+        sync.arrive_and_wait();
+      },
+      &gate);
+  check_child_ownership(owns, false);
+  gate.arrive_and_wait();
+  swapping.join();
+  check_child_ownership(owns, true);
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(source), 0);
+}
+
+enum class ObserverWait {
+  None,
+  Input,
+  Remap,
+  Recheck,
+  Retirement,
+  Output,
+  Stream,
+  Mapping,
+  MappingClose,
+  FixedClose,
+  NoReplaceClose,
+  HugeClose
+};
+
+// A procfs fd link can name a FIFO. The writer needs fork to return
+// while openat holds the private descriptor lock in the reader.
+static void check_blocked_observer(ObserverWait where) {
+  const auto owns = interposer_ownership_hook();
+  ASSERT_NE(owns, nullptr);
+  rocjitsu::test::ScopedTempDirectory dir;
+  ASSERT_TRUE(dir.initialize("rj-observer-"));
+  const auto fifo = dir.path() + "/maps";
+  ASSERT_EQ(mkfifo(fifo.c_str(), 0600), 0);
+  const int directory = open(dir.path().c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(directory, 0);
+  const auto path = "/proc/self/fd/" + std::to_string(directory) + "/maps";
+  constexpr size_t alignment = 2U << 20;
+  const size_t page = static_cast<size_t>(getpagesize());
+  char *range = nullptr;
+  const bool no_replace = where == ObserverWait::NoReplaceClose;
+  const bool fixed = where == ObserverWait::FixedClose || no_replace;
+  const bool huge = where == ObserverWait::HugeClose;
+  const bool mapped = fixed || huge || where == ObserverWait::MappingClose;
+  const bool mapping = where == ObserverWait::Mapping || mapped;
+  int file = -1;
+  if (mapping) {
+    file =
+        memfd_create("rocjitsu_exit_view", MFD_CLOEXEC | (huge ? MFD_HUGETLB | MFD_HUGE_2MB : 0));
+    // Exercise the optional hugetlb case without faulting in physical pages.
+    if (huge && file < 0) {
+      EXPECT_EQ(close(directory), 0);
+      return;
+    }
+    ASSERT_GE(file, 0);
+    ASSERT_EQ(ftruncate(file, static_cast<off_t>(huge ? alignment : page)), 0);
+    if (huge) {
+      void *probe = mmap(nullptr, page, PROT_READ, MAP_SHARED | MAP_NORESERVE, file, 0);
+      if (probe == MAP_FAILED) {
+        EXPECT_EQ(close(file), 0);
+        EXPECT_EQ(close(directory), 0);
+        return;
+      }
+      ASSERT_EQ(munmap(probe, alignment), 0);
+    }
+  }
+  if (fixed) {
+    range = static_cast<char *>(mmap(nullptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    ASSERT_NE(range, MAP_FAILED);
+  }
+  const bool remap = where == ObserverWait::Remap || where == ObserverWait::Recheck ||
+                     where == ObserverWait::Retirement;
+  const bool output = where == ObserverWait::Output || where == ObserverWait::Stream;
+  if (remap) {
+    range = static_cast<char *>(
+        mmap(nullptr, alignment + 2 * page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    ASSERT_NE(range, MAP_FAILED);
+  }
+  const auto marked = "/proc/self/fd/" + std::to_string(directory) + "/smaps";
+  if (output) {
+    std::ofstream file(dir.path() + "/smaps");
+    file << "/memfd:rocjitsu_remote_kfd (deleted)\n";
+    file.close();
+    ASSERT_TRUE(file.good());
+  }
+
+  WorkerSyscall blocked;
+  std::barrier gate(2);
+  std::atomic<bool> resumed{false};
+  std::jthread waiting;
+  bool returned = false;
+  if (where != ObserverWait::None) {
+    const auto on_fd = reinterpret_cast<FdHook>(
+        dlsym(RTLD_DEFAULT, mapped ? "rj_interposer_test_borrowed" : "rj_interposer_test_next_fd"));
+    ASSERT_NE(on_fd, nullptr);
+    waiting = std::jthread([&, on_fd] {
+      blocked.attach();
+      auto pause = [&] {
+        gate.arrive_and_wait();
+        gate.arrive_and_wait();
+        resumed.store(true);
+      };
+      // Pause before taking the input, while holding it for the remap
+      // query, or just before creating a rewritten snapshot.
+      // A mapping can wait for the registry before acquiring its
+      // descriptor or after the kernel has installed the view.
+      if (where == ObserverWait::Recheck) {
+        using RemapHook = void (*)(void (*)(bool (*)(), void *), void *);
+        auto arm =
+            reinterpret_cast<RemapHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_remap"));
+        arm([](bool (*)(), void *arg) { (*static_cast<decltype(pause) *>(arg))(); }, &pause);
+      } else if (output || where == ObserverWait::Retirement || mapped)
+        on_fd([](int, void *arg) { (*static_cast<decltype(pause) *>(arg))(); }, &pause);
+      else
+        pause();
+      if (mapping) {
+        if (no_replace) {
+          EXPECT_EQ(munmap(range, page), 0);
+        }
+        const int fixed_flag = no_replace ? MAP_FIXED_NOREPLACE : (fixed ? MAP_FIXED : 0);
+        const int flags = huge ? MAP_SHARED | MAP_NORESERVE : MAP_PRIVATE | fixed_flag;
+        (void)mmap(range, page, PROT_READ, flags, file, 0);
+      } else if (remap) {
+        char *src = range + (-reinterpret_cast<uintptr_t>(range) % alignment);
+        (void)mremap(src, 2 * page, page, 0);
+      } else if (where == ObserverWait::Stream) {
+        if (auto *stream = fopen(marked.c_str(), "re"))
+          fclose(stream);
+      } else {
+        const int fd = open(output ? marked.c_str() : "/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0)
+          close(fd);
+      }
+      returned = true;
+    });
+    gate.arrive_and_wait();
+    // At this point the marked input is closed and the output does
+    // not yet exist. The same pin must still cover the snapshot buffer.
+    if (no_replace) {
+      // The caller knows this address before mmap returns. Replace
+      // the installed view while the alias is still being retired.
+      EXPECT_EQ(mmap(range, page, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+                range);
+    }
+    if (output)
+      check_child_ownership(owns, false);
+  }
+  WorkerSyscall reader;
+  std::jthread reading([&] {
+    reader.attach();
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0)
+      close(fd);
+  });
+  EXPECT_NE(reader.wait_for(SYS_openat, true), -1);
+  if (waiting.joinable()) {
+    gate.arrive_and_wait();
+    while (!resumed.load())
+      std::this_thread::yield();
+    EXPECT_NE(blocked.wait_for(SYS_futex), -1);
+    EXPECT_EQ(pthread_kill(waiting.native_handle(), SIGSYS), 0);
+    // Retirement cleanup needs the mutex held by the FIFO reader.
+    if (!mapping && where != ObserverWait::Retirement)
+      waiting.join();
+  }
+  const pid_t child = fork();
+  if (!child) {
+    const int writer = syscall(SYS_openat, AT_FDCWD, fifo.c_str(), O_WRONLY, 0);
+    // Prevent a second open of the empty FIFO after the observer sees EOF.
+    const bool released = writer >= 0 && unlink(fifo.c_str()) == 0;
+    _exit(released && !owns() ? 0 : 1);
+  }
+  ASSERT_GT(child, 0);
+  reading.join();
+  if (waiting.joinable())
+    waiting.join();
+  EXPECT_FALSE(returned);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  EXPECT_EQ(status, 0);
+  if (mapping) {
+    EXPECT_EQ(close(file), 0);
+    std::ifstream maps("/proc/self/maps");
+    ASSERT_TRUE(maps.good());
+    unsigned views = 0;
+    for (std::string line; std::getline(maps, line);)
+      if (line.find("/memfd:rocjitsu_exit_view ") != std::string::npos)
+        ++views;
+    EXPECT_TRUE(maps.eof());
+    EXPECT_EQ(views, fixed && !no_replace ? 1u : 0u);
+    if (no_replace) {
+      EXPECT_EQ(mprotect(range, page, PROT_READ), 0);
+    }
+    if (fixed) {
+      EXPECT_EQ(munmap(range, page), 0);
+    }
+  } else if (remap) {
+    EXPECT_EQ(munmap(range, alignment + 2 * page), 0);
+  }
+  EXPECT_EQ(close(directory), 0);
+}
+
+TEST(InterposerFreshForkTest, BlockedObserverBoundsFork) {
+  check_blocked_observer(ObserverWait::None);
+}
+
+static void check_interrupted_mapping() {
+  using Hold = void (*)(void (*)(void *), void *);
+  const auto hold = reinterpret_cast<Hold>(dlsym(RTLD_DEFAULT, "rj_interposer_test_hold_mappings"));
+  ASSERT_NE(hold, nullptr);
+  const int file = make_sized_memfd(4096);
+  ASSERT_GE(file, 0);
+  // A leaked alias also retains the original open description's lock.
+  const int other = open(("/proc/self/fd/" + std::to_string(file)).c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(other, 0);
+  ASSERT_EQ(flock(file, LOCK_EX | LOCK_NB), 0);
+  WorkerSyscall blocked;
+  std::barrier gate(2);
+  std::atomic<bool> resumed{false};
+  bool returned = false;
+  std::jthread mapping([&] {
+    blocked.attach();
+    gate.arrive_and_wait();
+    resumed.store(true);
+    void *view = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, file, 0);
+    returned = true;
+    if (view != MAP_FAILED)
+      munmap(view, 4096);
+  });
+  auto interrupt = [&] {
+    gate.arrive_and_wait();
+    while (!resumed.load())
+      std::this_thread::yield();
+    EXPECT_NE(blocked.wait_for(SYS_futex), -1);
+    EXPECT_EQ(pthread_kill(mapping.native_handle(), SIGSYS), 0);
+    mapping.join();
+  };
+  hold([](void *arg) { (*static_cast<decltype(interrupt) *>(arg))(); }, &interrupt);
+  EXPECT_FALSE(returned);
+  EXPECT_EQ(close(file), 0);
+  EXPECT_EQ(flock(other, LOCK_EX | LOCK_NB), 0);
+  EXPECT_EQ(close(other), 0);
+  check_fresh_child_startup();
+}
+
+// Force exit in the opener itself, with both a standard-slot guard
+// and a pending replacement whose record lives on another stack.
+static void check_interrupted_fifo_open() {
+  const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  ASSERT_NE(on_fd, nullptr);
+  rocjitsu::test::ScopedTempDirectory dir;
+  ASSERT_TRUE(dir.initialize("rj-guard-"));
+  ASSERT_EQ(mkfifo((dir.path() + "/maps").c_str(), 0600), 0);
+  const auto path = "/proc/self/root" + dir.path() + "/maps";
+  const int saved = dup(STDIN_FILENO);
+  ASSERT_GE(saved, 0);
+  const int source = make_sized_memfd(4096);
+  ASSERT_GE(source, 0);
+  FILE *stream = fopen("/dev/null", "r");
+  ASSERT_NE(stream, nullptr);
+  const int target = fileno(stream);
+  std::barrier gate(2);
+  std::jthread redirect([&] {
+    on_fd(
+        [](int, void *arg) {
+          auto &g = *static_cast<std::barrier<> *>(arg);
+          g.arrive_and_wait();
+          g.arrive_and_wait();
+        },
+        &gate);
+    EXPECT_EQ(dup2(source, target), target);
+  });
+  gate.arrive_and_wait();
+  WorkerSyscall blocked;
+  std::jthread opener([&] {
+    blocked.attach();
+    EXPECT_EQ(close(STDIN_FILENO), 0);
+    (void)open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  });
+  EXPECT_NE(blocked.wait_for(SYS_openat, true), -1);
+  const long flags = syscall(SYS_fcntl, STDIN_FILENO, F_GETFL);
+  EXPECT_GE(flags, 0);
+  EXPECT_NE(flags & O_PATH, 0);
+  EXPECT_EQ(pthread_kill(opener.native_handle(), SIGSYS), 0);
+  opener.join();
+  const long result = syscall(SYS_fcntl, STDIN_FILENO, F_GETFD);
+  const int error = errno;
+  EXPECT_EQ(result, -1);
+  EXPECT_EQ(error, EBADF);
+  // A stale creating_ record would prevent the stream from closing.
+  EXPECT_EQ(fclose(stream), 0);
+  gate.arrive_and_wait();
+  redirect.join();
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(source), 0);
+  EXPECT_EQ(dup2(saved, STDIN_FILENO), STDIN_FILENO);
+  EXPECT_EQ(close(saved), 0);
+  check_fresh_child_startup();
+}
+
+// Aligned ordinary files must still map without consulting a filesystem
+// server. Trap fstatfs in just the mapper while SIGSYS exits that thread.
+static void check_aligned_file_mapping() {
+  constexpr size_t alignment = 2U << 20;
+  const size_t page = static_cast<size_t>(getpagesize());
+  const int file = make_sized_memfd(page);
+  ASSERT_GE(file, 0);
+  void *view = MAP_FAILED;
+  std::jthread mapper([&] {
+    sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fstatfs, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    sock_fprog program{static_cast<unsigned short>(std::size(filter)), filter};
+    ASSERT_EQ(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+    ASSERT_EQ(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program), 0);
+    auto *space = static_cast<char *>(
+        mmap(nullptr, 2 * alignment, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    ASSERT_NE(space, MAP_FAILED);
+    void *aligned = space + (-reinterpret_cast<uintptr_t>(space) % alignment);
+    ASSERT_EQ(munmap(space, 2 * alignment), 0);
+    view = mmap(aligned, page, PROT_READ, MAP_PRIVATE, file, 0);
+    EXPECT_EQ(view, aligned);
+  });
+  mapper.join();
+  EXPECT_NE(view, MAP_FAILED);
+  if (view != MAP_FAILED) {
+    EXPECT_EQ(munmap(view, page), 0);
+  }
+  EXPECT_EQ(close(file), 0);
+}
+
+TEST(InterposerFreshForkTest, ExitedObserverAllowsChildStartup) {
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGSYS, &action, &previous), 0);
+  for (auto wait :
+       {ObserverWait::Input, ObserverWait::Remap, ObserverWait::Recheck, ObserverWait::Retirement,
+        ObserverWait::Output, ObserverWait::Stream, ObserverWait::Mapping, ObserverWait::FixedClose,
+        ObserverWait::NoReplaceClose, ObserverWait::MappingClose, ObserverWait::HugeClose}) {
+    SCOPED_TRACE(static_cast<int>(wait));
+    check_blocked_observer(wait);
+    check_fresh_child_startup();
+  }
+  check_aligned_file_mapping();
+  check_interrupted_mapping();
+  check_interrupted_fifo_open();
+  EXPECT_EQ(sigaction(SIGSYS, &previous, nullptr), 0);
+}
+
 #ifdef __GLIBC__
+enum class FlushReader {
+  Maps,
+  BufferedMaps,
+  Isolated,
+  BusyRegistry,
+  BusyOutput,
+  Redirect,
+  FailedPins
+};
+
+static void check_fork_during_flush(FlushReader mode) {
+  const bool failed_pins = mode == FlushReader::FailedPins;
   // libc takes the stream list lock during fork. A writer holding
   // it across fflush(nullptr) may need another thread to dup and
   // drain the pipe. The preparatory hook must allow that operation.
@@ -11835,34 +12813,253 @@ TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends
   ASSERT_NE(out, nullptr);
   ASSERT_EQ(setvbuf(out, nullptr, _IOFBF, 4096), 0);
   ASSERT_GE(fputs("fork", out), 0);
+  const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  ASSERT_NE(on_fd, nullptr);
+  const bool busy_output = mode == FlushReader::BusyOutput;
+  const bool isolated = mode == FlushReader::Isolated;
+  const bool buffered = mode == FlushReader::BufferedMaps || busy_output || isolated;
+  const bool busy = mode == FlushReader::BusyRegistry || busy_output;
+  std::atomic<bool> prepared{false};
+  rocjitsu::test::ScopedTempDirectory dir;
+  std::string fifo, proc_fifo, marked;
+  if (busy || buffered || mode == FlushReader::Maps) {
+    ASSERT_TRUE(dir.initialize("rj-fork-maps-"));
+    marked = (isolated ? "/proc/thread-self/root" : "/proc/self/root") + dir.path() + "/maps";
+    if (busy) {
+      fifo = dir.path() + "/smaps";
+      proc_fifo = "/proc/self/root" + fifo;
+      ASSERT_EQ(mkfifo(fifo.c_str(), 0600), 0);
+    }
+    if (!busy || buffered) {
+      std::ofstream input(dir.path() + "/maps");
+      input << "/memfd:rocjitsu_remote_kfd (deleted)\n";
+      if (buffered && !busy)
+        input << std::string(4U << 20, ' ');
+      input.close();
+      ASSERT_TRUE(input.good());
+    }
+  }
   WorkerSyscall writer, parent;
   std::barrier gate(2);
   pid_t pid = -1;
-  std::jthread forking([&] {
+  auto run_fork = [&] {
     parent.attach();
     gate.arrive_and_wait();
     gate.arrive_and_wait();
+#ifdef RJ_TEST_ASAN
+    // ASan locks its allocator and thread registry before libc locks the
+    // stream list. Take the same stream lock just after rocjitsu prepares
+    // the fork, while the pipe reader can still allocate and start workers.
+    if (mode == FlushReader::Redirect || failed_pins)
+      on_fd([](int, void *) { fflush(nullptr); }, nullptr);
+#endif
+    if (buffered || busy)
+      on_fd([](int, void *arg) { static_cast<std::atomic<bool> *>(arg)->store(true); }, &prepared);
     pid = fork();
-    if (!pid)
+    if (!pid) {
+      if (busy) {
+        const int fd = syscall(SYS_openat, AT_FDCWD, fifo.c_str(), O_WRONLY, 0);
+        _exit(fd >= 0 && unlink(fifo.c_str()) == 0 ? 0 : 2);
+      }
+      if (failed_pins) {
+        const int kfd = open_kfd();
+        _exit(kfd >= 0 && kfd_version_ok(kfd) && close(kfd) == 0 ? 0 : 1);
+      }
       _exit(0);
-  });
-  gate.arrive_and_wait();
+    }
+  };
+  std::jthread forking;
+  auto start_fork = [&] {
+    forking = std::jthread(run_fork);
+    gate.arrive_and_wait();
+  };
+  // Without statmount the syscall probe is an unknown file. Open
+  // it only after the isolated worker has copied its table.
+  if (!isolated)
+    start_fork();
+  // Use a new thread with a cold allocator cache. Start it before
+  // ASan locks its thread registry and let it drain the pipe itself.
+  std::barrier read_gate(2);
+  std::jthread maps_reader;
+  bool read_maps = false;
+  int marked_error = 0;
+  int full_error = 0;
+  WorkerSyscall blocked_open, blocked_output;
+  std::atomic<bool> resumed{false};
+  std::jthread opener;
+  if (buffered || busy) {
+    auto borrow = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_borrowed"));
+    ASSERT_NE(borrow, nullptr);
+    struct rlimit previous {};
+    ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &previous), 0);
+    maps_reader = std::jthread([&, previous, borrow] {
+      bool paused = false;
+      auto pause = [&] {
+        paused = true;
+        if (isolated) {
+          EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &previous), 0);
+        }
+        read_gate.arrive_and_wait();
+        read_gate.arrive_and_wait();
+        resumed.store(true);
+      };
+      if (buffered) {
+        // Pause with a full buffer and no live input descriptor.
+        if (busy_output)
+          blocked_output.attach();
+        if (isolated) {
+          // Stop after an isolated open but before the read. The worker
+          // and expanded task path must survive the prepare deadline.
+          auto full = previous;
+          full.rlim_cur = 3;
+          EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &full), 0);
+          borrow(
+              [](int fd, void *arg) {
+                EXPECT_EQ(fd, 0);
+                (*static_cast<decltype(pause) *>(arg))();
+              },
+              &pause);
+        } else {
+          on_fd([](int, void *arg) { (*static_cast<decltype(pause) *>(arg))(); }, &pause);
+        }
+      } else {
+        read_gate.arrive_and_wait();
+      }
+      const int fd = open(buffered ? marked.c_str() : "/proc/self/maps", O_RDONLY | O_CLOEXEC);
+      marked_error = fd < 0 ? errno : 0;
+      if (isolated && !paused) {
+        ADD_FAILURE() << "isolated maps open failed with " << marked_error;
+        pause();
+      }
+      read_maps = read(ends[0], bytes.data(), size) == size;
+      if (fd >= 0)
+        close(fd);
+    });
+    if (buffered)
+      read_gate.arrive_and_wait();
+    if (busy) {
+      opener = std::jthread([&] {
+        blocked_open.attach();
+        const int fd = open(proc_fifo.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd >= 0)
+          close(fd);
+      });
+      EXPECT_NE(blocked_open.wait_for(SYS_openat, true), -1);
+    }
+  } else if (mode == FlushReader::Maps) {
+    maps_reader = std::jthread([&] {
+      read_gate.arrive_and_wait();
+      const int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+      read_maps = maps >= 0 && close(maps) == 0;
+      // A marked snapshot needs memory. A full table needs a worker.
+      // Neither may wait on the runtime before the pipe is drained.
+      const auto try_maps = [](const char *path) {
+        const int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+          return errno;
+        close(fd);
+        return 0;
+      };
+      marked_error = try_maps(marked.c_str());
+      rocjitsu::test::set_syscall_error(SYS_openat, EMFILE);
+      full_error = try_maps("/proc/self/maps");
+      read_maps = read(ends[0], bytes.data(), size) == size && read_maps;
+    });
+  }
+  if (isolated)
+    start_fork();
   std::jthread flushing([&] {
     writer.attach();
     fflush(nullptr);
   });
   const auto blocked = writer.wait_for(SYS_write);
+  if (busy_output) {
+    // Enter snapshot creation before fork. Its registry wait must
+    // notice the fork and let this reader drain the blocked flush.
+    read_gate.arrive_and_wait();
+    while (!resumed.load())
+      std::this_thread::yield();
+    EXPECT_NE(blocked_output.wait_for(SYS_futex), -1);
+  }
   gate.arrive_and_wait();
-  const auto waiting = parent.wait_for(SYS_futex);
-  auto reader = std::async(std::launch::async, [&] { return dup(ends[0]); });
-  const auto completed = reader.wait_for(std::chrono::seconds(3));
-  EXPECT_EQ(read(ends[0], bytes.data(), size), size);
+  // Wait past the private registry deadline for libc's stream lock.
+  if (buffered || busy)
+    while (!prepared.load())
+      std::this_thread::yield();
+  const bool waiting = busy_output || parent.wait_for(SYS_futex) != -1;
+  const auto redirect = [&] {
+    if (failed_pins) {
+      // Refuse an isolated copy. A shared probe of a vanished task
+      // installs no private file and must leave this child usable.
+      const int device = open("/dev/random", O_RDONLY | O_CLOEXEC);
+      EXPECT_GE(device, 0);
+      const int maps = open("/proc/self/task/2147483647/maps", O_RDONLY | O_CLOEXEC);
+      const int error = errno;
+      EXPECT_EQ(maps, -1);
+      EXPECT_EQ(error, ENOENT);
+      EXPECT_EQ(close(device), 0);
+      // A full table can still map an ordinary file without a duplicate.
+      const int file = make_sized_memfd(4096);
+      EXPECT_GE(file, 0);
+      rocjitsu::test::set_syscall_error(SYS_fcntl, EMFILE, F_DUPFD_CLOEXEC);
+      void *page = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE, file, 0);
+      EXPECT_NE(page, MAP_FAILED);
+      if (page != MAP_FAILED) {
+        EXPECT_EQ(munmap(page, 4096), 0);
+      }
+      EXPECT_EQ(close(file), 0);
+      return dup(ends[0]);
+    }
+    const int file = make_sized_memfd(4096);
+    EXPECT_GE(file, 0);
+    const int other = open(("/proc/self/fd/" + std::to_string(file)).c_str(), O_RDWR | O_CLOEXEC);
+    EXPECT_GE(other, 0);
+    EXPECT_EQ(flock(file, LOCK_EX | LOCK_NB), 0);
+    void *page = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE, file, 0);
+    EXPECT_NE(page, MAP_FAILED);
+    if (page != MAP_FAILED) {
+      EXPECT_EQ(munmap(page, 4096), 0);
+    }
+    EXPECT_EQ(close(file), 0);
+    // A mapping pin must not retain the application's lock across fork.
+    EXPECT_EQ(flock(other, LOCK_EX | LOCK_NB), 0);
+    EXPECT_EQ(close(other), 0);
+    const int maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    EXPECT_GE(maps, 0);
+    EXPECT_EQ(close(maps), 0);
+    const int directory = open("/proc/self", O_PATH | O_CLOEXEC);
+    EXPECT_GE(directory, 0);
+    const std::string path = "/proc/thread-self/fd/" + std::to_string(directory) + "/maps";
+    const int relative = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    EXPECT_GE(relative, 0);
+    EXPECT_EQ(close(relative), 0);
+    EXPECT_EQ(close(directory), 0);
+    return dup(ends[0]);
+  };
+  std::future<int> reader;
+  if (maps_reader.joinable()) {
+    if (!busy_output)
+      read_gate.arrive_and_wait();
+    maps_reader.join();
+    EXPECT_TRUE(read_maps);
+    EXPECT_EQ(marked_error, EAGAIN);
+    if (mode == FlushReader::Maps) {
+      EXPECT_EQ(full_error, EAGAIN);
+    }
+  } else {
+    reader = std::async(std::launch::async, redirect);
+    EXPECT_EQ(reader.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    EXPECT_EQ(read(ends[0], bytes.data(), size), size);
+  }
   flushing.join();
   forking.join();
+  if (opener.joinable())
+    opener.join();
   EXPECT_EQ(blocked, ends[1]);
-  EXPECT_NE(waiting, -1);
-  EXPECT_EQ(completed, std::future_status::ready);
-  EXPECT_EQ(close(reader.get()), 0);
+  EXPECT_TRUE(waiting);
+  if (reader.valid()) {
+    EXPECT_EQ(close(reader.get()), 0);
+  }
   EXPECT_EQ(fclose(out), 0);
   EXPECT_EQ(close(ends[0]), 0);
   ASSERT_GT(pid, 0);
@@ -11870,7 +13067,65 @@ TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends
   ASSERT_EQ(waitpid(pid, &result, 0), pid);
   ASSERT_TRUE(WIFEXITED(result));
   EXPECT_EQ(WEXITSTATUS(result), 0);
+}
 #endif
+
+// This separately exercises integration under mapping traffic. HostMappingLockTest
+// guarantees that a vanished thread holds the inherited lock when it is reset.
+// Exercise the installed interposer without test hooks. Run mapping traffic
+// across a fork, then require a fresh child to initialize after it drains.
+TEST(InterposerFreshForkTest, ConcurrentMappingsPreserveIndependentChildBackends) {
+  const int file = make_sized_memfd(4096);
+  ASSERT_GE(file, 0);
+  std::barrier started(2);
+  std::jthread mapper([&](std::stop_token stop) {
+    bool first = true;
+    do {
+      void *page = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, file, 0);
+      if (std::exchange(first, false))
+        started.arrive_and_wait();
+      ASSERT_NE(page, MAP_FAILED);
+      EXPECT_EQ(munmap(page, 4096), 0);
+    } while (!stop.stop_requested());
+  });
+  started.arrive_and_wait();
+  const auto start = std::chrono::steady_clock::now();
+  const pid_t child = fork();
+  if (!child) {
+    alarm(10);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    const int kfd = open_kfd();
+    if (kfd < 0)
+      _exit(errno == ENODEV && elapsed >= std::chrono::milliseconds(100) ? 0 : 1);
+    _exit(kfd_version_ok(kfd) && close(kfd) == 0 ? 0 : 2);
+  }
+  mapper.request_stop();
+  mapper.join();
+  ASSERT_GT(child, 0);
+  int status = 0;
+  EXPECT_EQ(waitpid(child, &status, 0), child);
+  EXPECT_EQ(status, 0);
+  EXPECT_EQ(close(file), 0);
+  check_fresh_child_startup();
+}
+
+TEST(InterposerFreshForkTest, ConcurrentMappingsDrainPendingPins) {
+#ifdef __GLIBC__
+  rocjitsu::test::close_inherited_test_log();
+  check_fork_during_flush(FlushReader::Maps);
+  check_fork_during_flush(FlushReader::BufferedMaps);
+  check_fork_during_flush(FlushReader::Isolated);
+  check_fork_during_flush(FlushReader::BusyRegistry);
+  check_fork_during_flush(FlushReader::BusyOutput);
+  check_fork_during_flush(FlushReader::Redirect);
+  check_fork_during_flush(FlushReader::FailedPins);
+#endif
+  // A pending cancellation on the native close of an ordinary mmap
+  // pin must not leave fork waiting for a worker that has already exited.
+  const int host = make_sized_memfd(4096);
+  ASSERT_GE(host, 0);
+  check_cancelled_mapping(host, /*require_mapping=*/true);
+  ASSERT_EQ(close(host), 0);
   check_fresh_fork_backends(/*concurrent_mappings=*/true);
 }
 

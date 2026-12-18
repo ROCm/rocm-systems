@@ -70,7 +70,42 @@ A child created with `fork()` before the parent has started a GPU backend can
 initialize its own rocjitsu context. This supports Python forkserver workers.
 The child handler replaces unused interposer bookkeeping and the host mapping
 lock, while preserving the invocation metadata used to find the configuration
-and daemon. It does not acquire or destroy inherited locks.
+and daemon. It does not acquire or destroy inherited locks. Before a fork,
+rocjitsu allows up to 100 ms in total to acquire the private descriptor
+lock and let mappings, socket redirects and procfs reads release their
+temporary pins. A concurrent operation can likewise wait up to
+100 ms for the fork before proceeding. An ordinary process maps
+reader can proceed after the deadline if the descriptor registry
+is free. If a concurrent open still holds that lock, the reader
+returns `EAGAIN` instead of waiting for an operation that may need
+the child. This also applies to prepare callbacks on the forking
+thread after the deadline. Readers that need a rewritten snapshot or an isolated
+file table can also return `EAGAIN` until fork completes. A reader
+that already owns a descriptor may still wait to retire it, and a
+blocking file such as a FIFO still needs a peer. If the requesting thread
+exits, it waits for any outstanding isolated read before releasing the
+storage used by the request. During a fork, a reader can leave the join
+to the parent because an idle worker uses only its reserved slot. No lock
+is held across fork handlers. If lock acquisition times out, private descriptor ownership
+changes during fork, or private files (including placeholders for pending
+redirects) are still live, the child must `exec` before GPU
+use. It leaves inherited files alone because earlier child handlers
+may have reused their numbers or acquired record locks.
+
+rocjitsu defers signal delivery while a fixed redirect installs a file and
+publishes the result. File mappings defer signals during driver lookup
+and while holding the host mapping lock. Live driver updates defer delivery
+until driver locks and references have been released. A full-table
+fallback can also defer delivery until its worker has finished. These
+operations can wait for other threads to release files or locks. On
+thread exit, rollback is limited to kernel-selected bare file views
+with no intervening host mapping change. Other views can remain mapped
+to avoid removing a replacement installed by another thread.
+
+Rewritten procfs snapshots share 128 MiB of virtual address space reserved
+in the loaded library. Only the pages used by readers need physical memory.
+A reader returns `ENOMEM` if it cannot reserve enough contiguous space.
+Ordinary seekable maps reads without GPU markers do not use this pool.
 
 **After the parent starts a backend, forked children must `exec` before using
 rocjitsu.** The child may inherit locks held by threads that no longer exist, so
@@ -665,7 +700,9 @@ read procfs, validate and install a fixed mapping or send a keeper
 request through a separate file table. This fallback requires
 `close_range(CLOSE_RANGE_UNSHARE)`. Linux can flush copies of unrelated
 files when it drops them. Check the files the kernel may copy and
-return `EMFILE` on FUSE, network or unrecognized filesystems.
+return `EMFILE` on FUSE, overlay, network or unrecognized filesystems.
+An overlay can forward a flush to a remote file. On recognized mounts
+reject block devices and unknown character devices by device number.
 This check uses `statmount` by descriptor where available. Otherwise
 it accepts vacant slots, kernel-generated names for anonymous files,
 the usual null and zero devices, and private `/proc/self/fdinfo`

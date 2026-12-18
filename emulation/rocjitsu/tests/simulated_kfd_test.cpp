@@ -39,11 +39,13 @@ RJ_DIAGNOSTIC_POP
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <semaphore>
 #include <shared_mutex>
 #include <span>
 #include <thread>
@@ -51,6 +53,7 @@ RJ_DIAGNOSTIC_POP
 #include <vector>
 
 #include <linux/filter.h>
+#include <linux/futex.h>
 #include <linux/seccomp.h>
 #include <sched.h>
 #include <sys/eventfd.h>
@@ -59,6 +62,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -3022,8 +3026,17 @@ TEST_F(SimulatedKfdTest, GuestDiscoveryOpenIsReleasedOnLastClose) {
   }
 }
 
-TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
+// TSan starts a background thread at the first pthread creation and
+// retains storage for native cleanup handlers on the caller. Initialize
+// both before freeing a range. Leave the isolated worker itself cold.
+static int prepare_sparse_reader() {
   rocjitsu::test::close_inherited_test_log();
+  std::jthread([] {}).join();
+  return rocjitsu::read_proc_file("/proc/self/maps", [](rocjitsu::ProcReader) { return 0; });
+}
+
+TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
+  ASSERT_EQ(prepare_sparse_reader(), 0);
   constexpr size_t span = 160U << 20;
   const auto page = static_cast<size_t>(getpagesize());
   auto *range =
@@ -3045,9 +3058,11 @@ TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
   });
   ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
   ASSERT_EQ(status, 0);
-  // Replace the hole after the observer returns. glibc can retain
-  // heap arenas beyond thread exit.
-  ASSERT_EQ(mmap(range, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0), range);
+  // A retained arena must fail the test without destroying a live
+  // mapping. Only the two guard pages still belong to this thread.
+  ASSERT_EQ(mmap(range + page, span - 2 * page, PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0),
+            range + page);
   EXPECT_EQ(munmap(range, span), 0);
   std::jthread([] {
     std::string text(16384, 'x');
@@ -3055,8 +3070,359 @@ TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
   }).join();
 }
 
-TEST(PrivateKfdFdTest, AConcurrentObserverStaysOutsideSparseReservations) {
+TEST(PrivateKfdFdTest, ForkInterruptsBlockedIsolatedReader) {
+  using Files = rocjitsu::PrivateKfdFd;
   rocjitsu::test::close_inherited_test_log();
+  for (bool delivery : {false, true}) {
+    SCOPED_TRACE(delivery);
+    std::barrier ready(2);
+    std::binary_semaphore done(0);
+    int error = 0;
+    std::jthread reader([&] {
+      Files::ForkPin pin(true);
+      {
+        rocjitsu::IsolatedFileTable worker;
+        char path[64]{};
+        if (delivery) {
+          error = worker.start(-1);
+          if (!error)
+            error = worker.call([&] {
+              const int fd = static_cast<int>(syscall(SYS_memfd_create, "maps", MFD_CLOEXEC));
+              if (fd < 0 || syscall(SYS_write, fd, "test", 4) != 4)
+                return EIO;
+              std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid),
+                            fd);
+              return 0;
+            });
+        }
+        ready.arrive_and_wait();
+        ready.arrive_and_wait();
+        if (!delivery) {
+          error = worker.start(-1);
+        } else if (!error) {
+          Files output;
+          error = worker.deliver_snapshot(output, path) < 0 ? errno : 0;
+        }
+      }
+      done.release();
+    });
+    ready.arrive_and_wait();
+    EXPECT_EQ(error, 0);
+    // Model a FIFO opener holding the registry until a child runs.
+    // Both capture and delivery must give up and join the worker even
+    // if the registry wait started before fork preparation.
+    Files::allocate([&] {
+      ready.arrive_and_wait();
+      EXPECT_FALSE(done.try_acquire_for(std::chrono::milliseconds(20)));
+      Files::prepare_fork();
+      EXPECT_TRUE(done.try_acquire_for(std::chrono::seconds(2)));
+      Files::parent_after_fork();
+      return -1;
+    });
+    reader.join();
+    EXPECT_EQ(error, EAGAIN);
+  }
+}
+
+// A prepare callback registered before the interposer runs after
+// our prepare handler, on the same thread. The opener needs a child.
+TEST(PrivateKfdFdTest, PreparedForkReaderRejectsBusyRegistry) {
+  using Files = rocjitsu::PrivateKfdFd;
+  std::binary_semaphore entered(0), leave(0);
+  std::jthread opener([&] {
+    Files::allocate([&] {
+      entered.release();
+      EXPECT_TRUE(leave.try_acquire_for(std::chrono::seconds(2)));
+      return -1;
+    });
+  });
+  entered.acquire();
+  Files::prepare_fork();
+  const int result =
+      rocjitsu::read_proc_file("/proc/self/maps", [](rocjitsu::ProcReader) { return 0; });
+  Files::parent_after_fork();
+  leave.release();
+  opener.join();
+  EXPECT_EQ(result, EAGAIN);
+}
+
+TEST(PrivateKfdFdTest, ThreadExitJoinsIsolatedReader) {
+  using Files = rocjitsu::PrivateKfdFd;
+  rocjitsu::test::close_inherited_test_log();
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGSYS, &action, &previous), 0);
+  for (bool delivery : {false, true}) {
+    SCOPED_TRACE(delivery);
+    // Keep the record alive even on a regression. The worker's
+    // state would otherwise be on the exited reader's stack.
+    rocjitsu::IsolatedFileTable worker;
+    std::barrier ready(2);
+    std::ifstream state;
+    std::atomic<bool> waiting{false};
+    bool returned = false;
+    std::jthread reader([&] {
+      if (delivery) {
+        EXPECT_EQ(worker.start(-1), 0);
+      }
+      state.open("/proc/thread-self/syscall");
+      ready.arrive_and_wait();
+      ready.arrive_and_wait();
+      waiting.store(true);
+      if (delivery) {
+        Files output;
+        (void)worker.deliver_snapshot(output, "/dev/null");
+      } else {
+        (void)worker.start(-1);
+      }
+      returned = true;
+    });
+    ready.arrive_and_wait();
+    Files::allocate([&] {
+      ready.arrive_and_wait();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (waiting.load()) {
+          state.clear();
+          state.seekg(0);
+          long nr;
+          unsigned long addr, op, value, timeout;
+          // Wait for the timed mutex, past thread creation and the gate.
+          if ((state >> std::dec >> nr >> std::hex >> addr >> op >> value >> timeout) &&
+              nr == SYS_futex && timeout &&
+              ((op & FUTEX_CMD_MASK) == FUTEX_WAIT_BITSET || (op & FUTEX_CMD_MASK) == FUTEX_WAIT)) {
+            EXPECT_EQ(pthread_kill(reader.native_handle(), SIGSYS), 0);
+            reader.join();
+            return -1;
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      ADD_FAILURE() << "reader did not reach the timed registry wait";
+      return -1;
+    });
+    if (reader.joinable())
+      reader.join();
+    EXPECT_FALSE(returned);
+    EXPECT_FALSE(worker.active());
+  }
+  // Hold a request in flight when the caller exits. The request
+  // must finish before either the borrowed callable or its stack dies.
+  rocjitsu::IsolatedFileTable worker;
+  std::binary_semaphore entered(0), leave(0), exiting(0);
+  bool returned = false;
+  auto request = [&] {
+    entered.release();
+    leave.acquire();
+    return 0;
+  };
+  std::jthread reader([&] {
+    auto finished = [&] { exiting.release(); };
+    rocjitsu::with_exit_cleanup(finished, [&] {
+      if (worker.start(-1) == 0)
+        worker.call(request);
+      returned = true;
+    });
+  });
+  if (entered.try_acquire_for(std::chrono::seconds(5))) {
+    EXPECT_EQ(pthread_kill(reader.native_handle(), SIGSYS), 0);
+    EXPECT_FALSE(exiting.try_acquire_for(std::chrono::milliseconds(20)));
+  } else {
+    ADD_FAILURE() << "worker did not start";
+  }
+  leave.release();
+  reader.join();
+  EXPECT_FALSE(returned);
+  EXPECT_FALSE(worker.active());
+  EXPECT_EQ(sigaction(SIGSYS, &previous, nullptr), 0);
+}
+
+TEST(PrivateKfdFdTest, WorkerPreservesCallerMaskAndRejectsUnknownDevices) {
+  rocjitsu::test::close_inherited_test_log();
+  // Use a private descriptor table for the test. Terminal stdio can
+  // fail the conservative mount check on an older kernel.
+  std::jthread test([] {
+    ASSERT_EQ(syscall(SYS_close_range, 0U, 2U, 1U << 1), 0);
+    for (int fd = 0; fd < 3; ++fd)
+      ASSERT_EQ(syscall(SYS_openat, AT_FDCWD, "/dev/null", O_RDWR | O_CLOEXEC, 0), fd);
+    const int path = open("/dev/random", O_PATH | O_CLOEXEC);
+    ASSERT_GE(path, 0);
+    sigset_t before, after;
+    ASSERT_EQ(pthread_sigmask(SIG_SETMASK, nullptr, &before), 0);
+    {
+      rocjitsu::IsolatedFileTable observer;
+      ASSERT_EQ(observer.start(-1), 0);
+      EXPECT_EQ(observer.call([] {
+        sigset_t mask;
+        return pthread_sigmask(SIG_SETMASK, nullptr, &mask) == 0 && sigismember(&mask, SIGUSR1) == 1
+                   ? 0
+                   : EINVAL;
+      }),
+                0);
+    }
+    EXPECT_EQ(close(path), 0);
+    // The same tmpfs carries /dev/null and devices with driver-specific
+    // close behavior. Use a real non-allowlisted node without any I/O.
+    const int device = open("/dev/random", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(device, 0);
+    rocjitsu::IsolatedFileTable observer;
+    EXPECT_EQ(observer.start(device), EMFILE);
+    EXPECT_EQ(close(device), 0);
+    ASSERT_EQ(pthread_sigmask(SIG_SETMASK, nullptr, &after), 0);
+    for (int signal = 1; signal < NSIG; ++signal)
+      EXPECT_EQ(sigismember(&before, signal), sigismember(&after, signal));
+  });
+}
+
+TEST(PrivateKfdFdTest, WorkerAcceptsUnix98PtyPairOnDevpts) {
+  rocjitsu::test::close_inherited_test_log();
+  const int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (master < 0)
+    GTEST_SKIP() << "Unix98 PTYs unavailable";
+  ASSERT_EQ(grantpt(master), 0);
+  ASSERT_EQ(unlockpt(master), 0);
+  char path[128];
+  ASSERT_EQ(ptsname_r(master, path, sizeof(path)), 0);
+  const int slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+  ASSERT_GE(slave, 0);
+  struct {
+    uint32_t size, fd;
+    uint64_t id, mask, ns;
+  } req{32, static_cast<unsigned>(master), 0, 1, 0};
+  uint64_t mount[64]{};
+  const bool verified = syscall(SYS_statmount, &req, mount, sizeof(mount), 1U) == 0 &&
+                        (mount[1] & 1) && static_cast<unsigned>(mount[3]) == DEVPTS_SUPER_MAGIC;
+  // The worker copies both entries before closing the lower one.
+  const int result = rocjitsu::isolated_file_table(slave, [] { return 0; });
+  EXPECT_EQ(close(slave), 0);
+  EXPECT_EQ(close(master), 0);
+  EXPECT_EQ(result, verified ? 0 : EMFILE);
+}
+
+TEST(PrivateKfdFdTest, RedirectRetiresTheOldIndexAndPreservesCollidingOwners) {
+  using Files = rocjitsu::PrivateKfdFd;
+  Files source;
+  ASSERT_GE(source.ensure([] { return eventfd(0, EFD_CLOEXEC); }), 0);
+  Files owner(Files::Mode::Relocate);
+  const int target = owner.pin(source);
+  ASSERT_GE(target, 0);
+  Files other;
+  if (other.pin(source, target + 1024) != target + 1024) {
+    GTEST_SKIP() << "Colliding descriptor unavailable";
+  }
+  EXPECT_EQ(
+      Files::replace(
+          target,
+          [&] { return static_cast<int>(syscall(SYS_dup3, source.get(), target, O_CLOEXEC)); }),
+      target);
+  EXPECT_FALSE(Files::owns(target));
+  EXPECT_EQ(Files::mode_of(owner.get()), Files::Mode::Relocate);
+  EXPECT_EQ(Files::mode_of(other.get()), Files::Mode::Disarm);
+  EXPECT_EQ(close(target), 0);
+}
+
+// Reproduce the ordering of earlier child callbacks and interposer cleanup
+// with live aliases. The child must preserve both new files and POSIX locks.
+TEST(PrivateKfdFdTest, ForkPreservesEarlierChildPipesAndRecordLocks) {
+  using Files = rocjitsu::PrivateKfdFd;
+  const int file = static_cast<int>(syscall(SYS_memfd_create, "child-lock", MFD_CLOEXEC));
+  ASSERT_GE(file, 0);
+  Files alias, slot;
+  ASSERT_GE(alias.pin(file), 0);
+  const int target = slot.pin(file);
+  ASSERT_GE(target, 0);
+  Files::prepare_fork();
+  const pid_t child = fork();
+  if (!child) {
+    // A bulk close bypasses individual descriptor notifications.
+    if (syscall(SYS_close_range, target, target, 0) < 0 && syscall(SYS_close, target) < 0)
+      _exit(1);
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC) || (ends[0] != target && ends[1] != target))
+      _exit(2);
+    struct flock lock {};
+    lock.l_type = F_WRLCK;
+    if (fcntl(file, F_SETLK, &lock) < 0)
+      _exit(3);
+    if (Files::stable_after_fork())
+      _exit(6); // Both private owners crossed the fork.
+    if (fcntl(ends[0], F_GETFD) < 0 || fcntl(ends[1], F_GETFD) < 0)
+      _exit(4);
+    // An open-file-description query sees even our own process lock.
+    if (fcntl(file, F_OFD_GETLK, &lock) || lock.l_type != F_WRLCK || lock.l_pid != getpid())
+      _exit(5);
+    _exit(0);
+  }
+  Files::parent_after_fork();
+  EXPECT_EQ(close(file), 0);
+  ASSERT_GT(child, 0);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+// Take both kernel snapshots after a concurrent file acquisition has
+// finished. Only a failure that installed nothing may undo its stamp.
+static void check_fork_snapshot(bool stable) {
+  using Files = rocjitsu::PrivateKfdFd;
+  const pid_t child = fork();
+  if (!child)
+    _exit(Files::stable_after_fork() == stable ? 0 : 1);
+  Files::parent_after_fork();
+  ASSERT_GT(child, 0);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(PrivateKfdFdTest, FailedGuardedPinPreservesForkSnapshot) {
+  using Files = rocjitsu::PrivateKfdFd;
+  const int source = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  const int target = dup(source);
+  ASSERT_GE(source, 3);
+  ASSERT_GE(target, 3);
+  Files::Replacement swap;
+  ASSERT_TRUE(swap.reserve(source, target));
+  Files::prepare_fork();
+  std::jthread probe([&] {
+    // Force the minimum above the pending target to fail. A distinct
+    // error identifies the scratch allocation on the low-slot retry.
+    rocjitsu::test::set_syscall_error(SYS_fcntl, EINVAL, F_DUPFD_CLOEXEC);
+    rocjitsu::test::set_syscall_error(SYS_memfd_create, ENOSPC);
+    Files alias;
+    EXPECT_EQ(alias.pin(source), -1);
+    EXPECT_EQ(errno, ENOSPC);
+  });
+  probe.join();
+  check_fork_snapshot(true);
+  swap.finish(false);
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(source), 0);
+}
+
+TEST(PrivateKfdFdTest, FailedSnapshotCreationAccountsForDiscardedFiles) {
+  using Files = rocjitsu::PrivateKfdFd;
+  for (bool discarded : {false, true}) {
+    Files::prepare_fork();
+    std::jthread writer([&] {
+      rocjitsu::test::set_syscall_error(SYS_memfd_create, discarded ? ENOSYS : EMFILE);
+      if (discarded)
+        rocjitsu::test::set_syscall_error(SYS_fchmod, EACCES);
+      Files output;
+      EXPECT_EQ(output.create_snapshot(), -1);
+      EXPECT_EQ(errno, discarded ? EACCES : EMFILE);
+    });
+    writer.join();
+    check_fork_snapshot(!discarded);
+  }
+}
+
+TEST(PrivateKfdFdTest, AConcurrentObserverStaysOutsideSparseReservations) {
+  ASSERT_EQ(prepare_sparse_reader(), 0);
   constexpr size_t span = 10U << 20;
   const auto page = static_cast<size_t>(getpagesize());
   auto *range =
@@ -3067,9 +3433,9 @@ TEST(PrivateKfdFdTest, AConcurrentObserverStaysOutsideSparseReservations) {
   rocjitsu::IsolatedFileTable observer;
   ASSERT_EQ(observer.start(-1), 0);
   ASSERT_FALSE(observer.overlaps(reinterpret_cast<uintptr_t>(range), span));
-  ASSERT_EQ(
-      mmap(range, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0),
-      range);
+  ASSERT_EQ(mmap(range + page, span - 2 * page, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0),
+            range + page);
   range[page] = 'x';
   EXPECT_EQ(observer.call([&] { return static_cast<int>(range[page]); }), 'x');
   EXPECT_EQ(munmap(range, span), 0);
@@ -3097,7 +3463,8 @@ TEST(PrivateKfdFdTest, QueryDuringInstalledSwapAfterSourceClose) {
   Files owned;
   EXPECT_GE(owned.ensure([] { return eventfd(0, EFD_CLOEXEC); }), 3);
   swap.returned();
-  swap.finish(true);
+  EXPECT_TRUE(swap.finish(true));
+  EXPECT_FALSE(swap.finish());
   EXPECT_EQ(close(target), 0);
 }
 

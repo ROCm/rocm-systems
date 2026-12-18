@@ -146,6 +146,7 @@ public:
   int open() override;
 
   /// @brief Complete the handshake before taking the descriptor lock.
+  /// @return Zero on success or a negative errno on failure.
   [[nodiscard]] int open_connection();
 
   /// @brief Allocate a pollable descriptor after the handshake. The

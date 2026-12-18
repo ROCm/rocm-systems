@@ -3490,10 +3490,11 @@ bool SimulatedKfd::setup_topology(const std::vector<config::KfdDeviceConfig> &de
     infos[i].backend_debugging = gpus_[i].supports_debugging();
   }
   gpu_infos_ = std::move(infos);
+  // Embedding clients can use device metadata even when sysfs creation fails.
+  map_uncached_peers_ = daemon_mode_ && peers == Sysfs::PeerLinks::Pcie;
   if (topology_.generate(gpu_infos_, peers).empty()) {
     return false;
   }
-  map_uncached_peers_ = daemon_mode_ && peers == Sysfs::PeerLinks::Pcie;
   topology_.setup_environment();
   return true;
 }
