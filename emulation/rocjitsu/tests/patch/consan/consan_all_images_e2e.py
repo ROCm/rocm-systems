@@ -26,6 +26,7 @@ def main():
         'analyze-coordinator',
         'first',
         'second',
+        'unlisted',
         'config',
         'root',
         'source',
@@ -65,6 +66,7 @@ def main():
         args.launcher,
         args.first,
         args.second,
+        args.unlisted,
     )
     roots = set()
     for binary in binaries:
@@ -193,8 +195,8 @@ def main():
             execution['valid_observations'] > 0
             for execution in image['analysis']['executions']
         ), image
-    # A late image is still original code. Admit it natively and preserve the
-    # explicit provided-image scope, rather than rejecting useful execution.
+    # The unlisted helper has the same runnable entries as the second image
+    # plus enough native entries to exceed the preparation inventory limit.
     bounded = directory / 'provided-first-image'
     execute(
         'prepare-first-only',
@@ -215,10 +217,16 @@ def main():
         | json.loads((bounded / 'launch-environment.json').read_text())
         | {'HSA_TOOLS_LIB': str(args.plugin), 'RJ_CONSAN_PLUGIN_PATH': str(args.plugin)}
     )
+    unlisted_options = [
+        '--application-workgroups=1',
+        '--second-image=' + str(args.unlisted),
+    ]
     unlisted = [
         json.loads(line)
         for line in execute(
-            'unlisted-native', [*app, 'instrumented', *options], env=native_active
+            'unlisted-native',
+            [*app, 'instrumented', *unlisted_options],
+            env=native_active,
         ).splitlines()
         if line.startswith('{')
     ]

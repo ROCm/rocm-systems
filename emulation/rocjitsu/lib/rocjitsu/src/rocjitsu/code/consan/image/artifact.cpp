@@ -24,7 +24,7 @@ namespace {
 struct InspectedImage {
   Elf64_Shdr text = {};
   std::vector<KernelDescriptorInfo> kernels;
-  amdhsa::MetadataDocument metadata;
+  ImageMetadata metadata;
 };
 
 enum class ImageInspectionMode { Artifact, NativeOriginal };
@@ -35,20 +35,6 @@ std::optional<uint32_t> code_object_abi(uint8_t elf_abi) {
     return std::nullopt;
   }
   return version->number;
-}
-
-const amdhsa::MetadataValue *metadata_entry(const amdhsa::MetadataDocument &document,
-                                            std::string_view name) {
-  const amdhsa::MetadataValue *kernels = document.root().field("amdhsa.kernels");
-  if (kernels == nullptr) {
-    return nullptr;
-  }
-  for (const amdhsa::MetadataValue &entry : kernels->array) {
-    if (entry.text_field_is(".name", name)) {
-      return &entry;
-    }
-  }
-  return nullptr;
 }
 
 bool equal_metadata(const amdhsa::MetadataValue &first, const amdhsa::MetadataValue &second) {
@@ -174,14 +160,13 @@ Result verify_descriptor_symbols(const ImageFacts &facts, std::span<const uint8_
   return Result::success();
 }
 
-FailureOr<InspectedImage>
-inspect_image(const ImageFacts &facts, std::span<const uint8_t> image, bool prepared,
-              util::DiagnosticEmitter diagnostic,
-              ImageInspectionMode mode = ImageInspectionMode::Artifact,
-              std::optional<amdhsa::MetadataDocument> metadata = std::nullopt) {
+FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const uint8_t> image,
+                                        bool prepared, util::DiagnosticEmitter diagnostic,
+                                        ImageInspectionMode mode = ImageInspectionMode::Artifact,
+                                        std::optional<ImageMetadata> metadata = std::nullopt) {
   const bool native_original = mode == ImageInspectionMode::NativeOriginal;
-  if (facts.entries.empty() ||
-      facts.entries.size() > (native_original ? kNativeImageEntryLimit : kImageEntryLimit) ||
+  const size_t entry_limit = native_original ? kNativeImageEntryLimit : kImageEntryLimit;
+  if (facts.entries.empty() || facts.entries.size() > entry_limit ||
       (native_original &&
        (prepared || std::ranges::any_of(facts.entries, [](const ImageEntryFacts &entry) {
           return entry.disposition != EntryDisposition::Native || entry.selected.has_value();
@@ -264,10 +249,9 @@ inspect_image(const ImageFacts &facts, std::span<const uint8_t> image, bool prep
     return diagnostic.emit()
            << "artifact executable .text is not fully file-backed at its declared address";
   }
-  InspectedImage inspection;
-  inspection.text = *text;
-  inspection.kernels = scan_kernel_descriptors(image, text->sh_offset, text->sh_size, text_index);
-  if (inspection.kernels.size() != facts.entries.size()) {
+  std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(image, text->sh_offset, text->sh_size, text_index);
+  if (kernels.size() != facts.entries.size()) {
     return diagnostic.emit() << "artifact entry inventory does not match facts";
   }
   const size_t node_limit =
@@ -278,19 +262,22 @@ inspect_image(const ImageFacts &facts, std::span<const uint8_t> image, bool prep
     if (document.failed()) {
       return diagnostic.emit() << "artifact metadata cannot be parsed";
     }
-    metadata = std::move(document.value());
+    FailureOr<ImageMetadata> indexed =
+        ImageMetadata::index(std::move(document.value()), entry_limit);
+    if (indexed.failed()) {
+      return diagnostic.emit() << "artifact metadata inventory differs from facts";
+    }
+    metadata = std::move(indexed.value());
   }
-  if (!metadata->matches_image(image) || metadata->node_count() > node_limit) {
+  if (!metadata->document().matches_image(image) ||
+      metadata->document().node_count() > node_limit) {
     return diagnostic.emit() << "artifact metadata belongs to another image or exceeds its budget";
   }
-  const amdhsa::MetadataValue *metadata_kernels = metadata->root().field("amdhsa.kernels");
-  if (metadata_kernels == nullptr || metadata_kernels->kind != amdhsa::MetadataValue::Kind::Array ||
-      metadata_kernels->array.size() != facts.entries.size() ||
-      metadata_kernels->array.size() >
-          (native_original ? kNativeImageEntryLimit : kImageEntryLimit)) {
+  if (metadata->kernel_count() != facts.entries.size()) {
     return diagnostic.emit() << "artifact metadata inventory differs from facts";
   }
-  inspection.metadata = std::move(*metadata);
+  InspectedImage inspection = {
+      .text = *text, .kernels = std::move(kernels), .metadata = std::move(*metadata)};
   for (const ImageEntryFacts &row : facts.entries) {
     const EntryFacts &entry = row.binding;
     const uint64_t descriptor_offset = prepared ? entry.prepared_descriptor_offset : row.key;
@@ -433,9 +420,13 @@ FailureOr<LoadedNativeImage> load_native_image(const std::filesystem::path &path
                            .original = std::move(original.value())};
 }
 
-FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> original,
-                                                     std::string_view concrete_target,
-                                                     util::DiagnosticEmitter diagnostic) {
+namespace {
+FailureOr<NativeImageInventory> inspect_original_image(std::span<const uint8_t> original,
+                                                       std::string_view concrete_target,
+                                                       ImageInspectionMode mode,
+                                                       util::DiagnosticEmitter diagnostic) {
+  const bool native_original = mode == ImageInspectionMode::NativeOriginal;
+  const std::string_view usage = native_original ? "native" : "preparation";
   const TargetProfile *target = target_profile(concrete_target);
   if (target == nullptr || original.size() < sizeof(Elf64_Ehdr) ||
       original.size() > ContractLimits{}.image_bytes) {
@@ -496,13 +487,20 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   }
   const std::vector<KernelDescriptorInfo> kernels =
       scan_kernel_descriptors(original, text->sh_offset, text->sh_size, text_index);
-  if (kernels.empty() || kernels.size() > kNativeImageEntryLimit) {
-    return diagnostic.emit() << "native entry inventory is empty or oversized";
+  const size_t entry_limit = native_original ? kNativeImageEntryLimit : kImageEntryLimit;
+  if (kernels.empty() || kernels.size() > entry_limit) {
+    return diagnostic.emit() << usage << " entry inventory is empty or oversized";
   }
-  FailureOr<amdhsa::MetadataDocument> metadata_document =
-      amdhsa::MetadataDocument::parse(original, nullptr, kNativeMetadataNodeLimit);
-  if (metadata_document.failed()) {
-    return diagnostic.emit() << "native metadata cannot be parsed";
+  const size_t node_limit =
+      native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit;
+  FailureOr<amdhsa::MetadataDocument> document =
+      amdhsa::MetadataDocument::parse(original, nullptr, node_limit);
+  if (document.failed()) {
+    return diagnostic.emit() << usage << " metadata cannot be parsed";
+  }
+  FailureOr<ImageMetadata> indexed = ImageMetadata::index(std::move(document.value()), entry_limit);
+  if (indexed.failed()) {
+    return diagnostic.emit() << usage << " metadata kernel inventory is invalid";
   }
   ImageFacts bindings;
   bindings.original = {.sha256 = digest(original), .bytes = original.size()};
@@ -512,10 +510,12 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   bindings.code_object_abi = *abi;
   bindings.original_text_bytes = text->sh_size;
   bindings.prepared_text_bytes = text->sh_size;
+  const MetadataPolicy policy =
+      native_original ? MetadataPolicy::NativeOriginal : MetadataPolicy::Native;
   for (const KernelDescriptorInfo &kernel : kernels) {
     std::string message;
-    const FailureOr<MetadataResources> metadata = inspect_metadata(
-        original, kernel, metadata_document.value(), &message, MetadataPolicy::NativeOriginal);
+    const FailureOr<MetadataResources> metadata =
+        inspect_metadata(original, kernel, indexed.value(), &message, policy);
     if (metadata.failed()) {
       return diagnostic.emit() << message;
     }
@@ -550,8 +550,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   }
   std::ranges::sort(bindings.entries, {}, &ImageEntryFacts::key);
   const FailureOr<InspectedImage> checked =
-      inspect_image(bindings, original, false, diagnostic, ImageInspectionMode::NativeOriginal,
-                    std::move(metadata_document.value()));
+      inspect_image(bindings, original, false, diagnostic, mode, std::move(indexed.value()));
   if (checked.failed()) {
     return Result::failure();
   }
@@ -559,6 +558,21 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
                               .target = bindings.target,
                               .wave_size = bindings.wave_size,
                               .entries = std::move(bindings.entries)};
+}
+} // namespace
+
+FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> original,
+                                                     std::string_view concrete_target,
+                                                     util::DiagnosticEmitter diagnostic) {
+  return inspect_original_image(original, concrete_target, ImageInspectionMode::NativeOriginal,
+                                diagnostic);
+}
+
+FailureOr<NativeImageInventory> inspect_preparation_input(std::span<const uint8_t> original,
+                                                          std::string_view concrete_target,
+                                                          util::DiagnosticEmitter diagnostic) {
+  return inspect_original_image(original, concrete_target, ImageInspectionMode::Artifact,
+                                diagnostic);
 }
 
 Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> original,
@@ -650,9 +664,9 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
         return diagnostic.emit() << "no-probes-needed certificate differs from original code";
     }
     const amdhsa::MetadataValue *first_metadata =
-        metadata_entry(original_image.value().metadata, binding.name);
+        original_image.value().metadata.find_kernel(binding.name);
     const amdhsa::MetadataValue *second_metadata =
-        metadata_entry(prepared_image.value().metadata, binding.name);
+        prepared_image.value().metadata.find_kernel(binding.name);
     if (first_metadata == nullptr || second_metadata == nullptr ||
         !equal_metadata(*first_metadata, *second_metadata)) {
       return diagnostic.emit() << "native metadata changed";
