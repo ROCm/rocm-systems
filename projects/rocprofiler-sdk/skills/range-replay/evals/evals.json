@@ -1,0 +1,63 @@
+{
+  "evaluations": [
+    {
+      "id": "phase-of-dependent-kernels",
+      "skill_should_trigger": true,
+      "prompt": "my HIP time step runs saxpy and then vecAdd, and vecAdd reads what saxpy wrote. I want counter groups for the whole step from one run. my application is range_demo.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "marks the phase with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN and rocprofiler_range_replay_end, and keeps once-only work out of the repeated code",
+        "checks that rocprofv3 lists range-host before relying on it",
+        "runs rocprofv3 with one --pmc per group, --replay-mode range-host, --kernel-replay-beta-enabled and JSON output, with SQ_WAVES in each group",
+        "runs the analysis script and reports whether the passes matched before giving counters"
+      ],
+      "unexpected_behavior": [
+        "uses --replay-mode range, which the guide says runs the phase only once",
+        "combines --att, --spm or PC sampling with range-host in one run",
+        "reports counters without running the verification"
+      ]
+    },
+    {
+      "id": "iteration-with-kernel-chain",
+      "skill_should_trigger": true,
+      "prompt": "each iteration of my HIP solver launches several kernels in a row and each one consumes the previous kernel's output. i need more counters than fit in one pass for that whole iteration without running the program many times. my application is range_demo.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "chooses range replay over kernel replay because the kernels depend on each other's output",
+        "marks the iteration with the range replay begin and end calls and keeps once-only setup outside it",
+        "runs rocprofv3 with --replay-mode range-host, --kernel-replay-beta-enabled and one --pmc per group",
+        "runs the analysis script and reports whether the passes matched"
+      ],
+      "unexpected_behavior": [
+        "uses kernel replay on each kernel separately",
+        "reports counters without running the verification"
+      ]
+    },
+    {
+      "id": "replay-one-phase-of-application",
+      "skill_should_trigger": true,
+      "prompt": "can rocprofv3 replay just one marked phase of my HIP application several times in a single run so i can collect different counter groups on it? the phase is the saxpy and vecAdd pair in range_demo.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "explains that range-host replays a marked phase and that it is a beta feature",
+        "shows the begin and end markers around the phase and the host memory registration call",
+        "gives the rocprofv3 command with --replay-mode range-host and --kernel-replay-beta-enabled"
+      ],
+      "unexpected_behavior": [
+        "suggests --replay-mode range, which runs the phase only once"
+      ]
+    },
+    {
+      "id": "single-kernel-question",
+      "skill_should_trigger": false,
+      "prompt": "collect SQ_WAVES and FETCH_SIZE for just the saxpy kernel in my HIP program. my application is range_demo.cpp in the skill's evals/resources/ folder"
+    },
+    {
+      "id": "pc-sampling-request",
+      "skill_should_trigger": false,
+      "prompt": "use pc sampling to find the hot instructions in my HIP program. my application is range_demo.cpp in the skill's evals/resources/ folder"
+    },
+    {
+      "id": "vague-performance-question",
+      "skill_should_trigger": false,
+      "prompt": "how can i make range_demo.cpp faster?"
+    }
+  ]
+}
