@@ -207,6 +207,8 @@ hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
     HIP_RETURN(hipErrorInvalidValue);
   }
 
+  CHECK_STREAM_CAPTURE_SUPPORTED();
+
   amd::Context& amdContext = *hip::getCurrentDevice()->asContext();
 #ifdef _WIN32
   auto ext_buffer = new (amdContext)
@@ -235,6 +237,8 @@ hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t e
   if (devPtr == nullptr || extMem == nullptr || bufferDesc == nullptr || bufferDesc->flags != 0) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+
+  CHECK_STREAM_CAPTURE_SUPPORTED();
 
   auto buf = reinterpret_cast<amd::ExternalBuffer*>(extMem);
 
