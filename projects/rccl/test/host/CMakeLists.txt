@@ -1299,6 +1299,8 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroCpuset cpuset-test.cc
 
 include("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/host_tests.cmake")
 
+include("${CMAKE_CURRENT_LIST_DIR}/algorithms/direct_a2a/host_tests.cmake")
+
 include("${CMAKE_CURRENT_LIST_DIR}/rma/host_tests.cmake")
 
 # ---------------------------------------------------------------------------
