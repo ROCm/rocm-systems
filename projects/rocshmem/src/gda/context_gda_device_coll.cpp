@@ -72,15 +72,18 @@ __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int st
 
 __device__ void GDAContext::internal_direct_barrier_wg(int pe, int PE_start, int stride, int n_pes,
                                                        int64_t* pSync, ActiveWFInfo& wf_info) {
-  // Uniform by API contract (see wave_uniform): the root/non-root split and
-  // the announce loops below contain barriers.
+  // Uniform by API contract (see wave_uniform): the root/non-root split
+  // contains barriers, and n_pes/stride bound the wave-cooperative announce
+  // loops, which stay scalar loops only if their bounds are uniform.
   pe       = wave_uniform(pe);
   PE_start = wave_uniform(PE_start);
   stride   = wave_uniform(stride);
+  n_pes    = wave_uniform(n_pes);
   int64_t flag_val{1};
 
   if (pe == PE_start) {
-    int wf_id      = get_flat_block_id() / WF_SIZE;
+    // Same for every lane of a wave: WF_SIZE is the hardware wave size.
+    int wf_id      = wave_uniform(get_flat_block_id() / WF_SIZE);
     int wf_count   = (int)ceil((double)get_flat_block_size() / (double)WF_SIZE);
     bool wf_leader = is_first_active_lane();
 
@@ -156,6 +159,10 @@ __device__ void GDAContext::internal_sync(int pe, int PE_start, int stride, int 
 
 __device__ void GDAContext::internal_sync_wave(int pe, int PE_start, int stride, int PE_size,
                                                int64_t* pSync, ActiveWFInfo& wf_info) {
+  // Uniform by API contract: polled by the barrier's wait_until loops, which
+  // otherwise run with a vector address and an exec-mask loop exit. pSync is
+  // a symmetric-heap (global) buffer, as wave_uniform requires for pointers.
+  pSync = wave_uniform(pSync);
   if (is_thread_zero_in_wave()) {
     if (PE_size < 64) {
       internal_direct_barrier(pe, PE_start, stride, PE_size, pSync, wf_info);
@@ -167,8 +174,10 @@ __device__ void GDAContext::internal_sync_wave(int pe, int PE_start, int stride,
 
 __device__ void GDAContext::internal_sync_wg(int pe, int PE_start, int stride, int PE_size,
                                              int64_t* pSync, ActiveWFInfo& wf_info) {
-  // Uniform by API contract: picks between paths that contain barriers.
+  // Uniform by API contract: PE_size picks between paths that contain
+  // barriers; pSync as in internal_sync_wave.
   PE_size = wave_uniform(PE_size);
+  pSync   = wave_uniform(pSync);
   __syncthreads();
   if (PE_size < 64) {
     internal_direct_barrier_wg(pe, PE_start, stride, PE_size, pSync, wf_info);
