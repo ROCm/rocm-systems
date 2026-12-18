@@ -2080,10 +2080,13 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
       auto* parentGraph = firstNode->GetParentGraph();
       auto* pool = parentGraph->Device()->GetGraphMemoryPool();
       FreeNodeAllocations(memAllocNodes_, pool, launch_stream);
-      parentGraph->memalloc_nodes_ = 0;
       if (!AMD_DIRECT_DISPATCH) {
         launch_stream->finish();
       }
+      // Reset only after finish() so any pending VirtualMemAllocNode::submit()
+      // callbacks from the previous launch have already called
+      // IncrementMemAllocNodeCount() before we clear the count.
+      parentGraph->memalloc_nodes_ = 0;
     }
   }
 
@@ -3938,13 +3941,16 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
       auto* parentGraph = firstNode->GetParentGraph();
       auto* pool = parentGraph->Device()->GetGraphMemoryPool();
       FreeNodeAllocations(memAllocNodes_, pool, launch_stream);
-      parentGraph->memalloc_nodes_ = 0;
       if (!AMD_DIRECT_DISPATCH) {
         // FreeNodeAllocations queues a memory unmap command that for !AMD_DIRECT_DISPATCH
         // runs asynchonously. Make sure that it is complete before creating new commands
         // to prevent races to the MemObjMap.
         launch_stream->finish();
       }
+      // Reset only after finish() so any pending VirtualMemAllocNode::submit()
+      // callbacks from the previous launch have already called
+      // IncrementMemAllocNodeCount() before we clear the count.
+      parentGraph->memalloc_nodes_ = 0;
     }
   }
 
