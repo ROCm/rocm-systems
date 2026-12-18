@@ -97,11 +97,21 @@ roctx_push_replayable(const char* message, void** jmpbuf)
         range_id, message, ctx->thread_id, ctx->internal_corr_id, ctx->ancestor_corr_id);
 
     // Tool opted out of replaying this range: close it immediately without consuming pending host
-    // memory registrations and without preventing inner roctx ranges from being replayed.
+    // memory registrations and without preventing inner roctx ranges from being replayed. When
+    // peer_sync_cb is set on an MPI job, keep the range open until roctxRangePop() so this rank
+    // still meets its peers at the pass-0 PASS_END collective instead of leaving them deadlocked.
     if(!ctx->plan.replay_requested)
     {
-        auto taken = range_context_t{};
-        if(take_range(taken)) close_range(taken, ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT, 0);
+        if(!uses_peer_sync(ctx->plan))
+        {
+            auto taken = range_context_t{};
+            if(take_range(taken))
+                close_range(taken, ROCPROFILER_RANGE_REPLAY_STATUS_NO_PASS_COUNT, 0);
+            return level;
+        }
+        tl_roctx_replay_active = true;
+        tl_roctx_replay_level  = level;
+        tl_roctx_nested_depth  = 0;
         return level;
     }
 

@@ -83,7 +83,11 @@ end_range()
         return 0;
     }
 
-    // Range did not enter host replay (tool opted out, or declined before entering host replay).
+    // Range did not enter host replay (tool opted out, application did not arm the jump, or
+    // declined before entering host replay). The peers of a multi-process job still expect this
+    // process at their first pass boundary.
+    host::exchange_unarmed_boundary(*live);
+
     auto ctx = range_context_t{};
     if(!take_range(ctx)) return -1;
 
