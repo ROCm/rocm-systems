@@ -955,10 +955,9 @@ TEST_F(ReclaimPlannerStateTest, ClearsP2pOnlyOnlyForConnectionsWithNoTransportCo
 // call site that touches this struct. rmaTaskQueues is allocated once at comm init and never
 // reallocated, so this silently nulls it on any group reaching reclaimPlannerState (even a plain
 // ncclGroupSimulateEnd() call); production's RMA enqueue path then indexes it unconditionally and
-// segfaults. groupCleanup now saves the pointer before calling it (ROCM-36641), so only the
-// ncclGroupSimulateEnd path still loses it. This will start failing once reclaimPlannerState is
-// fixed to restore rmaTaskQueues like it does peers -- delete this test then (or turn it into real
-// coverage).
+// segfaults. groupCleanup saves the pointer itself, so only ncclGroupSimulateEnd still loses it.
+// This will start failing once reclaimPlannerState is fixed to restore rmaTaskQueues like it
+// does peers -- delete this test then (or turn it into real coverage).
 TEST_F(ReclaimPlannerStateTest, KnownBug_RmaTaskQueuesNotRestoredAfterReclaim) {
   auto rmaTaskQueues =
     std::make_unique<struct ncclIntruQueue<struct ncclTaskRma, &ncclTaskRma::next>[]>(1);
@@ -1889,7 +1888,7 @@ TEST_F(GroupCleanupTest, CollectiveType_KeepsRmaTaskQueuesAndFreesQueuedTasks) {
 
 // The sequence from ROCM-36641 through the public entry point: a group fails with an argument
 // error (ncclEnqueueCheck records it in ncclGroupError), then the next RMA call joins a new group
-// and queues its task. Before the fix, rmaTaskQueues was NULL at that point.
+// and queues its task, which needs rmaTaskQueues to still be set.
 TEST_F(GroupCleanupTest, FailedGroupEnd_NextRmaCallCanQueueATask) {
   ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
   ncclComm* comm = MakeJoinedComm(ncclGroupTaskTypeCollective, /*blocking=*/1);
