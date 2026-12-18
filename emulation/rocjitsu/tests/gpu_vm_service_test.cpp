@@ -3,6 +3,7 @@
 
 #include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
@@ -2052,7 +2053,7 @@ TEST(GpuVmService, ConcurrentSnapshotsPreserveRootEpochAndRetirement) {
 
 TEST(GpuVmService, ClearingGartPreservesItsIdentityAndUnrelatedAddressSpaces) {
   GpuMemory memory("memory");
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   const AddressSpaceHandle gart = gpu_vm.initialize_gart_address_space();
   const AddressSpaceHandle process = register_byte_address_space(gpu_vm, 7, 0x11);
   ASSERT_TRUE(gart);
@@ -2545,6 +2546,49 @@ TEST(SoCAssembly, RejectsArchitectureReplacementWhileCopyQueueIsActive) {
   EXPECT_EQ(soc.arch(), rocjitsu::IsaFamily::Rdna4);
   EXPECT_EQ(soc.sdma_queue_scheduler().packet_dialect(), SdmaPacketDialect::Rdna4);
   EXPECT_EQ(soc.internal_address_space(), internal);
+}
+
+TEST(SoCAssembly, OnlyModeledFamiliesCanPublishHardwarePageTables) {
+  GpuMemory memory("memory");
+  auto backing = std::make_shared<GpuMemoryPhysicalAccess>(memory);
+  rocjitsu::SoC soc("soc", &memory, IsaFamily::Rdna3);
+  auto &vm = soc.gpu_vm();
+  ASSERT_TRUE(vm.lookup(soc.internal_address_space()));
+  EXPECT_FALSE(vm.register_gfx_address_space(7, 0x1000, backing));
+  ASSERT_TRUE(vm.initialize_gart_address_space());
+  EXPECT_FALSE(vm.publish_gart({0x1000, 0, 0xfff}, backing));
+
+  ASSERT_TRUE(vm.reset());
+  ASSERT_TRUE(soc.set_arch(IsaFamily::Rdna4).succeeded());
+  ASSERT_TRUE(vm.initialize_gart_address_space());
+  EXPECT_FALSE(vm.publish_gart({1ull << 48, 0, 0xfff}, backing));
+  EXPECT_TRUE(vm.publish_gart({0x1000, 0, 0xfff}, backing));
+}
+
+TEST(SoCAssembly, ArchitectureSelectsVmFormatUntilGuestAddressSpacesExist) {
+  GpuMemory memory("memory");
+  rocjitsu::SoC soc("soc", &memory, rocjitsu::IsaFamily::Cdna4);
+  const AddressSpaceHandle internal = soc.internal_address_space();
+  ASSERT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna5).succeeded());
+  EXPECT_EQ(soc.internal_address_space(), internal);
+
+  // Bit 48 of a physical page-table address is valid on GC 12.1 only.
+  const GartConfig config{
+      .page_table_base = 1ull << 48, .aperture_start = 0, .aperture_end = 0xfff};
+  auto backing = std::make_shared<GpuMemoryPhysicalAccess>(memory);
+  const AddressSpaceHandle gart = soc.gpu_vm().initialize_gart_address_space();
+  ASSERT_TRUE(gart);
+  EXPECT_TRUE(soc.gpu_vm().publish_gart(config, backing));
+  EXPECT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna4).failed());
+  EXPECT_EQ(soc.arch(), rocjitsu::IsaFamily::Cdna5);
+  EXPECT_EQ(soc.sdma_queue_scheduler().packet_dialect(), SdmaPacketDialect::Gfx1250);
+  EXPECT_EQ(soc.internal_address_space(), internal);
+  EXPECT_TRUE(soc.gpu_vm().publish_gart(config, backing));
+
+  ASSERT_TRUE(soc.gpu_vm().reset());
+  ASSERT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna4).succeeded());
+  ASSERT_TRUE(soc.gpu_vm().initialize_gart_address_space());
+  EXPECT_FALSE(soc.gpu_vm().publish_gart(config, backing));
 }
 
 TEST(SoCInternalAddressSpace, RefusesBackingReplacementWhileAnotherAddressSpaceExists) {
