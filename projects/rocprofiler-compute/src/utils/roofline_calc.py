@@ -665,6 +665,13 @@ def detailed_csv_rows(
     if not has_ceiling and not compute_peaks:
         return []
 
+    # kernelTime and totalAppTime follow the CLI --time-unit option.
+    # Normalise to nanoseconds so the CSV columns and Total FLOPs are
+    # independent of that setting.
+    time_unit = ai_data.get("timeUnit", "ns")
+    _ns_scale = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
+    ns_factor = _ns_scale.get(time_unit, 1.0)
+
     counts = ai_data.get("counts", [])
     kernel_time = ai_data.get("kernelTime", [])
     kernel_pct = ai_data.get("kernelPctRuntime", [])
@@ -699,8 +706,8 @@ def detailed_csv_rows(
         )
 
         # Total FLOPs: performance (GFLOP/s) × duration (ns) = GFLOPs.
-        # kernelTime is aggregate duration in ns.
-        duration_ns = kernel_time[i] if i < len(kernel_time) else None
+        raw_duration = kernel_time[i] if i < len(kernel_time) else None
+        duration_ns = raw_duration * ns_factor if raw_duration is not None else None
         total_flops = (
             performance * duration_ns if (performance and duration_ns) else None
         )
@@ -753,7 +760,9 @@ def detailed_csv_rows(
             ),
             "Duration (%)": _round_or_blank(pct_val, 2),
             "Duration (ns)": _round_or_blank(duration_ns, 0),
-            "Duration Total (ns)": _round_or_blank(total_time, 0),
+            "Duration Total (ns)": _round_or_blank(
+                total_time * ns_factor if total_time is not None else None, 0
+            ),
         })
         rows.append(row)
 

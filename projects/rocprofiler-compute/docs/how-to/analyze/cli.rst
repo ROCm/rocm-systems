@@ -804,10 +804,16 @@ Below is an example of the interactive HTML plot:
 
 **Roofline detailed CSV export**
 
-Analyze mode writes one CSV file per arithmetic precision into the workload
+Analyze mode writes one CSV file per floating-point precision into the workload
 directory. Each file is named ``roofline_detailed_<dtype>.csv``, where
 ``<dtype>`` is the precision label (for example ``FP32``, ``FP16``, ``FP8``).
 A file is written only for precisions that have valid roofline ceiling data.
+
+.. note::
+
+   Integer datatypes (I8, I32, I64) are not included in the CSV export.
+   The roofline analysis currently measures floating-point operations only,
+   so integer CSVs are skipped to avoid reporting misleading values.
 
 The CSV contains one row per profiled kernel. Columns fall into three groups:
 kernel identity and timing, limiter and performance, and per-memory-level

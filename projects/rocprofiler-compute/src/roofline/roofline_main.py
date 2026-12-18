@@ -204,12 +204,20 @@ class Roofline:
         """Write roofline_detailed_<dtype>.csv when ceilings and kernels exist."""
         if not self.__ai_data or not self.__ai_data.get("kernelNames"):
             return
+        # Skip integer dtypes — no integer-op AI metrics available.
+        if _figure_class(dtype) == "OP":
+            return
         ceiling_data = self._ceiling_for_dtype(dtype)
         cache_hierarchy = roofline_mem_levels(
             self.__mspec.gpu_arch, self.__mspec.gpu_model
         )
-        ops_flops = _figure_class(dtype)
-        compute_peaks = self._figure_compute_peaks(ops_flops)
+        # Only this dtype's compute ceilings, not all on the figure.
+        compute_peaks = [
+            ComputePeak(f"{dtype} {label}", peak)
+            for key, label in self._compute_paths(dtype)
+            for peak in [self._peak_value(ceiling_data, key)]
+            if peak and peak > 0
+        ]
         rows = detailed_csv_rows(
             self.__ai_data,
             ceiling_data,
