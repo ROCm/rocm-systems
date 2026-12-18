@@ -59,6 +59,7 @@
 #include "suites/functional/memory_allocation.h"
 #include "suites/functional/memory_fragment.h"
 #include "suites/functional/device_mem_no_host_access.h"
+#include "suites/functional/host_access_vram.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
@@ -918,6 +919,20 @@ TEST(rocrtstFunc, Device_Mem_No_Host_Access_Enabled_Test) {
     if (!RunCustomTestProlog(&dm)) return;
     dm.CpuAccessTest();
     RunCustomTestEpilog(&dm);
+}
+
+TEST(rocrtstFunc, Host_Access_Vram_Alloc_Test) {
+    HostAccessVram hv;
+    if (!RunCustomTestProlog(&hv)) return;
+    hv.AllocTest();
+    RunCustomTestEpilog(&hv);
+}
+
+TEST(rocrtstFunc, Host_Access_Vram_Kernarg_Test) {
+    HostAccessVram hv;
+    if (!RunCustomTestProlog(&hv)) return;
+    hv.KernargDispatchTest();
+    RunCustomTestEpilog(&hv);
 }
 
 TEST(rocrtstFunc, DebugBasicTests) {

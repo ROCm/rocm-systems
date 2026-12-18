@@ -350,6 +350,10 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
         (alloc_flags & core::MemoryRegion::AllocateContiguous
              ? 1
              : kmt_alloc_flags.ui32.Contiguous);
+
+    if (alloc_flags & core::MemoryRegion::AllocateHostAccess) {
+      kmt_alloc_flags.ui32.HostAccess = 1;
+    }
   }
 
   // Signal batch arenas are sub-allocated from the region's signal heap
