@@ -623,7 +623,7 @@ public:
 
                     ReadValues(cmd_buffer, config, index + xcc * se_number_xcc);
 
-                    if (Primitives::GFXIP_LEVEL >= 12)
+                    if(Primitives::GFXIP_LEVEL >= 12)
                     {
                         WriteConfigPacket(
                             cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR, 0);
