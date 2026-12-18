@@ -52,10 +52,12 @@ def _write_jsonl(lines):
 def _summary(**kw):
     s = {"dropped_collectives": 0, "leaked_collectives": 0,
          "inflight_collectives": 0, "dropped_proxy_ops": 0,
-         "dropped_proxy_steps": 0, "overflow_proxy_ops": 0,
-         "stale_proxy_steps": 0, "outstanding_proxy_ops": 0,
-         "outstanding_proxy_steps": 0, "write_error": False,
-         "coll_pool_size": 256, "complete": True}
+         "dropped_proxy_steps": 0, "stale_proxy_steps": 0,
+         "outstanding_proxy_ops": 0, "outstanding_proxy_steps": 0,
+         "write_error": False, "coll_pool_size": 256,
+         "proxy_op_pool_size": 1024, "proxy_step_pool_size": 4096,
+         "coll_pool_high_water": 3, "proxy_op_pool_high_water": 16,
+         "proxy_step_pool_high_water": 64, "complete": True}
     s.update(kw)
     return s
 
@@ -76,6 +78,17 @@ def test_proxy_only_loss_warns(capsys):
         assert "INCOMPLETE" in err
         assert "7 proxy ops dropped" in err
         assert "coll_pool_size=256" in err
+        assert "per-collective limit" not in err, "no current plugin has that limit"
+    finally:
+        os.unlink(path)
+
+
+def test_older_plugin_overflow_still_warns(capsys):
+    """A file from a plugin that still capped proxy ops per collective."""
+    path = _write_summary_file(_summary(overflow_proxy_ops=5, complete=False))
+    try:
+        print_drop_warnings(load_summaries(path))
+        assert "5 proxy ops discarded (per-collective limit)" in capsys.readouterr().err
     finally:
         os.unlink(path)
 

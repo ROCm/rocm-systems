@@ -27,18 +27,18 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/image_transfer.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
+#include "rocjitsu/vm/amdgpu/cu/graphics/image_metadata.h"
+#include "rocjitsu/vm/amdgpu/cu/image_addressing.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
-#include "rocjitsu/vm/amdgpu/image_addressing.h"
-#include "rocjitsu/vm/amdgpu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/l1_vector_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
-#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/graphics/image_address.h"
-#include "rocjitsu/vm/graphics/image_metadata.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "util/data_types.h"
 #include <algorithm>
@@ -273,6 +273,24 @@ protected:
       cu_->write_vgpr(vb_ + i, lane, coords[i]);
     }
   }
+  void expect_source_wait(const Instruction &inst, unsigned lane, unsigned source, bool read) {
+    SCOPED_TRACE(testing::Message() << "lane=" << lane << " source=v" << source);
+    auto &wait = wf_->ensure_memory_wait_scoreboard();
+    unsigned warnings = 0;
+    wait.clear();
+    wait.bind(0x200, &warnings, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+    const auto counter = amdgpu::WaitCounterKind::Ds;
+    wait.add({wait.issue(counter),
+              0x100,
+              uint64_t{1} << lane,
+              {RegClass::VGPR, uint16_t(source), 1},
+              counter,
+              0xf});
+    wait.check_instruction(inst, *wf_);
+    EXPECT_EQ(warnings, unsigned(read));
+    wait.clear();
+  }
+
   void check_zero_dmask_atomics() {
     wf_->set_exec(1);
     const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
@@ -635,24 +653,6 @@ protected:
       const uint32_t high_half = util::f32_to_f16(bounds[word * 2 + 1]);
       memory_.write32(address + word * 4, low_half | (high_half << 16));
     }
-  }
-
-  void expect_source_wait(const Instruction &inst, unsigned lane, unsigned source, bool read) {
-    SCOPED_TRACE(testing::Message() << "lane=" << lane << " source=v" << source);
-    auto &wait = wf_->ensure_memory_wait_scoreboard();
-    unsigned warnings = 0;
-    wait.clear();
-    wait.bind(0x200, &warnings, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
-    const auto counter = amdgpu::WaitCounterKind::Ds;
-    wait.add({wait.issue(counter),
-              0x100,
-              uint64_t{1} << lane,
-              {RegClass::VGPR, uint16_t(source), 1},
-              counter,
-              0xf});
-    wait.check_instruction(inst, *wf_);
-    EXPECT_EQ(warnings, unsigned(read));
-    wait.clear();
   }
 
   void check_triangle(const std::array<uint32_t, 9> &vertices,
@@ -1573,6 +1573,96 @@ protected:
     l2_.flush_all();
   }
 };
+
+TEST_F(Rdna4ImageMemoryTest, BvhReadsRayOnlyForFetchableNodesAndAllocatedResults) {
+  wf_->set_exec(1);
+  cu_->write_sgpr(sb_ + 2, 0);
+  cu_->write_sgpr(sb_ + 3, amdgpu::kGfx11BvhResourceType << 28);
+  auto decoder = Decoder::create(arch());
+  for (bool allocated : {false, true}) {
+    const auto dst = uint8_t(wf_->num_vgprs() - (allocated ? 4 : 3));
+    auto decoded = decoder->decode_window(
+        rdna4::build_vimage(rdna4::kImageBvh64IntersectRayVimage, {.r128 = 1,
+                                                                   .dmask = 15,
+                                                                   .vdata = dst,
+                                                                   .vaddr4 = 16,
+                                                                   .vaddr0 = 1,
+                                                                   .vaddr1 = 4,
+                                                                   .vaddr2 = 6,
+                                                                   .vaddr3 = 10}));
+    ASSERT_TRUE(decoded.succeeded());
+    for (uint32_t pointer : {0u, 5u, 8u}) {
+      // Only the first triangle fits. Tag 5 needs two 64-byte slots.
+      cu_->write_vgpr(vb_ + 1, 0, pointer);
+      cu_->write_vgpr(vb_ + 2, 0, 0);
+      expect_source_wait(*decoded.value(), 0, 2, allocated);
+      expect_source_wait(*decoded.value(), 0, 18, allocated && pointer == 0);
+    }
+  }
+}
+
+TEST_F(Rdna4ImageMemoryTest, Gfx1201BvhHighPrecisionBoxWithPackedDirections) {
+  // Tag 4 with BOX_NODE_64B. The four child tags are 1,5,1,1. The
+  // FP32 box (tag 5) occupies two slots. Near distances decrease from
+  // 1.5 to 0, but SORT_TRIANGLES_FIRST moves the FP32 box to the end.
+  constexpr uint32_t node[] = {0x20000020, 0x8000004d, 0x80008080, 0x000a0002,
+                               0x0020000c, 0x05000080, 0xa0002800, 0x00008000,
+                               0x00080002, 0x02800040, 0x04000a00, 0x80002000,
+                               0x00030000, 0x00a00028, 0x02000000, 0x20000800};
+  for (unsigned i = 0; i < std::size(node); ++i) {
+    memory_.write32(kBase + 4 * i, node[i]);
+  }
+  cu_->write_sgpr(sb_ + 4, kBase >> 8);
+  cu_->write_sgpr(sb_ + 5, 0x80100000);
+  cu_->write_sgpr(sb_ + 6, 0);
+  cu_->write_sgpr(sb_ + 7, 0x80100000);
+  cu_->write_vgpr(vb_ + 2, 0, 4);
+  cu_->write_vgpr(vb_ + 2, 2, 12);         // Outside the descriptor.
+  cu_->write_vgpr(vb_ + 7, 0, 0x40a00000); // extent = 5
+  cu_->write_vgpr(vb_ + 9, 0, 0x3e000000);
+  cu_->write_vgpr(vb_ + 10, 0, 0x3e800000);
+  cu_->write_vgpr(vb_ + 11, 0, 0);
+  // The R9700 (gfx1201) returned the four child IDs below for these A16
+  // inputs in wave32 and wave64. Each VGPR holds (direction, inverse),
+  // low half first. Packing the same ray as (dx, dy), (dz, inv_x),
+  // (inv_y, inv_z) per RDNA 4 ISA Table 63 returned only child 0x121.
+  cu_->write_vgpr(vb_ + 16, 0, 0x7c000000); // direction = 0, inverse = infinity
+  cu_->write_vgpr(vb_ + 17, 0, 0x7c000000);
+  cu_->write_vgpr(vb_ + 18, 0, 0x3c003c00); // direction = inverse = 1
+  for (unsigned i = 0; i < 4; ++i) {
+    cu_->write_vgpr(vb_ + 16 + i, 1, 0xdeadbeef);
+  }
+  auto decoded = Decoder::create(arch())->decode_window(
+      rdna4::build_vimage(rdna4::kImageBvhIntersectRayVimage, {.r128 = 1,
+                                                               .a16 = 1,
+                                                               .dmask = 15,
+                                                               .vdata = 16,
+                                                               .rsrc = 4,
+                                                               .vaddr0 = 2,
+                                                               .vaddr1 = 7,
+                                                               .vaddr2 = 9,
+                                                               .vaddr3 = 16}));
+  ASSERT_TRUE(decoded.succeeded());
+  auto &inst = *decoded.value();
+  const auto *info = inst.amdgpu_memory_issue_info();
+  ASSERT_TRUE(info && !info->empty());
+  EXPECT_EQ(info->counter_obligations().front().wait_counter_type(),
+            amdgpu::WaitCounterType::BVHCNT);
+  ASSERT_TRUE(cu_->execute_instruction(&inst, *wf_).succeeded());
+  const auto *request = inst.data_as<amdgpu::VectorMemState>();
+  ASSERT_NE(request, nullptr);
+  EXPECT_EQ(request->wait_counter_type, amdgpu::WaitCounterType::BVHCNT);
+  EXPECT_EQ(request->lane_mask, 1u);
+  EXPECT_EQ(request->num_elems, 1u);
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  ASSERT_EQ(pipeline.issue(decoded.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  constexpr uint32_t expected[] = {0x121, 0x119, 0x101, 0x10d};
+  for (unsigned i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 16 + i, 0), expected[i]);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 16 + i, 1), 0xdeadbeefu);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 16 + i, 2), UINT32_MAX);
+  }
+}
 
 TEST_F(Rdna4ImageMemoryTest, SampleBoundsAndDroppedFetchQualifyInputsBeforeIssue) {
   class Reads final : public ExecutionPlugin {
@@ -3548,6 +3638,165 @@ std::array<uint32_t, 3> stub_image_instruction_words(Builder builder, uint16_t o
   return image_instruction_words(builder, opcode, fields);
 }
 
+// Native gfx1100, gfx1151 and gfx1201 IMAGE_GET_LOD. Only the final lane writes, using the three
+// inactive helpers at the start of its quad. VDATA aliases the coordinates.
+void check_rdna_image_lod(IsaFamily arch) {
+  using Coords = std::array<float, 3>;
+  struct Options {
+    Coords origin{}, bottom{};
+    uint32_t height = 0, biases = 0;
+    bool corner_samples = false;
+    uint32_t resident_min = 0;
+    bool unorm = false;
+    uint32_t format = 22;
+    bool r128 = false;
+  };
+  struct Case {
+    uint8_t dim, width, first, last, ratio;
+    Coords right;
+    float selected, raw;
+    Options options{};
+  };
+  constexpr Coords seam{1.25f, 1}, edge{1, 1.5f, 4}, center{1.5f, 1.5f};
+  constexpr Options anisotropic{.origin = {1.125f, 1.125f}, .bottom = {1.125f, 1.140625f}};
+  constexpr Options high_bias{.biases = 8191u | (31u << 14), .r128 = true};
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  constexpr Case cases[] = {
+      // Image-only and block-compressed textures report the same FP32 LOD.
+      {1, 64, 0, 3, 0, {0.0625f}, 2, 2, {.format = 68}},  // RGB565
+      {2, 64, 0, 3, 0, {0.0625f}, 2, 2, {.format = 109}}, // BC1 volume
+      {1, 64, 0, 3, 0, {0.0625f}, 2, 2, {.format = 122}}, // BC7 sRGB
+      {1, 64, 0, 3, 0, {0.0625f}, 2, 2, {.format = 206}}, // YCbCr sRGB
+      {1, 64, 0, 3, 0, {0.0625f}, 2, 2, {.format = 227}}, // gfx12 6E4_FLOAT
+      // Odd base width: quantize at level zero before subtracting the view offset.
+      {1, 37, 1, 5, 0, {0.5f}, 0x1.9a8p+1f, 0x1.9a8p+1f},
+      // A corner-sampled depth of 64 spans 63 intervals before the mip-view offset.
+      {2, 64, 1, 5, 0, {0, 0, 0.0625f}, 0.9765625f, 0.9765625f, {.corner_samples = true}},
+      // Crossing the last mip by 1/256 leaves the raw footprint intact.
+      {1, 64, 1, 6, 0, {0.25f}, 5, 3, {.resident_min = 6 * 256}},
+      {1, 64, 1, 6, 0, {0.25f}, 0, 3, {.resident_min = 6 * 256 + 1}},
+      // A half-ulp subtraction rounds to FP32 before footprint quantization.
+      {1, 64, 0, 6, 0, {0x1.006p0f}, 6, 6.00390625f, {.origin = {0x1p-24f}, .bottom = {0x1p-24f}}},
+      // Biased cube coordinates are clamped to [1, 2] before subtraction.
+      {3, 64, 0, 6, 0, {1.25f}, 4, 4},
+      // At the +X/+Y seam, reflecting 1.75 leaves a one-ulp gradient.
+      {3, 64, 0, 6, 0, {2, 1.75f, 2}, 0, -17, {.origin = seam, .bottom = seam}},
+      // UNRM retains the seam but removes the 64-texel scale.
+      {3, 64, 0, 6, 0, {2, 1.75f, 2}, 0, -23, {.origin = seam, .bottom = seam, .unorm = true}},
+      // Across +Z/-X, complementing the high edge distance removes one ulp.
+      {3, 64, 0, 6, 0, {0x1.fffffcp0f, 1.5f, 1}, 0, -17, {.origin = edge, .bottom = edge}},
+      // Opposite faces produce two infinite gradients and a wrapped raw LOD.
+      {3, 64, 0, 6, 0, {1.5f, 1.5f, 1}, 6, -0x1.e204p6f, {.origin = center, .bottom = center}},
+      // A mag-only anisotropic cube sampler reduces the 16-by-1 footprint.
+      {3, 64, 0, 6, 2, {1.375f, 1.125f}, 2, 2, anisotropic},
+      // Saturating the volume norm can affect the returned whole mip.
+      {2, 3, 0, 1, 0, {0.875f, 0.875f, 0.875f}, 1, 2},
+      // The zero Y gradient of a 4096-texel axis contributes to the shared exponent.
+      {1, 1, 0, 12, 0, {0x1.4p-126f}, 0, -125, {.height = 4096}},
+      // A short descriptor retains the full secondary bias.
+      {1, 64, 0, 6, 0, {0.5f}, 5.25f, 5.25f, {.biases = 4u << 14, .r128 = true}},
+      // A combined bias above 32 distinguishes zero gradients from an unbiased LOD of -32.
+      {1, 64, 0, 6, 0, {}, 0, 0, high_bias},
+      {1, 64, 0, 6, 0, {0x1p-38f}, 1.93359375f, 1.93359375f, high_bias},
+      {1, 64, 0, 6, 0, {0x1p-149f}, 0, 0},
+      {1, 64, 0, 6, 0, {std::bit_cast<float>(0x7f800001u)}, 0, 0},
+      {1, 64, 0, 6, 0, {0x1.fffffep127f}, 6, -122},
+      {1, 64, 0, 6, 0, {inf}, 6, -121},
+      // 1D ignores the 4:1 ratio. In 2D the saturated major LOD is reduced by two.
+      {0, 64, 0, 6, 2, {0.5f}, 5, 5},
+      {1, 64, 0, 6, 2, {inf}, 6, 61.99609375f},
+      // Norms 0 and 2051: rounding gives minor 1026, limited by major 1025.
+      {1, 1, 0, 0, 1, {0x1.004p0f, 0x1p-8f}, 0, 0, {.bottom = {0x1p-8f, -0x1.004p0f}}},
+  };
+  amdgpu::GpuMemory memory("image_memory");
+  amdgpu::L2Cache l2("image_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  const bool gfx12 = arch == IsaFamily::Rdna4;
+  cfg.arch = arch;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 104;
+  cfg.vgprs_per_wf = 4;
+  const auto decoder = Decoder::create(cfg.arch);
+  for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactBestEffort,
+                         amdgpu::ArithmeticSemantics::BitExactStrict,
+                         amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    cfg.arithmetic.semantics = semantics;
+    for (unsigned lanes : {32U, 64U}) {
+      std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+      ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "image_cu", cfg, &memory, &l2));
+      // Also cover the portable footprint on hosts with vector backends.
+      if (semantics == amdgpu::ArithmeticSemantics::BitExactStrict) {
+        cu->limit_arithmetic_cpu_level(0);
+      }
+      auto *wave = cu->dispatch_wf(0, 0, 104, 4, lanes);
+      ASSERT_NE(wave, nullptr);
+      const auto base = wave->vgpr_alloc().base, sbase = wave->sgpr_alloc().base;
+      wave->set_exec(1ULL << (lanes - 1));
+      wave->set_trapsts(0x42);
+      for (const auto &c : cases) {
+        const auto &options = c.options;
+        if (options.format == 227 && !gfx12) {
+          continue;
+        }
+        SCOPED_TRACE(testing::Message() << lanes << '/' << int(c.dim) << '/' << c.right[0]);
+        const unsigned height = options.height ? options.height : c.dim == 0 ? 1u : c.width;
+        const unsigned depth = c.dim == 2 ? c.width : c.dim == 3 ? 6u : 1u;
+        const auto image = rdna_descriptor({.width = c.width,
+                                            .height = height,
+                                            .depth = depth,
+                                            .type = amdgpu::kImage1d + c.dim,
+                                            .mip_levels = c.last + 1u,
+                                            .base_level = c.first,
+                                            .last_level = c.last,
+                                            .rdna_format = options.format,
+                                            .min_lod = options.resident_min,
+                                            .corner_samples = options.corner_samples},
+                                           cfg.arch);
+        for (unsigned i = 0; i < image.size(); ++i) {
+          cu->write_sgpr(sbase + i, image[i]);
+        }
+        const uint32_t xy_filters = !c.ratio ? 5 : c.dim == 3 ? 2 : 15;
+        cu->write_sgpr(sbase + 8, 0x92u | (uint32_t(c.ratio) << 9));
+        cu->write_sgpr(sbase + 9, 0xfffu << (gfx12 ? 13 : 12));
+        cu->write_sgpr(sbase + 10, (2u << 26) | (xy_filters << 20) | options.biases);
+        cu->write_sgpr(sbase + 11, 0);
+        const Coords coords[] = {options.origin, c.right, options.bottom, {}};
+        for (unsigned j = 0; j != 3; ++j) {
+          for (unsigned k = 0; k != 4; ++k) {
+            cu->write_vgpr(base + j, lanes - 4 + k, std::bit_cast<uint32_t>(coords[k][j]));
+          }
+        }
+        auto instruction =
+            gfx12 ? decoder->decode_window(
+                        rdna4::build_vsample(rdna4::kImageGetLodVsample, {.dim = c.dim,
+                                                                          .r128 = options.r128,
+                                                                          .unorm = options.unorm,
+                                                                          .dmask = 3,
+                                                                          .samp = 8,
+                                                                          .vaddr1 = 1,
+                                                                          .vaddr2 = 2}))
+                  : decoder->decode_window(
+                        rdna3_5::build_mimg(rdna3_5::kImageGetLodMimg, {.dim = c.dim,
+                                                                        .unorm = options.unorm,
+                                                                        .dmask = 3,
+                                                                        .r128 = options.r128,
+                                                                        .ssamp = 2}));
+        ASSERT_TRUE(instruction.succeeded());
+        ASSERT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).succeeded());
+        EXPECT_EQ(cu->read_vgpr(base, lanes - 1), std::bit_cast<uint32_t>(c.selected));
+        EXPECT_EQ(cu->read_vgpr(base + 1, lanes - 1), std::bit_cast<uint32_t>(c.raw));
+        EXPECT_EQ(cu->read_vgpr(base, lanes - 3), std::bit_cast<uint32_t>(c.right[0]));
+        EXPECT_EQ(wave->trapsts(), 0x42u);
+      }
+      wave->halt();
+    }
+  }
+}
+
+TEST(ImageAccessTest, Gfx1100ImageLodStrict) { check_rdna_image_lod(IsaFamily::Rdna3); }
+TEST(ImageAccessTest, Gfx1150ImageLodStrict) { check_rdna_image_lod(IsaFamily::Rdna3_5); }
+TEST(ImageAccessTest, Gfx1201ImageLodStrict) { check_rdna_image_lod(IsaFamily::Rdna4); }
+
 TEST(ImageAccessTest, Rdna2ImageResultsMustFitTheLogicalAllocation) {
   amdgpu::GpuMemory memory{"image_memory"};
   amdgpu::L2Cache l2{"image_l2"};
@@ -3928,7 +4177,8 @@ protected:
       cu_->write_vgpr(vb_ + 8, 1, 0xfeedbeef);
       cu_->write_vgpr(vb_ + 9, 0, 0xfeedbeef);
       const auto issued = cu_->execute_instruction(inst.value().get(), *wf_);
-      if (lod_query && mask == 8 && arch() != rocjitsu::IsaFamily::Rdna3) {
+      if (lod_query && mask == 8 && arch() != rocjitsu::IsaFamily::Rdna3 &&
+          arch() != rocjitsu::IsaFamily::Rdna3_5) {
         ASSERT_TRUE(issued.failed());
         EXPECT_EQ(wf_->instruction_execution_error(),
                   amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -11943,7 +12193,9 @@ TEST_P(ImageSamplerControlTest, GetLodWaitsForWrittenDataAndSkipsSuppressedQuery
 
 TEST_P(ImageSamplerControlTest, GetLodPacksSelectedChannelsAndDropsToOneZero) {
   const bool gfx10 = arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2;
-  if (!gfx10 && arch() != rocjitsu::IsaFamily::Rdna3 && arch() != rocjitsu::IsaFamily::Rdna3_5) {
+  const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
+  if (!gfx10 && !gfx12 && arch() != rocjitsu::IsaFamily::Rdna3 &&
+      arch() != rocjitsu::IsaFamily::Rdna3_5) {
     GTEST_SKIP();
   }
   Image image;
@@ -11959,8 +12211,11 @@ TEST_P(ImageSamplerControlTest, GetLodPacksSelectedChannelsAndDropsToOneZero) {
   }
   constexpr uint32_t sentinel = 0xdeadbeef;
   auto decoder = Decoder::create(arch());
-  for (uint32_t mask = 0; mask < 16; ++mask) {
-    SCOPED_TRACE(mask);
+  // The R9700 reserves a feedback word for TFE or LWE but never writes it.
+  for (unsigned config = 0; config < (gfx12 ? 64u : 16u); ++config) {
+    const uint8_t mask = config & 15;
+    const bool tfe = config & 16, lwe = config & 32;
+    SCOPED_TRACE(config);
     for (unsigned reg = 8; reg < 13; ++reg) {
       cu_->write_vgpr(vb_ + reg, 0, sentinel);
     }
@@ -11971,10 +12226,28 @@ TEST_P(ImageSamplerControlTest, GetLodPacksSelectedChannelsAndDropsToOneZero) {
     gfx10_fields.unorm = gfx11_fields.unorm = 0;
     const auto words = gfx10 ? rdna1::build_mimg(rdna1::kImageGetLodMimg, gfx10_fields)
                              : rdna3::build_mimg(rdna3::kImageGetLodMimg, gfx11_fields);
-    auto decoded = decoder->decode_window(words);
+    auto decoded = gfx12 ? decoder->decode_window(
+                               rdna4::build_vsample(rdna4::kImageGetLodVsample, {.dim = 1,
+                                                                                 .tfe = tfe,
+                                                                                 .dmask = mask,
+                                                                                 .vdata = 8,
+                                                                                 .lwe = lwe,
+                                                                                 .samp = 8,
+                                                                                 .vaddr1 = 1}))
+                         : decoder->decode_window(words);
     ASSERT_TRUE(decoded.succeeded());
+    if (gfx12) {
+      const InstDefUse def_use(*decoded.value(), wf_->wf_size());
+      EXPECT_EQ(def_use.uses.contains({RegClass::VGPR, 1, 1}), mask || lwe);
+      EXPECT_EQ(def_use.uses.contains({RegClass::SGPR, 8, 1}), mask || lwe);
+      const uint16_t reserved = 8 + std::max(1, std::popcount(mask));
+      EXPECT_FALSE(def_use.defs.contains({RegClass::VGPR, reserved, 1}));
+      EXPECT_EQ(
+          bool(decoded.value()->flags() & (INCLUDES_UNWRITTEN_LAST_VGPR | RESERVES_UNWRITTEN_VGPR)),
+          tfe || lwe);
+    }
     const auto result = cu_->execute_instruction(decoded.value().get(), *wf_);
-    if ((mask & 0xcu) && arch() != rocjitsu::IsaFamily::Rdna3) {
+    if ((mask & 0xcu) && gfx10) {
       EXPECT_TRUE(result.failed());
       EXPECT_EQ(wf_->instruction_execution_error(),
                 amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -11985,7 +12258,7 @@ TEST_P(ImageSamplerControlTest, GetLodPacksSelectedChannelsAndDropsToOneZero) {
       continue;
     }
     ASSERT_TRUE(result.succeeded());
-    // W7900 GET_LOD packed X=1, Y=2, Z=0 and W=0 for all 16 masks.
+    // W7900, Radeon 8060S and R9700 GET_LOD packed X=1, Y=2, Z=0 and W=0 for all 16 masks.
     const std::array<float, 4> expected{1, 2, 0, 0};
     unsigned out = 8;
     if (!mask) {

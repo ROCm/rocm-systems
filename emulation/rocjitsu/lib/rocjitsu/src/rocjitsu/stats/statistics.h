@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <map>
 #include <mutex>
 #include <ostream>
@@ -38,7 +39,7 @@ struct StatisticsConfig {
 /// if a reset is still held, but finish() requires every observation to have ended.
 class StatisticsReset {
 public:
-  enum class Kind { FunctionLevel, Bus, LostConnection };
+  enum class Kind { FunctionLevel, Bus, LostConnection, Mode2, Count };
   StatisticsReset() = default;
   ~StatisticsReset();
   StatisticsReset(const StatisticsReset &) = delete;
@@ -56,7 +57,7 @@ private:
   };
   struct State {
     std::mutex mutex;
-    std::array<Counts, 3> kinds;
+    std::array<Counts, static_cast<std::size_t>(Kind::Count)> kinds;
     uint64_t active = 0;
   };
   using StateHandle = util::IntrusiveSharedPtr<util::RefCounted<State>>;

@@ -448,7 +448,8 @@ struct DispatchEntry {
   uint32_t completed_wgs = 0;
 
   uint64_t completion_signal = 0;
-  /// @brief GPU reference-clock timestamp from gpu_timestamp() when the CP accepted this dispatch.
+  /// @brief GPU reference-clock timestamp from CommandProcessor::profiling_timestamp()
+  /// when the CP accepted this dispatch.
   ///
   /// @details ROCR's `hsa_amd_profiling_get_dispatch_time` reads dispatch
   /// timestamps from the completion signal after the packet retires. Real CP
@@ -767,6 +768,17 @@ struct ComputeQueueRecord : ComputeQueueConfig {
         read_pointer_journal(read_ptr_va, initial_consumer_cursor,
                              packet_format == QueuePacketFormat::Pm4 ? sizeof(uint32_t)
                                                                      : sizeof(uint64_t)) {}
+
+  VmAccessOutcome publish_pm4_read_pointer() {
+    if (!read_pointer_journal.publication_pending()) {
+      return VmAccessOutcome::Complete;
+    }
+    const auto outcome = read_pointer_journal.publish();
+    if (outcome == VmAccessOutcome::Complete && packet_callbacks.publish_read_pointer) {
+      packet_callbacks.publish_read_pointer(read_pointer_journal.cursor() % (ring_size / 4));
+    }
+    return outcome;
+  }
 
   /// Registers survive IB return; command frames retain their own fetch positions.
   ComputeCommandState commands;

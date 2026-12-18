@@ -143,7 +143,7 @@ shared using `memfd` file descriptors passed via `SCM_RIGHTS`.
 **Source directory:** `lib/util/`
 
 A header-heavy C++ utility library providing bit manipulation,
-floating-point format conversions, SIMD helpers, arena allocators,
+floating-point format conversions, arena allocators,
 spinlocks, intrusive lists, logging, and exception types. Both rocjitsu
 and simdojo depend on it.
 

@@ -9,8 +9,10 @@
 
 #include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/component.h"
-#include "simdojo/sim/event_queue.h"
+#include "simdojo/sim/event.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -33,8 +35,8 @@ public:
   /// @brief Schedule the first clock-edge event when the simulation starts.
   void startup() override {
     assert(this->engine() && "Clocked component must be added to a topology before startup()");
-    running_ = true;
-    this->schedule_event(&clock_event_, domain_.first_edge());
+    // A parent's startup may already have scheduled our first edge.
+    resume_clock(0);
   }
 
   /// @brief Stop clocking when the simulation ends.
@@ -55,17 +57,13 @@ public:
       return;
     }
     running_ = true;
-    Tick first = domain_.first_edge();
-    if (after < first) {
-      this->schedule_event(&clock_event_, first);
-      return;
-    }
-    Tick elapsed = (after - domain_.phase_offset()) % period();
-    Tick remainder = period() - elapsed;
-    Tick next =
-        (elapsed == 0) ? after : ((after > TICK_MAX - remainder) ? TICK_MAX : after + remainder);
-    this->schedule_event(&clock_event_, next);
+    cycle_ = std::max<uint64_t>(1, domain_.cycle_at_or_after(after));
+    this->schedule_event(&clock_event_, domain_.edge(cycle_));
   }
+
+  /// @brief Absolute cycle of the current advance(), or the pending edge
+  /// between callbacks. A halted clock retains its last cycle.
+  uint64_t clock_cycle() const { return cycle_; }
 
   /// @brief Return whether the clock is currently running.
   /// @retval true Clock is active and scheduling events.
@@ -93,15 +91,15 @@ public:
 private:
   const ClockDomain &domain_; ///< Clock source for period/phase.
   /// @brief Reusable clock edge event. Handler re-enqueues on the next edge
-  /// if advance() returns true, otherwise stops the clock.
+  /// if advance() returns true and a later tick is representable.
   Event clock_event_{this, EventType::TIMER_CALLBACK, [this](Tick now, Message *) {
-                       if (advance(now)) {
-                         Tick next = (now > TICK_MAX - period()) ? TICK_MAX : now + period();
-                         this->schedule_event(&clock_event_, next);
+                       if (advance(now) && now != kMaxTick) {
+                         this->schedule_event(&clock_event_, domain_.edge(++cycle_));
                        } else {
                          running_ = false;
                        }
                      }};
+  uint64_t cycle_ = 0;
   bool running_ = false; ///< True while the clock is active.
 };
 

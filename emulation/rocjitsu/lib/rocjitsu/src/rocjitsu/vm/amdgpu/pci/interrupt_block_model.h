@@ -33,27 +33,7 @@
 
 namespace rocjitsu {
 
-/// @brief One interrupt block's ring registers, and the version they came from.
-///
-/// @details One row per layout read out of an offset header and checked.
-/// `regIH_RB_{CNTL,RPTR,WPTR,BASE,BASE_HI,WPTR_ADDR_HI,WPTR_ADDR_LO}` and
-/// `regIH_DOORBELL_RPTR` of `osssys_7_1_0_offset.h`, all `_BASE_IDX 0`. The last
-/// matters more than it looks: the ring is created with doorbells
-/// unconditionally on, so the driver acknowledges entries by writing a doorbell
-/// rather than the read-pointer register.
-struct InterruptRingLayout {
-  uint16_t major = 0;                      ///< OSSSYS major version this was read from.
-  uint16_t minor = 0;                      ///< OSSSYS minor version, likewise.
-  uint16_t revision = 0;                   ///< OSSSYS revision, likewise.
-  uint32_t control = 0;                    ///< Ring control, in dwords from segment 0.
-  uint32_t read_pointer = 0;               ///< Ring read pointer, likewise.
-  uint32_t write_pointer = 0;              ///< Ring write pointer, likewise.
-  uint32_t base = 0;                       ///< Ring base, low half.
-  uint32_t base_high = 0;                  ///< Ring base, high half.
-  uint32_t write_pointer_address_high = 0; ///< Where the write pointer is published, high half.
-  uint32_t write_pointer_address_low = 0;  ///< The same, low half.
-  uint32_t doorbell = 0;                   ///< Ring doorbell control.
-};
+struct InterruptRingLayout;
 
 /// @brief The interrupt-handler block of one published OSSSYS record.
 class InterruptBlockModel final : public IpBlockModel {
@@ -64,11 +44,14 @@ public:
   /// @param[in] registers Window onto that record's registers.
   /// @returns The model, or nullptr for a version with no known layout, which
   ///          has been reported.
-  [[nodiscard]] static std::unique_ptr<InterruptBlockModel> create(const IpBlock &block,
-                                                                   IpRegisterWindow registers);
+  [[nodiscard]] static std::unique_ptr<InterruptBlockModel>
+  create(const IpBlock &block, const InterruptRingLayout &layout, IpRegisterWindow registers);
 
   [[nodiscard]] std::vector<RegisterClaim> claims() const override;
   bool reset() override;
+
+  /// @brief Resolve a direct hardware queue's VMID on the XCC or AID.
+  [[nodiscard]] std::optional<uint16_t> lookup_pasid(uint32_t vmid, bool mmhub) const;
 
   /// @brief Read the ring out of the registers the driver wrote.
   ///

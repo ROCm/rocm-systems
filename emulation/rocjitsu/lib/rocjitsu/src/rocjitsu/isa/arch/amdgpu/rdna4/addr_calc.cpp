@@ -10,10 +10,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <algorithm>
 #include <array>
@@ -232,8 +232,7 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
   const int64_t ioff = static_cast<int32_t>(inst.ioffset << 8) >> 8;
   const auto vaddr = amdgpu::addr_calc::read_buffer_address_registers(
       regs, wf.vgpr_alloc().base + inst.vaddr, inst.idxen, inst.offen, d.exec_mask);
-  amdgpu::addr_calc::rdna_buffer_apply_swizzle(d, srd1, srd3, inst.idxen != 0, d.exec_mask,
-                                               base_addr, *soffset);
+  amdgpu::addr_calc::rdna_buffer_apply_add_tid_swizzle(d, srd1, srd3, inst.idxen != 0, d.exec_mask);
   const bool per_element =
       d.num_elems > 1 && !d.buffer_components && d.atomic_op == amdgpu::AtomicOp::NONE;
   d.element_lane_masks.clear();

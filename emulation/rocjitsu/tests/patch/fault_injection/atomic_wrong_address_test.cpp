@@ -280,6 +280,8 @@ TEST_P(FaultAtomicWrongAddress, InvalidExactForeignContextAndExpiredHandlesFailC
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
   EXPECT_TRUE(apply_atomic_wrong_address(foreign, selected.value(), 4, error).failed());
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_TRUE(apply_atomic_wrong_address(foreign, selected.value(), std::nullopt, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
   const FailureOr<AtomicInventory> foreign_inventory =
       discover_atomic_wrong_address(foreign, "test_kernel", error);
   ASSERT_TRUE(foreign_inventory.succeeded());
@@ -466,6 +468,9 @@ TEST_P(FaultNativeCdnaAtomicInventory,
     if (form != test::NativeCdnaExchangeForm::ExchangeB32 &&
         form != test::NativeCdnaExchangeForm::Exchange2B32) {
       EXPECT_FALSE(site.address_supported);
+      EXPECT_TRUE(apply_atomic_wrong_address(source, exact.value(), std::nullopt, error).failed());
+      EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+      EXPECT_EQ(error.offset, site.offset);
       EXPECT_TRUE(apply_atomic_wrong_address(source, exact.value(), 8, error).failed());
       EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
     }

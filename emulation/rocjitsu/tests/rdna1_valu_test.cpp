@@ -7,10 +7,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
 
 #include <array>
 #include <bit>
@@ -114,6 +114,9 @@ TEST_F(Rdna1ValuTest, HalfAddAndComparePreserveStickyFlags) {
   EXPECT_EQ(wf->trapsts(), 0x101u);
   ASSERT_NO_FATAL_FAILURE(execute(0x7e008200)); // V_CLREXCP
   EXPECT_EQ(wf->trapsts(), 0x100u);
+  // The active lane should compare two ordinary FP32 values.
+  set(1, 0x3f800000);
+  set(2, 0x3f800000);
   set(1, 0x7fc00000, 1);
   set(2, 0x3f800000, 1);
   ASSERT_NO_FATAL_FAILURE(execute(0xd402806a, 0x02020501)); // inactive QNaN

@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include "info.h"
 #include "ce_coll.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #if defined(ENABLE_ROCSHMEM_GIN)
@@ -45,7 +46,6 @@ THE SOFTWARE.
 #endif
 #include "algorithms/dda/alltoall/dda_alltoall.h"
 #include "algorithms/dda/broadcast/dda_broadcast.h"
-#include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/gin/gin_alltoall.h"
 #include "group.h"
 #include "hier_host.h"
@@ -120,10 +120,11 @@ RCCL_PARAM(DdaLL128AsyncWire, "DDA_LL128_ASYNC_WIRE", 0);
 RCCL_PARAM(DdaLL128ArPeerParallel, "DDA_LL128_AR_PEER_PARALLEL", 1);
 RCCL_PARAM(DdaLL128, "DDA_LL128", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL128Threshold, "DDA_LL128_THRESHOLD", kDdaThresholdUnset);
+// 0 (default) leaves the hierarchical fabric AllGather off, and the scratch it needs unrequested. 1 lets the
+// selector take it inside the arch table's ddaAgHier window.
+RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 0);
 // Broadcast DDA: unset follows the arch table (any Broadcast DDA tier), 0 off, >0 on.
 RCCL_PARAM(DdaBc, "DDA_BC", kDdaThresholdUnset);
-// Cap in total bytes of the IPC LL one-shot of AllReduce and ReduceScatter: unset follows the table, 0 off.
-RCCL_PARAM(DdaIpcLLThreshold, "DDA_IPC_LL_THRESHOLD", kDdaThresholdUnset);
 // When set, bypass the per-arch tuning table entirely and use base-commit
 // env-var defaults for all thresholds (DDA, CE, symMaxR2).  Useful for
 // isolating arch-table effects without rebuilding.
@@ -312,6 +313,16 @@ static size_t rcclRsRingLL128MaxPerRank(const rcclArchThresholds* t, int nRanks)
 // Arch-table replacements for the tuning model's LL / LL128 ranges (rank-scaled entries).
 static void rcclArchProtoRanges(const struct ncclComm* comm, const struct ncclTaskColl* info, uint64_t& llMax,
                                 uint64_t& ll128Min, uint64_t& ll128Max) {
+  if (comm->nNodes > 1) {
+    const rcclArchThresholds* mn = extAlgoArchTable(comm);
+    if (mn == nullptr) return;
+    if (info->func == ncclFuncAllGather) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->agRingLL128MaxPerRankMultiNode);
+    } else if (info->func == ncclFuncReduceScatter) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->rsRingLL128MaxPerRankMultiNode);
+    }
+    return;
+  }
   const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true);
   if (t == nullptr) return;
   const uint64_t nRanks = (uint64_t)comm->nRanks;
@@ -402,12 +413,12 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
       info->protocol = rcclGetProtoForGfx120x(info->func, sizePerRank);
     }
     /**
-     * We prefer simple protocol when p2p_disabled = 1,
-     * This is due to a fix in LL protocol implementation
-     * for gfx120x with __MEMORY_SCOPE_SYSTEM in prims_ll.h
-     * causing poor performance but keeps the LL protocol functional
+     * Prefer Simple when P2P is off for any pair (NCCL_P2P_DISABLE, or a pair blocked by IPC export or peer access).
+     * LL over SHM is correct (prims_ll.h polls the host-memory send head with system scope); Simple was chosen because
+     * system-scope LL performs poorly on gfx120x. This is a performance choice, not needed for correctness, and keeps
+     * a blocked pair on the protocol that NCCL_P2P_DISABLE=1 already selects.
      */
-    bool p2p_disabled = ncclParamP2pDisable();
+    bool p2p_disabled = rcclP2pOffSomewhere(comm);
     if (p2p_disabled) {
       info->protocol = NCCL_PROTO_SIMPLE;
     }
@@ -1121,6 +1132,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_DDA_IPC:
       *algoName = "DDA-IPC";
       break;
+    case rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER:
+      *algoName = "DDA-Hier";
+      break;
     case rcclAddonAlgos_t::RCCL_GIN_SDMA:
       *algoName = "GIN-SDMA";
       break;
@@ -1138,6 +1152,12 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
       break;
     case rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE:
       *algoName = "HierAR";
+      break;
+    case rcclAddonAlgos_t::RCCL_DIRECT_A2A:
+      *algoName = "DIRECT_A2A";
+      break;
+    case rcclAddonAlgos_t::RCCL_FP8_WIDEN_REDUCESCATTER:
+      *algoName = "Fp8Wide";
       break;
     default:
       WARN("Invalid algorithm value: %d", algo);
@@ -1363,7 +1383,7 @@ size_t rcclCeArNonRegCap(const ncclComm* comm) {
   if (param >= 0) return (size_t)param;
   // Read comm->archThresholds directly (not extAlgoArchTable) so that
   // RCCL_IGNORE_ARCH_TABLE does not substitute the nullptr-fallback 256 MiB
-  // default; the ZERO-policy override applies on the same basis as ncclCeInit.
+  // default; only the ZERO-policy override below supplies it.
   const size_t tableMax = (comm->archThresholds != nullptr)
       ? comm->archThresholds->ceNonRegMax[ncclFuncAllReduce] : 0;
   if (tableMax != 0) return tableMax;
@@ -1436,16 +1456,8 @@ inline size_t rcclDdaLLThresholdTab(const rcclArchThresholds* table, ncclFunc_t 
   if (table == nullptr) return kDdaLLBaseDefault;
   return ddaLLTierCapFromTable(table, func, nRanks);
 }
-// The comm's LL tier cap. On IPC, RCCL_DDA_IPC_LL_THRESHOLD replaces it for AllReduce and ReduceScatter when set.
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func) {
-  const size_t cap = rcclDdaLLThresholdTab(extAlgoArchTable(comm), func, comm != nullptr ? comm->nRanks : 0);
-  const bool ipcLLFunc = func == ncclFuncAllReduce || func == ncclFuncReduceScatter;
-  size_t ipcCap = 0;
-  if (comm == nullptr || !ipcLLFunc || !nccl_dda_detail::ddaLLOnIpc(comm) || !rcclParamDdaLL() ||
-      !ddaThresholdFromEnv(rcclParamDdaIpcLLThreshold(), &ipcCap)) {
-    return cap;
-  }
-  return ipcCap;
+  return rcclDdaLLThresholdTab(extAlgoArchTable(comm), func, comm != nullptr ? comm->nRanks : 0);
 }
 
 // RCCL_DDA_LL_TWOSHOT_THRESHOLD wins when the user sets it. On rank-scaled comms
@@ -1657,6 +1669,25 @@ int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes) {
   return std::min(cap, table->ddaA2aLL128MaxBlocks);
 }
 
+// The hierarchical AllGather window comes from the table only. Env thresholds turn it off so RCCL_DDA_*_THRESHOLD
+// keep their meaning.
+static bool rcclDdaAgHierTableOn(const rcclArchThresholds* table) {
+  size_t unused;
+  return table != nullptr && !ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused);
+}
+
+static bool rcclDdaFabricAgHierInWindow(const ncclComm* comm, size_t totalBytes) {
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  if (!rcclDdaAgHierTableOn(table)) return false;
+  const bool manyNodes = table->ddaAgHierManyNodes > 0 && comm->nNodes >= table->ddaAgHierManyNodes;
+  const size_t maxBytes = manyNodes ? table->ddaAgHierManyNodesMaxBytes : table->ddaAgHierMaxBytes;
+  const bool largeComm = table->ddaAgHierSmallCommMaxRanks > 0 && comm->nRanks > table->ddaAgHierSmallCommMaxRanks;
+  const size_t minBytes = largeComm ? table->ddaAgHierLargeCommMinBytes : table->ddaAgHierMinBytes;
+  return rcclWindowFits(totalBytes, minBytes, maxBytes);
+}
+
 int rcclDdaFabricBcLL128Threads(const ncclComm* comm) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
   if (table == nullptr) return 0;
@@ -1690,6 +1721,10 @@ size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
   return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
 }
 
+const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) {
+  return extAlgoArchTable(comm);
+}
+
 // Widest window any enabled DDA tier can serve for this collective. The entry
 // gate only decides whether the per-tier checks run, so a tier tuned off (0)
 // must not hide the tiers that are still on: gfx1250 ReduceScatter has
@@ -1700,59 +1735,21 @@ size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
 // branch, which checks rcclDdaVmmThreshold() there.
 // ddaVmmMaxGraph is also folded in: it is 0 for all collectives except AR
 // (256 MiB on gfx1250), so it only widens the gate for graph-mode AR calls
-// and is a no-op for all other collectives.
+// and is a no-op for all other collectives. The AllGather hierarchical window
+// is folded in the same way.
 inline size_t rcclDdaEntryThresholdTab(const rcclArchThresholds* table, ncclFunc_t func, int nRanks) {
   size_t cap = rcclDdaVmmThresholdTab(table, func, nRanks);
   cap = std::max(cap, rcclDdaLLThresholdTab(table, func, nRanks));
   cap = std::max(cap, rcclDdaLL128ThresholdTab(table, func, nRanks));
   if (table != nullptr)    cap = std::max(cap, funcThresholdFromTable(table->ddaVmmMaxGraph, func));
+  if (func == ncclFuncAllGather && rcclDdaAgHierTableOn(table)) {
+    cap = std::max(cap, table->ddaAgHierMaxBytes);
+    cap = std::max(cap, table->ddaAgHierManyNodesMaxBytes);
+  }
   return cap;
 }
-// rcclDdaEntryThresholdTab, widened to the comm's LL cap (RCCL_DDA_IPC_LL_THRESHOLD on the IPC path).
 size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func) {
-  const size_t cap = rcclDdaEntryThresholdTab(extAlgoArchTable(comm), func, comm != nullptr ? comm->nRanks : 0);
-  return comm != nullptr ? std::max(cap, rcclDdaLLThreshold(comm, func)) : cap;
-}
-
-size_t rcclDdaScratchPayloadCap(const ncclComm* comm) {
-  size_t cap = 0;
-  auto bump = [&](size_t v) {
-    if (v > cap) cap = v;
-  };
-  size_t env = 0;
-  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &env)) bump(env);
-  if (ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &env)) bump(env);
-  if (ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &env)) bump(env);
-
-  const rcclArchThresholds* table = extAlgoArchTable(comm);
-  if (table == nullptr) {
-    // Same pre-table defaults rcclDda{LL,LL128,Vmm}Threshold return when the
-    // table is ignored, so fabric scratch covers any DDA path the selector
-    // can still pick. Env, when set (including 0 to disable a tier), already
-    // won above and is not replaced.
-    size_t unused;
-    if (!ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused)) bump(kDdaLLBaseDefault);
-    if (!ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused)) bump(kDdaLL128BaseDefault);
-    if (!ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused)) bump(kDdaVmmBaseDefault);
-    return cap;
-  }
-
-  // All table entries are total message bytes; the selector compares totalBytes
-  // directly (rccl_wrap.cc rcclSelectReduceScatter). Rank-scaled caps are clipped to
-// rankScaledMaxBytes, which the table keeps within these totals.
-  for (int i = 0; i < RCCL_DDA_FUNC_COUNT; ++i) {
-    bump(table->ddaLLMax[i]);
-    bump(table->ddaLL128Max[i]);
-    bump(table->ddaVmmMax[i]);
-    bump(table->ddaVmmMaxR2[i]);
-    // Graph VMM is included even for eager-only processes: one buffer must
-    // fit a later capture (gfx1250 AR graph cap is 256 MiB).
-    bump(table->ddaVmmMaxGraph[i]);
-    // AG CE-Scratch (and any other non-AR CE-scratch) copies the receive into
-    // ddaScratch, so that window must fit. AR 2-shot uses ceARTmpBuf.
-    if (i != (int)ncclFuncAllReduce) bump(table->ceNonRegMax[i]);
-  }
-  return cap;
+  return rcclDdaEntryThresholdTab(extAlgoArchTable(comm), func, comm != nullptr ? comm->nRanks : 0);
 }
 
 // Context-aware VMM threshold resolver.  Callers pass the full winRegType so
@@ -2271,6 +2268,15 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     if (!query && symkRequested && symSuppressedByMax)
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu > symMaxR2=%zu", msgBytes, symMaxR2);
 
+    // gfx1151 one-GPU-per-node NET path. Its topology gate is disjoint from CE (nNodes == 1) and DDA, so it
+    // returns directly instead of joining the candidate search below. The implicit launch order, which this path
+    // cannot take, is rank-local and so decided in CommInit: a rank under it leaves the whole comm without scratch.
+    if (!symEligible && (!ceCapturing || comm->directA2aGraph) && ncclGroupDepth == 0 &&
+        rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
+      decision->algo = RCCL_DIRECT_A2A;
+      return rcclSelectDone("AR", query, decision);
+    }
+
 
   // develop's single "will CE AllReduce service this call" gate (collectives.cc
   // ncclAllReduce_impl). force = RCCL_FORCE_CE_ALLREDUCE; symReg probes whether the
@@ -2459,23 +2465,7 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
           if (!query) INFO(NCCL_TUNING, "AR cand DDA-VMM(fabric): inWindow=%d preferred=%d fallback=%d", (int)(msgBytes <= arDdaVmmMax), (int)cs.bestPreferredFound, (int)cs.bestFallbackFound);
         }
       } else {
-        // Single-node IPC: the LL one-shot (no barrier, no staging copy) up to its cap, then the Simple kernels.
-        const size_t arDdaLLMax = rcclDdaLLThreshold(comm, ncclFuncAllReduce);
-        if (arDdaLLMax > 0 && msgBytes <= arDdaLLMax &&
-            ncclAllReduceDdaFabricLLEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
-          rcclCollDecision cand = *decision;
-          cand.algo = RCCL_DDA_FABRIC_LL;
-          cand.protocol = NCCL_PROTO_LL;
-          cand.ddaCap = ddaCap;
-          cand.nMaxChannels = ncclAllReduceDdaFabricLLBlocks(comm, count, datatype, ddaCap);
-          rcclCandSearchRecord(cs, RCCL_BACKEND_DDA, cand);
-          if (!query) {
-            INFO(NCCL_TUNING, "AR cand DDA-LL(IPC): inWindow=1 preferred=%d fallback=%d", (int)cs.bestPreferredFound,
-                 (int)cs.bestFallbackFound);
-          }
-        }
-        // The entry gate admits the IPC LL cap, so the Simple kernels re-check their own.
-        if (!cs.bestPreferredFound && arDdaVmmMax != 0 && msgBytes <= arDdaVmmMax &&
+        if (arDdaVmmMax != 0 &&
             ncclAllReduceDdaIpcEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
           rcclCollDecision cand = *decision;
           cand.algo = RCCL_DDA_IPC;
@@ -2494,8 +2484,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
   // ceRegBeatsSymk: CE wins over symk within the arch table window; under DEFAULT (preferred=ALL) this
   // gates CE as preferred. Under ZERO (preferred=CE) qualifiesAsPreferred=true regardless of ceRegBeatsSymk.
   const bool ceRegBeatsSymk = !symEligible && ceRegInWindow;
-  // ZERO policy arm: ignores zero ceNonRegMax table entries (placeholder arches),
-  // caps at ceArMaxBytes. Suppressed only by explicit RCCL_FORCE_CE_ALLREDUCE=0.
+  // ZERO policy arm: window [arTwoShotMin, rcclCeArNonRegCap(comm)], whose cap ignores zero
+  // ceNonRegMax table entries (placeholder arches). Explicit RCCL_FORCE_CE_ALLREDUCE=0 suppresses it.
   const bool ceZeroStagedWindow = arCeZeroPolicy &&
       rcclParamForceCeAllReduce() != 0 &&
       rcclWindowFits(msgBytes, arTwoShotMin, rcclCeArNonRegCap(comm));
@@ -2664,6 +2654,15 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       if (agFabricArch) {
         const size_t agDdaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
         const size_t agDdaLL128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+        // Hierarchical tier (only the DPX table opens its window). Unregistered buffers only: every chunk goes
+        // through the peers' scratch.
+        if (winRegType == ncclSymSendNonregRecvNonreg && rcclDdaFabricAgHierInWindow(comm, totalBytes) &&
+            ncclAllGatherDdaFabricHierEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+          decision->algo = RCCL_DDA_FABRIC_HIER;
+          decision->protocol = NCCL_PROTO_SIMPLE;
+          decision->nMaxChannels = ncclAllGatherDdaFabricHierBlocks(comm, sendcount, datatype);
+          return rcclSelectDone("AG", query, decision);
+        }
         if (agDdaLLMax > 0 && msgSize <= agDdaLLMax &&
             ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
           decision->algo = RCCL_DDA_FABRIC_LL;
@@ -2833,31 +2832,15 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
   return rcclRingFallback(comm, sendbuff, recvbuff, ncclFuncAllGather, sendcount, datatype, query, decision);
 }
 
-// Broadcast DDA gate: RCCL_DDA_BC when set, else whether the table has a Broadcast LL/LL128 tier,
-// so a global DDA threshold set for another collective does not turn Broadcast on.
+// Broadcast DDA gate: RCCL_DDA_BC when set, else whether the table has a Broadcast DDA tier (LL, LL128 or the
+// IPC Simple cap), so a global DDA threshold set for another collective does not turn Broadcast on.
 static bool rcclDdaBcEnabled(const rcclArchThresholds* table, int nRanks) {
   const int64_t param = rcclParamDdaBc();
   if (param != kDdaThresholdUnset) return param > 0;
   return table != nullptr &&
          (ddaTierCapFromTable(table, table->ddaLLMax, table->ddaLLMaxPerRank, ncclFuncBroadcast, nRanks) != 0 ||
-          ddaTierCapFromTable(table, table->ddaLL128Max, table->ddaLL128MaxPerRank, ncclFuncBroadcast, nRanks) != 0);
-}
-
-bool rcclDdaIpcLLWanted(const ncclComm* comm) {
-  if (comm == nullptr || !rcclParamDdaEnable() || !rcclParamDdaLL() || rcclNcclAlgoEnvIsSet()) {
-    return false;
-  }
-  const rcclArchThresholds* table = extAlgoArchTable(comm);
-  if (rcclDdaBcEnabled(table, comm->nRanks) && rcclDdaLLThresholdTab(table, ncclFuncBroadcast, comm->nRanks) >= 16) {
-    return true;
-  }
-  size_t ipcCap = 0;
-  const bool ipcOverride = ddaThresholdFromEnv(rcclParamDdaIpcLLThreshold(), &ipcCap);
-  const size_t allReduceCap = ipcOverride ? ipcCap : rcclDdaLLThresholdTab(table, ncclFuncAllReduce, comm->nRanks);
-  const size_t reduceScatterCap =
-    ipcOverride ? ipcCap : rcclDdaLLThresholdTab(table, ncclFuncReduceScatter, comm->nRanks);
-  return (allReduceCap >= 16 && rcclDdaLLOneShotThresholdTab(table, comm->nRanks) >= 16) ||
-         reduceScatterCap >= 16 * static_cast<size_t>(comm->nRanks);
+          ddaTierCapFromTable(table, table->ddaLL128Max, table->ddaLL128MaxPerRank, ncclFuncBroadcast, nRanks) != 0 ||
+          ddaTierCapFromTable(table, table->ddaVmmMax, table->ddaVmmMaxPerRank, ncclFuncBroadcast, nRanks) != 0);
 }
 
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
@@ -2877,9 +2860,15 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   if (!rcclDdaBcEnabled(archTable, comm->nRanks)) return ncclSuccess;
   const size_t entryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks);
   if (!rcclDdaEnabled(comm, bytes, entryMax, query, "BC")) return ncclSuccess;
-  // Gate on the DDA handler, not on the arch. IPC runs LL only (dda::common::kDdaIpcLLRegionBytes).
-  const bool fabric = comm->ddaFabricMemHandler != nullptr;
-  if (!fabric && comm->ddaIpcMemHandler == nullptr) {
+  // Gate on the DDA handler, not on the arch: fabric runs LL and LL128, single-node IPC the Simple one-shot.
+  if (comm->ddaFabricMemHandler == nullptr) {
+    if (comm->ddaIpcMemHandler != nullptr &&
+        bytes <= rcclDdaVmmThresholdTab(archTable, ncclFuncBroadcast, comm->nRanks) &&
+        ncclBroadcastDdaIpcEligible(comm, count, datatype)) {
+      decision->algo = RCCL_DDA_IPC;
+      decision->nMaxChannels = ncclBroadcastDdaIpcBlocks(comm, count, datatype);
+      return rcclSelectDone("BC", query, decision);
+    }
     return ncclSuccess;
   }
 
@@ -2891,7 +2880,7 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
     decision->nMaxChannels = ncclBroadcastDdaFabricLLBlocks(comm, count, datatype);
     return rcclSelectDone("BC", query, decision);
   }
-  if (fabric && ll128Max > 0 && bytes <= ll128Max && ncclBroadcastDdaFabricLL128Eligible(comm, count, datatype)) {
+  if (ll128Max > 0 && bytes <= ll128Max && ncclBroadcastDdaFabricLL128Eligible(comm, count, datatype)) {
     decision->algo = RCCL_DDA_FABRIC_LL128;
     decision->protocol = NCCL_PROTO_LL128;
     decision->nMaxChannels = ncclBroadcastDdaFabricLL128Blocks(comm, count, datatype);
@@ -2899,6 +2888,15 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   }
   return ncclSuccess;
 }
+
+// fp8 Sum/Avg ReduceScatter that would run on the fp8 ring is reduced in float at or above this many ranks (0, the
+// default, disables). Opt-in because the exact result moves 2-4x the network bytes of the fp8 ring (AICOMRCCL-4020;
+// see rcclFp8WidenedReduceScatter in collectives.cc). Read once at init and agreed across ranks
+// (rcclAgreeFp8RsWiden); the selector uses comm->fp8RsWidenMinRanks.
+RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 0);
+// Upper bound on the persistent float scratch of the widened ReduceScatter, in MiB; larger messages run in column
+// chunks. Agreed across ranks at init like the threshold above (comm->fp8RsWidenScratchMax).
+RCCL_PARAM(Fp8RsWidenScratchMb, "FP8_RS_WIDEN_SCRATCH_MB", 64);
 
 // See the header comment. Consolidates the backend picking formerly inlined in
 // ncclReduceScatter_impl(); the outcome for any given operands is identical.
@@ -2912,6 +2910,15 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
 
   const size_t typeSize = ncclTypeSize(datatype);
   const size_t totalBytes = (size_t)comm->nRanks * recvcount * typeSize;
+
+  // fp8 widening (rcclFp8WidenedReduceScatter) replaces only the ring fallback below. Outside a group only, since
+  // the widen/narrow kernels must bracket the float collective, and only when every rank is blocking, since a
+  // non-blocking comm can defer the float collective. The threshold and allRanksBlocking are agreed at init, so all
+  // ranks decide alike; ncclGroupDepth is the caller's, so ranks must also agree on grouping, as for the
+  // hierarchical and Direct paths.
+  const bool fp8Widen = (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) &&
+                        (op == ncclSum || op == ncclAvg) && ncclGroupDepth == 0 && comm->allRanksBlocking &&
+                        recvcount != 0 && comm->fp8RsWidenMinRanks > 0 && comm->nRanks >= comm->fp8RsWidenMinRanks;
 
   if (!rcclNcclAlgoEnvIsSet()) {
     // (1) Symmetric eligibility (sum/avg). Reported last but gates DDA / hierarchical / Direct here.
@@ -2978,8 +2985,7 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
     // enters only when symk is unavailable. LL and LL128 have Blocks helpers, so the other tiers report 0.
     const size_t rsDdaVmmMax =
       rcclDdaVmmThresholdCtxTab(archTable, ncclFuncReduceScatter, rsWinRegType, /*graphMode=*/false, comm->nRanks);
-    const size_t rsDdaEntryMax = rcclDdaEntryThreshold(comm, ncclFuncReduceScatter);
-    const size_t rsIpcLLMax = rcclDdaLLThreshold(comm, ncclFuncReduceScatter);
+    const size_t rsDdaEntryMax = rcclDdaEntryThresholdTab(archTable, ncclFuncReduceScatter, comm->nRanks);
     if (!symEligible && rcclDdaEnabled(comm, totalBytes, rsDdaEntryMax, query, "RS")) {
       const bool ddaFabricArch   = IsArchMatch(comm->archName, "gfx1250");
       if (ddaFabricArch) {
@@ -3007,13 +3013,6 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
           decision->algo = RCCL_DDA_FABRIC_VMM;
           return rcclSelectDone("RS", query, decision);
         }
-      } else if (rsIpcLLMax > 0 && totalBytes <= rsIpcLLMax &&
-                 ncclReduceScatterDdaFabricLLEligible(comm, sendbuff, recvbuff, recvcount, datatype, op)) {
-        // Single-node IPC LL one-shot: no barrier, no staging copy.
-        decision->algo = RCCL_DDA_FABRIC_LL;
-        decision->protocol = NCCL_PROTO_LL;
-        decision->nMaxChannels = ncclReduceScatterDdaFabricLLBlocks(comm, recvcount, datatype);
-        return rcclSelectDone("RS", query, decision);
       } else if (rsDdaVmmMax != 0 && totalBytes <= rsDdaVmmMax &&
                  ncclReduceScatterDdaIpcEligible(comm, sendbuff, recvbuff, recvcount, datatype, op)) {
         decision->algo = RCCL_DDA_IPC;
@@ -3077,6 +3076,13 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
       }
       // symk query failed — fall through to next candidate
     }
+  }
+
+  // Every other backend declined, so this would run the fp8 ring (or PAT). Opted in, it is summed in float instead;
+  // NCCL_ALGO then only picks the algorithm of the flat path's float ReduceScatter (see collectives.cc).
+  if (fp8Widen) {
+    decision->algo = RCCL_FP8_WIDEN_REDUCESCATTER;
+    return rcclSelectDone("RS", query, decision);
   }
 
   // (6) Standard ring/pat kernel. Only the query needs algo/proto/channels filled;
