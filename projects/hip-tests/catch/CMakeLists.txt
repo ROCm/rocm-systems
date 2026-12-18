@@ -55,7 +55,14 @@ find_package(hiprtc)
 find_package(Git)
 find_package(Python 3 COMPONENTS Interpreter REQUIRED)
 # hip root dir is 3 levels down the hip-config.cmake file path
+# hip_DIR is <prefix>/lib/cmake/hip on a standard layout, but
+# <prefix>/lib/<triple>/cmake/hip on Debian/Ubuntu multiarch, which is one
+# level deeper. Fall back to the extra level when the first guess has no
+# share/hip/version, so configuration works against distro HIP packages.
 set(HIP_PATH ${hip_DIR}/../../../)
+if(NOT EXISTS "${HIP_PATH}/share/hip/version")
+  set(HIP_PATH ${hip_DIR}/../../../../)
+endif()
 
 # Reconstruct MAJOR.MINOR.PATCH-GITHASH from find_package(hip) and
 # share/hip/version. hip_VERSION only carries MAJOR.MINOR.PATCH; the
