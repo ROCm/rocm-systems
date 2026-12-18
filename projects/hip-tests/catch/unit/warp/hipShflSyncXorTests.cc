@@ -7,6 +7,42 @@
 #include "warp_common.hh"
 #include <hip_test_common.hh>
 
+#include <vector>
+
+namespace {
+__global__ void shflXorSyncSum(float* values) {
+  const auto lane = threadIdx.x;
+  const unsigned long long mask = ~0ull >> (64 - warpSize);
+  float sum = values[lane];
+  for (int offset = warpSize / 2; offset > 0; offset /= 2) {
+    sum += __shfl_xor_sync(mask, sum, offset, warpSize);
+  }
+  values[lane] = sum;
+}
+}  // namespace
+
+static void runTestShflXorSyncSum() {
+  const int wave_size = getWarpSize();
+  std::vector<float> values(wave_size);
+  for (int lane = 0; lane < wave_size; ++lane) {
+    values[lane] = static_cast<float>(lane + 1);
+  }
+
+  const auto bytes = values.size() * sizeof(float);
+  LinearAllocGuard<float> device_values(LinearAllocs::hipMalloc, bytes);
+  HIP_CHECK(hipMemcpy(device_values.ptr(), values.data(), bytes, hipMemcpyHostToDevice));
+  shflXorSyncSum<<<1, wave_size>>>(device_values.ptr());
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipMemcpy(values.data(), device_values.ptr(), bytes, hipMemcpyDeviceToHost));
+
+  const float expected = static_cast<float>(wave_size * (wave_size + 1) / 2);
+  for (int lane = 0; lane < wave_size; ++lane) {
+    CAPTURE(wave_size, lane);
+    REQUIRE(values[lane] == expected);
+  }
+}
+
 template <typename T> __global__ void shflXor_1(T* Input, T* Output) {
   auto tid = threadIdx.x;
   Output[tid] = __shfl_xor_sync(AllThreads, Input[tid], 16);
@@ -277,6 +313,8 @@ static void runTestShflXor_4() {
 
 HIP_TEST_CASE(Unit_hipShflSync_Xor) {
   CHECK_WARP_MATCH_FUNCTIONS_SUPPORT
+
+  SECTION("run full-wave sum for float") { runTestShflXorSyncSum(); }
 
   SECTION("run test for short") {
     runTestShflXor_1<short>();
