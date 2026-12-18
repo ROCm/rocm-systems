@@ -25,6 +25,8 @@
 #define __KFD__TEST__UTIL__H__
 
 #include <gtest/gtest.h>
+#include <sys/types.h>
+#include <string>
 #include <vector>
 #include <amdgpu.h>
 #include "OSWrapper.hpp"
@@ -74,6 +76,30 @@ void GetHwQueueInfo(const HsaNodeProperties *props,
                  unsigned int *p_num_sdma_queues_per_engine);
 
 HSAuint64 GetSystemTickCountInMicroSec();
+
+// Wait up to @timeoutMs for forked child @pid to exit and reap it.
+// Returns true only if the child exited normally with status 0. On timeout
+// the child is killed and reaped. @why (optional) receives the failure reason.
+bool WaitChildExit(pid_t pid, unsigned int timeoutMs, std::string *why);
+
+// Deadline for waiting on a forked child: a backstop above the child's own
+// g_TestTimeOut waits.
+unsigned int ChildWaitTimeoutMs();
+
+// Same, for multi-process tests: KFDEvictTest children wait up to
+// SyncWithStatus(g_TestTimeOut * 5) for their siblings, and that wait only
+// starts once the parent reaches WaitChildProcesses, so the backstop has to
+// exceed 5 * g_TestTimeOut.
+unsigned int MultiProcessChildWaitTimeoutMs();
+
+// Read one byte from @fd into @c, waiting at most @timeoutMs.
+// Returns false on timeout, EOF or error.
+bool ReadPipeTimeout(int fd, char *c, unsigned int timeoutMs);
+
+// Leave a forked child: flush output and _exit() with status 1 if the
+// current test has recorded a failure, 0 otherwise. Never returns into gtest,
+// so a failed ASSERT in the child cannot make it run the rest of the suite.
+[[noreturn]] void ExitChildProcess();
 
 // Copy @size bytes from @src to @dst.
 bool GPUMemCopy(

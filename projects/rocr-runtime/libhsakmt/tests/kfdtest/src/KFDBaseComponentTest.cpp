@@ -22,6 +22,7 @@
  */
 
 #include <syslog.h>
+#include <unistd.h>
 
 #include "KFDBaseComponentTest.hpp"
 #include "KFDTestUtil.hpp"
@@ -413,6 +414,8 @@ HSAKMT_STATUS KFDBaseComponentTest::KFDTestMultiGPU(
     std::vector<std::thread> threads;
     std::atomic<bool> test_failed(false);
     threads.reserve(gpu_num);
+    /* Multi-process tests fork from inside the per-GPU thread; see below. */
+    const pid_t launcherPid = getpid();
 
     if (gpuNodes.empty()) return HSAKMT_STATUS_SUCCESS;
 
@@ -420,13 +423,20 @@ HSAKMT_STATUS KFDBaseComponentTest::KFDTestMultiGPU(
         int gpu_node = gpuNodes.at(i);
 
         try {
-            threads.emplace_back([test_func, gpu_node, &test_failed]() {
+            threads.emplace_back([test_func, gpu_node, launcherPid, &test_failed]() {
                 const testing::TestInfo* test_info_before = 
                     ::testing::UnitTest::GetInstance()->current_test_info();
                 bool had_failure_before = test_info_before->result()->Failed();
                 
                 test_func(gpu_node);
-                
+
+                /* A child forked by test_func has this thread as its only
+                 * thread; returning would exit(0) via glibc and skip the
+                 * fixture destructor, losing any failure the child hit.
+                 */
+                if (getpid() != launcherPid)
+                    ExitChildProcess();
+
                 const testing::TestInfo* test_info_after = 
                     ::testing::UnitTest::GetInstance()->current_test_info();
                 if (!had_failure_before && test_info_after->result()->Failed()) {

@@ -39,6 +39,11 @@ class KFDNegativeTest : public KFDBaseComponentTest {
  protected:
     virtual void SetUp();
     virtual void TearDown();
+
+    // Child process bodies of the reset tests. They may return early on a
+    // failed ASSERT; the caller must follow up with ExitChildProcess().
+    void PipeResetChildBody(int readFd, int gpuNode);
+    void SDMAResetChildBody(int pipe1[2], int pipe2[2], int gpuNode, int totalEngines);
 };
 
 #endif  // __KFD_NEGATIVE_TEST__H__
