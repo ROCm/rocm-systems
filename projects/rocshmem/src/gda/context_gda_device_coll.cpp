@@ -30,14 +30,6 @@
 
 namespace rocshmem {
 
-/**
- * Thread-level collectives (sync, barrier, ...) are single-thread calls by contract. Checks, in
- * debug builds only, that at most one lane of the calling wavefront is active.
- */
-[[maybe_unused]] static __device__ __forceinline__ void assert_single_thread_caller() {
-  assert(get_active_lane_count() == 1);
-}
-
 __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int stride, int n_pes,
                                                     int64_t* pSync) {
   int64_t flag_val{1};
