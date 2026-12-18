@@ -147,8 +147,7 @@ fire_hip_graph_none_callback(rocprofiler_hip_graph_operation_t op,
 // One static next_func slot per template instantiation (the 3 hipGraphInstantiate* signatures
 // differ).
 template <typename ApiId, typename RetT, typename... Args>
-auto
-graph_instantiate(RetT (*next)(::hipGraphExec_t*, Args...))
+auto graph_instantiate(RetT (*next)(::hipGraphExec_t*, Args...))
 {
     static auto next_func = next;
     return +[](::hipGraphExec_t* out, Args... args) -> RetT {
@@ -164,8 +163,7 @@ graph_instantiate(RetT (*next)(::hipGraphExec_t*, Args...))
 }
 
 template <typename ApiId, typename RetT>
-auto
-graph_destroy(RetT (*next)(::hipGraphExec_t))
+auto graph_destroy(RetT (*next)(::hipGraphExec_t))
 {
     static auto next_func = next;
     return +[](::hipGraphExec_t exec) -> RetT {
@@ -264,8 +262,7 @@ enum class LaunchApiTag
 };
 
 template <typename ApiId, typename RetT>
-auto
-graph_launch(RetT (*next)(::hipGraphExec_t, ::hipStream_t))
+auto graph_launch(RetT (*next)(::hipGraphExec_t, ::hipStream_t))
 {
     static auto next_func = next;
     return +[](::hipGraphExec_t exec, ::hipStream_t stream) -> RetT {

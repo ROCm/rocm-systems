@@ -120,8 +120,7 @@ is_target_kernel(uint64_t kernel_id)
     return g_target_kernels.count(kernel_id) != 0;
 }
 
-uint64_t
-pass_count(uint64_t, rocprofiler_user_data_t)
+uint64_t pass_count(uint64_t, rocprofiler_user_data_t)
 {
     return g_continue ? 0 : static_cast<uint64_t>(g_passes);
 }

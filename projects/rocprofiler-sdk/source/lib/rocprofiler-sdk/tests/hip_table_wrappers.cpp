@@ -95,7 +95,7 @@ hip_table_registration(rocprofiler_intercept_table_t type,
     data.entry_libs       = {
         {"hipGraphLaunch", library_of(reinterpret_cast<const void*>(table->hipGraphLaunch_fn))},
         {"hipGraphInstantiate",
-               library_of(reinterpret_cast<const void*>(table->hipGraphInstantiate_fn))},
+         library_of(reinterpret_cast<const void*>(table->hipGraphInstantiate_fn))},
         {"hipEventRecord", library_of(reinterpret_cast<const void*>(table->hipEventRecord_fn))},
         {"hipEventDestroy", library_of(reinterpret_cast<const void*>(table->hipEventDestroy_fn))},
         {"hipLaunchKernel", library_of(reinterpret_cast<const void*>(table->hipLaunchKernel_fn))}};
