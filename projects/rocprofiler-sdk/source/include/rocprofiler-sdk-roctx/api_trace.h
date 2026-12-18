@@ -63,8 +63,8 @@ typedef int (*roctxNameHsaAgent_fn_t)(const char* name, const struct hsa_agent_s
 typedef int (*roctxNameHipDevice_fn_t)(const char* name, int device_id);
 typedef int (*roctxNameHipStream_fn_t)(const char* name, const struct ihipStream_t* stream);
 typedef int (*roctxGetThreadId_fn_t)(roctx_thread_id_t* tid);
-typedef int (*roctxRangePushAReplayable_fn_t)(const char* message, void** jmpbuf);
-typedef int (*roctxRangePopReplayable_fn_t)(void** jmpbuf, int* pass);
+typedef int (*roctxRangeReplayPush_fn_t)(const char* message, void** jmpbuf);
+typedef int (*roctxRangeReplayPop_fn_t)(void** jmpbuf, int* pass);
 typedef void (*roctxTrackHostMemory_fn_t)(void* ptr, size_t size);
 
 typedef struct roctxCoreApiTable_t
@@ -96,10 +96,10 @@ typedef struct roctxNameApiTable_t
 
 typedef struct roctxRangeReplayApiTable_t
 {
-    uint64_t                       size;
-    roctxRangePushAReplayable_fn_t roctxRangePushAReplayable_fn;
-    roctxRangePopReplayable_fn_t   roctxRangePopReplayable_fn;
-    roctxTrackHostMemory_fn_t      roctxTrackHostMemory_fn;
+    uint64_t                  size;
+    roctxRangeReplayPush_fn_t roctxRangeReplayPush_fn;
+    roctxRangeReplayPop_fn_t  roctxRangeReplayPop_fn;
+    roctxTrackHostMemory_fn_t roctxTrackHostMemory_fn;
 } roctxRangeReplayApiTable_t;
 
 ROCTX_EXTERN_C_FINI

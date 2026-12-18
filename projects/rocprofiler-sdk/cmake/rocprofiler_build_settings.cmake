@@ -207,8 +207,9 @@ endif()
 # ----------------------------------------------------------------------------------------#
 # extra flags for compiling with experimental warnings
 #
-target_compile_definitions(rocprofiler-sdk-experimental-flags
-                           INTERFACE ROCPROFILER_SDK_EXPERIMENTAL_WARNINGS=1)
+target_compile_definitions(
+    rocprofiler-sdk-experimental-flags INTERFACE ROCPROFILER_SDK_EXPERIMENTAL_WARNINGS=1
+                                                 ROCTX_EXPERIMENTAL_WARNINGS=1)
 rocprofiler_target_compile_options(rocprofiler-sdk-experimental-flags
                                    INTERFACE "-Wno-deprecated-declarations")
 

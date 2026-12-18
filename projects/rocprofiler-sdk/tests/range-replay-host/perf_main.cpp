@@ -24,7 +24,7 @@
 //
 // Modes (selected via RR_PERF_MODE):
 //   notool  No range-replay tool loaded. Measures the zero-replay fast-path overhead of
-//           roctxRangePushAReplayable + roctxRangePop vs. plain ROCTX_DISABLE_RANGE_REPLAY
+//           roctxRangeReplayPush + roctxRangeReplayPop vs. plain
 //           roctxRangePushA + roctxRangePop over 200k iterations and enforces a bounded ceiling
 //           (catches accidental sigsetjmp, locks, or allocations on the no-tool fast path).
 //   replay  Preloaded with range-replay-host-perf-client. Measures:
@@ -104,22 +104,22 @@ int
 run_notool_benchmark()
 {
     // Warm up lazy roctx table initialization before timing.
-    roctxRangePushA("warmup");
-    roctxRangePop();
-    rr_roctx_disabled_run_range("warmup", nullptr, nullptr);
+    roctxRangeReplayPush("warmup");
+    roctxRangeReplayPop();
+    rr_roctx_plain_run_range("warmup", nullptr, nullptr);
 
     const auto t0 = clock_t_steady::now();
     for(int i = 0; i < kPerfFastIters; ++i)
     {
-        roctxRangePushA("fast_path");
-        roctxRangePop();
+        roctxRangeReplayPush("fast_path");
+        roctxRangeReplayPop();
     }
     const auto t1 = clock_t_steady::now();
 
     const auto t2 = clock_t_steady::now();
     for(int i = 0; i < kPerfFastIters; ++i)
     {
-        rr_roctx_disabled_run_range("fast_path", nullptr, nullptr);
+        rr_roctx_plain_run_range("fast_path", nullptr, nullptr);
     }
     const auto t3 = clock_t_steady::now();
 
@@ -173,14 +173,14 @@ run_replay_benchmark()
     }
 
     // 1. Opted-out ROCTx range overhead when a range-replay tool is attached.
-    roctxRangePushA(kPerfOptOutName);
-    roctxRangePop();
+    roctxRangeReplayPush(kPerfOptOutName);
+    roctxRangeReplayPop();
 
     const auto opt0 = clock_t_steady::now();
     for(int i = 0; i < kPerfOptOutIters; ++i)
     {
-        roctxRangePushA(kPerfOptOutName);
-        roctxRangePop();
+        roctxRangeReplayPush(kPerfOptOutName);
+        roctxRangeReplayPop();
     }
     const auto   opt1 = clock_t_steady::now();
     const double opt_out_us =
@@ -225,7 +225,7 @@ run_replay_benchmark()
 
         const auto      rt0 = clock_t_steady::now();
         volatile double p0  = 0.0;
-        roctxRangePushA(kPerfRoctxName);
+        roctxRangeReplayPush(kPerfRoctxName);
         {
             const auto pt0 = clock_t_steady::now();
             for(int s = 0; s < kPerfDispatches; ++s)
@@ -239,7 +239,7 @@ run_replay_benchmark()
             if(pass_count == 0) p0 = std::chrono::duration<double, std::micro>(pt1 - pt0).count();
             pass_count = pass_count + 1;
         }
-        roctxRangePop();
+        roctxRangeReplayPop();
         const auto rt1 = clock_t_steady::now();
 
         HIP_CHECK(

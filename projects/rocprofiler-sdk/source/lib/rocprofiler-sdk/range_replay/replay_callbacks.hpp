@@ -72,8 +72,8 @@ struct range_plan_t
     // replay_requested == false still closes with a CLOSE status.
     bool replay_requested = false;
 
-    // Owned copy of the ROCTx range message when the range was opened via roctxRangePushA; empty
-    // for direct/macro ranges (whose range_name is nullptr).
+    // Owned copy of the ROCTx range message when the range was opened via roctxRangeReplayPush;
+    // empty for direct/macro ranges (whose range_name is nullptr).
     std::optional<std::string> range_name_storage = {};
 
     const char* range_name() const

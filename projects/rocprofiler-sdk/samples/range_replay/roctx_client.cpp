@@ -5,8 +5,7 @@
 // Tool half of the function-based ROCTx range-replay sample.
 //
 // Matches ranges by data->range_name ("step_chain" -> 4 passes, "setup" -> opt out) instead of a
-// hardcoded numeric range_id. When RR_EXPECT_REPLAY=0 (used by range-replay-roctx-disabled),
-// verifies that a binary compiled with -DROCTX_DISABLE_RANGE_REPLAY never triggers replay.
+// hardcoded numeric range_id.
 
 #include "client.hpp"
 
@@ -117,11 +116,9 @@ tool_init(rocprofiler_client_finalize_t, void*)
 void
 tool_fini(void*)
 {
-    const auto* expect_env = std::getenv("RR_EXPECT_REPLAY");
 #if defined(__x86_64__) && defined(__linux__) && (defined(__GNUC__) || defined(__clang__))
-    const bool expect_replay = (expect_env == nullptr || std::strcmp(expect_env, "0") != 0);
+    const bool expect_replay = true;
 #else
-    (void) expect_env;
     const bool expect_replay = false;
 #endif
 

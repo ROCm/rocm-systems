@@ -10,10 +10,7 @@
 //     ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro.
 //   - Runs the exact same non-idempotent 3-dispatch GPU kernel chain (0 -> 1 -> 5 -> 18) plus a
 //     host accumulator tracked with roctxTrackHostMemory(), an opted-out "setup" range, and a
-//     nested "inner_step" range inside the replayed "step_chain" range.
-//   - Compiling this same translation unit with -DROCTX_DISABLE_RANGE_REPLAY (target
-//     range-replay-roctx-disabled) binds roctxRangePushA to the plain non-replayable symbol,
-//     demonstrating that old binaries and opt-out callers are never replayed.
+//     nested plain "inner_step" range inside the replayed "step_chain" range.
 
 #include "range.hpp"
 
@@ -59,20 +56,20 @@ main()
     int host_acc = 0;
     roctxTrackHostMemory(&host_acc, sizeof(host_acc));
 
-    // A non-replayed ROCTx range before the target range: the client opts "setup" out by leaving
-    // pass_count_cb == nullptr, and opting out must not discard pending host memory registrations.
-    roctxRangePushA("setup");
-    roctxRangePop();
+    // A replay range before the target range that is not replayed: the client opts "setup" out by
+    // leaving pass_count_cb == nullptr, and opting out must not discard pending host memory
+    // registrations.
+    roctxRangeReplayPush("setup");
+    roctxRangeReplayPop();
 
-    // Opening the range is a normal roctxRangePushA() call. On x86-64 Linux (without
-    // ROCTX_DISABLE_RANGE_REPLAY), <rocprofiler-sdk-roctx/roctx.h> redirects the symbol to
-    // roctxRangePushAReplayable with __attribute__((returns_twice)), so when a tool requests host
-    // replay the matching roctxRangePop() rewinds GPU + tracked host memory and replays the body.
-    roctxRangePushA("step_chain");
+    // roctxRangeReplayPush() opens a range that a tool can replay. When a tool requests host
+    // replay, the matching roctxRangeReplayPop() rewinds GPU + tracked host memory and replays the
+    // body. Plain roctxRangePushA() ranges are never replayed.
+    roctxRangeReplayPush("step_chain");
     {
         for(uint64_t add = 1; add <= kRangeDispatches; ++add)
         {
-            // Nested ROCTx ranges inside a replayed range execute as normal markers on each pass.
+            // Plain ROCTx ranges inside a replayed range execute as normal markers on each pass.
             roctxRangePushA("inner_step");
             host_acc = (host_acc * 3) + static_cast<int>(add);
             step<<<1, kRangeBlockX>>>(acc, static_cast<int>(add));
@@ -81,7 +78,7 @@ main()
         }
         HIP_CHECK(hipDeviceSynchronize());
     }
-    roctxRangePop();
+    roctxRangeReplayPop();
 
     int acc_h = 0;
     HIP_CHECK(hipMemcpy(&acc_h, acc, sizeof(int), hipMemcpyDeviceToHost));

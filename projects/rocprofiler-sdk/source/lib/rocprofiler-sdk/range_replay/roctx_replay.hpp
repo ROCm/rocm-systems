@@ -25,14 +25,14 @@
 // Function-based ROCTx front-end for host range replay.
 //
 // Hooks libroctx's 4th API table (roctxRangeReplayApiTable_t) registered via rocprofiler-register:
-//  - roctxRangePushAReplayable_fn: forwards to the underlying ROCTx marker push, opens a host
+//  - roctxRangeReplayPush_fn: forwards to the underlying ROCTx marker push, opens a host
 //    range-replay range with range_name = message and range_id = hash_range_name(message) when a
-//    RANGE_REPLAY context is active and the caller came through roctxRangePushAReplayable (non-null
-//    jmpbuf), and returns host_jmp_target() in *jmpbuf so roctx_stub.S tail-calls __sigsetjmp.
-//  - roctxRangePopReplayable_fn: forwards nested/non-replayed pops to the underlying ROCTx marker
+//    RANGE_REPLAY context is active and the caller came through roctx_stub.S (non-null jmpbuf),
+//    and returns host_jmp_target() in *jmpbuf so roctx_stub.S tail-calls __sigsetjmp.
+//  - roctxRangeReplayPop_fn: forwards nested/non-replayed pops to the underlying ROCTx marker
 //    pop; when popping the replayed range itself, drives end_range() and populates *jmpbuf / *pass
-//    so roctxRangePop executes siglongjmp back to roctxRangePushA without popping the marker stack
-//    prematurely.
+//    so roctxRangeReplayPop executes siglongjmp back to roctxRangeReplayPush without popping the
+//    marker stack prematurely.
 //  - roctxTrackHostMemory_fn: forwards to rocprofiler_range_replay_host_track_memory().
 
 #include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
@@ -47,7 +47,7 @@ namespace rocprofiler
 namespace range_replay
 {
 // Deterministic 64-bit FNV-1a hash of an ROCTx range message, used as range_id for ranges opened
-// through roctxRangePushA. Returns 0 when name is nullptr.
+// through roctxRangeReplayPush. Returns 0 when name is nullptr.
 uint64_t
 hash_range_name(const char* name);
 

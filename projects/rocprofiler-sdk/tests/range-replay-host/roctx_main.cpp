@@ -23,14 +23,15 @@
 // Integration correctness test for the function-based ROCTx host range-replay front-end.
 //
 // Verifies on a real GPU workload:
-//  1. Function-based roctxRangePushA("roctx_solver") / roctxRangePop() replays a non-idempotent
-//     multi-dispatch GPU kernel chain + host-computed feedback + tracked host memory
-//     (roctxTrackHostMemory) identically on every pass.
-//  2. Opted-out "roctx_setup" range before the target does not drop pending host-memory tracking.
-//  3. Nested replayable ("roctx_inner") and disabled ("roctx_disabled_inner") ranges inside the
-//     replayed range keep nesting depth balanced and execute on every pass.
-//  4. Top-level ROCTX_DISABLE_RANGE_REPLAY range targeting the exact same range name
-//     ("roctx_solver") runs exactly once and is never replayed.
+//  1. Function-based roctxRangeReplayPush("roctx_solver") / roctxRangeReplayPop() replays a
+//     non-idempotent multi-dispatch GPU kernel chain + host-computed feedback + tracked host
+//     memory (roctxTrackHostMemory) identically on every pass.
+//  2. Opted-out "roctx_setup" replay range before the target does not drop pending host-memory
+//     tracking.
+//  3. A nested replay range ("roctx_inner") and a nested plain range ("roctx_plain_inner") inside
+//     the replayed range keep nesting depth balanced and execute on every pass.
+//  4. A top-level plain roctxRangePushA range with the exact same name ("roctx_solver") runs
+//     exactly once and is never replayed.
 //  5. Equivalence with the macro/sigsetjmp front-end (ROCPROFILER_RANGE_REPLAY_HOST_BEGIN /
 //     rocprofiler_range_replay_end): running the identical GPU + tracked host workload produces
 //     the exact same device checksum, host state, pass count, and counter record count.
@@ -96,7 +97,7 @@ struct workload_result_t
 {
     int      passes_seen                            = 0;
     int      inner_runs                             = 0;
-    int      disabled_inner_runs                    = 0;
+    int      plain_inner_runs                       = 0;
     uint64_t final_device_checksum                  = 0;
     uint32_t final_host_acc                         = 0;
     uint64_t pass_device_checksums[kRoctxMaxPasses] = {};
@@ -125,7 +126,7 @@ run_solver_body(uint32_t*          d_buf,
     {
         if(emit_nested_roctx)
         {
-            roctxRangePushA(kRoctxInnerRangeName);
+            roctxRangeReplayPush(kRoctxInnerRangeName);
             ++res.inner_runs;
         }
 
@@ -143,15 +144,15 @@ run_solver_body(uint32_t*          d_buf,
         HIP_CHECK(hipMemcpy(&head, d_buf, sizeof(uint32_t), hipMemcpyDeviceToHost));
         host_acc ^= (head & 0xFFu);
 
-        if(emit_nested_roctx) roctxRangePop();
+        if(emit_nested_roctx) roctxRangeReplayPop();
     }
 
     if(emit_nested_roctx)
     {
-        rr_roctx_disabled_run_range(
-            kRoctxDisabledInnerName,
+        rr_roctx_plain_run_range(
+            kRoctxPlainInnerName,
             [](void* ud) { ++(*static_cast<int*>(ud)); },
-            &res.disabled_inner_runs);
+            &res.plain_inner_runs);
     }
 
     HIP_CHECK(hipMemcpy(h_buf, d_buf, sizeof(uint32_t) * kRoctxElems, hipMemcpyDeviceToHost));
@@ -203,42 +204,42 @@ main()
     roctxTrackHostMemory(&roctx_host_acc, sizeof(roctx_host_acc));
 
     int setup_runs = 0;
-    roctxRangePushA(kRoctxSetupRangeName);
+    roctxRangeReplayPush(kRoctxSetupRangeName);
     ++setup_runs;
-    roctxRangePop();
+    roctxRangeReplayPop();
 
-    roctxRangePushA(kRoctxTargetRangeName);
+    roctxRangeReplayPush(kRoctxTargetRangeName);
     {
         if(run_solver_body(d_buf, h_buf, roctx_host_acc, true, roctx_res) != EXIT_SUCCESS)
             return EXIT_FAILURE;
     }
-    roctxRangePop();
+    roctxRangeReplayPop();
 
     HIP_CHECK(hipMemcpy(h_buf, d_buf, sizeof(uint32_t) * kRoctxElems, hipMemcpyDeviceToHost));
     roctx_res.final_device_checksum = checksum_u32(h_buf, kRoctxElems);
     roctx_res.final_host_acc        = roctx_host_acc;
 
     // -------------------------------------------------------------------------
-    // Part 2: ROCTX_DISABLE_RANGE_REPLAY negative test (same range name, must never replay)
+    // Part 2: plain roctxRangePushA with the same range name (must never replay)
     // -------------------------------------------------------------------------
-    int disabled_top_runs = 0;
-    struct disabled_ctx_t
+    int plain_top_runs = 0;
+    struct plain_ctx_t
     {
         uint32_t* d_buf;
         int*      runs;
-    } dctx{d_buf, &disabled_top_runs};
+    } pctx{d_buf, &plain_top_runs};
 
-    rr_roctx_disabled_run_range(
+    rr_roctx_plain_run_range(
         kRoctxTargetRangeName,
         [](void* ud) {
-            auto* c = static_cast<disabled_ctx_t*>(ud);
+            auto* c = static_cast<plain_ctx_t*>(ud);
             ++(*c->runs);
             const int block = 256;
             const int grid  = (kRoctxElems + block - 1) / block;
             rr_roctx_step<<<grid, block>>>(c->d_buf, kRoctxElems, 1u);
             (void) hipDeviceSynchronize();
         },
-        &dctx);
+        &pctx);
 
     // -------------------------------------------------------------------------
     // Part 3: Macro/sigsetjmp front-end equivalence on the exact same workload
@@ -294,11 +295,11 @@ main()
         fprintf(stderr, "[roctx-app] FAIL: setup_runs=%d (expected 1)\n", setup_runs);
         ok = false;
     }
-    if(disabled_top_runs != 1)
+    if(plain_top_runs != 1)
     {
         fprintf(stderr,
-                "[roctx-app] FAIL: ROCTX_DISABLE_RANGE_REPLAY ran %d times (expected 1)\n",
-                disabled_top_runs);
+                "[roctx-app] FAIL: plain roctxRangePushA range ran %d times (expected 1)\n",
+                plain_top_runs);
         ok = false;
     }
     if(roctx_res.passes_seen != expected_roctx_passes)
@@ -325,11 +326,11 @@ main()
                 expected_roctx_passes * kRoctxSteps);
         ok = false;
     }
-    if(roctx_res.disabled_inner_runs != expected_roctx_passes)
+    if(roctx_res.plain_inner_runs != expected_roctx_passes)
     {
         fprintf(stderr,
-                "[roctx-app] FAIL: disabled_inner_runs=%d (expected %d)\n",
-                roctx_res.disabled_inner_runs,
+                "[roctx-app] FAIL: plain_inner_runs=%d (expected %d)\n",
+                roctx_res.plain_inner_runs,
                 expected_roctx_passes);
         ok = false;
     }

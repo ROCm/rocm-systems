@@ -22,14 +22,16 @@
 
 #pragma once
 
+#include <rocprofiler-sdk-roctx/roctx.h>
+
 #include <cstdint>
 
 // Shared contract between roctx_main.cpp and roctx_client.cpp.
 
-constexpr const char* kRoctxTargetRangeName   = "roctx_solver";
-constexpr const char* kRoctxSetupRangeName    = "roctx_setup";
-constexpr const char* kRoctxInnerRangeName    = "roctx_inner";
-constexpr const char* kRoctxDisabledInnerName = "roctx_disabled_inner";
+constexpr const char* kRoctxTargetRangeName = "roctx_solver";
+constexpr const char* kRoctxSetupRangeName  = "roctx_setup";
+constexpr const char* kRoctxInnerRangeName  = "roctx_inner";
+constexpr const char* kRoctxPlainInnerName  = "roctx_plain_inner";
 
 constexpr uint64_t kMacroEquivRangeId = 0x5E4058;
 
@@ -42,6 +44,12 @@ constexpr int kRoctxMaxPasses = 16;
 constexpr const char* kRoctxKernelPrefix   = "rr_roctx_";
 constexpr int         kRoctxKernelsPerPass = kRoctxSteps;
 
-// Helper compiled in roctx_disabled_helper.cpp with -DROCTX_DISABLE_RANGE_REPLAY.
-int
-rr_roctx_disabled_run_range(const char* name, void (*body)(void*), void* arg);
+// A plain roctxRangePushA/roctxRangePop range around `body`, which is never replayed.
+inline int
+rr_roctx_plain_run_range(const char* name, void (*body)(void*), void* arg)
+{
+    const int level = roctxRangePushA(name);
+    if(body != nullptr) body(arg);
+    (void) roctxRangePop();
+    return level;
+}

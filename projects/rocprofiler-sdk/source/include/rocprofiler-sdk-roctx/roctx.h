@@ -112,36 +112,20 @@ roctxMarkA(const char* message) ROCTX_API ROCTX_NONNULL(1);
  *
  * Nested ranges are stacked and local to the current CPU thread.
  *
- * On x86-64 Linux with GCC or Clang (unless @c ROCTX_DISABLE_RANGE_REPLAY is defined), this
- * declaration binds to @c roctxRangePushAReplayable and is annotated @c returns_twice so that a
- * range-replay profiling tool can re-execute the range via @c siglongjmp from the matching
- * ::roctxRangePop. When a range is replayed, this call returns 0 on the initial execution and the
- * 1-based pass number on each replayed pass. Binaries compiled against an older header or with
- * @c ROCTX_DISABLE_RANGE_REPLAY bind to the plain @c roctxRangePushA symbol and are never replayed.
- *
  * @param[in] message The message associated with this range.
  *
- * @return Returns the level this nested range is started at (0-based), or the pass index (0 on the
- * initial run, 1..N-1 on replayed passes) when a profiling tool replays the range.
+ * @return Returns the level this nested range is started at. Nested range
+ * levels are 0 based.
  */
-#if defined(__x86_64__) && defined(__linux__) && (defined(__GNUC__) || defined(__clang__)) &&      \
-    !defined(ROCTX_DISABLE_RANGE_REPLAY) && !defined(roctx_EXPORTS)
-int
-roctxRangePushA(const char* message) __asm__("roctxRangePushAReplayable")
-    __attribute__((returns_twice)) ROCTX_API ROCTX_NONNULL(1);
-#else
 int
 roctxRangePushA(const char* message) ROCTX_API ROCTX_NONNULL(1);
-#endif
 
 /**
  * Stop the current nested range.
  *
  * Stop the current nested range, and pop it from the stack. If a nested range
  * was active before the last one was started, it becomes again the current
- * nested range. When a profiling tool is replaying the popped range, this call
- * resumes execution at the matching ::roctxRangePushA for each additional pass
- * and returns only after the final pass completes.
+ * nested range.
  *
  * @return Returns the level the stopped nested range was started at, or a
  * negative value if there was no nested range active.
@@ -150,16 +134,53 @@ int
 roctxRangePop() ROCTX_API;
 
 /**
- * @brief Register host memory that a replayed range writes so it is rewound between passes.
+ * (experimental) Start a new nested range that a profiling tool may replay.
  *
- * When a profiling tool replays a range opened with ::roctxRangePushA, device memory is rewound
- * automatically, while host memory is rewound only for regions registered with this function.
- * Without a range-replay profiling tool attached, this call is a no-op.
+ * Behaves like ::roctxRangePushA, and must be stopped with ::roctxRangeReplayPop. A range-replay
+ * profiling tool can run the code between the two calls once per pass: before each extra pass,
+ * ::roctxRangeReplayPop rewinds device memory, and host memory registered with
+ * ::roctxTrackHostMemory, and execution resumes by returning from this call again. Replay is
+ * supported on x86-64 Linux; elsewhere the range runs once.
+ *
+ * A range that may be replayed must be pushed and popped in the same function. No C++ object with
+ * a non-trivial destructor may be constructed inside the range and still be alive at the pop, and
+ * local variables of the enclosing function that the range modifies must be re-initialized inside
+ * the range.
+ *
+ * @param[in] message The message associated with this range. Tools can select the ranges they
+ * replay by this message.
+ *
+ * @return Returns the level this nested range is started at (0-based). When a profiling tool
+ * replays the range, returns 0 on the initial run and the pass number (1..N-1) on each replayed
+ * pass instead.
+ */
+ROCTX_EXPERIMENTAL int
+roctxRangeReplayPush(const char* message) ROCTX_RETURNS_TWICE ROCTX_API ROCTX_NONNULL(1);
+
+/**
+ * (experimental) Stop the current range started with ::roctxRangeReplayPush.
+ *
+ * While a profiling tool replays the range, this call resumes execution at the matching
+ * ::roctxRangeReplayPush for each additional pass, and returns only after the final pass.
+ *
+ * @return Returns the level the stopped nested range was started at, or a negative value if there
+ * was no nested range active.
+ */
+ROCTX_EXPERIMENTAL int
+roctxRangeReplayPop(void) ROCTX_API;
+
+/**
+ * @brief (experimental) Register host memory that a replayed range writes so it is rewound
+ * between passes.
+ *
+ * When a profiling tool replays a range started with ::roctxRangeReplayPush, device memory is
+ * rewound automatically, while host memory is rewound only for regions registered with this
+ * function. Without a range-replay profiling tool attached, this call is a no-op.
  *
  * @param[in] ptr  Start of the host memory region.
  * @param[in] size Size of the region in bytes.
  */
-void
+ROCTX_EXPERIMENTAL void
 roctxTrackHostMemory(void* ptr, size_t size) ROCTX_API;
 
 /**

@@ -144,21 +144,21 @@ struct roctx_api_table
         common::init_public_api_struct(roctxRangeReplayApiTable_t{});
 };
 
-static_assert(offsetof(roctxRangeReplayApiTable_t, roctxRangePushAReplayable_fn) == 8,
-              "roctx_stub.S expects roctxRangePushAReplayable_fn at offset 8");
+static_assert(offsetof(roctxRangeReplayApiTable_t, roctxRangeReplayPush_fn) == 8,
+              "roctx_stub.S expects roctxRangeReplayPush_fn at offset 8");
 
 const roctx_api_table*
 get_table();
 
 int
-roctxRangePushAReplayable_default(const char* message, void** jmpbuf)
+roctxRangeReplayPush_default(const char* message, void** jmpbuf)
 {
     if(jmpbuf != nullptr) *jmpbuf = nullptr;
     return get_table()->core.roctxRangePushA_fn(message);
 }
 
 int
-roctxRangePopReplayable_default(void** jmpbuf, int* pass)
+roctxRangeReplayPop_default(void** jmpbuf, int* pass)
 {
     if(jmpbuf != nullptr) *jmpbuf = nullptr;
     if(pass != nullptr) *pass = 0;
@@ -172,13 +172,13 @@ roctxTrackHostMemory_default(void* /*ptr*/, size_t /*size*/)
 int
 roctx_range_replay_push_init(const char* message, void** jmpbuf)
 {
-    return get_table()->range_replay.roctxRangePushAReplayable_fn(message, jmpbuf);
+    return get_table()->range_replay.roctxRangeReplayPush_fn(message, jmpbuf);
 }
 
 int
 roctx_range_replay_pop_init(void** jmpbuf, int* pass)
 {
-    return get_table()->range_replay.roctxRangePopReplayable_fn(jmpbuf, pass);
+    return get_table()->range_replay.roctxRangeReplayPop_fn(jmpbuf, pass);
 }
 
 void
@@ -194,11 +194,13 @@ roctxRangeReplayApiTable_t roctx_range_replay_init_table = {
     &roctx_range_replay_track_host_memory_init};
 }  // namespace
 
-// Read directly by roctxRangePushAReplayable in roctx_stub.S; hidden so it is non-preemptible and
+// Read directly by roctxRangeReplayPush in roctx_stub.S; hidden so it is non-preemptible and
 // works under RTLD_LOCAL. Starts pointing at roctx_range_replay_init_table so that calling
-// roctxRangePushA as the very first roctx call in the process lazily runs get_table_impl().
-extern "C" ROCTX_HIDDEN_API roctxRangeReplayApiTable_t* roctx_range_replay_table_ptr =
+// roctxRangeReplayPush as the very first roctx call in the process lazily runs get_table_impl().
+extern "C" {
+ROCTX_HIDDEN_API roctxRangeReplayApiTable_t* roctx_range_replay_table_ptr =
     &roctx_range_replay_init_table;
+}
 
 namespace
 {
@@ -229,8 +231,8 @@ get_table_impl()
 
     tbl->range_replay =
         roctxRangeReplayApiTable_t{sizeof(roctxRangeReplayApiTable_t),
-                                   &::rocprofiler::roctx::roctxRangePushAReplayable_default,
-                                   &::rocprofiler::roctx::roctxRangePopReplayable_default,
+                                   &::rocprofiler::roctx::roctxRangeReplayPush_default,
+                                   &::rocprofiler::roctx::roctxRangeReplayPop_default,
                                    &::rocprofiler::roctx::roctxTrackHostMemory_default};
 
     auto table_array =
@@ -279,17 +281,33 @@ roctxMarkA(const char* message)
 int
 roctxRangePushA(const char* message)
 {
-    return ::rocprofiler::roctx::get_table()->range_replay.roctxRangePushAReplayable_fn(message,
-                                                                                        nullptr);
+    return ::rocprofiler::roctx::get_table()->core.roctxRangePushA_fn(message);
 }
 
 int
 roctxRangePop()
 {
+    return ::rocprofiler::roctx::get_table()->core.roctxRangePop_fn();
+}
+
+#if !defined(ROCTX_RANGE_REPLAY_STUB)
+// Without roctx_stub.S there is no way to resume the caller, so this passes no jump buffer and
+// the range is never replayed.
+int
+roctxRangeReplayPush(const char* message)
+{
+    return ::rocprofiler::roctx::get_table()->range_replay.roctxRangeReplayPush_fn(message,
+                                                                                   nullptr);
+}
+#endif
+
+int
+roctxRangeReplayPop()
+{
     void*     jmpbuf = nullptr;
     int       pass   = 0;
     const int level =
-        ::rocprofiler::roctx::get_table()->range_replay.roctxRangePopReplayable_fn(&jmpbuf, &pass);
+        ::rocprofiler::roctx::get_table()->range_replay.roctxRangeReplayPop_fn(&jmpbuf, &pass);
     if(pass > 0 && jmpbuf != nullptr)
         siglongjmp(  // NOLINT(cert-err52-cpp)
             *static_cast<sigjmp_buf*>(jmpbuf),

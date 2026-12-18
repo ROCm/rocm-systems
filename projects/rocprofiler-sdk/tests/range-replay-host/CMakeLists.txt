@@ -176,8 +176,8 @@ rocprofiler_add_integration_execute_test(
 
 #
 # Function-based ROCTx host range replay correctness tests: GPU kernel chain +
-# roctxTrackHostMemory + nested replayable & disabled ranges + ROCTX_DISABLE_RANGE_REPLAY
-# negative test + macro-vs-roctx equivalence + ROCTx marker tracing coexistence.
+# roctxTrackHostMemory + nested replay & plain ranges + plain roctxRangePushA negative
+# test + macro-vs-roctx equivalence + ROCTx marker tracing coexistence.
 #
 add_library(range-replay-host-roctx-client SHARED)
 target_sources(range-replay-host-roctx-client PRIVATE roctx_client.cpp roctx_range.hpp)
@@ -188,12 +188,9 @@ target_link_libraries(
                                            rocprofiler-sdk::tests-build-flags)
 
 set_source_files_properties(roctx_main.cpp PROPERTIES LANGUAGE HIP)
-set_source_files_properties(roctx_disabled_helper.cpp
-                            PROPERTIES COMPILE_DEFINITIONS ROCTX_DISABLE_RANGE_REPLAY)
 
 add_executable(range-replay-host-roctx-testapp)
-target_sources(range-replay-host-roctx-testapp
-               PRIVATE roctx_main.cpp roctx_disabled_helper.cpp roctx_range.hpp)
+target_sources(range-replay-host-roctx-testapp PRIVATE roctx_main.cpp roctx_range.hpp)
 target_include_directories(range-replay-host-roctx-testapp
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(
@@ -254,8 +251,7 @@ target_link_libraries(
 
 set_source_files_properties(perf_main.cpp PROPERTIES LANGUAGE HIP)
 add_executable(range-replay-host-perf-testapp)
-target_sources(range-replay-host-perf-testapp
-               PRIVATE perf_main.cpp roctx_disabled_helper.cpp roctx_range.hpp)
+target_sources(range-replay-host-perf-testapp PRIVATE perf_main.cpp roctx_range.hpp)
 target_include_directories(range-replay-host-perf-testapp
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(
@@ -276,6 +272,7 @@ endif()
 rocprofiler_add_integration_execute_test(
     test-range-replay-host-roctx-perf-notool
     COMMAND $<TARGET_FILE:range-replay-host-perf-testapp>
+    DEPENDS range-replay-host-perf-testapp
     TIMEOUT 120
     LABELS "integration-tests;range-replay"
     ENVIRONMENT "RR_PERF_MODE=notool"

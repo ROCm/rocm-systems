@@ -54,22 +54,23 @@ saved_roctx_table()
     return _v;
 }
 
-// Per-thread state for a range opened through roctxRangePushAReplayable. Keeping track of how many
-// nested roctx ranges are currently open inside the replayed range ensures that nested pops forward
-// to the normal marker path while the pop that closes the replayed range itself drives end_range()
-// and defers the underlying marker pop until after the final pass.
+// Per-thread state for a range opened through roctxRangeReplayPush. Counting the replay ranges
+// opened inside the replayed one lets their pops forward to the normal marker path, while the pop
+// that closes the replayed range itself drives end_range() and defers the underlying marker pop
+// until after the final pass. Plain roctxRangePushA/roctxRangePop ranges do not come through this
+// table.
 thread_local bool tl_roctx_replay_active = false;
 thread_local int  tl_roctx_replay_level  = -1;
 thread_local int  tl_roctx_nested_depth  = 0;
 
 int
-roctx_push_replayable(const char* message, void** jmpbuf)
+roctx_replay_push(const char* message, void** jmpbuf)
 {
     if(jmpbuf != nullptr) *jmpbuf = nullptr;
 
     auto*     saved = saved_roctx_table();
-    const int level = (saved != nullptr && saved->roctxRangePushAReplayable_fn != nullptr)
-                          ? saved->roctxRangePushAReplayable_fn(message, nullptr)
+    const int level = (saved != nullptr && saved->roctxRangeReplayPush_fn != nullptr)
+                          ? saved->roctxRangeReplayPush_fn(message, nullptr)
                           : 0;
 
     if(tl_roctx_replay_active)
@@ -78,8 +79,8 @@ roctx_push_replayable(const char* message, void** jmpbuf)
         return level;
     }
 
-    // Callers built against an older roctx.h or with ROCTX_DISABLE_RANGE_REPLAY pass jmpbuf ==
-    // nullptr because their call site is not annotated returns_twice. Never replay them.
+    // Where libroctx is built without roctx_stub.S, roctxRangeReplayPush passes jmpbuf == nullptr:
+    // it cannot resume its caller, so never replay it.
     if(jmpbuf == nullptr) return level;
 
     if(!has_active_range_replay_contexts() || current_range() != nullptr) return level;
@@ -133,15 +134,15 @@ roctx_push_replayable(const char* message, void** jmpbuf)
 }
 
 int
-roctx_pop_replayable(void** jmpbuf, int* pass)
+roctx_replay_pop(void** jmpbuf, int* pass)
 {
     if(jmpbuf != nullptr) *jmpbuf = nullptr;
     if(pass != nullptr) *pass = 0;
 
     auto* saved         = saved_roctx_table();
     auto  call_orig_pop = [&]() -> int {
-        return (saved != nullptr && saved->roctxRangePopReplayable_fn != nullptr)
-                    ? saved->roctxRangePopReplayable_fn(nullptr, nullptr)
+        return (saved != nullptr && saved->roctxRangeReplayPop_fn != nullptr)
+                    ? saved->roctxRangeReplayPop_fn(nullptr, nullptr)
                     : -1;
     };
 
@@ -199,13 +200,13 @@ restore_roctx_table(roctxRangeReplayApiTable_t* orig, uint64_t /*tbl_instance*/)
     auto* saved = saved_roctx_table();
     if(orig == nullptr || saved == nullptr) return;
 
-    if(offsetof(roctxRangeReplayApiTable_t, roctxRangePushAReplayable_fn) < orig->size &&
-       saved->roctxRangePushAReplayable_fn != nullptr)
-        orig->roctxRangePushAReplayable_fn = saved->roctxRangePushAReplayable_fn;
+    if(offsetof(roctxRangeReplayApiTable_t, roctxRangeReplayPush_fn) < orig->size &&
+       saved->roctxRangeReplayPush_fn != nullptr)
+        orig->roctxRangeReplayPush_fn = saved->roctxRangeReplayPush_fn;
 
-    if(offsetof(roctxRangeReplayApiTable_t, roctxRangePopReplayable_fn) < orig->size &&
-       saved->roctxRangePopReplayable_fn != nullptr)
-        orig->roctxRangePopReplayable_fn = saved->roctxRangePopReplayable_fn;
+    if(offsetof(roctxRangeReplayApiTable_t, roctxRangeReplayPop_fn) < orig->size &&
+       saved->roctxRangeReplayPop_fn != nullptr)
+        orig->roctxRangeReplayPop_fn = saved->roctxRangeReplayPop_fn;
 
     if(offsetof(roctxRangeReplayApiTable_t, roctxTrackHostMemory_fn) < orig->size &&
        saved->roctxTrackHostMemory_fn != nullptr)
@@ -218,13 +219,13 @@ copy_roctx_table(roctxRangeReplayApiTable_t* orig, uint64_t /*tbl_instance*/)
     auto* saved = saved_roctx_table();
     if(orig == nullptr || saved == nullptr) return;
 
-    if(offsetof(roctxRangeReplayApiTable_t, roctxRangePushAReplayable_fn) < orig->size &&
-       saved->roctxRangePushAReplayable_fn == nullptr)
-        saved->roctxRangePushAReplayable_fn = orig->roctxRangePushAReplayable_fn;
+    if(offsetof(roctxRangeReplayApiTable_t, roctxRangeReplayPush_fn) < orig->size &&
+       saved->roctxRangeReplayPush_fn == nullptr)
+        saved->roctxRangeReplayPush_fn = orig->roctxRangeReplayPush_fn;
 
-    if(offsetof(roctxRangeReplayApiTable_t, roctxRangePopReplayable_fn) < orig->size &&
-       saved->roctxRangePopReplayable_fn == nullptr)
-        saved->roctxRangePopReplayable_fn = orig->roctxRangePopReplayable_fn;
+    if(offsetof(roctxRangeReplayApiTable_t, roctxRangeReplayPop_fn) < orig->size &&
+       saved->roctxRangeReplayPop_fn == nullptr)
+        saved->roctxRangeReplayPop_fn = orig->roctxRangeReplayPop_fn;
 
     if(offsetof(roctxRangeReplayApiTable_t, roctxTrackHostMemory_fn) < orig->size &&
        saved->roctxTrackHostMemory_fn == nullptr)
@@ -237,13 +238,13 @@ update_roctx_table(roctxRangeReplayApiTable_t* orig)
     if(orig == nullptr) return;
     if(!has_registered_range_replay_context()) return;
 
-    if(offsetof(roctxRangeReplayApiTable_t, roctxRangePushAReplayable_fn) < orig->size &&
-       orig->roctxRangePushAReplayable_fn != nullptr)
-        orig->roctxRangePushAReplayable_fn = &roctx_push_replayable;
+    if(offsetof(roctxRangeReplayApiTable_t, roctxRangeReplayPush_fn) < orig->size &&
+       orig->roctxRangeReplayPush_fn != nullptr)
+        orig->roctxRangeReplayPush_fn = &roctx_replay_push;
 
-    if(offsetof(roctxRangeReplayApiTable_t, roctxRangePopReplayable_fn) < orig->size &&
-       orig->roctxRangePopReplayable_fn != nullptr)
-        orig->roctxRangePopReplayable_fn = &roctx_pop_replayable;
+    if(offsetof(roctxRangeReplayApiTable_t, roctxRangeReplayPop_fn) < orig->size &&
+       orig->roctxRangeReplayPop_fn != nullptr)
+        orig->roctxRangeReplayPop_fn = &roctx_replay_pop;
 
     if(offsetof(roctxRangeReplayApiTable_t, roctxTrackHostMemory_fn) < orig->size &&
        orig->roctxTrackHostMemory_fn != nullptr)

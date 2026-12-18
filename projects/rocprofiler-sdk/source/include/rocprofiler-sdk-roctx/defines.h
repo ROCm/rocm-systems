@@ -107,6 +107,42 @@
 #    endif
 #endif
 
+#if defined(__has_attribute)
+#    if __has_attribute(returns_twice)
+#        define ROCTX_RETURNS_TWICE __attribute__((returns_twice))
+#    else
+#        define ROCTX_RETURNS_TWICE
+#    endif
+#else
+#    if defined(__GNUC__)
+#        define ROCTX_RETURNS_TWICE __attribute__((returns_twice))
+#    else
+#        define ROCTX_RETURNS_TWICE
+#    endif
+#endif
+
+#if defined(__cplusplus) && __cplusplus >= 201402L
+#    define ROCTX_DEPRECATED_MESSAGE(...) [[deprecated(__VA_ARGS__)]]
+#elif !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#    define ROCTX_DEPRECATED_MESSAGE(...) [[deprecated(__VA_ARGS__)]]
+#else
+#    define ROCTX_DEPRECATED_MESSAGE(...) ROCTX_ATTRIBUTE(deprecated)
+#endif
+
+#if !defined(ROCTX_EXPERIMENTAL_WARNINGS)
+#    define ROCTX_EXPERIMENTAL_WARNINGS 0
+#endif
+
+#define ROCTX_EXPERIMENTAL_MESSAGE                                                                 \
+    ROCTX_DEPRECATED_MESSAGE("Note: this feature has been marked as experimental. Define "         \
+                             "ROCTX_EXPERIMENTAL_WARNINGS=0 to silence this message.")
+
+#if defined(ROCTX_EXPERIMENTAL_WARNINGS) && ROCTX_EXPERIMENTAL_WARNINGS > 0
+#    define ROCTX_EXPERIMENTAL ROCTX_EXPERIMENTAL_MESSAGE
+#else
+#    define ROCTX_EXPERIMENTAL
+#endif
+
 #ifdef __cplusplus
 #    define ROCTX_EXTERN_C_INIT extern "C" {
 #    define ROCTX_EXTERN_C_FINI }

@@ -178,7 +178,7 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     /// measurements describe different inputs.
     ///
     /// @var range_name
-    /// @brief [CONFIG, PASS, CLOSE] Null-terminated ROCTx message passed to @c roctxRangePushA
+    /// @brief [CONFIG, PASS, CLOSE] Null-terminated ROCTx message passed to @c roctxRangeReplayPush
     /// when the range was opened through the ROCTx function-call front-end, or NULL when opened
     /// via @ref rocprofiler_range_replay_begin. Valid for the duration of the callback.
 } rocprofiler_callback_tracing_range_replay_data_t;
