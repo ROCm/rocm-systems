@@ -94,6 +94,9 @@ navi_ip_offset_table_discovery_sysfs(uint32_t domain, uint32_t bdf)
     {
         LogErrors("Error in IP discovery for domain=" + std::to_string(domain) +
                   " bdf=" + std::to_string(bdf) + ": \n" + e.what());
+        // A custom IP discovery path is an explicit opt-in: fail loudly instead of falling back
+        // to the built-in sienna_cichlid table, which would hide the misconfiguration.
+        if(use_custom_ip_discovery_path()) throw;
         return nullptr;
     }
 
