@@ -151,6 +151,10 @@ The one piece that must live in production code (compiled into
   and takes the caller to be in such a namespace unless the mock's `self/ns/pid`
   names the initial one (a missing link names another), as it reads the real
   `/proc`.
+- The root hook: `AssumeRoot()` and `SetAssumeRoot()`, default `false`. While it is set,
+  `is_sudo_user()` and `REQUIRE_ROOT_ACCESS` treat the caller as root, so a test reaches a
+  root-only path on a fake device whoever runs the suite. It only grants root;
+  `RunAsUnprivilegedUser()` is the way to test a real permission failure.
 
 Each test uses the `FakeSysfsTree` fixture helper to build a real, temporary,
 hardware-inert file tree, and constructs a real `AMDSmiDrm` + `AMDSmiGPUDevice`

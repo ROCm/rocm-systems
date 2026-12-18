@@ -7,13 +7,13 @@
 // saw no mode. Runs the real discovery over a fake KFD, DRM and PCI tree, with no GPU.
 
 #include <gtest/gtest.h>
-#include <unistd.h>
+#include <sys/inotify.h>
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <limits>
 #include <string>
-#include <vector>
 
 #include "amd_smi/amdsmi.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
@@ -24,6 +24,8 @@
 namespace {
 
 namespace fs = std::filesystem;
+using amd::smi::testing::RunAsUnprivilegedUser;
+using amd::smi::testing::ScopedFileWatch;
 using amd::smi::testing::ScopedOverride;
 
 constexpr uint32_t kNode = 1;
@@ -139,45 +141,54 @@ TEST(GpuUnit, SecondaryCpxPartitionCountsThePartitionsOfItsGpu) {
 }
 
 // A set on a secondary partition, through amd_smi or rsmi, and the profile config getter that tries
-// a set per profile, return what they returned before the partition read the attributes of its GPU,
-// also for the GPU's current mode, and do not write the GPU's attributes.
-TEST(GpuUnit, SecondaryPartitionSetsFailAsBefore) {
-  if (geteuid() != 0) {
-    GTEST_SKIP() << "the partition setters require root";
-  }
+// a set per profile, fail with NOT_SUPPORTED, also for the GPU's current mode, and do not open the
+// GPU's attributes, which only the getters read. A caller that is not root gets NO_PERM unless the
+// root hook is set.
+TEST(GpuUnit, SecondaryPartitionSetsAreNotSupported) {
   FakeSysfsTree tree;
   WriteSecondaryPartition(tree);
   WriteParent(tree, "DPX", "0 0");
+  PciRoot pci(tree);
   FakeKfdTopology topology(tree);
   const amdsmi_processor_handle handle = topology.handle(kNode);
   ASSERT_EQ(amd::smi::RocmSMI::getInstance().devices().size(), 1u);
-  const auto set_all = [handle] {
-    amdsmi_accelerator_partition_profile_config_t config{};
-    return std::vector<int>{
-        amdsmi_get_gpu_accelerator_partition_profile_config(handle, &config),
-        amdsmi_set_gpu_compute_partition(handle, AMDSMI_COMPUTE_PARTITION_DPX),
-        amdsmi_set_gpu_compute_partition(handle, AMDSMI_COMPUTE_PARTITION_SPX),
-        amdsmi_set_gpu_accelerator_partition_profile(handle, 1),
-        amdsmi_set_gpu_memory_partition_mode(handle, AMDSMI_MEMORY_PARTITION_NPS1),
-        amdsmi_set_gpu_process_isolation(handle, 1),
-        rsmi_dev_compute_partition_set(0, RSMI_COMPUTE_PARTITION_DPX),
-        rsmi_dev_memory_partition_set(0, RSMI_MEMORY_PARTITION_NPS1),
-        rsmi_dev_process_isolation_set(0, 1),
-    };
+  std::deque<ScopedFileWatch> watches;
+  for (const char* file :
+       {"current_compute_partition", "available_compute_partition",
+        "compute_partition_config/supported_xcp_configs", "current_memory_partition",
+        "available_memory_partition", "enforce_isolation"}) {
+    watches.emplace_back(tree.root() + "/" + kParent + file, IN_OPEN);
+    if (!watches.back().IsAvailable()) GTEST_SKIP() << "inotify cannot watch " << file;
+  }
+  const auto set_mode = [handle] {
+    return amdsmi_set_gpu_compute_partition(handle, AMDSMI_COMPUTE_PARTITION_DPX);
   };
+  EXPECT_EQ(RunAsUnprivilegedUser(set_mode), AMDSMI_STATUS_NO_PERM);
+  const ScopedOverride<bool> root(amd::smi::test_hooks::AssumeRoot,
+                                  amd::smi::test_hooks::SetAssumeRoot, true);
+  EXPECT_EQ(RunAsUnprivilegedUser(set_mode), AMDSMI_STATUS_NOT_SUPPORTED);
 
-  std::vector<int> without_gpu_files;
-  {
-    PciRoot no_pci(tree, "no_pci");
-    without_gpu_files = set_all();
-  }
-  PciRoot pci(tree);
-  const std::vector<int> with_gpu_files = set_all();
+  amdsmi_accelerator_partition_profile_config_t config{};
+  EXPECT_EQ(amdsmi_get_gpu_accelerator_partition_profile_config(handle, &config),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amdsmi_set_gpu_compute_partition(handle, AMDSMI_COMPUTE_PARTITION_DPX),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amdsmi_set_gpu_compute_partition(handle, AMDSMI_COMPUTE_PARTITION_SPX),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amdsmi_set_gpu_accelerator_partition_profile(handle, 1), AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amdsmi_set_gpu_memory_partition_mode(handle, AMDSMI_MEMORY_PARTITION_NPS1),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amdsmi_set_gpu_process_isolation(handle, 1), AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(rsmi_dev_compute_partition_set(0, RSMI_COMPUTE_PARTITION_DPX),
+            RSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(rsmi_dev_memory_partition_set(0, RSMI_MEMORY_PARTITION_NPS1),
+            RSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(rsmi_dev_process_isolation_set(0, 1), RSMI_STATUS_NOT_SUPPORTED);
 
-  EXPECT_EQ(with_gpu_files, without_gpu_files);
-  for (const int status : with_gpu_files) {
-    EXPECT_NE(status, AMDSMI_STATUS_SUCCESS);
-  }
+  for (ScopedFileWatch& watch : watches) EXPECT_EQ(watch.OpenCount(), 0u);
+  char mode[16] = {};
+  EXPECT_EQ(amdsmi_get_gpu_compute_partition(handle, mode, sizeof(mode)), AMDSMI_STATUS_SUCCESS);
+  EXPECT_GT(watches.front().OpenCount(), 0u);
   EXPECT_EQ(tree.ReadFile(std::string(kParent) + "current_compute_partition"), "DPX");
   EXPECT_EQ(tree.ReadFile(std::string(kParent) + "current_memory_partition"), "NPS1");
   EXPECT_EQ(tree.ReadFile(std::string(kParent) + "enforce_isolation"), "0 0");

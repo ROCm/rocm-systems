@@ -5,11 +5,11 @@
 
 #include <string>
 
-// Test hooks: product code reads these instead of hardcoded paths, so a unit test can point it at a
-// fake. Product code only gets the getters here. The setters are declared in the tests' own
-// test_fixture_utils.h, so product code cannot call them, and every hook is hidden so no shared
-// library exports one. Only the paths tests have needed so far are hooked; add one here when a new
-// test needs another.
+// Test hooks: product code reads these instead of hardcoded paths or the caller's privileges, so a
+// unit test can point it at a fake. Product code only gets the getters here. The setters are
+// declared in the tests' own test_fixture_utils.h, so product code cannot call them, and every
+// hook is hidden so no shared library exports one. Only what tests have needed so far is hooked;
+// add one here when a new test needs another.
 #define AMDSMI_TEST_HOOK __attribute__((visibility("hidden")))
 
 namespace amd::smi::test_hooks {
@@ -27,6 +27,10 @@ AMDSMI_TEST_HOOK const std::string& KfdNodesPathRoot();
 // Root of the PCI device tree that a secondary compute partition's device-wide attributes are read
 // from. Defaults to "/sys/bus/pci/devices"; a test sets it to a FakeSysfsTree directory.
 AMDSMI_TEST_HOOK const std::string& SysfsPciDevicesRoot();
+
+// Whether is_sudo_user() and REQUIRE_ROOT_ACCESS treat the caller as root whatever its user IDs.
+// Defaults to false; a test sets it to reach a root-only path on a fake device as any user.
+AMDSMI_TEST_HOOK bool AssumeRoot();
 
 // Directory where ROCm SMI keeps its persistent boot-state files (rocmsmi_boot_*). Defaults to
 // "/tmp", with no trailing "/". Real discovery writes them, so a test redirects them to keep from
