@@ -5274,12 +5274,13 @@ ncclResult_t ncclCommDestroy_impl(ncclComm_t comm) {
   // Try and prevent a double free of the comm struct (user error)
   if (comm->rank == -1 || comm->nRanks == -1 || comm->cudaDev == -1 || comm->busId == -1) {
     WARN("comm %p has already been destroyed", comm);
-    return ncclInvalidArgument;
+    res = ncclInvalidArgument;
+    goto fail;
   }
 
   comm->destroyFlag = 1;
   /* init thread must be joined before we destroy the comm. */
-  NCCLCHECK(ncclCommEnsureReady(comm));
+  NCCLCHECKGOTO(ncclCommEnsureReady(comm), res, fail);
   NEW_NOTHROW_GOTO(job, ncclCommFinalizeAsyncJob, res, fail);
   job->comm = comm;
   if (ncclParamEnqueueRearchEnable()) {

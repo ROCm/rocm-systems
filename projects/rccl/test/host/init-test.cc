@@ -8477,6 +8477,115 @@ TEST_F(InitMicrotest, CommDestroy_LaunchFails_PropagatesTheLaunchError) {
   rec.Release();
 }
 
+// Group start/end that keep ncclGroupDepth and ncclGroupError the way the real ones do: the outermost end returns
+// (and clears) the recorded error, a nested end returns success and keeps it.
+struct Teardown_RealGroupDepth {
+  int starts = 0;
+  int ends = 0;
+  ScopedHook<ncclResult_t()> start{g_ncclGroupStartInternal, [this] {
+    starts++;
+    ncclGroupDepth++;
+    return ncclSuccess;
+  }};
+  ScopedHook<ncclResult_t(ncclSimInfo_t*)> end{g_ncclGroupEndInternal, [this](ncclSimInfo_t*) {
+    ends++;
+    if (--ncclGroupDepth > 0) return ncclSuccess;
+    const ncclResult_t res = ncclGroupError;
+    ncclGroupError = ncclSuccess;
+    return res;
+  }};
+  ~Teardown_RealGroupDepth() {
+    ncclGroupDepth = 0;
+    ncclGroupError = ncclSuccess;
+  }
+};
+
+TEST_F(InitMicrotest, CommDestroy_NonBlockingCommStillInitializing_ReturnsInvalidArgumentAndClosesItsGroup) {
+  Teardown_LifecycleComm c;
+  c.get()->config.blocking = 0;
+  c.get()->asyncResult = ncclInProgress;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  Teardown_RealGroupDepth group;
+
+  ncclResult_t ret = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] { ret = ncclCommDestroy_impl(c.get()); });
+  EXPECT_EQ(ncclInvalidArgument, ret);
+  EXPECT_TRUE(LogHas(log, "before the previous operation returned ncclSuccess")) << "actual log:\n" << log;
+  EXPECT_EQ(0, rec.calls);
+  EXPECT_EQ(1, group.starts);
+  EXPECT_EQ(1, group.ends);
+  EXPECT_EQ(0, ncclGroupDepth);
+  EXPECT_EQ(ncclSuccess, ncclGroupError);
+}
+
+TEST_F(InitMicrotest, CommDestroy_AlreadyDestroyedComm_ClosesItsGroup) {
+  Teardown_LifecycleComm c;
+  c.get()->rank = -1;
+  Teardown_LaunchRecord rec;
+  ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+  Teardown_RealGroupDepth group;
+
+  ncclResult_t ret = ncclSuccess;
+  RcclUnitTesting::CaptureLog([&] { ret = ncclCommDestroy_impl(c.get()); });
+  EXPECT_EQ(ncclInvalidArgument, ret);
+  EXPECT_EQ(1, group.starts);
+  EXPECT_EQ(1, group.ends);
+  EXPECT_EQ(0, ncclGroupDepth);
+  EXPECT_EQ(ncclSuccess, ncclGroupError);
+}
+
+// Calls ncclCommDestroy_impl inside `levels` nested groups and records what each group end returned, outermost
+// first. A failed destroy must leave every level's depth as that level set it, with the error pending until the
+// outermost end.
+static void Teardown_FailedDestroyInNestedGroups(ncclComm* comm, int levels, ncclResult_t* destroyRet,
+                                                 std::vector<ncclResult_t>* endRets) {
+  if (levels == 0) {
+    RcclUnitTesting::CaptureLog([&] { *destroyRet = ncclCommDestroy_impl(comm); });
+    return;
+  }
+  ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
+  const int depth = ncclGroupDepth;
+  Teardown_FailedDestroyInNestedGroups(comm, levels - 1, destroyRet, endRets);
+  EXPECT_EQ(depth, ncclGroupDepth);
+  EXPECT_EQ(ncclInvalidArgument, ncclGroupError);
+  endRets->insert(endRets->begin(), ncclGroupEndInternal(nullptr));
+}
+
+TEST_F(InitMicrotest, CommDestroy_EarlyFailureAtAnyGroupDepth_KeepsTheDepthAndReportsAtTheOutermostEnd) {
+  constexpr int kMaxLevels = 8;
+  for (const bool alreadyDestroyed : {false, true}) {
+    for (int levels = 0; levels <= kMaxLevels; levels++) {
+      SCOPED_TRACE(testing::Message() << (alreadyDestroyed ? "already destroyed" : "still initializing")
+                                      << ", user group levels " << levels);
+      Teardown_LifecycleComm c;
+      if (alreadyDestroyed) {
+        c.get()->rank = -1;
+      } else {
+        c.get()->config.blocking = 0;
+        c.get()->asyncResult = ncclInProgress;
+      }
+      Teardown_LaunchRecord rec;
+      ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
+      Teardown_RealGroupDepth group;
+
+      ncclResult_t destroyRet = ncclSuccess;
+      std::vector<ncclResult_t> endRets;
+      Teardown_FailedDestroyInNestedGroups(c.get(), levels, &destroyRet, &endRets);
+
+      EXPECT_EQ(ncclInvalidArgument, destroyRet);
+      EXPECT_EQ(0, rec.calls);
+      EXPECT_EQ(levels + 1, group.starts);
+      EXPECT_EQ(group.starts, group.ends);
+      EXPECT_EQ(0, ncclGroupDepth);
+      EXPECT_EQ(ncclSuccess, ncclGroupError);
+      std::vector<ncclResult_t> expectedEndRets(levels, ncclSuccess);
+      if (levels > 0) expectedEndRets[0] = ncclInvalidArgument;
+      EXPECT_EQ(expectedEndRets, endRets);
+    }
+  }
+}
+
 // --- ncclCommAbort_impl (init.cc:4060) ---
 TEST_F(InitMicrotest, CommAbort_NullComm_ReturnsSuccessWithoutLaunching) {
   Teardown_LaunchRecord rec;
