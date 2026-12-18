@@ -145,6 +145,12 @@ The one piece that must live in production code (compiled into
   read-only `rocmsmi_boot_*` files there, which later real runs on the same host read
   as the boot state. `FakeKfdTopology` points the hook at its tree, so tests neither
   leave those files behind nor read another run's.
+- The /proc hook: `ProcRoot()` and `SetProcRoot()`, default `/proc`, with no trailing
+  `/`. The fdinfo code reads a process's fdinfo, exe link and cgroup under it. rocm_smi
+  reads a PID namespace's `/proc` through its own hook, `SetProcPathRootForTesting()`,
+  and takes the caller to be in such a namespace unless the mock's `self/ns/pid`
+  names the initial one (a missing link names another), as it reads the real
+  `/proc`.
 
 Each test uses the `FakeSysfsTree` fixture helper to build a real, temporary,
 hardware-inert file tree, and constructs a real `AMDSmiDrm` + `AMDSmiGPUDevice`
