@@ -55,13 +55,13 @@ GENERATE_PY = RCCL_ROOT / "src" / "device" / "generate.py"
 # ---------------------------------------------------------------------------
 EXPECTED = {
     "OFF": {
-        "total": 4084,
+        "total": 3448,
         "per_coll": {
-            "AllGather": 32,
+            "AllGather": 24,
             "AllGatherV": 12,
-            "AllReduce": 2560,
+            "AllReduce": 1936,
             "AlltoAllPivot": 4,
-            "Broadcast": 16,
+            "Broadcast": 12,
             "Reduce": 484,
             "ReduceScatter": 968,
             # 4 legacy-LL (reg=0) + 4 LL128 (reg=1, arch-guarded).
@@ -69,15 +69,15 @@ EXPECTED = {
         },
     },
     "ON": {
-        "total": 4092,
+        "total": 3456,
         "per_coll": {
-            "AllGather": 32,
+            "AllGather": 24,
             "AllGatherV": 12,
-            "AllReduce": 2560,
+            "AllReduce": 1936,
             "AlltoAllGda": 4,
             "AlltoAllPivot": 4,
             "AlltoAllvGda": 4,
-            "Broadcast": 16,
+            "Broadcast": 12,
             "Reduce": 484,
             "ReduceScatter": 968,
             # 4 legacy-LL (reg=0) + 4 LL128 (reg=1, arch-guarded).

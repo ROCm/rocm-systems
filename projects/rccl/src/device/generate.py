@@ -32,22 +32,15 @@ def unrolls_requiring_arch(arch):
 #   "0" = runtime / not-applicable (single kernel, current behavior)
 #   "1" = registered user buffer   (LL128 Direct path bypasses cache)
 #   "2" = non-registered user buffer (LL128 Direct path uses plain/non-temporal)
-# Only LL128 for the collectives in `ll128_reg_variant_colls` is split into the
-# "1"/"2" pair; everything else stays a single "0" kernel.
 all_regs      = ["0", "1", "2"]
 
 all_params = [all_colls, all_algos, all_protos, all_redops, all_tys, all_accs, all_pipelines, all_unrolls, all_regs]
 
-# Collectives whose LL128 kernels are specialized into separate registered /
-# non-registered variants (their LL128 user-buffer path is Direct=1, so the
-# compile-time split removes a runtime branch and its dead code). Keep this in
-# sync with `ncclDevFuncIsLL128RegVariant()` in src/include/device.h and the
-# selection logic in src/enqueue.cc.
 ll128_reg_variant_colls = {"AllReduce", "AllGather", "Broadcast"}
 
 def reg_values_of(coll, proto):
   if proto == "LL128" and coll in ll128_reg_variant_colls:
-    return ["1", "2"]
+    return ["2"]
   # SendRecv is generated as two latency-protocol kernel variants, selected on the
   # host by ncclDevFuncId_P2p(useLL128) (see src/enqueue.cc / src/include/device.h):
   #   reg "0" = legacy LL latency path (built on every arch; the default)

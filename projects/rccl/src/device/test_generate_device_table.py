@@ -30,7 +30,7 @@ GENERATE_PY = os.path.join(HERE, "generate.py")
 # A small, fast slice of collectives. "AllReduce RING SIMPLE Sum f32" expands to
 # both an unguarded primary and an arch-guarded variant, which exercises the
 # guarded-out (trap) leaf below. The AllReduce LL128 entries are reg-variant
-# (see ll128_reg_variant_colls), so they carry a "_1"/"_2" reg suffix while every
+# (see ll128_reg_variant_colls), so they carry a "_2" reg suffix while every
 # other kernel omits the reg field -- the pure-RDC dispatcher must call each by
 # its exact declared name (regression: #ll128-reg-split).
 #
@@ -143,18 +143,30 @@ class DeviceTableGenerationTest(unittest.TestCase):
         )
         # Sanity: no kernel ever gets a bogus "_0" reg suffix.
         self.assertFalse(any(re.search(r"_LL128_.*_0$", s) for s in called))
-        # Sanity: AllReduce LL128 must appear as a reg-variant PAIR -- a reg=1 and
-        # a reg=2 symbol. Match the reg field specifically: a bare endswith("_1"/"_2")
-        # is not enough because reg=0 kernels omit the reg field and end in the unroll
-        # value (which is also 1/2), so that check passes even if the split were removed.
-        self.assertTrue(
+        self.assertFalse(
             any(re.search(r"_AllReduce_RING_LL128_Sum_f32_\d+_\d+_\d+_1$", s) for s in called),
-            "registered (reg=1) AllReduce LL128 symbol missing",
+            "unreachable registered (reg=1) AllReduce LL128 symbol emitted",
         )
         self.assertTrue(
             any(re.search(r"_AllReduce_RING_LL128_Sum_f32_\d+_\d+_\d+_2$", s) for s in called),
             "non-registered (reg=2) AllReduce LL128 symbol missing",
         )
+
+    def test_collective_ll128_omits_registered_variants(self):
+        with tempfile.TemporaryDirectory(prefix="rccl_ll128_registration_") as directory:
+            subprocess.run(
+                [sys.executable, GENERATE_PY, directory, "OFF", "OFF", "OFF", "OFF", "ON",
+                 "AllReduce RING/TREE LL128 Sum f32|AllGather RING LL128|Broadcast RING LL128"],
+                check=True, capture_output=True, text=True,
+            )
+            header = _read_generated(directory, "device_table.h")
+            symbols = set(re.findall(r"__device__ void (ncclDevFunc_\w+)\(\);", header))
+            for collective in ("AllReduce", "AllGather", "Broadcast"):
+                selected = [symbol for symbol in symbols if f"_{collective}_" in symbol]
+                self.assertTrue(selected, collective)
+                self.assertTrue(all(symbol.endswith("_2") for symbol in selected), selected)
+            for table in _unroll_tables(header).values():
+                self.assertTrue(all(symbol.endswith("_2") for symbol in table), table)
 
     def test_guarded_out_leaf_traps_not_noop(self):
         # Arch-guarded-out slots must fail fast (matching the old nullptr table
