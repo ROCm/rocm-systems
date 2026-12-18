@@ -5735,6 +5735,12 @@ ncclResult_t ncclRedOpCreatePreMulSum_impl(ncclRedOp_t* op, void* scalar, ncclDa
   /* join init thread before creating PreMulSum op. */
   NCCLCHECK(ncclCommEnsureReady(comm));
 
+  // Check before taking a slot, so a rejected call leaves the op table unchanged.
+  if (datatype < 0 || datatype >= ncclNumTypes) {
+    WARN("ncclRedOpCreatePreMulSum : invalid type %d", datatype);
+    return ncclInvalidArgument;
+  }
+
   if (comm->userRedOpFreeHead == comm->userRedOpCapacity) {
     // double capacity and resize
     int cap = 2 * comm->userRedOpCapacity;
