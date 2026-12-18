@@ -202,9 +202,9 @@ get_pc_sampling_ioctl_version(uint32_t kfd_gpu_id, pcs_ioctl_version_t* pcs_ioct
         // Report that PC sampling cannot be used from within the ROCgdb.
         return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
     }
-    else if(ret == -EOPNOTSUPP)
+    else if(ret == -ENOTTY || ret == -EOPNOTSUPP)
     {
-        // The GPU does not support PC sampling.
+        // The driver lacks the PC sampling ioctl or the GPU does not support PC sampling.
         return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
     }
     else if(ret != 0)
