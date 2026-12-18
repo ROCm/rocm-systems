@@ -10,9 +10,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/register_allocation.h"
@@ -836,10 +836,10 @@ public:
   /// Thresholds installed by the current wait instruction.
   const WaitTarget &wait_target() const { return wait_target_; }
 
-  /// @brief Words the encoding of one issued instruction can have: the CU's
-  /// fetch window and the one further word an RDNA1/2 MIMG can need.
-  static constexpr size_t kMaxIssuedEncodingWords =
-      InstructionCache::kFetchBytes / sizeof(uint32_t) + 1;
+  /// @brief Maximum encoding length of an issued instruction in words.
+  /// The issue record and snapshot both cover the CU fetch window
+  /// and the optional extra word of an RDNA1/2 MIMG instruction.
+  static constexpr size_t kMaxIssuedEncodingWords = InstructionSnapshot::kMaxWords;
 
   /// @brief Start the record of what this wave's next instruction charges
   /// and executes; see ComputeUnitCore::issue_charges() and
