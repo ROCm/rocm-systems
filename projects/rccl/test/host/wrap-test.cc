@@ -9631,6 +9631,71 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_IgnoreArchTableKeepsFp8OnSymmetr
       });
 }
 
+// On large comms symMinR2LargeCommPerRank scales the RS symk bound by nRanks; smaller comms keep symMinR2.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_SymMinR2LargeCommPerRankScalesWithRanks) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_SymMinR2LargeCommPerRankScalesWithRanks",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        static rcclArchThresholds dpx{};
+        InitRsSymTable(&dpx, 32u << 20);
+        dpx.symMinR2LargeCommPerRank[ncclFuncReduceScatter] = 1u << 20;
+        dpx.rankScaledMinRanks = 8;
+        dpx.rankScaledMaxBytes = 256u << 20;
+        dpx.ddaLargeCommMinRanks = 16;
+        dpx.ddaLargeCommMaxRanks = 1024;
+        g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpx;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &dpx;
+        auto algo = [&](size_t totalBytes) {
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr,
+                                                          totalBytes / sizeof(float) / (size_t)comm->nRanks,
+                                                          ncclFloat32, ncclSum, /*query=*/false, &decision));
+          return decision.algo;
+        };
+        comm->nRanks = 16;  // 16 x 1M = 16M
+        EXPECT_NE(kRsSymmetric, algo(8 * kMiB));
+        EXPECT_EQ(kRsSymmetric, algo(16 * kMiB));
+        comm->nRanks = 32;  // 32 x 1M = 32M, the total
+        EXPECT_NE(kRsSymmetric, algo(16 * kMiB));
+        EXPECT_EQ(kRsSymmetric, algo(32 * kMiB));
+        comm->nRanks = 8;   // below ddaLargeCommMinRanks: the 32M total
+        EXPECT_NE(kRsSymmetric, algo(16 * kMiB));
+        EXPECT_EQ(kRsSymmetric, algo(32 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The AllGather LL cap: total below rankScaledMinRanks, nRanks x ddaLLMaxPerRank at 8, and nRanks x the large-comm
+// entry from ddaLargeCommMinRanks.
+TEST(WrapMicrotestIsolated, DdaTierCaps_AllGatherLLLargeCommPerRank) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaTierCaps_AllGatherLLLargeCommPerRank",
+      []() {
+        static rcclArchThresholds t{};
+        t.ddaLLMax[ncclFuncAllGather] = 512 * kKiB;
+        t.ddaLLMaxPerRank[ncclFuncAllGather] = 64 * kKiB;
+        t.ddaLargeCommLLMaxPerRank[ncclFuncAllGather] = 8 * kKiB;
+        t.rankScaledMinRanks = 8;
+        t.rankScaledMaxBytes = 256 * kMiB;
+        t.ddaLargeCommMinRanks = 16;
+        t.ddaLargeCommMaxRanks = 1024;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &t;
+        comm->nRanks = 4;
+        EXPECT_EQ(512 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        comm->nRanks = 8;
+        EXPECT_EQ(512 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        comm->nRanks = 16;
+        EXPECT_EQ(128 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        comm->nRanks = 32;
+        EXPECT_EQ(256 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+        DeleteCommWithArch(comm);
+      });
+}
+
 // gfx942/gfx950 resolve the same table for every partition; the fp8 Sum rule must not apply there.
 TEST(WrapMicrotestIsolated, SelectReduceScatter_SharedTableArchKeepsSymmetricRules) {
   RUN_ISOLATED_TEST(
