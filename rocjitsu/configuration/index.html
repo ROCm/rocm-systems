@@ -633,6 +633,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Topology">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exploring-provisional-resource-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exploring provisional resource limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hardware-identifiers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hardware identifiers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2033,6 +2061,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Topology">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exploring-provisional-resource-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exploring provisional resource limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hardware-identifiers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hardware identifiers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2716,6 +2772,80 @@ serial fallback.</p>
 <p>Components are defined hierarchically under <code>topology.root</code>. Range
 expansion (<code>xcd[0:8]</code>) creates multiple instances. Links connect
 component ports using pattern expressions with loop variables.</p>
+<p>Under a <code>shader_engine</code>, use <code>compute_unit</code> children directly or declare
+workgroup processors (<code>wgp</code>). Each WGP holds one or two CUs. The following
+engine has four CUs in two pairs.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"se0"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"shader_engine"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"children"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span>
+<span class="w">    </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"wgp[0:2]"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"wgp"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"children"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cu[0:2]"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"compute_unit"</span><span class="p">}]</span>
+<span class="w">  </span><span class="p">}]</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>CU numbering, thread allocation and dispatch follow declaration order within
+each engine. Sibling CUs in an explicit pair share WGP-mode LDS. A singleton
+never pairs with a CU outside its group. Pairing of direct CUs restarts at
+each advertised shader-array boundary. RDNA queue masks must preserve each
+pair. Clearing all bits in the active CU range pauses the queue. On a device
+with pairs, a nonzero active mask must enable at least one pair. The mask
+cannot select trailing CUs skipped by the pairwise traversal, even when
+it also enables a pair.
+An invalid selection leaves the previous mask in effect.
+WGP-mode dispatch assigns work only to XCDs where an enabled pair has enough
+shared LDS and one of its CUs can hold all the waves of a workgroup.
+If a declared group contradicts the WGP identifiers implied by device geometry,
+the loader warns and leaves the shader-array width unknown for HW_ID reads.
+The SPI still uses the advertised width when pairing direct CUs.
+Checkpoints currently require flat CU declarations and built-in component
+types. Linking a provider still allows saving a topology that uses only
+built-in types.</p>
+<p>Use <code>topology.overrides</code> to change a setting for every component of one
+type, including those created by ranges. Each entry has string fields
+<code>type</code>, <code>key</code> and <code>value</code>. The last entry for a given type and key wins.
+Top-level <code>wait_checking</code> and <code>arithmetic</code> policies are applied last.
+For one launch, <code>--component-config compute_unit:gws_wait_limit=1000</code>
+appends an override to the effective configuration and leaves the original
+file untouched. An absent type, a type with no instances after range expansion,
+or an unsupported setting fails validation. Explicit CU wait and arithmetic
+policies must be valid even if another setting overrides them.</p>
+<p>An executable or shared library can supply additional component types by
+linking one implementation of <code>config::linked_topology_provider()</code> from
+<code>rocjitsu/config/topology_provider.h</code> into the image. Its immutable factory
+descriptors must have static lifetime and unique names distinct from built-in
+types. The normal build links an empty provider. A WGP factory declares its
+membership, returns an empty <code>WorkgroupProcessor</code> subclass, and can specialize
+CU construction and resource validation. The loader handles placement and
+wiring. An optional provider callback checks relationships after the tree is
+built. During validation, CUs and caches are placeholders and the callback
+must avoid execution side effects. Use <code>TopologyContext::is_compute_unit</code>
+and <code>TopologyContext::has_l2_cache</code> to check declarations during both
+validation and construction. Type selection and factory calls occur during
+setup.</p>
+<h4 id="exploring-provisional-resource-limits">Exploring provisional resource limits<a class="headerlink" href="#exploring-provisional-resource-limits" title="Permanent link">&para;</a></h4>
+<p>The <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/tests/topology_provider_test.cpp">synthetic provider test</a> models
+an open design question about wave capacity. Its <code>test_group</code> WGP accepts
+a configurable <code>max_wave_slots</code> and uses the built-in CU implementation.
+The baseline requests four slots per CU and sets the group's limit to four.
+Changing the request alone to eight fails validation. Adding the following
+two entries to <code>topology.overrides</code> lets the same executable evaluate a
+second design with eight slots per CU.</p>
+<div class="highlight"><pre><span></span><code><span class="p">[</span>
+<span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"compute_unit"</span><span class="p">,</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="s2">"num_wf_slots"</span><span class="p">,</span><span class="w"> </span><span class="nt">"value"</span><span class="p">:</span><span class="s2">"8"</span><span class="p">},</span>
+<span class="w">  </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"test_group"</span><span class="p">,</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="s2">"max_wave_slots"</span><span class="p">,</span><span class="w"> </span><span class="nt">"value"</span><span class="p">:</span><span class="s2">"8"</span><span class="p">}</span>
+<span class="p">]</span>
+</code></pre></div>
+<p>The test loads both configurations in one process and verifies the selected
+limits. Run it with <code>ctest -R '^TopologyProvider\.'</code> from the build directory.
+Only the test executable includes <code>test_group</code>.</p>
+<p>For early experiments, start with a supported ISA target and put provisional
+dimensions in configuration. Record each assumption and its source alongside
+the model, and retain the effective configuration and source revision with
+measurements. Keep the model-specific constraints in the WGP subclass.
+Changing a resource limit does not add instructions or establish that the
+target implements a future ISA. When behavior changes, add a separate
+implementation for that behavior and test it against the baseline.</p>
+<h4 id="hardware-identifiers">Hardware identifiers<a class="headerlink" href="#hardware-identifiers" title="Permanent link">&para;</a></h4>
 <p>gfx1250 <code>WAVE_HW_ID1.WGP_ID</code> reads require a shader-array width
 (<code>vm.gpu.device.num_cu_per_sh</code>) of 1–16. Every shader engine, including groups
 with direct CU children, must have <code>num_shader_arrays_per_engine * num_cu_per_sh</code>
@@ -2968,6 +3098,8 @@ checkpoint again preserves that unknown geometry.</p>
 <p>CDNA3/4 identity reads reuse restored resident slots and CU geometry. XCC_ID
 is assigned during SoC construction on restore, before engine initialization. Older
 checkpoints without shader-array geometry keep CU_ID unsupported.</p>
+<p>The checkpoint stores one CU configuration for the topology. Saving requires
+matching SGPR and VGPR block sizes, LDS capacities and wave slot counts across all CUs.</p>
 <h2 id="multi-gpu">Multi-GPU<a class="headerlink" href="#multi-gpu" title="Permanent link">&para;</a></h2>
 <p>Multi-GPU configs define multiple SoCs with distinct GPU IDs and
 location IDs. Each GPU gets its own command processor, memory, and

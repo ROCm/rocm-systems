@@ -2717,6 +2717,10 @@ receiving real GPU descriptors over a Unix socket.</p>
 <td>Override wait checking for this launch only. <code>on</code> enables ordinary checks, <code>off</code> disables them, and <code>all</code> also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with <code>--attach</code>. Dedicated flags win over <code>--option</code>, regardless of argument order.</td>
 </tr>
 <tr>
+<td><code>--component-config TYPE:KEY=VALUE[,KEY=VALUE...]</code></td>
+<td>Apply settings to all topology components of the specified type. Repeatable. The last value for a key wins, then top-level CU policies apply. Unavailable with <code>--attach</code>, hardware DBT, or an external <code>simulator_config</code>.</td>
+</tr>
+<tr>
 <td><code>--option KEY=VALUE</code>, <code>-o KEY=VALUE</code></td>
 <td>Override a supported top-level config value for this launch. Supported keys are <code>cpu_thread_budget</code> and <code>wait_checking</code>; <code>--cpu-thread-budget</code> and <code>--wait-checking</code> take precedence.</td>
 </tr>

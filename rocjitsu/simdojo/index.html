@@ -2844,9 +2844,20 @@ still pending and <code>running()</code> is true. Schedule required work before
 <p>The <code>Clocked&lt;Base&gt;</code> mixin adds clock-driven behavior to any component
 type. Subclasses override the virtual <code>advance(Tick now)</code> callback, which
 runs on each scheduled rising edge. Return true to schedule the next
-edge and false to halt. During <code>advance()</code>, <code>clock_cycle()</code> is the absolute
-cycle in the domain, including skipped cycles. A stopped clock resumes
-on that same grid with <code>resume_clock(earliest_tick)</code>.</p>
+edge. Return false to clock only when work is scheduled. <code>clock_cycle()</code>
+is the absolute cycle of the executing or last completed callback.
+A stopped clock resumes on that grid with <code>resume_clock(earliest_tick)</code>.</p>
+<p>For sparse work, call <code>wake_on(cycle)</code> from a callback on the component's
+partition. The first request queues one clock event. An earlier request
+moves it forward. The callback must request the next outstanding deadline
+before returning false. Use <code>landing_cycle(ready_tick, setup_ticks)</code> to
+sample an input on a future edge, or <code>wake_next()</code> when new work interrupts
+a wait.</p>
+<p>Blocks sharing a clock may batch work in a <code>LocalEventQueue&lt;T, Key&gt;</code>.
+Use a domain cycle as the key and include any required ordering fields
+for ties. Keep request data in the value. Drain due entries during
+<code>advance()</code> and schedule the earliest remaining key. Send work to other
+partitions through ports.</p>
 <div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="k">public</span><span class="w"> </span><span class="n">Clocked</span><span class="o">&lt;</span><span class="n">Component</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
 <span class="k">public</span><span class="o">:</span>
 <span class="w">  </span><span class="n">Pipeline</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">ClockDomain</span><span class="w"> </span><span class="o">&amp;</span><span class="n">clk</span><span class="p">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">Clocked</span><span class="p">(</span><span class="s">"pipeline"</span><span class="p">,</span><span class="w"> </span><span class="n">clk</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span>
