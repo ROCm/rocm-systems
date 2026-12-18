@@ -369,7 +369,8 @@ if (NOT BUILD_TESTS_ONLY)
   # init functions at runtime and device symbols are never populated.
   target_link_libraries(rocshmem INTERFACE
     rocshmem_host
-    $<LINK_LIBRARY:WHOLE_ARCHIVE,rocshmem_device>
+    $<BUILD_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,rocshmem_device>>
+    $<INSTALL_INTERFACE:$<LINK_LIBRARY:WHOLE_ARCHIVE,roc::rocshmem_device>>
   )
 
   #############################################################################
